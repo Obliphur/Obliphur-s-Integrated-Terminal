@@ -11,6 +11,8 @@ import unicodedata
 import uuid
 
 from i18n import tr
+from .comm_wardrobe import (PART_LABELS, default_items, normalize_items, normalize_outfit,
+                            default_outfit, toggle_worn, visible_outfit_text)
 
 ROOM_FILE = "comm_rooms.json"
 MAX_ROOM_LOGS = 500
@@ -69,6 +71,7 @@ FACILITY_ACTIONS = {
     "music": "打开音乐演奏",
     "coread": "打开共读",
     "joint": "发起联合行动",
+    "wardrobe": "打开衣柜换装",
 }
 
 # (part_id, display_label, min_messages)
@@ -274,7 +277,7 @@ def make_persona_room(persona_name: str, display_name: str) -> dict:
         "doors": {"lounge": {"label": "卧室门"}},
         "ascii_map": [
             "┌──────────────[窗台]──────────────┐",
-            "│                                  │",
+            "│                       [衣柜]     │",
             "│  [钢琴]                [书架]    │",
             "│  [椅子]                [墙边]    │",
             "│                                  │",
@@ -284,6 +287,7 @@ def make_persona_room(persona_name: str, display_name: str) -> dict:
         ],
         "facilities": [
             {"token": "[窗台]", "label": "窗台", "action": "position", "desc": "走到窗台边吹风、看风景。"},
+            {"token": "[衣柜]", "label": "衣柜", "action": "wardrobe", "desc": "在这里为当前房间的角色换装。"},
             {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开音乐演奏评判或曲库。"},
             {"token": "[书架]", "label": "书架", "action": "bookshelf", "desc": "抽出一本书开启共读。"},
             {"token": "[椅子]", "label": "椅子", "action": "position", "desc": "坐到椅子上，或靠近椅子触发位置互动。"},
@@ -311,7 +315,7 @@ BUILTIN_ROOMS = {
         "doors": {"lounge": {"label": "房门"}},
         "ascii_map": [
             "┌──────────────[窗户]──────────────┐",
-            "│                                  │",
+            "│                       [衣柜]     │",
             "│  [书桌]                [布告板]  │",
             "│  [椅子]                [墙边]    │",
             "│                                  │",
@@ -321,6 +325,7 @@ BUILTIN_ROOMS = {
         ],
         "facilities": [
             {"token": "[窗户]", "label": "窗户", "action": "position", "desc": "走到窗边透透气，看看外面的天色。"},
+            {"token": "[衣柜]", "label": "衣柜", "action": "wardrobe", "desc": "在这里为当前房间的角色换装。"},
             {"token": "[书桌]", "label": "书桌", "action": "desk", "desc": "打开专注计时器或发起联合行动。"},
             {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约词条或打开知识库。"},
             {"token": "[椅子]", "label": "椅子", "action": "position", "desc": "坐到椅子上，或靠近椅子触发位置互动。"},
@@ -372,6 +377,8 @@ _TOKEN_RE = re.compile(r"\[[^\[\]\n]{1,20}\]")
 
 def _infer_action(label: str) -> str:
     low = str(label or "").lower()
+    if any(k in low for k in ("衣柜", "衣橱", "wardrobe", "closet")):
+        return "wardrobe"
     if any(k in low for k in ("钢琴", "琴", "乐器", "留声机", "音乐", "piano")):
         return "piano"
     if any(k in low for k in ("书架", "书柜", "藏书", "bookshelf", "book")):
@@ -420,6 +427,19 @@ def normalize_room(raw: dict) -> dict:
         lines = list(BUILTIN_ROOMS["lounge"]["ascii_map"])
     clean_lines = [str(line).rstrip() for line in lines[:24]]
     joined = "\n".join(clean_lines)
+    wardrobe_raw = raw.get("wardrobe") if isinstance(raw.get("wardrobe"), dict) else {}
+    is_bedroom = rid == "my_home" or (bool(raw.get("builtin")) and rid.startswith("home_"))
+    inventory = normalize_items(wardrobe_raw.get("items"), owner_id=owner) if wardrobe_raw else (
+        default_items(owner) if is_bedroom else [])
+    has_wardrobe = is_bedroom or bool(wardrobe_raw.get("enabled")) or bool(inventory)
+    if has_wardrobe and "[衣柜]" not in joined and "[衣橱]" not in joined:
+        if len(clean_lines) > 2 and clean_lines[1].startswith("│"):
+            row = clean_lines[1][:-1].rstrip() if clean_lines[1].endswith("│") else clean_lines[1].rstrip()
+            width = max(display_width(line) for line in clean_lines)
+            clean_lines[1] = row + " " * max(2, width - display_width(row) - display_width("[衣柜]  │")) + "[衣柜]  │"
+        else:
+            clean_lines.insert(1, "│  [衣柜]  │")
+        joined = "\n".join(clean_lines)
     if "[门]" not in joined and not any(_infer_action(m.group(0)[1:-1]) == "door" for m in _TOKEN_RE.finditer(joined)):
         clean_lines.append("└───────────────[门]───────────────┘")
     clean_lines = align_room_map(clean_lines)
@@ -467,6 +487,7 @@ def normalize_room(raw: dict) -> dict:
         "ambience": ambience,
         "map_note": map_note,
         "builtin": bool(raw.get("builtin", False)),
+        "renovated": bool(raw.get("renovated", False)),
         "owner": owner,
         "is_public": is_public,
         "keys": keys,
@@ -476,6 +497,7 @@ def normalize_room(raw: dict) -> dict:
         "doors": _normalize_doors(raw.get("doors")),
         "ascii_map": clean_lines,
         "facilities": list(fac_by_token.values()),
+        "wardrobe": {"enabled": has_wardrobe, "items": inventory},
     }
 
 
@@ -582,6 +604,7 @@ class RoomStore:
         self.pending: dict[str, list[dict]] = {}    # actor_id -> 待发动作（下一句话一起发出的手部/目光动作）
         self.moods: dict[str, dict] = {}            # actor_id -> {label, until, reason}（被打扰等短暂情绪）
         self.impressions: dict[str, dict[str, str]] = {}  # observer_id -> target_id -> lasting impression
+        self.outfits: dict[str, dict[str, list[dict]]] = {}
         self.name_map: dict[str, str] = {}          # 运行时由界面写入，给系统日志用
         self.logs: list[dict] = []
         self.on_map_changed = None
@@ -607,6 +630,8 @@ class RoomStore:
             chunks.append(
                 f"房间「{room.get('name', room['id'])}」主题：{room.get('theme', '')}\n"
                 + "\n".join(room.get("ascii_map") or [])
+                + ("\n衣柜库存：" + "、".join(item["name"] for item in (room.get("wardrobe") or {}).get("items", []))
+                   if (room.get("wardrobe") or {}).get("enabled") else "")
                 + f"\n门连接：{', '.join((self.rooms.get(n) or {}).get('name', n) for n in self.neighbors(room['id'])) or '无'}"
             )
         return "\n\n".join(chunks)
@@ -628,8 +653,9 @@ class RoomStore:
                 # 升级旧存档中的内置房间：补齐 [椅子] / [墙边] 与对齐地图
                 r = self.rooms[rid]
                 joined = "\n".join(r.get("ascii_map") or [])
-                if "[椅子]" not in joined or "[墙边]" not in joined:
+                if ("[椅子]" not in joined or "[墙边]" not in joined) and not r.get("renovated"):
                     updated = normalize_room(copy.deepcopy(raw))
+                    updated["wardrobe"] = copy.deepcopy(r.get("wardrobe") or updated["wardrobe"])
                     updated["keys"] = r.get("keys") or updated["keys"]
                     updated["locked_inside"] = r.get("locked_inside", False)
                     updated["locked_by"] = r.get("locked_by", "")
@@ -744,8 +770,9 @@ class RoomStore:
             else:
                 r = self.rooms[rid]
                 joined = "\n".join(r.get("ascii_map") or [])
-                if r.get("builtin") and ("[椅子]" not in joined or "[墙边]" not in joined):
+                if r.get("builtin") and not r.get("renovated") and ("[椅子]" not in joined or "[墙边]" not in joined):
                     updated = normalize_room(make_persona_room(pid, title))
+                    updated["wardrobe"] = copy.deepcopy(r.get("wardrobe") or updated["wardrobe"])
                     updated["keys"] = r.get("keys") or updated["keys"]
                     updated["locked_inside"] = r.get("locked_inside", False)
                     updated["locked_by"] = r.get("locked_by", "")
@@ -764,6 +791,13 @@ class RoomStore:
             if pid not in self.occupants or self.occupants[pid] not in self.rooms:
                 self.occupants[pid] = rid
                 changed = True
+            if self.ensure_outfit(pid):
+                changed = True
+        if self.ensure_outfit("user"):
+            changed = True
+        for aid in self.outfits.keys() - active_ids - {"user"}:
+            del self.outfits[aid]
+            changed = True
         if changed:
             self.save()
         return changed
@@ -785,6 +819,7 @@ class RoomStore:
         self.auto_turns = {}
         self.moods = {}
         self.impressions = {}
+        self.outfits = {}
         self.logs = []
         if os.path.isfile(self.path):
             try:
@@ -923,6 +958,10 @@ class RoomStore:
                             }
                             if clean:
                                 self.impressions[observer] = clean
+                    outfits = data.get("outfits") or {}
+                    if isinstance(outfits, dict):
+                        self.outfits = {str(actor): value for actor, value in outfits.items()
+                                        if isinstance(actor, str) and isinstance(value, dict)}
                     hands = data.get("hands") or {}
                     if isinstance(hands, dict):
                         if any(k in ("left", "right") for k in hands):
@@ -954,6 +993,7 @@ class RoomStore:
                 pass
         self._ensure_builtins()
         self._bootstrap_links()
+        self.ensure_outfit("user")
         self.pending = {}
         for aid in ("user", *self.hands):
             self.reset_turn_hands(aid, save=False)
@@ -975,6 +1015,7 @@ class RoomStore:
             "auto_turns": self.auto_turns,
             "moods": self.moods,
             "impressions": self.impressions,
+            "outfits": self.outfits,
             "hands": self.hands,
             "logs": self.logs[-MAX_ROOM_LOGS:],
         }
@@ -1221,6 +1262,54 @@ class RoomStore:
     def room_list(self) -> list[dict]:
         return list(self.rooms.values())
 
+    def wardrobe_catalog(self, room_id: str = "") -> dict[str, dict]:
+        rooms = [self.rooms.get(room_id)] if room_id else self.rooms.values()
+        catalog = {}
+        for room in rooms:
+            if not isinstance(room, dict) or not (room.get("wardrobe") or {}).get("enabled"):
+                continue
+            for item in (room.get("wardrobe") or {}).get("items") or []:
+                catalog[item["id"]] = item
+        return catalog
+
+    def ensure_outfit(self, actor_id: str) -> bool:
+        if actor_id in self.outfits:
+            self.outfits[actor_id] = normalize_outfit(self.outfits[actor_id], self.wardrobe_catalog())
+            return False
+        catalog = {item["id"]: item for item in default_items(actor_id)}
+        self.outfits[actor_id] = default_outfit(actor_id, catalog)
+        return True
+
+    def outfit_of(self, actor_id: str) -> dict[str, list[dict]]:
+        self.ensure_outfit(actor_id)
+        return normalize_outfit(self.outfits.get(actor_id), self.wardrobe_catalog())
+
+    def visible_outfit(self, actor_id: str) -> str:
+        return visible_outfit_text(self.outfit_of(actor_id))
+
+    def change_at_wardrobe(self, room_id: str, changer_id: str, target_id: str, item_id: str) -> str:
+        room = self.rooms.get(room_id) or {}
+        if not (room.get("wardrobe") or {}).get("enabled"):
+            return "当前房间没有可用的衣柜"
+        if self.occupants.get(changer_id) != room_id or self.occupants.get(target_id) != room_id:
+            return "换装者和目标角色都必须在衣柜所在房间"
+        catalog = self.wardrobe_catalog(room_id)
+        self.ensure_outfit(target_id)
+        outfit = self.outfits[target_id]
+        worn = {item["id"]: item for layers in outfit.values() for item in layers}
+        item = worn.get(item_id) or catalog.get(item_id)
+        if not item:
+            return "衣柜里没有这件衣物"
+        pair_catalog = dict(catalog)
+        pair_catalog.update(worn)
+        error = toggle_worn(self.outfits, target_id, item, pair_catalog)
+        if error:
+            return error
+        self.append_log(room_id, "sys", "系统", ["all"], "sys",
+                        f"{self.name_map.get(target_id, target_id)}在衣柜前换了衣物。")
+        self.save()
+        return ""
+
     def add_room(self, raw: dict, creator_id: str = "user", is_public: bool = False,
                  attach_to: str = "") -> dict:
         data = dict(raw)
@@ -1266,7 +1355,7 @@ class RoomStore:
         self._map_changed()
         return True
 
-    def renovate_room(self, room_id: str, raw: dict) -> dict | None:
+    def renovate_room(self, room_id: str, raw: dict, allow_wardrobe_changes: bool = False) -> dict | None:
         """Apply an AI renovation while retaining identity, ownership and doors."""
         old = self.rooms.get(room_id)
         if not old:
@@ -1275,6 +1364,7 @@ class RoomStore:
         data.update({
             "id": room_id,
             "builtin": old.get("builtin", False),
+            "renovated": True,
             "owner": old.get("owner", ""),
             "is_public": old.get("is_public", False),
             "keys": list(old.get("keys") or []),
@@ -1282,6 +1372,9 @@ class RoomStore:
             "locked_inside": old.get("locked_inside", False),
             "locked_by": old.get("locked_by", ""),
             "locked_reason": old.get("locked_reason", ""),
+            "wardrobe": copy.deepcopy(raw.get("wardrobe")
+                                      if allow_wardrobe_changes and raw.get("wardrobe_supplied")
+                                      else old.get("wardrobe") or {"enabled": False, "items": []}),
         })
         room = normalize_room(data)
         self.rooms[room_id] = room
@@ -2199,6 +2292,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         '  "ambience": "一句话氛围描写(不超过60字)",\n'
         '  "ascii_map": ["第一行", "第二行", ...],\n'
         '  "facilities": [{"token": "[设施名]", "label": "设施名", "action": "piano|bookshelf|desk|board|door|position|timer|contract|knowledge|music|coread|joint|custom", "desc": "简短说明"}],\n'
+        '  "wardrobe": {"enabled": true, "items": [{"id": "stable_id", "name": "衣物名称", "part": "head|face|body|arms|hands|lower_body|feet|external", "coverage": "C|N", "pair": "可选连体衣 id"}]},\n'
         '  "map_note": "用自然语言说明本地图中各个空间、门和相邻房间的连接关系"\n'
         "}\n"
         "要求：\n"
@@ -2206,7 +2300,8 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "2. 所有可点击设施与位置必须用半角方括号包裹，如 [钢琴]、[书架]、[书桌]、[椅子]、[墙边]、[门]。\n"
         "3. 地图底部必须包含 [门]（action 为 door），方便玩家进出房间。\n"
         "4. action 映射：钢琴/乐器用 piano，书架用 bookshelf，书桌用 desk，布告板用 board，门用 door；计时/合约/知识库/音乐/共读/联合行动分别用 timer/contract/knowledge/music/coread/joint；椅子/墙边/沙发/窗台等位置用 position，其他用 custom。\n"
-        "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。"
+        "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。\n"
+        "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。连体衣的成对衣物使用相同 pair、不同 part。"
     )
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
     if old_map:
@@ -2224,7 +2319,10 @@ def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景
     obj["builtin"] = False
     obj.setdefault("theme", fallback_theme)
     obj["id"] = room_id or f"custom_{uuid.uuid4().hex[:8]}"
-    return normalize_room(obj)
+    wardrobe_supplied = isinstance(obj.get("wardrobe"), dict)
+    room = normalize_room(obj)
+    room["wardrobe_supplied"] = wardrobe_supplied
+    return room
 
 
 def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, actor_id: str, actor_name: str,
@@ -2234,7 +2332,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
                             extra_note: str = "", awareness: str = "") -> tuple[str, list[dict]]:
     occ_ids = store.occupants_in(room["id"])
     occ_desc = "、".join(
-        f"{all_names.get(aid, aid)}(id={aid}, 位置={store.position_of(aid)})"
+        f"{all_names.get(aid, aid)}(id={aid}, 位置={store.position_of(aid)}, 可见穿着={store.visible_outfit(aid)})"
         for aid in occ_ids
     )
     hand_desc = "；".join(
@@ -2242,6 +2340,14 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
     )
     part_desc = "、".join(f"{lbl}({req}条)" if req else lbl for _pid, lbl, req in BODY_PARTS)
     map_text = "\n".join(room.get("ascii_map") or [])
+    wardrobe = room.get("wardrobe") or {}
+    wardrobe_items = [item for item in wardrobe.get("items", []) if item.get("id")]
+    wardrobe_desc = (
+        "当前房间衣柜物品（需要为自己穿上或脱下一件时填写 wardrobe_item_id；否则留空）：\n" +
+        "；".join(f"{item['id']}={item['name']}({PART_LABELS[item['part']]},{item['coverage']})"
+                 for item in wardrobe_items)
+        if wardrobe.get("enabled") else "当前房间没有可用衣柜。"
+    )
 
     world_lines = []
     for r in store.room_list():
@@ -2259,6 +2365,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"你的身份：{actor_name}(id={actor_id})\n"
         f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
         f"房间字符画地图：\n{map_text}\n\n"
+        f"{wardrobe_desc}\n\n"
         "【世界房间列表】\n" + "\n".join(world_lines) + "\n\n"
         "【规则】\n"
         "1. 原来的沟通页面代表手机聊天（可以随时私发给任何人）；而这里是面对面的现实房间空间，无法随意屏蔽某人，只能通过音量控制：\n"
@@ -2276,7 +2383,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "9. 若不想被打扰可将 lock_door 设为 true 从内部反锁（false 解锁，null 不变）；分钥匙可填 give_key: {\"room_id\": \"...\", \"to\": \"user\"}；把某人的双手束缚/放开可填 bind_hands（left / right / both / release，默认对象是用户，可加 bind_target 指定）。\n"
         "10. 你会逐渐形成对其他角色的个人印象。根据你亲历或听见的新互动，按需修订 impressions 中对应角色的完整印象；没有新依据就留空，不要猜测，也不要记录对用户的印象。每项键为角色 id，值为不超过 240 字的完整印象；空字符串表示删除过时印象。\n"
         "11. 请严格只输出一个 JSON 对象，保持你原本的人设语气：\n"
-        '{"silent": false, "volume": "normal", "action": "简短动作描写(可为空)", "speech": "你的台词(可为空)", '
+        '{"silent": false, "volume": "normal", "action": "简短动作描写(可为空)", "speech": "你的台词(可为空)", "wardrobe_item_id": null, '
         '"actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
     )
     system = (persona_sys or f"你正在扮演 {actor_name}。") + (memory_block or "") + room_guide
@@ -2408,6 +2515,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
             follow = str(follow).strip()
             if follow not in ("none", "user") and follow not in valid_ids:
                 follow = None
+        wardrobe_item_id = str(obj.get("wardrobe_item_id") or "").strip()[:64] or None
         return {
             "silent": silent,
             "volume": vol,
@@ -2430,6 +2538,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
             "bring_user": bool(obj.get("bring_user", False)),
             "lock_door": lock_door,
             "give_key": give_key,
+            "wardrobe_item_id": wardrobe_item_id,
         }
     return {
         "silent": False,
@@ -2448,6 +2557,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
         "bring_user": False,
         "lock_door": None,
         "give_key": None,
+        "wardrobe_item_id": None,
     }
 
 
@@ -2581,16 +2691,31 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
     impression_text = store.impression_brief(actor_id, all_names)
     impression_block = ("你对其他角色的既有印象（仅供你自己参考）：\n" + impression_text + "\n"
                        if impression_text else "")
+    visible_people = "；".join(
+        f"{all_names.get(aid, aid)}：{store.visible_outfit(aid)}" for aid in store.occupants_in(my_rid))
+    wardrobe_lines = []
+    for room in (my_room,):
+        wardrobe = room.get("wardrobe") or {}
+        if not wardrobe.get("enabled"):
+            continue
+        items = "；".join(
+            f"{item['id']}={item['name']}({PART_LABELS[item['part']]}，{'C' if item['coverage'] == 'C' else 'N'}"
+            f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
+            for item in wardrobe.get("items") or [])
+        wardrobe_lines.append(f"{room['name']}(id={room['id']})：{items or '空衣柜'}")
+    wardrobe_block = "\n衣柜库存（换装仅可在所在房间衣柜进行）：\n" + "\n".join(wardrobe_lines) if wardrobe_lines else ""
     return (
         "[OIT 小屋状态（手机聊天联动）]\n"
         f"你当前在小屋的「{my_room['name']}」(id={my_rid}，位置：{store.position_of(actor_id)}，"
         f"门锁：{'已从内部反锁' if my_room.get('locked_inside') else '未反锁'})；"
         f"用户当前在「{u_room['name']}」(id={u_rid}，位置：{store.position_of('user')})。\n"
         f"{hands_block}"
+        f"你所在房间可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。\n"
         f"{impression_block}"
         f"小屋房间：{'；'.join(rooms_brief)}。"
+        f"{wardrobe_block}"
         f"{recent_block}\n"
-        "你此刻正通过手机与用户聊天；如果需要同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
+        "你此刻正通过手机与用户聊天；如果你当前所在房间有衣柜且角色都在房内，可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在衣柜换装；只可选择衣柜内物品。也可同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
         "牵手或放开（hold_hand）、束缚用户的双手（bind_hands）、对同房间同位置的成员做手部 / 目光动作（actions），或根据你亲历的新互动更新对同房间其他角色的完整印象（impressions；按角色 id 填写，不含自己和用户），可调用 oit_room_action 工具。"
     )
 
@@ -2678,6 +2803,16 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
         if updated:
             results.append(f"已更新对 {updated} 位角色的印象")
 
+    wardrobe = args.get("wardrobe")
+    if isinstance(wardrobe, dict):
+        target_id = str(wardrobe.get("target_id") or actor_id).strip()
+        item_id = str(wardrobe.get("item_id") or "").strip()
+        err = store.change_at_wardrobe(cur_rid, actor_id, target_id, item_id) if item_id else "请指定衣物 id"
+        if err:
+            results.append(f"换装失败：{err}")
+        else:
+            results.append(f"已为 {all_names.get(target_id, target_id)} 换装；当前可见穿着：{store.visible_outfit(target_id)}")
+
     gk_room = str(args.get("give_key_room") or "").strip()
     if gk_room:
         to_id = str(args.get("give_key_to") or "user").strip() or "user"
@@ -2704,5 +2839,6 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
         "position": store.position_of(actor_id),
         "hands": store.hands_brief(actor_id),
         "user_hands": store.hands_brief("user"),
+        "visible_outfit": store.visible_outfit(actor_id),
         "locked_inside": bool(room.get("locked_inside", False)),
     }

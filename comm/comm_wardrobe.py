@@ -1,0 +1,247 @@
+"""Room wardrobe inventories, layered outfits, and observer-safe summaries."""
+
+import copy
+import re
+
+PARTS = (("head", "头部"), ("face", "面部"), ("body", "身体"), ("arms", "手臂"),
+         ("hands", "手部"), ("lower_body", "下半身"), ("feet", "脚部"), ("external", "外部装饰"))
+PART_LABELS = dict(PARTS)
+_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _item(item_id, name, part, coverage="N", pair=""):
+    return {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
+
+
+_DEFAULT_ITEMS = {
+    "user": [
+        _item("user_newsboy_cap", "浅驼色报童帽", "head"),
+        _item("user_round_glasses", "圆形双片眼睛", "face"),
+        _item("user_underwear_top", "浅色内衣上装", "body", "C"),
+        _item("user_white_shirt", "白衬衫", "body", "C"),
+        _item("user_tan_coat", "浅驼色外套", "body"),
+        _item("user_tan_crossbody_bag", "浅驼色斜挎包", "body"),
+        _item("user_red_tie", "红色领带", "body"),
+        _item("user_white_sleeves", "白色护袖", "arms", "C"),
+        _item("user_brown_gloves", "棕色手套", "hands"),
+        _item("user_underwear_bottom", "浅色内裤", "lower_body", "C"),
+        _item("user_tan_shorts", "浅驼色短裤", "lower_body", "C"),
+        _item("user_white_socks", "白色短袜", "feet", "C"),
+        _item("user_brown_leather_shoes", "棕色皮鞋", "feet"),
+    ],
+    "claudia": [
+        _item("claudia_flower_pin", "橘色花朵发饰", "head"),
+        _item("claudia_black_bow", "黑色缎带蝴蝶结", "head"),
+        _item("claudia_underwear_top", "不透内衣上装", "body", "C"),
+        _item("claudia_white_blouse", "白色高领褶边衬衫", "body", "C"),
+        _item("claudia_black_bodice", "黑色束腰马甲", "body"),
+        _item("claudia_dress_body", "Claudia 的连衣裙(身体)", "body", "C", "claudia_dress"),
+        _item("claudia_flower_brooch", "橘色向日葵胸针", "body"),
+        _item("claudia_orange_sash", "橘色垂坠腰饰", "body"),
+        _item("claudia_lace_sleeves", "白色蕾丝袖套", "arms", "C"),
+        _item("claudia_orange_cuffs", "橘黑刺绣袖口", "arms"),
+        _item("claudia_lace_gloves", "白色蕾丝手套", "hands"),
+        _item("claudia_underwear_bottom", "不透内裤", "lower_body", "C"),
+        _item("claudia_petticoat", "白色蓬松衬裙", "lower_body", "C"),
+        _item("claudia_dress_skirt", "Claudia 的连衣裙(下半身)", "lower_body", "C", "claudia_dress"),
+        _item("claudia_orange_black_over_skirt", "橘黑刺绣外裙", "lower_body"),
+        _item("claudia_white_tights", "白色连裤袜", "feet", "C"),
+        _item("claudia_lace_boots", "象牙白系带短靴", "feet"),
+    ],
+    "charlotte": [
+        _item("charlotte_twist_hairpin", "银色缠绕结发饰", "head"),
+        _item("charlotte_underwear_top", "不透内衣上装", "body", "C"),
+        _item("charlotte_lilac_blouse", "淡紫色褶边衬衫", "body", "C"),
+        _item("charlotte_gown_body", "Charlotte 的白紫礼裙(身体)", "body", "C", "charlotte_gown"),
+        _item("charlotte_white_shawl", "象牙白薄披肩", "body"),
+        _item("charlotte_lace_sleeves", "白色蕾丝袖套", "arms", "C"),
+        _item("charlotte_lilac_gloves", "淡紫色长手套", "hands"),
+        _item("charlotte_underwear_bottom", "不透内裤", "lower_body", "C"),
+        _item("charlotte_white_underskirt", "白色蓬松衬裙", "lower_body", "C"),
+        _item("charlotte_gown_skirt", "Charlotte 的白紫礼裙(下半身)", "lower_body", "C", "charlotte_gown"),
+        _item("charlotte_silver_tights", "银白色连裤袜", "feet", "C"),
+        _item("charlotte_lilac_shoes", "淡紫色系带鞋", "feet"),
+        _item("charlotte_dragon_horns", "银白龙角", "external"),
+        _item("charlotte_dragon_tail", "银白龙尾", "external"),
+        _item("charlotte_dragon_wings", "银白龙翼", "external"),
+    ],
+    "gemina": [
+        _item("gemina_star_hairpin", "银色四芒星发卡", "head"),
+        _item("gemina_underwear_top", "不透内衣上装", "body", "C"),
+        _item("gemina_white_blouse", "白色立领上衣", "body", "C"),
+        _item("gemina_dress_body", "Gemina 的蓝紫星纹短上衣", "body", "C"),
+        _item("gemina_star_pendant", "蓝紫星形项链", "body"),
+        _item("gemina_star_top", "深蓝星纹短外套", "body"),
+        _item("gemina_blue_cuffs", "蓝紫拼色袖口", "arms"),
+        _item("gemina_white_gloves", "白色短手套", "hands"),
+        _item("gemina_underwear_bottom", "不透内裤", "lower_body", "C"),
+        _item("gemina_star_underskirt", "深蓝星点衬裙", "lower_body", "C"),
+        _item("gemina_dress_skirt", "Gemina 的蓝紫星纹短裙", "lower_body", "C"),
+        _item("gemina_waist_chain", "金色星形腰链", "lower_body"),
+        _item("gemina_white_socks", "白色及膝袜", "feet", "C"),
+        _item("gemina_blue_boots", "蓝紫色短靴", "feet"),
+        _item("gemina_cat_ears", "蓝紫猫耳", "external"),
+        _item("gemina_cat_tail", "蓝紫猫尾", "external"),
+    ],
+}
+
+_DEFAULT_OUTFITS = {
+    "user": {
+        "head": ["user_newsboy_cap"], "face": ["user_round_glasses"],
+        "body": ["user_underwear_top", "user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"],
+        "lower_body": ["user_underwear_bottom", "user_tan_shorts"],
+        "feet": ["user_white_socks", "user_brown_leather_shoes"],
+    },
+    "Claudia.txt": {
+        "head": ["claudia_flower_pin", "claudia_black_bow"],
+        "body": ["claudia_underwear_top", "claudia_white_blouse", "claudia_dress_body",
+                 "claudia_black_bodice", "claudia_flower_brooch", "claudia_orange_sash"],
+        "arms": ["claudia_lace_sleeves", "claudia_orange_cuffs"],
+        "lower_body": ["claudia_underwear_bottom", "claudia_petticoat", "claudia_dress_skirt",
+                       "claudia_orange_black_over_skirt"],
+        "feet": ["claudia_white_tights", "claudia_lace_boots"],
+    },
+    "Charlotte.txt": {
+        "head": ["charlotte_twist_hairpin"],
+        "body": ["charlotte_underwear_top", "charlotte_lilac_blouse", "charlotte_gown_body", "charlotte_white_shawl"],
+        "arms": ["charlotte_lace_sleeves"], "hands": ["charlotte_lilac_gloves"],
+        "lower_body": ["charlotte_underwear_bottom", "charlotte_white_underskirt", "charlotte_gown_skirt"],
+        "feet": ["charlotte_silver_tights", "charlotte_lilac_shoes"],
+    },
+    "Gemina.txt": {
+        "head": ["gemina_star_hairpin"],
+        "body": ["gemina_underwear_top", "gemina_white_blouse", "gemina_dress_body",
+                 "gemina_star_top", "gemina_star_pendant"],
+        "arms": ["gemina_blue_cuffs"], "hands": ["gemina_white_gloves"],
+        "lower_body": ["gemina_underwear_bottom", "gemina_star_underskirt", "gemina_dress_skirt",
+                       "gemina_waist_chain"],
+        "feet": ["gemina_white_socks", "gemina_blue_boots"],
+    },
+}
+
+
+def default_items(owner_id: str) -> list[dict]:
+    key = "user" if owner_id == "user" else str(owner_id or "").split(".", 1)[0].lower()
+    source = _DEFAULT_ITEMS.get(key, _DEFAULT_ITEMS.get(key.removesuffix(".txt"), []))
+    if not source and key not in _DEFAULT_ITEMS:
+        prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", key or "persona")[:40]
+        source = [
+            _item(f"{prefix}_underwear_top", "不透内衣上装", "body", "C"),
+            _item(f"{prefix}_underwear_bottom", "不透内裤", "lower_body", "C"),
+            _item(f"{prefix}_outer_top", "日常外套", "body"),
+            _item(f"{prefix}_outer_bottom", "日常下装", "lower_body"),
+        ]
+    return copy.deepcopy(source)
+
+
+def _clean_item(raw: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    item_id = str(raw.get("id") or "").strip()
+    name = str(raw.get("name") or "").strip()[:80]
+    part = str(raw.get("part") or "").strip()
+    coverage = str(raw.get("coverage") or "N").strip().upper()
+    pair = str(raw.get("pair") or "").strip()
+    if not _ID.fullmatch(item_id) or not name or part not in PART_LABELS or coverage not in ("C", "N"):
+        return None
+    if any(term in name.casefold() for term in ("内衣", "内裤", "underwear", "bra", "panties")):
+        coverage = "C"
+    if part == "external":
+        coverage = "N"
+    if pair and not _ID.fullmatch(pair):
+        return None
+    return {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
+
+
+def normalize_items(raw_items, owner_id: str = "") -> list[dict]:
+    source = raw_items if isinstance(raw_items, list) else default_items(owner_id)
+    items, seen = [], set()
+    for raw in source[:300]:
+        item = _clean_item(raw)
+        if item and item["id"] not in seen:
+            seen.add(item["id"])
+            items.append(item)
+    pairs = {}
+    for item in items:
+        if item["pair"]:
+            pairs.setdefault(item["pair"], []).append(item)
+    invalid_pairs = {pair for pair, entries in pairs.items()
+                     if len(entries) != 2 or entries[0]["part"] == entries[1]["part"]}
+    return [item for item in items if not item["pair"] or item["pair"] not in invalid_pairs]
+
+
+def default_outfit(actor_id: str, item_catalog: dict[str, dict]) -> dict[str, list[dict]]:
+    key = actor_id
+    result = {}
+    if key in _DEFAULT_OUTFITS:
+        for part, item_ids in _DEFAULT_OUTFITS[key].items():
+            result[part] = [copy.deepcopy(item_catalog[item_id]) for item_id in item_ids if item_id in item_catalog]
+        return result
+    return {"body": [copy.deepcopy(item) for item in item_catalog.values()
+                      if item["part"] == "body" and item["coverage"] == "C"][:1],
+            "lower_body": [copy.deepcopy(item) for item in item_catalog.values()
+                           if item["part"] == "lower_body" and item["coverage"] == "C"][:1]}
+
+
+def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list[dict]]:
+    result = {part: [] for part, _label in PARTS}
+    if not isinstance(raw, dict):
+        return result
+    for part, _label in PARTS:
+        entries = raw.get(part)
+        if not isinstance(entries, list):
+            continue
+        for value in entries[:80]:
+            item = _clean_item(value) if isinstance(value, dict) else item_catalog.get(str(value))
+            if item and item["part"] == part and not any(old["id"] == item["id"] for old in result[part]):
+                result[part].append(copy.deepcopy(item))
+    return result
+
+
+def visible_items(outfit: dict) -> dict[str, list[dict]]:
+    visible = {}
+    for part, layers in (outfit or {}).items():
+        items = [item for item in layers if item.get("coverage") == "N"]
+        covered = [item for item in layers if item.get("coverage") == "C"]
+        if covered:
+            items.append(covered[-1])
+        if items:
+            visible[part] = items
+    return visible
+
+
+def visible_outfit_text(outfit: dict) -> str:
+    visible = visible_items(outfit)
+    rows = [f"{PART_LABELS.get(part, part)}：{'、'.join(item['name'] for item in items)}"
+            for part, _label in PARTS if (items := visible.get(part))]
+    return "；".join(rows) or "无可见衣物"
+
+
+def toggle_worn(outfits: dict, target_id: str, item: dict, item_catalog: dict[str, dict]) -> str:
+    outfit = normalize_outfit(outfits.get(target_id), item_catalog)
+    item = _clean_item(item)
+    if not item:
+        return "衣物数据无效"
+    paired_items = [(item["part"], item)]
+    if item["pair"]:
+        partner = next((candidate for candidate in item_catalog.values()
+                        if candidate.get("pair") == item["pair"] and candidate.get("part") != item["part"]), None)
+        if not partner:
+            return "连体衣缺少另一部位的配套衣物"
+        paired_items.append((partner["part"], partner))
+    is_worn = any(any(old["id"] == entry["id"] for old in outfit[part]) for part, entry in paired_items)
+    for part, entry in paired_items:
+        if is_worn:
+            outfit[part] = [old for old in outfit[part] if old["id"] != entry["id"]]
+        elif not any(old["id"] == entry["id"] for old in outfit[part]):
+            outfit[part].append(copy.deepcopy(entry))
+    for part in ("body", "lower_body"):
+        if not any(old.get("coverage") == "C" for old in outfit[part]):
+            return f"{PART_LABELS[part]}至少需要一件遮盖性衣物"
+    for part, other_part in (("body", "lower_body"), ("lower_body", "body")):
+        pairs = {old.get("pair") for old in outfit[part] if old.get("pair")}
+        other_pairs = {old.get("pair") for old in outfit[other_part] if old.get("pair")}
+        if pairs != other_pairs:
+            return "连体衣的身体与下半身必须成对穿着"
+    outfits[target_id] = outfit
+    return ""

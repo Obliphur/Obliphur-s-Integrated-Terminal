@@ -556,9 +556,9 @@ _ROOM_HTML = r"""<!DOCTYPE html>
       <div class="pending-list" id="pendingList"></div>
       <div class="vol-bar">
         <span class="dim-tip">音量：</span>
-        <label><input type="radio" name="vol" value="normal" checked /> 正常音量</label>
-        <label><input type="radio" name="vol" value="whisper" /> 轻语</label>
-        <label><input type="radio" name="vol" value="shout" /> 大声呼喊</label>
+        <label><input type="radio" name="vol" value="normal" checked disabled /> 正常音量</label>
+        <label><input type="radio" name="vol" value="whisper" disabled /> 轻语</label>
+        <label><input type="radio" name="vol" value="shout" disabled /> 大声呼喊</label>
         <div class="vol-hint" id="volHint"></div>
       </div>
       <div class="inp-row">
@@ -612,6 +612,13 @@ function showToast(msg, warn = false) {
     el.style.transition = "opacity .2s";
     setTimeout(() => el.remove(), 220);
   }, 2400);
+}
+
+function updateVolumeAvailability() {
+  const hasDraftSpeech = document.getElementById("entry").value.trim().length > 0;
+  document.querySelectorAll('input[name="vol"]').forEach(rad => {
+    rad.disabled = !hasDraftSpeech;
+  });
 }
 
 async function fetchState() {
@@ -695,6 +702,7 @@ function applyState(st) {
   document.getElementById("volHint").textContent = st.vol_hint || "";
   const volRadios = document.querySelectorAll('input[name="vol"]');
   volRadios.forEach(rad => { rad.checked = (rad.value === st.volume); });
+  updateVolumeAvailability();
 }
 
 function renderMap(text, hotspots) {
@@ -753,6 +761,7 @@ function renderOccupants(occupants) {
     const el = document.createElement("div");
     el.className = "chip " + (occ.is_me ? "me" : "npc");
     el.textContent = occ.chip_text;
+    if (occ.visible_outfit) el.title = "可见穿着：" + occ.visible_outfit;
     if (!occ.is_me) {
       el.addEventListener("click", () => openActorModal(occ.id, occ.name));
     }
@@ -954,6 +963,92 @@ document.getElementById("modalMask").addEventListener("click", (e) => {
   if (e.target.id === "modalMask") closeModal();
 });
 
+function openWardrobeModal() {
+  if (!STATE || !STATE.wardrobe || !STATE.wardrobe.enabled) {
+    showToast("当前房间没有可用的衣柜。", true);
+    return;
+  }
+  const data = STATE.wardrobe;
+  const labels = data.labels || {};
+  let actorId = (data.actors || []).find(x => x.id === "user")?.id || (data.actors || [])[0]?.id || "user";
+  let partId = "body";
+  let itemBox = null;
+  let visibleBox = null;
+  const renderItems = () => {
+    itemBox.innerHTML = "";
+    const actor = (STATE.wardrobe.actors || []).find(x => x.id === actorId);
+    if (!actor) return;
+    const worn = (actor.outfit || {})[partId] || [];
+    const byId = new Map();
+    for (const item of STATE.wardrobe.items || []) if (item.part === partId) byId.set(item.id, item);
+    for (const item of worn) byId.set(item.id, item);
+    if (!byId.size) {
+      const empty = document.createElement("div");
+      empty.className = "dim-tip";
+      empty.textContent = labels.empty || "该部位暂无衣物。";
+      itemBox.appendChild(empty);
+    }
+    for (const item of byId.values()) {
+      const isWorn = worn.some(current => current.id === item.id);
+      const button = document.createElement("button");
+      button.className = "btn" + (isWorn ? " btn-accent" : "");
+      button.style.cssText = "width:100%;text-align:left;white-space:normal;";
+      button.textContent = `${isWorn ? "✓ " : ""}${item.name} [${item.coverage === "C" ? (labels.c || "遮盖性 C") : (labels.n || "非遮盖性 N")}]${isWorn ? " · " + (labels.worn || "当前穿着") : ""}`;
+      button.addEventListener("click", async () => {
+        const result = await doAction({ type: "wardrobe_toggle", actor_id: actorId, item_id: item.id });
+        if (result.ok) renderItems();
+      });
+      itemBox.appendChild(button);
+    }
+    visibleBox.textContent = (labels.visible || "观察者可见：") + actor.visible;
+  };
+  openModal(labels.title || "衣柜换装", (body) => {
+    const actorLabel = document.createElement("div");
+    actorLabel.className = "field-label";
+    actorLabel.textContent = labels.actor || "选择角色：";
+    const actorSelect = document.createElement("select");
+    actorSelect.className = "select";
+    for (const actor of data.actors || []) {
+      const option = document.createElement("option");
+      option.value = actor.id; option.textContent = actor.name;
+      actorSelect.appendChild(option);
+    }
+    actorSelect.value = actorId;
+    actorSelect.addEventListener("change", () => { actorId = actorSelect.value; renderItems(); });
+    body.append(actorLabel, actorSelect);
+    const partLabel = document.createElement("div");
+    partLabel.className = "field-label";
+    partLabel.textContent = labels.part || "选择部位：";
+    body.appendChild(partLabel);
+    const parts = document.createElement("div");
+    parts.className = "part-table";
+    for (const part of data.parts || []) {
+      const button = document.createElement("button");
+      button.className = "btn" + (part.id === partId ? " btn-accent" : "");
+      button.textContent = part.label;
+      button.addEventListener("click", () => {
+        partId = part.id;
+        parts.querySelectorAll("button").forEach(x => x.classList.remove("btn-accent"));
+        button.classList.add("btn-accent");
+        renderItems();
+      });
+      parts.appendChild(button);
+    }
+    body.appendChild(parts);
+    const order = document.createElement("div");
+    order.className = "dim-tip";
+    order.textContent = labels.order || "按顺序点击衣物；先点击的穿在里面。";
+    body.appendChild(order);
+    itemBox = document.createElement("div");
+    itemBox.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    body.appendChild(itemBox);
+    visibleBox = document.createElement("div");
+    visibleBox.className = "dim-tip";
+    body.appendChild(visibleBox);
+    renderItems();
+  }, [{ label: "关闭", onClick: closeModal }]);
+}
+
 /* 地图热点交互（事件委托） */
 const mapBox = document.getElementById("mapBox");
 mapBox.addEventListener("mouseover", (e) => {
@@ -987,7 +1082,9 @@ mapBox.addEventListener("click", (e) => {
     label: `🚶 移动到「${hs.label}」`,
     onClick: () => doAction({ type: "move_position", label: hs.label, hs }),
   };
-  if (act === "piano") {
+  if (act === "wardrobe") {
+    openWardrobeModal();
+  } else if (act === "piano") {
     openMenu(e.clientX, e.clientY, [
       moveOpt,
       { label: "🎹 打开音乐演奏", onClick: () => doAction({ type: "open_music" }) },
@@ -1061,9 +1158,9 @@ async function openActorModal(actorId, actorName) {
   let activeHand = (!samePos ? "" : (!leftBound ? "left" : (!rightBound ? "right" : "")));
   let gazeChecked = false;
   const handPart = { left: "", right: "" };
+  const actionTextFields = {};
   let customPartInput = null;
   let secretCheck = null;
-  let textArea = null;
 
   openModal(`与 ${actorName} 互动`, (body) => {
     const top = document.createElement("div");
@@ -1199,12 +1296,24 @@ async function openActorModal(actorId, actorName) {
         r.row.className = "part-row" + (r.disabled ? " disabled" : "") + (anyChecked ? " checked" : "");
       }
       const cVal = customPartInput ? customPartInput.value.trim() : "";
-      const lTxt = (activeHand === "left" && cVal) ? cVal : (handPart.left || "未选");
-      const rTxt = (activeHand === "right" && cVal) ? cVal : (handPart.right || "未选");
+      const leftPart = (activeHand === "left" && cVal) ? cVal : handPart.left;
+      const rightPart = (activeHand === "right" && cVal) ? cVal : handPart.right;
+      const lTxt = leftPart || "未选";
+      const rTxt = rightPart || "未选";
       summaryEl.innerHTML =
         `<span>目光：<b>${gazeChecked ? "目光注视" : "未选"}</b></span>` +
         `<span>左手：<b>${lTxt}</b></span>` +
         `<span>右手：<b>${rTxt}</b></span>`;
+      const selected = {
+        gaze: gazeChecked,
+        left: !!leftPart && !leftBound,
+        right: !!rightPart && !rightBound,
+      };
+      for (const channel of ["gaze", "left", "right"]) {
+        if (actionTextFields[channel]) {
+          actionTextFields[channel].container.style.display = selected[channel] ? "" : "none";
+        }
+      }
     };
 
     // 部位多选表格
@@ -1245,7 +1354,6 @@ async function openActorModal(actorId, actorName) {
     customPartInput.addEventListener("input", syncTable);
     cRow.append(cLbl, customPartInput);
     body.appendChild(cRow);
-    syncTable();
 
     const secLbl = document.createElement("label");
     secLbl.className = "radio-opt";
@@ -1255,33 +1363,52 @@ async function openActorModal(actorId, actorName) {
     secLbl.append(secretCheck, document.createTextNode(`隐秘进行（仅你与 ${actorName} 知晓，房间内其他人看不见）`));
     body.appendChild(secLbl);
 
-    const tLbl = document.createElement("div");
-    tLbl.className = "field-label";
-    tLbl.textContent = "输入具体互动文本（可留空）：";
-    textArea = document.createElement("textarea");
-    textArea.className = "textarea";
-    textArea.placeholder = "可留空，直接按所选部位互动…";
-    body.append(tLbl, textArea);
-    setTimeout(() => textArea.focus(), 30);
+    const textFieldsBox = document.createElement("div");
+    textFieldsBox.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+    const textLabels = STATE.action_text_labels || {
+      gaze: "目光附加发言：", left: "左手附加发言：", right: "右手附加发言：",
+    };
+    for (const channel of ["gaze", "left", "right"]) {
+      const container = document.createElement("div");
+      container.style.display = "none";
+      const label = document.createElement("div");
+      label.className = "field-label";
+      label.textContent = textLabels[channel];
+      const input = document.createElement("textarea");
+      input.className = "textarea";
+      actionTextFields[channel] = { container, input };
+      container.append(label, input);
+      textFieldsBox.appendChild(container);
+    }
+    body.appendChild(textFieldsBox);
+    syncTable();
   }, [
     { label: "取消", onClick: closeModal },
     {
       label: "加入待发动作", accent: true,
       onClick: async () => {
-        const text = textArea.value.trim();
         const secret = !!secretCheck.checked;
         const cVal = (info.custom_ok && customPartInput.value.trim()) ? customPartInput.value.trim() : "";
         const leftPart = (activeHand === "left" && cVal) ? cVal : handPart.left;
         const rightPart = (activeHand === "right" && cVal) ? cVal : handPart.right;
         const actions = [];
         if (gazeChecked) {
-          actions.push({ hand: "gaze", target_id: actorId, target_name: actorName, part: "目光注视", text, secret });
+          actions.push({
+            hand: "gaze", target_id: actorId, target_name: actorName,
+            part: "目光注视", text: actionTextFields.gaze.input.value.trim(), secret,
+          });
         }
         if (leftPart && !leftBound) {
-          actions.push({ hand: "left", target_id: actorId, target_name: actorName, part: leftPart, text, secret });
+          actions.push({
+            hand: "left", target_id: actorId, target_name: actorName,
+            part: leftPart, text: actionTextFields.left.input.value.trim(), secret,
+          });
         }
         if (rightPart && !rightBound) {
-          actions.push({ hand: "right", target_id: actorId, target_name: actorName, part: rightPart, text, secret });
+          actions.push({
+            hand: "right", target_id: actorId, target_name: actorName,
+            part: rightPart, text: actionTextFields.right.input.value.trim(), secret,
+          });
         }
         if (!actions.length) {
           showToast("请至少勾选一项互动（目光 / 左手 / 右手）。", true);
@@ -1302,7 +1429,7 @@ function openFacilityModal(hs) {
   const rightBound = handBusy(hands.right.state);
   const checkedHands = { left: !leftBound, right: false };
   if (leftBound && !rightBound) checkedHands.right = true;
-  let textArea = null;
+  const actionTextFields = {};
 
   openModal(`互动设施：${hs.label}`, (body) => {
     if (hs.desc) {
@@ -1334,6 +1461,7 @@ function openFacilityModal(hs) {
       inp.addEventListener("change", () => {
         checkedHands[ch.id] = inp.checked;
         row.className = "part-row" + (ch.disabled ? " disabled" : "") + (inp.checked ? " checked" : "");
+        updateActionTextVisibility();
       });
       left.append(inp, document.createTextNode(ch.label));
       row.appendChild(left);
@@ -1341,17 +1469,36 @@ function openFacilityModal(hs) {
     }
     body.appendChild(grid);
 
-    textArea = document.createElement("textarea");
-    textArea.className = "textarea";
-    textArea.placeholder = "输入互动动作（可留空）…";
-    body.appendChild(textArea);
-    setTimeout(() => textArea.focus(), 30);
+    const updateActionTextVisibility = () => {
+      for (const side of ["left", "right"]) {
+        if (actionTextFields[side]) {
+          actionTextFields[side].container.style.display = checkedHands[side] ? "" : "none";
+        }
+      }
+    };
+    const textFieldsBox = document.createElement("div");
+    textFieldsBox.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+    const textLabels = STATE.action_text_labels || {
+      left: "左手附加发言：", right: "右手附加发言：",
+    };
+    for (const side of ["left", "right"]) {
+      const container = document.createElement("div");
+      const label = document.createElement("div");
+      label.className = "field-label";
+      label.textContent = textLabels[side];
+      const input = document.createElement("textarea");
+      input.className = "textarea";
+      actionTextFields[side] = { container, input };
+      container.append(label, input);
+      textFieldsBox.appendChild(container);
+    }
+    body.appendChild(textFieldsBox);
+    updateActionTextVisibility();
   }, [
     { label: "取消", onClick: closeModal },
     {
       label: "加入待发动作", accent: true, disabled: leftBound && rightBound,
       onClick: async () => {
-        const text = textArea.value.trim();
         const actions = [];
         for (const side of ["left", "right"]) {
           if (checkedHands[side] && !handBusy(hands[side].state)) {
@@ -1360,7 +1507,7 @@ function openFacilityModal(hs) {
               target_id: hs.id,
               target_name: hs.label,
               part: "设施",
-              text,
+              text: actionTextFields[side].input.value.trim(),
               secret: false,
               is_facility: true,
             });
@@ -1552,15 +1699,20 @@ document.getElementById("rightHand").addEventListener("click", () => {
 });
 document.querySelectorAll('input[name="vol"]').forEach(rad => {
   rad.addEventListener("change", () => {
-    if (rad.checked) doAction({ type: "set_volume", volume: rad.value });
+    if (rad.checked && !rad.disabled) {
+      const draftText = document.getElementById("entry").value;
+      doAction({ type: "set_volume", volume: rad.value, draft_text: draftText });
+    }
   });
 });
 
+document.getElementById("entry").addEventListener("input", updateVolumeAvailability);
 async function sendNow() {
   const el = document.getElementById("entry");
   const text = el.value.trim();
   if (!text && (!STATE || !STATE.pending_actions.length)) return;
   el.value = "";
+  updateVolumeAvailability();
   await doAction({ type: "send", text });
 }
 document.getElementById("btnSend").addEventListener("click", sendNow);

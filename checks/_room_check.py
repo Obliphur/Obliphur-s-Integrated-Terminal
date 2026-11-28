@@ -29,6 +29,7 @@ from comm.comm_room import (
     render_room_map,
     summon_targets,
 )
+from comm.comm_wardrobe import visible_items
 from pages.room_page import RoomPage
 
 
@@ -39,6 +40,15 @@ def main():
         assert {"my_home", "lounge"} <= set(store.rooms)
         assert "partner_home" not in store.rooms, "不应再存在模糊的通用 partner_home"
         assert store.current_room_id() == "my_home"
+        assert store.rooms["my_home"]["wardrobe"]["enabled"]
+        assert store.outfit_of("user")["body"]
+        assert [item["id"] for item in store.outfit_of("user")["body"]] == [
+            "user_underwear_top", "user_white_shirt", "user_tan_coat",
+            "user_tan_crossbody_bag", "user_red_tie",
+        ]
+        user_visible = {item["id"] for item in visible_items(store.outfit_of("user"))["body"]}
+        assert {"user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"} <= user_visible
+        assert "user_underwear_top" not in user_visible
 
         store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
         c_rid = persona_room_id("Claudia.txt")
@@ -47,6 +57,12 @@ def main():
         assert store.occupants["Claudia.txt"] == c_rid, "人设默认应在自己房间，而非我的房间"
         assert store.occupants["Gemina.txt"] == g_rid
         assert store.occupants["user"] == "my_home"
+        assert store.rooms[c_rid]["wardrobe"]["enabled"]
+        assert {item["pair"] for item in store.rooms[c_rid]["wardrobe"]["items"] if item["pair"]} == {"claudia_dress"}
+        assert {item["pair"] for item in store.outfit_of("Claudia.txt")["body"] if item["pair"]} == {"claudia_dress"}
+        assert any(item["id"] == "gemina_cat_ears" and item["part"] == "external"
+                   for item in store.rooms[g_rid]["wardrobe"]["items"])
+        assert not store.outfit_of("Gemina.txt")["external"]
 
         # 新建人设自动建房
         store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina"), ("NewOne.txt", "NewOne")])
@@ -66,6 +82,36 @@ def main():
         assert store.enter_room("user", c_rid, "我") != "", "门从内部反锁后，即使有钥匙也不能进入"
         assert store.set_room_lock(c_rid, "Claudia.txt", False, "Claudia") == ""
         assert store.enter_room("user", c_rid, "我") == "", "解除反锁后凭钥匙可以进入"
+        assert store.change_at_wardrobe(c_rid, "user", "Claudia.txt", "claudia_dress_body") == ""
+        assert not any(item.get("pair") == "claudia_dress"
+                       for part in ("body", "lower_body") for item in store.outfit_of("Claudia.txt")[part])
+        assert store.change_at_wardrobe(c_rid, "Claudia.txt", "Claudia.txt", "claudia_dress_body") == ""
+        assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_black_bodice") == ""
+        assert any(item["id"] == "claudia_black_bodice" for item in store.outfit_of("user")["body"])
+        assert store.change_at_wardrobe(c_rid, "user", "Gemina.txt", "user_newsboy_cap")
+
+        assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
+        assert "至少需要一件遮盖性衣物" in store.change_at_wardrobe(
+            c_rid, "user", "user", "user_underwear_top")
+        assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
+
+        closet_store = RoomStore(os.path.join(tmp, "wardrobe_renovation"))
+        closet_store.sync_personas([("Claudia.txt", "Claudia")])
+        closet_id = persona_room_id("Claudia.txt")
+        closet_before = closet_store.rooms[closet_id]["wardrobe"]
+        changed_wardrobe = {"enabled": True, "items": [{
+            "id": "renovated_hat", "name": "装修后的帽子", "part": "head", "coverage": "N",
+        }]}
+        closet_store.renovate_room(closet_id, {
+            "wardrobe": changed_wardrobe, "wardrobe_supplied": True,
+            "ascii_map": closet_store.rooms[closet_id]["ascii_map"],
+        })
+        assert closet_store.rooms[closet_id]["wardrobe"] == closet_before
+        closet_store.renovate_room(closet_id, {
+            "wardrobe": changed_wardrobe, "wardrobe_supplied": True,
+            "ascii_map": closet_store.rooms[closet_id]["ascii_map"],
+        }, allow_wardrobe_changes=True)
+        assert [item["id"] for item in closet_store.rooms[closet_id]["wardrobe"]["items"]] == ["renovated_hat"]
 
         # 角色自主移动到公共客厅
         assert store.enter_room("Gemina.txt", "lounge", "Gemina") == ""
@@ -87,7 +133,7 @@ def main():
         widths = {display_width(line) for line in text.splitlines()}
         assert len(widths) == 1, f"字符画各行显示宽度必须完全一致，实际: {widths}"
         assert "[钢琴]" in text and "[书架]" in text and "[椅子]" in text and "[墙边]" in text and "[@Claudia]" in text
-        assert {"piano", "bookshelf", "desk", "door", "position"} <= {h["action"] for h in hotspots if h["kind"] == "facility"}
+        assert {"piano", "bookshelf", "desk", "door", "position", "wardrobe"} <= {h["action"] for h in hotspots if h["kind"] == "facility"}
 
         assert store.move_position("user", "墙边", "Madam Chen") is True
         wall_labels = [lbl for _id, lbl, _req in position_interactions_for(store.position_of("user"), "房间中央")]
@@ -139,6 +185,7 @@ def main():
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "目光注视", "", msg_count=0) == "", "动作互动内容允许留空"
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "目光注视", "安静地看着她", msg_count=0) == ""
         assert [a["hand"] for a in store.pending_of("user")] == ["left", "right", "gaze"], "左手、右手、目光注视应各自独立并可同时共存"
+        assert [a["text"] for a in store.pending_of("user")] == ["轻轻拍了拍", "拉一下", "安静地看着她"], "各动作应独立保存附加发言"
         assert store.queue_hand_action("user", "both", "Claudia.txt", "Claudia", "肩膀", "双手", msg_count=30) != "", "已移除双手选项"
 
         # 握住状态的手仍可脱离当前动作作出新动作
@@ -203,6 +250,7 @@ def main():
         g_phone_note = phone_room_status_note(store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
         assert "只在墙边轻语的秘密" in c_phone_note and "大家都能听见" in c_phone_note
         assert "只在墙边轻语的秘密" not in g_phone_note and "大家都能听见" in g_phone_note
+        assert "你所在房间可见角色穿着" in c_phone_note and "衣柜库存" in c_phone_note
         sys_p, turn_msgs = build_actor_turn_prompt(
             "你是 Claudia。", store, store.rooms[c_rid], "Claudia.txt", "Claudia",
             {"user": "我", "Claudia.txt": "Claudia"}, store.visible_logs_for("Claudia.txt", c_rid),
@@ -250,6 +298,8 @@ def main():
             {"user", "Claudia.txt"}, set(store.rooms.keys()),
         )
         assert parsed["silent"] is False and parsed["volume"] == "whisper" and parsed["move_to"] == "lounge"
+        wardrobe_parsed = parse_actor_reply('{"wardrobe_item_id":"claudia_orange_cuffs"}', {"Claudia.txt"})
+        assert wardrobe_parsed["wardrobe_item_id"] == "claudia_orange_cuffs"
         hold_parsed = parse_actor_reply('{"hold_hand":"right"}', {"user", "Claudia.txt"})
         assert hold_parsed["hold_hand"] == "right", "模型牵手意图应保留左右手选择"
         assert parse_actor_reply('{"hold_hand":"invalid"}', {"user"})["hold_hand"] is None
@@ -278,8 +328,19 @@ def main():
                                         {"Claudia.txt", "Gemina.txt", "user"}) == 0
         reloaded = RoomStore(tmp)
         assert reloaded.impressions["Claudia.txt"]["Gemina.txt"] == "起初谨慎，如今愿意主动分享想法。"
+        assert any(item["id"] == "claudia_white_blouse"
+                   for item in reloaded.outfit_of("user")["body"])
         tool_store = RoomStore(os.path.join(tmp, "impression_tool"))
         tool_store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
+        assert tool_store.enter_room("user", persona_room_id("Claudia.txt"), "我", force=True) == ""
+        wardrobe_result = execute_room_tool(
+            tool_store, "Claudia.txt", "Claudia",
+            {"wardrobe": {"target_id": "user", "item_id": "claudia_black_bodice"}},
+            {"Claudia.txt": "Claudia", "Gemina.txt": "Gemina", "user": "我"},
+        )
+        assert any("已为 我 换装" in result for result in wardrobe_result["results"])
+        assert any(item["id"] == "claudia_black_bodice"
+                   for item in tool_store.outfit_of("user")["body"])
         for aid, title in (("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")):
             assert tool_store.enter_room(aid, "lounge", title, force=True) == ""
         tool_result = execute_room_tool(
@@ -512,6 +573,29 @@ def main():
             page.pack(fill="both", expand=True)
             root.update_idletasks()
             assert not hasattr(page, "btn_lock"), "反锁房门已移入 [门] 菜单，不应占顶栏按钮"
+            if page._use_webview:
+                from pages.room_web import _ROOM_HTML
+                assert 'name="vol" value="normal" checked disabled' in _ROOM_HTML
+                assert 'name="vol" value="whisper" disabled' in _ROOM_HTML
+                assert 'name="vol" value="shout" disabled' in _ROOM_HTML
+                assert "rad.disabled = !hasDraftSpeech;" in _ROOM_HTML, "网页音量选项应跟随发言内容启用"
+                assert 'document.getElementById("entry").addEventListener("input", updateVolumeAvailability);' in _ROOM_HTML
+                assert "text: actionTextFields.gaze.input.value.trim()" in _ROOM_HTML
+                assert "text: actionTextFields.left.input.value.trim()" in _ROOM_HTML
+                assert "text: actionTextFields.right.input.value.trim()" in _ROOM_HTML
+                assert "text: actionTextFields[side].input.value.trim()" in _ROOM_HTML
+            else:
+                assert all(radio.instate(["disabled"]) for radio in page._volume_radios), "空白发言不能选音量"
+                page.entry.insert("1.0", "准备说一句话")
+                root.update()
+                assert all(radio.instate(["!disabled"]) for radio in page._volume_radios), "有发言内容时可选音量"
+                page.entry.delete("1.0", "end")
+                root.update()
+                assert all(radio.instate(["disabled"]) for radio in page._volume_radios), "清空发言后应禁用音量"
+            unchanged_volume = page._handle_web_action({
+                "type": "set_volume", "volume": "shout", "draft_text": "  "
+            })
+            assert unchanged_volume["state"]["volume"] == "normal", "没有发言内容时服务端应忽略音量变更"
             st_web = page._build_web_state()
             assert set(st_web["hands"]) == {"left", "right"} and "label" in st_web["hands"]["left"]
             assert st_web["clear_logs_label"] and st_web["clear_logs_confirm"]
@@ -557,7 +641,9 @@ def main():
                             res_box["state"] = json.loads(r.read().decode("utf-8"))
                         req = urllib.request.Request(
                             f"{base}api/action?token={tok}",
-                            data=json.dumps({"type": "set_volume", "volume": "whisper"}).encode("utf-8"),
+                            data=json.dumps({
+                                "type": "set_volume", "volume": "whisper", "draft_text": "我想轻声说"
+                            }).encode("utf-8"),
                             headers={"Content-Type": "application/json"},
                             method="POST",
                         )

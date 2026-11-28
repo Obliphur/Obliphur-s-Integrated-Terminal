@@ -12,6 +12,7 @@ import ai_assist
 import config
 import toast
 from comm.comm_persona import room_personas, persona_system, persona_title
+from comm.comm_wardrobe import PARTS
 from comm.comm_room import (
     ACTION_CHANNEL_LABELS,
     ATTENTION_SUMMON,
@@ -375,6 +376,7 @@ class RoomPage(tk.Frame):
                 "name": name,
                 "is_me": is_me,
                 "hands": self.store.hands_brief(aid),
+                "visible_outfit": self.store.visible_outfit(aid),
                 "chip_text": f"@{name}" + (" [我]" if is_me else "") + suffix,
             })
 
@@ -459,6 +461,19 @@ class RoomPage(tk.Frame):
                 "ambience": room.get("ambience") or "",
                 "locked_inside": bool(room.get("locked_inside")),
             },
+            "wardrobe": {
+                "enabled": bool((room.get("wardrobe") or {}).get("enabled")),
+                "items": (room.get("wardrobe") or {}).get("items") or [],
+                "parts": [{"id": part, "label": tr(label)} for part, label in PARTS],
+                "actors": [{"id": aid, "name": names.get(aid, aid), "outfit": self.store.outfit_of(aid),
+                            "visible": self.store.visible_outfit(aid)} for aid in occ_ids],
+                "labels": {
+                    "title": tr("衣柜换装"), "actor": tr("选择角色："), "part": tr("选择部位："),
+                    "order": tr("按顺序点击衣物；先点击的穿在里面。"), "worn": tr("当前穿着"),
+                    "c": tr("遮盖性 C"), "n": tr("非遮盖性 N"), "visible": tr("观察者可见："),
+                    "empty": tr("该部位暂无衣物。"),
+                },
+            },
             "lock_tag": lock_tag,
             "rooms": rooms_ui,
             "shareable_rooms": shareable_rooms,
@@ -479,6 +494,11 @@ class RoomPage(tk.Frame):
             "clear_logs_done": tr("小屋聊天记录已清空。"),
             "volume": vol,
             "vol_hint": vol_hint,
+            "action_text_labels": {
+                "gaze": tr("目光附加发言："),
+                "left": tr("左手附加发言："),
+                "right": tr("右手附加发言："),
+            },
             "npc_on": npc_on,
             "auto_status_text": auto_status_text,
             "busy_text": busy_text,
@@ -523,6 +543,15 @@ class RoomPage(tk.Frame):
             if err:
                 return {"ok": False, "toast": err, "warn": True, "state": st}
             return {"ok": True, "state": st}
+        if atype == "wardrobe_toggle":
+            actor_id = str(body.get("actor_id") or "user").strip()
+            item_id = str(body.get("item_id") or "").strip()
+            err = self.store.change_at_wardrobe(self.store.current_room_id(), "user", actor_id, item_id)
+            if not err:
+                self._notify_room_action_change()
+            self.refresh()
+            return {"ok": not bool(err), "toast": tr(err) if err else tr("已更新穿着。"),
+                    "warn": bool(err), "state": self._build_web_state()}
         if atype == "delete_room":
             rid = str(body.get("room_id") or "")
             done = self.store.delete_room(rid, "user")
@@ -651,7 +680,8 @@ class RoomPage(tk.Frame):
             return {"ok": True, "state": self._build_web_state()}
         if atype == "set_volume":
             vol = str(body.get("volume") or "normal")
-            if vol in VOLUMES:
+            draft_text = str(body.get("draft_text") or "").strip()
+            if vol in VOLUMES and draft_text:
                 self._var_volume.set(vol)
             return {"ok": True, "state": self._build_web_state()}
         if atype == "send":
@@ -814,12 +844,18 @@ class RoomPage(tk.Frame):
         vol_bar.pack(fill="x", padx=12, pady=(2, 4))
         tk.Label(vol_bar, text=tr("音量："), bg=card, fg=COLORS["text_dim"],
                  font=config.font("small")).pack(side="left")
-        ttk.Radiobutton(vol_bar, text=tr("正常音量"), value="normal", variable=self._var_volume,
-                        command=self._update_volume_hint).pack(side="left", padx=(2, 8))
-        ttk.Radiobutton(vol_bar, text=tr("轻语"), value="whisper", variable=self._var_volume,
-                        command=self._update_volume_hint).pack(side="left", padx=(0, 8))
-        ttk.Radiobutton(vol_bar, text=tr("大声呼喊"), value="shout", variable=self._var_volume,
-                        command=self._update_volume_hint).pack(side="left", padx=(0, 8))
+        self._volume_radios = []
+        for label_text, volume_value, padding in (
+            (tr("正常音量"), "normal", (2, 8)),
+            (tr("轻语"), "whisper", (0, 8)),
+            (tr("大声呼喊"), "shout", (0, 8)),
+        ):
+            radio = ttk.Radiobutton(
+                vol_bar, text=label_text, value=volume_value, variable=self._var_volume,
+                command=self._update_volume_hint,
+            )
+            radio.pack(side="left", padx=padding)
+            self._volume_radios.append(radio)
         self.lbl_vol_hint = tk.Label(vol_bar, text="", bg=card, fg=COLORS["text_dim"],
                                      font=config.font("small"), anchor="w")
         self.lbl_vol_hint.pack(side="left", fill="x", expand=True)
@@ -833,6 +869,9 @@ class RoomPage(tk.Frame):
             highlightcolor=COLORS["accent"],
         )
         self.entry.pack(side="left", fill="x", expand=True)
+        self.entry.bind("<<Modified>>", self._on_entry_modified, add="+")
+        self.entry.edit_modified(False)
+        self._update_volume_controls()
         self.entry.bind("<Return>", self._on_return)
         ttk.Button(inp, text=tr("发送"), style="Accent.TButton", command=self._send).pack(
             side="left", padx=(8, 0), anchor="s")
@@ -1059,6 +1098,17 @@ class RoomPage(tk.Frame):
             hint = tr("房间内所有人都能听见")
         cfg(self.lbl_vol_hint, text=hint)
 
+    def _on_entry_modified(self, event=None):
+        if self.entry.edit_modified():
+            self.entry.edit_modified(False)
+            self._update_volume_controls()
+
+    def _update_volume_controls(self):
+        enabled = bool(self.entry.get("1.0", "end-1c").strip())
+        state = "normal" if enabled else "disabled"
+        for radio in self._volume_radios:
+            radio.configure(state=state)
+
     def _render_hands(self):
         for side, lbl in (("left", self.lbl_left_hand), ("right", self.lbl_right_hand)):
             st = self.store.hand_state("user", side)
@@ -1154,6 +1204,83 @@ class RoomPage(tk.Frame):
             toast.warn(tr(err))
         self.refresh()
 
+    def _open_wardrobe_dialog(self):
+        room = self.store.current_room()
+        wardrobe = room.get("wardrobe") or {}
+        if not wardrobe.get("enabled"):
+            toast.warn(tr("当前房间没有可用的衣柜。"))
+            return
+        occupants = self.store.occupants_in(room["id"])
+        names = self._persona_names()
+        if not occupants:
+            toast.warn(tr("衣柜旁没有可换装的角色。"))
+            return
+        self.store.name_map = names
+        dlg = Modal(self.winfo_toplevel(), tr("衣柜换装"), width=config.scaled(600), height=config.scaled(520))
+        bg = COLORS["bg"]
+        actor_labels = [f"{aid} · {names.get(aid, aid)}" for aid in occupants]
+        actor_ids = dict(zip(actor_labels, occupants))
+        actor_var = tk.StringVar(value=actor_labels[0])
+        tk.Label(dlg.body, text=tr("选择角色："), bg=bg, fg=COLORS["text"],
+                 font=config.font("small")).pack(anchor="w")
+        actor_box = ttk.Combobox(dlg.body, state="readonly", textvariable=actor_var, values=actor_labels)
+        actor_box.pack(fill="x", pady=(2, 8))
+        part_var = tk.StringVar(value="body")
+        part_row = tk.Frame(dlg.body, bg=bg)
+        part_row.pack(fill="x", pady=(0, 8))
+        tk.Label(dlg.body, text=tr("按顺序点击衣物；先点击的穿在里面。"), bg=bg, fg=COLORS["text_dim"],
+                 font=config.font("small"), anchor="w").pack(fill="x", pady=(0, 5))
+        item_list = tk.Listbox(dlg.body, bg=COLORS["bg_card"], fg=COLORS["text"],
+                               selectbackground=COLORS["accent"], font=config.font("small"), height=12)
+        item_list.pack(fill="both", expand=True)
+        visible_label = tk.Label(dlg.body, text="", bg=bg, fg=COLORS["text_dim"],
+                                 font=config.font("small"), wraplength=config.scaled(540), anchor="w", justify="left")
+        visible_label.pack(fill="x", pady=(8, 0))
+        selected_items = []
+        rendering_items = False
+
+        def render_items():
+            nonlocal rendering_items
+            rendering_items = True
+            actor_id = actor_ids.get(actor_var.get(), occupants[0])
+            part = part_var.get()
+            outfit = self.store.outfit_of(actor_id)
+            worn = {item["id"]: item for item in outfit.get(part, [])}
+            catalog = {item["id"]: item for item in wardrobe.get("items") or [] if item.get("part") == part}
+            catalog.update(worn)
+            selected_items[:] = list(catalog.values())
+            item_list.delete(0, "end")
+            for item in selected_items:
+                marker = tr("当前穿着") if item["id"] in worn else ""
+                cover = tr("遮盖性 C") if item.get("coverage") == "C" else tr("非遮盖性 N")
+                item_list.insert("end", f"{'✓ ' if marker else ''}{item['name']} [{cover}] {marker}")
+            visible_label.configure(text=tr("观察者可见：{text}", text=self.store.visible_outfit(actor_id)))
+            rendering_items = False
+
+        for part, label in PARTS:
+            ttk.Radiobutton(part_row, text=tr(label), value=part, variable=part_var,
+                            command=render_items).pack(side="left", padx=(0, 5))
+        actor_box.bind("<<ComboboxSelected>>", lambda _event: render_items())
+        render_items()
+
+        def toggle_selected():
+            selection = item_list.curselection()
+            if not selection:
+                return
+            actor_id = actor_ids.get(actor_var.get(), occupants[0])
+            item_id = selected_items[selection[0]]["id"]
+            err = self.store.change_at_wardrobe(room["id"], "user", actor_id, item_id)
+            if err:
+                toast.warn(tr(err))
+                return
+            render_items()
+            self.refresh()
+            self._notify_room_action_change()
+
+        item_list.bind("<<ListboxSelect>>", lambda _event: None if rendering_items else toggle_selected())
+        ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right", padx=(0, 8))
+        dlg.wait()
+
     def _on_hotspot_click(self, hs: dict):
         if hs["kind"] == "actor":
             if hs["id"] == "user":
@@ -1163,7 +1290,9 @@ class RoomPage(tk.Frame):
             return
 
         action = hs.get("action", "custom")
-        if action == "piano":
+        if action == "wardrobe":
+            self._open_wardrobe_dialog()
+        elif action == "piano":
             if callable(self.on_music):
                 self.on_music()
             else:
@@ -1597,6 +1726,10 @@ class RoomPage(tk.Frame):
         if not old:
             toast.warn(tr("当前房间不存在。")); return
         self._generating_map = True; self._update_busy_label(self._persona_names())
+        allow_wardrobe_changes = any(term in desc.casefold() for term in (
+            "衣柜", "衣橱", "衣服", "衣物", "服装", "裙", "裤", "内衣", "鞋", "袜", "帽", "服饰", "饰品",
+            "发饰", "领带", "外套", "衬衫", "dress", "outfit", "clothing", "garment",
+        ))
         old_text = self.store.map_snapshot()
         system, msgs = build_map_generation_prompt(old.get("theme") or old.get("name") or "装修房间", desc,
                                                    old_text, self.store.map_description())
@@ -1605,17 +1738,20 @@ class RoomPage(tk.Frame):
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
                 room = parse_generated_room(reply, fallback_theme=old.get("theme") or "自定义场景", room_id=room_id)
-                self.after(0, lambda: self._finish_renovate_room(room, room_id, ""))
+                self.after(0, lambda: self._finish_renovate_room(
+                    room, room_id, "", allow_wardrobe_changes=allow_wardrobe_changes))
             except Exception as exc:
-                self.after(0, lambda e=exc: self._finish_renovate_room(None, room_id, str(e)))
+                self.after(0, lambda e=exc: self._finish_renovate_room(
+                    None, room_id, str(e), allow_wardrobe_changes=allow_wardrobe_changes))
         threading.Thread(target=work, daemon=True, name="oit-room-renovate").start()
 
-    def _finish_renovate_room(self, room: dict | None, room_id: str, err: str):
+    def _finish_renovate_room(self, room: dict | None, room_id: str, err: str,
+                               allow_wardrobe_changes: bool = False):
         self._generating_map = False
         if err or not room:
             toast.warn(tr("装修房间失败：{err}", err=err or "返回格式无效"))
         else:
-            saved = self.store.renovate_room(room_id, room)
+            saved = self.store.renovate_room(room_id, room, allow_wardrobe_changes=allow_wardrobe_changes)
             if saved:
                 toast.info(tr("已完成房间装修：{name}", name=saved["name"]))
         self._update_busy_label(self._persona_names()); self.refresh()
@@ -1865,6 +2001,9 @@ class RoomPage(tk.Frame):
         # 7. 从内部锁门 / 开门
         if parsed.get("lock_door") is not None:
             self.store.set_room_lock(room_id, actor_id, bool(parsed["lock_door"]), actor_name)
+
+        if item_id := parsed.get("wardrobe_item_id"):
+            self.store.change_at_wardrobe(room_id, actor_id, actor_id, item_id)
 
         self.refresh()
 

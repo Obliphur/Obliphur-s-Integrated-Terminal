@@ -43,8 +43,8 @@ def main():
         android_tools = json.load(fh)
     assert desktop_tools == android_tools, "MCP 宿主和 Android 必须使用一致的沟通工具协议"
     room_tool = next((item for item in desktop_tools if item.get("name") == "oit_room_action"), None)
-    assert room_tool and "impressions" in room_tool["parameters"]["properties"], \
-        "小屋工具应允许角色提交对其他角色的印象更新"
+    assert room_tool and {"impressions", "wardrobe"} <= set(room_tool["parameters"]["properties"]), \
+        "小屋工具应支持角色印象更新与衣柜换装"
 
     tmp = tempfile.mkdtemp(prefix="oit_mcp_check_")
     personas_dir = os.path.join(tmp, "personas")

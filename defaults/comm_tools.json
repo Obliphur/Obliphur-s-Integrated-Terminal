@@ -588,10 +588,20 @@
   },
   {
     "name": "oit_room_action",
-    "description": "在手机沟通页面聊天时，同步执行情景小屋内的行动（沿相连的房间走动、更换室内位置、从里侧反锁/解锁当前房门、把持有钥匙的房间钥匙分给用户、开启/取消跟随、与人牵手或放手、束缚或放开对方双手、对同房间同位置的成员做动作，或更新你对其他角色的印象）。",
+    "description": "在手机沟通页面聊天时，同步执行情景小屋内的行动（沿相连的房间走动、更换室内位置、从里侧反锁/解锁当前房门、把持有钥匙的房间钥匙分给用户、开启/取消跟随、与人牵手或放手、束缚或放开对方双手、在衣柜为同房间成员换装、对同房间同位置的成员做动作，或更新你对其他角色的印象）。",
     "parameters": {
       "type": "object",
       "properties": {
+        "wardrobe": {
+          "type": "object",
+          "description": "在当前房间的衣柜为同房间角色穿上一件或脱下一件衣物；连体衣会成对处理。",
+          "properties": {
+            "target_id": {"type": "string", "maxLength": 80},
+            "item_id": {"type": "string", "maxLength": 64}
+          },
+          "required": ["item_id"],
+          "additionalProperties": false
+        },
         "move_to": {
           "type": "string",
           "maxLength": 80
