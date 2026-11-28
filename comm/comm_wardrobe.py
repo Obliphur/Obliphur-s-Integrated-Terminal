@@ -88,7 +88,7 @@ _DEFAULT_ITEMS = {
 _DEFAULT_OUTFITS = {
     "user": {
         "head": ["user_newsboy_cap"], "face": ["user_round_glasses"],
-        "body": ["user_underwear_top", "user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"],
+        "body": ["user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag"],
         "lower_body": ["user_underwear_bottom", "user_tan_shorts"],
         "feet": ["user_white_socks", "user_brown_leather_shoes"],
     },

@@ -43,8 +43,7 @@ def main():
         assert store.rooms["my_home"]["wardrobe"]["enabled"]
         assert store.outfit_of("user")["body"]
         assert [item["id"] for item in store.outfit_of("user")["body"]] == [
-            "user_underwear_top", "user_white_shirt", "user_tan_coat",
-            "user_tan_crossbody_bag", "user_red_tie",
+            "user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag",
         ]
         user_visible = {item["id"] for item in visible_items(store.outfit_of("user"))["body"]}
         assert {"user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"} <= user_visible
@@ -90,10 +89,10 @@ def main():
         assert any(item["id"] == "claudia_black_bodice" for item in store.outfit_of("user")["body"])
         assert store.change_at_wardrobe(c_rid, "user", "Gemina.txt", "user_newsboy_cap")
 
-        assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
         assert "至少需要一件遮盖性衣物" in store.change_at_wardrobe(
-            c_rid, "user", "user", "user_underwear_top")
+            c_rid, "user", "user", "user_white_shirt")
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
+        assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
 
         closet_store = RoomStore(os.path.join(tmp, "wardrobe_renovation"))
         closet_store.sync_personas([("Claudia.txt", "Claudia")])
