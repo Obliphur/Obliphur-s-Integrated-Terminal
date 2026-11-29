@@ -1632,6 +1632,7 @@ def _selftest():
     assert "wait_minutes" in prefix_prompt() and "追问" in prefix_prompt()
     assert "wait_minutes" in prefix_prompt(False)
     assert clean_reply("在吗?[waiting for reply]:[10]") == ("在吗?", 10.0)
+    assert clean_reply("irony 你别继续 irony") == ("你别继续", None)
     assert clean_reply("好的[微笑] 嗯\n\n\n\n[动作]好") == ("好的 嗯\n\n好", None)
     assert clean_reply("[Waiting For Reply]：[ 0.5 ]") == ("", 0.5) and clean_reply("x [waiting for reply]:[0]") == ("x", None)
     assert clean_reply("a［全角］b") == ("ab", None)

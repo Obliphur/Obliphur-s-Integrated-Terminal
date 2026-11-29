@@ -1952,6 +1952,8 @@ EN = {
     "✗ 拒绝了联合行动": "✗ Declined the joint action",
     "帮助": "Help",
     "打开这个说明.": "Opens this help.",
+    "反话标记": "Irony marker",
+    "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记并按反话理解。你用它表示同意并希望对方继续；它不会撤回或修改任何同意声明。": "You or a character can put the standalone marker irony at the start or end of a message. The marker is hidden, and the text is understood as irony. When you use it, it means agreement and that you want the character to continue; it does not withdraw or change any consent declaration.",
     "点一下切换 (👀 = 打开, 要先征得对方同意; ⏳ = 等对方回复). 打开后去别的页面, 对方会收到那一页上你们的数据; 回到沟通自动关闭. 对方也可以发邀请, 点「接受」才会打开.": "Tap to toggle (👀 = on; needs the other side's consent first, ⏳ = waiting for a reply). Once on, go to another page and the other side receives your data from that page; going back to Chat turns it off. The other side can also invite you; it opens only after you accept.",
     "🙈 会把请求作为附件加入待发送内容，随下一条消息询问对方；同意后才打开. 👀 表示已打开，去别的页面时对方会收到那一页上你们的数据；回到沟通自动关闭. 对方也可以发邀请，点「接受」才会打开.": "🙈 adds a request to your next outgoing message; sharing starts only if the character agrees. 👀 means sharing is active. On another page, the character receives your data from that page; returning to Chat turns it off. You can also accept an invitation from the character.",
     "🔔 = 允许这个对象主动找你, 🔕 = 禁止.": "🔔 = this character may message you first, 🔕 = not allowed.",

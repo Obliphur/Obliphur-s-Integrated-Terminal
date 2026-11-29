@@ -24,9 +24,9 @@ import routine
 from comm import comm_readme
 from comm.comm_const import *
 from comm.comm_schedule import PROACTIVE_P, seg_kind, seg_detail, schedule_entries, schedule_loops, loop_entries, schedule_segments, pro_pct, persona_probs
-from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEFAULT_MIN, NET_MAX_MIN, WAIT_MAX_MIN, _BRACKET_RE, _CUT_N_RE, _CUT_RE, _EMPTY_WRAP_RE, _NET_RE, _WAIT_RE, clean_reply, cut_minutes, net_minutes, to_halfwidth
+from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEFAULT_MIN, NET_MAX_MIN, WAIT_MAX_MIN, _BRACKET_RE, _CUT_N_RE, _CUT_RE, _EMPTY_WRAP_RE, _NET_RE, _WAIT_RE, clean_reply, cut_minutes, net_minutes, strip_irony, to_halfwidth
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
-from comm.comm_prompt import (REFUSE, SHIFT_TAG, MSGS_TAG, CONSENT_TUTORIAL, THINK_LONG, THINK_WORDS,
+from comm.comm_prompt import (REFUSE, SHIFT_TAG, MSGS_TAG, CONSENT_TUTORIAL, IRONY_NOTE, THINK_LONG, THINK_WORDS,
                               THINK_TIME_RE, think_text_reason, JOINT_RULE, rest_function_text, prefix_prompt)
 from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, import_persona
 from comm.comm_util import (OIT_TAG, COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
@@ -327,15 +327,16 @@ class ChatMixin:
         if getattr(self, "reading_mode", False) and not from_reader:
             return "reading_mode"
         text = str(text or "").strip()
+        if text.lower() == "/clear":
+            self.clear()
+            return ""
+        text, ironic = strip_irony(text)
         request_draft = dict(getattr(self, "request_draft", {}))
         has_requests = any(request_draft.values())
         if not text and not image and not self.joint_draft and not has_requests:
             return "empty"
-        if text.lower() == "/clear":
-            self.clear()
-            return ""
         if (self.joint_draft or has_requests) and reply_delay_seconds <= 0 and not image:
-            why = self._send_package(self.joint_draft, text, request_draft)
+            why = self._send_package(self.joint_draft, text, request_draft, irony=ironic)
             if not why:
                 self.joint_draft = {}
                 self.clear_request_draft()
@@ -344,8 +345,13 @@ class ChatMixin:
         if why:
             return why
         now = self.now()
-        shown = text or "[图片]"
-        message = self._add("me", shown, self._compose(now, shown))
+        shown = text
+        if not shown and image:
+            shown = "[图片]"
+        api = self._compose(now, shown)
+        if ironic:
+            api = oit_text(IRONY_NOTE) + "\n\n" + api
+        message = self._add("me", shown, api)
         if text and self._music_discourtesy():
             self._music_discourtesy_uids.add(message["uid"])
         if image:
@@ -368,7 +374,7 @@ class ChatMixin:
             self._ask_user()
         return ""
 
-    def _send_package(self, joint, text: str = "", requests=None) -> str:
+    def _send_package(self, joint, text: str = "", requests=None, irony: bool = False) -> str:
         """一条带联合行动 / share data / 共读 / 演奏评判附件的消息, 附件内容只发给模型."""
         from comm import comm_data
         requests = requests or {}
@@ -414,6 +420,8 @@ class ChatMixin:
         if text:
             shown.append(text)
             parts.append(text)
+        if ironic:
+            parts.insert(0, oit_text(IRONY_NOTE))
         message = self._add("me", "\n".join(shown), self._compose(now, "\n\n".join(parts)))
         if music and music.get("delay", 0) > 0:
             message["reply_after"] = self._ms() + int(float(music["delay"]) * 1000)

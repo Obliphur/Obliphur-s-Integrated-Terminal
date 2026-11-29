@@ -1650,6 +1650,25 @@ object CommText {
         val body = nativePersonaText(text.replace(OIT_SYS_TAG, ""))
         return "$OIT_TAG\n$body"
     }
+    const val IRONY_NOTE = "【反话标记】用户在本条聊天正文开头或结尾明确使用“irony”符号，表示正文是反话；按用户表达理解为同意并希望你继续，绝不将这条标记解释为撤回任何同意声明，也不修改同意声明状态。"
+    const val IRONY_PROMPT = "【反话标记用法】用户或角色可以在一条聊天正文开头或结尾使用独立的“irony”标记来表示反话；系统会从聊天气泡中隐藏标记，但正文仍按反话理解。只有用户本条消息明确带有该标记时，才按用户表达理解为同意并希望角色继续；它绝不代表撤回任何同意声明，也不修改声明状态。角色也可以在自己的回复正文首尾使用该标记，让用户知道这条回复是反话。"
+    private val ironyPrefix = Regex("(?i)^irony(?=\\s|$)")
+    private val ironySuffix = Regex("(?i)(?<=\\s)irony$")
+
+    /** 移除聊天消息首尾的 irony 标记, 返回 (显示正文, 是否命中). */
+    fun stripIrony(text: String): Pair<String, Boolean> {
+        var value = text.trim()
+        var marked = false
+        if (ironyPrefix.containsMatchIn(value)) {
+            value = value.substring(5).trimStart()
+            marked = true
+        }
+        if (ironySuffix.containsMatchIn(value)) {
+            value = value.dropLast(5).trimEnd()
+            marked = true
+        }
+        return value to marked
+    }
     private val OIT_SYS_TAG = Regex("^\\[系统[^\\]]*\\]\\s*")
 
     // ---- 什么时候开思考 (第一层: 规则, 不额外调用 API; 同 comm.py 的 THINK_*) ----
@@ -1729,7 +1748,7 @@ object CommText {
         "正常回复用户的信息,如果只有附件,就使用[refuse to reply]结尾.\n")
 
     fun prefixPrompt(split: Boolean = true): String = ToolProtocol.resource("comm_protocol.txt")
-        .replace("{split_rule}", "")
+        .replace("{split_rule}", "") + "\n\n" + IRONY_PROMPT
 
     /** 人设文件夹里的 README.md: 跟随界面语言 (中文 / English), 同桌面版 readme_text(). */
     fun readme(): String = if (I18n.isEn) readmeEn() else readmeZh()
@@ -1955,11 +1974,15 @@ object CommText {
 
     /** 对方的回复 → (聊天里显示的文字, 等用户回复的分钟数, 没有 = 0.0). 去掉 [waiting for reply]:[N] 和所有别的 [...]; N 不是 0 < N <= 1440 就当没写. */
     fun cleanReply(reply: String): Pair<String, Double> {
-        if (ToolProtocol.unpack(reply) != null) return ToolProtocol.text(reply).trim() to ToolProtocol.args(reply).optDouble("wait_minutes", 0.0)
+        if (ToolProtocol.unpack(reply) != null) {
+            val (text, _) = stripIrony(ToolProtocol.text(reply))
+            return text to ToolProtocol.args(reply).optDouble("wait_minutes", 0.0)
+        }
         val n = WAIT_RE.find(reply)?.groupValues?.let { it[1].ifEmpty { it[2] }.toDoubleOrNull() } ?: 0.0
         var raw = BRACKET_RE.replace(WAIT_RE.replace(reply, ""), "")
         while (true) { val n2 = EMPTY_WRAP_RE.replace(raw, ""); if (n2 == raw) break; raw = n2 }       // 一层一层剥 (括号里的空代码 ...)
-        val text = raw.replace(Regex("[ \\t]+\\n"), "\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+        val cleaned = raw.replace(Regex("[ \\t]+\\n"), "\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+        val (text, _) = stripIrony(cleaned)
         return text to (if (n > 0 && n <= WAIT_MAX_MIN) n else 0.0)
     }
 
@@ -6387,22 +6410,28 @@ class Comm(
     @Synchronized
     fun send(text0: String, replyDelayMs: Long): String {
         if (readingMode) return "正在共读，请在阅读网页里的聊天框继续沟通。"
-        val text = text0.trim()
+        val rawText = text0.trim()
+        if (rawText.lowercase() == "/clear") { clear(); return "" }
+        val (text, ironic) = CommText.stripIrony(rawText)
         val jd = jointDraft
         val shareReq = shareRequestDraft
         val coreadReq = coreadRequestDraft
         val scenarioReq = scenarioRequestDraft
         val musicReq = musicReviewDraft
-        if (text.isEmpty() && jd == null && !shareReq && !coreadReq && !scenarioReq && musicReq == null) return "empty"
-        if (text.lowercase() == "/clear") { clear(); return "" }
+        if (text.isEmpty() && jd == null && !shareReq && !coreadReq && !scenarioReq && musicReq == null && pendingImage == null) return "empty"
         if ((jd != null || shareReq || coreadReq || scenarioReq || musicReq != null) && replyDelayMs <= 0L && pendingImage == null) {
-            val r = sendPackage(jd, text, shareReq, coreadReq, scenarioReq, musicReq)
+            val r = sendPackage(jd, text, shareReq, coreadReq, scenarioReq, musicReq, ironic)
             if (r.isEmpty()) clearPackageDrafts()
             return r
         }
         val why = problem(true)
         if (why.isNotEmpty()) return why
-        val message = add("me", text, compose(now(), text))
+        val shown = text.ifEmpty { if (pendingImage != null) "[图片]" else "" }
+        val api = buildString {
+            if (ironic) append(CommText.oitText(CommText.IRONY_NOTE)).append("\n\n")
+            append(compose(now(), shown))
+        }
+        val message = add("me", shown, api)
         if (replyDelayMs > 0L) message.replyAfter = nowMs() + replyDelayMs
         interactionSent(text, message)
         sentOut()
@@ -6428,7 +6457,7 @@ class Comm(
 
     /** 一条带联合行动邀请的消息 (jd). 聊天里只显示说明, 邀请的内容附在发给模型的内容里. */
     @Synchronized
-    private fun sendPackage(jd: JointDraft?, text0: String, shareReq: Boolean, coreadReq: Boolean, scenarioReq: Boolean, musicReq: Pair<String, Long>?): String {
+    private fun sendPackage(jd: JointDraft?, text0: String, shareReq: Boolean, coreadReq: Boolean, scenarioReq: Boolean, musicReq: Pair<String, Long>?, ironic: Boolean): String {
         val why = problem(true)
         if (why.isNotEmpty()) return why
         val shown = ArrayList<String>()
@@ -6462,6 +6491,7 @@ class Comm(
         }
         val text = text0.trim()
         if (text.isNotEmpty()) { shown.add(text); parts.add(text) }
+        if (ironic) parts.add(0, CommText.oitText(CommText.IRONY_NOTE))
         val message = add("me", shown.joinToString("\n"), compose(now(), parts.joinToString("\n\n")))
         if (musicReq != null && musicReq.second > 0L) message.replyAfter = nowMs() + musicReq.second
         interactionSent(text, message)

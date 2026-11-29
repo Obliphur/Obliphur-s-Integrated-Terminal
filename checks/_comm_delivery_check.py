@@ -13,9 +13,15 @@ import ai_assist
 import comm
 from ai_assist.ai_tools import pack
 from comm.comm_delivery import ReplyParts, reply_parts
+from comm.comm_reply import clean_reply, strip_irony
 
 
 def main():
+    assert strip_irony("IRONY 这是反话 irony") == ("这是反话", True)
+    assert strip_irony("正文中间 irony 不处理") == ("正文中间 irony 不处理", False)
+    assert clean_reply("irony 这是反话 irony") == ("这是反话", None)
+    assert reply_parts("irony 第一句 <oit_message> 第二句 irony") == ["第一句", "第二句"]
+    assert reply_parts("irony <oit_message> irony") == []
     root = tempstore.mkdtemp("comm-delivery")
     data, personas = os.path.join(root, "d"), os.path.join(root, "p")
     os.makedirs(data); os.makedirs(personas)
@@ -81,9 +87,10 @@ def main():
         c.set_cfg(persona="小夏.txt")
         c.snapshot = lambda: {"state": "idle"}
         # 分隔符前的整段可在流结束之前发送；后面完整收齐也不重复调用。
-        first = task("甲\n<oit_message>\n乙\n<oit_message>\n丙", ("甲\n<oit_m", "essage>\n"))
-        start(first)
+        first = task("irony 甲\n<oit_message>\n乙\n<oit_message>\n丙 irony", ("irony 甲\n<oit_m", "essage>\n"))
+        start(first, "irony 在吗 irony")
         assert [m["text"] for m in c.visible()] == ["在吗"]
+        assert "同意并希望你继续" in c.messages[0]["api"]
         pending = c.messages[-1]
         assert pending["text"] == "甲" and pending["due"] - c._ms() == 200
         assert f"m:{c.pid}:{pending['uid']}" not in c.sync_doc()
@@ -100,6 +107,7 @@ def main():
         assert c.visible()[-1]["text"] == "乙"
         clock[0] += timedelta(milliseconds=200); c.tick()
         assert [m["text"] for m in c.visible()] == ["在吗", "甲", "乙", "丙"]
+        assert all("irony" not in m["text"].lower() for m in c.messages if m["role"] == "ai")
         assert len(calls) == 1
 
         # 等待期间插话：已发保留，旧待发从历史和同步中同时消失。

@@ -2129,7 +2129,12 @@ class CommTest {
         // IX: [waiting for reply]:[N] — 所有 [] 都不显示; N 分钟内用户没回复, 对方可以追问一次
         val pr = CommText.prefixPrompt()
         assertTrue("wait_minutes" in pr && "追问" in pr)
+        assertTrue("角色也可以在自己的回复正文首尾使用" in pr)
+        assertEquals("这是反话" to true, CommText.stripIrony("IRONY 这是反话 irony"))
+        assertEquals("正文中间 irony 不处理" to false, CommText.stripIrony("正文中间 irony 不处理"))
         assertEquals("在吗?" to 10.0, CommText.cleanReply("在吗?[waiting for reply]:[10]"))
+        assertEquals("这是反话" to 0.0, CommText.cleanReply("irony 这是反话 irony"))
+        assertEquals(listOf("第一句", "第二句"), ReplyParts.split("irony 第一句 <oit_message> 第二句 irony"))
         assertEquals("好的 嗯\n\n好" to 0.0, CommText.cleanReply("好的[微笑] 嗯\n\n\n\n[动作]好"))
         assertEquals("" to 0.5, CommText.cleanReply("[Waiting For Reply]：[ 0.5 ]"))
         assertEquals("x" to 0.0, CommText.cleanReply("x [waiting for reply]:[0]"))

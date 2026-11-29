@@ -17,8 +17,6 @@ HISTORY_CHAR_STEP = 10                # 超字数上限时小步裁剪, 避免�
 MAX_MSG_CHARS = 8000                  # 模型上下文中单条 AI / 系统消息的裁剪上限
 COND_TAG = "condition"               # 人设里的判定交给 OIT: 对方输入 [condition], OIT 算出用户当前的进度和每个条件满足没有, 再调用一次 (1.0.392)
 WEEKDAY = "一二三四五六日"
-
-
 def is_claudia(name: str) -> bool:
     """人设名字是 Claudia (文件名的后缀不算, 不分大小写: Claudia.txt / claudia.md)."""
     return persona_title(name).strip().casefold() == "claudia"

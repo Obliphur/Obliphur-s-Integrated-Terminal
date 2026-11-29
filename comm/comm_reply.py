@@ -27,6 +27,22 @@ _CUT_RE = re.compile(r"[\[［]\s*cut\s*off\s*[\]］]", re.I)
 
 _CUT_N_RE = re.compile(r"\s*(?:[:：]\s*)?[\[［]?\s*(\d+(?:\.\d+)?)")
 
+_IRONY_PREFIX_RE = re.compile(r"(?i)^irony(?=\s|$)")
+_IRONY_SUFFIX_RE = re.compile(r"(?i)(?<=\s)irony$")
+
+
+def strip_irony(text: str) -> tuple[str, bool]:
+    """移除聊天消息首尾的 irony 标记, 返回 (显示正文, 是否命中)."""
+    value = str(text or "").strip()
+    marked = False
+    if _IRONY_PREFIX_RE.search(value):
+        value = value[5:].lstrip()
+        marked = True
+    if _IRONY_SUFFIX_RE.search(value):
+        value = value[:-5].rstrip()
+        marked = True
+    return value, marked
+
 def cut_minutes(reply: str):
     """对方回复里的 [cut off][N] → 切断多少分钟 (没写 N = CUT_DEFAULT_MIN, 最多 CUT_MAX_MIN, 最少 1); 没有 [cut off] = None."""
     if unpack(reply) is not None:
@@ -62,7 +78,8 @@ def net_minutes(reply: str):
 def clean_reply(reply: str) -> tuple:
     """对方的回复 → (聊天里显示的文字, 等用户回复的分钟数 or None). 去掉 [waiting for reply]:[N] 和所有别的 [...]; N 不是 0 < N <= 1440 就当没写."""
     if unpack(reply) is not None:
-        return text_of(reply).strip(), args_of(reply).get("wait_minutes")
+        text, _ = strip_irony(text_of(reply))
+        return text, args_of(reply).get("wait_minutes")
     reply = str(reply or "")
     m = _WAIT_RE.search(reply)
     minutes = None
@@ -75,6 +92,7 @@ def clean_reply(reply: str) -> tuple:
         prev, text = text, _EMPTY_WRAP_RE.sub("", text)
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    text, _ = strip_irony(text)
     return text, minutes
 
 # ---- 全角符号 → 半角符号 (1.0.408): 名字是 Claudia 的人设, 显示给用户前自动转 ----

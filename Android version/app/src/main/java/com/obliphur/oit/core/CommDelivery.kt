@@ -17,7 +17,8 @@ internal class ReplyParts {
         tail = if (final) "" else incoming.removeAt(incoming.lastIndex)
         val out = ArrayList<String>()
         fun emit() {
-            lines.joinToString("\n").trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            val (text, _) = CommText.stripIrony(lines.joinToString("\n").trim())
+            if (text.isNotEmpty()) out.add(text)
             lines.clear()
         }
         for (line in incoming) {

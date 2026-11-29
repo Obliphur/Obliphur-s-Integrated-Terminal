@@ -34,6 +34,11 @@ MSGS_TAG = "messages"                 # 对方输入 [messages]: OIT 告诉它�
 CONSENT_TUTORIAL = ("【接受/拒绝接口教程】这是一个需要明确同意的请求。请使用原生 oit_reply 接口处理："
                     "接受时调用 oit_reply(answer=\"yes\", text=\"...\")，拒绝时调用 oit_reply(answer=\"no\", text=\"...\")；"
                     "只写普通文字，或在正文里写 yes/no，都不算接受或拒绝。answer 只能用于本次请求。")
+IRONY_NOTE = ("【反话标记】用户在本条聊天正文开头或结尾明确使用“irony”符号，表示正文是反话；"
+              "按用户表达理解为同意并希望你继续，绝不将这条标记解释为撤回任何同意声明，也不修改同意声明状态。")
+IRONY_PROMPT = ("【反话标记用法】用户或角色可以在一条聊天正文开头或结尾使用独立的“irony”标记来表示反话；"
+                "系统会从聊天气泡中隐藏标记，但正文仍按反话理解。只有用户本条消息明确带有该标记时，才按用户表达理解为同意并希望角色继续；"
+                "它绝不代表撤回任何同意声明，也不修改声明状态。角色也可以在自己的回复正文首尾使用该标记，让用户知道这条回复是反话。")
 THINK_LONG = 80                                          # 用户这次说的话超过这么多字
 THINK_WORDS = (
     # 问对方的日程 / 状态 / 有没有空 (不主动透露日程, 只在用户问起时如实回答)
@@ -109,4 +114,4 @@ def prefix_prompt(split: bool = True) -> str:
     """两端共用的原生工具协议；Assistant 同样接收前置说明。"""
     from pathlib import Path
     protocol = (Path(__file__).resolve().parent.parent / "defaults" / "comm_protocol.txt").read_text(encoding="utf-8")
-    return protocol.replace("{split_rule}", "")
+    return protocol.replace("{split_rule}", "") + "\n\n" + IRONY_PROMPT

@@ -5,7 +5,7 @@ import re
 
 from .comm_interaction import tension_clean
 from .comm_persona import uses_prefix
-from .comm_reply import to_halfwidth
+from .comm_reply import strip_irony, to_halfwidth
 from .comm_util import is_claudia
 
 MESSAGE_BREAK = "<oit_message>"
@@ -41,14 +41,14 @@ class ReplyParts:
             start = 0
             for match in _MESSAGE_BREAK_RE.finditer(clean_line):
                 self.lines.append(clean_line[start:match.start()])
-                text = "\n".join(self.lines).strip()
+                text, _ = strip_irony("\n".join(self.lines).strip())
                 if text:
                     out.append(text)
                 self.lines = []
                 start = match.end()
             self.lines.append(clean_line[start:])
         if final:
-            text = "\n".join(self.lines).strip()
+            text, _ = strip_irony("\n".join(self.lines).strip())
             if text:
                 out.append(text)
             self.lines = []

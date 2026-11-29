@@ -1783,6 +1783,8 @@ object EnStrings {
         "✗ 拒绝了联合行动" to "✗ Declined the joint action",
         "帮助" to "Help",
         "打开这个说明." to "Opens this help.",
+        "反话标记" to "Irony marker",
+        "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记并按反话理解。你用它表示同意并希望对方继续；它不会撤回或修改任何同意声明。" to "You or a character can put the standalone marker irony at the start or end of a message. The marker is hidden, and the text is understood as irony. When you use it, it means agreement and that you want the character to continue; it does not withdraw or change any consent declaration.",
         "主动发起" to "Proactive messages",
         "点一下切换: 🔔 = 允许这个对象主动给你发消息 / 追问, 🔕 = 禁止." to "Click to switch: 🔔 = this character may message / follow up on their own, 🔕 = not allowed.",
         "选好要发给对方的数据 (今天的整点记录 / 专注计时, 日历, 统计), 点「确定」后随下一条消息一起发出. 「专注计时(今天)」会先按时间顺序列出今天的每一段休息 / 专注 / 睡眠, 最后才是总时间." to "Pick the data to send (today's hourly log / focus timer, calendar, statistics) and click OK; it goes out with your next message. \"Focus timer (today)\" lists every rest / focus / sleep interval of today in time order first, and the totals last.",
