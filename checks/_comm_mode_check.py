@@ -60,6 +60,16 @@ split_settings.show_tab("comm")
 root.update()
 assert not c.split_on() and c.split_interval() == 0
 assert not any("分条发送" in str(w.cget("text")) for w in descendants(split_settings) if "text" in w.keys())
+room_defaults = {key: c.cfg[key] for key in ("room_npc_interval", "room_npc_prob", "room_npc_idle_min")}
+split_settings.var_room_interval.set("55")
+split_settings.var_room_prob.set("65")
+split_settings.var_room_idle.set("25")
+assert {key: c.cfg[key] for key in room_defaults} == room_defaults, "小屋三个数值应等待确定后再保存"
+room_buttons = [w for w in descendants(split_settings)
+                if w.winfo_class() == "TButton" and w.cget("text") == i18n.tr("确定")]
+assert len(room_buttons) == 1, "小屋三个数值只能有一个确定按钮"
+room_buttons[0].invoke()
+assert (c.cfg["room_npc_interval"], c.cfg["room_npc_prob"], c.cfg["room_npc_idle_min"]) == (55, 65, 25)
 c.apply_doc({"split": False, "split_interval": 8})
 assert not c.split_on() and c.split_interval() == 0
 split_settings.destroy()

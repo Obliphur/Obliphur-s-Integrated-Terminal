@@ -193,28 +193,21 @@ class CommSettingsMixin:
         npc_row.pack(fill="x", padx=12, pady=(0, 6))
         tk.Label(npc_row, text=tr("触发间隔 X (秒)"), bg=card, fg=COLORS["text"], font=small).pack(side="left")
         self.var_room_interval = tk.StringVar(value=str(int(c.cfg.get("room_npc_interval") or 30)))
-        sb_int = ttk.Spinbox(npc_row, from_=10, to=300, increment=5, textvariable=self.var_room_interval, width=6,
-                             command=self._comm_room_npc_save)
+        sb_int = ttk.Spinbox(npc_row, from_=10, to=300, increment=5, textvariable=self.var_room_interval, width=6)
         sb_int.pack(side="left", padx=(6, 16))
-        sb_int.bind("<FocusOut>", lambda _e: self._comm_room_npc_save())
-        sb_int.bind("<Return>", lambda _e: self._comm_room_npc_save())
         tk.Label(npc_row, text=tr("每次触发概率 (%)"), bg=card, fg=COLORS["text"], font=small).pack(side="left")
         self.var_room_prob = tk.StringVar(value=str(int(c.cfg.get("room_npc_prob") or 30)))
-        sb_prob = ttk.Spinbox(npc_row, from_=5, to=100, increment=5, textvariable=self.var_room_prob, width=6,
-                              command=self._comm_room_npc_save)
+        sb_prob = ttk.Spinbox(npc_row, from_=5, to=100, increment=5, textvariable=self.var_room_prob, width=6)
         sb_prob.pack(side="left", padx=(6, 0))
-        sb_prob.bind("<FocusOut>", lambda _e: self._comm_room_npc_save())
-        sb_prob.bind("<Return>", lambda _e: self._comm_room_npc_save())
 
         idle_row = tk.Frame(fr, bg=card)
         idle_row.pack(fill="x", padx=12, pady=(0, 10))
         tk.Label(idle_row, text=tr("注意力半衰期 N (分钟)"), bg=card, fg=COLORS["text"], font=small).pack(side="left")
         self.var_room_idle = tk.StringVar(value=str(int(c.cfg.get("room_npc_idle_min") or 15)))
-        sb_idle = ttk.Spinbox(idle_row, from_=1, to=120, increment=1, textvariable=self.var_room_idle, width=6,
-                              command=self._comm_room_npc_save)
+        sb_idle = ttk.Spinbox(idle_row, from_=1, to=120, increment=1, textvariable=self.var_room_idle, width=6)
         sb_idle.pack(side="left", padx=(6, 0))
-        sb_idle.bind("<FocusOut>", lambda _e: self._comm_room_npc_save())
-        sb_idle.bind("<Return>", lambda _e: self._comm_room_npc_save())
+        self._track(ttk.Button(idle_row, text=tr("确定"), style="Accent.TButton",
+                               command=self._comm_room_npc_save), "确定").pack(side="left", padx=(16, 0))
 
         fr, _head = self._card(body, "🖼  头像")
         v = tk.BooleanVar(value=bool(c.cfg.get("show_avatar")))
