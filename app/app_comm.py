@@ -561,8 +561,9 @@ class CommMixin:
             if not self.contract.active:
                 self.contract.set_draft(joint.get("terms") or [])
                 self._paint_sidebar()
-                if "contract" in self.pages:
-                    self.pages["contract"].refresh()
+                contract_page = self.pages.get("contract")
+                if contract_page is not None:
+                    contract_page.refresh()
             toast.notice(tr("🤝  联合行动"), tr("约定的开始时间到了: 在合约页点「开始行动」(词条已经选好), {name} 会和你同步专注 / 休息.", name=self.comm.joint_partner() or "AI"))
         except Exception as e:      # noqa: BLE001
             self._log_window(f"ERROR    joint_due {type(e).__name__}: {e}")

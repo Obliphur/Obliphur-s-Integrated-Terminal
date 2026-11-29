@@ -192,4 +192,31 @@ me.comm.answer = "约定的开始时间已经过了"
 log.clear()
 respond(True)
 assert any(k == "warn" for k, _ in log)
+
+# 到时提醒更新草稿，但不能因为 lazy page 工厂被 membership 判断误触发而创建合约页
+class LazyPages(dict):
+    def __init__(self):
+        super().__init__()
+        self.factory_calls = 0
+
+    def __contains__(self, key):
+        return dict.__contains__(self, key) or key == "contract"
+
+    def __getitem__(self, key):
+        self.factory_calls += 1
+        raise AssertionError("联合行动到时不应创建懒加载合约页")
+
+
+me = types.SimpleNamespace(
+    sync=types.SimpleNamespace(is_latest_active=lambda: True),
+    contract=types.SimpleNamespace(active=False, draft=[]),
+    pages=LazyPages(),
+    comm=types.SimpleNamespace(joint_partner=lambda: "Claudia"),
+)
+me.contract.set_draft = lambda terms: setattr(me.contract, "draft", list(terms))
+me._paint_sidebar = lambda: None
+me._log_window = lambda text: (_ for _ in ()).throw(AssertionError(text))
+A.BreakTimerApp._joint_due(me, {"terms": ["deep1"]})
+assert me.contract.draft == ["deep1"] and me.pages.factory_calls == 0
+assert any(k == "notice" for k, _ in log), "联合行动到时仍然显示提示"
 print("joint invite check OK")
