@@ -1060,6 +1060,7 @@ function openSelfClothingModal() {
   }
   let selectedId = "";
   let itemBox = null;
+  let coverageBox = null;
   let modifierBox = null;
   let visibleBox = null;
   let modifierInput = null;
@@ -1103,6 +1104,20 @@ function openSelfClothingModal() {
     }
 
     const item = currentItem();
+    coverageBox.innerHTML = "";
+    if (item) {
+      const coverage = document.createElement("div");
+      coverage.className = "dim-tip";
+      coverage.textContent = (labels.coverage || "当前遮盖性：") + item.coverage;
+      coverageBox.appendChild(coverage);
+      for (const [value, text] of [["C", labels.set_c || "遮盖性 C"], ["N", labels.set_n || "非遮盖性 N"]]) {
+        const button = document.createElement("button");
+        button.className = "btn" + (item.coverage === value ? " btn-accent" : "");
+        button.textContent = text;
+        button.addEventListener("click", () => submitCoverage(value));
+        coverageBox.appendChild(button);
+      }
+    }
     modifierBox.innerHTML = "";
     const modifiers = item ? (item.modifiers || []) : [];
     if (!item || !modifiers.length) {
@@ -1131,6 +1146,18 @@ function openSelfClothingModal() {
     visibleBox.textContent = (labels.visible || "观察者可见：") + (actor?.visible || "");
   };
 
+  const submitCoverage = async (coverage) => {
+    const item = currentItem();
+    if (!item) return;
+    const result = await doAction({
+      type: "wardrobe_coverage",
+      target_id: "user",
+      item_id: item.id,
+      coverage,
+      hand: "right",
+    });
+    if (result.ok) render();
+  };
   const submitModifier = async (operation, modifier = "") => {
     const item = currentItem();
     if (!item) return;
@@ -1180,6 +1207,9 @@ function openSelfClothingModal() {
     });
     inputRow.append(modifierInput, addButton);
     body.appendChild(inputRow);
+    coverageBox = document.createElement("div");
+    coverageBox.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
+    body.appendChild(coverageBox);
     modifierBox = document.createElement("div");
     modifierBox.style.cssText = "display:flex;flex-direction:column;gap:6px;";
     body.appendChild(modifierBox);

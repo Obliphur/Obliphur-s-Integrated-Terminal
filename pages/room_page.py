@@ -479,6 +479,7 @@ class RoomPage(tk.Frame):
                     "modifier_placeholder": tr("输入修饰词"),
                     "modifier_remove": tr("移除"),
                     "modifier_clear": tr("清空修饰"),
+                    "coverage": tr("当前遮盖性："), "set_c": tr("遮盖性 C"), "set_n": tr("非遮盖性 N"),
                     "modifier_empty": tr("当前没有修饰词。"),
                     "modifier_no_worn": tr("当前没有穿着可调整的衣物。"),
                     "modifier_updated": tr("已更新衣物修饰。"),
@@ -561,6 +562,19 @@ class RoomPage(tk.Frame):
                 self._notify_room_action_change()
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("已更新穿着。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype == "wardrobe_coverage":
+            target_id = str(body.get("target_id") or "user").strip()
+            item_id = str(body.get("item_id") or "").strip()
+            coverage = str(body.get("coverage") or "")
+            hand = str(body.get("hand") or "")
+            err = self.store.change_clothing_coverage(
+                self.store.current_room_id(), "user", target_id, item_id, coverage, hand)
+            if not err:
+                self._notify_room_action_change()
+            self.refresh()
+            return {"ok": not bool(err),
+                    "toast": tr(err) if err else tr("已更新衣物遮盖性。"),
                     "warn": bool(err), "state": self._build_web_state()}
         if atype in ("wardrobe_modifier", "clothing_modifier"):
             target_id = str(body.get("target_id") or "user").strip()
