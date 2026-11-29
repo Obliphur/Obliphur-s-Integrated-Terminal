@@ -334,7 +334,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     padding: 3px 8px; font-size: 12px;
     transition: border-color .12s, background .12s;
   }
-  .chip.me { color: var(--accent); cursor: default; }
+  .chip.me { color: var(--accent); cursor: pointer; }
+  .chip.me:hover { border-color: var(--accent); background: rgba(103,213,247,0.08); }
   .chip.npc { cursor: pointer; }
   .chip.npc:hover { border-color: var(--accent); background: rgba(103,213,247,0.08); }
 
@@ -532,7 +533,7 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     <div class="panel">
       <div class="ambience" id="ambience"></div>
       <div class="map-box" id="mapBox"></div>
-      <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能，点击 [@人物] 展开部位互动。</div>
+      <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。</div>
       <div class="occ-bar">
         <span>当前在场：</span>
         <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
@@ -584,7 +585,7 @@ _ROOM_HTML = r"""<!DOCTYPE html>
 
 <script>
 const TOKEN = __TOKEN__;
-const DEFAULT_HOVER = "点击地图中的 [设施] 打开对应功能，点击 [@人物] 展开部位互动。";
+const DEFAULT_HOVER = "点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。";
 
 let STATE = null;
 let lastMapSig = "";
@@ -762,9 +763,8 @@ function renderOccupants(occupants) {
     el.className = "chip " + (occ.is_me ? "me" : "npc");
     el.textContent = occ.chip_text;
     if (occ.visible_outfit) el.title = "可见穿着：" + occ.visible_outfit;
-    if (!occ.is_me) {
-      el.addEventListener("click", () => openActorModal(occ.id, occ.name));
-    }
+    if (occ.is_me) el.addEventListener("click", openSelfClothingModal);
+    else el.addEventListener("click", () => openActorModal(occ.id, occ.name));
     wrap.appendChild(el);
   }
 }
@@ -1049,6 +1049,153 @@ function openWardrobeModal() {
   }, [{ label: "关闭", onClick: closeModal }]);
 }
 
+function openSelfClothingModal() {
+  const data = (STATE && STATE.wardrobe) || {};
+  const labels = data.labels || {};
+  const findActor = () => ((STATE && STATE.wardrobe && STATE.wardrobe.actors) || [])
+    .find(actor => actor.id === "user");
+  if (!findActor()) {
+    showToast(labels.modifier_no_worn || "当前没有穿着可调整的衣物。", true);
+    return;
+  }
+  let selectedId = "";
+  let itemBox = null;
+  let modifierBox = null;
+  let visibleBox = null;
+  let modifierInput = null;
+  let addButton = null;
+  let clearButton = null;
+
+  const wornItems = () => {
+    const actor = findActor();
+    const currentData = (STATE && STATE.wardrobe) || data;
+    const partLabels = new Map((currentData.parts || []).map(part => [part.id, part.label]));
+    const result = [];
+    for (const part of currentData.parts || []) {
+      for (const item of ((actor.outfit || {})[part.id] || [])) {
+        result.push({ ...item, part_label: part.label || partLabels.get(item.part) || item.part });
+      }
+    }
+    return result;
+  };
+
+  const currentItem = () => wornItems().find(item => item.id === selectedId);
+  const render = () => {
+    const actor = findActor();
+    const items = wornItems();
+    if (!items.some(item => item.id === selectedId)) selectedId = items[0]?.id || "";
+    itemBox.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "dim-tip";
+      empty.textContent = labels.modifier_no_worn || "当前没有穿着可调整的衣物。";
+      itemBox.appendChild(empty);
+    } else {
+      for (const item of items) {
+        const button = document.createElement("button");
+        button.className = "btn" + (item.id === selectedId ? " btn-accent" : "");
+        button.style.cssText = "width:100%;text-align:left;white-space:normal;";
+        const suffix = (item.modifiers || []).length ? `（${item.modifiers.join("、")}）` : "";
+        button.textContent = `${item.part_label} · ${item.name}${suffix}`;
+        button.addEventListener("click", () => { selectedId = item.id; render(); });
+        itemBox.appendChild(button);
+      }
+    }
+
+    const item = currentItem();
+    modifierBox.innerHTML = "";
+    const modifiers = item ? (item.modifiers || []) : [];
+    if (!item || !modifiers.length) {
+      const empty = document.createElement("div");
+      empty.className = "dim-tip";
+      empty.textContent = labels.modifier_empty || "当前没有修饰词。";
+      modifierBox.appendChild(empty);
+    } else {
+      for (const modifier of modifiers) {
+        const row = document.createElement("div");
+        row.className = "row-between card-box";
+        const text = document.createElement("span");
+        text.textContent = modifier;
+        const remove = document.createElement("button");
+        remove.className = "btn";
+        remove.textContent = labels.modifier_remove || "移除";
+        remove.addEventListener("click", () => submitModifier("remove", modifier));
+        row.append(text, remove);
+        modifierBox.appendChild(row);
+      }
+    }
+    const hasItem = !!item;
+    modifierInput.disabled = !hasItem;
+    addButton.disabled = !hasItem;
+    clearButton.disabled = !hasItem || !modifiers.length;
+    visibleBox.textContent = (labels.visible || "观察者可见：") + (actor?.visible || "");
+  };
+
+  const submitModifier = async (operation, modifier = "") => {
+    const item = currentItem();
+    if (!item) return;
+    const result = await doAction({
+      type: "wardrobe_modifier",
+      target_id: "user",
+      item_id: item.id,
+      operation,
+      modifier,
+    });
+    if (result.ok) {
+      modifierInput.value = "";
+      render();
+    }
+  };
+
+  openModal(labels.modifier_title || "整理自己的衣物", (body) => {
+    const intro = document.createElement("div");
+    intro.className = "dim-tip";
+    intro.textContent = labels.modifier_intro || "点击当前穿着的衣物，再新增、移除或清空修饰词。";
+    body.appendChild(intro);
+    const itemLabel = document.createElement("div");
+    itemLabel.className = "field-label";
+    itemLabel.textContent = labels.modifier_item || "当前穿着：";
+    body.appendChild(itemLabel);
+    itemBox = document.createElement("div");
+    itemBox.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    body.appendChild(itemBox);
+    const modifierLabel = document.createElement("div");
+    modifierLabel.className = "field-label";
+    modifierLabel.textContent = labels.modifier_add || "新增修饰";
+    body.appendChild(modifierLabel);
+    const inputRow = document.createElement("div");
+    inputRow.style.cssText = "display:flex;gap:6px;align-items:center;";
+    modifierInput = document.createElement("input");
+    modifierInput.className = "input";
+    modifierInput.placeholder = labels.modifier_placeholder || "输入修饰词";
+    addButton = document.createElement("button");
+    addButton.className = "btn btn-accent";
+    addButton.textContent = labels.modifier_add || "新增修饰";
+    addButton.addEventListener("click", () => submitModifier("add", modifierInput.value));
+    modifierInput.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitModifier("add", modifierInput.value);
+      }
+    });
+    inputRow.append(modifierInput, addButton);
+    body.appendChild(inputRow);
+    modifierBox = document.createElement("div");
+    modifierBox.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    body.appendChild(modifierBox);
+    clearButton = document.createElement("button");
+    clearButton.className = "btn";
+    clearButton.textContent = labels.modifier_clear || "清空修饰";
+    clearButton.addEventListener("click", () => submitModifier("clear"));
+    body.appendChild(clearButton);
+    visibleBox = document.createElement("div");
+    visibleBox.className = "dim-tip";
+    body.appendChild(visibleBox);
+    render();
+    modifierInput.focus();
+  }, [{ label: "关闭", onClick: closeModal }]);
+}
+
 /* 地图热点交互（事件委托） */
 const mapBox = document.getElementById("mapBox");
 mapBox.addEventListener("mouseover", (e) => {
@@ -1070,7 +1217,7 @@ mapBox.addEventListener("click", (e) => {
   if (!hs) return;
   if (hs.kind === "actor") {
     if (hs.id === "user") {
-      showToast("这是你自己。点击其他角色可展开互动部位列表。");
+      openSelfClothingModal();
       return;
     }
     openActorModal(hs.id, hs.label);

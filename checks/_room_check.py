@@ -185,8 +185,11 @@ def main():
         assert store.grant_key(c_rid, "Claudia.txt", "user", "Claudia", "我") == ""
         assert store.has_key("user", c_rid)
         assert store.set_room_lock(c_rid, "Claudia.txt", True, "Claudia") == ""
+        assert store.rooms[c_rid]["locked_inside"] is True
+        assert store.rooms["lounge"]["locked_inside"] is False, "卧室反锁不能把客厅显示成反锁"
         assert store.enter_room("user", c_rid, "我") != "", "门从内部反锁后，即使有钥匙也不能进入"
         assert store.set_room_lock(c_rid, "Claudia.txt", False, "Claudia") == ""
+        assert store.rooms["lounge"]["locked_inside"] is False
         assert store.enter_room("user", c_rid, "我") == "", "解除反锁后凭钥匙可以进入"
         assert store.change_at_wardrobe(c_rid, "user", "Claudia.txt", "claudia_dress_body") == ""
         assert not any(item.get("pair") == "claudia_dress"
@@ -201,6 +204,15 @@ def main():
             c_rid, "user", "user", "user_white_shirt")
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱") == ""
+        assert "袖口微皱" in next(item for item in store.outfit_of("user")["body"]
+                                  if item["id"] == "claudia_white_blouse")["modifiers"]
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱") == ""
+        assert next(item for item in store.outfit_of("user")["body"]
+                    if item["id"] == "claudia_white_blouse")["modifiers"].count("袖口微皱") == 1
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "remove", "袖口微皱") == ""
+        assert "袖口微皱" not in next(item for item in store.outfit_of("user")["body"]
+                                       if item["id"] == "claudia_white_blouse")["modifiers"]
 
         closet_store = RoomStore(os.path.join(tmp, "wardrobe_renovation"))
         closet_store.sync_personas([("Claudia.txt", "Claudia")])
@@ -597,6 +609,7 @@ def main():
         assert s2.set_room_lock(c_rid, "user", True, "我") == ""
         assert s2.door_between(c_rid, "lounge")["locked"] and s2.door_between("lounge", c_rid)["locked"], \
             "一扇门两边都要记成锁上"
+        assert s2.rooms[c_rid]["locked_inside"] is True and s2.rooms["lounge"]["locked_inside"] is False
         assert s2.enter_room("user", "lounge", "我") == "", "里侧的人自己开门能出去"
         assert not s2.door_between(c_rid, "lounge")["locked"], "自己出门时把锁打开了"
         s2.enter_room("user", c_rid, "我")
@@ -725,6 +738,8 @@ def main():
                 assert "text: actionTextFields.left.input.value.trim()" in _ROOM_HTML
                 assert "text: actionTextFields.right.input.value.trim()" in _ROOM_HTML
                 assert "text: actionTextFields[side].input.value.trim()" in _ROOM_HTML
+                assert "openSelfClothingModal" in _ROOM_HTML
+                assert 'type: "wardrobe_modifier"' in _ROOM_HTML
             else:
                 assert all(radio.instate(["disabled"]) for radio in page._volume_radios), "空白发言不能选音量"
                 page.entry.insert("1.0", "准备说一句话")
@@ -740,6 +755,26 @@ def main():
             st_web = page._build_web_state()
             assert set(st_web["hands"]) == {"left", "right"} and "label" in st_web["hands"]["left"]
             assert st_web["clear_logs_label"] and st_web["clear_logs_confirm"]
+            assert st_web["wardrobe"]["labels"]["modifier_title"]
+            modifier_result = page._handle_web_action({
+                "type": "wardrobe_modifier", "target_id": "user",
+                "item_id": "claudia_white_blouse", "operation": "add", "modifier": "领口微皱",
+            })
+            assert modifier_result["ok"]
+            assert "领口微皱" in next(item for item in page.store.outfit_of("user")["body"]
+                                      if item["id"] == "claudia_white_blouse")["modifiers"]
+            page._handle_web_action({
+                "type": "wardrobe_modifier", "target_id": "user",
+                "item_id": "claudia_white_blouse", "operation": "clear",
+            })
+
+            self_clicks = []
+            original_self_dialog = page._open_self_clothing_dialog
+            page._open_self_clothing_dialog = lambda: self_clicks.append(True)
+            self_hs = next(h for h in page._hotspots if h["kind"] == "actor" and h["id"] == "user")
+            page._on_hotspot_click(self_hs)
+            page._open_self_clothing_dialog = original_self_dialog
+            assert self_clicks == [True]
 
             turn_ids = [aid for aid in page.store.occupants if aid != "user"][:2]
             test_turn_ids = []

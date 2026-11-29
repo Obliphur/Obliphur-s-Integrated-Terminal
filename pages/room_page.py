@@ -472,6 +472,16 @@ class RoomPage(tk.Frame):
                     "order": tr("按顺序点击衣物；先点击的穿在里面。"), "worn": tr("当前穿着"),
                     "c": tr("遮盖性 C"), "n": tr("非遮盖性 N"), "visible": tr("观察者可见："),
                     "empty": tr("该部位暂无衣物。"),
+                    "modifier_title": tr("整理自己的衣物"),
+                    "modifier_intro": tr("点击当前穿着的衣物，再新增、移除或清空修饰词。"),
+                    "modifier_item": tr("当前穿着："),
+                    "modifier_add": tr("新增修饰"),
+                    "modifier_placeholder": tr("输入修饰词"),
+                    "modifier_remove": tr("移除"),
+                    "modifier_clear": tr("清空修饰"),
+                    "modifier_empty": tr("当前没有修饰词。"),
+                    "modifier_no_worn": tr("当前没有穿着可调整的衣物。"),
+                    "modifier_updated": tr("已更新衣物修饰。"),
                 },
             },
             "lock_tag": lock_tag,
@@ -551,6 +561,19 @@ class RoomPage(tk.Frame):
                 self._notify_room_action_change()
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("已更新穿着。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype in ("wardrobe_modifier", "clothing_modifier"):
+            target_id = str(body.get("target_id") or "user").strip()
+            item_id = str(body.get("item_id") or "").strip()
+            operation = str(body.get("operation") or "").strip()
+            modifier = str(body.get("modifier") or "")
+            err = self.store.change_clothing_modifier(
+                self.store.current_room_id(), "user", target_id, item_id, operation, modifier)
+            if not err:
+                self._notify_room_action_change()
+            self.refresh()
+            return {"ok": not bool(err),
+                    "toast": tr(err) if err else tr("已更新衣物修饰。"),
                     "warn": bool(err), "state": self._build_web_state()}
         if atype == "delete_room":
             rid = str(body.get("room_id") or "")
@@ -777,7 +800,7 @@ class RoomPage(tk.Frame):
         self.map_text.tag_configure("actor_me", foreground="#a6e3a1", underline=False)
         self.map_text.tag_configure("hover", background="#24344d", underline=True)
 
-        self.lbl_hover = tk.Label(left, text=tr("点击地图中的 [设施] 打开对应功能，点击 [@人物] 展开部位互动。"),
+        self.lbl_hover = tk.Label(left, text=tr("点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。"),
                                   bg=card, fg=COLORS["accent"], font=config.font("small"), anchor="w")
         self.lbl_hover.pack(fill="x", padx=12, pady=(0, 6))
 
@@ -1052,7 +1075,7 @@ class RoomPage(tk.Frame):
     def _on_hotspot_leave(self, start: str, end: str):
         self.map_text.configure(cursor="arrow")
         self.map_text.tag_remove("hover", start, end)
-        cfg(self.lbl_hover, text=tr("点击地图中的 [设施] 打开对应功能，点击 [@人物] 展开部位互动。"))
+        cfg(self.lbl_hover, text=tr("点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。"))
 
     def _render_occupant_chips(self, room_id: str, names: dict[str, str]):
         for child in self.occ_chips.winfo_children():
@@ -1074,10 +1097,12 @@ class RoomPage(tk.Frame):
                 font=config.font("small"),
                 padx=7, pady=2,
                 highlightthickness=1, highlightbackground=COLORS["border"],
-                cursor="arrow" if is_me else "hand2",
+                cursor="hand2",
             )
             lbl.pack(side="left", padx=(0, 6))
-            if not is_me:
+            if is_me:
+                lbl.bind("<Button-1>", lambda _e: self._open_self_clothing_dialog())
+            else:
                 lbl.bind("<Button-1>", lambda _e, a=aid, n=name: self._open_actor_interact(a, n))
 
     def _update_volume_hint(self):
@@ -1276,10 +1301,134 @@ class RoomPage(tk.Frame):
         ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right", padx=(0, 8))
         dlg.wait()
 
+    def _open_self_clothing_dialog(self):
+        room_id = self.store.current_room_id()
+        outfit = self.store.outfit_of("user")
+        item_by_id = {}
+        item_labels = {}
+        for part, label in PARTS:
+            for item in outfit.get(part, []):
+                item_id = str(item.get("id") or "")
+                if not item_id:
+                    continue
+                item_by_id[item_id] = item
+                item_labels[item_id] = f"{tr(label)} · {item.get('name') or item_id}"
+        if not item_by_id:
+            toast.info(tr("当前没有穿着可调整的衣物。"))
+            return
+
+        dlg = Modal(self.winfo_toplevel(), tr("整理自己的衣物"),
+                    width=config.scaled(600), height=config.scaled(460))
+        bg = COLORS["bg"]
+        tk.Label(dlg.body, text=tr("点击当前穿着的衣物，再新增、移除或清空修饰词。"),
+                 bg=bg, fg=COLORS["text_dim"], font=config.font("small"),
+                 anchor="w", justify="left", wraplength=config.scaled(540)).pack(fill="x", pady=(0, 8))
+        tk.Label(dlg.body, text=tr("当前穿着："), bg=bg, fg=COLORS["text"],
+                 font=config.font("small"), anchor="w").pack(fill="x")
+        item_var = tk.StringVar(value="")
+        item_box = ttk.Combobox(dlg.body, state="readonly", textvariable=item_var)
+        item_box.pack(fill="x", pady=(2, 10))
+        modifier_list = tk.Listbox(dlg.body, bg=COLORS["bg_card"], fg=COLORS["text"],
+                                   selectbackground=COLORS["accent"],
+                                   font=config.font("small"), height=7,
+                                   exportselection=False)
+        modifier_list.pack(fill="both", expand=True)
+        modifier_hint = tk.Label(dlg.body, text="", bg=bg, fg=COLORS["text_dim"],
+                                 font=config.font("small"), wraplength=config.scaled(540),
+                                 anchor="w", justify="left")
+        modifier_hint.pack(fill="x", pady=(8, 4))
+        input_row = tk.Frame(dlg.body, bg=bg)
+        input_row.pack(fill="x")
+        modifier_var = tk.StringVar()
+        modifier_entry = ttk.Entry(input_row, textvariable=modifier_var)
+        modifier_entry.pack(side="left", fill="x", expand=True)
+        current_modifiers = []
+        selected_id = next(iter(item_by_id))
+
+        def reload_items():
+            nonlocal selected_id, item_by_id, item_labels, current_modifiers
+            current_outfit = self.store.outfit_of("user")
+            item_by_id = {}
+            item_labels = {}
+            for part, label in PARTS:
+                for item in current_outfit.get(part, []):
+                    item_id = str(item.get("id") or "")
+                    if item_id:
+                        item_by_id[item_id] = item
+                        item_labels[item_id] = f"{tr(label)} · {item.get('name') or item_id}"
+            if selected_id not in item_by_id:
+                selected_id = next(iter(item_by_id), "")
+            labels = [item_labels[item_id] for item_id in item_by_id]
+            item_box.configure(values=labels)
+            item_var.set(item_labels.get(selected_id, ""))
+            item = item_by_id.get(selected_id)
+            current_modifiers = list(item.get("modifiers") or []) if item else []
+            modifier_list.delete(0, "end")
+            if current_modifiers:
+                for value in current_modifiers:
+                    modifier_list.insert("end", value)
+            else:
+                modifier_list.insert("end", tr("当前没有修饰词。"))
+            modifier_hint.configure(
+                text=tr("观察者可见：{text}", text=self.store.visible_outfit("user")))
+
+        def selected_item_id():
+            label = item_var.get()
+            for item_id, item_label in item_labels.items():
+                if item_label == label:
+                    return item_id
+            return selected_id
+
+        def apply_modifier(operation, modifier=""):
+            item_id = selected_item_id()
+            if not item_id:
+                return
+            err = self.store.change_clothing_modifier(
+                room_id, "user", "user", item_id, operation, modifier)
+            if err:
+                toast.warn(tr(err))
+                return
+            modifier_var.set("")
+            reload_items()
+            self.refresh()
+            self._notify_room_action_change()
+
+        def add_modifier(_event=None):
+            apply_modifier("add", modifier_var.get())
+
+        def remove_modifier():
+            selection = modifier_list.curselection()
+            if not selection or not current_modifiers or selection[0] >= len(current_modifiers):
+                return
+            apply_modifier("remove", current_modifiers[selection[0]])
+
+        def clear_modifiers():
+            if current_modifiers:
+                apply_modifier("clear")
+
+        def select_item(_event=None):
+            nonlocal selected_id
+            label = item_var.get()
+            selected_id = next((item_id for item_id, item_label in item_labels.items()
+                                if item_label == label), selected_id)
+            reload_items()
+
+        item_box.bind("<<ComboboxSelected>>", select_item)
+        modifier_entry.bind("<Return>", add_modifier)
+        ttk.Button(input_row, text=tr("新增修饰"), command=add_modifier).pack(side="left", padx=(6, 0))
+        action_row = tk.Frame(dlg.body, bg=bg)
+        action_row.pack(fill="x", pady=(6, 0))
+        ttk.Button(action_row, text=tr("移除"), command=remove_modifier).pack(side="left")
+        ttk.Button(action_row, text=tr("清空修饰"), command=clear_modifiers).pack(side="left", padx=(6, 0))
+        ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right", padx=(0, 8))
+        reload_items()
+        modifier_entry.focus_set()
+        dlg.wait()
+
     def _on_hotspot_click(self, hs: dict):
         if hs["kind"] == "actor":
             if hs["id"] == "user":
-                toast.info(tr("这是你自己。点击其他角色可展开互动部位列表。"))
+                self._open_self_clothing_dialog()
                 return
             self._open_actor_interact(hs["id"], hs["label"])
             return

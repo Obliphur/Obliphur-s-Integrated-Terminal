@@ -524,6 +524,7 @@ def _normalize_doors(raw) -> dict[str, dict]:
             "locked": bool(val.get("locked", False)),
             "by": str(val.get("by") or "").strip(),
             "reason": str(val.get("reason") or "").strip(),
+            "locked_from": str(val.get("locked_from") or "").strip(),
         }
     return out
 
@@ -560,7 +561,8 @@ def render_room_map(room: dict, occupants: list[tuple[str, str]]) -> tuple[str, 
                     "id": aid,
                     "label": name,
                     "action": "interact_actor",
-                    "desc": tr("点击与 {name} 互动（展开部位与位置互动）", name=name) if aid != "user" else tr("这是你自己"),
+                    "desc": tr("点击与 {name} 互动（展开部位与位置互动）", name=name)
+                    if aid != "user" else tr("这是你自己，点击可整理衣物修饰"),
                     "line": line_idx,
                     "col_start": m.start(),
                     "col_end": m.end(),
@@ -698,7 +700,14 @@ class RoomStore:
                     doors.pop(nid, None)
                     continue
                 if rid not in (other.get("doors") or {}):
-                    other.setdefault("doors", {})[rid] = {"label": doors[nid].get("label") or "房门"}
+                    source_door = doors[nid]
+                    other.setdefault("doors", {})[rid] = {
+                        "label": source_door.get("label") or "房门",
+                        "locked": bool(source_door.get("locked")),
+                        "by": str(source_door.get("by") or ""),
+                        "reason": str(source_door.get("reason") or ""),
+                        "locked_from": str(source_door.get("locked_from") or rid),
+                    }
             room["doors"] = doors
             self._sync_lock_summary(room)
         self.prune_orphans()
@@ -706,7 +715,20 @@ class RoomStore:
     def _sync_lock_summary(self, room: dict, save: bool = False):
         """locked_inside 是「这间房至少有一扇门从里侧锁上了」的汇总，供旧的判定与界面继续用。"""
         doors = room.get("doors") or {}
-        locked = [d for d in doors.values() if d.get("locked")]
+        room_id = str(room.get("id") or "")
+        locked = []
+        for other_id, door in doors.items():
+            if not door.get("locked"):
+                continue
+            locked_from = str(door.get("locked_from") or "").strip()
+            if locked_from not in (room_id, str(other_id)):
+                by = str(door.get("by") or "").strip()
+                occupant_room = self.occupants.get(by) if by else ""
+                if occupant_room in (room_id, str(other_id)):
+                    locked_from = occupant_room
+                    door["locked_from"] = locked_from
+            if locked_from == room_id:
+                locked.append(door)
         if locked:
             room["locked_inside"] = True
             first = locked[0]
@@ -1207,7 +1229,8 @@ class RoomStore:
         for src, dst in ((a, b), (b, a)):
             doors = self.rooms[src].setdefault("doors", {})
             if dst not in doors:
-                doors[dst] = {"label": label, "locked": False, "by": "", "reason": ""}
+                doors[dst] = {"label": label, "locked": False, "by": "", "reason": "",
+                              "locked_from": ""}
                 changed = True
         if changed and save:
             self.save()
@@ -1574,6 +1597,7 @@ class RoomStore:
             door["locked"] = bool(locked)
             door["by"] = str(by or "") if locked else ""
             door["reason"] = str(reason or "") if locked else ""
+            door["locked_from"] = room_id if locked else ""
             self._sync_lock_summary(room)
 
     def set_room_lock(self, room_id: str, actor_id: str, locked: bool, actor_name: str = "",
