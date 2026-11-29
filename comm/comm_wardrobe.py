@@ -225,6 +225,10 @@ def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list
                 item = _clean_item(raw_item)
             if item and raw_item and "modifiers" in raw_item:
                 item["modifiers"] = normalize_modifiers(raw_item.get("modifiers"))
+            if item and raw_item and "coverage" in raw_item:
+                coverage = str(raw_item.get("coverage") or "").strip().upper()
+                if coverage in ("C", "N"):
+                    item["coverage"] = coverage
             if item and item["part"] == part and not any(old["id"] == item["id"] for old in result[part]):
                 result[part].append(copy.deepcopy(item))
     pair_groups = {}

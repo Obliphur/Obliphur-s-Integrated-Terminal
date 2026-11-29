@@ -1983,7 +1983,16 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
     def _room_sync(self):
         personas = room_personas(self.personas, self.cfg.get("mute_pro"))
         plist = [(p, persona_title(p)) for p in personas]
-        changed = self.room_store.sync_personas(plist)
+        wardrobes = {}
+        for persona in personas:
+            path = os.path.join(self.personas, os.path.splitext(persona)[0] + "_wardrobe.txt")
+            try:
+                data = json.loads(read_file(path))
+                if isinstance(data, dict):
+                    wardrobes[persona] = data
+            except (OSError, ValueError, TypeError):
+                pass
+        changed = self.room_store.sync_personas(plist, wardrobes)
         self.room_store.attn_half_min = max(1, int(self.cfg.get("room_npc_idle_min") or 15))
         self.room_store.react_to_move = bool(self.cfg.get("room_react_to_move", False))
         names = {p: title for p, title in plist}

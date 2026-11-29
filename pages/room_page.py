@@ -473,7 +473,7 @@ class RoomPage(tk.Frame):
                     "c": tr("遮盖性 C"), "n": tr("非遮盖性 N"), "visible": tr("观察者可见："),
                     "empty": tr("该部位暂无衣物。"),
                     "modifier_title": tr("整理自己的衣物"),
-                    "modifier_intro": tr("点击当前穿着的衣物，再新增、移除或清空修饰词。"),
+                    "modifier_intro": tr("点击当前穿着的衣物，调整 C/N，或新增、移除、清空修饰词。"),
                     "modifier_item": tr("当前穿着："),
                     "modifier_add": tr("新增修饰"),
                     "modifier_placeholder": tr("输入修饰词"),
@@ -567,8 +567,9 @@ class RoomPage(tk.Frame):
             item_id = str(body.get("item_id") or "").strip()
             operation = str(body.get("operation") or "").strip()
             modifier = str(body.get("modifier") or "")
+            hand = str(body.get("hand") or "")
             err = self.store.change_clothing_modifier(
-                self.store.current_room_id(), "user", target_id, item_id, operation, modifier)
+                self.store.current_room_id(), "user", target_id, item_id, operation, modifier, hand)
             if not err:
                 self._notify_room_action_change()
             self.refresh()
@@ -648,6 +649,13 @@ class RoomPage(tk.Frame):
                         for side, h in self.store.hands_of("user").items()
                     },
                     "target_hands": self.store.hands_brief(actor_id),
+                    "outfit": self.store.outfit_of(actor_id),
+                    "wear_parts": [{"id": part, "label": tr(label)} for part, label in PARTS],
+                    "wardrobe_labels": {
+                        "interaction": tr("互动"), "clothing": tr("服饰"),
+                        "modifier": tr("修饰词"), "add": tr("新增"), "remove": tr("删除"),
+                        "hand_unavailable": tr("这只手当前无法行动。"),
+                    },
                     "parts": parts,
                     "pos_parts": pos_parts,
                     "custom_ok": msg_count >= CUSTOM_PART_MIN_MSGS,
@@ -1320,14 +1328,20 @@ class RoomPage(tk.Frame):
         dlg = Modal(self.winfo_toplevel(), tr("整理自己的衣物"),
                     width=config.scaled(600), height=config.scaled(460))
         bg = COLORS["bg"]
-        tk.Label(dlg.body, text=tr("点击当前穿着的衣物，再新增、移除或清空修饰词。"),
+        tk.Label(dlg.body, text=tr("点击当前穿着的衣物，调整 C/N，或新增、移除、清空修饰词。"),
                  bg=bg, fg=COLORS["text_dim"], font=config.font("small"),
                  anchor="w", justify="left", wraplength=config.scaled(540)).pack(fill="x", pady=(0, 8))
         tk.Label(dlg.body, text=tr("当前穿着："), bg=bg, fg=COLORS["text"],
                  font=config.font("small"), anchor="w").pack(fill="x")
         item_var = tk.StringVar(value="")
         item_box = ttk.Combobox(dlg.body, state="readonly", textvariable=item_var)
-        item_box.pack(fill="x", pady=(2, 10))
+        item_box.pack(fill="x", pady=(2, 6))
+        coverage_var = tk.StringVar(value="")
+        coverage_label = tk.Label(dlg.body, textvariable=coverage_var, bg=bg, fg=COLORS["text_dim"],
+                                  font=config.font("small"), anchor="w")
+        coverage_label.pack(fill="x", pady=(0, 6))
+        coverage_row = tk.Frame(dlg.body, bg=bg)
+        coverage_row.pack(fill="x", pady=(0, 8))
         modifier_list = tk.Listbox(dlg.body, bg=COLORS["bg_card"], fg=COLORS["text"],
                                    selectbackground=COLORS["accent"],
                                    font=config.font("small"), height=7,
@@ -1363,6 +1377,8 @@ class RoomPage(tk.Frame):
             item_var.set(item_labels.get(selected_id, ""))
             item = item_by_id.get(selected_id)
             current_modifiers = list(item.get("modifiers") or []) if item else []
+            coverage_label.configure(text=(tr("当前遮盖性：{value}", value=item.get("coverage") or "N") if item
+                                      else tr("当前没有选中的衣物。")))
             modifier_list.delete(0, "end")
             if current_modifiers:
                 for value in current_modifiers:
@@ -1384,11 +1400,24 @@ class RoomPage(tk.Frame):
             if not item_id:
                 return
             err = self.store.change_clothing_modifier(
-                room_id, "user", "user", item_id, operation, modifier)
+                room_id, "user", "user", item_id, operation, modifier, hand="right")
             if err:
                 toast.warn(tr(err))
                 return
             modifier_var.set("")
+            reload_items()
+            self.refresh()
+            self._notify_room_action_change()
+
+        def apply_coverage(coverage):
+            item_id = selected_item_id()
+            if not item_id:
+                return
+            err = self.store.change_clothing_coverage(
+                room_id, "user", "user", item_id, coverage, hand="right")
+            if err:
+                toast.warn(tr(err))
+                return
             reload_items()
             self.refresh()
             self._notify_room_action_change()
@@ -1414,6 +1443,8 @@ class RoomPage(tk.Frame):
             reload_items()
 
         item_box.bind("<<ComboboxSelected>>", select_item)
+        ttk.Button(coverage_row, text=tr("遮盖性 C"), command=lambda: apply_coverage("C")).pack(side="left")
+        ttk.Button(coverage_row, text=tr("非遮盖性 N"), command=lambda: apply_coverage("N")).pack(side="left", padx=(6, 0))
         modifier_entry.bind("<Return>", add_modifier)
         ttk.Button(input_row, text=tr("新增修饰"), command=add_modifier).pack(side="left", padx=(6, 0))
         action_row = tk.Frame(dlg.body, bg=bg)

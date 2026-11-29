@@ -83,7 +83,6 @@ ACTION_CHANNEL_LABELS = {
 
 BODY_PARTS = (
     ("gaze", "目光注视", 0),
-    ("sleeve", "衣袖 / 衣角", 0),
     ("shoulder", "肩膀", 0),
     ("hand", "手掌 / 指尖", 50),
     ("target_left_hand", "对方的左手", 50),
@@ -101,7 +100,6 @@ BODY_PARTS = (
 # 实际结算时会走 OIT 原生的冷却递减、连锁倍率、时段倍率与爆发倍率
 ROOM_ACTION_VT: dict[str, tuple[str, int, int]] = {
     "目光注视": ("room_gaze", 2, 2),
-    "衣袖 / 衣角": ("room_sleeve", 3, 3),
     "肩膀": ("room_shoulder", 3, 4),
     "手掌 / 指尖": ("room_hand", 5, 6),
     "对方的左手": ("room_target_left_hand", 5, 6),
@@ -613,6 +611,7 @@ class RoomStore:
         self.moods: dict[str, dict] = {}            # actor_id -> {label, until, reason}（被打扰等短暂情绪）
         self.impressions: dict[str, dict[str, str]] = {}  # observer_id -> target_id -> lasting impression
         self.outfits: dict[str, dict[str, list[dict]]] = {}
+        self.persona_wardrobes: dict[str, dict] = {}
         self.clothing_modifiers: dict[str, dict[str, list[str]]] = {}
         self.name_map: dict[str, str] = {}          # 运行时由界面写入，给系统日志用
         self.logs: list[dict] = []
@@ -741,9 +740,10 @@ class RoomStore:
         if save:
             self.save()
 
-    def sync_personas(self, personas: list[tuple[str, str]]) -> bool:
+    def sync_personas(self, personas: list[tuple[str, str]], wardrobes: dict[str, dict] = None) -> bool:
         """为每个人设（含新建人设）确保专属房间存在，并默认让未就位的人设待在自己的房间里。"""
         changed = False
+        self.persona_wardrobes = wardrobes if isinstance(wardrobes, dict) else {}
         active_ids = {str(pid) for pid, _title in personas if pid}
         for aid in list(self.occupants):
             if aid == "user" or aid in active_ids:
@@ -825,6 +825,16 @@ class RoomStore:
             if pid not in self.occupants or self.occupants[pid] not in self.rooms:
                 self.occupants[pid] = rid
                 changed = True
+            wardrobe_data = self.persona_wardrobes.get(pid) or {}
+            generated_items = normalize_items(wardrobe_data.get("items"), owner_id=pid)
+            if generated_items:
+                wardrobe = self.rooms[rid].setdefault("wardrobe", {"enabled": True, "items": []})
+                known = {item["id"] for item in wardrobe.get("items", [])}
+                extra = [item for item in generated_items if item["id"] not in known]
+                if extra:
+                    wardrobe["items"].extend(extra)
+                    wardrobe["enabled"] = True
+                    changed = True
             if self.ensure_outfit(pid):
                 changed = True
         if self.ensure_outfit("user"):
@@ -1128,6 +1138,8 @@ class RoomStore:
             return "这只手正被束缚着，无法牵手"
         if mine["state"] == "held":
             return tr("这只手正被拉在别人手里，先抽回来才能去牵别人。")
+        if str(mine.get("note") or "").startswith("整理"):
+            return "这只手刚用于调整衣物"
         if self.occupants.get(actor_id) != self.occupants.get(target_id):
             return "对方不在你当前所在的房间"
         if self.position_of(actor_id) != self.position_of(target_id):
@@ -1336,6 +1348,11 @@ class RoomStore:
             self.outfits[actor_id] = normalize_outfit(self.outfits[actor_id], self.wardrobe_catalog())
             return False
         catalog = {item["id"]: item for item in default_items(actor_id)}
+        wardrobe_data = self.persona_wardrobes.get(actor_id) or {}
+        catalog.update({item["id"]: item for item in normalize_items(wardrobe_data.get("items"), actor_id)})
+        if wardrobe_data.get("outfit"):
+            self.outfits[actor_id] = normalize_outfit(wardrobe_data["outfit"], catalog)
+            return True
         self.outfits[actor_id] = default_outfit(actor_id, catalog)
         return True
 
@@ -1381,11 +1398,21 @@ class RoomStore:
         return ""
 
     def change_clothing_modifier(self, room_id: str, actor_id: str, target_id: str,
-                                 item_id: str, operation: str, modifier: str = "") -> str:
+                                 item_id: str, operation: str, modifier: str = "",
+                                 hand: str = "") -> str:
         if self.occupants.get(actor_id) != room_id or self.occupants.get(target_id) != room_id:
             return "调整衣物状态时，双方必须在同一房间"
         if operation not in ("add", "remove", "clear"):
             return "衣物修饰操作无效"
+        if hand not in ("left", "right"):
+            return "请指定用于调整衣物的手"
+        state = self.hand_state(actor_id, hand)
+        if state in ("bound", "held"):
+            return "这只手当前无法行动"
+        if any(action.get("hand") == hand for action in self.pending_of(actor_id)):
+            return "这只手已有待发送的互动动作"
+        if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith("整理"):
+            return "这只手刚用于调整衣物"
         value = normalize_modifiers([modifier])
         if operation in ("add", "remove") and not value:
             return "请填写有效的衣物修饰词"
@@ -1418,9 +1445,51 @@ class RoomStore:
         actor_name = self.name_map.get(actor_id, actor_id)
         self.append_log(room_id, "sys", "系统", ["all"], "sys",
                         f"{actor_name}调整了{target_name}的{item_name}：{change}。")
+        self._detach_hand(actor_id, hand)
+        self._set_hand(actor_id, hand, "used", f"整理{target_name}的{item_name}")
         self.save()
         return ""
 
+    def change_clothing_coverage(self, room_id: str, actor_id: str, target_id: str,
+                                item_id: str, coverage: str, hand: str = "") -> str:
+        if actor_id != target_id:
+            return "只能调整自己的衣物遮盖性"
+        if self.occupants.get(actor_id) != room_id:
+            return "调整衣物状态时，你必须在当前房间"
+        coverage = str(coverage or "").strip().upper()
+        if coverage not in ("C", "N"):
+            return "衣物遮盖性只能设置为 C 或 N"
+        if hand not in ("left", "right"):
+            return "请指定用于调整衣物的手"
+        state = self.hand_state(actor_id, hand)
+        if state in ("bound", "held"):
+            return "这只手当前无法行动"
+        if any(action.get("hand") == hand for action in self.pending_of(actor_id)):
+            return "这只手已有待发送的互动动作"
+        if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith("整理"):
+            return "这只手刚用于调整衣物"
+        outfit = self.outfit_of(target_id)
+        item = next((entry for layers in outfit.values() for entry in layers
+                     if entry.get("id") == item_id), None)
+        if not item:
+            return "只能调整当前穿着的衣物"
+        old_coverage = item.get("coverage")
+        if old_coverage == coverage:
+            return ""
+        item["coverage"] = coverage
+        if item.get("part") in ("body", "lower_body") and coverage == "N":
+            if not any(entry.get("coverage") == "C" for entry in outfit.get(item["part"], [])):
+                return f"{PART_LABELS[item['part']]}至少需要一件遮盖性衣物"
+        self.outfits[target_id] = outfit
+        target_name = self.name_map.get(target_id, target_id)
+        item_name = item.get("name") or item_id
+        actor_name = self.name_map.get(actor_id, actor_id)
+        self.append_log(room_id, "sys", "系统", ["all"], "sys",
+                        f"{actor_name}调整了{target_name}的{item_name}：设为 {coverage}。")
+        self._detach_hand(actor_id, hand)
+        self._set_hand(actor_id, hand, "used", f"整理{target_name}的{item_name}")
+        self.save()
+        return ""
     def add_room(self, raw: dict, creator_id: str = "user", is_public: bool = False,
                  attach_to: str = "") -> dict:
         data = dict(raw)
@@ -2133,6 +2202,8 @@ class RoomStore:
                 return "这只手正被束缚着，暂时无法行动"
             if st == "held":
                 return tr("这只手正被拉着，先抽回来才能做别的动作。")
+            if st == "used" and str(self._hand(actor_id, channel).get("note") or "").startswith("整理"):
+                return "这只手刚用于调整衣物"
             if clean_part != "设施" and target_id in self.occupants:
                 if self.occupants.get(actor_id) != self.occupants.get(target_id):
                     return "对方不在你当前所在的房间"
@@ -2502,7 +2573,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
         f"房间字符画地图：\n{map_text}\n\n"
         f"{wardrobe_desc}\n\n"
-        "动作互动中可用 clothing_modifiers 数组改变同房间成员当前穿着衣物的修饰词。每项格式：{\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"operation\": \"add|remove|clear\", \"modifier\": \"修饰词\"}。add 新增、remove 删除指定修饰、clear 清空该衣物修饰；add/remove 必须填写 modifier。只有动作确实弄乱或整理了衣物时才提交，状态会保存并展示给其他在场者。\n"
+        "动作互动中可用 clothing_modifiers 数组改变同房间成员当前穿着衣物的修饰词。每项格式：{\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"operation\": \"add|remove|clear\", \"modifier\": \"修饰词\"}。add 新增、remove 删除指定修饰、clear 清空该衣物修饰；add/remove 必须填写 modifier。\n"
         "【世界房间列表】\n" + "\n".join(world_lines) + "\n\n"
         "【规则】\n"
         "1. 原来的沟通页面代表手机聊天（可以随时私发给任何人）；而这里是面对面的现实房间空间，无法随意屏蔽某人，只能通过音量控制：\n"
@@ -2990,7 +3061,7 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
             operation = str(change.get("operation") or "").strip().lower()
             modifier = str(change.get("modifier") or "").strip()[:80]
             err = store.change_clothing_modifier(cur_rid, actor_id, target_id, item_id,
-                                                 operation, modifier)
+                                                 operation, modifier, hand="right")
             if err:
                 results.append(f"衣物状态调整失败：{err}")
             else:

@@ -135,7 +135,7 @@ def main():
             "user_underwear_bottom", "user_tan_long_pants",
         ]
         assert [item["id"] for item in store.outfit_of("user")["feet"]] == [
-            "user_white_socks", "user_brown_leather_shoes", "user_tan_long_pants_feet",
+            "user_white_socks", "user_tan_long_pants_feet", "user_brown_leather_shoes",
         ]
         user_visible = {item["id"] for item in visible_items(store.outfit_of("user"))["body"]}
         assert {"user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"} <= user_visible
@@ -174,6 +174,18 @@ def main():
         store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina"), ("NewOne.txt", "NewOne")])
         n_rid = persona_room_id("NewOne.txt")
         assert n_rid in store.rooms and store.occupants["NewOne.txt"] == n_rid
+        styled = RoomStore(os.path.join(tmp, "styled_wardrobe"))
+        generated = {"NewOne.txt": {
+            "items": [
+                {"id": "style_top", "name": "墨绿立领衫", "part": "body", "coverage": "C"},
+                {"id": "style_skirt", "name": "格纹长裙", "part": "lower_body", "coverage": "C"},
+                {"id": "style_pin", "name": "银叶发夹", "part": "head", "coverage": "N"},
+            ],
+            "outfit": {"body": ["style_top"], "lower_body": ["style_skirt"], "head": ["style_pin"]},
+        }}
+        styled.sync_personas([("NewOne.txt", "NewOne")], generated)
+        assert any(item["id"] == "style_pin" for item in styled.rooms[persona_room_id("NewOne.txt")]["wardrobe"]["items"])
+        assert styled.outfit_of("NewOne.txt")["head"][0]["id"] == "style_pin"
 
         # 2. 钥匙分发、公共空间与从内部反锁（有钥匙也打不开）
         assert store.has_key("user", "my_home") and not store.has_key("user", c_rid)
@@ -204,13 +216,15 @@ def main():
             c_rid, "user", "user", "user_white_shirt")
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
-        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱") == ""
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱", "left") == ""
         assert "袖口微皱" in next(item for item in store.outfit_of("user")["body"]
                                   if item["id"] == "claudia_white_blouse")["modifiers"]
-        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱") == ""
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱", "left") != ""
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱", "right") == ""
         assert next(item for item in store.outfit_of("user")["body"]
                     if item["id"] == "claudia_white_blouse")["modifiers"].count("袖口微皱") == 1
-        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "remove", "袖口微皱") == ""
+        store._set_hand("user", "left", "free")
+        assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "remove", "袖口微皱", "left") == ""
         assert "袖口微皱" not in next(item for item in store.outfit_of("user")["body"]
                                        if item["id"] == "claudia_white_blouse")["modifiers"]
 
@@ -265,6 +279,7 @@ def main():
         assert store.hold_hand("user", "left", "Claudia.txt", "Madam Chen", "Claudia", msg_count=100) != "", "不在同一位置时不应允许牵手"
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "肩膀", "隔空拍肩", msg_count=100) != "", "不在同一位置时不应允许手部动作"
         assert store.move_position("user", store.position_of("Claudia.txt"), "Madam Chen") is True
+        store._set_hand("user", "left", "free")
         assert store.hold_hand("user", "left", "Claudia.txt", "Madam Chen", "Claudia", msg_count=99) != "", "不足 100 条消息不应允许牵手带走"
         assert store.hold_hand("user", "left", "Claudia.txt", "Madam Chen", "Claudia", msg_count=100) == ""
         assert store.hand_state("user", "left") == "holding" and "握住" in store.hand_label("user", "left")
@@ -300,11 +315,11 @@ def main():
 
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "脸颊", "轻碰", msg_count=30) != ""
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "肩膀", "轻轻拍了拍", msg_count=30) == ""
-        assert store.queue_hand_action("user", "right", "Claudia.txt", "Claudia", "衣袖 / 衣角", "拉一下", msg_count=30) == ""
+        assert store.queue_hand_action("user", "right", "Claudia.txt", "Claudia", "衣袖 / 衣角", "拉一下", msg_count=30) != ""
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "目光注视", "", msg_count=0) == "", "动作互动内容允许留空"
         assert store.queue_hand_action("user", "left", "Claudia.txt", "Claudia", "目光注视", "安静地看着她", msg_count=0) == ""
-        assert [a["hand"] for a in store.pending_of("user")] == ["left", "right", "gaze"], "左手、右手、目光注视应各自独立并可同时共存"
-        assert [a["text"] for a in store.pending_of("user")] == ["轻轻拍了拍", "拉一下", "安静地看着她"], "各动作应独立保存附加发言"
+        assert [a["hand"] for a in store.pending_of("user")] == ["left", "gaze"], "左手、右手、目光注视应各自独立并可同时共存"
+        assert [a["text"] for a in store.pending_of("user")] == ["轻轻拍了拍", "安静地看着她"], "各动作应独立保存附加发言"
         assert store.queue_hand_action("user", "both", "Claudia.txt", "Claudia", "肩膀", "双手", msg_count=30) != "", "已移除双手选项"
 
         # 握住状态的手仍可脱离当前动作作出新动作
@@ -758,14 +773,14 @@ def main():
             assert st_web["wardrobe"]["labels"]["modifier_title"]
             modifier_result = page._handle_web_action({
                 "type": "wardrobe_modifier", "target_id": "user",
-                "item_id": "claudia_white_blouse", "operation": "add", "modifier": "领口微皱",
+                "item_id": "claudia_white_blouse", "operation": "add", "modifier": "领口微皱", "hand": "right",
             })
             assert modifier_result["ok"]
             assert "领口微皱" in next(item for item in page.store.outfit_of("user")["body"]
                                       if item["id"] == "claudia_white_blouse")["modifiers"]
             page._handle_web_action({
                 "type": "wardrobe_modifier", "target_id": "user",
-                "item_id": "claudia_white_blouse", "operation": "clear",
+                "item_id": "claudia_white_blouse", "operation": "clear", "hand": "right",
             })
 
             self_clicks = []

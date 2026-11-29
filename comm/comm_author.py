@@ -166,6 +166,7 @@ class Draft:
     profile: str
     background: str = ""
     example: str = ""
+    wardrobe: str = ""
 
 
 def draft_parts(draft: Draft):
@@ -175,6 +176,7 @@ def draft_parts(draft: Draft):
         draft.profile.strip(),
         draft.background.strip(),
         draft.example.strip(),
+        draft.wardrobe.strip(),
     )
     if not parts[0] or not parts[2] or any(len(part) > MAX_PERSONA for part in parts):
         raise ValueError("人设正文或简介为空，或内容过长。")
@@ -190,10 +192,26 @@ def _parse_draft(reply: str, manual_profile: str = "") -> Draft:
         profile = data.get("profile", "")
         background = data.get("background", "")
         example = data.get("example", "")
-        if not all(isinstance(v, str) for v in (persona, templates, profile, background, example)):
+        wardrobe = data.get("wardrobe", "")
+        if not all(isinstance(v, str) for v in (persona, templates, profile, background, example, wardrobe)):
             raise ValueError
+        if not wardrobe:
+            raise ValueError
+        if wardrobe:
+            catalog = json.loads(wardrobe)
+            from .comm_wardrobe import normalize_items, normalize_outfit
+            items = normalize_items(catalog.get("items"), owner_id="generated")
+            if len(items) < 8 or not isinstance(catalog.get("outfit"), dict):
+                raise ValueError
+            item_catalog = {item["id"]: item for item in items}
+            outfit = normalize_outfit(catalog["outfit"], item_catalog)
+            if not any(item["coverage"] == "C" for item in outfit["body"]):
+                raise ValueError
+            if not any(item["coverage"] == "C" for item in outfit["lower_body"]):
+                raise ValueError
+            wardrobe = json.dumps({"items": items, "outfit": outfit}, ensure_ascii=False)
         eff_profile = manual_profile if manual_profile.strip() else profile
-        draft = Draft(persona, templates, eff_profile, background, example)
+        draft = Draft(persona, templates, eff_profile, background, example, wardrobe)
         return Draft(*draft_parts(draft))
     except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError("模型没有返回完整的人设草稿，请重新生成。") from exc
@@ -219,6 +237,7 @@ def generate(profile, title: str, requirements: str, manual_profile: str,
         "consent_mode": eff_consent,
         "requirements": requirements.strip(),
         "generate_profile": not manual_profile.strip(),
+        "generate_style_wardrobe": True,
     }
     if eff_consent:
         req_data["consent_template_spec"] = CONSENT_TEMPLATE_SPEC
@@ -256,9 +275,11 @@ def revise(profile, title: str, current: Draft, instruction: str,
             "example": current.example,
             "templates": current.templates,
             "profile": current.profile,
+            "wardrobe": current.wardrobe,
         },
         "revision_instruction": instr,
         "generate_profile": True,
+        "generate_style_wardrobe": True,
     }
     if eff_consent:
         req_data["consent_template_spec"] = CONSENT_TEMPLATE_SPEC
@@ -281,23 +302,24 @@ def all_file_names(folder: str, title: str):
     example = title + "_example.txt"
     templates = title + ROUTINE_SUFFIX + ".txt"
     profile = title + PROFILE_SUFFIX
+    wardrobe = title + "_wardrobe.txt"
     title_key = title.casefold()
     existing = {p.name.casefold() for p in Path(folder).iterdir()}
-    if (existing.intersection(n.casefold() for n in (base, title + ".md", background, example, templates, profile))
+    if (existing.intersection(n.casefold() for n in (base, title + ".md", background, example, templates, profile, wardrobe))
             or companion_base(folder, base)
             or any(n.casefold().startswith(title_key + "_") for n in list_personas(folder))):
         raise ValueError("人设名称与已有文件冲突。")
-    return base, background, example, templates, profile
+    return base, background, example, templates, profile, wardrobe
 
 
 def file_names(folder: str, title: str):
-    base, _background, _example, templates, profile = all_file_names(folder, title)
+    base, _background, _example, templates, profile, _wardrobe = all_file_names(folder, title)
     return base, templates, profile
 
 
 def save(folder: str, title: str, draft: Draft) -> str:
-    persona, templates, profile, background, example = draft_parts(draft)
-    base_name, bg_name, ex_name, templates_name, profile_name = all_file_names(folder, title)
+    persona, templates, profile, background, example, wardrobe = draft_parts(draft)
+    base_name, bg_name, ex_name, templates_name, profile_name, wardrobe_name = all_file_names(folder, title)
     created = []
     try:
         # 先写配套文件，最后让人设出现在选择列表。
@@ -306,6 +328,7 @@ def save(folder: str, title: str, draft: Draft) -> str:
             (templates_name, templates),
             (bg_name, background),
             (ex_name, example),
+            (wardrobe_name, wardrobe),
             (base_name, persona),
         ):
             if not content:

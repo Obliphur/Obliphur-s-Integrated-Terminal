@@ -1207,6 +1207,19 @@ def main():
         assert burst_consent_items("[consent]\nnew_item:默认三级\n[/consent]") == {"new_item": (3, "默认三级")}
         assert burst_consent_items("[burst:consent]\nlegacy_item:默认三级\n[/burst:consent]") == {"legacy_item": (3, "默认三级")}
         fake_prof = {"provider": "openai", "protocol": "openai", "api_key": "sk-test", "base_url": "https://api.example.com/v1", "model": "gpt-4o"}
+        wardrobe = json.dumps({
+            "items": [
+                {"id": "draft_top", "name": "风格上衣", "part": "body", "coverage": "C"},
+                {"id": "draft_bottom", "name": "风格下装", "part": "lower_body", "coverage": "C"},
+                {"id": "draft_head", "name": "发饰", "part": "head", "coverage": "N"},
+                {"id": "draft_face", "name": "眼镜", "part": "face", "coverage": "N"},
+                {"id": "draft_arms", "name": "袖套", "part": "arms", "coverage": "N"},
+                {"id": "draft_hands", "name": "手套", "part": "hands", "coverage": "N"},
+                {"id": "draft_feet", "name": "鞋子", "part": "feet", "coverage": "N"},
+                {"id": "draft_external", "name": "披肩", "part": "external", "coverage": "N"},
+            ],
+            "outfit": {"body": ["draft_top"], "lower_body": ["draft_bottom"], "head": ["draft_head"]},
+        }, ensure_ascii=False)
         def _fake_chat(_prof, _sys, msgs, **_kw):
             payload = msgs[-1]["content"]
             assert "OIT-PERSONA-ENC:" not in payload, "发给 API 的 Claudia 参考必须已解密"
@@ -1220,12 +1233,12 @@ def main():
                 return json.dumps({
                     "persona": "修改后的主人设", "background": "修改后的背景",
                     "example": "用户：早\n角色：早安。", "templates": "[schedule]\n08:00-09:00 idle",
-                    "profile": "修改后的简介",
+                    "profile": "修改后的简介", "wardrobe": wardrobe,
                 }, ensure_ascii=False)
             return json.dumps({
                 "persona": "初始主人设", "background": "初始背景",
                 "example": "用户：你好\n角色：你好呀。", "templates": "",
-                "profile": "初始简介",
+                "profile": "初始简介", "wardrobe": wardrobe,
             }, ensure_ascii=False)
         # 2 档即使传 consent_mode=True 也不启用同意声明；3 / 4.5 档传 True 启用
         d0 = comm_author.generate(fake_prof, "测试角色五件套", "轻松温柔", "", chat=_fake_chat, mode="brief", folder=personas_dir, intimacy_level=2, consent_mode=True)
@@ -1238,7 +1251,7 @@ def main():
         assert d1.persona == "修改后的主人设" and d1.templates
         saved_base = comm_author.save(personas_dir, "测试角色五件套", d1)
         assert saved_base == "测试角色五件套.txt"
-        for fn in ("测试角色五件套.txt", "测试角色五件套_background.txt", "测试角色五件套_example.txt", "测试角色五件套_templates.txt", "测试角色五件套_profile.txt"):
+        for fn in ("测试角色五件套.txt", "测试角色五件套_background.txt", "测试角色五件套_example.txt", "测试角色五件套_templates.txt", "测试角色五件套_profile.txt", "测试角色五件套_wardrobe.txt"):
             assert os.path.isfile(os.path.join(personas_dir, fn)), f"应保存 {fn}"
         root = tk.Tk()
         root.withdraw()

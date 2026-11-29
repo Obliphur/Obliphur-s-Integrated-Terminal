@@ -1529,6 +1529,73 @@ async function openActorModal(actorId, actorName) {
     }
     body.appendChild(textFieldsBox);
     syncTable();
+    const interactionPage = document.createElement("div");
+    interactionPage.style.cssText = "display:flex;flex-direction:column;gap:10px;";
+    while (body.firstChild) interactionPage.appendChild(body.firstChild);
+    const tabs = document.createElement("div");
+    tabs.style.cssText = "display:flex;gap:6px;";
+    const interactionTab = document.createElement("button");
+    interactionTab.className = "btn btn-accent";
+    interactionTab.textContent = "互动";
+    const clothingTab = document.createElement("button");
+    clothingTab.className = "btn";
+    const wardrobeLabels = info.wardrobe_labels || {};
+    interactionTab.textContent = wardrobeLabels.interaction || "互动";
+    clothingTab.textContent = wardrobeLabels.clothing || "服饰";
+    const clothingPage = document.createElement("div");
+    clothingPage.style.cssText = "display:none;flex-direction:column;gap:10px;";
+    const outfit = info.outfit || {};
+    for (const part of (info.wear_parts || [])) {
+      const items = outfit[part.id] || [];
+      if (!items.length) continue;
+      const section = document.createElement("div");
+      section.className = "field-label";
+      section.textContent = `${part.label}：${items.map(item => item.name + (item.modifiers && item.modifiers.length ? `（${item.modifiers.join("、")}）` : "")).join("、")}`;
+      clothingPage.appendChild(section);
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
+        const label = document.createElement("span");
+        label.textContent = item.name;
+        label.style.flex = "1";
+        const input = document.createElement("input");
+        input.className = "input";
+        input.placeholder = wardrobeLabels.modifier || "修饰词";
+        input.style.width = "120px";
+        const hand = document.createElement("select");
+        hand.className = "input";
+        hand.style.width = "85px";
+        for (const [id, name] of [["left", "左手"], ["right", "右手"]]) {
+          const option = document.createElement("option"); option.value = id; option.textContent = name;
+          option.disabled = ["bound", "held"].includes(info.hands[id].state);
+          hand.appendChild(option);
+        }
+        const submit = async (operation) => {
+          if (hand.selectedOptions[0].disabled) { showToast(wardrobeLabels.hand_unavailable || "这只手当前无法行动。", true); return; }
+          const result = await doAction({ type: "wardrobe_modifier", target_id: actorId, item_id: item.id,
+            operation, modifier: input.value.trim(), hand: hand.value });
+          if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
+        };
+        for (const [text, operation] of [[wardrobeLabels.add || "新增", "add"], [wardrobeLabels.remove || "删除", "remove"]]) {
+          const button = document.createElement("button"); button.className = "btn"; button.textContent = text;
+          button.addEventListener("click", () => submit(operation)); row.appendChild(button);
+        }
+        row.prepend(label, input, hand);
+        clothingPage.appendChild(row);
+      }
+    }
+    const setPage = (clothing) => {
+      interactionPage.style.display = clothing ? "none" : "flex";
+      clothingPage.style.display = clothing ? "flex" : "none";
+      interactionTab.className = clothing ? "btn" : "btn btn-accent";
+      clothingTab.className = clothing ? "btn btn-accent" : "btn";
+      const joinButton = document.querySelector("#modalFtr button.btn-accent");
+      if (joinButton) joinButton.style.display = clothing ? "none" : "";
+    };
+    interactionTab.addEventListener("click", () => setPage(false));
+    clothingTab.addEventListener("click", () => setPage(true));
+    tabs.append(interactionTab, clothingTab);
+    body.append(tabs, interactionPage, clothingPage);
   }, [
     { label: "取消", onClick: closeModal },
     {

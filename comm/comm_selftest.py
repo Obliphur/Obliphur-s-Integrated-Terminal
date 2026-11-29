@@ -2003,13 +2003,26 @@ def _selftest():
         assert BUILTIN_PERSONAS[DEFAULT_PERSONA] in body and prefix_prompt() in body
         assert "学习大提琴" in body and "手写标记" not in body
         assert '"intimacy_level": 4' in body and "轻度 NSFW" in body
-        return '{"persona":"你是乙","templates":"生效规则","profile":"AI 简介"}'
+        wardrobe = {"items": [
+            {"id": "sample_top", "name": "风格上衣", "part": "body", "coverage": "C"},
+            {"id": "sample_bottom", "name": "风格下装", "part": "lower_body", "coverage": "C"},
+            {"id": "sample_pin", "name": "装饰发夹", "part": "head", "coverage": "N"},
+            {"id": "sample_scarf", "name": "备用围巾", "part": "external", "coverage": "N"},
+            {"id": "sample_coat", "name": "备用外套", "part": "body", "coverage": "N"},
+            {"id": "sample_gloves", "name": "手套", "part": "hands", "coverage": "N"},
+            {"id": "sample_shoes", "name": "鞋子", "part": "feet", "coverage": "N"},
+            {"id": "sample_hat", "name": "备用帽子", "part": "head", "coverage": "N"},
+            {"id": "sample_bag", "name": "随身包", "part": "external", "coverage": "N"},
+        ], "outfit": {"body": ["sample_top"], "lower_body": ["sample_bottom"], "feet": ["sample_shoes"]}}
+        return json.dumps({"persona": "你是乙", "templates": "生效规则", "profile": "AI 简介",
+                           "wardrobe": json.dumps(wardrobe, ensure_ascii=False)}, ensure_ascii=False)
 
     model = {"base_url": "https://example.com", "model": "test", "api_key": "k"}
     auto = comm_author.generate(model, "丙", "学习大提琴", "", chat=fake_author, intimacy_level=4)
     assert auto.profile == "AI 简介"
     manual = comm_author.generate(model, "丁", "学习大提琴", "手写标记", chat=fake_author, intimacy_level=4)
     saved = comm_author.save(psf, "丁", manual)
+    assert os.path.isfile(os.path.join(psf, "丁_wardrobe.txt"))
     assert saved in list_personas(psf) and read_profile(psf, saved) == "手写标记"
     packed = persona_system(psf, saved)
     assert "生效规则" in packed and "手写标记" not in packed and "AI 简介" not in packed

@@ -355,6 +355,7 @@ def companions_of(folder: str, name: str) -> list:
         return []
     selected = routine_name_of(folder, name)
     return [n for n in companion_files(folder) if companion_base(folder, n) == name
+            and not n.lower().endswith("_wardrobe.txt")
             and not (selected and os.path.splitext(selected)[0].endswith(ROUTINE_SUFFIX)
                      and os.path.splitext(n)[0].endswith(ROUTINE_OLD_SUFFIX))]
 

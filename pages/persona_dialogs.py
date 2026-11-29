@@ -210,6 +210,7 @@ def create_persona(parent, comm):
                 ("example", tr("范例 (_example.txt)"), draft.example),
                 ("templates", tr("模板 (_templates.txt)"), draft.templates),
                 ("profile", tr("简介 (_profile.txt)"), draft.profile),
+                ("wardrobe", tr("衣柜 (_wardrobe.txt)"), draft.wardrobe),
             )
             for key, tab_title, init_val in tabs:
                 tab = tk.Frame(nb, bg=COLORS["bg"])
@@ -236,6 +237,7 @@ def create_persona(parent, comm):
                     profile=value(boxes["profile"]),
                     background=value(boxes["background"]),
                     example=value(boxes["example"]),
+                    wardrobe=value(boxes["wardrobe"]),
                 )
 
             def do_revise(_event=None):
@@ -273,6 +275,7 @@ def create_persona(parent, comm):
                     set_text(boxes["example"], updated.example)
                     set_text(boxes["templates"], updated.templates)
                     set_text(boxes["profile"], updated.profile)
+                    set_text(boxes["wardrobe"], updated.wardrobe)
                     chat_in.delete("1.0", "end")
                     rev_status.configure(text=tr("已按要求更新，可继续修改或点击「确定」保存到本地人设文件夹。"))
 

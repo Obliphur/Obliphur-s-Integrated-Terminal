@@ -8,9 +8,10 @@
 
 当输入包含 current_draft 与 revision_instruction 时，请基于用户当前已编辑的 5 份文件内容按修改意见更新，未要求改动的部分尽量保持原貌。
 
-只输出一个 JSON 对象，包含 5 个字符串字段：persona、background、example、templates、profile，换行使用 JSON 转义：
+只输出一个 JSON 对象，包含 6 个字符串字段：persona、background、example、templates、profile、wardrobe，换行使用 JSON 转义：
 - persona：主人设正文（<名称>.txt），必填；
 - background：角色背景设定（<名称>_background.txt），可选，不需要时填空字符串；
 - example：对话范例库（<名称>_example.txt），可选，贴合新角色风格；
 - templates：配套模板正文（<名称>_templates.txt，日程/数据/张力/关系条件），保证段名和规则一致，用不到时填空字符串；
 - profile：给用户阅读的简短角色简介（<名称>_profile.txt）；若 generate_profile 为 false 且用户已提供手写简介，可保留原简介或填空字符串。不要把供用户阅读的简介混进其他文件。
+- wardrobe：必须是一个 JSON 字符串，结构为 {"items":[{"id":"稳定英文id","name":"符合角色风格的具体衣物或配件名称","part":"head|face|body|arms|hands|lower_body|feet|external","coverage":"C|N","pair":"可选成套id"}],"outfit":{"部位id":["初始穿着衣物id"]}}。为角色设计一套默认穿着及至少 8 件可替换的备用服装/配件；包括满足身体与下半身遮盖要求的 C 衣物。可见衣物、备用款式、配色、材质和配件应体现角色设定与风格，避免通用模板。套装按部位拆条目并用相同 pair；衣物只放衣柜，不要把人体或动作当衣物。outfit 每个部位填衣物 id 数组，次序由内到外；身体和下半身各至少一件 C。brief 模式也必须生成 wardrobe。若修改旧草稿且 wardrobe 为空，依角色现有风格补齐。
