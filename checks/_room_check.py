@@ -21,6 +21,7 @@ from comm.comm_room import (
     auto_step_plan,
     display_width,
     execute_room_tool,
+    normalize_room,
     parse_actor_reply,
     parse_generated_room,
     part_allowed,
@@ -29,7 +30,7 @@ from comm.comm_room import (
     render_room_map,
     summon_targets,
 )
-from comm.comm_wardrobe import visible_items
+from comm.comm_wardrobe import normalize_items, visible_items
 from pages.room_page import RoomPage
 
 
@@ -42,13 +43,34 @@ def main():
         assert "partner_home" not in store.rooms, "不应再存在模糊的通用 partner_home"
         assert store.current_room_id() == "my_home"
         assert store.rooms["my_home"]["wardrobe"]["enabled"]
+        user_wardrobe = {item["id"]: item for item in store.rooms["my_home"]["wardrobe"]["items"]}
+        assert user_wardrobe["user_tan_long_pants"] == {
+            "id": "user_tan_long_pants", "name": "浅驼色长裤", "part": "lower_body",
+            "coverage": "C", "pair": "",
+        }
         assert store.outfit_of("user")["body"]
         assert [item["id"] for item in store.outfit_of("user")["body"]] == [
             "user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag",
         ]
+        assert [item["id"] for item in store.outfit_of("user")["lower_body"]] == [
+            "user_underwear_bottom", "user_tan_long_pants",
+        ]
         user_visible = {item["id"] for item in visible_items(store.outfit_of("user"))["body"]}
         assert {"user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"} <= user_visible
         assert "user_underwear_top" not in user_visible
+        assert "眼镜" in store.visible_outfit("user") and "眼睛" not in store.visible_outfit("user")
+        migrated_glasses = normalize_items([{
+            "id": "user_round_glasses", "name": "圆形双片眼睛", "part": "face",
+        }], owner_id="user")
+        assert migrated_glasses[0]["name"] == "圆形双片眼镜"
+        legacy_room = dict(store.rooms["my_home"])
+        legacy_room["wardrobe"] = {
+            "enabled": True,
+            "items": [item for item in user_wardrobe.values() if item["id"] != "user_tan_long_pants"],
+        }
+        legacy_room.pop("renovated", None)
+        migrated_room = normalize_room(legacy_room)
+        assert any(item["id"] == "user_tan_long_pants" for item in migrated_room["wardrobe"]["items"])
 
         store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
         c_rid = persona_room_id("Claudia.txt")
@@ -250,7 +272,14 @@ def main():
         g_phone_note = phone_room_status_note(store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
         assert "只在墙边轻语的秘密" in c_phone_note and "大家都能听见" in c_phone_note
         assert "只在墙边轻语的秘密" not in g_phone_note and "大家都能听见" in g_phone_note
-        assert "你所在房间可见角色穿着" in c_phone_note and "衣柜库存" in c_phone_note
+        assert "你当前可见角色穿着" in c_phone_note and "衣柜库存" in c_phone_note
+        store.enter_room("Gemina.txt", g_rid, "Gemina", force=True)
+        g_far_phone_note = phone_room_status_note(
+            store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
+        assert "可见角色穿着" not in g_far_phone_note and "衣柜库存" not in g_far_phone_note
+        assert "可用 wardrobe=" not in g_far_phone_note
+        store.enter_room("Gemina.txt", c_rid, "Gemina", force=True)
+        store.move_position("Gemina.txt", "椅子", "Gemina")
         sys_p, turn_msgs = build_actor_turn_prompt(
             "你是 Claudia。", store, store.rooms[c_rid], "Claudia.txt", "Claudia",
             {"user": "我", "Claudia.txt": "Claudia"}, store.visible_logs_for("Claudia.txt", c_rid),

@@ -16,7 +16,7 @@ def _item(item_id, name, part, coverage="N", pair=""):
 _DEFAULT_ITEMS = {
     "user": [
         _item("user_newsboy_cap", "浅驼色报童帽", "head"),
-        _item("user_round_glasses", "圆形双片眼睛", "face"),
+        _item("user_round_glasses", "圆形双片眼镜", "face"),
         _item("user_underwear_top", "浅色内衣上装", "body", "C"),
         _item("user_white_shirt", "白衬衫", "body", "C"),
         _item("user_tan_coat", "浅驼色外套", "body"),
@@ -25,6 +25,7 @@ _DEFAULT_ITEMS = {
         _item("user_white_sleeves", "白色护袖", "arms", "C"),
         _item("user_brown_gloves", "棕色手套", "hands"),
         _item("user_underwear_bottom", "浅色内裤", "lower_body", "C"),
+        _item("user_tan_long_pants", "浅驼色长裤", "lower_body", "C"),
         _item("user_tan_shorts", "浅驼色短裤", "lower_body", "C"),
         _item("user_white_socks", "白色短袜", "feet", "C"),
         _item("user_brown_leather_shoes", "棕色皮鞋", "feet"),
@@ -89,7 +90,7 @@ _DEFAULT_OUTFITS = {
     "user": {
         "head": ["user_newsboy_cap"], "face": ["user_round_glasses"],
         "body": ["user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag"],
-        "lower_body": ["user_underwear_bottom", "user_tan_shorts"],
+        "lower_body": ["user_underwear_bottom", "user_tan_long_pants"],
         "feet": ["user_white_socks", "user_brown_leather_shoes"],
     },
     "Claudia.txt": {
@@ -142,6 +143,8 @@ def _clean_item(raw: dict) -> dict | None:
     part = str(raw.get("part") or "").strip()
     coverage = str(raw.get("coverage") or "N").strip().upper()
     pair = str(raw.get("pair") or "").strip()
+    if item_id == "user_round_glasses" and name == "圆形双片眼睛":
+        name = "圆形双片眼镜"
     if not _ID.fullmatch(item_id) or not name or part not in PART_LABELS or coverage not in ("C", "N"):
         return None
     if any(term in name.casefold() for term in ("内衣", "内裤", "underwear", "bra", "panties")):

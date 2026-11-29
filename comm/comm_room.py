@@ -429,8 +429,13 @@ def normalize_room(raw: dict) -> dict:
     joined = "\n".join(clean_lines)
     wardrobe_raw = raw.get("wardrobe") if isinstance(raw.get("wardrobe"), dict) else {}
     is_bedroom = rid == "my_home" or (bool(raw.get("builtin")) and rid.startswith("home_"))
-    inventory = normalize_items(wardrobe_raw.get("items"), owner_id=owner) if wardrobe_raw else (
-        default_items(owner) if is_bedroom else [])
+    if wardrobe_raw:
+        inventory = normalize_items(wardrobe_raw.get("items"), owner_id=owner)
+        if is_bedroom and not raw.get("renovated"):
+            known_ids = {item["id"] for item in inventory}
+            inventory.extend(item for item in default_items(owner) if item["id"] not in known_ids)
+    else:
+        inventory = default_items(owner) if is_bedroom else []
     has_wardrobe = is_bedroom or bool(wardrobe_raw.get("enabled")) or bool(inventory)
     if has_wardrobe and "[衣柜]" not in joined and "[衣橱]" not in joined:
         if len(clean_lines) > 2 and clean_lines[1].startswith("│"):
@@ -2634,7 +2639,7 @@ def summon_targets(store: RoomStore, text: str, name_map: dict[str, str]) -> lis
 
 def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
                            all_names: dict[str, str], recent_limit: int = 10) -> str:
-    """生成注入原手机沟通页的小屋状态与近期互动记录，实现小屋与手机沟通双向上下文互通。"""
+    """生成手机沟通的小屋状态；服装与衣柜信息只在双方同室时注入。"""
     if not actor_id or actor_id not in store.occupants:
         return ""
     my_rid = store.occupants.get(actor_id, "")
@@ -2643,6 +2648,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
     u_room = store.rooms.get(u_rid)
     if not my_room or not u_room:
         return ""
+    met = my_rid == u_rid
     rooms_brief = []
     for r in store.room_list():
         ok, _ = store.can_enter(actor_id, r["id"])
@@ -2694,31 +2700,35 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
     impression_text = store.impression_brief(actor_id, all_names)
     impression_block = ("你对其他角色的既有印象（仅供你自己参考）：\n" + impression_text + "\n"
                        if impression_text else "")
-    visible_people = "；".join(
-        f"{all_names.get(aid, aid)}：{store.visible_outfit(aid)}" for aid in store.occupants_in(my_rid))
-    wardrobe_lines = []
-    for room in (my_room,):
-        wardrobe = room.get("wardrobe") or {}
-        if not wardrobe.get("enabled"):
-            continue
-        items = "；".join(
-            f"{item['id']}={item['name']}({PART_LABELS[item['part']]}，{'C' if item['coverage'] == 'C' else 'N'}"
-            f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
-            for item in wardrobe.get("items") or [])
-        wardrobe_lines.append(f"{room['name']}(id={room['id']})：{items or '空衣柜'}")
-    wardrobe_block = "\n衣柜库存（换装仅可在所在房间衣柜进行）：\n" + "\n".join(wardrobe_lines) if wardrobe_lines else ""
+    clothing_block = ""
+    wardrobe_block = ""
+    wardrobe_instruction = ""
+    if met:
+        visible_people = "；".join(
+            f"{all_names.get(aid, aid)}：{store.visible_outfit(aid)}" for aid in store.occupants_in(my_rid))
+        wardrobe_lines = []
+        wardrobe = my_room.get("wardrobe") or {}
+        if wardrobe.get("enabled"):
+            items = "；".join(
+                f"{item['id']}={item['name']}({PART_LABELS[item['part']]}，{'C' if item['coverage'] == 'C' else 'N'}"
+                f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
+                for item in wardrobe.get("items") or [])
+            wardrobe_lines.append(f"{my_room['name']}(id={my_rid})：{items or '空衣柜'}")
+        clothing_block = f"你们已经在同一房间；你当前可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。\n"
+        wardrobe_block = "\n衣柜库存（换装仅可在所在房间衣柜进行）：\n" + "\n".join(wardrobe_lines) if wardrobe_lines else ""
+        wardrobe_instruction = "如果你当前所在房间有衣柜且角色都在房内，可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在衣柜换装；只可选择衣柜内物品。"
     return (
         "[OIT 小屋状态（手机聊天联动）]\n"
         f"你当前在小屋的「{my_room['name']}」(id={my_rid}，位置：{store.position_of(actor_id)}，"
         f"门锁：{'已从内部反锁' if my_room.get('locked_inside') else '未反锁'})；"
         f"用户当前在「{u_room['name']}」(id={u_rid}，位置：{store.position_of('user')})。\n"
         f"{hands_block}"
-        f"你所在房间可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。\n"
+        f"{clothing_block}"
         f"{impression_block}"
         f"小屋房间：{'；'.join(rooms_brief)}。"
         f"{wardrobe_block}"
         f"{recent_block}\n"
-        "你此刻正通过手机与用户聊天；如果你当前所在房间有衣柜且角色都在房内，可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在衣柜换装；只可选择衣柜内物品。也可同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
+        f"你此刻正通过手机与用户聊天。{wardrobe_instruction}也可同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
         "牵手或放开（hold_hand）、束缚用户的双手（bind_hands）、对同房间同位置的成员做手部 / 目光动作（actions），或根据你亲历的新互动更新对同房间其他角色的完整印象（impressions；按角色 id 填写，不含自己和用户），可调用 oit_room_action 工具。"
     )
 
