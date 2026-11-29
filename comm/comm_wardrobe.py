@@ -197,6 +197,11 @@ def default_outfit(actor_id: str, item_catalog: dict[str, dict]) -> dict[str, li
     if key in _DEFAULT_OUTFITS:
         for part, item_ids in _DEFAULT_OUTFITS[key].items():
             result[part] = [copy.deepcopy(item_catalog[item_id]) for item_id in item_ids if item_id in item_catalog]
+        if key == "user":
+            for item in result.get("body", []):
+                if item.get("id") == "user_tan_coat":
+                    item["modifiers"] = ["披在肩上"]
+                    break
         return result
     return {"body": [copy.deepcopy(item) for item in item_catalog.values()
                       if item["part"] == "body" and item["coverage"] == "C"][:1],
