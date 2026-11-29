@@ -82,20 +82,6 @@ _GLOBAL_COM_REFS: list = []
 _SHARED_ENVS: dict[str, dict] = {}
 
 
-def _window_siblings(get_window, hwnd: int, limit: int = 256) -> list[int]:
-    children = []
-    seen = set()
-    child = get_window(hwnd, 5)
-    while child and len(children) < limit:
-        child = int(getattr(child, "value", child))
-        if child in seen:
-            break
-        seen.add(child)
-        children.append(child)
-        child = get_window(child, 2)
-    return children
-
-
 def default_webview_profile_dir() -> str:
     """所有 OIT 内嵌 WebView2 页面共用的正常完整性用户目录（禁止放 LocalLow，防提权黑屏）。"""
     local_app = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -199,7 +185,6 @@ class WebView2Host(tk.Frame):
         self._ready = False
         self._closed = False
         self._visible = False
-        self._last_ctrl_visible = False
         self._current_url: str = ""
         self._pending_url: str = ""
         self._pending_html: str = ""
@@ -309,54 +294,28 @@ class WebView2Host(tk.Frame):
     def set_visible(self, visible: bool):
         self._visible = bool(visible)
         if self._ready and self._ctrl_ptr and not self._closed:
-            was_visible = self._last_ctrl_visible
             try:
-                if self._host_hwnd and self._visible:
-                    u32 = ctypes.windll.user32
-                    # 先确保宿主及其直接父容器映射且位于兄弟窗口顶层，避免 grid_remove()/frozen() 切回后被盖住或未重绘
-                    p = u32.GetParent(self._host_hwnd)
-                    if p and not (u32.GetWindowLongW(p, -16) & 0x10000000):
-                        u32.ShowWindow(p, 8)  # SW_SHOWNA
-                    if not (u32.GetWindowLongW(self._host_hwnd, -16) & 0x10000000):
-                        u32.ShowWindow(self._host_hwnd, 8)
-                    u32.SetWindowPos(self._host_hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # HWND_TOP | NOSIZE|NOMOVE|NOACTIVATE
-
                 _vcall(self._ctrl_ptr, 4, ctypes.c_long, wintypes.BOOL)(
                     self._ctrl_ptr, 1 if self._visible else 0
                 )
-                if self._host_hwnd:
-                    u32 = ctypes.windll.user32
-                    get_window = u32.GetWindow
-                    get_window.argtypes = (wintypes.HWND, wintypes.UINT)
-                    get_window.restype = wintypes.HWND
-                    show_window = u32.ShowWindow
-                    show_window.argtypes = (wintypes.HWND, ctypes.c_int)
-                    show_window.restype = wintypes.BOOL
-                    for child in _window_siblings(get_window, self._host_hwnd):
-                        show_window(child, 8 if self._visible else 0)  # SW_SHOWNA / SW_HIDE
-                self._last_ctrl_visible = self._visible
                 if self._visible:
-                    # 从隐藏恢复可见时，通过 1px 边界微调强制 Chromium 软件合成器立刻提交新帧，彻底根除切回黑屏
-                    self.sync_bounds(force_repaint=not was_visible)
+                    self.sync_bounds()
                     self.notify_parent_moved()
             except Exception:
                 pass
 
-    def sync_bounds(self, force_repaint: bool = False):
+    def sync_bounds(self):
         """将 WebView2 边界精确贴合到当前 Frame 的物理客户区。"""
         if not self._ready or not self._ctrl_ptr or self._closed or not self._host_hwnd:
             return
         try:
             u32 = ctypes.windll.user32
             rect = wintypes.RECT()
-            if u32.GetClientRect(self._host_hwnd, ctypes.byref(rect)):
-                if force_repaint and rect.right - rect.left > 2 and rect.bottom - rect.top > 2:
-                    nudge = wintypes.RECT(rect.left, rect.top, rect.right - 1, rect.bottom)
-                    _vcall(self._ctrl_ptr, 6, ctypes.c_long, wintypes.RECT)(self._ctrl_ptr, nudge)
+            get_client_rect = u32.GetClientRect
+            get_client_rect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+            get_client_rect.restype = wintypes.BOOL
+            if get_client_rect(self._host_hwnd, ctypes.byref(rect)):
                 _vcall(self._ctrl_ptr, 6, ctypes.c_long, wintypes.RECT)(self._ctrl_ptr, rect)
-                if force_repaint:
-                    # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW | RDW_ALLCHILDREN
-                    u32.RedrawWindow(self._host_hwnd, None, None, 0x0001 | 0x0004 | 0x0400 | 0x0100 | 0x0080)
         except Exception:
             pass
 

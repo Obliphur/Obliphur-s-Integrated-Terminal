@@ -6,6 +6,8 @@ import random
 import sys
 import tempfile
 import tkinter as tk
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -32,6 +34,7 @@ from comm.comm_room import (
 )
 from comm.comm_wardrobe import normalize_items, visible_items
 from pages.room_page import RoomPage
+from pages.webview2_host import WebView2Host
 from app.app_window import WindowMixin
 
 
@@ -59,8 +62,54 @@ def check_room_navigation():
         app_window.frozen = old_frozen
 
 
+def check_webview_visibility():
+    import ctypes
+    import pages.webview2_host as webview2_host
+
+    if not webview2_host.IS_WINDOWS:
+        return
+
+    calls = []
+
+    def fake_vcall(_ptr, index, _restype, *_argtypes):
+        return lambda *args: calls.append((index, args)) or 0
+
+    user32 = SimpleNamespace(RedrawWindow=MagicMock())
+    with patch.object(ctypes, "windll", SimpleNamespace(user32=user32)):
+        host = SimpleNamespace(
+            _ready=True,
+            _ctrl_ptr=123,
+            _closed=False,
+            _host_hwnd=456,
+            _visible=False,
+            sync_bounds=MagicMock(),
+            notify_parent_moved=MagicMock(),
+        )
+        with patch.object(webview2_host, "_vcall", side_effect=fake_vcall):
+            WebView2Host.set_visible(host, True)
+        assert [index for index, _args in calls] == [4], "显隐只能调用 WebView2 控制器接口"
+        host.sync_bounds.assert_called_once_with()
+        host.notify_parent_moved.assert_called_once_with()
+
+        calls.clear()
+
+        def get_client_rect(_hwnd, rect_ptr):
+            target = ctypes.cast(rect_ptr, ctypes.POINTER(webview2_host.wintypes.RECT)).contents
+            target.right = 640
+            target.bottom = 480
+            return 1
+
+        user32.GetClientRect = MagicMock(side_effect=get_client_rect)
+        bounds_host = SimpleNamespace(_ready=True, _ctrl_ptr=123, _closed=False, _host_hwnd=456)
+        with patch.object(webview2_host, "_vcall", side_effect=fake_vcall):
+            WebView2Host.sync_bounds(bounds_host)
+        assert [index for index, _args in calls] == [6], "边界更新只应设置一次 Bounds，不应强制同步重绘"
+        user32.RedrawWindow.assert_not_called()
+
+
 def main():
     check_room_navigation()
+    check_webview_visibility()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
         store = RoomStore(tmp)
