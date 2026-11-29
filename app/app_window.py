@@ -676,7 +676,6 @@ class WindowMixin(SidebarMixin):
             pass
 
     def _exit_room(self):
-        self._comm_in_room = False
         self.show_page("comm")
 
     def _set_username(self, name: str):
@@ -687,12 +686,6 @@ class WindowMixin(SidebarMixin):
             self.pages["comm"].refresh(force=True)
 
     def show_page(self, key: str):
-        if key == "room":
-            self._comm_in_room = True
-        elif key == "comm" and getattr(self, "_comm_in_room", False):
-            key = "room"
-        elif key == "comm" and self.comm.cfg.get("room_auto_enter", True) and getattr(self, "current_page", "") != "room":
-            key = "room"
         # 合约 · 黑雾 (软规则): 要切到计时器以外的页面记一次, 一个钟点里满 50 次算一次违反 (MECHANICS 18.3)
         if key != "timer" and key != getattr(self, "current_page", None) and not getattr(self, "_page_from_sync", False):
             tid = self.contract.fog_switch(datetime.now(), self.sync.my_id)

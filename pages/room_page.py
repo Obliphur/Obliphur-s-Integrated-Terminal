@@ -3,6 +3,7 @@
 
 import os
 import queue
+import random
 import sys
 import threading
 import tkinter as tk
@@ -81,6 +82,10 @@ class RoomPage(tk.Frame):
         self._auto_job = None
         self._busy_actors: set[str] = set()
         self._actor_request_generation: dict[str, int] = {}
+        self._actor_reply_queue: list[tuple[str, str, str, str]] = []
+        self._queued_actor_ids: set[str] = set()
+        self._active_actor_id: str | None = None
+        self._active_actor_generation: int | None = None
         self._room_log_generation = 0
         self._generating_map = False
         self._hotspots: list[dict] = []
@@ -437,13 +442,7 @@ class RoomPage(tk.Frame):
         else:
             vol_hint = tr("房间内所有人都能听见")
 
-        if self._generating_map:
-            busy_text = tr("正在绘制字符画地图…")
-        elif self._busy_actors:
-            who = "、".join(names.get(a, a) for a in sorted(self._busy_actors))
-            busy_text = tr("{who} 正在行动…", who=who)
-        else:
-            busy_text = ""
+        busy_text = self._room_action_status(names)
 
         return {
             "colors": {
@@ -562,8 +561,9 @@ class RoomPage(tk.Frame):
             return {"ok": True, "toast": tr("房间已删除，里面的人回到了公共客厅。"), "state": st}
         if atype == "clear_room_logs":
             self._room_log_generation += 1
-            self._busy_actors.clear()
-            self._actor_request_generation.clear()
+            self._actor_reply_queue.clear()
+            self._queued_actor_ids.clear()
+            self._sync_room_action_busy()
             self.store.clear_logs()
             self.refresh()
             return {"ok": True, "toast": tr("小屋聊天记录已清空。"), "state": self._build_web_state()}
@@ -1188,13 +1188,7 @@ class RoomPage(tk.Frame):
             return
         if not self._tk_built:
             return
-        if self._generating_map:
-            cfg(self.lbl_busy, text=tr("正在绘制字符画地图…"))
-        elif self._busy_actors:
-            who = "、".join(names.get(a, a) for a in sorted(self._busy_actors))
-            cfg(self.lbl_busy, text=tr("{who} 正在行动…", who=who))
-        else:
-            cfg(self.lbl_busy, text="")
+        cfg(self.lbl_busy, text=self._room_action_status(names))
 
     # ══════════════ 地图点击、门锁与钥匙 ══════════════
 
@@ -1769,8 +1763,9 @@ class RoomPage(tk.Frame):
         """切换公开动作（牵手/松手/换位置）时，通知同房角色观察并决定是否回应（可 silent）。"""
         room_id = self.store.current_room_id()
         occ_npcs = [aid for aid in self.store.occupants_in(room_id) if aid != "user"]
-        for aid in occ_npcs[:3]:
-            self._trigger_actor_reply(room_id, aid, trigger_reason="observe")
+        self._queue_actor_replies([
+            (room_id, aid, "observe", "") for aid in occ_npcs[:3]
+        ])
 
     def _send(self):
         text = self.entry.get("1.0", "end").strip()
@@ -1826,31 +1821,88 @@ class RoomPage(tk.Frame):
                 direct.append(aid)
         observers = [aid for aid in occ_npcs if aid not in direct] if has_public_action else []
 
-        for aid in direct[:2]:
-            self._trigger_actor_reply(room_id, aid, trigger_reason="user")
-        for aid in observers[:2]:
-            self._trigger_actor_reply(room_id, aid, trigger_reason="observe")
+        requests = [(room_id, aid, "user", "") for aid in direct[:2]]
+        requests.extend((room_id, aid, "observe", "") for aid in observers[:2])
         # 隔着房间也叫得动：过去看看，或干脆不过来
-        for aid in named_far[:2]:
-            self._trigger_actor_reply(self.store.occupants.get(aid) or room_id, aid,
-                                      trigger_reason="summon", heard=text)
+        requests.extend((self.store.occupants.get(aid) or room_id, aid, "summon", text)
+                        for aid in named_far[:2])
+        self._queue_actor_replies(requests)
 
     def _trigger_actor_reply(self, room_id: str, actor_id: str, trigger_reason: str = "user",
                              heard: str = ""):
-        if not self.comm or actor_id in self._busy_actors:
+        self._queue_actor_replies([(room_id, actor_id, trigger_reason, heard)])
+
+    def _queue_actor_replies(self, requests: list[tuple[str, str, str, str]]):
+        if not self.comm:
             return
+        added = []
+        seen_ids = set(self._queued_actor_ids)
+        for room_id, actor_id, trigger_reason, heard in requests:
+            if (not actor_id or actor_id == self._active_actor_id or actor_id in self._busy_actors
+                    or actor_id in seen_ids):
+                continue
+            added.append((room_id, actor_id, trigger_reason, heard))
+            seen_ids.add(actor_id)
+        if added:
+            self._actor_reply_queue.extend(added)
+            self._queued_actor_ids.update(item[1] for item in added)
+            random.shuffle(self._actor_reply_queue)
+        self._sync_room_action_busy()
+        self._start_next_actor_reply()
+
+    def _sync_room_action_busy(self):
+        if self.comm is not None:
+            self.comm.room_action_busy = bool(self._active_actor_id or self._actor_reply_queue)
+
+    def _room_action_status(self, names: dict[str, str]) -> str:
+        if self._generating_map:
+            return tr("正在绘制字符画地图…")
+        if self._active_actor_id:
+            status = tr("{who} 正在行动…", who=names.get(self._active_actor_id, self._active_actor_id))
+        elif self._actor_reply_queue:
+            status = tr("等待行动：{who}", who="、".join(
+                names.get(item[1], item[1]) for item in self._actor_reply_queue
+            ))
+        else:
+            return ""
+        if self._actor_reply_queue:
+            waiting = "、".join(names.get(item[1], item[1]) for item in self._actor_reply_queue)
+            status += " " + tr("后续顺序：{who}", who=waiting)
+        return status
+
+    def _start_next_actor_reply(self):
+        if self._active_actor_id:
+            self._sync_room_action_busy()
+            self._update_busy_label(self._persona_names())
+            return
+        while self._actor_reply_queue:
+            room_id, actor_id, trigger_reason, heard = self._actor_reply_queue.pop(0)
+            self._queued_actor_ids.discard(actor_id)
+            if actor_id in self._busy_actors:
+                continue
+            if self._start_actor_reply(room_id, actor_id, trigger_reason, heard):
+                self._sync_room_action_busy()
+                self._update_busy_label(self._persona_names())
+                return
+        self._sync_room_action_busy()
+        self._update_busy_label(self._persona_names())
+
+    def _start_actor_reply(self, room_id: str, actor_id: str, trigger_reason: str = "user",
+                           heard: str = "") -> bool:
+        if not self.comm or actor_id in self._busy_actors or self._active_actor_id:
+            return False
         try:
             profile = self.comm.profile()
             ai_assist.check_profile(profile)
         except Exception:
             if trigger_reason == "user":
                 toast.warn(tr("请先在 设置 → 模型 中配置 AI 接口。"))
-            return
+            return False
 
         room_id = self.store.occupants.get(actor_id) or room_id
         room = self.store.rooms.get(room_id)
         if not room:
-            return
+            return False
         names = self._persona_names()
         occ_ids = self.store.occupants_in(room_id)
         visible = self.store.visible_logs_for(actor_id, room_id)
@@ -1884,6 +1936,9 @@ class RoomPage(tk.Frame):
         self._busy_actors.add(actor_id)
         generation = self._room_log_generation
         self._actor_request_generation[actor_id] = generation
+        self._active_actor_id = actor_id
+        self._active_actor_generation = generation
+        self._sync_room_action_busy()
         self._update_busy_label(names)
         summon = (trigger_reason == "summon")
 
@@ -1899,19 +1954,25 @@ class RoomPage(tk.Frame):
                     room_id, actor_id, None, str(e), summon=summon, generation=generation))
 
         threading.Thread(target=work, daemon=True, name=f"oit-room-{actor_id}").start()
+        return True
 
     def _finish_actor_reply(self, room_id: str, actor_id: str, parsed: dict | None, err: str,
                             summon: bool = False, generation: int | None = None):
+        if (self._actor_request_generation.get(actor_id) == generation
+                and (generation is not None or actor_id in self._busy_actors)):
+            self._actor_request_generation.pop(actor_id, None)
+            self._busy_actors.discard(actor_id)
+            if (self._active_actor_id == actor_id
+                    and (generation is None or self._active_actor_generation == generation)):
+                self._active_actor_id = None
+                self._active_actor_generation = None
         if generation is not None and generation != self._room_log_generation:
-            if self._actor_request_generation.get(actor_id) == generation:
-                self._actor_request_generation.pop(actor_id, None)
-                self._busy_actors.discard(actor_id)
+            self._start_next_actor_reply()
             self.refresh()
             return
-        self._actor_request_generation.pop(actor_id, None)
-        self._busy_actors.discard(actor_id)
         if err or not parsed:
-            self._update_busy_label(self._persona_names())
+            self._start_next_actor_reply()
+            self.refresh()
             return
 
         names = self._persona_names()
@@ -1928,6 +1989,13 @@ class RoomPage(tk.Frame):
                 self.store.enter_room(actor_id, move_to, actor_name, bring_ids=bring, name_map=names)
                 room_id = self.store.occupants.get(actor_id) or room_id
                 parsed["move_to"] = None
+
+        for change in parsed.get("clothing_modifiers") or []:
+            self.store.change_clothing_modifier(
+                room_id, actor_id, str(change.get("target_id") or ""),
+                str(change.get("item_id") or ""), str(change.get("operation") or ""),
+                str(change.get("modifier") or ""),
+            )
 
         # 1. 束缚/牵手：角色与用户是对等实体，动作按同一套规则结算
         bind = parsed.get("bind_hands")
@@ -2006,6 +2074,7 @@ class RoomPage(tk.Frame):
         if item_id := parsed.get("wardrobe_item_id"):
             self.store.change_at_wardrobe(room_id, actor_id, actor_id, item_id)
 
+        self._start_next_actor_reply()
         self.refresh()
 
     # ══════════════ NPC 自动对话与自主拜访调度 ══════════════
@@ -2025,6 +2094,9 @@ class RoomPage(tk.Frame):
     def _on_auto_tick(self):
         self._auto_job = None
         if not self._visible or not self.comm:
+            return
+        if self._active_actor_id or self._actor_reply_queue:
+            self._schedule_auto_tick()
             return
         self._sync_persona_rooms()
         enabled = bool(self.comm.cfg.get("room_npc_chat", False))

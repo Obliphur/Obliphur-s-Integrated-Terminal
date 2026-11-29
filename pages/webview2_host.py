@@ -82,6 +82,20 @@ _GLOBAL_COM_REFS: list = []
 _SHARED_ENVS: dict[str, dict] = {}
 
 
+def _window_siblings(get_window, hwnd: int, limit: int = 256) -> list[int]:
+    children = []
+    seen = set()
+    child = get_window(hwnd, 5)
+    while child and len(children) < limit:
+        child = int(getattr(child, "value", child))
+        if child in seen:
+            break
+        seen.add(child)
+        children.append(child)
+        child = get_window(child, 2)
+    return children
+
+
 def default_webview_profile_dir() -> str:
     """所有 OIT 内嵌 WebView2 页面共用的正常完整性用户目录（禁止放 LocalLow，防提权黑屏）。"""
     local_app = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -312,10 +326,14 @@ class WebView2Host(tk.Frame):
                 )
                 if self._host_hwnd:
                     u32 = ctypes.windll.user32
-                    ch = u32.GetWindow(self._host_hwnd, 5)  # GW_CHILD
-                    while ch:
-                        u32.ShowWindow(ch, 8 if self._visible else 0)  # SW_SHOWNA / SW_HIDE
-                        ch = u32.GetWindow(ch, 2)  # GW_HWNDNEXT
+                    get_window = u32.GetWindow
+                    get_window.argtypes = (wintypes.HWND, wintypes.UINT)
+                    get_window.restype = wintypes.HWND
+                    show_window = u32.ShowWindow
+                    show_window.argtypes = (wintypes.HWND, ctypes.c_int)
+                    show_window.restype = wintypes.BOOL
+                    for child in _window_siblings(get_window, self._host_hwnd):
+                        show_window(child, 8 if self._visible else 0)  # SW_SHOWNA / SW_HIDE
                 self._last_ctrl_visible = self._visible
                 if self._visible:
                     # 从隐藏恢复可见时，通过 1px 边界微调强制 Chromium 软件合成器立刻提交新帧，彻底根除切回黑屏

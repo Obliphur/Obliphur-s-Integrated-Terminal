@@ -159,6 +159,21 @@ def _clean_item(raw: dict) -> dict | None:
     return {"id": item_id, "name": name, "part": part, "coverage": coverage, "pair": pair}
 
 
+def normalize_modifiers(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    result, seen = [], set()
+    for value in raw[:12]:
+        if not isinstance(value, str):
+            continue
+        text = "".join(char for char in value if char.isprintable()).strip()[:80]
+        key = text.casefold()
+        if text and key not in seen:
+            seen.add(key)
+            result.append(text)
+    return result
+
+
 def normalize_items(raw_items, owner_id: str = "") -> list[dict]:
     source = raw_items if isinstance(raw_items, list) else default_items(owner_id)
     items, seen = [], set()
@@ -198,7 +213,13 @@ def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list
         if not isinstance(entries, list):
             continue
         for value in entries[:80]:
-            item = _clean_item(value) if isinstance(value, dict) else item_catalog.get(str(value))
+            raw_item = value if isinstance(value, dict) else {}
+            item_id = str(raw_item.get("id") or "") if raw_item else str(value)
+            item = copy.deepcopy(item_catalog.get(item_id))
+            if item is None and raw_item:
+                item = _clean_item(raw_item)
+            if item and raw_item and "modifiers" in raw_item:
+                item["modifiers"] = normalize_modifiers(raw_item.get("modifiers"))
             if item and item["part"] == part and not any(old["id"] == item["id"] for old in result[part]):
                 result[part].append(copy.deepcopy(item))
     pair_groups = {}
@@ -227,8 +248,12 @@ def visible_items(outfit: dict) -> dict[str, list[dict]]:
 
 def visible_outfit_text(outfit: dict) -> str:
     visible = visible_items(outfit)
-    rows = [f"{PART_LABELS.get(part, part)}：{'、'.join(item['name'] for item in items)}"
-            for part, _label in PARTS if (items := visible.get(part))]
+    rows = []
+    for part, _label in PARTS:
+        if items := visible.get(part):
+            names = [item["name"] + (f"（{'、'.join(item['modifiers'])}）" if item.get("modifiers") else "")
+                     for item in items]
+            rows.append(f"{PART_LABELS.get(part, part)}：{'、'.join(names)}")
     return "；".join(rows) or "无可见衣物"
 
 

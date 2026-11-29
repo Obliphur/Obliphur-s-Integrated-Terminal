@@ -177,11 +177,11 @@ class CommSettingsMixin:
                     "每次行动都调用 API").pack(fill="x", padx=12, pady=(0, 4))
         v = tk.BooleanVar(value=bool(c.cfg.get("room_auto_enter", True)))
         self.comm_vars["room_auto_enter"] = v
-        self._track(tk.Checkbutton(fr, text=tr("自动进入小屋"), variable=v, bg=card, fg=COLORS["text"],
+        self._track(tk.Checkbutton(fr, text=tr("默认页面为小屋"), variable=v, bg=card, fg=COLORS["text"],
                                    selectcolor=card, activebackground=card, activeforeground=COLORS["text"],
                                    font=config.font("body"), anchor="w",
                                    command=lambda: self._comm_flag("room_auto_enter")),
-                    "自动进入小屋").pack(fill="x", padx=12, pady=(0, 4))
+                    "默认页面为小屋").pack(fill="x", padx=12, pady=(0, 4))
         v = tk.BooleanVar(value=bool(c.cfg.get("room_react_to_move", False)))
         self.comm_vars["room_react_to_move"] = v
         self._track(tk.Checkbutton(fr, text=tr("对移动作出反应"), variable=v, bg=card, fg=COLORS["text"],

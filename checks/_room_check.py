@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""情景房间系统自检：分人设专属房间、钥匙与内部反锁、按条数解锁部位、定向听觉隔离、AI 建房、NPC 自主移动/对话与 RoomPage 渲染。"""
+"""情景房间系统自检：房间导航、分人设房间、互动、AI 建房、NPC 行为与 RoomPage 渲染。"""
 
 import os
 import random
@@ -32,9 +32,35 @@ from comm.comm_room import (
 )
 from comm.comm_wardrobe import normalize_items, visible_items
 from pages.room_page import RoomPage
+from app.app_window import WindowMixin
+
+
+def check_room_navigation():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import app.app_window as app_window
+
+    old_frozen = app_window.frozen
+    app_window.frozen = lambda _root: nullcontext()
+    try:
+        for current_page, in_room in (("timer", False), ("room", True)):
+            shown = []
+            app = SimpleNamespace(
+                current_page=current_page,
+                _comm_in_room=in_room,
+                root=None,
+                sync=SimpleNamespace(my_id="test"),
+                contract=SimpleNamespace(fog_switch=lambda *_args: None),
+                _show_page=shown.append,
+            )
+            WindowMixin.show_page(app, "comm")
+            assert shown == ["comm"], "沟通入口应尊重用户选择，不强制切入小屋"
+    finally:
+        app_window.frozen = old_frozen
 
 
 def main():
+    check_room_navigation()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
         store = RoomStore(tmp)
@@ -665,6 +691,53 @@ def main():
             st_web = page._build_web_state()
             assert set(st_web["hands"]) == {"left", "right"} and "label" in st_web["hands"]["left"]
             assert st_web["clear_logs_label"] and st_web["clear_logs_confirm"]
+
+            turn_ids = [aid for aid in page.store.occupants if aid != "user"][:2]
+            test_turn_ids = []
+            while len(turn_ids) < 2:
+                test_id = f"TurnQueueTest{len(test_turn_ids) + 1}.txt"
+                test_turn_ids.append(test_id)
+                turn_ids.append(test_id)
+                page.store.occupants[test_id] = page.store.current_room_id()
+            started = []
+            original_start = page._start_actor_reply
+            original_shuffle = random.shuffle
+
+            def fake_start(room_id, actor_id, trigger_reason="user", heard=""):
+                assert page._active_actor_id is None, "同一时刻只能有一个角色开始行动"
+                page._active_actor_id = actor_id
+                page._active_actor_generation = page._room_log_generation
+                page._busy_actors.add(actor_id)
+                page._actor_request_generation[actor_id] = page._active_actor_generation
+                started.append(actor_id)
+                return True
+
+            try:
+                page._start_actor_reply = fake_start
+                random.shuffle = lambda items: items.reverse()
+                current_room = page.store.current_room_id()
+                requests = [(current_room, aid, "user", "") for aid in turn_ids]
+                requests.append((current_room, turn_ids[0], "observe", ""))
+                page._queue_actor_replies(requests)
+                assert started == [turn_ids[1]] and len(page._actor_reply_queue) == 1
+                assert page.comm.room_action_busy
+                first_actor = page._active_actor_id
+                first_generation = page._active_actor_generation
+                page._finish_actor_reply(current_room, first_actor, None, "test",
+                                         generation=first_generation)
+                assert started == [turn_ids[1], turn_ids[0]], "等待角色应按队列顺序接续行动"
+                second_actor = page._active_actor_id
+                second_generation = page._active_actor_generation
+                page._finish_actor_reply(current_room, second_actor, None, "test",
+                                         generation=second_generation)
+                assert page._active_actor_id is None and not page._actor_reply_queue
+                assert not page.comm.room_action_busy
+            finally:
+                page._start_actor_reply = original_start
+                random.shuffle = original_shuffle
+                for test_id in test_turn_ids:
+                    page.store.occupants.pop(test_id, None)
+
             page._room_log_generation = 1
             page._busy_actors.add("Claudia.txt")
             page._actor_request_generation["Claudia.txt"] = 1

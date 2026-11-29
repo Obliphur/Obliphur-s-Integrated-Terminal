@@ -125,6 +125,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         self.unread = 0
         self.viewing = False
         self.room_viewing = False
+        self.room_action_busy = False
         self.on_room_changed = None
         from .comm_room import RoomStore
         self.room_store = RoomStore(data_dir)
@@ -2003,7 +2004,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             except Exception:
                 return
         interval = max(10, min(300, int(self.cfg.get("room_npc_interval") or 30)))
-        if (not self.room_viewing and bool(self.cfg.get("room_npc_chat", False))
+        if (not self.room_viewing and not self.room_action_busy
+                and bool(self.cfg.get("room_npc_chat", False))
                 and now_m - self._room_idle_at >= interval):
             self._room_idle_at = now_m
             try:
