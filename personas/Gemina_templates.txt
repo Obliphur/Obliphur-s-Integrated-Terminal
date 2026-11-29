@@ -118,18 +118,17 @@ initial:10
 [/valence:initial]
 
 【情景模拟效价阈值】
-# propose_valence:非情景模拟下用户发出带动作消息时，主动发起情景模拟申请的最低效价（范围 -100 至 100）
-# ignore_valence:非情景模拟下低于该效价时无视用户动作描写（范围 -100 至 100，须 <= propose_valence）
+# 旧版情景模拟阈值字段仅为存档兼容；沟通与情景模拟均不描写动作，动作互动统一转入情景小屋。
 [scenario]
 propose_valence:25
 ignore_valence:-5
 [/scenario]
 
-【爆发同意声明】
-# id:[档位] 说明文字（4.5 级生理需求档；可在沟通页工具栏「🛡」随时管理或撤回，首次触发 BURST 时若未设置也会自动弹窗询问）
-[burst:consent]
+【同意声明】
+# id:[档位] 说明文字（4.5 级生理需求档；勾选表示用户希望角色依据人设实施对应内容，而不只是允许；可在沟通页工具栏「🛡」随时管理或撤回）
+[consent]
 private_contact:[4.5] 隐私部位接触
-[/burst:consent]
+[/consent]
 
 【情绪效价爆发与结算联动】
 # burst_rate:爆发期间该角色的 E 变化倍率

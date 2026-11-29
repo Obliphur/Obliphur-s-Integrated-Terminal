@@ -859,7 +859,7 @@ class CommTest {
         script.add("别把自己说得一无是处.[tension:1:rumination:30]")
         c.send("我一文不值"); wait(c)
         val note = calls.last().second.last().second
-        assertTrue(note, "TENSION=91" in note && "MODE=情景模拟" in note && "EFFECTIVE_STAGE=50-90" in note)
+        assertTrue(note, "TENSION=91" in note && "MODE=软件聊天" in note && "EFFECTIVE_STAGE=50-90" in note)
         val bursting = c.syncDoc()["interaction:$owner"] as JSONObject
         assertEquals(95, bursting.optInt("tension")); assertEquals(0, bursting.optInt("shame_turns"))
         val gainUntil = ms + 24 * 60 * 60 * 1000L
@@ -905,7 +905,8 @@ class CommTest {
         assertEquals("50-90", CommInteraction(tension = 90.0).stage(true))
         assertEquals("50-90", CommInteraction(tension = 91.0).stage(true))
         assertEquals("90+", CommInteraction(tension = 91.0, burstUntil = 1).stage(true))
-        assertTrue("你知道这是情景模拟,而不是现实中的动作" in CommInteraction(scenarioMode = true).note(200, true))
+        val roomNote = CommInteraction(scenarioMode = true).note(200, true)
+        assertTrue("始终严禁动作描写" in roomNote && "oit_room_action" in roomNote)
         val decayMs = clock.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         val quarter = Cfg.COMM_TENSION_DECAY_SECONDS * 1000L
         for ((value, rate) in listOf(20.0 to 25.0, 70.0 to 50.0, 100.0 to 7.5)) {
@@ -1575,21 +1576,24 @@ class CommTest {
         assertEquals(1, geminaItems.size)
         assertEquals(4.5, geminaItems["private_contact"]?.level)
         assertEquals("隐私部位接触", geminaItems["private_contact"]?.label)
+        assertEquals(3.0, CommRules.burstConsentItems("[consent]\nnew_item:默认三级\n[/consent]")["new_item"]?.level)
         assertEquals(3.0, CommRules.burstConsentItems("[burst:consent]\nlegacy_item:默认三级\n[/burst:consent]")["legacy_item"]?.level)
-        // 首次触发 BURST 前不初始化同意声明，触发时挂起等待用户确认，确认后激活并注入状态，可随时撤回。
+        // Consent applies independently of tension stage, and leaving items unchecked does not gate BURST.
         val now = 1_700_000_000_000L
         val until = now + 1_800_000L
         val pre = CommInteraction(tension = 95.0, specialSpoke = true)
-        assertFalse(pre.note(200, true, consentRules = claudiaConsent).contains("BURST_CONSENT"))
-        val gated = pre.replied(true, true, until, false, now, claudiaConsent)
-        assertEquals(0L, gated.burstUntil)
-        assertEquals(until, gated.burstConsentPendingUntil)
-        assertFalse(gated.burstConsentAsked)
-        val confirmed = gated.applyConsent(mapOf("intimate_shelter" to true, "strict_accountability" to false), claudiaConsent, now)
+        val preNote = pre.note(200, true, consentRules = claudiaConsent)
+        assertTrue(preNote.contains("CONSENT={intimate_shelter:NO"))
+        assertTrue(preNote.contains("希望你依据当前人设实施对应内容，而不只是允许"))
+        val started = pre.replied(true, true, until, false, now, claudiaConsent)
+        assertEquals(until, started.burstUntil)
+        assertEquals(0L, started.burstConsentPendingUntil)
+        assertFalse(started.burstConsentAsked)
+        val confirmed = started.applyConsent(mapOf("intimate_shelter" to true, "strict_accountability" to false), claudiaConsent, now)
         assertTrue(confirmed.burstConsentAsked)
         assertEquals(until, confirmed.burstUntil)
         val activeNote = confirmed.note(200, true, consentRules = claudiaConsent)
-        assertTrue(activeNote.contains("BURST_CONSENT={intimate_shelter:YES, strict_accountability:NO"))
+        assertTrue(activeNote.contains("CONSENT={intimate_shelter:YES, strict_accountability:NO"))
         val withdrawn = confirmed.applyConsent(mapOf("intimate_shelter" to false), claudiaConsent, now + 1000L)
         assertTrue(withdrawn.note(200, true, consentRules = claudiaConsent).contains("intimate_shelter:NO"))
         PersonaAuthor.INTIMACY_LEVELS.forEach { lv ->

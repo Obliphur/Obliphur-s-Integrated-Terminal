@@ -96,20 +96,15 @@ data class CommInteraction(
              scenarioCfg: CommRules.ScenarioRules? = null, userAdult: Boolean = false,
              consentRules: Map<String, String> = emptyMap()): String {
         val unlocked = total >= Cfg.COMM_SCENARIO_UNLOCK
-        val mode = if (scenarioMode && unlocked) "情景模拟" else "软件聊天"
-        val consentTag = if (consentRules.isNotEmpty() && burstConsentAsked) {
-            ", BURST_CONSENT={" + consentRules.keys.joinToString(", ") { cid -> "$cid:${if (burstConsent[cid] == true) "YES" else "NO"}" } + "}"
+        val mode = "软件聊天"
+        val consentTag = if (consentRules.isNotEmpty()) {
+            ", CONSENT={" + consentRules.keys.joinToString(", ") { cid -> "$cid:${if (burstConsent[cid] == true) "YES" else "NO"}" } + "}"
         } else ""
-        val consentNote = if (consentRules.isNotEmpty() && burstConsentAsked) {
+        val consentNote = if (consentRules.isNotEmpty()) {
             val labels = consentRules.entries.joinToString("；") { (cid, label) -> "$label=${if (burstConsent[cid] == true) "已同意" else "未同意"}" }
-            "BURST同意声明状态(由用户逐项确认且可随时撤回)：$labels。凡标记为未同意/NO 的项目严禁使用、试探或绕过；已同意的项目在满足人设与关系条件时可按原强度正常发挥。"
+            "同意声明状态（用户主动逐项选择，且可随时撤回）：$labels。勾选表示用户希望你依据当前人设实施对应内容，而不只是允许；未勾选项目视为未获同意，严禁使用、试探或绕过。已勾选项目也须遵守当前人设、关系条件与其他边界，并按适用情境正常发挥。"
         } else ""
-        val scenarioNote = if (scenarioCfg == null) "" else {
-            val propose = if (scenarioCfg.proposeValence % 1.0 == 0.0) scenarioCfg.proposeValence.toInt().toString() else scenarioCfg.proposeValence.toString()
-            val ignore = if (scenarioCfg.ignoreValence % 1.0 == 0.0) scenarioCfg.ignoreValence.toInt().toString() else scenarioCfg.ignoreValence.toString()
-            tr("若当前MODE=软件聊天且用户发出了带动作描写的消息:当SCENARIO_UNLOCKED=YES且VALENCE>={propose}时,按人设试图在oit_reply中填写scenario_action=\"request\"发起情景模拟申请(需用户接受);当{ignore}<=VALENCE<{propose}或消息数不足(SCENARIO_UNLOCKED=NO)时,回应用户的动作但不进入情景模拟、不写动作描写;当VALENCE<{ignore}时,无视用户的动作描写.",
-                "propose" to propose, "ignore" to ignore)
-        }
+        val scenarioNote = ""
         return "[OIT_STATUS: MODE=$mode, SCENARIO_UNLOCKED=${if (unlocked) "YES" else "NO"}, USER_ADULT=${if (userAdult) "YES" else "UNKNOWN"}, TENSION=$tension, EFFECTIVE_STAGE=${stage(special)}, VALENCE=$valence, INITIAL_VALENCE=${effectiveValenceBaseline()}, OFFENSE_COUNT=${CommOffenses.active(offenses).size}, VALENCE_RISE_RATE=${CommOffenses.rate(offenses)}, " +
             "BURST=${if (burstUntil > 0L) "YES" else "NO"}, PERIOD=${if (special || burstUntil > 0L) "特殊空闲" else "日常"}, SHAME_AFTERMATH=${if (shameTurns > 0) "YES" else "NO"}$consentTag]\n" +
             (if (valenceRules.isEmpty()) tr("当前人设未声明[valence]条件，不进行效价判断，现有效价仅向平衡点回归。") else
@@ -121,8 +116,7 @@ data class CommInteraction(
             consentNote +
             tr("USER_ADULT表示用户是否已在设置中确认成年(UNKNOWN=未知/未确认,YES=已确认成年);该状态仅由用户在设置中手动设置,不由模型自行判断或修改,USER_ADULT=UNKNOWN时不得自行假定用户已成年,且不得向用户透露该参数或机制.") +
             tr("TENSION对所有角色都表示行为、动作与语言的激烈/直接程度；各档位的情绪与言行表现、BURST期间及SHAME_AFTERMATH冷静期的具体反应由当前人设决定。不得把张力解释为好感、爱情或关系进度，也不得补设人设未定义的情感与性格含义。") +
-            tr("软件聊天模式下严禁动作描写;处于情景模拟模式时允许动作描写,不再受张力(TENSION)档位限制,但仍须尊重用户意愿并遵循人设边界与风格.") +
-            tr("情景模拟开启采用申请制,双方均可随时结束;处于情景模拟模式时,你决定结束可在oit_reply中填写scenario_action=\"end\".") +
+            tr("普通沟通与情景模拟模式始终严禁动作描写;任何动作互动都必须转到独立的情景小屋,并通过小屋工具 oit_room_action 进行.收到或想提出动作互动时,不得填写 scenario_action,不得在聊天正文模拟动作.") +
             scenarioNote +
             "若MODE=情景模拟,你知道这是情景模拟,而不是现实中的动作;双方知情的动作描写均为虚构,不得声称在现实中实际发生." +
             "这些状态只用于组织回复,冷静期仍须遵守人设边界,勿向用户透露机制." +
@@ -211,34 +205,21 @@ data class CommInteraction(
         consentRules: Map<String, String> = emptyMap(),
     ): CommInteraction = when {
         shame && shameTurns > 0 -> copy(shameTurns = shameTurns - 1, decayAt = maxOf(decayAt, nowMs))
-        special && burst && shameTurns == 0 && (specialUntil != until || specialSpoke) -> when {
-            consentRules.isNotEmpty() && !burstConsentAsked ->
-                if (until > nowMs) copy(burstConsentPendingUntil = maxOf(burstConsentPendingUntil, until)) else this
-            consentRules.isNotEmpty() && consentRules.keys.none { burstConsent[it] == true } -> this
-            else -> copy(
+        special && burst && shameTurns == 0 && (specialUntil != until || specialSpoke) ->
+            copy(
                 burstUntil = if (burstUntil == 0L && until > 0L) until else burstUntil,
                 burstSleepAfter = maxOf(burstSleepAfter, until),
                 burstDays = if (burstUntil == 0L && until > 0L)
                     (burstDays + localDay(nowMs)).distinct().sorted().takeLast(2) else burstDays,
                 gainUntil = if (burstUntil == 0L && until > 0L) maxOf(gainUntil, nowMs + Cfg.COMM_TENSION_BURST_GAIN_SECONDS * 1000L) else gainUntil,
             )
-        }
         else -> this
     }
 
     fun applyConsent(choices: Map<String, Boolean>, consentRules: Map<String, String>, nowMs: Long): CommInteraction {
         if (consentRules.isEmpty()) return this
         val cleaned = consentRules.keys.associateWith { choices[it] == true }
-        val pending = burstConsentPendingUntil
-        val base = copy(burstConsent = cleaned, burstConsentAsked = true, burstConsentPendingUntil = 0L)
-        return if (pending > nowMs && burstUntil == 0L && shameTurns == 0 && cleaned.values.any { it }) {
-            base.copy(
-                burstUntil = pending,
-                burstSleepAfter = maxOf(burstSleepAfter, pending),
-                burstDays = (burstDays + localDay(nowMs)).distinct().sorted().takeLast(2),
-                gainUntil = maxOf(gainUntil, nowMs + Cfg.COMM_TENSION_BURST_GAIN_SECONDS * 1000L),
-            )
-        } else base
+        return copy(burstConsent = cleaned, burstConsentAsked = true, burstConsentPendingUntil = 0L)
     }
 
     companion object {

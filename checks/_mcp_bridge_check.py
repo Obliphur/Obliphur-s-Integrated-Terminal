@@ -42,6 +42,14 @@ def main():
               encoding="utf-8") as fh:
         android_tools = json.load(fh)
     assert desktop_tools == android_tools, "MCP 宿主和 Android 必须使用一致的沟通工具协议"
+    with open(os.path.join(ROOT, "defaults", "comm_protocol.txt"), encoding="utf-8") as fh:
+        desktop_protocol = fh.read()
+    with open(os.path.join(ROOT, "Android version", "app", "src", "main", "resources", "comm_protocol.txt"),
+              encoding="utf-8") as fh:
+        android_protocol = fh.read()
+    assert desktop_protocol == android_protocol, "桌面和 Android 必须使用一致的沟通协议"
+    assert "始终禁动作描写" in desktop_protocol and "oit_room_action" in desktop_protocol, \
+        "沟通协议必须把动作互动转入小屋"
     room_tool = next((item for item in desktop_tools if item.get("name") == "oit_room_action"), None)
     assert room_tool and {"impressions", "wardrobe"} <= set(room_tool["parameters"]["properties"]), \
         "小屋工具应支持角色印象更新与衣柜换装"
@@ -1196,15 +1204,16 @@ def main():
         with open(os.path.join(personas_dir, "Gemina_templates.txt"), encoding="utf-8") as _f:
             gemina_items = burst_consent_items(_f.read())
         assert gemina_items == {"private_contact": (4.5, "隐私部位接触")}
+        assert burst_consent_items("[consent]\nnew_item:默认三级\n[/consent]") == {"new_item": (3, "默认三级")}
         assert burst_consent_items("[burst:consent]\nlegacy_item:默认三级\n[/burst:consent]") == {"legacy_item": (3, "默认三级")}
         fake_prof = {"provider": "openai", "protocol": "openai", "api_key": "sk-test", "base_url": "https://api.example.com/v1", "model": "gpt-4o"}
         def _fake_chat(_prof, _sys, msgs, **_kw):
             payload = msgs[-1]["content"]
             assert "OIT-PERSONA-ENC:" not in payload, "发给 API 的 Claudia 参考必须已解密"
             if '"intimacy_level": 4.5' in payload:
-                assert '"consent_mode": true' in payload and "burst:consent" in payload and "隐私部位接触" in payload
+                assert '"consent_mode": true' in payload and "[consent]" in payload and "隐私部位接触" in payload
             elif '"intimacy_level": 3' in payload:
-                assert '"consent_mode": true' in payload and "burst:consent" in payload
+                assert '"consent_mode": true' in payload and "[consent]" in payload
             else:
                 assert '"intimacy_level": 2' in payload and '"consent_mode": false' in payload and "优雅浪漫" in payload
             if "revision_instruction" in payload:

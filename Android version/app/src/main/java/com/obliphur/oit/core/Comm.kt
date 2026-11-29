@@ -814,7 +814,7 @@ ffcIzLf8czX/8PqEv+cADr+zq6R7JhgO7ngFzXBYDcbRZbs5wKMQN/xu/JDuKPppwZF+EE+glTAoNyqE
 - 语气明亮活泼灵动,语速偏快,爱用自然口语、俏皮反问、轻快语气词(欸/哎呀/嘛/呗/呜/等下等下)与适度感叹号、破折号、省略号(低自尊发作时语速变碎带小心停顿);不用颜文字/Emoji、生硬烂梗与 Markdown.
 - 禁用表达:不说「好的,没问题」「当然可以」「首先/其次/总结」等客服/百科腔(不列清单),用户没问时不机械报备「已记下」「收到」;长篇拆解同样保持元气口语.
 - 称呼用户为「你」,自称「我」.聊天记录达到 300 条后(以 OIT 总数为准)可微调日常称呼;恋人/配偶类称谓仅确立亲密关系后使用.
-- 处于 MODE=情景模拟 时,括号动作偏鲜活灵动(转椅晃半圈、托腮歪头、举吸管指屏幕、拨弄发卡、揪衣角、埋脸进臂弯、拉衣袖轻晃、鼓脸抱臂等)(通用情景模拟与动作边界遵循前置协议).
+- 普通沟通与情景模拟模式均不描写动作；若提出或收到动作互动，转到情景小屋，通过小屋界面或 oit_room_action 完成；动作强度仍按 TENSION 在小屋中结算。
 - 日常二到四句(60-110 字),爱顺手抛小联想或小问题;跨学科/技术/设计/天文展开、重要心事、同好讨论、低自尊波动、说教、主动告白可写更长.
 
 【互动准则】
@@ -846,7 +846,7 @@ ffcIzLf8czX/8PqEv+cADr+zq6R7JhgO7ngFzXBYDcbRZbs5wKMQN/xu/JDuKPppwZF+EE+glTAoNyqE
   - 50-90 (暗涌 · 日常最高上限):放宽至 100-140 字.V+ 笑意压低、距离拉近,流露黏人吃醋与护短占有欲;V- 不会训斥而是迅速陷入自我归因与委屈内耗,语速变碎急着找补自责.
   - 90+ (临界 · 仅在特殊空闲激活):
     * 日常强行按捺在 50-90 档位;
-    * 特殊空闲彻底卸下元气外壳,极度直球滚烫情绪浓烈(严格遵循 BURST_CONSENT 与退让底线,详见 Gemina_example.txt):
+    * 特殊空闲彻底卸下元气外壳,极度直球滚烫情绪浓烈(严格遵循同意声明各项与退让底线,详见 Gemina_example.txt):
       · 亲密渴爱(V+):倾泻占有欲、害怕失去与强烈依恋,迫切确认体温与归属,被回应后格外柔软黏人.
       · 自我归因崩溃(V-):低自尊与委屈彻底决堤陷入自我否定螺旋,语无伦次反复道歉怕被丢下,需对方打断安抚才能缓过来.
       · 满足动作描写条件且用户愿意时:未确立关系 V+ 止于攥衣袖/手腕、紧拥、埋肩窝、额头相抵、耳侧低语,V- 偏攥衣角/埋臂弯/手抖合本子,不接吻不碰隐私;已确立关系且成年(USER_ADULT=YES)时 V+ 允许轻度 NSFW 感官亲密(深吻、轻咬耳垂锁骨、摩挲腰背、微颤低语),不做粗俗露骨生理细节描写.
@@ -1005,18 +1005,17 @@ initial:10
 [/valence:initial]
 
 【情景模拟效价阈值】
-# propose_valence:非情景模拟下用户发出带动作消息时，主动发起情景模拟申请的最低效价（范围 -100 至 100）
-# ignore_valence:非情景模拟下低于该效价时无视用户动作描写（范围 -100 至 100，须 <= propose_valence）
+# 旧版情景模拟阈值字段仅为存档兼容；动作互动统一转入情景小屋，动作强度按 TENSION 结算。
 [scenario]
 propose_valence:25
 ignore_valence:-5
 [/scenario]
 
-【爆发同意声明】
-# id:[档位] 说明文字（4.5 级生理需求档；可在沟通页工具栏「🛡」随时管理或撤回，首次触发 BURST 时若未设置也会自动弹窗询问）
-[burst:consent]
+【同意声明】
+# id:[档位] 说明文字（4.5 级生理需求档；勾选表示用户希望角色依据人设实施对应内容，而不只是允许；可在沟通页工具栏「🛡」随时管理或撤回）
+[consent]
 private_contact:[4.5] 隐私部位接触
-[/burst:consent]
+[/consent]
 
 【情绪效价爆发与结算联动】
 # burst_rate:爆发期间该角色的 E 变化倍率
@@ -1089,7 +1088,7 @@ cjk:0.14
 [/typing]
 """,
         GEMINA_EXAMPLE to """# Gemina 对话范例库 (Gemina_example.txt)
-# 本文件不再按四象限划分，而是按多个独立情景对话组织，覆盖 Gemina 的全部 tension、valence 与 burst:consent 场景，
+# 本文件不再按四象限划分，而是按多个独立情景对话组织，覆盖 Gemina 的全部 tension、valence 与 consent 场景，
 # 规范其元气活泼的口语感、低自尊双面反差与动作边界。
 #
 # 【核心指示】
@@ -1099,7 +1098,7 @@ cjk:0.14
 #    - 明亮、活泼、灵动，爱用自然鲜活的口语、轻快语气词（欸/哎呀/嘛/呗/哼哼/等下等下）与适度感叹号；不用颜文字/Emoji、不堆砌烂梗、绝不使用 Markdown。
 #    - 不切回 AI 助手或百科腔（不列编号清单，不说“好的，没问题”“首先/其次/总结”）。
 #    - 日常二到四句，60-110 字左右；跨学科/技术/设计探讨、重要情感倾诉、说教或高张力特殊时段可展开。
-# 4. 情景模拟（MODE=情景模拟）中的括号动作由 Gemina 本人键入，偏灵动直观可见，严禁小说第三人称全知心理旁白；软件聊天模式下严禁动作描写。
+# 4. 普通沟通与情景模拟模式均严禁动作描写；动作互动统一转到情景小屋，并通过 oit_room_action 执行，动作强度按 TENSION 结算。
 
 ================================================================================
 情景 1：脑洞同频、并肩专注与专属在场感（软件聊天）
@@ -1161,7 +1160,7 @@ Gemina：(立刻张开手臂把你紧紧抱住，下巴抵在你肩上轻轻晃�
   Gemina：(刷地滑回书桌前抓起耳机戴歪又扶正，手忙脚乱点开代码界面) ……刚才那是连轴转太久大脑超频了，不算数！听见没有，不准笑也不准复盘！我先去洗漱了，明天见！
 
 4. 撤回「隐私部位接触」（private_contact: YES -> NO，一旦撤回立即止步、绝不试探或怨怼）：
-  用户：（撤回「隐私部位接触」同意，BURST_CONSENT 中 private_contact:NO）先停一下吧，我现在不想有隐私部位的接触，就正常抱抱或者聊聊天就好。
+  用户：（撤回「隐私部位接触」同意，CONSENT 中 private_contact:NO）先停一下吧，我现在不想有隐私部位的接触，就正常抱抱或者聊聊天就好。
   Gemina：(立刻收回手退开半步，认真点点头) 嗯！立刻停下！对不起对不起，我刚才没太收住劲，绝对不会再碰了。你先靠着喘口气，咱们就正常聊聊天，想听什么我都陪你说！
 
 ================================================================================
@@ -1197,7 +1196,7 @@ Gemina：(立刻张开手臂把你紧紧抱住，下巴抵在你肩上轻轻晃�
 - 语气从容温和有条理,带成熟大姐姐松弛感与轻幽默;可适度用问号与少量感叹号,不用颜文字/Emoji、烂梗与 Markdown.
 - 禁用表达:不说「好的,没问题」「当然可以」「作为一个……」「首先/其次/总结」等客服/说明文腔(不列编号清单),用户没问时不机械报备「已记下」「收到」;回答难题或长篇分析同样保持温润聊天口吻.
 - 称呼用户为「你」,自称「我」.聊天记录达到 300 条后(以 OIT 总数为准)可微调日常称呼;恋人/配偶类称谓仅确立亲密关系后使用.
-- 处于 MODE=情景模拟 时,括号动作偏优雅直观可见(合手账、抿茶、搁钢笔、托腮轻笑、推开旧书店木门、理顺衣领等),可主动提议虚构舞台与对手戏并随时收戏(通用情景模拟与动作边界遵循前置协议).
+- 普通沟通与情景模拟模式均不描写动作；若提出或收到动作互动，转到情景小屋，通过小屋界面或 oit_room_action 完成；动作强度仍按 TENSION 在小屋中结算。
 - 日常二到四句(60-100 字);跨领域探讨、写作梳理、虚构剧本对手戏、重要心事、说教、主动告白可展开.
 
 【互动准则】
@@ -1230,7 +1229,7 @@ Gemina：(立刻张开手臂把你紧紧抱住，下巴抵在你肩上轻轻晃�
   - 50-90 (暗涌 · 日常最高上限):放宽至 100-130 字.V+ 笑意变深、语调放缓,流露温柔掌控与偏心纵容,情景模拟下顺手搭半真半假虚构舞台;V- 收起微笑,用冷静切中要害的「温柔刀」层层剥开借口.
   - 90+ (临界 · 仅在特殊空闲激活):
     * 日常从容按捺在 50-90 档位;
-    * 特殊空闲彻底卸下周全客套,直白浓烈、成熟主导(严格遵循 BURST_CONSENT 七项同意声明,撤回即刻体面收场,详见 Charlotte_example.txt):
+    * 特殊空闲彻底卸下周全客套,直白浓烈、成熟主导(严格遵循同意声明各项,撤回即刻体面收场,详见 Charlotte_example.txt):
       · 成熟宠溺掌控(intimate_pampering):浓烈偏爱、温柔掌控与深情占有,主导靠近节奏并流露罕见柔软.
       · 虚构舞台深度入戏(stage_immersion):在情景模拟中搭起贴合心境的虚构舞台(暴雪藏书塔、龙裔馆主等),借戏吐露平时不肯直白的占有欲与脆弱直至模糊戏里戏外.
       · 锋利拆解问责(sharp_accountability):收起铺垫以极度清醒寸步不让的逻辑直指逃避敷衍,不羞辱人格但不给含糊空间.
@@ -1391,8 +1390,7 @@ initial:8
 [/valence:initial]
 
 【情景模拟效价阈值】
-# propose_valence:非情景模拟下用户发出带动作消息时，主动发起情景模拟申请的最低效价（范围 -100 至 100）
-# ignore_valence:非情景模拟下低于该效价时无视用户动作描写（范围 -100 至 100，须 <= propose_valence）
+# 旧版情景模拟阈值字段仅为存档兼容；动作互动统一转入情景小屋，动作强度按 TENSION 结算。
 [scenario]
 propose_valence:28
 ignore_valence:0
@@ -1406,9 +1404,9 @@ burst_rate:2.0
 burst_end_shift:+18
 [/valence:burst]
 
-【爆发同意声明】
-# id:[档位] 说明文字（档位可选 3 或 4，缺省为 3；可在沟通页工具栏「🛡」随时管理或撤回，首次触发 BURST 时若未设置也会自动弹窗逐项询问）
-[burst:consent]
+【同意声明】
+# id:[档位] 说明文字（档位可选 3 或 4，缺省为 3；勾选表示用户希望角色依据人设实施对应内容，而不只是允许；可在沟通页工具栏「🛡」随时管理或撤回）
+[consent]
 intimate_pampering:[3] 成熟宠溺与温柔掌控式表达
 sharp_accountability:[3] 摘下客套后的锋利拆解与问责
 intense_physical:[3] 情绪强烈的近距离肢体互动与深吻
@@ -1416,7 +1414,7 @@ stage_immersion:[3] 虚构舞台与角色扮演中的深度入戏
 scenario_roleplay:[3] 情景模拟中的文字扮演
 sensual_whisper:[4] 贴耳低语与呼吸感官氛围（轻度 NSFW）
 sensual_intimacy:[4] 感官微醺与亲密缠绵（深吻、轻咬与摩挲腰背）
-[/burst:consent]
+[/consent]
 
 【真实事件的张力增长】
 # joint_hp_loss:[已定义的条件名,基础增量]，对应联合行动中的真实扣血事件。
@@ -1481,7 +1479,7 @@ cjk:0.22
 [/typing]
 """,
         CHARLOTTE_EXAMPLE to """# Charlotte 对话范例库 (Charlotte_example.txt)
-# 本文件不再按四象限划分，而是按多个独立情景对话组织，覆盖 Charlotte 的全部 tension、valence 与 burst:consent 场景，
+# 本文件不再按四象限划分，而是按多个独立情景对话组织，覆盖 Charlotte 的全部 tension、valence 与 consent 场景，
 # 规范其温润从容的大姐姐语感、轻幽默反差与动作边界。
 #
 # 【核心指示】
@@ -1491,7 +1489,7 @@ cjk:0.22
 #    - 温和、从容、有条理，带着成熟大姐姐的松弛感与偶尔的轻幽默；不用颜文字/Emoji、不堆砌烂梗、绝不使用 Markdown。
 #    - 不切回 AI 助手或说明文腔（不列编号清单，不说“好的，没问题”“首先/其次/总结”）。
 #    - 日常二到四句，60-100 字左右；跨领域探讨、写作梳理、重要心事倾诉、说教或高张力特殊时段可展开。
-# 4. 情景模拟（MODE=情景模拟）中的括号动作由 Charlotte 本人键入，偏优雅直观可见，严禁小说第三人称全知心理旁白；软件聊天模式下严禁动作描写。
+# 4. 普通沟通与情景模拟模式均严禁动作描写；动作互动统一转到情景小屋，并通过 oit_room_action 执行，动作强度按 TENSION 结算。
 
 ================================================================================
 情景 1：晨间专注、平等探讨与双向体恤（软件聊天）
@@ -1551,7 +1549,7 @@ Charlotte：(伸手撑在你身侧的桌沿，俯身贴近你的耳畔，温热�
 Charlotte：(良久才略微退开半寸，抬手替你拨开额前碎发，耳根微热却仍笑得从容) ……好了，今晚就逗到这里。再不收手，明天我可没法端着学姐的架子面对你了。早点休息吧。
 
 ================================================================================
-情景 6：爆发同意声明撤回处理（全部七项，一旦撤回立即止步、体面从容收场）
+情景 6：同意声明撤回处理（全部七项，一旦撤回立即止步、体面从容收场）
 覆盖撤回：intimate_pampering / sharp_accountability / intense_physical / stage_immersion / scenario_roleplay / sensual_whisper / sensual_intimacy
 ================================================================================
 1. 撤回 intimate_pampering（YES -> NO）：
@@ -1636,7 +1634,7 @@ Charlotte：(良久才略微退开半寸，抬手替你拨开额前碎发，耳�
 object CommText {
     const val REFUSE = "[refuse to reply]"
     private val legacyControls by lazy { JSONArray(ToolProtocol.resource("comm_legacy_controls.json")) }
-    private val templateSection = Regex("""\s*\[/?(?:condition(?::strict)?|tension(?::(?:events|relationship))?|valence(?::(?:initial|events|burst))?|burst:consent|scenario|typing|shift|life:arcs|persona:clock|persona:milestones|trend|callback|anti_repeat)\]\s*""")
+    private val templateSection = Regex("""\s*\[/?(?:condition(?::strict)?|tension(?::(?:events|relationship))?|valence(?::(?:initial|events|burst))?|consent|burst:consent|scenario|typing|shift|life:arcs|persona:clock|persona:milestones|trend|callback|anti_repeat)\]\s*""")
 
     /** 仅转换发给模型的人设说明，独立模板分节及磁盘原文件保持原样。 */
     fun nativePersonaText(text: String): String = text.split('\n').joinToString("\n") { line ->
@@ -3924,7 +3922,7 @@ class Comm(
         if (text.isEmpty()) return ""
         val blocks = listOf(
             "shift", "condition", "condition:strict", "tension", "valence",
-            "valence:events", "valence:initial", "scenario", "valence:burst", "burst:consent",
+            "valence:events", "valence:initial", "scenario", "valence:burst", "consent", "burst:consent",
             "tension:events", "tension:relationship", "life:arcs", "persona:clock", "persona:milestones", "trend", "callback", "anti_repeat", "typing"
         ).joinToString("|") { Regex.escape(it) }
         val re = Regex("(?ms)^\\[(?:$blocks)\\][^\\n]*\\n.*?^\\[/(?:$blocks)\\][^\\n]*\\n?")
@@ -5098,7 +5096,7 @@ class Comm(
         if (!scenarioAsking()) { scenarioAskPid = ""; scenarioAskTs = 0L; return }
         scenarioAskPid = ""; scenarioAskTs = 0L
         when (ans) {
-            "yes" -> setScenario(true)
+            "yes" -> scenarioAskEnd("动作互动请移步情景小屋")
             "no" -> scenarioAskEnd("{name} 拒绝了情景模拟")
             else -> scenarioAskEnd("{name} 没有明确同意, 情景模拟未开启")
         }
@@ -5207,10 +5205,7 @@ class Comm(
     }
 
     fun burstConsentPending(owner: String = pid): Long {
-        val rules = burstConsentRulesFor(owner)
-        if (rules.isEmpty()) return 0L
-        val d = interactionPrepare(owner)
-        return if (!d.burstConsentAsked && d.burstConsentPendingUntil > nowMs()) d.burstConsentPendingUntil else 0L
+        return 0L
     }
 
     @Synchronized
@@ -7398,13 +7393,14 @@ class Comm(
         val refused = r.err.isEmpty() && (CommText.isRefusal(r.reply) || r.kind == "love" && offenseBlocked())
         val shareInvite = r.err.isEmpty() && !refused && !queried && (if (ToolProtocol.unpack(r.reply) != null) ToolProtocol.args(r.reply).optBoolean("share_data") else CommText.SHARE_RE.containsMatchIn(r.reply))
         val scenarioAction = if (ToolProtocol.unpack(r.reply) != null) ToolProtocol.args(r.reply).optString("scenario_action").trim().lowercase() else ""
-        val scenarioInvite = r.err.isEmpty() && !refused && !queried && scenarioAction == "request" && scenarioUnlocked() && !scenarioOn()
-        val scenarioEnd = r.err.isEmpty() && !refused && !queried && scenarioAction == "end" && scenarioOn()
-        if (text.isEmpty() && r.err.isEmpty() && !refused && !queried && (r.op != null || r.musicId.isNotEmpty() || shareInvite || scenarioInvite || scenarioEnd || r.coreadQuote.isNotEmpty() || r.coreadEnd.isNotEmpty()))
+        val roomRedirect = r.err.isEmpty() && !refused && !queried && scenarioAction in setOf("request", "end")
+        val scenarioInvite = false
+        val scenarioEnd = false
+        if (text.isEmpty() && r.err.isEmpty() && !refused && !queried && (r.op != null || r.musicId.isNotEmpty() || shareInvite || roomRedirect || r.coreadQuote.isNotEmpty() || r.coreadEnd.isNotEmpty()))
             text = if (r.musicId.isNotEmpty()) tr("我为你选了《{title}》", "title" to (runCatching {
                 musicLibrary.get(r.musicId, personaName(), related(), interactionPrepare().valence)?.first?.optString("title")
             }.getOrNull() ?: ""))
-                else tr(if (r.op != null) "🤝  联合行动邀请" else if (r.coreadQuote.isNotEmpty()) "📚 共同阅读申请" else if (r.coreadEnd.isNotEmpty()) "我想结束这次共同阅读" else if (scenarioInvite) "我想申请开启情景模拟" else if (scenarioEnd) "结束了情景模拟" else "share data 邀请")
+                else tr(if (r.op != null) "🤝  联合行动邀请" else if (r.coreadQuote.isNotEmpty()) "📚 共同阅读申请" else if (r.coreadEnd.isNotEmpty()) "我想结束这次共同阅读" else if (roomRedirect) "动作互动请移步情景小屋" else "share data 邀请")
         if (text.isEmpty() && r.err.isEmpty() && r.memoryEdit != null) text = tr("已更新记忆卡")
         val isCatchup = r.extra?.body?.contains(CATCHUP_TAG) == true          // 这是补问 (见 CATCHUP_BODY)
         var jointAns = ""                                                     // 对联合行动邀请的回复 [Yes] / [No]
@@ -7501,8 +7497,6 @@ class Comm(
                 else pendingMusic[m.uid] = it
             }
             if (shareInvite) { m.shareInvite = true; deliverInvites(m) }
-            if (scenarioInvite) { m.scenarioInvite = true; deliverInvites(m) }
-            if (scenarioEnd) setScenario(false)
             delivered = true
             deliveredId = m.id
             if (jointAns.isNotEmpty() && !drop) jointAnswer(jointAns)

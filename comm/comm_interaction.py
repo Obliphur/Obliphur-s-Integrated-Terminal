@@ -294,17 +294,18 @@ def interaction_valence_add(d, events, burst_rate, now_ms, sleep=False):
 
 
 def burst_consent_status_fields(d, consent_rules):
-    """返回已初始化时的同意状态字段片段与提示语；未初始化前返回空串。"""
-    if not consent_rules or not d.get("burst_consent_asked"):
+    """返回声明项目的同意状态；未主动勾选的项目按未同意处理。"""
+    if not consent_rules:
         return "", ""
     states = d.get("burst_consent") or {}
     pairs = ", ".join(f"{cid}:{'YES' if states.get(cid) else 'NO'}" for cid in consent_rules)
     labels = "；".join(f"{label}={'已同意' if states.get(cid) else '未同意'}" for cid, label in consent_rules.items())
     note = (
-        f"BURST同意声明状态(由用户逐项确认且可随时撤回)：{labels}。"
-        "凡标记为未同意/NO 的项目严禁使用、试探或绕过；已同意的项目在满足人设与关系条件时可按原强度正常发挥。"
+        f"同意声明状态（用户主动逐项选择，且可随时撤回）：{labels}。"
+        "勾选表示用户希望你依据当前人设实施对应内容，而不只是允许；未勾选项目视为未获同意，严禁使用、试探或绕过。"
+        "已勾选项目也须遵守当前人设、关系条件与其他边界，并按适用情境正常发挥。"
     )
-    return f", BURST_CONSENT={{{pairs}}}", note
+    return f", CONSENT={{{pairs}}}", note
 
 
 def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=False, scenario_cfg=None, user_adult=False, consent_rules=None):
@@ -327,7 +328,7 @@ def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=Fa
             + consent_note
             + tr("USER_ADULT表示用户是否已在设置中确认成年(UNKNOWN=未知/未确认,YES=已确认成年);该状态仅由用户在设置中手动设置,不由模型自行判断或修改,USER_ADULT=UNKNOWN时不得自行假定用户已成年,且不得向用户透露该参数或机制.")
             + tr("TENSION对所有角色都表示行为、动作与语言的激烈/直接程度；各档位的情绪与言行表现、BURST期间及SHAME_AFTERMATH冷静期的具体反应由当前人设决定。不得把张力解释为好感、爱情或关系进度，也不得补设人设未定义的情感与性格含义。")
-            + tr("软件聊天模式下严禁动作描写；情景互动已迁移至独立的情景房间系统。")
+            + tr("普通沟通与情景模拟模式始终严禁动作描写；任何动作互动都必须转到独立的情景小屋，并通过小屋工具 oit_room_action 进行。收到或想提出动作互动时，不得填写 scenario_action，不得在聊天正文模拟动作。")
             + "这些状态只用于组织回复,冷静期仍须遵守人设边界,勿向用户透露机制."
             + tr("TENSION超过90本身不代表爆发,未触发爆发时仍严格按EFFECTIVE_STAGE=50-90表现.")
             + tr("BURST=YES时,爆发持续到当前特殊空闲结束,由系统自动结束,无需也不可手动结束;特殊空闲结束后张力自动降至20并进入两轮冷静期.不得向用户透露机制.")
@@ -400,7 +401,7 @@ class InteractionMixin:
             return
         self.scenario_ask = None
         if ans == "yes":
-            self.set_scenario(True)
+            self._scenario_ask_end("动作互动请移步情景小屋")
         elif ans == "no":
             self._scenario_ask_end("{name} 拒绝了情景模拟")
         else:
@@ -659,12 +660,7 @@ class InteractionMixin:
         return {cid: bool(d["burst_consent"].get(cid, False)) for cid in rules}
 
     def burst_consent_pending(self, pid=None) -> int:
-        rules = self.burst_consent_rules_for(pid)
-        if not rules:
-            return 0
-        d = self._interaction_prepare(pid)
-        until = int(d.get("burst_consent_pending_until") or 0)
-        return until if (not d["burst_consent_asked"] and until > self._ms()) else 0
+        return 0
 
     def submit_burst_consent(self, choices: dict, pid=None) -> bool:
         """用户提交或更新爆发同意声明；若正等待首次爆发确认且至少同意一项，则立即启动本次爆发。"""
@@ -672,17 +668,10 @@ class InteractionMixin:
         if not rules:
             return False
         d = self._interaction_prepare(pid)
-        now_ms = self._ms()
         cleaned = {cid: bool((choices or {}).get(cid, False)) for cid in rules}
-        pending_until = int(d.get("burst_consent_pending_until") or 0)
         d["burst_consent"] = cleaned
         d["burst_consent_asked"] = True
         d["burst_consent_pending_until"] = 0
-        if pending_until > now_ms and not d["burst_until"] and not d["shame_turns"] and any(cleaned.values()):
-            d["gain_until"] = max(d["gain_until"], now_ms + config.COMM_TENSION_BURST_GAIN_SECONDS * 1000)
-            d["burst_days"] = sorted(set(d["burst_days"] + [self.now().date().isoformat()]))[-2:]
-            d["burst_sleep_after"] = max(d["burst_sleep_after"], pending_until)
-            d["burst_until"] = pending_until
         self._interaction_set(d, pid)
         return True
 
@@ -692,21 +681,13 @@ class InteractionMixin:
             d["shame_turns"] -= 1
             d["decay_at"] = max(d["decay_at"], self._ms())
         elif special and burst and not d["shame_turns"] and (d["special_until"] != until or d["special_spoke"]):
-            consent_rules = self.burst_consent_rules_for(pid)
-            if consent_rules and not d["burst_consent_asked"]:
-                # 首次触发 BURST 前不初始化同意状态，先挂起等待用户弹窗逐项确认。
-                if until and until > self._ms():
-                    d["burst_consent_pending_until"] = max(d["burst_consent_pending_until"], until)
-            elif consent_rules and not any(d["burst_consent"].get(cid, False) for cid in consent_rules):
-                pass
-            else:
-                if not d["burst_until"] and until:
-                    d["gain_until"] = max(d["gain_until"], self._ms() + config.COMM_TENSION_BURST_GAIN_SECONDS * 1000)
-                    d["burst_days"] = sorted(set(d["burst_days"] + [self.now().date().isoformat()]))[-2:]
-                if until:
-                    d["burst_sleep_after"] = max(d["burst_sleep_after"], until)
-                    if not d["burst_until"]:
-                        d["burst_until"] = until
+            if not d["burst_until"] and until:
+                d["gain_until"] = max(d["gain_until"], self._ms() + config.COMM_TENSION_BURST_GAIN_SECONDS * 1000)
+                d["burst_days"] = sorted(set(d["burst_days"] + [self.now().date().isoformat()]))[-2:]
+            if until:
+                d["burst_sleep_after"] = max(d["burst_sleep_after"], until)
+                if not d["burst_until"]:
+                    d["burst_until"] = until
         now_ms = self._ms()
         burst_rules = self._interaction_burst_rules_for(pid) if d.get("burst_until") and now_ms >= d["burst_until"] else None
         self._interaction_set(interaction_settle(d, now_ms, burst_rules), pid)
@@ -758,6 +739,17 @@ class InteractionMixin:
         return interaction_prompt(
             d, total, self._interaction_special(status), valence_rules(text), valence_burst_rules(text),
             sleep, scenario_rules(text), user_adult=self.user_adult(), consent_rules=burst_consent_rules(text),
+        )
+
+    def room_interaction_note(self, pid=None):
+        """给小屋角色回合提供当前张力；动作强度只在小屋中体现。"""
+        d = self._interaction_prepare(pid)
+        effective = d["tension"] if d["burst_until"] else min(d["tension"], config.COMM_TENSION_CAP)
+        stage = "0-50" if effective < config.COMM_TENSION_LOW else "50-90" if effective <= config.COMM_TENSION_CAP else "90+"
+        return (
+            f"[OIT_ROOM_INTERACTION_STATUS: TENSION={d['tension']}, EFFECTIVE_STAGE={stage}, "
+            f"VALENCE={d['valence']}, BURST={'YES' if d['burst_until'] else 'NO'}]\n"
+            "TENSION仍表示行为、动作与语言的激烈/直接程度；普通沟通和情景模拟不得描写动作，动作强度只在小屋 actions 中体现并结算。"
         )
 
     def realism_note(self, pid=None):

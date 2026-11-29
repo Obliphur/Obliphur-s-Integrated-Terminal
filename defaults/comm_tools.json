@@ -316,7 +316,7 @@
             "request",
             "end"
           ],
-          "description": "情景模拟开启采用申请制，双方均可随时结束。主动申请开启情景模拟填request（需用户接受后才开启且须已解锁），随时结束当前情景模拟填end。"
+          "description": "已废弃的兼容字段；普通沟通与情景模拟均不写动作。动作互动必须转到情景小屋并调用 oit_room_action，不要填写此字段。"
         },
         "answer": {
           "type": "string",

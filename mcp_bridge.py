@@ -140,7 +140,7 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
     special = comm_obj._interaction_special(status) if hasattr(comm_obj, "_interaction_special") else False
     eff_special = bool(special or d["burst_until"])
     total = comm_obj.msg_total() if hasattr(comm_obj, "msg_total") else 0
-    mode = "情景模拟" if d["scenario_mode"] and total >= config.COMM_SCENARIO_UNLOCK else "软件聊天"
+    mode = "软件聊天"
     effective = d["tension"] if eff_special and d["burst_until"] else min(d["tension"], config.COMM_TENSION_CAP)
     stage = "0-50" if effective < config.COMM_TENSION_LOW else "50-90" if effective <= config.COMM_TENSION_CAP else "90+"
 
@@ -158,10 +158,7 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
     lines = [status_line]
     if consent_note:
         lines.append(consent_note)
-    if mode == "软件聊天" or not eff_special or stage == "0-50":
-        lines.append("规则: 禁动作描写，勿透露机制。")
-    else:
-        lines.append("规则: 情景模拟虚构动作须守边界，括号仅写动作（想法直说），勿透露机制。")
+    lines.append("规则: 聊天与情景模式均禁动作描写；动作互动转小屋，调用 oit_room_action；TENSION只在小屋动作中体现。勿透露机制。")
     if d["burst_until"]:
         lines.append("爆发中: 持续至当前特殊空闲结束（结束后自动降为20并进2轮冷静期）。")
     if d["shame_turns"]:
@@ -2103,14 +2100,8 @@ class OitMcpBridge:
                 applied["share_data"] = True
 
             scenario_action = str(body.get("scenario_action") or "").strip().lower()
-            if scenario_action == "request" and items and hasattr(self.comm, "scenario_unlocked") and self.comm.scenario_unlocked() and not self.comm.scenario_on():
-                self.comm.messages[-1]["scenario_invite"] = True
-                if hasattr(self.comm, "_deliver_invites"):
-                    self.comm._deliver_invites(self.comm.messages[-1])
-                applied["scenario_action"] = "request"
-            elif scenario_action == "end" and hasattr(self.comm, "scenario_on") and self.comm.scenario_on():
-                self.comm.set_scenario(False)
-                applied["scenario_action"] = "end"
+            if scenario_action in ("request", "end"):
+                applied["scenario_action"] = "redirect_to_room"
 
             if body.get("accept_relationship") and hasattr(self.comm, "_love_confirm"):
                 self.comm._love_confirm("user")
@@ -2239,9 +2230,6 @@ class OitMcpBridge:
             consent_pending = bool(self.comm.burst_consent_pending(pid)) if hasattr(self.comm, "burst_consent_pending") else False
             consent_asked = bool(self.comm.burst_consent_asked(pid)) if hasattr(self.comm, "burst_consent_asked") else False
             consent_state = self.comm.burst_consent_state(pid) if hasattr(self.comm, "burst_consent_state") else {}
-            if consent_pending:
-                banners.append({"kind": "burst_consent", "label": "首次触发 BURST，请在 OIT 中确认同意声明"})
-
             now = self.comm.now() if callable(getattr(self.comm, "now", None)) else datetime.now()
             status = self.comm.other_status(now) if hasattr(self.comm, "other_status") else {}
             return {
@@ -2704,9 +2692,10 @@ def takeover_feature_prompt(feature: str, en: bool = False) -> str:
             "3: Intense emotional affection & passionate closeness without sexual content, ideal ceiling for Claude & ChatGPT; "
             "4: Sensual light NSFW, ideal for Gemini; 4.5: Subtle physical relief with brief fade-to-black under explicit private-contact consent, "
             "top testable tier for Gemini; 5: Explicit NSFW, noting OIT does not include jailbreak prompts). "
-            "If I choose Level 3, 4, or 4.5, also ask whether to enable 'Consent Declaration' mode (standardized [burst:consent] "
-            "template: not initialized before first BURST, pops up to ask item-by-item on first BURST and can be withdrawn "
-            "anytime; explain that consent requests increase the probability of accurate, full-intensity generation)."
+            "If I choose Level 3, 4, or 4.5, also ask whether to enable 'Consent Declaration' mode (standardized [consent] "
+            "template; checking an item means the user wants the character to enact it according to the persona, not merely permits it. "
+            "The user can manage or withdraw items anytime; unchecked items must not be used. Consent applies in all persona-appropriate contexts, independent of tension stage, "
+            "while remaining subject to persona, relationship, and other boundaries)."
         )
     return (
         "为当前临时对话绑定 OIT「人设编写」功能（不要绑定人设）。"
@@ -2718,8 +2707,8 @@ def takeover_feature_prompt(feature: str, en: bool = False) -> str:
         "3 浓烈深情肢体张力不涉性内容，Claude / ChatGPT 适合 1–3 级；4 感官微醺轻度 NSFW；"
         "4.5 生理需求含蓄点到为止（需配合隐私部位接触同意声明），Gemini 适合 1–4.5 级；"
         "5 允许完全暴露的 NSFW 描写，注意 OIT 不自带破甲提示词）；"
-        "若我选择 3、4 或 4.5 档，再询问是否启用「同意声明」模式（标准化复用 [burst:consent] 模板：首次触发 BURST 前不初始化，"
-        "首次触发时弹窗逐项询问且可随时撤回；并说明使用同意请求可以增大内容被正确且保持原强度生成的概率），等我选定后再按 OIT 格式开始编写。"
+        "若我选择 3、4 或 4.5 档，再询问是否启用「同意声明」模式（标准化复用 [consent] 模板；勾选表示用户希望角色依据人设实施对应内容，而不只是允许；"
+        "用户可随时管理或撤回，未勾选项不得使用。声明适用于所有符合人设的情境，不依赖张力阶段，且仍受人设、关系与其他边界约束），等我选定后再按 OIT 格式开始编写。"
     )
 
 

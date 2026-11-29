@@ -124,7 +124,7 @@ function buildTools(): ToolSpec[] {
           scenario_action: {
             type: "string",
             enum: ["request", "end"],
-            description: "申请开启情景模拟填 request（需用户接受且须已解锁）；随时结束当前情景模拟填 end。",
+            description: "已废弃的兼容字段；普通沟通与情景模拟均不写动作。动作互动必须转到情景小屋并调用 oit_room_action，不要填写此字段。",
           },
           answer: { type: "string", enum: ["yes", "no"] },
           accept_relationship: { type: "boolean" },

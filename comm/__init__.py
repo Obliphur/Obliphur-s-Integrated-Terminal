@@ -1744,9 +1744,10 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         refused = not err and is_refusal(reply)
         share_invite = not err and not refused and not queried and (bool(args_of(reply).get("share_data")) if unpack(reply) is not None else bool(_SHARE_RE.search(reply)))
         scenario_action = str(args_of(reply).get("scenario_action") or "").strip().lower() if unpack(reply) is not None else ""
-        scenario_invite = not err and not refused and not queried and scenario_action == "request" and self.scenario_unlocked() and not self.scenario_on()
-        scenario_end = not err and not refused and not queried and scenario_action == "end" and self.scenario_on()
-        if not text and not err and not refused and not queried and (op or share_invite or scenario_invite or scenario_end):
+        room_redirect = not err and not refused and not queried and scenario_action in ("request", "end")
+        scenario_invite = False
+        scenario_end = False
+        if not text and not err and not refused and not queried and (op or share_invite or room_redirect):
             if isinstance(op, dict) and op.get("type") in ("music_select", "music_perform"):
                 try:
                     import music_library
@@ -1763,10 +1764,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 text = tr("我想邀请你一起阅读")
             elif isinstance(op, dict) and op.get("type") == "coread_end":
                 text = tr("我想结束这次共同阅读")
-            elif scenario_invite:
-                text = tr("我想申请开启情景模拟")
-            elif scenario_end:
-                text = tr("结束了情景模拟")
+            elif room_redirect:
+                text = tr("动作互动请移步情景小屋")
             else:
                 text = tr("🤝  联合行动邀请") if op else tr("share data 邀请")
         catchup = bool(extra) and CATCHUP_TAG in str(extra[0])          # 这是补问 (见 CATCHUP_BODY)
