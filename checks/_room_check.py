@@ -46,7 +46,11 @@ def main():
         user_wardrobe = {item["id"]: item for item in store.rooms["my_home"]["wardrobe"]["items"]}
         assert user_wardrobe["user_tan_long_pants"] == {
             "id": "user_tan_long_pants", "name": "浅驼色长裤", "part": "lower_body",
-            "coverage": "C", "pair": "",
+            "coverage": "C", "pair": "user_tan_long_pants",
+        }
+        assert user_wardrobe["user_tan_long_pants_feet"] == {
+            "id": "user_tan_long_pants_feet", "name": "浅驼色长裤（脚部覆盖）", "part": "feet",
+            "coverage": "C", "pair": "user_tan_long_pants",
         }
         assert store.outfit_of("user")["body"]
         assert [item["id"] for item in store.outfit_of("user")["body"]] == [
@@ -54,6 +58,9 @@ def main():
         ]
         assert [item["id"] for item in store.outfit_of("user")["lower_body"]] == [
             "user_underwear_bottom", "user_tan_long_pants",
+        ]
+        assert [item["id"] for item in store.outfit_of("user")["feet"]] == [
+            "user_white_socks", "user_brown_leather_shoes", "user_tan_long_pants_feet",
         ]
         user_visible = {item["id"] for item in visible_items(store.outfit_of("user"))["body"]}
         assert {"user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"} <= user_visible
@@ -66,7 +73,8 @@ def main():
         legacy_room = dict(store.rooms["my_home"])
         legacy_room["wardrobe"] = {
             "enabled": True,
-            "items": [item for item in user_wardrobe.values() if item["id"] != "user_tan_long_pants"],
+            "items": [item for item in user_wardrobe.values()
+                      if item["id"] not in ("user_tan_long_pants", "user_tan_long_pants_feet")],
         }
         legacy_room.pop("renovated", None)
         migrated_room = normalize_room(legacy_room)
@@ -82,6 +90,7 @@ def main():
         assert store.rooms[c_rid]["wardrobe"]["enabled"]
         assert {item["pair"] for item in store.rooms[c_rid]["wardrobe"]["items"] if item["pair"]} == {"claudia_dress"}
         assert {item["pair"] for item in store.outfit_of("Claudia.txt")["body"] if item["pair"]} == {"claudia_dress"}
+        assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
         assert any(item["id"] == "gemina_cat_ears" and item["part"] == "external"
                    for item in store.rooms[g_rid]["wardrobe"]["items"])
         assert not store.outfit_of("Gemina.txt")["external"]
@@ -106,8 +115,9 @@ def main():
         assert store.enter_room("user", c_rid, "我") == "", "解除反锁后凭钥匙可以进入"
         assert store.change_at_wardrobe(c_rid, "user", "Claudia.txt", "claudia_dress_body") == ""
         assert not any(item.get("pair") == "claudia_dress"
-                       for part in ("body", "lower_body") for item in store.outfit_of("Claudia.txt")[part])
+                       for part in ("body", "lower_body", "feet") for item in store.outfit_of("Claudia.txt")[part])
         assert store.change_at_wardrobe(c_rid, "Claudia.txt", "Claudia.txt", "claudia_dress_body") == ""
+        assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_black_bodice") == ""
         assert any(item["id"] == "claudia_black_bodice" for item in store.outfit_of("user")["body"])
         assert store.change_at_wardrobe(c_rid, "user", "Gemina.txt", "user_newsboy_cap")
@@ -273,6 +283,7 @@ def main():
         assert "只在墙边轻语的秘密" in c_phone_note and "大家都能听见" in c_phone_note
         assert "只在墙边轻语的秘密" not in g_phone_note and "大家都能听见" in g_phone_note
         assert "你当前可见角色穿着" in c_phone_note and "衣柜库存" in c_phone_note
+        assert "优先留意角色穿着与平时的不同" in c_phone_note
         store.enter_room("Gemina.txt", g_rid, "Gemina", force=True)
         g_far_phone_note = phone_room_status_note(
             store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
@@ -287,6 +298,7 @@ def main():
             phone_history="- [22:50] 用户: 刚刚在手机上聊过天",
         )
         assert "冰镇香蕉牛奶" in sys_p and "刚刚在手机上聊过天" in turn_msgs[0]["content"]
+        assert "优先留意角色穿着与平时的不同" in sys_p
 
         # 两个 NPC 在另一个位置轻语，用户听不清
         store.move_position("Claudia.txt", "椅子", "Claudia")

@@ -2300,7 +2300,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         '  "ambience": "一句话氛围描写(不超过60字)",\n'
         '  "ascii_map": ["第一行", "第二行", ...],\n'
         '  "facilities": [{"token": "[设施名]", "label": "设施名", "action": "piano|bookshelf|desk|board|door|position|timer|contract|knowledge|music|coread|joint|custom", "desc": "简短说明"}],\n'
-        '  "wardrobe": {"enabled": true, "items": [{"id": "stable_id", "name": "衣物名称", "part": "head|face|body|arms|hands|lower_body|feet|external", "coverage": "C|N", "pair": "可选连体衣 id"}]},\n'
+        '  "wardrobe": {"enabled": true, "items": [{"id": "stable_id", "name": "衣物名称", "part": "head|face|body|arms|hands|lower_body|feet|external", "coverage": "C|N", "pair": "可选成套衣物 id"}]},\n'
         '  "map_note": "用自然语言说明本地图中各个空间、门和相邻房间的连接关系"\n'
         "}\n"
         "要求：\n"
@@ -2309,7 +2309,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "3. 地图底部必须包含 [门]（action 为 door），方便玩家进出房间。\n"
         "4. action 映射：钢琴/乐器用 piano，书架用 bookshelf，书桌用 desk，布告板用 board，门用 door；计时/合约/知识库/音乐/共读/联合行动分别用 timer/contract/knowledge/music/coread/joint；椅子/墙边/沙发/窗台等位置用 position，其他用 custom。\n"
         "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。\n"
-        "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。连体衣的成对衣物使用相同 pair、不同 part。"
+        "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。成套衣物用相同 pair 关联不同 part，穿脱任一项时整组同步；长裤、长裙类衣物额外增加一个 part=feet、coverage=C 的脚部覆盖项，并与下半身衣物使用相同 pair。"
     )
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
     if old_map:
@@ -2370,6 +2370,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"当前房间：{room['name']}(id={room['id']}，主题：{room['theme']}，门锁：{'已从内部反锁' if room.get('locked_inside') else '未反锁'})\n"
         f"氛围：{room.get('ambience', '')}\n"
         f"本房间在场成员与位置：{occ_desc}\n"
+        "衣着观察规则：有可靠印象时，优先留意角色穿着与平时的不同；没有明显变化就不必重复提及，也不要臆测其平时穿着。\n"
         f"你的身份：{actor_name}(id={actor_id})\n"
         f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
         f"房间字符画地图：\n{map_text}\n\n"
@@ -2714,7 +2715,8 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
                 f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
                 for item in wardrobe.get("items") or [])
             wardrobe_lines.append(f"{my_room['name']}(id={my_rid})：{items or '空衣柜'}")
-        clothing_block = f"你们已经在同一房间；你当前可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。\n"
+        clothing_block = (f"你们已经在同一房间；你当前可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。"
+                          "有可靠印象时，优先留意角色穿着与平时的不同；没有明显变化就不必重复提及，也不要臆测其平时穿着。\n")
         wardrobe_block = "\n衣柜库存（换装仅可在所在房间衣柜进行）：\n" + "\n".join(wardrobe_lines) if wardrobe_lines else ""
         wardrobe_instruction = "如果你当前所在房间有衣柜且角色都在房内，可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在衣柜换装；只可选择衣柜内物品。"
     return (

@@ -25,10 +25,11 @@ _DEFAULT_ITEMS = {
         _item("user_white_sleeves", "白色护袖", "arms", "C"),
         _item("user_brown_gloves", "棕色手套", "hands"),
         _item("user_underwear_bottom", "浅色内裤", "lower_body", "C"),
-        _item("user_tan_long_pants", "浅驼色长裤", "lower_body", "C"),
+        _item("user_tan_long_pants", "浅驼色长裤", "lower_body", "C", "user_tan_long_pants"),
         _item("user_tan_shorts", "浅驼色短裤", "lower_body", "C"),
         _item("user_white_socks", "白色短袜", "feet", "C"),
         _item("user_brown_leather_shoes", "棕色皮鞋", "feet"),
+        _item("user_tan_long_pants_feet", "浅驼色长裤（脚部覆盖）", "feet", "C", "user_tan_long_pants"),
     ],
     "claudia": [
         _item("claudia_flower_pin", "橘色花朵发饰", "head"),
@@ -45,6 +46,7 @@ _DEFAULT_ITEMS = {
         _item("claudia_underwear_bottom", "不透内裤", "lower_body", "C"),
         _item("claudia_petticoat", "白色蓬松衬裙", "lower_body", "C"),
         _item("claudia_dress_skirt", "Claudia 的连衣裙(下半身)", "lower_body", "C", "claudia_dress"),
+        _item("claudia_dress_feet", "Claudia 的连衣裙（脚部覆盖）", "feet", "C", "claudia_dress"),
         _item("claudia_orange_black_over_skirt", "橘黑刺绣外裙", "lower_body"),
         _item("claudia_white_tights", "白色连裤袜", "feet", "C"),
         _item("claudia_lace_boots", "象牙白系带短靴", "feet"),
@@ -60,6 +62,7 @@ _DEFAULT_ITEMS = {
         _item("charlotte_underwear_bottom", "不透内裤", "lower_body", "C"),
         _item("charlotte_white_underskirt", "白色蓬松衬裙", "lower_body", "C"),
         _item("charlotte_gown_skirt", "Charlotte 的白紫礼裙(下半身)", "lower_body", "C", "charlotte_gown"),
+        _item("charlotte_gown_feet", "Charlotte 的白紫礼裙（脚部覆盖）", "feet", "C", "charlotte_gown"),
         _item("charlotte_silver_tights", "银白色连裤袜", "feet", "C"),
         _item("charlotte_lilac_shoes", "淡紫色系带鞋", "feet"),
         _item("charlotte_dragon_horns", "银白龙角", "external"),
@@ -91,7 +94,7 @@ _DEFAULT_OUTFITS = {
         "head": ["user_newsboy_cap"], "face": ["user_round_glasses"],
         "body": ["user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag"],
         "lower_body": ["user_underwear_bottom", "user_tan_long_pants"],
-        "feet": ["user_white_socks", "user_brown_leather_shoes"],
+        "feet": ["user_white_socks", "user_brown_leather_shoes", "user_tan_long_pants_feet"],
     },
     "Claudia.txt": {
         "head": ["claudia_flower_pin", "claudia_black_bow"],
@@ -100,14 +103,14 @@ _DEFAULT_OUTFITS = {
         "arms": ["claudia_lace_sleeves", "claudia_orange_cuffs"],
         "lower_body": ["claudia_underwear_bottom", "claudia_petticoat", "claudia_dress_skirt",
                        "claudia_orange_black_over_skirt"],
-        "feet": ["claudia_white_tights", "claudia_lace_boots"],
+        "feet": ["claudia_white_tights", "claudia_lace_boots", "claudia_dress_feet"],
     },
     "Charlotte.txt": {
         "head": ["charlotte_twist_hairpin"],
         "body": ["charlotte_underwear_top", "charlotte_lilac_blouse", "charlotte_gown_body", "charlotte_white_shawl"],
         "arms": ["charlotte_lace_sleeves"], "hands": ["charlotte_lilac_gloves"],
         "lower_body": ["charlotte_underwear_bottom", "charlotte_white_underskirt", "charlotte_gown_skirt"],
-        "feet": ["charlotte_silver_tights", "charlotte_lilac_shoes"],
+        "feet": ["charlotte_silver_tights", "charlotte_lilac_shoes", "charlotte_gown_feet"],
     },
     "Gemina.txt": {
         "head": ["gemina_star_hairpin"],
@@ -169,7 +172,7 @@ def normalize_items(raw_items, owner_id: str = "") -> list[dict]:
         if item["pair"]:
             pairs.setdefault(item["pair"], []).append(item)
     invalid_pairs = {pair for pair, entries in pairs.items()
-                     if len(entries) != 2 or entries[0]["part"] == entries[1]["part"]}
+                     if len(entries) < 2 or len({entry["part"] for entry in entries}) != len(entries)}
     return [item for item in items if not item["pair"] or item["pair"] not in invalid_pairs]
 
 
@@ -198,6 +201,15 @@ def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list
             item = _clean_item(value) if isinstance(value, dict) else item_catalog.get(str(value))
             if item and item["part"] == part and not any(old["id"] == item["id"] for old in result[part]):
                 result[part].append(copy.deepcopy(item))
+    pair_groups = {}
+    for item in item_catalog.values():
+        if item.get("pair"):
+            pair_groups.setdefault(item["pair"], []).append(item)
+    for pair, entries in pair_groups.items():
+        if any(any(item.get("pair") == pair for item in result[part]) for part, _label in PARTS):
+            for item in entries:
+                if not any(old["id"] == item["id"] for old in result[item["part"]]):
+                    result[item["part"]].append(copy.deepcopy(item))
     return result
 
 
@@ -227,11 +239,10 @@ def toggle_worn(outfits: dict, target_id: str, item: dict, item_catalog: dict[st
         return "衣物数据无效"
     paired_items = [(item["part"], item)]
     if item["pair"]:
-        partner = next((candidate for candidate in item_catalog.values()
-                        if candidate.get("pair") == item["pair"] and candidate.get("part") != item["part"]), None)
-        if not partner:
+        paired_items = [(candidate["part"], candidate) for candidate in item_catalog.values()
+                        if candidate.get("pair") == item["pair"]]
+        if len(paired_items) < 2 or len({part for part, _entry in paired_items}) != len(paired_items):
             return "连体衣缺少另一部位的配套衣物"
-        paired_items.append((partner["part"], partner))
     is_worn = any(any(old["id"] == entry["id"] for old in outfit[part]) for part, entry in paired_items)
     for part, entry in paired_items:
         if is_worn:
@@ -241,10 +252,15 @@ def toggle_worn(outfits: dict, target_id: str, item: dict, item_catalog: dict[st
     for part in ("body", "lower_body"):
         if not any(old.get("coverage") == "C" for old in outfit[part]):
             return f"{PART_LABELS[part]}至少需要一件遮盖性衣物"
-    for part, other_part in (("body", "lower_body"), ("lower_body", "body")):
-        pairs = {old.get("pair") for old in outfit[part] if old.get("pair")}
-        other_pairs = {old.get("pair") for old in outfit[other_part] if old.get("pair")}
-        if pairs != other_pairs:
-            return "连体衣的身体与下半身必须成对穿着"
+    pair_parts = {}
+    for candidate in item_catalog.values():
+        if candidate.get("pair"):
+            pair_parts.setdefault(candidate["pair"], set()).add(candidate["part"])
+    body_lower_pairs = {pair for pair, parts in pair_parts.items()
+                        if {"body", "lower_body"} <= parts}
+    body_pairs = {old.get("pair") for old in outfit["body"] if old.get("pair") in body_lower_pairs}
+    lower_pairs = {old.get("pair") for old in outfit["lower_body"] if old.get("pair") in body_lower_pairs}
+    if body_pairs != lower_pairs:
+        return "连体衣的身体与下半身必须成对穿着"
     outfits[target_id] = outfit
     return ""
