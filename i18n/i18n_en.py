@@ -2139,6 +2139,7 @@ EN = {
     "● 自动行动已开 ({s}s/{p}% · 注意力半衰期 {m}m)": "● Auto actions on ({s}s/{p}% · attention half-life {m}m)",
     "让房间里的角色知道同房间与隔壁有谁、各音量是什么意思": "Let characters know who is in their room and next door, and what each volume means",
     "自动进入小屋": "Enter the room automatically",
+    "对移动作出反应": "React to movement",
     "开启后，房间内的非玩家角色每隔 X 秒以设定概率行动一次；是否每次调用 API 可单独设置。": "When enabled, non-player characters act at the configured interval and probability; whether every action calls the API is configured separately.",
     "每次行动都调用 API": "Call the API for every action",
     "大声呼喊": "Shout",

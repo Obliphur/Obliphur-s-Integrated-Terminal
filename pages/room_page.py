@@ -112,6 +112,7 @@ class RoomPage(tk.Frame):
         plist = [(p, persona_title(p)) for p in personas]
         self.store.sync_personas(plist)
         self.store.attn_half_min = max(1, int(self.comm.cfg.get("room_npc_idle_min") or 15))
+        self.store.react_to_move = bool(self.comm.cfg.get("room_react_to_move", False))
         names = {p: title for p, title in plist}
         status_map = self._schedule_status_map(personas)
         self.store.sync_schedule_locks(status_map, names)

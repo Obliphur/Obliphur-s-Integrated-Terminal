@@ -373,6 +373,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 v = d.get(k)
                 if isinstance(v, type(default)):
                     self.cfg[k] = v
+        self.room_store.react_to_move = bool(self.cfg.get("room_react_to_move", False))
         self.cfg.pop("split_send", None)
         self.cfg.pop("split_interval", None)
         self.pid = pid_of(self.cfg.get("persona") or "")
@@ -547,11 +548,13 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             self.set_persona(kw.pop("persona"))
             self.save_chat()
         self.cfg.update(kw)
+        if "room_react_to_move" in kw:
+            self.room_store.react_to_move = bool(self.cfg.get("room_react_to_move", False))
         self.save_cfg()
         self._changed()
         if ("think_auto" in kw or "bg_pro" in kw or "mute_pro" in kw or "show_avatar" in kw
                 or "sched_follow" in kw or "pro_lang" in kw or "answer_images" in kw
-                or "room_auto_enter" in kw or "room_npc_always_api" in kw):
+                or "room_auto_enter" in kw or "room_npc_always_api" in kw or "room_react_to_move" in kw):
             self._push()
 
     def _changed(self):
@@ -652,6 +655,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         doc["answer_images"] = self.answer_images_on()
         doc["room_auto_enter"] = bool(self.cfg.get("room_auto_enter", True))
         doc["room_npc_always_api"] = bool(self.cfg.get("room_npc_always_api", True))
+        doc["room_react_to_move"] = bool(self.cfg.get("room_react_to_move", False))
         rec = self.cfg.get("idle_use") or {}
         if rec.get("d"):
             doc["idle"] = {"d": rec["d"], "s": float(rec.get("s") or 0)}      # 两台设备共用一份额度 (各自累计的取大的)
@@ -956,6 +960,12 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             elif key == "room_npc_always_api" and isinstance(val, bool):
                 if val != bool(self.cfg.get("room_npc_always_api", True)):
                     self.cfg["room_npc_always_api"] = val
+                    self.save_cfg()
+                    self._changed()
+            elif key == "room_react_to_move" and isinstance(val, bool):
+                if val != bool(self.cfg.get("room_react_to_move", False)):
+                    self.cfg["room_react_to_move"] = val
+                    self.room_store.react_to_move = val
                     self.save_cfg()
                     self._changed()
             elif key == "profile":
@@ -1975,6 +1985,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         plist = [(p, persona_title(p)) for p in personas]
         changed = self.room_store.sync_personas(plist)
         self.room_store.attn_half_min = max(1, int(self.cfg.get("room_npc_idle_min") or 15))
+        self.room_store.react_to_move = bool(self.cfg.get("room_react_to_move", False))
         names = {p: title for p, title in plist}
         status_map = {p: self.persona_status_kind(p) for p in personas}
         if self.room_store.sync_schedule_locks(status_map, names):

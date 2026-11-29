@@ -37,6 +37,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
         store = RoomStore(tmp)
+        assert store.react_to_move is False, "移动反应默认应关闭"
         assert {"my_home", "lounge"} <= set(store.rooms)
         assert "partner_home" not in store.rooms, "不应再存在模糊的通用 partner_home"
         assert store.current_room_id() == "my_home"
@@ -352,7 +353,22 @@ def main():
         reloaded.clear_logs()
         assert RoomStore(tmp).impressions["Claudia.txt"]["Gemina.txt"] == "起初谨慎，如今愿意主动分享想法。"
 
+        # 移动反应开关：关闭时移动不改变注意力，开启后恢复原有行为
+        movement_store = RoomStore(os.path.join(tmp, "movement_reaction"))
+        movement_store.sync_personas([("Gemina.txt", "Gemina")])
+        assert movement_store.enter_room("Gemina.txt", "my_home", "Gemina", force=True) == ""
+        assert movement_store.attention_of("Gemina.txt") == 0
+        movement_store.raise_attention("Gemina.txt", 1.0)
+        assert movement_store.enter_room("user", "lounge", "我", force=True) == ""
+        assert movement_store.attention_of("Gemina.txt") >= 0.99, "关闭时用户移动不应扣注意力"
+        movement_store.react_to_move = True
+        assert movement_store.enter_room("user", "my_home", "我", force=True) == ""
+        assert movement_store.enter_room("user", "lounge", "我", force=True) == ""
+        assert abs(movement_store.attention_of("Gemina.txt") - (1.0 - ATTENTION_LEAVE)) < 0.02, \
+            "开启后用户移动应恢复注意力变化"
+
         # 7. 专注/睡眠自动反锁自己的房间、空闲系统随机活动（不发言）与注意力调度
+        store.react_to_move = True
         assert store.enter_room("user", "lounge", "我") == ""
         store.sync_schedule_locks({"Claudia.txt": "focus", "Gemina.txt": "idle"},
                                   {"Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
@@ -523,6 +539,16 @@ def main():
         personas_dir = os.path.join(tmp, "personas")
         os.makedirs(personas_dir, exist_ok=True)
         c = comm_mod.Comm(tmp, personas_dir)
+        assert c.cfg.get("room_react_to_move") is False
+        c.set_cfg(room_react_to_move=True)
+        assert c.room_store.react_to_move is True
+        c.set_cfg(room_react_to_move=False)
+        assert c.room_store.react_to_move is False
+        assert c.sync_doc().get("room_react_to_move") is False
+        c.apply_doc({"room_react_to_move": True})
+        assert c.room_store.react_to_move is True
+        c.apply_doc({"room_react_to_move": False})
+        assert c.room_store.react_to_move is False
         memory_before = c._state_of(c.pid).get("mem_live", "")
         c.room_store.add_room({"name": "记忆测试房", "theme": "测试", "ascii_map": ["┌─[门]─┐", "└─────┘"]})
         memory_after = c._state_of(c.pid).get("mem_live", "")

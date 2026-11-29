@@ -182,6 +182,13 @@ class CommSettingsMixin:
                                    font=config.font("body"), anchor="w",
                                    command=lambda: self._comm_flag("room_auto_enter")),
                     "自动进入小屋").pack(fill="x", padx=12, pady=(0, 4))
+        v = tk.BooleanVar(value=bool(c.cfg.get("room_react_to_move", False)))
+        self.comm_vars["room_react_to_move"] = v
+        self._track(tk.Checkbutton(fr, text=tr("对移动作出反应"), variable=v, bg=card, fg=COLORS["text"],
+                                   selectcolor=card, activebackground=card, activeforeground=COLORS["text"],
+                                   font=config.font("body"), anchor="w",
+                                   command=lambda: self._comm_flag("room_react_to_move")),
+                    "对移动作出反应").pack(fill="x", padx=12, pady=(0, 4))
         npc_row = tk.Frame(fr, bg=card)
         npc_row.pack(fill="x", padx=12, pady=(0, 6))
         tk.Label(npc_row, text=tr("触发间隔 X (秒)"), bg=card, fg=COLORS["text"], font=small).pack(side="left")
@@ -418,6 +425,10 @@ class CommSettingsMixin:
             want_auto = bool(c.cfg.get("room_auto_enter", True))
             if self.comm_vars["room_auto_enter"].get() != want_auto:
                 self.comm_vars["room_auto_enter"].set(want_auto)
+        if "room_react_to_move" in self.comm_vars:
+            want_move = bool(c.cfg.get("room_react_to_move", False))
+            if self.comm_vars["room_react_to_move"].get() != want_move:
+                self.comm_vars["room_react_to_move"].set(want_move)
         if hasattr(self, "var_room_interval"):
             self.var_room_interval.set(str(int(c.cfg.get("room_npc_interval") or 30)))
         if hasattr(self, "var_room_prob"):

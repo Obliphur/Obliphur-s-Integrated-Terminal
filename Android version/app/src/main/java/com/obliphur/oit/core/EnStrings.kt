@@ -940,6 +940,8 @@ object EnStrings {
         "我" to "Me",
         "对方" to "Them",
         "📅  日程跟随" to "📅  Follow schedule",
+        "🏠  情景房间" to "🏠  Scenario room",
+        "对移动作出反应" to "React to movement",
         "人设的日程状态改变时 (包括睡眠), 询问是否跟随; 合约期间自动关闭, 结束后再开启." to "When the persona's schedule status changes (including sleep), ask whether to follow; turned off automatically during a contract and back on afterwards.",
         "{name} 开始专注了, 要跟着专注吗?" to "{name} started focusing. Focus too?",
         "{name} 开始休息了, 要跟着休息吗?" to "{name} started a break. Take a break too?",

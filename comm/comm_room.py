@@ -594,6 +594,7 @@ class RoomStore:
         self.activities: dict[str, dict] = {}
         # 注意力：值 + 最后一次写入的时刻（读取时按半衰期衰减）；heard 记当时没答上的呼唤
         self.attn_half_min: int = ATTENTION_HALF_MIN
+        self.react_to_move: bool = False
         self.attention: dict[str, float] = {}
         self.attention_ts: dict[str, int] = {}
         self.heard: dict[str, list[dict]] = {}
@@ -1557,23 +1558,24 @@ class RoomStore:
             self.occupants[cid] = room_id
             self.positions[cid] = "门边"
 
-        # 注意力：走进用户所在的房间会注意到人，离开用户所在的房间注意力就散了
-        now_att = _ms_now()
-        user_rid = self.current_room_id()
-        for mid in [actor_id, *companions]:
-            if mid == "user":
-                continue
-            if user_rid == room_id:
-                self.raise_attention(mid, ATTENTION_ENTER, now_att)
-            elif prev and prev == user_rid:
-                self.drop_attention(mid, ATTENTION_LEAVE, now_att)
-        if actor_id == "user":
-            for other in self.occupants_in(prev or ""):
-                if other != "user":
-                    self.drop_attention(other, ATTENTION_LEAVE, now_att)
-            for other in self.occupants_in(room_id):
-                if other != "user" and other not in companions:
-                    self.raise_attention(other, ATTENTION_ENTER, now_att)
+        if self.react_to_move:
+            # 注意力：走进用户所在的房间会注意到人，离开用户所在的房间注意力就散了
+            now_att = _ms_now()
+            user_rid = self.current_room_id()
+            for mid in [actor_id, *companions]:
+                if mid == "user":
+                    continue
+                if user_rid == room_id:
+                    self.raise_attention(mid, ATTENTION_ENTER, now_att)
+                elif prev and prev == user_rid:
+                    self.drop_attention(mid, ATTENTION_LEAVE, now_att)
+            if actor_id == "user":
+                for other in self.occupants_in(prev or ""):
+                    if other != "user":
+                        self.drop_attention(other, ATTENTION_LEAVE, now_att)
+                for other in self.occupants_in(room_id):
+                    if other != "user" and other not in companions:
+                        self.raise_attention(other, ATTENTION_ENTER, now_att)
 
         nm = name_map or {}
         who = actor_name or nm.get(actor_id) or ("你" if actor_id == "user" else actor_id)
@@ -1605,7 +1607,8 @@ class RoomStore:
         prev = self.occupants.pop(actor_id, None)
         if not prev:
             return False
-        self.drop_attention(actor_id, ATTENTION_LEAVE)
+        if self.react_to_move:
+            self.drop_attention(actor_id, ATTENTION_LEAVE)
         who = actor_name or actor_id
         if prev in self.rooms:
             if not self.occupants_in(prev) and self.rooms[prev].get("locked_inside"):

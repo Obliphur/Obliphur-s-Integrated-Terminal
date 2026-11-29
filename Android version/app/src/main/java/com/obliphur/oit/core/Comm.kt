@@ -2536,6 +2536,8 @@ class Comm(
     val splitInterval = 0
     /** 日程跟随 (设置 → 沟通 → 日程跟随) 开着吗: 对方的状态变了, 问用户要不要跟着变; 合约期间自动关闭. 默认关; 随设备同步. */
     var schedFollow = false; private set
+    /** 情景房间里角色是否因移动改变注意力并作出反应; 默认关; 随设备同步. */
+    var reactToMove = false; private set
     var proLang = ""; private set                              // 主动谈话语言 ("" = 不指定): 只管对方主动发起的那一句 (规则 I - IV), 其他对话不限制
     /** 用户有没有合约在进行 (contract.active); Core 接上: 日程跟随在合约期间自动关闭. */
     var contractFn: () -> Boolean = { false }
@@ -2911,6 +2913,7 @@ class Comm(
             userAdult = d.optBoolean("user_adult", false)
             userAdultTs = d.optLong("user_adult_ts", if (userAdult) 1L else 0L)
             schedFollow = d.optBoolean("sched_follow", false)
+            reactToMove = d.optBoolean("room_react_to_move", false)
             proLang = d.optString("pro_lang", "").trim().take(MAX_PRO_LANG)
             thinkAuto = d.optBoolean("think_auto", true)
             d.optJSONObject("idle_use")?.let { idleDay = it.optString("d"); idleSec = it.optDouble("s", 0.0) }
@@ -2992,7 +2995,8 @@ class Comm(
             .put("claudia_notified", claudiaNotified).put("claudia_base", claudiaBase).put("routine_base", routineBase).put("background_base", backgroundBase).put("example_base", exampleBase)
             .put("profile_base", profileBase)
             .put("builtin_bases", JSONObject(builtinBases as Map<*, *>))
-            .put("legacy_done", legacyDone).put("think_auto", thinkAuto).put("sched_follow", schedFollow).put("pro_lang", proLang)
+            .put("legacy_done", legacyDone).put("think_auto", thinkAuto).put("sched_follow", schedFollow)
+            .put("room_react_to_move", reactToMove).put("pro_lang", proLang)
             .put("bg_pro", bgPro).put("mute_pro", JSONArray(muted.toList()))
             .put("idle_use", JSONObject().put("d", idleDay).put("s", idleSec))
             .put("cond_days", JSONObject().also { c -> for ((k, v) in condDays) c.put(k, JSONArray(listOf(v.first, v.second))) })
@@ -3270,6 +3274,7 @@ class Comm(
         doc["think"] = thinkAuto                                    // 自动开思考的开关: 同上
         doc["bgpro"] = bgPro
         doc["sfollow"] = schedFollow                                // 日程跟随的开关: 提示在主端弹, 两台设备要一致
+        doc["room_react_to_move"] = reactToMove                      // 情景房间移动反应开关: 两台设备要一致
         doc["prolang"] = proLang                                    // 主动谈话语言: 调用 AI 的是主端, 两台设备要一致
         doc["avatar"] = showAvatar                                  // 显示头像: 设置页的开关也同步
         doc["answer_images"] = answerImages
@@ -3373,6 +3378,7 @@ class Comm(
                     if (t > coTs) { coTs = t; coPid = v.optString("pid"); coDevs = v.optJSONArray("devs")?.strings() ?: emptyList(); saveCfg(); changed() }
                 }
                 key == "sfollow" && v is Boolean -> if (v != schedFollow) { schedFollow = v; saveCfg(); changed() }
+                key == "room_react_to_move" && v is Boolean -> if (v != reactToMove) { reactToMove = v; saveCfg(); changed() }
                 key == "bgpro" && v is Boolean -> if (v != bgPro) { bgPro = v; saveCfg(); changed() }
                 key == "avatar" && v is Boolean -> if (v != showAvatar) { showAvatar = v; saveCfg(); changed() }
                 key == "answer_images" && v is Boolean -> if (v != answerImages) { answerImages = v; saveCfg(); changed() }
@@ -3565,7 +3571,7 @@ class Comm(
 
     @Synchronized
     fun set(persona: String? = null, showAvatar: Boolean? = null,
-            avatarMe: String? = null, avatarAi: String? = null, userProfile: String? = null, splitSend: Boolean? = null, splitInterval: Int? = null, bgPro: Boolean? = null, thinkAuto: Boolean? = null, schedFollow: Boolean? = null, proLang: String? = null, answerImages: Boolean? = null) {
+            avatarMe: String? = null, avatarAi: String? = null, userProfile: String? = null, splitSend: Boolean? = null, splitInterval: Int? = null, bgPro: Boolean? = null, thinkAuto: Boolean? = null, schedFollow: Boolean? = null, reactToMove: Boolean? = null, proLang: String? = null, answerImages: Boolean? = null) {
         persona?.let { switchTo(it); saveChat() }
         proLang?.let { this.proLang = it.trim().take(MAX_PRO_LANG) }
         userProfile?.let { this.userProfile = it.trim().take(MAX_PROFILE) }
@@ -3573,12 +3579,13 @@ class Comm(
         thinkAuto?.let { this.thinkAuto = it }
         bgPro?.let { this.bgPro = it }
         schedFollow?.let { this.schedFollow = it }
+        reactToMove?.let { this.reactToMove = it }
         answerImages?.let { this.answerImages = it }
         avatarMe?.let { this.avatarMe = it.trim().take(4) }
         avatarAi?.let { this.avatarAi = it.trim().take(4) }
         saveCfg()
         changed()
-        if (thinkAuto != null || bgPro != null || showAvatar != null || schedFollow != null || proLang != null || answerImages != null) push()
+        if (thinkAuto != null || bgPro != null || showAvatar != null || schedFollow != null || reactToMove != null || proLang != null || answerImages != null) push()
     }
 
     /** 这一次请求要不要开思考 (第一层: 只看规则, 不额外调用 API; 同 comm.py 的 think_reason): 返回原因, "" = 不开.
