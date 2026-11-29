@@ -104,7 +104,7 @@ class NetGuard(QuotaMixin, StoreMixin, BackendMixin, SessionMixin, LiveMixin, Ti
         self._last_save = time.monotonic()
         self._last_enforce = time.monotonic()
         if self.dev_mode:
-            self.ensure_online()
+            self.ensure_online_async()
         elif self.net_mode == "proxy":
             # 上次可能是 Adapter 方式关闭的, 或者代理起不来退回过禁用网卡 (fail-closed 时网卡一直禁用着):
             # 过滤代理就位后把网卡打开 —— Proxy 方式下网卡保持开启 (MECHANICS 3.2)

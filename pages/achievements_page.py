@@ -177,7 +177,10 @@ class AchievementPopups:
         try:
             if not self.wins or self.root.state() in ("iconic", "withdrawn"):
                 return
-            self.root.update_idletasks()
+            if not self.root.winfo_ismapped():
+                if self._job is None:
+                    self._job = self.root.after(50, self._after_move)
+                return
             rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
             right = rx + self.root.winfo_width() - config.scaled(16)
             y = ry + config.scaled(16)
@@ -185,7 +188,6 @@ class AchievementPopups:
                 w = self.wins.get(aid)
                 if w is None:
                     continue
-                w.update_idletasks()
                 ww = max(config.scaled(340), w.winfo_reqwidth())
                 wh = w.winfo_reqheight()
                 w.geometry(f"{ww}x{wh}+{max(0, right - ww)}+{y}")

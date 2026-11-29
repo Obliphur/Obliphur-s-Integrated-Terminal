@@ -30,10 +30,12 @@ class AchievementsMixin:
         self._after_achievements(self.ach.merge(changes))
 
     def _after_achievements(self, new):
-        if new and "settings" in self.pages:
-            self.pages["settings"].refresh_achievements()
-        if new and self.current_page == "ach" and "ach" in self.pages:
-            self.pages["ach"].refresh()
+        settings_page = self.pages.get("settings") if new else None
+        if settings_page is not None:
+            settings_page.refresh_achievements()
+        achievements_page = self.pages.get("ach") if new and self.current_page == "ach" else None
+        if achievements_page is not None:
+            achievements_page.refresh()
         self.ach_popups.sync()
 
     def _open_achievements(self):

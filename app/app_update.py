@@ -163,9 +163,12 @@ class UpdateMixin:
         else:
             self.net.dev_closed()
             try:
-                self.net.block(sync=True)
+                self.net.block()
             except Exception:
                 pass
         self.update_settings_badge()
-        self.refresh_net(force=True)
-        self.pages["settings"].refresh()
+        if hasattr(self, "net_ctrl"):
+            self.refresh_net(force=True)
+        settings_page = self.pages.get("settings")
+        if settings_page is not None:
+            settings_page.refresh()

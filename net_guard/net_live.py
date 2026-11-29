@@ -101,7 +101,7 @@ class LiveMixin:
         self.pending = None
         self._reset_grant()
         self._last_enforce = time.monotonic()
-        self.ensure_online()
+        self.ensure_online_async()
         self._log("DEV      network restrictions released")
 
     def dev_closed(self):

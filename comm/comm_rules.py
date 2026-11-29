@@ -400,10 +400,11 @@ def anti_repeat_rules(text):
     return out
 
 
-def burst_consent_items(text):
-    """标准化爆发同意声明区块 [burst:consent]：每行 id:[3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项；非法项使整组无效。"""
+def consent_items(text):
+    """标准化同意声明区块 [consent]：每行 id:[3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项。"""
     out = {}
-    for line in rule_lines(text, "burst:consent"):
+    lines = rule_lines(text, "consent") or rule_lines(text, "burst:consent")
+    for line in lines:
         m = re.fullmatch(r"([a-z_]{1,32})\s*[:：]\s*(?:\[(3|4(?:\.5)?)\]\s*)?(\S.*)", line)
         if not m or m[1] in out:
             return {}
@@ -416,6 +417,10 @@ def burst_consent_items(text):
     return out
 
 
-def burst_consent_rules(text):
+def consent_rules(text):
     """返回 {id: 说明文字}，保持与既有同意状态及提示词拼接接口兼容。"""
-    return {cid: label for cid, (_, label) in burst_consent_items(text).items()}
+    return {cid: label for cid, (_, label) in consent_items(text).items()}
+
+
+burst_consent_items = consent_items
+burst_consent_rules = consent_rules

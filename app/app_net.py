@@ -288,6 +288,9 @@ class NetMixin:
         n = self.net
         # 开发者模式在界面上不显示: 照常显示成离线
         mode = "offline" if n.mode == "dev" else n.mode
+        if not hasattr(self, "net_ctrl"):
+            self._net_view = mode
+            return
 
         if mode != self._net_view or force:
             self._net_view = mode

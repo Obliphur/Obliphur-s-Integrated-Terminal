@@ -221,7 +221,6 @@ class WebView2Host(tk.Frame):
 
         self._started = True
         try:
-            self.update_idletasks()
             self._host_hwnd = self.winfo_id()
             os.makedirs(self._user_data_dir, exist_ok=True)
             # 绕过系统/断网代理访问 127.0.0.1，并避免管理员提权进程下 GPU 合成黑屏

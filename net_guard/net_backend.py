@@ -95,6 +95,19 @@ class BackendMixin:
             self._run(self.bypass.clear_all)        # 不走系统代理的程序的封锁规则也撤掉
             self._bp_clean = True
 
+    def ensure_online_async(self):
+        """把解除系统网络限制排到后台，避免启动 / UI 回调等待 PowerShell."""
+        if self.dead:
+            return
+        self.q.put(self._ensure_online_async_job)
+
+    def _ensure_online_async_job(self):
+        if self.dead or not self.dev_mode:
+            return
+        self.ensure_online()
+        if not self.dead and not self.dev_mode:
+            self._backend_set(False)
+
     def sync_mode(self):
         """设置里的 NET_MODE 变了(立即生效或冷静期到期)就切换后端;没变则什么都不做."""
         if self.dead or self._applied_mode == self.net_mode:
