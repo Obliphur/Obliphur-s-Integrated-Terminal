@@ -94,7 +94,7 @@ _DEFAULT_OUTFITS = {
         "head": ["user_newsboy_cap"], "face": ["user_round_glasses"],
         "body": ["user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag"],
         "lower_body": ["user_underwear_bottom", "user_tan_long_pants"],
-        "feet": ["user_white_socks", "user_brown_leather_shoes", "user_tan_long_pants_feet"],
+        "feet": ["user_white_socks", "user_tan_long_pants_feet", "user_brown_leather_shoes"],
     },
     "Claudia.txt": {
         "head": ["claudia_flower_pin", "claudia_black_bow"],
