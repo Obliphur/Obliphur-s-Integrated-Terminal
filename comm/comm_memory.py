@@ -24,6 +24,7 @@ MACHINE_TEMPLATE_BLOCKS = (
     "valence:initial",
     "scenario",
     "valence:burst",
+    "consent",
     "burst:consent",
     "tension:events",
     "tension:relationship",

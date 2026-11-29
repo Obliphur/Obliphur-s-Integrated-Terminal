@@ -29,7 +29,7 @@ def _selftest():
     # 前置 prompt / README
     assert "聊天记录达到 400 条后" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
     assert "只禁止浪漫关系称呼" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
-    assert "MODE=情景模拟" in BUILTIN_PERSONAS[DEFAULT_PERSONA] and "90+ (临界 · 仅在特殊空闲激活)" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
+    assert "90+ (临界 · 仅在特殊空闲激活)" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
     assert "不说'接住'" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
     p = prefix_prompt()
     assert p.startswith("[OIT_SYSTEM_MESSAGES]")

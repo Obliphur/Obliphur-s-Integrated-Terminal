@@ -77,7 +77,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         self._tk_built = False
         self._who_labels = []
         self._cfg_ids = []
-        self._burst_consent_prompted = None
         self._burst_consent_open = False
         self._pending_image = ""
         self._pending_image_photo = None
@@ -156,13 +155,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         self.btn_coread = ttk.Button(tools, text="📚", width=3, command=self._reading)
         self.btn_coread.pack(side="left", padx=(4, 0))
         self.btn_consent = ttk.Button(tools, text="🛡", width=3, command=self._open_burst_consent)
-        self._burst_consent_prompted = None
         self._burst_consent_open = False
-        self.consent_btns = tk.Frame(tools, bg=bg)
-        self.lbl_consent_inv = tk.Label(self.consent_btns, text="", bg=bg, fg=COLORS["accent"], font=config.font("small"))
-        self.lbl_consent_inv.pack(side="left")
-        ttk.Button(self.consent_btns, text=tr("确认"), width=6,
-                   command=self._open_burst_consent).pack(side="left", padx=(6, 0))
         self.coread_btns = tk.Frame(tools, bg=bg)
         self.lbl_coread_inv = tk.Label(self.coread_btns, text="", bg=bg, fg=COLORS["accent"], font=config.font("small"))
         self.lbl_coread_inv.pack(side="left")
@@ -408,11 +401,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         who_current = c.persona_name() or ""
 
         invites = []
-        if c.burst_consent_pending():
-            invites.append({
-                "text": tr("🛡 {name} 等待同意声明确认", name=c.share_ai_name()),
-                "buttons": [{"label": tr("确认"), "action": {"type": "open_consent"}}],
-            })
         if c.coread_offer():
             invites.append({
                 "text": tr("📚 {name} 想和你共同阅读", name=c.share_ai_name()),
@@ -825,26 +813,18 @@ class CommPage(CommVoiceMixin, tk.Frame):
             return
         self._burst_consent_open = True
         try:
-            asked = c.burst_consent_asked()
-            pending = bool(c.burst_consent_pending())
-            current = c.burst_consent_state() if asked else {}
+            current = c.burst_consent_state()
             dlg = Modal(self.winfo_toplevel(), tr("同意声明"),
                         min(600, self.winfo_screenwidth() - 40),
                         min(560, self.winfo_screenheight() - 80))
-            intro = (
-                tr("{name} 即将首次进入高张力爆发（BURST）状态。请逐项勾选你同意允许的内容（未勾选的项目将被严格禁止；可随时点击工具栏「🛡」修改或撤回）。",
-                   name=c.share_ai_name())
-                if pending else
-                tr("管理 {name} 的内容同意声明。勾选即表示同意允许，取消勾选会立即撤回该项同意，后续回复将立即停止使用对应行为。",
-                   name=c.share_ai_name())
-            )
+            intro = tr("管理 {name} 的同意声明。勾选表示你希望对方依据当前人设实施对应内容，而不只是允许；取消勾选即撤回，后续回复将停止使用该项内容。", name=c.share_ai_name())
             lbl_intro = tk.Label(dlg.body, text=intro, bg=COLORS["bg"], fg=COLORS["text"],
                                  font=config.font("body"), justify="left", anchor="w")
             wrap_label(lbl_intro)
             lbl_intro.pack(fill="x", pady=(0, 6))
             lbl_tip = tk.Label(
                 dlg.body,
-                text=tr("提示：明确勾选同意声明有助于模型理解边界，可以增大内容被正确且保持原强度生成的概率。"),
+                text=tr("提示：勾选表示你希望对方依据当前人设实施对应内容，而不只是允许；未勾选项目不会使用，已勾选项目仍受人设、关系与其他边界约束。"),
                 bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("small"),
                 justify="left", anchor="w",
             )
@@ -932,12 +912,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         self._sync_status()
         if self._wv_active:
             blocked = c.blocked()
-            pending_consent = c.burst_consent_pending()
-            if pending_consent:
-                prompt_key = (c.pid, pending_consent)
-                if self._burst_consent_prompted != prompt_key and not self._burst_consent_open:
-                    self._burst_consent_prompted = prompt_key
-                    self.after(60, self._open_burst_consent)
             if force or blocked != self._blocked or c.version != self._ver:
                 self._ver = c.version
                 self._blocked = blocked
@@ -1026,17 +1000,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
                 self.btn_consent.pack(side="left", padx=(4, 0), after=self.btn_coread)
         elif self.btn_consent.winfo_manager() == "pack":
             self.btn_consent.pack_forget()
-        pending_consent = c.burst_consent_pending()
-        if pending_consent:
-            cfg(self.lbl_consent_inv, text=tr("🛡 {name} 等待同意声明确认", name=c.share_ai_name()))
-            if self.consent_btns.winfo_manager() != "pack":
-                self.consent_btns.pack(side="left", padx=(8, 0))
-            prompt_key = (c.pid, pending_consent)
-            if self._burst_consent_prompted != prompt_key and not self._burst_consent_open:
-                self._burst_consent_prompted = prompt_key
-                self.after(60, self._open_burst_consent)
-        elif self.consent_btns.winfo_manager() == "pack":
-            self.consent_btns.pack_forget()
         self.entry.config(state="disabled" if blocked else "normal")
         self._sync_rows()
 
@@ -1766,7 +1729,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         bg = COLORS["bg"]
         rows = (("❓", "帮助", "打开这个说明."),
                 ("📚", "阅读", "选择「自己阅读」可独自打开书库；选择「发起 coread」会作为附件加入待发送内容，随下一条消息发送，待对方明确同意后才打开共读室。共读期间请在阅读网页聊天，结束后恢复沟通。手机需连接 Windows 的阅读服务。"),
-                ("🛡", "同意声明", "当且仅当当前人设有同意声明时在工具栏显示。可随时点击逐项勾选或撤回同意（未勾选的项目将被严格禁止）；若首次触发 BURST 时仍未设置，系统也会自动弹窗提示确认。"),
+                ("🛡", "同意声明", "当且仅当当前人设有同意声明时在工具栏显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。"),
                 ("💬", "说教", "你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案；主题会简短记入记忆卡，实际完成改变后才移除。"),
                 ("🏠", "情景房间", "沟通页为手机聊天，可随时私发给任意对象；点击 🏠 进入古早文字游戏风格的面对面情景房间，支持分人设房间、钥匙与反锁、牵手/跟随同行、位置互动，以及按音量（正常/轻语）决定谁能听见。"),
                 ("👀 / 🙈", "分享数据 (share data)", "🙈 会把请求作为附件加入待发送内容，随下一条消息询问对方；同意后才打开. 👀 表示已打开，去别的页面时对方会收到那一页上你们的数据；回到沟通自动关闭. 对方也可以发邀请，点「接受」才会打开."),

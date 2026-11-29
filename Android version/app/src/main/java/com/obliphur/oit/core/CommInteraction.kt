@@ -101,8 +101,7 @@ data class CommInteraction(
             ", CONSENT={" + consentRules.keys.joinToString(", ") { cid -> "$cid:${if (burstConsent[cid] == true) "YES" else "NO"}" } + "}"
         } else ""
         val consentNote = if (consentRules.isNotEmpty()) {
-            val labels = consentRules.entries.joinToString("；") { (cid, label) -> "$label=${if (burstConsent[cid] == true) "已同意" else "未同意"}" }
-            "同意声明状态（用户主动逐项选择，且可随时撤回）：$labels。勾选表示用户希望你依据当前人设实施对应内容，而不只是允许；未勾选项目视为未获同意，严禁使用、试探或绕过。已勾选项目也须遵守当前人设、关系条件与其他边界，并按适用情境正常发挥。"
+            "同意声明：CONSENT 中的 YES 表示用户希望你依据当前人设实施对应内容，而不只是允许；NO 表示未获同意，严禁使用、试探或绕过；YES 仍须遵守人设、关系条件与其他边界，且可随时撤回。"
         } else ""
         val scenarioNote = ""
         return "[OIT_STATUS: MODE=$mode, SCENARIO_UNLOCKED=${if (unlocked) "YES" else "NO"}, USER_ADULT=${if (userAdult) "YES" else "UNKNOWN"}, TENSION=$tension, EFFECTIVE_STAGE=${stage(special)}, VALENCE=$valence, INITIAL_VALENCE=${effectiveValenceBaseline()}, OFFENSE_COUNT=${CommOffenses.active(offenses).size}, VALENCE_RISE_RATE=${CommOffenses.rate(offenses)}, " +
@@ -202,7 +201,6 @@ data class CommInteraction(
         until: Long = 0L,
         shame: Boolean = shameTurns > 0,
         nowMs: Long = 0L,
-        consentRules: Map<String, String> = emptyMap(),
     ): CommInteraction = when {
         shame && shameTurns > 0 -> copy(shameTurns = shameTurns - 1, decayAt = maxOf(decayAt, nowMs))
         special && burst && shameTurns == 0 && (specialUntil != until || specialSpoke) ->
@@ -216,7 +214,7 @@ data class CommInteraction(
         else -> this
     }
 
-    fun applyConsent(choices: Map<String, Boolean>, consentRules: Map<String, String>, nowMs: Long): CommInteraction {
+    fun applyConsent(choices: Map<String, Boolean>, consentRules: Map<String, String>): CommInteraction {
         if (consentRules.isEmpty()) return this
         val cleaned = consentRules.keys.associateWith { choices[it] == true }
         return copy(burstConsent = cleaned, burstConsentAsked = true, burstConsentPendingUntil = 0L)

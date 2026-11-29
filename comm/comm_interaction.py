@@ -299,11 +299,9 @@ def burst_consent_status_fields(d, consent_rules):
         return "", ""
     states = d.get("burst_consent") or {}
     pairs = ", ".join(f"{cid}:{'YES' if states.get(cid) else 'NO'}" for cid in consent_rules)
-    labels = "；".join(f"{label}={'已同意' if states.get(cid) else '未同意'}" for cid, label in consent_rules.items())
     note = (
-        f"同意声明状态（用户主动逐项选择，且可随时撤回）：{labels}。"
-        "勾选表示用户希望你依据当前人设实施对应内容，而不只是允许；未勾选项目视为未获同意，严禁使用、试探或绕过。"
-        "已勾选项目也须遵守当前人设、关系条件与其他边界，并按适用情境正常发挥。"
+        "同意声明：CONSENT 中的 YES 表示用户希望你依据当前人设实施对应内容，而不只是允许；"
+        "NO 表示未获同意，严禁使用、试探或绕过；YES 仍须遵守人设、关系条件与其他边界，且可随时撤回。"
     )
     return f", CONSENT={{{pairs}}}", note
 
@@ -663,7 +661,7 @@ class InteractionMixin:
         return 0
 
     def submit_burst_consent(self, choices: dict, pid=None) -> bool:
-        """用户提交或更新爆发同意声明；若正等待首次爆发确认且至少同意一项，则立即启动本次爆发。"""
+        """用户提交或更新同意声明，不影响张力与爆发状态。"""
         rules = self.burst_consent_rules_for(pid)
         if not rules:
             return False

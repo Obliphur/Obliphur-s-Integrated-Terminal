@@ -2,6 +2,9 @@ package com.obliphur.oit.core
 
 /** 人设中的声明式条件，文件内容只作数据解析。 */
 object CommRules {
+    private fun hasSection(text: String, section: String): Boolean =
+        text.replace("\r\n", "\n").lines().any { it.trim().equals("[$section]", true) }
+
     fun lines(text: String, section: String): List<String> {
         val lines = text.replace("\r\n", "\n").lines()
         val heads = lines.indices.filter { lines[it].trim().equals("[$section]", true) }
@@ -379,11 +382,14 @@ object CommRules {
 
     data class ConsentRule(val level: Double, val label: String)
 
-    /** 标准化爆发同意声明区块 [burst:consent]：每行 id:[3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项；非法项使整组无效。 */
+    /** 标准化同意声明区块 [consent]：每行 id:[3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项。 */
     fun burstConsentItems(text: String): LinkedHashMap<String, ConsentRule> {
         val out = linkedMapOf<String, ConsentRule>()
         val pattern = Regex("""([a-z_]{1,32})\s*[:：]\s*(?:\[(3|4(?:\.5)?)\]\s*)?(\S.*)""")
-        for (line in lines(text, "burst:consent")) {
+        val consentLines = lines(text, "consent").let { parsed ->
+            if (hasSection(text, "consent")) parsed else lines(text, "burst:consent")
+        }
+        for (line in consentLines) {
             val m = pattern.matchEntire(line) ?: return linkedMapOf()
             val id = m.groupValues[1]
             val level = m.groupValues[2].toDoubleOrNull() ?: 3.0

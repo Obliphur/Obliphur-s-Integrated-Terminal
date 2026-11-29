@@ -183,9 +183,7 @@ fun CommScreen(go: (String) -> Unit) {
     var loveInv by remember { mutableStateOf(comm.loveInvite()) }                  // 对方告白了: 等用户点 接受 / 拒绝
     var coreadInv by remember { mutableStateOf(comm.coreadInvite()) }
     var hasConsentRules by remember { mutableStateOf(comm.burstConsentRulesFor().isNotEmpty()) }
-    var consentPending by remember { mutableStateOf(comm.burstConsentPending()) }
     var consentDlg by remember { mutableStateOf(false) }
-    var consentPrompted by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var ocrBusy by remember { mutableStateOf(false) }                          // 识别字体进行中
     var pendingImage by remember { mutableStateOf<ByteArray?>(null) }
     val pendingPreview = remember(pendingImage) { pendingImage?.let(::decodePreviewImage) }
@@ -297,16 +295,6 @@ fun CommScreen(go: (String) -> Unit) {
             comm.scenarioInvite().let { if (it != scenarioInv) scenarioInv = it }
             comm.loveInvite().let { if (it != loveInv) loveInv = it }
             comm.burstConsentRulesFor().isNotEmpty().let { if (it != hasConsentRules) hasConsentRules = it }
-            comm.burstConsentPending().let { pending ->
-                if (pending != consentPending) consentPending = pending
-                if (pending > 0L) {
-                    val key = comm.pid to pending
-                    if (consentPrompted != key && !consentDlg) {
-                        consentPrompted = key
-                        consentDlg = true
-                    }
-                }
-            }
             kotlinx.coroutines.delay(250)
         }
     }
@@ -465,11 +453,6 @@ fun CommScreen(go: (String) -> Unit) {
             AccentButton(tr("接受")) { comm.loveRespond(true).let { if (it.isNotEmpty()) core.toast(tr(it), "warn") } }
             TextButton({ comm.loveRespond(false).let { if (it.isNotEmpty()) core.toast(tr(it), "warn") } }) { Text(tr("拒绝"), color = o.dim) }
         }
-        if (consentPending > 0L) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(start = 8.dp)) {
-            Text(tr("🛡 {name} 等待同意声明确认", "name" to comm.aiName()), color = o.accent, fontSize = 12.sp)
-            AccentButton(tr("确认")) { consentDlg = true }
-        }
         // 选好、还没发出去的联合行动 / share data / coread 附件, 或发出去之后的进展
         if (jointLine.first.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(jointLine.first, color = o.accent, fontSize = 12.sp, modifier = Modifier.weight(1f, false).padding(start = 8.dp))
@@ -550,14 +533,12 @@ fun CommScreen(go: (String) -> Unit) {
         if (items.isNotEmpty()) {
             BurstConsentDialog(
                 name = comm.aiName(),
-                pending = consentPending > 0L,
                 items = items,
                 current = comm.burstConsentState(),
                 onDismiss = { consentDlg = false },
                 onConfirm = { choices ->
                     comm.submitBurstConsent(choices)
                     hasConsentRules = comm.burstConsentRulesFor().isNotEmpty()
-                    consentPending = comm.burstConsentPending()
                     consentDlg = false
                 },
             )
@@ -570,7 +551,6 @@ fun CommScreen(go: (String) -> Unit) {
 @Composable
 private fun BurstConsentDialog(
     name: String,
-    pending: Boolean,
     items: LinkedHashMap<String, com.obliphur.oit.core.CommRules.ConsentRule>,
     current: Map<String, Boolean>,
     onDismiss: () -> Unit,
@@ -586,11 +566,7 @@ private fun BurstConsentDialog(
     val states = remember(items, current) {
         mutableStateOf(items.keys.associateWith { current[it] == true })
     }
-    val intro = if (pending) {
-        tr("{name} 即将首次进入高张力爆发（BURST）状态。请逐项勾选你同意允许的内容（未勾选的项目将被严格禁止；可随时点击工具栏「🛡」修改或撤回）。", "name" to name)
-    } else {
-        tr("管理 {name} 的内容同意声明。勾选即表示同意允许，取消勾选会立即撤回该项同意，后续回复将立即停止使用对应行为。", "name" to name)
-    }
+    val intro = tr("管理 {name} 的同意声明。勾选表示你希望对方依据当前人设实施对应内容，而不只是允许；取消勾选即撤回，后续回复将停止使用该项内容。", "name" to name)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = o.bg,
@@ -599,7 +575,7 @@ private fun BurstConsentDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(intro, color = o.text, fontSize = 13.sp)
                 Text(
-                    tr("提示：明确勾选同意声明有助于模型理解边界，可以增大内容被正确且保持原强度生成的概率。"),
+                    tr("提示：勾选表示你希望对方依据当前人设实施对应内容，而不只是允许；未勾选项目不会使用，已勾选项目仍受人设、关系与其他边界约束。"),
                     color = o.dim, fontSize = 12.sp,
                 )
                 items.forEach { (cid, rule) ->
@@ -692,7 +668,7 @@ private fun HelpDialog(onDismiss: () -> Unit) {
     val rows = listOf(
         Triple("❓", tr("帮助"), tr("打开这个说明.")),
         Triple("📚", tr("阅读"), tr("选择「自己阅读」可独自打开书库；选择「发起 coread」会作为附件加入待发送内容，随下一条消息发送，待对方明确同意后才打开共读室。共读期间请在阅读网页聊天，结束后恢复沟通。手机需连接 Windows 的阅读服务。")),
-        Triple("🛡", tr("同意声明"), tr("当且仅当当前人设有同意声明时在工具栏显示。可随时点击逐项勾选或撤回同意（未勾选的项目将被严格禁止）；若首次触发 BURST 时仍未设置，系统也会自动弹窗提示确认。")),
+        Triple("🛡", tr("同意声明"), tr("当且仅当当前人设有同意声明时在工具栏显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。")),
         Triple("💬", tr("说教"), tr("你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案；主题会简短记入记忆卡，实际完成改变后才移除。")),
         Triple("📱 / 🎭", tr("聊天模式"), tr("输入框上方的 📱 / 🎭 按钮用于情景模拟。开启情景模拟采用申请制（📱 会把申请作为附件随下一条消息发出，或点「接受」同意对方申请），开启后显示 🎭，双方均可随时结束。模式按聊天对象保存。")),
         Triple("👀 / 🙈", tr("分享数据"), tr("🙈 会把请求作为附件加入待发送内容，随下一条消息询问对方；同意后才打开. 👀 表示已打开，去别的页面时对方会收到那一页上你们的数据；回到沟通自动关闭. 对方也可以发邀请，点「接受」才会打开.")),

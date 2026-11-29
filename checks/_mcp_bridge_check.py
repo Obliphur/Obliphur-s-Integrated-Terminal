@@ -584,7 +584,7 @@ def main():
             ctx_pro = _http_json(port, bridge.token, "/turn/context?conversation_id=conv-1&consume_trigger=1")
             assert ctx_pro["ok"] is True and not snapshot_calls and "snapshot" not in ctx_pro
             sys_pro = ctx_pro["system_message"]
-            assert len(sys_pro) < 900, f"主动触发上下文过大 ({len(sys_pro)} 字): {sys_pro}"
+            assert len(sys_pro) < 1250, f"主动触发上下文过大 ({len(sys_pro)} 字): {sys_pro}"
             assert "用户:break" not in sys_pro and "用户:" not in sys_pro
             assert sys_pro.count("(OIT 系统提供, 用户看不到)") == 0 and "日程:" in sys_pro
             assert "效价代表角色当前的正负情绪倾向" not in sys_pro
@@ -1174,7 +1174,7 @@ def main():
         assert "Brief" in takeover_feature_prompt("persona", en=True) and "Detailed" in takeover_feature_prompt("persona", en=True)
         assert "破甲提示词" in takeover_feature_prompt("persona", en=False)
         assert "jailbreak prompts" in takeover_feature_prompt("persona", en=True)
-        assert "同意声明" in takeover_feature_prompt("persona", en=False) and "保持原强度" in takeover_feature_prompt("persona", en=False)
+        assert "同意声明" in takeover_feature_prompt("persona", en=False) and "希望角色依据人设实施" in takeover_feature_prompt("persona", en=False)
         assert "Consent Declaration" in takeover_feature_prompt("persona", en=True)
         assert "萌娘百科" in takeover_feature_help_text("persona", en=False)
         assert "Moegirlpedia" in takeover_feature_help_text("persona", en=True)
@@ -1184,7 +1184,7 @@ def main():
         from comm.comm_rules import burst_consent_items, burst_consent_rules
         assert len(comm_author.INTIMACY_LEVELS) == 6
         assert comm_author.intimacy_level_info(0).level == 1 and comm_author.intimacy_level_info(4.5).level == 4.5 and comm_author.intimacy_level_info(99).level == 5
-        assert "保持原强度" in comm_author.CONSENT_MODE_HINT
+        assert "希望对方依据当前人设实施" in comm_author.CONSENT_MODE_HINT
         claudia_tpl = comm_author.claudia_reference_files(personas_dir).get("Claudia_templates.txt", "")
         claudia_consent = burst_consent_rules(claudia_tpl)
         claudia_items = burst_consent_items(claudia_tpl)

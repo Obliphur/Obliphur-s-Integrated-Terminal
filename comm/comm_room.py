@@ -685,6 +685,11 @@ class RoomStore:
                                         "reason": room.get("locked_reason") or ""}}
         if "my_home" in self.rooms:
             self.link_rooms("my_home", "lounge", save=False)
+        # 内置房间的客厅门是固定拓扑；旧版或手工损坏的存档可能保留了
+        # 其他门但丢了这扇门，不能因为 doors 非空就跳过修复。
+        for rid, room in self.rooms.items():
+            if rid != "lounge" and room.get("builtin"):
+                self.link_rooms(rid, "lounge", save=False)
         for rid, room in list(self.rooms.items()):
             doors = dict(room.get("doors") or {})
             for nid in list(doors):
@@ -1837,6 +1842,20 @@ class RoomStore:
         if not rid or rid not in self.rooms:
             return ""
         room = self.rooms.get(rid) or {}
+        def route_text(target_id: str) -> str:
+            path = self.path_between(rid, target_id)
+            if not path:
+                return "没有可通行的门连接"
+            names = [self.rooms.get(item, {}).get("name", item) for item in path]
+            return " → ".join(names)
+
+        lounge_id = "lounge" if "lounge" in self.rooms else ""
+        user_id = self.occupants.get("user")
+        route_lines = []
+        if lounge_id and rid != lounge_id:
+            route_lines.append(f"- 到公共客厅的门路：{route_text(lounge_id)}")
+        if user_id and user_id in self.rooms and user_id != rid:
+            route_lines.append(f"- 到用户所在房间的门路：{route_text(user_id)}")
         here = [f"{self.name_of(a)}(位置={self.position_of(a)})"
                 for a in self.occupants_in(rid) if a != actor_id]
         nb_lines = []
@@ -1859,6 +1878,7 @@ class RoomStore:
         lines = [
             "【听觉与空间】",
             f"- 你所在的房间：{room.get('name', rid)}；门通向：{self.rooms_brief(rid)}",
+            *route_lines,
             f"- 同房间的人：{'、'.join(here[:limit]) or '只有你自己'}",
             "- 隔壁房间：" + ("\n  ".join(nb_lines) if nb_lines else "没有相邻的房间"),
             "- 音量的含义：正常音量(normal)=同房间的人都听得清；轻语(whisper)=只有与你同一位置的人才听得见；"

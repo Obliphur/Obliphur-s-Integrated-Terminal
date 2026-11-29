@@ -30,8 +30,6 @@ interface UiState {
     co_alarm?: boolean;
     share?: boolean;
     burst_consent_available?: boolean;
-    burst_consent_asked?: boolean;
-    burst_consent_pending?: boolean;
   };
   banners?: Array<{ kind: string; label: string }>;
   status_kind?: string;
@@ -211,7 +209,6 @@ function renderToolbar(tb?: UiState["toolbar"]) {
   }
   if (cn) {
     cn.style.display = tb.burst_consent_available ? "" : "none";
-    cn.classList.toggle("active", !!tb.burst_consent_pending);
   }
 }
 
@@ -224,23 +221,15 @@ function renderBanners(banners?: UiState["banners"]) {
     span.textContent = b.label;
     const actions = document.createElement("div");
     actions.className = "banner-actions";
-    if (b.kind === "burst_consent") {
-      const ok = document.createElement("button");
-      ok.className = "tbtn active";
-      ok.textContent = "确认";
-      ok.onclick = () => triggerAction("open_native_dialog", { kind: "burst_consent" });
-      actions.append(ok);
-    } else {
-      const yes = document.createElement("button");
-      yes.className = "tbtn active";
-      yes.textContent = "接受";
-      yes.onclick = () => triggerAction(`respond_${b.kind}`, { accept: true });
-      const no = document.createElement("button");
-      no.className = "tbtn";
-      no.textContent = "拒绝";
-      no.onclick = () => triggerAction(`respond_${b.kind}`, { accept: false });
-      actions.append(yes, no);
-    }
+    const yes = document.createElement("button");
+    yes.className = "tbtn active";
+    yes.textContent = "接受";
+    yes.onclick = () => triggerAction(`respond_${b.kind}`, { accept: true });
+    const no = document.createElement("button");
+    no.className = "tbtn";
+    no.textContent = "拒绝";
+    no.onclick = () => triggerAction(`respond_${b.kind}`, { accept: false });
+    actions.append(yes, no);
     div.append(span, actions);
     elBanners.appendChild(div);
   }

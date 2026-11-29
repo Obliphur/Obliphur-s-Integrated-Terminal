@@ -174,9 +174,12 @@ try:
             assert page.btn_room.cget("text") == "🏠"
             assert not hasattr(page, "btn_scenario"), "旧情景模拟入口应已移除"
             assert not c.scenario_on()
-            # 同意声明作为沟通工具栏功能：当且仅当当前人设有 [burst:consent] 时展示（无需等到首次 BURST），且 3/4 级同意项背景色不同。
+            # 同意声明作为沟通工具栏功能：当且仅当当前人设有 [consent] 时展示，且 3/4 级同意项背景色不同。
             assert c.persona_name() == "Claudia.txt"
             assert not c.burst_consent_asked()
+            assert c.burst_consent_pending() == 0
+            consent_note = c.interaction_note()
+            assert "CONSENT={" in consent_note and "希望你依据当前人设实施对应内容，而不只是允许" in consent_note
             assert page.btn_consent.winfo_manager() == "pack"
             def _inspect_consent_dialog(expected_total, expected_l3, expected_l4, expected_l45=0):
                 captured = []

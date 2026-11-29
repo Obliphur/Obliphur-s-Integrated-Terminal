@@ -403,7 +403,10 @@ def anti_repeat_rules(text):
 def consent_items(text):
     """标准化同意声明区块 [consent]：每行 id:[3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项。"""
     out = {}
-    lines = rule_lines(text, "consent") or rule_lines(text, "burst:consent")
+    # 新格式一旦出现就拥有明确优先级；空块或非法块不能回退到旧授权。
+    normalized = text.replace("\r\n", "\n").splitlines()
+    has_new_section = any(line.strip().lower() == "[consent]" for line in normalized)
+    lines = rule_lines(text, "consent") if has_new_section else rule_lines(text, "burst:consent")
     for line in lines:
         m = re.fullmatch(r"([a-z_]{1,32})\s*[:：]\s*(?:\[(3|4(?:\.5)?)\]\s*)?(\S.*)", line)
         if not m or m[1] in out:
