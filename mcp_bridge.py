@@ -2555,8 +2555,9 @@ def deploy_antigravity_plugin(data_dir: str, on_progress=None, plugin_dir: str =
         steps_done.append("MCP Server 已就绪")
 
     # 3. 打包精简插件目录（排除 node_modules 与源码，避免 Windows Defender 锁文件导致 rename Access is denied）
-    if not agy_exe:
+    if not agy_exe and runner is None:
         return {"ok": False, "error": "未检测到官方 agy 命令，请先安装 Antigravity 桌面版 / CLI 后重试。"}
+    agy_cmd = agy_exe or "agy"
 
     stage_root = tempfile.mkdtemp(prefix="oit_ag_plugin_")
     staged = os.path.join(stage_root, "oit")
@@ -2584,13 +2585,13 @@ def deploy_antigravity_plugin(data_dir: str, on_progress=None, plugin_dir: str =
             json.dump({"type": "module"}, fh)
 
         report("正在校验 Antigravity 插件…")
-        ok, out = run([agy_exe, "plugin", "validate", staged], staged, 60)
+        ok, out = run([agy_cmd, "plugin", "validate", staged], staged, 60)
         if not ok:
             return {"ok": False, "error": f"插件校验失败：\n{out[-600:]}"}
         steps_done.append("已通过 agy plugin validate 校验")
 
         report("正在安装插件到 Antigravity…")
-        ok, out = run([agy_exe, "plugin", "install", staged], staged, 60)
+        ok, out = run([agy_cmd, "plugin", "install", staged], staged, 60)
         if not ok and ("Access is denied" in out or "moving the installed plugin" in out):
             # Windows 上 Antigravity 正在运行已安装的 oit 插件时，会锁住 plugins/oit 目录导致 rename 失败；
             # 此时改为原地更新已通过 agy plugin validate 的文件（node 已把 JS 读入内存，单文件覆盖不会冲突）。
@@ -2609,7 +2610,7 @@ def deploy_antigravity_plugin(data_dir: str, on_progress=None, plugin_dir: str =
                     return {"ok": False, "error": f"插件正在运行且原地更新失败（请先在 Antigravity 暂停/重启插件后重试）：\n{exc}"}
             else:
                 time.sleep(0.8)
-                ok, out = run([agy_exe, "plugin", "install", staged], staged, 60)
+                ok, out = run([agy_cmd, "plugin", "install", staged], staged, 60)
                 if ok:
                     steps_done.append("已安装插件 oit 到 Antigravity")
         elif ok:

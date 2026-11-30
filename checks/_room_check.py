@@ -107,9 +107,26 @@ def check_webview_visibility():
         user32.RedrawWindow.assert_not_called()
 
 
+def check_webview_closed_callback():
+    import ctypes
+    import pages.webview2_host as webview2_host
+
+    if not webview2_host.IS_WINDOWS:
+        return
+
+    host = SimpleNamespace(_closed=True)
+    with patch.object(webview2_host, "_vcall") as vcall:
+        WebView2Host._on_ctrl_created(host, -1, 123)
+        vcall.assert_not_called()
+        WebView2Host._on_ctrl_created(host, 0, 123)
+        vcall.assert_called_once_with(123, 24, ctypes.c_long)
+        vcall.return_value.assert_called_once_with(123)
+
+
 def main():
     check_room_navigation()
     check_webview_visibility()
+    check_webview_closed_callback()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. 默认房间、分人设专属房间与默认出生点（不在我的房间）
         store = RoomStore(tmp)

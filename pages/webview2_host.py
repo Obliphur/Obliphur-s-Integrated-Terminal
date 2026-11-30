@@ -452,16 +452,15 @@ class WebView2Host(tk.Frame):
             self._event_q.put(("error", f"WebView2 挂载宿主失败: {exc}"))
 
     def _on_ctrl_created(self, hr: int, ctrl_ptr: int):
-        if self._closed:
-            if ctrl_ptr:
-                try:
-                    _vcall(ctrl_ptr, 24, ctypes.c_long)(ctrl_ptr)
-                except Exception:
-                    pass
-                _com_release(ctrl_ptr)
-            return
         if hr != 0 or not ctrl_ptr:
-            self._event_q.put(("error", f"WebView2 控制器回调失败 (0x{hr & 0xFFFFFFFF:08X})"))
+            if not self._closed:
+                self._event_q.put(("error", f"WebView2 控制器回调失败 (0x{hr & 0xFFFFFFFF:08X})"))
+            return
+        if self._closed:
+            try:
+                _vcall(ctrl_ptr, 24, ctypes.c_long)(ctrl_ptr)
+            except Exception:
+                pass
             return
 
         _vcall(ctrl_ptr, 1, ctypes.c_ulong)(ctrl_ptr)  # AddRef

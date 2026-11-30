@@ -37,6 +37,9 @@ class CommVoiceMixin:
             return
         self.update_idletasks()
         if m["id"] not in self._rendered:
+            if not self._rendered:
+                self._sync_rows()
+                self.update_idletasks()
             msgs = self.comm.visible()
             ids = [x["id"] for x in msgs]
             if not self._rendered or m["id"] not in ids:

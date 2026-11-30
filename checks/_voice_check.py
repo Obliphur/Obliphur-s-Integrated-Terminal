@@ -458,7 +458,8 @@ c.ai_free_at = lambda now: None
 msg = c._mk("ai", "received")
 c.messages.append(msg)
 wait_for(lambda: os.path.isfile(c.voice.file(c.persona_name(), msg)))
-page = CommPage(root, c)
+with patch("pages.comm_page.is_webview2_available", return_value=False):
+    page = CommPage(root, c)
 page.pack(fill="both", expand=True)
 page.show()
 page._voice_scroll(msg)

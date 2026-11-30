@@ -420,7 +420,7 @@ class ChatMixin:
         if text:
             shown.append(text)
             parts.append(text)
-        if ironic:
+        if irony:
             parts.insert(0, oit_text(IRONY_NOTE))
         message = self._add("me", "\n".join(shown), self._compose(now, "\n\n".join(parts)))
         if music and music.get("delay", 0) > 0:
