@@ -345,7 +345,7 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         cover = LoadingCover(root, tr("正在加载…"), "", steps=self.LAYOUT_STEPS).show()
         try:
             self._build_layout(root, cover)
-            self.show_page("room" if self.comm.cfg.get("room_auto_enter", True) else "comm")
+            self.show_page("timer")
             self.refresh_display()
             self.update_log_badge()
             self.update_settings_badge()
