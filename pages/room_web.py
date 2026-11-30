@@ -875,11 +875,8 @@ function renderLogs(roomId, entries) {
   const atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
 
   // 同一房间且仅追加了新日志：增量 appendChild，零闪烁
-  if (roomId === lastLogRoom && lastLogCount >= 0 && list.length >= lastLogCount) {
-    if (list.length === lastLogCount && tail === lastLogTail) return;
-    if (lastLogCount === 0 && list.length > 0) {
-      box.innerHTML = "";
-    }
+  if (roomId === lastLogRoom && lastLogCount > 0 && list.length > lastLogCount &&
+      JSON.stringify(list[lastLogCount - 1]) === lastLogTail) {
     const frag = document.createDocumentFragment();
     for (let i = lastLogCount; i < list.length; i++) {
       frag.appendChild(buildLogNode(list[i]));
@@ -891,7 +888,8 @@ function renderLogs(roomId, entries) {
     return;
   }
 
-  // 切换房间或日志回退时全量渲染
+  if (roomId === lastLogRoom && list.length === lastLogCount && tail === lastLogTail) return;
+
   lastLogRoom = roomId;
   lastLogCount = list.length;
   lastLogTail = tail;
