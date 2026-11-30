@@ -70,7 +70,7 @@ class RoutineTest {
     @Test
     fun parseAndRules() {
         assertEquals(390, spec.start)
-        assertEquals("学习(高考内容)", spec.focusLabel)
+        assertEquals("学习", spec.focusLabel)
         assertEquals(listOf(30.0, 300.0, 30.0, 30.0, 300.0, 30.0, 30.0, 240.0, 30.0), spec.items.map { it.dur })
         assertEquals(listOf(100.0, 100.0, 50.0), spec.items.filter { it.isLoop }.map { it.focus })
         assertEquals(-3.0 to 2.0, spec.fluct["focus_start"]); assertEquals(-2.0 to 3.0, spec.fluct["focus_end"])

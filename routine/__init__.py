@@ -90,7 +90,7 @@ def _selftest():
     assert "睡眠结束时间波动:[-5,0]" in routine_text
     routine_text = routine_text.replace("睡眠结束时间波动:[-5,0]", "睡眠结束时间波动:[-20,10]")
     r = parse(routine_text)
-    assert r and r.start == 390 and r.focus_label == "学习(高考内容)"
+    assert r and r.start == 390 and r.focus_label == "学习"
     assert [(it["type"], it["dur"]) for it in r.items] == [("block", 30), ("loop", 300), ("block", 30), ("block", 30), ("loop", 300), ("block", 30), ("block", 30), ("loop", 240), ("block", 30)]
     assert [it.get("focus") for it in r.items if it["type"] == "loop"] == [100, 100, 50]
     assert r.fluct == {"focus_start": (-3, 2), "focus_end": (-2, 3), "sleep_start": (0, 5), "sleep_end": (-20, 10), "rest_end": (0, 5)}

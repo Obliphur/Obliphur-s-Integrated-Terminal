@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from comm import Comm
-from comm.comm_builtin import BUILTIN_PERSONAS, CHARLOTTE_ROUTINE, DEFAULT_PERSONA, DEFAULT_ROUTINE, GEMINA_ROUTINE
+from comm.comm_builtin import BUILTIN_PERSONAS, CLAUDIA_LEGACY_CRCS, CHARLOTTE_ROUTINE, DEFAULT_PERSONA, DEFAULT_ROUTINE, GEMINA_ROUTINE
 from comm.comm_memory import strip_machine_template_blocks
 from comm.comm_realism import (
     anti_repeat_note,
@@ -37,14 +37,15 @@ def main():
     claudia = BUILTIN_PERSONAS[DEFAULT_PERSONA]
     assert tmpl.strip() == (ROOT / "personas" / "Claudia_templates.txt").read_text(encoding="utf-8").strip()
     assert claudia.strip() == (ROOT / "personas" / "Claudia.txt").read_text(encoding="utf-8").strip()
+    assert "17ef1035" in CLAUDIA_LEGACY_CRCS[DEFAULT_PERSONA]
+    assert "8eca2974" in CLAUDIA_LEGACY_CRCS[DEFAULT_ROUTINE]
 
     arcs = life_arcs_rules(tmpl)
-    assert len(arcs) == 6 and "piano_piece" in arcs and "reading_book" in arcs and "uni_study" in arcs
-    assert persona_clock_rules(tmpl) == {"birth": "2008-04-12"}
+    assert len(arcs) == 3 and "piano_piece" in arcs and "reading_book" in arcs and "english_calligraphy" in arcs
+    assert persona_clock_rules(tmpl) is None
     assert persona_clock_rules(BUILTIN_PERSONAS[GEMINA_ROUTINE]) == {"birth": "2007-06-02"}
     assert persona_clock_rules(BUILTIN_PERSONAS[CHARLOTTE_ROUTINE]) == {"birth": "2004-11-30"}
-    claudia_ms = persona_milestones_rules(tmpl)
-    assert len(claudia_ms) >= 3 and claudia_ms[0]["id"] == "post_gaokao_summer" and claudia_ms[1]["id"] == "university_y1"
+    assert persona_milestones_rules(tmpl) == []
     assert trend_rules(tmpl) == {"window": 7, "min_days": 3, "delta_pct": 15}
     assert callback_rules(tmpl) == {"lookahead_days": 0, "expire_days": 2, "max_due": 2}
     ar = anti_repeat_rules(tmpl)
@@ -61,16 +62,12 @@ def main():
     assert anti_repeat_rules("[anti_repeat]\nwindow:2\n[/anti_repeat]") is None
     assert life_arcs_rules("") == {} and trend_rules("") is None and callback_rules("") is None and anti_repeat_rules("") is None
 
-    # 1.5 动态年龄、单向人生阶段与机读块剥离（不修改默认人设正文）
-    evo_bday = persona_evolution_note(tmpl, date(2026, 4, 12))
-    assert "[OIT_PERSONA_EVOLUTION]" in evo_bday and "18岁" in evo_bday and "今天正好是你18岁生日" in evo_bday, evo_bday
-    evo_pre = persona_evolution_note(tmpl, date(2026, 6, 1))
-    assert "距离「高考后暑假」（2026-06-09）还有8天" in evo_pre and "当前人生阶段:" not in evo_pre, evo_pre
-    evo_summer = persona_evolution_note(tmpl, date(2026, 6, 15))
-    assert "当前人生阶段: 高考后暑假（自 2026-06-09 起）" in evo_summer, evo_summer
-    evo_uni = persona_evolution_note(tmpl, date(2027, 4, 12))
-    assert "19岁" in evo_uni and "当前人生阶段: 大学一年级（自 2026-09-01 起）" in evo_uni, evo_uni
-    assert "18 岁" in claudia, "原始默认人设正文应保持初始切片不被改写"
+    # 1.5 不声明生日或单向人生阶段，只保留静态人设年龄。
+    assert persona_evolution_note(tmpl, date(2026, 4, 12)) == ""
+    assert "20 岁" in claudia
+    profile = (ROOT / "personas" / "Claudia_profile.txt").read_text(encoding="utf-8")
+    assert "20 岁的学生" in profile and "高中生" not in profile
+    assert "高考" not in tmpl and "选科" not in tmpl
     stripped = strip_machine_template_blocks(tmpl)
     assert "[persona:clock]" not in stripped and "[persona:milestones]" not in stripped and "[life:arcs]" not in stripped
 
@@ -79,11 +76,11 @@ def main():
     n0 = life_arcs_note(tmpl, "Claudia.txt", d0)
     assert n0 == life_arcs_note(tmpl, "claudia.txt", d0), "同日同角色输出必须完全确定"
     assert "[OIT_LIFE_ARC]" in n0 and "★今日焦点 " in n0
-    assert "exam_prep(" not in n0 and "summer_transition(" not in n0 and "uni_study(" in n0, "大学阶段应自动切到大学生活线"
+    assert all(name in n0 for name in ("piano_piece(", "reading_book(", "english_calligraphy("))
     n_pre = life_arcs_note(tmpl, "Claudia.txt", date(2026, 6, 1))
-    assert "exam_prep(" in n_pre and "uni_study(" not in n_pre, "高考前应保留 exam_prep 并隐藏 uni_study"
+    assert all(name in n_pre for name in ("piano_piece(", "reading_book(", "english_calligraphy("))
     n_sum = life_arcs_note(tmpl, "Claudia.txt", date(2026, 6, 15))
-    assert "summer_transition(" in n_sum and "exam_prep(" not in n_sum and "uni_study(" not in n_sum
+    assert all(name in n_sum for name in ("piano_piece(", "reading_book(", "english_calligraphy("))
 
     # 连续推进跨完整周期：确认今日收尾标注 + 次日自动切换新主题且不与上轮重复
     piano_topics = life_arcs_specs(tmpl)["piano_piece"]["topics"]

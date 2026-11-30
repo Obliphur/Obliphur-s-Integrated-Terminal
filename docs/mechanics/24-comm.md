@@ -64,6 +64,8 @@ Claudia 可通过 `oit_reading_offer` 申请共读。是否明确表示当前没
 
 ### 24.2 发给模型的内容
 
+从 1.0.843 起，内置 Claudia 的正文和简介将年龄固定为 20 岁。默认模板不再声明生日和单向人生阶段，生活线为钢琴、阅读和英语意大利斜体。Claudia、Charlotte 和 Gemina 的对话范例补充了角色的动机与想法。
+
 #### 原生工具协议（1.0.553，覆盖本节旧方括号控制写法）
 
 沟通的实时模型请求统一声明服务商原生工具：OpenAI 兼容接口使用 `tools/function`、`tool_calls` 和带 `tool_call_id` 的 `tool` 结果；Anthropic 使用 `input_schema`、`tool_use` 和 `tool_result`；Gemini 使用 `functionDeclarations`、`functionCall` 和 `functionResponse`。每轮只执行一个调用，往返保留调用编号以及服务商返回的思考签名 / Gemini `thoughtSignature` / DeepSeek `reasoning_content`。本地再次校验工具名、参数类型、必填字段、枚举和数值范围；未知工具和非法参数报错，不执行。若服务商忽略单调用限制并返回多个工具，OIT 只接纳返回顺序中的第一个，按其结果让模型继续下一轮，避免整轮回复丢失。中转须支持所选协议的原生工具；不会降级为正文标记执行。名单建议、OCR 和记忆整理沿用各自文本接口。
