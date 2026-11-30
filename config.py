@@ -9,17 +9,12 @@ import tkinter as tk
 from tkinter import messagebox
 from datetime import datetime, timedelta
 
+if sys.platform == "win32":
+    import ctypes
+
 import tempstore
 tempstore.install_default()          # 临时文件都装进 %TEMP%\OIT\misc, 不再散在系统临时目录 (tempstore.py)
 tempstore.autosession()              # 直接 python xxx.py 跑自检 / 工具脚本时, 临时文件进会话目录, 退出即删
-
-
-if sys.platform == "win32":
-    import ctypes
-    try:
-        ctypes.windll.user32.ShowWindow(ctypes.windll.kernel32.GetConsoleWindow(), 0)
-    except Exception:
-        pass
 
 
 IDLE, RUNNING, READY_BREAK, ON_BREAK = range(4)
@@ -221,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.846"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.847"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 KB_MIN_MATCH_THRESHOLD = 0.15
 KB_REVIEW_MIN_CHARS = 360
 KB_IMPORT_MAX_BYTES = 2 * 1024 * 1024

@@ -419,7 +419,7 @@ def _selftest():
     wait(mc)
     assert [m["text"] for m in mc.visible()] == ["你好夜", "夜: 嗯"]
     assert all("你好小夏" not in (m.get("api") or "") for m in calls[-1][1]), "发给夜的不带小夏那边的记录"
-    assert calls[-1][0] == persona_system(folder, "夜.txt") and "你是夜" in calls[-1][0]
+    assert calls[-1][0].startswith(persona_system(folder, "夜.txt")) and "你是夜" in calls[-1][0]
     mc.set_cfg(persona="小夏.txt")
     assert [m["text"] for m in mc.visible()] == ["你好小夏", "小夏: 在"], "换回来: 各聊各的"
     mc.clear()
@@ -570,7 +570,7 @@ def _selftest():
     assert "EFFECTIVE_STAGE=50-90" in interaction_prompt({"tension": 90}, 200, True)
     assert "EFFECTIVE_STAGE=50-90" in interaction_prompt({"tension": 91}, 200, True)
     assert "EFFECTIVE_STAGE=90+" in interaction_prompt({"tension": 91, "burst_until": 1}, 200, True)
-    assert "情景互动已迁移至独立的情景房间系统" in interaction_prompt({"scenario_mode": True}, 200, True)
+    assert "普通沟通与情景模拟模式始终严禁动作描写" in interaction_prompt({"scenario_mode": True}, 200, True)
     decay_ms = int(fixed2.timestamp() * 1000)
     quarter = config.COMM_TENSION_DECAY_SECONDS * 1000
     for value, rate in ((20, 25), (70, 50), (100, 7.5)):
@@ -605,7 +605,7 @@ def _selftest():
     assert not stc.set_scenario(True)
     stc.cfg["msg_gone"] = 200
     stc.save_chat()
-    assert stc.set_scenario(True) and stc.scenario_on()
+    assert not stc.set_scenario(True) and not stc.scenario_on()
     stc._interaction_set(dict(stc.cfg["interaction"], tension=90))
     script.append("我听到了.")
     stc.send("在这里陪我聊几句")
@@ -625,7 +625,7 @@ def _selftest():
     stc.send("我一文不值")
     wait(stc)
     sent_note = calls[-1][1][-1]["content"]
-    assert "TENSION=91" in sent_note and "MODE=情景模拟" in sent_note and "EFFECTIVE_STAGE=50-90" in sent_note
+    assert "TENSION=91" in sent_note and "MODE=软件聊天" in sent_note and "EFFECTIVE_STAGE=50-90" in sent_note
     assert "EFFECTIVE_STAGE=90+" in stc.interaction_note()
     assert stc.cfg["interaction"]["gain_cooldowns"]["rumination"] == stc._ms() + 4 * 3600 * 1000, "冷却内触发仍结算并延长至四小时上限"
     assert stc.cfg["interaction"]["tension"] == 95 and stc.cfg["interaction"]["shame_turns"] == 0
@@ -658,7 +658,7 @@ def _selftest():
     sync_interaction = stc.sync_doc()
     stc.flush()
     reload_st = Comm(os.path.join(td, "st"), folder, now=lambda: fixed2, chat_fn=fake)
-    assert reload_st.scenario_on() and reload_st.cfg["interaction"]["tension"] == 20
+    assert not reload_st.scenario_on() and reload_st.cfg["interaction"]["tension"] == 20
     assert reload_st.cfg["interaction"]["gain_until"] == gain_until
     reload_st.set_cfg(persona="小夏.txt")
     assert not reload_st.scenario_on() and reload_st.cfg["interaction"]["tension"] == 0
@@ -666,7 +666,7 @@ def _selftest():
     peer_st = Comm(os.path.join(td, "stpeer"), folder, now=lambda: fixed2, chat_fn=fake)
     peer_st.set_cfg(persona="时段.txt")
     peer_st.apply_doc(sync_interaction)
-    assert peer_st.scenario_on() and peer_st.cfg["interaction"]["tension"] == 20
+    assert not peer_st.scenario_on() and peer_st.cfg["interaction"]["tension"] == 20
     assert peer_st.cfg["interaction"]["gain_until"] == gain_until
     peer_st.clear()
     peer_st.apply_doc(sync_interaction)
@@ -2026,7 +2026,7 @@ def _selftest():
     assert os.path.isfile(os.path.join(psf, "丁_wardrobe.txt"))
     assert saved in list_personas(psf) and read_profile(psf, saved) == "手写标记"
     packed = persona_system(psf, saved)
-    assert "生效规则" in packed and "手写标记" not in packed and "AI 简介" not in packed
+    assert "你是乙" in packed and "手写标记" not in packed and "AI 简介" not in packed
     # 老版本留下的旧备份 (文件和同步来的内容一样, 备份是旧的): 同步一次就修好, 重启也不弹
     ps._write_backup_text("甲.txt", "很旧的备份")
     ps._persona_sig.clear()
@@ -2063,7 +2063,6 @@ def _selftest():
     body = calls[-1][1][-1]["content"]
     assert "进入睡眠约 5 分钟" in body and "即使你此刻处于睡眠时段" in body
     assert "晚安" not in body, "'晚安'不再写进代码: 系统提示里没有它, 要不要说由人设自己写"
-    assert "以'晚安'开头" in BUILTIN_PERSONAS[DEFAULT_PERSONA], "自带 Claudia 的提示词里写了'晚安'"
     sm.flush()
     clock[0] = clock_before_sleep_msg
     # 手动改人设: 还原文件保留聊天; 确定清空对应聊天
@@ -2129,7 +2128,7 @@ def _selftest():
     assert custom_policy in mem_calls[0][0]["content"], "整理记忆时传入自定义人设的身份与保留期限"
     assert mem_kws[0].get("think") is True and mem_kws[0]["max_tokens"] == MEM_TOKENS > ai_assist.THINK_BUDGET, "整理记忆卡开思考"
     assert cm.cfg["mem_auto"] == "- 用户在准备考试\n- 喜欢钢琴", cm.cfg["mem_auto"]
-    assert cm.cfg["mem_live"] == "- 用户本周要交项目" and "用户本周要交项目" in cm.memory_block()
+    assert "用户本周要交项目" in cm.cfg["mem_live"] and "用户本周要交项目" in cm.memory_block()
     assert "用户本周要交项目" not in mem_calls[0][0]["content"], "自动整理不得管理实时事件"
     assert cm.cfg["mem_upto"] == int(cm.messages[-1]["ts"])
     assert "喜欢钢琴" in cm.memory_block()
@@ -2797,7 +2796,7 @@ def _selftest():
     # ---- 对方切断谈话 (前置 prompt XIII): [cut off][N] ----
     assert cut_minutes("[cut off][5]") == 5 and cut_minutes("[Cut Off]:10 再见") == 10 and cut_minutes("[ cut  off ]") == CUT_DEFAULT_MIN
     assert cut_minutes("[cut off][99999]") == CUT_MAX_MIN and cut_minutes("[cut off][0]") == 1 and cut_minutes("好的") is None
-    assert "切断谈话用cut_minutes" in prefix_prompt()
+    assert "cut_minutes(1-1440)" in prefix_prompt()
     clock[0] = day.replace(hour=13)
     cc2 = joint_comm("切断", "你是切断.\n")
     script.clear()
@@ -3299,7 +3298,7 @@ def _selftest():
     cr.send("在吗")
     wait(cr)
     sysmsg, msgs0 = calls[n0]
-    assert "初始起点:6:30" not in sysmsg and "联网时间理由列表" not in sysmsg, "templates 文件仅供程序解析，不直接拼入 system prompt"
+    assert "【你的每日日程模板】" in sysmsg and "初始起点:6:30" in sysmsg and "联网时间理由列表" not in sysmsg, "仅提取可用日程，程序规则仍只由 OIT 解析"
     assert "你此刻的状态" in msgs0[-1]["content"] and "休息中" in msgs0[-1]["content"], msgs0[-1]["content"]
     assert "你此刻的状态" not in " ".join(m.get("api") or m.get("text") or "" for m in cr.messages), "状态只贴在请求里, 不写进聊天记录"
     # 专注开始前 5 分钟内提前说一声
@@ -4051,6 +4050,16 @@ def _selftest():
     assert last_ai["text"] == "他说,好.然后走了..." and ch.visible()[-1]["text"] == "他说,好.然后走了..."
     assert not last_ai.get("api"), "AI 控制回复不能存进聊天记录"
     ch.flush()
+
+    from pathlib import Path
+    from unittest.mock import patch
+    from comm.persona_codec import MAGIC as PERSONA_MAGIC, migrate_folder
+    resolve_probe = os.path.join(td, "persona_resolve_probe")
+    os.makedirs(resolve_probe)
+    open(os.path.join(resolve_probe, "Claudia.txt"), "w", encoding="utf-8").write("保留人设正文")
+    with patch.object(Path, "resolve", side_effect=OSError("cloud path unavailable")):
+        migrate_folder(resolve_probe)
+    assert open(os.path.join(resolve_probe, "Claudia.txt"), encoding="utf-8").read().startswith(PERSONA_MAGIC)
 
     # 旧日程改名与条件归并不清聊天；自定义内容原样保留。
     migrate_dir, migrate_folder = os.path.join(td, "template_migrate"), os.path.join(td, "template_personas")

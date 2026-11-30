@@ -17,6 +17,15 @@ _AUTH = hashlib.sha256(b"OIT/persona/v1/authentication").digest()
 _SOURCE = Path(__file__).resolve().parent.parent / "personas"
 
 
+def _is_source_path(path: str) -> bool:
+    target = os.path.normcase(os.path.abspath(os.fspath(path)))
+    source = os.path.normcase(os.path.abspath(_SOURCE))
+    try:
+        return os.path.commonpath((source, target)) == source
+    except ValueError:
+        return False
+
+
 def protected_name(name: str) -> bool:
     """Claudia 本体与配套文件（包括旧模板名）保存为密文。"""
     stem, ext = os.path.splitext(name.lower().removesuffix(".bak"))
@@ -75,7 +84,7 @@ def read_file(path: str) -> str:
 
 def write_file(path: str, text: str):
     """人设与修改检测备份共用同一落盘格式。"""
-    stored = decode(text) if _SOURCE in Path(path).resolve().parents else encode(os.path.basename(path), text)
+    stored = decode(text) if _is_source_path(path) else encode(os.path.basename(path), text)
     if not stored.startswith(MAGIC):
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(stored)
@@ -94,7 +103,7 @@ def write_file(path: str, text: str):
 
 def migrate_folder(folder: str):
     """仅改变存储格式，保留当前正文与旧备份之间的内容差异。"""
-    if Path(folder).resolve() == _SOURCE or _SOURCE in Path(folder).resolve().parents:
+    if _is_source_path(folder):
         return
     try:
         names = os.listdir(folder)
@@ -107,7 +116,7 @@ def migrate_folder(folder: str):
 
 
 def migrate_file(path: str):
-    if not protected_name(os.path.basename(path)) or _SOURCE in Path(path).resolve().parents:
+    if not protected_name(os.path.basename(path)) or _is_source_path(path):
         return
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
