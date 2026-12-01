@@ -2193,6 +2193,11 @@ class RoomPage(tk.Frame):
                 str(change.get("item_id") or ""), str(change.get("operation") or ""),
                 str(change.get("modifier") or ""),
             )
+        for change in parsed.get("clothing_coverage") or []:
+            self.store.change_clothing_coverage(
+                room_id, actor_id, str(change.get("target_id") or ""),
+                str(change.get("item_id") or ""), str(change.get("coverage") or ""),
+            )
 
         # 1. 束缚/牵手：角色与用户是对等实体，动作按同一套规则结算
         bind = parsed.get("bind_hands")

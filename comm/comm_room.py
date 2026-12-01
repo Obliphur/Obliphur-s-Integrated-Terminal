@@ -12,7 +12,8 @@ import uuid
 
 from i18n import tr
 from .comm_wardrobe import (PART_LABELS, default_items, normalize_items, normalize_outfit,
-                            default_outfit, normalize_modifiers, toggle_worn, visible_outfit_text)
+                            default_outfit, normalize_modifiers, toggle_worn, visible_outfit_text,
+                            visible_item_ids, outfit_coverage_error, ensure_persona_bra)
 
 ROOM_FILE = "comm_rooms.json"
 MAX_ROOM_LOGS = 500
@@ -445,6 +446,9 @@ def normalize_room(raw: dict) -> dict:
         joined = "\n".join(clean_lines)
     if "[门]" not in joined and not any(_infer_action(m.group(0)[1:-1]) == "door" for m in _TOKEN_RE.finditer(joined)):
         clean_lines.append("└───────────────[门]───────────────┘")
+    if is_bedroom:
+        clean_lines = _ensure_bed_token(clean_lines)
+        joined = '\n'.join(clean_lines)
     clean_lines = align_room_map(clean_lines)
     joined = "\n".join(clean_lines)
 
@@ -1345,15 +1349,19 @@ class RoomStore:
 
     def ensure_outfit(self, actor_id: str) -> bool:
         if actor_id in self.outfits:
-            self.outfits[actor_id] = normalize_outfit(self.outfits[actor_id], self.wardrobe_catalog())
-            return False
+            before = self.outfits[actor_id]
+            outfit = normalize_outfit(before, self.wardrobe_catalog())
+            ensure_persona_bra(outfit, self.wardrobe_catalog(), actor_id)
+            self.outfits[actor_id] = outfit
+            return outfit != before
         catalog = {item["id"]: item for item in default_items(actor_id)}
         wardrobe_data = self.persona_wardrobes.get(actor_id) or {}
         catalog.update({item["id"]: item for item in normalize_items(wardrobe_data.get("items"), actor_id)})
         if wardrobe_data.get("outfit"):
             self.outfits[actor_id] = normalize_outfit(wardrobe_data["outfit"], catalog)
-            return True
-        self.outfits[actor_id] = default_outfit(actor_id, catalog)
+        else:
+            self.outfits[actor_id] = default_outfit(actor_id, catalog)
+        ensure_persona_bra(self.outfits[actor_id], catalog, actor_id)
         return True
 
     def outfit_of(self, actor_id: str) -> dict[str, list[dict]]:
@@ -1421,6 +1429,8 @@ class RoomStore:
                      if entry.get("id") == item_id), None)
         if not item:
             return "只能调整当前穿着的衣物"
+        if actor_id != target_id and item_id not in visible_item_ids(outfit):
+            return "只能调整其他角色当前能看到的衣物"
         modifiers = list(item.get("modifiers") or [])
         if operation == "add":
             if value[0].casefold() not in {old.casefold() for old in modifiers}:
@@ -1452,10 +1462,10 @@ class RoomStore:
 
     def change_clothing_coverage(self, room_id: str, actor_id: str, target_id: str,
                                 item_id: str, coverage: str, hand: str = "") -> str:
-        if actor_id != target_id:
-            return "只能调整自己的衣物遮盖性"
         if self.occupants.get(actor_id) != room_id:
-            return "调整衣物状态时，你必须在当前房间"
+            return "调整衣物状态时，调整者必须在当前房间"
+        if self.occupants.get(target_id) != room_id:
+            return "调整衣物状态时，目标角色必须在当前房间"
         coverage = str(coverage or "").strip().upper()
         if coverage not in ("C", "N"):
             return "衣物遮盖性只能设置为 C 或 N"
@@ -1473,13 +1483,15 @@ class RoomStore:
                      if entry.get("id") == item_id), None)
         if not item:
             return "只能调整当前穿着的衣物"
+        if actor_id != target_id and item_id not in visible_item_ids(outfit):
+            return "只能调整其他角色当前能看到的衣物"
         old_coverage = item.get("coverage")
         if old_coverage == coverage:
             return ""
         item["coverage"] = coverage
-        if item.get("part") in ("body", "lower_body") and coverage == "N":
-            if not any(entry.get("coverage") == "C" for entry in outfit.get(item["part"], [])):
-                return f"{PART_LABELS[item['part']]}至少需要一件遮盖性衣物"
+        if error := outfit_coverage_error(outfit):
+            item["coverage"] = old_coverage
+            return error
         self.outfits[target_id] = outfit
         target_name = self.name_map.get(target_id, target_id)
         item_name = item.get("name") or item_id
@@ -2573,7 +2585,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
         f"房间字符画地图：\n{map_text}\n\n"
         f"{wardrobe_desc}\n\n"
-        "动作互动中可用 clothing_modifiers 数组改变同房间成员当前穿着衣物的修饰词。每项格式：{\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"operation\": \"add|remove|clear\", \"modifier\": \"修饰词\"}。add 新增、remove 删除指定修饰、clear 清空该衣物修饰；add/remove 必须填写 modifier。\n"
+        "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n"
         "【世界房间列表】\n" + "\n".join(world_lines) + "\n\n"
         "【规则】\n"
         "1. 原来的沟通页面代表手机聊天（可以随时私发给任何人）；而这里是面对面的现实房间空间，无法随意屏蔽某人，只能通过音量控制：\n"
@@ -2593,7 +2605,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "10. 你会逐渐形成对其他角色的个人印象。根据你亲历或听见的新互动，按需修订 impressions 中对应角色的完整印象；没有新依据就留空，不要猜测，也不要记录对用户的印象。每项键为角色 id，值为不超过 240 字的完整印象；空字符串表示删除过时印象。\n"
         "11. 请严格只输出一个 JSON 对象，保持你原本的人设语气：\n"
         '{"silent": false, "volume": "normal", "action": "简短动作描写(可为空)", "speech": "你的台词(可为空)", "wardrobe_item_id": null, '
-        '"clothing_modifiers": [], "actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
+        '"clothing_modifiers": [], "clothing_coverage": [], "actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
     )
     system = (persona_sys or f"你正在扮演 {actor_name}。") + (memory_block or "") + room_guide
     existing = store.impression_brief(actor_id, all_names)
@@ -2709,6 +2721,21 @@ def _parse_clothing_modifier_changes(raw, valid_ids: set[str]) -> list[dict]:
     return out
 
 
+def _parse_clothing_coverage_changes(raw, valid_ids: set[str]) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:12]:
+        if not isinstance(item, dict):
+            continue
+        target = str(item.get("target_id") or "").strip()
+        item_id = str(item.get("item_id") or "").strip()[:64]
+        coverage = str(item.get("coverage") or "").strip().upper()
+        if target and item_id and coverage in ("C", "N") and (not valid_ids or target in valid_ids):
+            out.append({"target_id": target, "item_id": item_id, "coverage": coverage})
+    return out
+
+
 def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str] = None,
                       default_target: str = "user") -> dict:
     obj = _extract_json(reply_text)
@@ -2752,6 +2779,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
             "speech": "" if silent else str(obj.get("speech") or "").strip()[:1200],
             "actions": _parse_actor_actions(obj.get("actions"), valid_ids, default_target),
             "clothing_modifiers": _parse_clothing_modifier_changes(obj.get("clothing_modifiers"), valid_ids),
+            "clothing_coverage": _parse_clothing_coverage_changes(obj.get("clothing_coverage"), valid_ids),
             "impressions": {
                 str(target): str(value).strip()[:240]
                 for target, value in obj.get("impressions", {}).items()
@@ -2777,6 +2805,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
         "speech": str(reply_text or "").strip()[:1200],
         "actions": [],
         "clothing_modifiers": [],
+        "clothing_coverage": [],
         "impressions": {},
         "position": None,
         "bind_hands": None,
@@ -2941,7 +2970,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
                           "带修饰词的衣物表示相对平时状态发生了明确变化，应视为穿着不同并特别留意；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n")
         wardrobe_block = "\n衣柜库存（换装仅可在所在房间衣柜进行）：\n" + "\n".join(wardrobe_lines) if wardrobe_lines else ""
         wardrobe_instruction = ("如果你当前所在房间有衣柜且角色都在房内，可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在衣柜换装；只可选择衣柜内物品。"
-                                "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 数组为同房间成员当前穿着的衣物新增/删除修饰，格式为 {\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\", \"operation\": \"add|remove|clear\", \"modifier\": \"修饰词\"}。")
+                                "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 修改同房间成员当前可见衣物的修饰；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 设置可见衣物的 C/N，身体和下半身始终各保留至少一件 C 衣物。")
     return (
         "[OIT 小屋状态（手机聊天联动）]\n"
         f"你当前在小屋的「{my_room['name']}」(id={my_rid}，位置：{store.position_of(actor_id)}，"
@@ -3067,6 +3096,20 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
             else:
                 results.append(f"已调整 {all_names.get(target_id, target_id)} 的衣物状态；当前可见穿着：{store.visible_outfit(target_id)}")
 
+    coverage_changes = args.get("clothing_coverage")
+    if isinstance(coverage_changes, list):
+        for change in coverage_changes[:12]:
+            if not isinstance(change, dict):
+                continue
+            target_id = str(change.get("target_id") or actor_id).strip()
+            item_id = str(change.get("item_id") or "").strip()
+            coverage = str(change.get("coverage") or "").strip().upper()
+            err = store.change_clothing_coverage(cur_rid, actor_id, target_id, item_id, coverage, hand="right")
+            if err:
+                results.append(f"衣物遮盖性调整失败：{err}")
+            else:
+                results.append(f"已调整 {all_names.get(target_id, target_id)} 的衣物遮盖性；当前可见穿着：{store.visible_outfit(target_id)}")
+
     gk_room = str(args.get("give_key_room") or "").strip()
     if gk_room:
         to_id = str(args.get("give_key_to") or "user").strip() or "user"
@@ -3096,3 +3139,43 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
         "visible_outfit": store.visible_outfit(actor_id),
         "locked_inside": bool(room.get("locked_inside", False)),
     }
+
+
+def _ensure_bed_token(lines: list[str]) -> list[str]:
+    if any('[床]' in line for line in lines):
+        return lines
+
+    updated = list(lines)
+    body_indices = [
+        index for index, line in enumerate(updated[1:-1], start=1)
+        if '[门]' not in line and not line.startswith('└')
+    ]
+    empty_indices = [index for index in body_indices if not _TOKEN_RE.search(updated[index])]
+    if empty_indices:
+        index = empty_indices[0]
+        line = updated[index]
+        if line.startswith('│'):
+            has_right_border = line.endswith('│')
+            inner = line[1:-1] if has_right_border else line[1:]
+            replacement = _pad_right('  [床]', display_width(inner))
+            updated[index] = '│' + replacement + ('│' if has_right_border else '')
+        else:
+            updated[index] = '[床] ' + line
+        return updated
+
+    insert_at = next((index for index, line in enumerate(updated)
+                        if '[门]' in line or line.startswith('└')), len(updated))
+    if len(updated) < 24:
+        updated.insert(insert_at, '│  [床]  │')
+        return updated
+
+    if body_indices:
+        index = body_indices[-1]
+        line = updated[index]
+        if line.startswith('│') and line.endswith('│'):
+            updated[index] = line[:-1].rstrip() + '  [床]│'
+        else:
+            updated[index] = line.rstrip() + '  [床]'
+    else:
+        updated.append('│  [床]  │')
+    return updated

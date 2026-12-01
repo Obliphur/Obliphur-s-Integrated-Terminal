@@ -35,6 +35,7 @@ _DEFAULT_ITEMS = {
         _item("claudia_flower_pin", "橘色花朵发饰", "head"),
         _item("claudia_black_bow", "黑色缎带蝴蝶结", "head"),
         _item("claudia_underwear_top", "不透内衣上装", "body", "C"),
+        _item("claudia_bra", "黑色蕾丝胸罩", "body", "C"),
         _item("claudia_white_blouse", "高领荷叶边衬衫", "body", "C"),
         _item("claudia_capelet", "奶油白短斗篷", "body"),
         _item("claudia_black_bodice", "黑色束腰金链", "body"),
@@ -58,6 +59,7 @@ _DEFAULT_ITEMS = {
         _item("charlotte_twist_hairpin", "银色缠绕结发饰", "head"),
         _item("charlotte_crystal_earrings", "菱形水晶耳坠", "face"),
         _item("charlotte_underwear_top", "不透内衣上装", "body", "C"),
+        _item("charlotte_bra", "象牙白丝缎胸罩", "body", "C"),
         _item("charlotte_lilac_blouse", "淡紫色褶边衬衫", "body", "C"),
         _item("charlotte_gown_body", "Charlotte 的中式立领无袖长裙(身体)", "body", "C", "charlotte_gown"),
         _item("charlotte_gauze_robe", "薄纱波浪荷叶边长罩衣", "body"),
@@ -81,6 +83,7 @@ _DEFAULT_ITEMS = {
     "gemina": [
         _item("gemina_star_hairpin", "四角星发带发饰", "head"),
         _item("gemina_underwear_top", "不透内衣上装", "body", "C"),
+        _item("gemina_bra", "深蓝运动胸罩", "body", "C"),
         _item("gemina_white_blouse", "白色立领上衣", "body", "C"),
         _item("gemina_crop_top", "藏青高领露脐短上衣", "body", "C"),
         _item("gemina_star_pendant", "四角星徽记项链", "body"),
@@ -110,7 +113,7 @@ _DEFAULT_OUTFITS = {
     "Claudia.txt": {
         "head": ["claudia_flower_pin", "claudia_black_bow"],
         "face": ["claudia_gold_tassel_earrings"],
-        "body": ["claudia_underwear_top", "claudia_white_blouse", "claudia_dress_body",
+        "body": ["claudia_bra", "claudia_underwear_top", "claudia_white_blouse", "claudia_dress_body",
                  "claudia_black_bodice", "claudia_flower_brooch", "claudia_capelet", "claudia_side_bows"],
         "arms": ["claudia_lace_sleeves"],
         "lower_body": ["claudia_underwear_bottom", "claudia_petticoat", "claudia_dress_skirt"],
@@ -119,14 +122,14 @@ _DEFAULT_OUTFITS = {
     "Charlotte.txt": {
         "head": ["charlotte_twist_hairpin"],
         "face": ["charlotte_crystal_earrings"],
-        "body": ["charlotte_underwear_top", "charlotte_gown_body", "charlotte_rose_knot", "charlotte_gauze_robe"],
+        "body": ["charlotte_bra", "charlotte_underwear_top", "charlotte_gown_body", "charlotte_rose_knot", "charlotte_gauze_robe"],
         "arms": ["charlotte_water_sleeves"],
         "lower_body": ["charlotte_underwear_bottom", "charlotte_thigh_ring", "charlotte_gown_skirt"],
         "feet": ["charlotte_silver_tights", "charlotte_gown_feet", "charlotte_heels"],
     },
     "Gemina.txt": {
         "head": ["gemina_star_hairpin"],
-        "body": ["gemina_underwear_top", "gemina_crop_top", "gemina_star_top"],
+        "body": ["gemina_bra", "gemina_underwear_top", "gemina_crop_top", "gemina_star_top"],
         "lower_body": ["gemina_underwear_bottom", "gemina_thigh_strap", "gemina_star_underskirt", "gemina_dress_skirt",
                        "gemina_waist_chain"],
         "feet": ["gemina_slouch_socks", "gemina_platform_shoes"],
@@ -141,11 +144,20 @@ def default_items(owner_id: str) -> list[dict]:
         prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", key or "persona")[:40]
         source = [
             _item(f"{prefix}_underwear_top", "不透内衣上装", "body", "C"),
+            _item(f"{prefix}_bra", "日常胸罩", "body", "C"),
             _item(f"{prefix}_underwear_bottom", "不透内裤", "lower_body", "C"),
             _item(f"{prefix}_outer_top", "日常外套", "body"),
             _item(f"{prefix}_outer_bottom", "日常下装", "lower_body"),
         ]
     return copy.deepcopy(source)
+
+
+_BRA_TERMS = ("胸罩", "文胸", "乳罩", "胸衣", "bra", "brassiere")
+
+
+def _is_bra(item: dict) -> bool:
+    text = f"{item.get('id', '')} {item.get('name', '')}".casefold()
+    return any(term.casefold() in text for term in _BRA_TERMS)
 
 
 def _clean_item(raw: dict) -> dict | None:
@@ -160,7 +172,8 @@ def _clean_item(raw: dict) -> dict | None:
         name = "圆形双片眼镜"
     if not _ID.fullmatch(item_id) or not name or part not in PART_LABELS or coverage not in ("C", "N"):
         return None
-    if any(term in name.casefold() for term in ("内衣", "内裤", "underwear", "bra", "panties")):
+    if any(term in name.casefold() for term in ("内衣", "内裤", "胸罩", "文胸", "乳罩", "胸衣",
+                                                "underwear", "bra", "brassiere", "panties")):
         coverage = "C"
     if part == "external":
         coverage = "N"
@@ -192,6 +205,12 @@ def normalize_items(raw_items, owner_id: str = "") -> list[dict]:
         if item and item["id"] not in seen:
             seen.add(item["id"])
             items.append(item)
+    if owner_id and owner_id != "user" and not any(_is_bra(item) for item in items):
+        key = str(owner_id).split(".", 1)[0].lower()
+        prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", key or "persona")[:40]
+        bra_id = f"{prefix}_bra"
+        if bra_id not in seen:
+            items.append(_item(bra_id, "日常胸罩", "body", "C"))
     pairs = {}
     for item in items:
         if item["pair"]:
@@ -213,34 +232,37 @@ def default_outfit(actor_id: str, item_catalog: dict[str, dict]) -> dict[str, li
                     item["modifiers"] = ["披在肩上"]
                     break
         return result
-    return {"body": [copy.deepcopy(item) for item in item_catalog.values()
-                      if item["part"] == "body" and item["coverage"] == "C"][:1],
+    body = [copy.deepcopy(item) for item in item_catalog.values()
+            if item["part"] == "body" and _is_bra(item)][:1]
+    body.extend(copy.deepcopy(item) for item in item_catalog.values()
+                if item["part"] == "body" and item["coverage"] == "C"
+                and not _is_bra(item) and not any(old["id"] == item["id"] for old in body))
+    return {"body": body[:1],
             "lower_body": [copy.deepcopy(item) for item in item_catalog.values()
                            if item["part"] == "lower_body" and item["coverage"] == "C"][:1]}
 
 
 def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list[dict]]:
     result = {part: [] for part, _label in PARTS}
-    if not isinstance(raw, dict):
-        return result
-    for part, _label in PARTS:
-        entries = raw.get(part)
-        if not isinstance(entries, list):
-            continue
-        for value in entries[:80]:
-            raw_item = value if isinstance(value, dict) else {}
-            item_id = str(raw_item.get("id") or "") if raw_item else str(value)
-            item = copy.deepcopy(item_catalog.get(item_id))
-            if item is None and raw_item:
-                item = _clean_item(raw_item)
-            if item and raw_item and "modifiers" in raw_item:
-                item["modifiers"] = normalize_modifiers(raw_item.get("modifiers"))
-            if item and raw_item and "coverage" in raw_item:
-                coverage = str(raw_item.get("coverage") or "").strip().upper()
-                if coverage in ("C", "N"):
-                    item["coverage"] = coverage
-            if item and item["part"] == part and not any(old["id"] == item["id"] for old in result[part]):
-                result[part].append(copy.deepcopy(item))
+    if isinstance(raw, dict):
+        for part, _label in PARTS:
+            entries = raw.get(part)
+            if not isinstance(entries, list):
+                continue
+            for value in entries[:80]:
+                raw_item = value if isinstance(value, dict) else {}
+                item_id = str(raw_item.get("id") or "") if raw_item else str(value)
+                item = copy.deepcopy(item_catalog.get(item_id))
+                if item is None and raw_item:
+                    item = _clean_item(raw_item)
+                if item and raw_item and "modifiers" in raw_item:
+                    item["modifiers"] = normalize_modifiers(raw_item.get("modifiers"))
+                if item and raw_item and "coverage" in raw_item:
+                    coverage = str(raw_item.get("coverage") or "").strip().upper()
+                    if coverage in ("C", "N"):
+                        item["coverage"] = coverage
+                if item and item["part"] == part and not any(old["id"] == item["id"] for old in result[part]):
+                    result[part].append(copy.deepcopy(item))
     pair_groups = {}
     for item in item_catalog.values():
         if item.get("pair"):
@@ -250,6 +272,21 @@ def normalize_outfit(raw: dict, item_catalog: dict[str, dict]) -> dict[str, list
             for item in entries:
                 if not any(old["id"] == item["id"] for old in result[item["part"]]):
                     result[item["part"]].append(copy.deepcopy(item))
+    for part in ("body", "lower_body"):
+        if any(item.get("coverage") == "C" for item in result[part]):
+            continue
+        catalog_item = next((item_catalog[item["id"]] for item in result[part]
+                             if item["id"] in item_catalog and item_catalog[item["id"]].get("coverage") == "C"), None)
+        if catalog_item:
+            for item in result[part]:
+                if item["id"] == catalog_item["id"]:
+                    item["coverage"] = "C"
+                    break
+            continue
+        catalog_item = next((item for item in item_catalog.values()
+                             if item.get("part") == part and item.get("coverage") == "C"), None)
+        if catalog_item:
+            result[part].append(copy.deepcopy(catalog_item))
     return result
 
 
@@ -276,8 +313,29 @@ def visible_outfit_text(outfit: dict) -> str:
     return "；".join(rows) or "无可见衣物"
 
 
+def visible_item_ids(outfit: dict) -> set[str]:
+    return {item["id"] for items in visible_items(outfit).values() for item in items}
+
+
+def outfit_coverage_error(outfit: dict) -> str:
+    for part in ("body", "lower_body"):
+        if not any(item.get("coverage") == "C" for item in outfit.get(part, [])):
+            return f"{PART_LABELS[part]}至少需要一件遮盖性衣物"
+    return ""
+
+
+def ensure_persona_bra(outfit: dict, item_catalog: dict[str, dict], actor_id: str) -> dict[str, list[dict]]:
+    if actor_id == "user" or any(_is_bra(item) for item in outfit.get("body", [])):
+        return outfit
+    bra = next((item for item in item_catalog.values()
+                if item.get("part") == "body" and _is_bra(item)), None)
+    if bra and not any(item.get("id") == bra.get("id") for item in outfit.get("body", [])):
+        outfit.setdefault("body", []).insert(0, copy.deepcopy(bra))
+    return outfit
+
+
 def toggle_worn(outfits: dict, target_id: str, item: dict, item_catalog: dict[str, dict]) -> str:
-    outfit = normalize_outfit(outfits.get(target_id), item_catalog)
+    outfit = copy.deepcopy(normalize_outfit(outfits.get(target_id), item_catalog))
     item = _clean_item(item)
     if not item:
         return "衣物数据无效"
@@ -293,9 +351,8 @@ def toggle_worn(outfits: dict, target_id: str, item: dict, item_catalog: dict[st
             outfit[part] = [old for old in outfit[part] if old["id"] != entry["id"]]
         elif not any(old["id"] == entry["id"] for old in outfit[part]):
             outfit[part].append(copy.deepcopy(entry))
-    for part in ("body", "lower_body"):
-        if not any(old.get("coverage") == "C" for old in outfit[part]):
-            return f"{PART_LABELS[part]}至少需要一件遮盖性衣物"
+    if error := outfit_coverage_error(outfit):
+        return error
     pair_parts = {}
     for candidate in item_catalog.values():
         if candidate.get("pair"):
