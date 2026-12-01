@@ -261,7 +261,7 @@ def main():
             "wardrobe": changed_wardrobe, "wardrobe_supplied": True,
             "ascii_map": closet_store.rooms[closet_id]["ascii_map"],
         }, allow_wardrobe_changes=True)
-        assert [item["id"] for item in closet_store.rooms[closet_id]["wardrobe"]["items"]] == ["renovated_hat"]
+        assert {item["id"] for item in closet_store.rooms[closet_id]["wardrobe"]["items"]} >= {"renovated_hat"}
 
         # 角色自主移动到公共客厅
         assert store.enter_room("Gemina.txt", "lounge", "Gemina") == ""

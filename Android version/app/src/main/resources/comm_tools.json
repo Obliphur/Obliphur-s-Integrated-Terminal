@@ -671,6 +671,33 @@
             "additionalProperties": false
           }
         },
+        "clothing_modifiers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target_id": {"type": "string", "maxLength": 80},
+              "item_id": {"type": "string", "maxLength": 64},
+              "operation": {"type": "string", "enum": ["add", "remove", "clear"]},
+              "modifier": {"type": "string", "maxLength": 80}
+            },
+            "required": ["target_id", "item_id", "operation"],
+            "additionalProperties": false
+          }
+        },
+        "clothing_coverage": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target_id": {"type": "string", "maxLength": 80},
+              "item_id": {"type": "string", "maxLength": 64},
+              "coverage": {"type": "string", "enum": ["C", "N"]}
+            },
+            "required": ["target_id", "item_id", "coverage"],
+            "additionalProperties": false
+          }
+        },
         "impressions": {
           "type": "object",
           "description": "按角色 id 提交你对同房间其他角色的完整印象；只在有新互动依据时更新，空字符串删除旧印象。不要包含用户或自己。",
