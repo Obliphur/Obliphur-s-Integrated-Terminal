@@ -594,12 +594,28 @@
       "properties": {
         "wardrobe": {
           "type": "object",
-          "description": "在当前房间的衣柜为同房间角色穿上一件或脱下一件衣物；连体衣会成对处理。角色只能整理其他角色当前可见衣物，身体和下半身始终保留至少一层 C 衣物。",
+          "description": "在当前房间的衣柜为同房间同位置角色穿上一件或脱下一件衣物；也可用 action=take/store 从任意衣柜取出或放入自己携带的衣物。不能直接拿走其他角色穿着的衣物；连体衣会成对处理。身体和下半身始终保留至少一层 C 衣物。",
           "properties": {
             "target_id": {"type": "string", "maxLength": 80},
-            "item_id": {"type": "string", "maxLength": 64}
+            "item_id": {"type": "string", "maxLength": 64},
+            "action": {"type": "string", "enum": ["take", "store"]},
+            "wardrobe_room_id": {"type": "string", "maxLength": 80},
+            "hand": {"type": "string", "enum": ["left", "right"]}
           },
           "required": ["item_id"],
+          "additionalProperties": false
+        },
+        "clothing": {
+          "type": "object",
+          "description": "与同一位置的自己或其他实体穿上、脱下、拾起或放下衣物；脱下的衣物留在当前位置。action=take/store 时可从任意衣柜取出或放入自己携带的衣物，不受同位置限制。",
+          "properties": {
+            "target_id": {"type": "string", "maxLength": 80},
+            "item_id": {"type": "string", "maxLength": 64},
+            "action": {"type": "string", "enum": ["wear", "remove", "pickup", "place", "take", "store"]},
+            "hand": {"type": "string", "enum": ["left", "right"]},
+            "wardrobe_room_id": {"type": "string", "maxLength": 80}
+          },
+          "required": ["item_id", "action"],
           "additionalProperties": false
         },
         "move_to": {
@@ -679,7 +695,8 @@
               "target_id": {"type": "string", "maxLength": 80},
               "item_id": {"type": "string", "maxLength": 64},
               "operation": {"type": "string", "enum": ["add", "remove", "clear"]},
-              "modifier": {"type": "string", "maxLength": 80}
+              "modifier": {"type": "string", "maxLength": 80},
+              "hand": {"type": "string", "enum": ["left", "right"]}
             },
             "required": ["target_id", "item_id", "operation"],
             "additionalProperties": false
@@ -692,7 +709,8 @@
             "properties": {
               "target_id": {"type": "string", "maxLength": 80},
               "item_id": {"type": "string", "maxLength": 64},
-              "coverage": {"type": "string", "enum": ["C", "N"]}
+              "coverage": {"type": "string", "enum": ["C", "N"]},
+              "hand": {"type": "string", "enum": ["left", "right"]}
             },
             "required": ["target_id", "item_id", "coverage"],
             "additionalProperties": false

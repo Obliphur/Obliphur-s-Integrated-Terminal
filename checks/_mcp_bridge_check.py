@@ -51,8 +51,8 @@ def main():
     assert "始终禁动作描写" in desktop_protocol and "oit_room_action" in desktop_protocol, \
         "沟通协议必须把动作互动转入小屋"
     room_tool = next((item for item in desktop_tools if item.get("name") == "oit_room_action"), None)
-    assert room_tool and {"impressions", "wardrobe"} <= set(room_tool["parameters"]["properties"]), \
-        "小屋工具应支持角色印象更新与衣柜换装"
+    assert room_tool and {"impressions", "wardrobe", "clothing"} <= set(room_tool["parameters"]["properties"]), \
+        "小屋工具应支持角色印象更新、衣柜换装与衣物操作"
 
     tmp = tempfile.mkdtemp(prefix="oit_mcp_check_")
     personas_dir = os.path.join(tmp, "personas")

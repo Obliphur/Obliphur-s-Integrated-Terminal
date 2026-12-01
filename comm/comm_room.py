@@ -11,7 +11,7 @@ import unicodedata
 import uuid
 
 from i18n import tr
-from .comm_wardrobe import (PART_LABELS, default_items, normalize_items, normalize_outfit,
+from .comm_wardrobe import (PARTS, PART_LABELS, default_items, normalize_items, normalize_outfit,
                             default_outfit, normalize_modifiers, toggle_worn, visible_outfit_text,
                             visible_item_ids, outfit_coverage_error, ensure_persona_bra)
 
@@ -617,6 +617,8 @@ class RoomStore:
         self.outfits: dict[str, dict[str, list[dict]]] = {}
         self.persona_wardrobes: dict[str, dict] = {}
         self.clothing_modifiers: dict[str, dict[str, list[str]]] = {}
+        self.clothing_locations: dict[str, dict] = {}
+        self.dropped_clothing: dict[str, list[dict]] = {}
         self.name_map: dict[str, str] = {}          # 运行时由界面写入，给系统日志用
         self.logs: list[dict] = []
         self.on_map_changed = None
@@ -843,6 +845,10 @@ class RoomStore:
                 changed = True
         if self.ensure_outfit("user"):
             changed = True
+        before_locations = copy.deepcopy(self.clothing_locations)
+        self._normalize_clothing_locations()
+        if self.clothing_locations != before_locations:
+            changed = True
         for aid in self.outfits.keys() - active_ids - {"user"}:
             del self.outfits[aid]
             changed = True
@@ -869,6 +875,8 @@ class RoomStore:
         self.impressions = {}
         self.outfits = {}
         self.clothing_modifiers = {}
+        self.clothing_locations = {}
+        self.dropped_clothing = {}
         self.logs = []
         if os.path.isfile(self.path):
             try:
@@ -1021,6 +1029,19 @@ class RoomStore:
                                      if isinstance(item_id, str)}
                             if clean:
                                 self.clothing_modifiers[actor] = clean
+                    saved_locations = data.get("clothing_locations") or {}
+                    if isinstance(saved_locations, dict):
+                        self.clothing_locations = {
+                            str(item_id): dict(value)
+                            for item_id, value in saved_locations.items()
+                            if isinstance(item_id, str) and isinstance(value, dict)
+                        }
+                    saved_dropped = data.get("dropped_clothing") or {}
+                    if isinstance(saved_dropped, dict):
+                        self.dropped_clothing = {
+                            str(room_id): [dict(item) for item in items if isinstance(item, dict) and item.get("id")]
+                            for room_id, items in saved_dropped.items() if isinstance(items, list)
+                        }
                     for actor, outfit in self.outfits.items():
                         for entries in outfit.values():
                             if not isinstance(entries, list):
@@ -1065,6 +1086,7 @@ class RoomStore:
         self._ensure_builtins()
         self._bootstrap_links()
         self.ensure_outfit("user")
+        self._normalize_clothing_locations()
         self.pending = {}
         for aid in ("user", *self.hands):
             self.reset_turn_hands(aid, save=False)
@@ -1088,6 +1110,8 @@ class RoomStore:
             "impressions": self.impressions,
             "outfits": self.outfits,
             "clothing_modifiers": self.clothing_modifiers,
+            "clothing_locations": self.clothing_locations,
+            "dropped_clothing": self.dropped_clothing,
             "hands": self.hands,
             "logs": self.logs[-MAX_ROOM_LOGS:],
         }
@@ -1347,6 +1371,245 @@ class RoomStore:
                 catalog[item["id"]] = item
         return catalog
 
+    def clothing_catalog(self) -> dict[str, dict]:
+        catalog = {}
+        for item_id, location in self.clothing_locations.items():
+            item = location.get("item") if isinstance(location, dict) else None
+            if isinstance(item, dict) and item.get("id"):
+                catalog[str(item_id)] = item
+        for outfit in self.outfits.values():
+            for entries in outfit.values():
+                for item in entries:
+                    if isinstance(item, dict) and item.get("id"):
+                        catalog.setdefault(item["id"], item)
+        for item_id, item in self.wardrobe_catalog().items():
+            catalog.setdefault(item_id, item)
+        for items in self.dropped_clothing.values():
+            for item in items:
+                if item.get("id"):
+                    catalog.setdefault(item["id"], item)
+        return catalog
+
+    def _normalize_clothing_locations(self):
+        catalog = self.clothing_catalog()
+        worn_by: dict[str, list[str]] = {}
+        wardrobe_in: dict[str, list[str]] = {}
+        dropped_in: dict[str, list[tuple[str, str]]] = {}
+        for actor_id, outfit in self.outfits.items():
+            for entries in outfit.values():
+                for item in entries:
+                    item_id = str(item.get("id") or "") if isinstance(item, dict) else ""
+                    if item_id:
+                        worn_by.setdefault(item_id, []).append(actor_id)
+                        catalog.setdefault(item_id, item)
+        for room_id, room in self.rooms.items():
+            for item in (room.get("wardrobe") or {}).get("items") or []:
+                item_id = str(item.get("id") or "") if isinstance(item, dict) else ""
+                if item_id:
+                    wardrobe_in.setdefault(item_id, []).append(room_id)
+                    catalog.setdefault(item_id, item)
+        for room_id, items in self.dropped_clothing.items():
+            for item in items:
+                item_id = str(item.get("id") or "") if isinstance(item, dict) else ""
+                if item_id:
+                    position = str(item.get("position") or "房间中央")[:30]
+                    dropped_in.setdefault(item_id, []).append((room_id, position))
+                    catalog.setdefault(item_id, item)
+
+        ids = set(catalog) | set(self.clothing_locations) | set(worn_by) | set(wardrobe_in) | set(dropped_in)
+        locations: dict[str, dict] = {}
+        for item_id in ids:
+            saved = self.clothing_locations.get(item_id) or {}
+            state = str(saved.get("state") or "")
+            chosen = None
+            if state == "worn":
+                owner = str(saved.get("owner") or "")
+                if owner and (owner in self.occupants or owner == "user"):
+                    chosen = {"state": "worn", "owner": owner}
+            elif state == "carried":
+                owner = str(saved.get("owner") or "")
+                if owner and (owner in self.occupants or owner == "user"):
+                    chosen = {"state": "carried", "owner": owner}
+            elif state == "wardrobe":
+                room_id = str(saved.get("room_id") or "")
+                if room_id and room_id in wardrobe_in.get(item_id, []):
+                    chosen = {"state": "wardrobe", "room_id": room_id}
+            elif state == "dropped":
+                room_id = str(saved.get("room_id") or "")
+                position = str(saved.get("position") or "房间中央")[:30]
+                if (room_id, position) in dropped_in.get(item_id, []):
+                    chosen = {"state": "dropped", "room_id": room_id, "position": position}
+            if chosen is None and worn_by.get(item_id):
+                chosen = {"state": "worn", "owner": worn_by[item_id][0]}
+            if chosen is None and dropped_in.get(item_id):
+                room_id, position = dropped_in[item_id][0]
+                chosen = {"state": "dropped", "room_id": room_id, "position": position}
+            if chosen is None and wardrobe_in.get(item_id):
+                chosen = {"state": "wardrobe", "room_id": wardrobe_in[item_id][0]}
+            if chosen is None and state == "carried" and saved.get("owner"):
+                chosen = {"state": "carried", "owner": str(saved["owner"])}
+            if chosen is not None:
+                chosen["item"] = copy.deepcopy(saved.get("item") or catalog.get(item_id) or {})
+                locations[item_id] = chosen
+
+        pair_groups: dict[str, list[dict]] = {}
+        for item in catalog.values():
+            if item.get("pair"):
+                pair_groups.setdefault(item["pair"], []).append(item)
+        for entries in pair_groups.values():
+            owners = {locations.get(str(item.get("id") or ""), {}).get("owner")
+                      for item in entries
+                      if locations.get(str(item.get("id") or ""), {}).get("state") == "worn"}
+            if len(owners) != 1:
+                continue
+            owner = next(iter(owners))
+            for item in entries:
+                item_id = str(item.get("id") or "")
+                if item_id and not (self.clothing_locations.get(item_id) or {}).get("state"):
+                    locations[item_id] = {"state": "worn", "owner": owner,
+                                          "item": copy.deepcopy(item)}
+
+        for actor_id, outfit in self.outfits.items():
+            for part, entries in outfit.items():
+                outfit[part] = [entry for entry in entries
+                                if locations.get(str(entry.get("id") or ""), {}).get("state") == "worn"
+                                and locations.get(str(entry.get("id") or ""), {}).get("owner") == actor_id]
+        for item_id, location in locations.items():
+            if location.get("state") != "worn":
+                continue
+            owner = str(location.get("owner") or "")
+            item = copy.deepcopy(catalog.get(item_id) or {})
+            if not item or not owner:
+                continue
+            outfit = self.outfits.setdefault(owner, {part: [] for part, _label in PARTS})
+            part = item.get("part")
+            if part in PART_LABELS and not any(entry.get("id") == item_id for entry in outfit.get(part, [])):
+                outfit.setdefault(part, []).append(item)
+
+        dropped: dict[str, list[dict]] = {}
+        for item_id, location in locations.items():
+            if location.get("state") != "dropped":
+                continue
+            room_id = str(location.get("room_id") or "")
+            if room_id not in self.rooms:
+                continue
+            item = copy.deepcopy(catalog.get(item_id) or {})
+            if not item:
+                continue
+            item["position"] = str(location.get("position") or "房间中央")[:30]
+            dropped.setdefault(room_id, []).append(item)
+        for room_id, room in self.rooms.items():
+            wardrobe = room.get("wardrobe") or {}
+            items = wardrobe.get("items") or []
+            wardrobe["items"] = [item for item in items
+                                  if locations.get(str(item.get("id") or ""), {}).get("state") == "wardrobe"
+                                  and locations.get(str(item.get("id") or ""), {}).get("room_id") == room_id]
+            room["wardrobe"] = wardrobe
+        self.clothing_locations = locations
+        self.dropped_clothing = dropped
+
+    def dropped_clothes_at(self, room_id: str, position: str = "") -> list[dict]:
+        pos = str(position or "").strip()
+        return [copy.deepcopy(item) for item in self.dropped_clothing.get(room_id, [])
+                if not pos or str(item.get("position") or "房间中央") == pos]
+
+    def clothing_location(self, item_id: str) -> dict:
+        self._normalize_clothing_locations()
+        location = self.clothing_locations.get(str(item_id) or "") or {}
+        return {key: value for key, value in location.items() if key != "item"}
+
+    def clothing_items_at(self, room_id: str, actor_id: str = "", position: str = "") -> list[dict]:
+        self._normalize_clothing_locations()
+        result = []
+        seen = set()
+        room = self.rooms.get(room_id) or {}
+        candidates = list((room.get("wardrobe") or {}).get("items") or [])
+        for item in self.dropped_clothes_at(room_id, position):
+            candidates.append(item)
+        for item_id, location in self.clothing_locations.items():
+            if location.get("state") == "carried" and location.get("owner") == actor_id:
+                item = self.clothing_catalog().get(item_id)
+                if item:
+                    candidates.append(item)
+        for raw in candidates:
+            item_id = str(raw.get("id") or "")
+            location = self.clothing_locations.get(item_id) or {}
+            usable = (
+                location.get("state") == "wardrobe" and location.get("room_id") == room_id
+                or location.get("state") == "carried" and location.get("owner") == actor_id
+                or location.get("state") == "dropped" and location.get("room_id") == room_id
+                and (not position or location.get("position") == position)
+            )
+            if item_id and usable and item_id not in seen:
+                seen.add(item_id)
+                item = copy.deepcopy(self.clothing_catalog().get(item_id) or raw)
+                item["state"] = location.get("state")
+                if location.get("state") == "wardrobe":
+                    item["wardrobe_room_id"] = location.get("room_id")
+                result.append(item)
+        return result
+
+    def clothing_items_accessible(self, room_id: str, actor_id: str) -> list[dict]:
+        position = self.position_of(actor_id)
+        self._normalize_clothing_locations()
+        result = []
+        for item_id, location in self.clothing_locations.items():
+            state = location.get("state")
+            accessible = (
+                state == "wardrobe"
+                or state == "carried" and location.get("owner") == actor_id
+                or state == "dropped" and location.get("room_id") == room_id
+                and location.get("position") == position
+            )
+            if not accessible:
+                continue
+            item = copy.deepcopy(self.clothing_catalog().get(item_id) or {})
+            if not item:
+                continue
+            item["state"] = state
+            if state == "wardrobe":
+                item["wardrobe_room_id"] = location.get("room_id")
+            result.append(item)
+        return result
+
+    def wardrobe_destinations(self, include_items: bool = False) -> list[dict]:
+        self._normalize_clothing_locations()
+        result = []
+        catalog = self.clothing_catalog()
+        for room_id, room in self.rooms.items():
+            if not (room.get("wardrobe") or {}).get("enabled"):
+                continue
+            entry = {"room_id": room_id, "name": room.get("name") or room_id}
+            if include_items:
+                entry["items"] = [
+                    copy.deepcopy(catalog[item_id])
+                    for item_id, location in self.clothing_locations.items()
+                    if location.get("state") == "wardrobe"
+                    and location.get("room_id") == room_id
+                    and item_id in catalog
+                ]
+            result.append(entry)
+        return result
+
+    def dropped_clothing_overview(self) -> list[dict]:
+        """返回所有不在衣柜中的摆放衣物，供非用户实体观察。"""
+        self._normalize_clothing_locations()
+        result = []
+        for room_id, items in self.dropped_clothing.items():
+            room = self.rooms.get(room_id) or {}
+            by_position = {}
+            for item in items:
+                position = str(item.get("position") or "房间中央")[:30]
+                by_position.setdefault(position, []).append(copy.deepcopy(item))
+            for position, placed in by_position.items():
+                result.append({
+                    "room_id": room_id,
+                    "room_name": room.get("name") or room_id,
+                    "position": position,
+                    "items": placed,
+                })
+        return result
+
     def ensure_outfit(self, actor_id: str) -> bool:
         if actor_id in self.outfits:
             before = self.outfits[actor_id]
@@ -1366,7 +1629,12 @@ class RoomStore:
 
     def outfit_of(self, actor_id: str) -> dict[str, list[dict]]:
         self.ensure_outfit(actor_id)
-        outfit = normalize_outfit(self.outfits.get(actor_id), self.wardrobe_catalog())
+        self._normalize_clothing_locations()
+        catalog = {item_id: item for item_id, item in self.clothing_catalog().items()
+                   if self.clothing_locations.get(item_id, {}).get("state") == "worn"
+                   and self.clothing_locations.get(item_id, {}).get("owner") == actor_id}
+        outfit = normalize_outfit(self.outfits.get(actor_id), catalog)
+        self.outfits[actor_id] = outfit
         modifiers = self.clothing_modifiers.get(actor_id) or {}
         for layers in outfit.values():
             for item in layers:
@@ -1377,31 +1645,258 @@ class RoomStore:
     def visible_outfit(self, actor_id: str) -> str:
         return visible_outfit_text(self.outfit_of(actor_id))
 
-    def change_at_wardrobe(self, room_id: str, changer_id: str, target_id: str, item_id: str) -> str:
+    def change_at_wardrobe(self, room_id: str, changer_id: str, target_id: str,
+                           item_id: str, hand: str = "") -> str:
         room = self.rooms.get(room_id) or {}
         if not (room.get("wardrobe") or {}).get("enabled"):
             return "当前房间没有可用的衣柜"
         if self.occupants.get(changer_id) != room_id or self.occupants.get(target_id) != room_id:
             return "换装者和目标角色都必须在衣柜所在房间"
-        catalog = self.wardrobe_catalog(room_id)
-        self.ensure_outfit(target_id)
+        if self.position_of(changer_id) != self.position_of(target_id):
+            return "调整衣物时，双方必须在同一个位置"
         outfit = self.outfit_of(target_id)
-        self.outfits[target_id] = outfit
         worn = {item["id"]: item for layers in outfit.values() for item in layers}
-        item = worn.get(item_id) or catalog.get(item_id)
+        if item_id in worn:
+            return self.change_clothing(room_id, changer_id, target_id, item_id, "remove", hand)
+        location = self.clothing_location(item_id)
+        if location.get("state") == "worn" and location.get("owner") == changer_id:
+            if err := self.change_clothing(room_id, changer_id, changer_id, item_id, "remove", hand):
+                return err
+            hand = ""
+        return self.change_clothing(room_id, changer_id, target_id, item_id, "wear", hand)
+
+    def _remove_items_from_wardrobes(self, item_ids: set[str]):
+        item_ids = {str(item_id) for item_id in item_ids if str(item_id)}
+        if not item_ids:
+            return
+        for room in self.rooms.values():
+            wardrobe = room.get("wardrobe") or {}
+            items = wardrobe.get("items") or []
+            wardrobe["items"] = [item for item in items
+                                  if str(item.get("id") or "") not in item_ids]
+            room["wardrobe"] = wardrobe
+
+    def _remove_items_from_dropped(self, item_ids: set[str]):
+        item_ids = {str(item_id) for item_id in item_ids if str(item_id)}
+        if not item_ids:
+            return
+        for room_id, items in list(self.dropped_clothing.items()):
+            self.dropped_clothing[room_id] = [item for item in items
+                                              if str(item.get("id") or "") not in item_ids]
+
+    def _add_items_to_wardrobe(self, room_id: str, items: list[dict]):
+        room = self.rooms.get(room_id) or {}
+        wardrobe = room.setdefault("wardrobe", {"enabled": True, "items": []})
+        wardrobe["enabled"] = True
+        existing = {str(item.get("id") or "") for item in wardrobe.get("items") or []}
+        for item in items:
+            item_id = str(item.get("id") or "")
+            if item_id and item_id not in existing:
+                wardrobe.setdefault("items", []).append(copy.deepcopy(item))
+                existing.add(item_id)
+
+    def _clothing_hand(self, actor_id: str, preferred: str = "right") -> str:
+        """挑一只当前可用于衣物操作的手；没有合适的手时返回空串。"""
+        sides = [preferred, "left" if preferred == "right" else "right"]
+        for side in sides:
+            if side not in ("left", "right"):
+                continue
+            state = self.hand_state(actor_id, side)
+            note = str(self._hand(actor_id, side).get("note") or "")
+            if state in ("bound", "held"):
+                continue
+            if any(entry.get("hand") == side for entry in self.pending_of(actor_id)):
+                continue
+            if state == "used" and note.startswith((
+                    "调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")):
+                continue
+            return side
+        return ""
+
+    def change_clothing(self, room_id: str, actor_id: str, target_id: str,
+                        item_id: str, action: str, hand: str = "",
+                        wardrobe_room_id: str = "") -> str:
+        action = str(action or "").strip().lower()
+        item_id = str(item_id or "").strip()
+        wardrobe_room_id = str(wardrobe_room_id or "").strip()
+        wardrobe_transfer = action in ("take", "store")
+        if self.occupants.get(actor_id) != room_id:
+            return "调整衣物时，操作者必须在当前房间"
+        if wardrobe_transfer:
+            if target_id != actor_id:
+                return "从衣柜取放衣物时，目标必须是操作者自己"
+        elif self.occupants.get(target_id) != room_id:
+            return "调整衣物时，双方必须在同一房间"
+        if not wardrobe_transfer and self.position_of(actor_id) != self.position_of(target_id):
+            return "调整衣物时，双方必须在同一个位置"
+        if action not in ("wear", "remove", "pickup", "place", "take", "store"):
+            return "衣物操作无效"
+        if action in ("pickup", "place") and target_id != actor_id:
+            return "拾取或放下衣物时，目标必须是操作者自己"
+        hand = str(hand or "").strip().lower() or self._clothing_hand(actor_id)
+        if hand not in ("left", "right"):
+            return "当前没有可用的手。"
+        state = self.hand_state(actor_id, hand)
+        if state in ("bound", "held"):
+            return "这只手当前无法行动"
+        if any(entry.get("hand") == hand for entry in self.pending_of(actor_id)):
+            return "这只手已有待发送的互动动作"
+        if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith((
+                "调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")):
+            return "这只手刚用于调整衣物"
+        self._normalize_clothing_locations()
+        catalog = self.clothing_catalog()
+        item = copy.deepcopy(catalog.get(item_id))
         if not item:
-            return "衣柜里没有这件衣物"
-        pair_catalog = copy.deepcopy(catalog)
-        pair_catalog.update(copy.deepcopy(worn))
-        for entry in pair_catalog.values():
-            modifiers = (self.clothing_modifiers.get(target_id) or {}).get(entry["id"])
-            if modifiers is not None:
-                entry["modifiers"] = list(modifiers)
-        error = toggle_worn(self.outfits, target_id, item, pair_catalog)
-        if error:
+            return "找不到这件衣物"
+        pair = str(item.get("pair") or "")
+        pair_items = [item]
+        if pair:
+            pair_items = [candidate for candidate in catalog.values()
+                          if candidate.get("pair") == pair]
+            if len(pair_items) < 2 or len({candidate.get("part") for candidate in pair_items}) != len(pair_items):
+                return "连体衣缺少另一部位的配套衣物"
+        item_ids = {str(candidate.get("id") or "") for candidate in pair_items}
+        item_ids.discard("")
+        locations = {candidate_id: self.clothing_locations.get(candidate_id) or {}
+                     for candidate_id in item_ids}
+        location = locations.get(item_id) or {}
+        current = location.get("state")
+
+        def same_location(state: str, owner: str = "", room: str = "", position: str = "") -> bool:
+            for candidate_id in item_ids:
+                candidate_location = locations.get(candidate_id) or {}
+                if candidate_location.get("state") != state:
+                    return False
+                if owner and candidate_location.get("owner") != owner:
+                    return False
+                if room and candidate_location.get("room_id") != room:
+                    return False
+                if position and candidate_location.get("position") != position:
+                    return False
+            return True
+
+        if action == "take":
+            source_room_id = wardrobe_room_id or room_id
+            source_room = self.rooms.get(source_room_id) or {}
+            if not (source_room.get("wardrobe") or {}).get("enabled"):
+                return "指定房间没有可用的衣柜"
+            if not same_location("wardrobe", room=source_room_id):
+                return "这件衣物不在指定衣柜里"
+            self._remove_items_from_wardrobes(item_ids)
+            for candidate_id in item_ids:
+                self.clothing_locations[candidate_id] = {
+                    "state": "carried", "owner": actor_id,
+                    "item": copy.deepcopy(catalog.get(candidate_id) or item),
+                }
+            return self._finish_clothing_action(room_id, actor_id, item, "从衣柜取出", hand)
+
+        if action == "store":
+            destination_room_id = wardrobe_room_id or room_id
+            destination_room = self.rooms.get(destination_room_id) or {}
+            if not (destination_room.get("wardrobe") or {}).get("enabled"):
+                return "指定房间没有可用的衣柜"
+            if not same_location("carried", owner=actor_id):
+                return "这件衣物不在你身上"
+            carried_items = [copy.deepcopy(catalog.get(candidate_id) or item)
+                             for candidate_id in item_ids]
+            self._remove_items_from_wardrobes(item_ids)
+            self._remove_items_from_dropped(item_ids)
+            self._add_items_to_wardrobe(destination_room_id, carried_items)
+            for candidate_id in item_ids:
+                self.clothing_locations[candidate_id] = {
+                    "state": "wardrobe", "room_id": destination_room_id,
+                    "item": copy.deepcopy(catalog.get(candidate_id) or item),
+                }
+            return self._finish_clothing_action(room_id, actor_id, item, "放入衣柜", hand)
+
+        if action == "remove":
+            if not same_location("worn", owner=target_id):
+                return "这件衣物当前没有完整穿在目标身上"
+            outfit = self.outfit_of(target_id)
+            if any(not any(entry.get("id") == candidate_id for entries in outfit.values() for entry in entries)
+                   for candidate_id in item_ids):
+                return "这件衣物当前没有完整穿在目标身上"
+            if actor_id != target_id and not item_ids <= visible_item_ids(outfit):
+                return "只能脱下其他角色当前能看到的衣物"
+            worn_items = {
+                str(entry.get("id") or ""): entry
+                for entries in outfit.values() for entry in entries
+            }
+            for part, entries in outfit.items():
+                outfit[part] = [entry for entry in entries if entry.get("id") not in item_ids]
+            if error := outfit_coverage_error(outfit):
+                return error
+            self.outfits[target_id] = outfit
+            drop_pos = self.position_of(target_id)
+            self._remove_items_from_wardrobes(item_ids)
+            self._remove_items_from_dropped(item_ids)
+            for candidate_id in item_ids:
+                dropped = copy.deepcopy(worn_items.get(candidate_id) or catalog.get(candidate_id) or item)
+                dropped["position"] = drop_pos
+                self.dropped_clothing.setdefault(room_id, []).append(dropped)
+                self.clothing_locations[candidate_id] = {"state": "dropped", "room_id": room_id,
+                                                         "position": drop_pos,
+                                                         "item": copy.deepcopy(dropped)}
+            return self._finish_clothing_action(room_id, actor_id, item, "脱下", hand)
+
+        if action == "pickup":
+            if not same_location("dropped", room=room_id, position=self.position_of(actor_id)):
+                return "这件衣物不在你所在的位置"
+            self._remove_items_from_dropped(item_ids)
+            for candidate_id in item_ids:
+                self.clothing_locations[candidate_id] = {"state": "carried", "owner": actor_id,
+                                                         "item": copy.deepcopy(catalog.get(candidate_id) or item)}
+            return self._finish_clothing_action(room_id, actor_id, item, "拾起", hand)
+
+        if action == "place":
+            if not same_location("carried", owner=actor_id):
+                return "这件衣物不在你身上"
+            drop_pos = self.position_of(actor_id)
+            self._remove_items_from_dropped(item_ids)
+            for candidate_id in item_ids:
+                dropped = copy.deepcopy(catalog.get(candidate_id) or item)
+                dropped["position"] = drop_pos
+                self.dropped_clothing.setdefault(room_id, []).append(dropped)
+                self.clothing_locations[candidate_id] = {"state": "dropped", "room_id": room_id,
+                                                         "position": drop_pos,
+                                                         "item": copy.deepcopy(dropped)}
+            return self._finish_clothing_action(room_id, actor_id, item, "放下", hand)
+
+        if current == "worn":
+            return "这件衣物已经穿在别人身上"
+        if current == "wardrobe" and not same_location("wardrobe", room=room_id):
+            return "这件衣物不在当前房间的衣柜里"
+        if current == "carried" and not same_location("carried", owner=actor_id):
+            return "这件衣物不在你身上"
+        if current == "dropped" and not same_location("dropped", room=room_id, position=self.position_of(actor_id)):
+            return "这件衣物不在你所在的位置"
+        if current not in ("wardrobe", "carried", "dropped"):
+            return "这件衣物当前不可穿着"
+        outfit = self.outfit_of(target_id)
+        if any(any(entry.get("id") in item_ids for entries in outfit.values() for entry in entries)
+               for _ in (0,)):
+            return "这件衣物已经穿在目标身上"
+        pair_catalog = self.clothing_catalog()
+        pair_catalog.update({item_id: item})
+        toggled = {target_id: outfit}
+        if error := toggle_worn(toggled, target_id, item, pair_catalog):
             return error
+        self._remove_items_from_wardrobes(item_ids)
+        self._remove_items_from_dropped(item_ids)
+        self.outfits[target_id] = toggled[target_id]
+        for candidate_id in item_ids:
+            self.clothing_locations[candidate_id] = {"state": "worn", "owner": target_id,
+                                                     "item": copy.deepcopy(pair_catalog.get(candidate_id) or item)}
+        return self._finish_clothing_action(room_id, actor_id, item, "穿上", hand)
+
+    def _finish_clothing_action(self, room_id: str, actor_id: str, item: dict, verb: str,
+                                hand: str = "") -> str:
+        if hand:
+            self._detach_hand(actor_id, hand)
+            self._set_hand(actor_id, hand, "used", f"调整衣物：{verb}{item.get('name') or item.get('id')}")
         self.append_log(room_id, "sys", "系统", ["all"], "sys",
-                        f"{self.name_map.get(target_id, target_id)}在衣柜前换了衣物。")
+                        f"{self.name_map.get(actor_id, actor_id)}{verb}了{item.get('name') or item.get('id')}。")
         self.save()
         return ""
 
@@ -1410,10 +1905,13 @@ class RoomStore:
                                  hand: str = "") -> str:
         if self.occupants.get(actor_id) != room_id or self.occupants.get(target_id) != room_id:
             return "调整衣物状态时，双方必须在同一房间"
+        if self.position_of(actor_id) != self.position_of(target_id):
+            return "调整衣物时，双方必须在同一个位置"
         if operation not in ("add", "remove", "clear"):
             return "衣物修饰操作无效"
+        hand = str(hand or "").strip().lower() or self._clothing_hand(actor_id)
         if hand not in ("left", "right"):
-            return "请指定用于调整衣物的手"
+            return "当前没有可用的手。"
         state = self.hand_state(actor_id, hand)
         if state in ("bound", "held"):
             return "这只手当前无法行动"
@@ -1466,11 +1964,14 @@ class RoomStore:
             return "调整衣物状态时，调整者必须在当前房间"
         if self.occupants.get(target_id) != room_id:
             return "调整衣物状态时，目标角色必须在当前房间"
+        if self.position_of(actor_id) != self.position_of(target_id):
+            return "调整衣物时，双方必须在同一个位置"
         coverage = str(coverage or "").strip().upper()
         if coverage not in ("C", "N"):
             return "衣物遮盖性只能设置为 C 或 N"
+        hand = str(hand or "").strip().lower() or self._clothing_hand(actor_id)
         if hand not in ("left", "right"):
-            return "请指定用于调整衣物的手"
+            return "当前没有可用的手。"
         state = self.hand_state(actor_id, hand)
         if state in ("bound", "held"):
             return "这只手当前无法行动"
@@ -1570,6 +2071,7 @@ class RoomStore:
         })
         room = normalize_room(data)
         self.rooms[room_id] = room
+        self._normalize_clothing_locations()
         self.save()
         self._map_changed()
         return room
@@ -2553,18 +3055,36 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
     part_desc = "、".join(f"{lbl}({req}条)" if req else lbl for _pid, lbl, req in BODY_PARTS)
     map_text = "\n".join(room.get("ascii_map") or [])
     wardrobe = room.get("wardrobe") or {}
-    wardrobe_items = [item for item in wardrobe.get("items", []) if item.get("id")]
+    wardrobe_items = store.clothing_items_at(room["id"], actor_id, store.position_of(actor_id))
     wardrobe_desc = (
-        "当前房间衣柜物品（需要为自己穿上或脱下一件时填写 wardrobe_item_id；否则留空）：\n" +
-        "；".join(f"{item['id']}={item['name']}({PART_LABELS[item['part']]},{item['coverage']})"
+        "你当前所在位置可用的衣物（穿着、携带、衣柜库存或同位置掉落物；穿着他人身上的衣物不可选）：\n" +
+        "；".join(f"{item['id']}={item['name']}({PART_LABELS[item['part']]},{item['coverage']}，{item.get('state')})"
                  for item in wardrobe_items)
-        if wardrobe.get("enabled") else "当前房间没有可用衣柜。"
+        if wardrobe_items else "当前位置没有可用的衣物。"
     )
     worn_desc = "；".join(
         f"{all_names.get(aid, aid)}(target_id={aid})：" + "、".join(
             f"{item['id']}={item['name']}" + (f"（修饰：{'、'.join(item['modifiers'])}）" if item.get("modifiers") else "")
             for layers in store.outfit_of(aid).values() for item in layers)
         for aid in occ_ids)
+
+    placed_desc = []
+    if actor_id != "user":
+        for group in store.dropped_clothing_overview():
+            names = "、".join(
+                f"{item.get('id')}={item.get('name') or item.get('id')}"
+                for item in group["items"])
+            if names:
+                placed_desc.append(f"{group['room_name']}（id={group['room_id']}）/{group['position']}：{names}")
+    placed_desc = "；".join(placed_desc) or "无"
+    wardrobe_global_desc = []
+    for destination in store.wardrobe_destinations(include_items=True):
+        items = "；".join(
+            f"{item['id']}={item['name']}({PART_LABELS[item['part']]},{item['coverage']})"
+            for item in destination.get("items") or []
+        ) or "空衣柜"
+        wardrobe_global_desc.append(f"{destination['name']}(id={destination['room_id']}): {items}")
+    wardrobe_global_desc = "\n".join(wardrobe_global_desc) or "无可用衣柜"
 
     world_lines = []
     for r in store.room_list():
@@ -2584,7 +3104,12 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"你的身份：{actor_name}(id={actor_id})\n"
         f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
         f"房间字符画地图：\n{map_text}\n\n"
-        f"{wardrobe_desc}\n\n"
+        f"{wardrobe_desc}\n"
+        f"所有衣柜外摆放的衣物（你都能看到；只有同房间同位置才能拾取）：{placed_desc}\n"
+        f"所有可访问衣柜及库存（可跨房间取放）：\n{wardrobe_global_desc}\n"
+        "在衣柜换装时，可选择当前房间库存衣物，也可主动转交自己当前穿着的衣物；不能直接拿走其他角色穿着的衣物。转交时衣物双方必须处于同一位置，成套衣物整体转交，并保留身体与下半身的 C 覆盖。\n\n"
+        "只有和目标处于同一房间、同一室内位置时才可整理衣物。可用 clothing={\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为自己或目标穿上 / 脱下、拾取或放下衣物；脱下衣物留在当前位置，任何同位置实体都可拾取；每件衣物仅能处于穿着、携带、衣柜、掉落四种状态之一。替其他人脱衣只能选择当前可见衣物。\n"
+        "任何实体都可以用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜所在房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制。\n"
         "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n"
         "【世界房间列表】\n" + "\n".join(world_lines) + "\n\n"
         "【规则】\n"
@@ -2605,6 +3130,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "10. 你会逐渐形成对其他角色的个人印象。根据你亲历或听见的新互动，按需修订 impressions 中对应角色的完整印象；没有新依据就留空，不要猜测，也不要记录对用户的印象。每项键为角色 id，值为不超过 240 字的完整印象；空字符串表示删除过时印象。\n"
         "11. 请严格只输出一个 JSON 对象，保持你原本的人设语气：\n"
         '{"silent": false, "volume": "normal", "action": "简短动作描写(可为空)", "speech": "你的台词(可为空)", "wardrobe_item_id": null, '
+        '"clothing": {"target_id": null, "item_id": null, "action": null, "wardrobe_room_id": null, "hand": null}, '
         '"clothing_modifiers": [], "clothing_coverage": [], "actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
     )
     system = (persona_sys or f"你正在扮演 {actor_name}。") + (memory_block or "") + room_guide
@@ -2712,12 +3238,14 @@ def _parse_clothing_modifier_changes(raw, valid_ids: set[str]) -> list[dict]:
         item_id = str(item.get("item_id") or "").strip()[:64]
         operation = str(item.get("operation") or "").strip().lower()
         modifier = str(item.get("modifier") or "").strip()[:80]
+        hand = str(item.get("hand") or "").strip().lower()
         if (not target or (valid_ids and target not in valid_ids) or not item_id
                 or operation not in ("add", "remove", "clear")
                 or (operation in ("add", "remove") and not modifier)):
             continue
         out.append({"target_id": target, "item_id": item_id,
-                    "operation": operation, "modifier": modifier})
+                    "operation": operation, "modifier": modifier,
+                    "hand": hand if hand in ("left", "right") else ""})
     return out
 
 
@@ -2731,9 +3259,27 @@ def _parse_clothing_coverage_changes(raw, valid_ids: set[str]) -> list[dict]:
         target = str(item.get("target_id") or "").strip()
         item_id = str(item.get("item_id") or "").strip()[:64]
         coverage = str(item.get("coverage") or "").strip().upper()
+        hand = str(item.get("hand") or "").strip().lower()
         if target and item_id and coverage in ("C", "N") and (not valid_ids or target in valid_ids):
-            out.append({"target_id": target, "item_id": item_id, "coverage": coverage})
+            out.append({"target_id": target, "item_id": item_id, "coverage": coverage,
+                        "hand": hand if hand in ("left", "right") else ""})
     return out
+
+
+def _parse_clothing_action(raw, valid_ids: set[str], default_target: str = "") -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    target = str(raw.get("target_id") or default_target or "").strip()
+    item_id = str(raw.get("item_id") or "").strip()[:64]
+    action = str(raw.get("action") or "").strip().lower()
+    hand = str(raw.get("hand") or "").strip().lower()
+    wardrobe_room_id = str(raw.get("wardrobe_room_id") or "").strip()[:80]
+    if (not target or (valid_ids and target not in valid_ids) or not item_id
+            or action not in ("wear", "remove", "pickup", "place", "take", "store")
+            or hand and hand not in ("left", "right")):
+        return None
+    return {"target_id": target, "item_id": item_id, "action": action, "hand": hand,
+            "wardrobe_room_id": wardrobe_room_id}
 
 
 def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str] = None,
@@ -2780,6 +3326,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
             "actions": _parse_actor_actions(obj.get("actions"), valid_ids, default_target),
             "clothing_modifiers": _parse_clothing_modifier_changes(obj.get("clothing_modifiers"), valid_ids),
             "clothing_coverage": _parse_clothing_coverage_changes(obj.get("clothing_coverage"), valid_ids),
+            "clothing": _parse_clothing_action(obj.get("clothing"), valid_ids, default_target),
             "impressions": {
                 str(target): str(value).strip()[:240]
                 for target, value in obj.get("impressions", {}).items()
@@ -2806,6 +3353,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
         "actions": [],
         "clothing_modifiers": [],
         "clothing_coverage": [],
+        "clothing": None,
         "impressions": {},
         "position": None,
         "bind_hands": None,
@@ -2958,19 +3506,34 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
     if met:
         visible_people = "；".join(
             f"{all_names.get(aid, aid)}：{store.visible_outfit(aid)}" for aid in store.occupants_in(my_rid))
+        clothing_block = (f"你们已经在同一房间；你当前可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。"
+                          "带修饰词的衣物表示相对平时状态发生了明确变化，应视为穿着不同并特别留意；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n")
+    if actor_id != "user":
+        placed_lines = []
+        for group in store.dropped_clothing_overview():
+            names_at_position = "、".join(
+                f"{item.get('id')}={item.get('name') or item.get('id')}"
+                for item in group["items"])
+            if names_at_position:
+                placed_lines.append(f"{group['room_name']}/{group['position']}：{names_at_position}")
+        if placed_lines:
+            clothing_block += "所有衣柜外摆放的衣物（你都能看到，但只有同房间同位置才能拾取）：" \
+                              + "；".join(placed_lines) + "。\n"
+        else:
+            clothing_block += "所有衣柜外摆放的衣物（你都能看到）：目前没有。\n"
+
         wardrobe_lines = []
-        wardrobe = my_room.get("wardrobe") or {}
-        if wardrobe.get("enabled"):
+        for destination in store.wardrobe_destinations(include_items=True):
             items = "；".join(
                 f"{item['id']}={item['name']}({PART_LABELS[item['part']]}，{'C' if item['coverage'] == 'C' else 'N'}"
                 f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
-                for item in wardrobe.get("items") or [])
-            wardrobe_lines.append(f"{my_room['name']}(id={my_rid})：{items or '空衣柜'}")
-        clothing_block = (f"你们已经在同一房间；你当前可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。"
-                          "带修饰词的衣物表示相对平时状态发生了明确变化，应视为穿着不同并特别留意；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n")
-        wardrobe_block = "\n衣柜库存（换装仅可在所在房间衣柜进行）：\n" + "\n".join(wardrobe_lines) if wardrobe_lines else ""
-        wardrobe_instruction = ("如果你当前所在房间有衣柜且角色都在房内，可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在衣柜换装；只可选择衣柜内物品。"
-                                "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 修改同房间成员当前可见衣物的修饰；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 设置可见衣物的 C/N，身体和下半身始终各保留至少一件 C 衣物。")
+                for item in destination.get("items") or [])
+            wardrobe_lines.append(f"{destination['name']}(id={destination['room_id']})：{items or '空衣柜'}")
+        wardrobe_block = "\n衣柜库存（任意实体都可跨房间取出或放入）：\n" + "\n".join(wardrobe_lines)
+        wardrobe_instruction = ("可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在当前房间衣柜为同位置角色换装；可选择当前房间衣柜物品，也可主动将自己当前穿着的衣物转交给同位置角色，但不能直接拿走其他角色穿着的衣物。"
+                                "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 修改同房间成员当前可见衣物的修饰；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 设置可见衣物的 C/N，身体和下半身始终各保留至少一件 C 衣物。"
+                                "你与目标必须处于同一室内位置；还可用 clothing={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为同位置实体穿脱、拾取或放下衣物。脱下的衣物会留在原位置，任何同位置实体都能拾取；每件衣物只能处于穿着、携带、衣柜或掉落其中一种状态。"
+                                "任何实体都可用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制。")
     return (
         "[OIT 小屋状态（手机聊天联动）]\n"
         f"你当前在小屋的「{my_room['name']}」(id={my_rid}，位置：{store.position_of(actor_id)}，"
@@ -3074,11 +3637,33 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
     if isinstance(wardrobe, dict):
         target_id = str(wardrobe.get("target_id") or actor_id).strip()
         item_id = str(wardrobe.get("item_id") or "").strip()
-        err = store.change_at_wardrobe(cur_rid, actor_id, target_id, item_id) if item_id else "请指定衣物 id"
+        wardrobe_action = str(wardrobe.get("action") or "").strip().lower()
+        wardrobe_room_id = str(wardrobe.get("wardrobe_room_id") or "").strip()
+        hand = str(wardrobe.get("hand") or "").strip().lower() or store._clothing_hand(actor_id)
+        if item_id and wardrobe_action in ("take", "store"):
+            err = store.change_clothing(cur_rid, actor_id, actor_id, item_id,
+                                         wardrobe_action, hand, wardrobe_room_id)
+        else:
+            err = store.change_at_wardrobe(cur_rid, actor_id, target_id, item_id) if item_id else "请指定衣物 id"
         if err:
             results.append(f"换装失败：{err}")
         else:
             results.append(f"已为 {all_names.get(target_id, target_id)} 换装；当前可见穿着：{store.visible_outfit(target_id)}")
+
+    clothing = args.get("clothing")
+    if isinstance(clothing, dict):
+        target_id = str(clothing.get("target_id") or actor_id).strip()
+        item_id = str(clothing.get("item_id") or "").strip()
+        action = str(clothing.get("action") or "").strip().lower()
+        hand = str(clothing.get("hand") or "").strip().lower() or store._clothing_hand(actor_id)
+        wardrobe_room_id = str(clothing.get("wardrobe_room_id") or "").strip()
+        err = (store.change_clothing(cur_rid, actor_id, target_id, item_id, action, hand,
+                                     wardrobe_room_id)
+               if item_id and action else "请指定衣物 id 和操作")
+        if err:
+            results.append(f"衣物操作失败：{err}")
+        else:
+            results.append(f"已执行衣物操作：{action}")
 
     changes = args.get("clothing_modifiers")
     if isinstance(changes, list):
@@ -3089,8 +3674,9 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
             item_id = str(change.get("item_id") or "").strip()
             operation = str(change.get("operation") or "").strip().lower()
             modifier = str(change.get("modifier") or "").strip()[:80]
+            hand = str(change.get("hand") or "").strip().lower() or store._clothing_hand(actor_id)
             err = store.change_clothing_modifier(cur_rid, actor_id, target_id, item_id,
-                                                 operation, modifier, hand="right")
+                                                 operation, modifier, hand=hand)
             if err:
                 results.append(f"衣物状态调整失败：{err}")
             else:
@@ -3104,7 +3690,8 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
             target_id = str(change.get("target_id") or actor_id).strip()
             item_id = str(change.get("item_id") or "").strip()
             coverage = str(change.get("coverage") or "").strip().upper()
-            err = store.change_clothing_coverage(cur_rid, actor_id, target_id, item_id, coverage, hand="right")
+            hand = str(change.get("hand") or "").strip().lower() or store._clothing_hand(actor_id)
+            err = store.change_clothing_coverage(cur_rid, actor_id, target_id, item_id, coverage, hand=hand)
             if err:
                 results.append(f"衣物遮盖性调整失败：{err}")
             else:

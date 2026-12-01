@@ -21,6 +21,7 @@ from comm.comm_room import (
     ATTENTION_WAKE,
     RoomStore,
     auto_step_plan,
+    build_actor_turn_prompt,
     display_width,
     execute_room_tool,
     normalize_room,
@@ -28,6 +29,7 @@ from comm.comm_room import (
     parse_generated_room,
     part_allowed,
     persona_room_id,
+    phone_room_status_note,
     position_interactions_for,
     render_room_map,
     summon_targets,
@@ -136,13 +138,11 @@ def main():
         assert store.current_room_id() == "my_home"
         assert store.rooms["my_home"]["wardrobe"]["enabled"]
         user_wardrobe = {item["id"]: item for item in store.rooms["my_home"]["wardrobe"]["items"]}
-        assert user_wardrobe["user_tan_long_pants"] == {
-            "id": "user_tan_long_pants", "name": "浅驼色长裤", "part": "lower_body",
-            "coverage": "C", "pair": "user_tan_long_pants",
-        }
-        assert user_wardrobe["user_tan_long_pants_feet"] == {
-            "id": "user_tan_long_pants_feet", "name": "浅驼色长裤（脚部覆盖）", "part": "feet",
-            "coverage": "C", "pair": "user_tan_long_pants",
+        assert "user_tan_long_pants" not in user_wardrobe
+        assert "user_tan_long_pants_feet" not in user_wardrobe
+        assert user_wardrobe["user_tan_shorts"] == {
+            "id": "user_tan_shorts", "name": "浅驼色短裤", "part": "lower_body",
+            "coverage": "C", "pair": "",
         }
         assert store.outfit_of("user")["body"]
         assert [item["id"] for item in store.outfit_of("user")["body"]] == [
@@ -180,7 +180,10 @@ def main():
         assert store.occupants["Gemina.txt"] == g_rid
         assert store.occupants["user"] == "my_home"
         assert store.rooms[c_rid]["wardrobe"]["enabled"]
-        assert {item["pair"] for item in store.rooms[c_rid]["wardrobe"]["items"] if item["pair"]} == {"claudia_dress"}
+        assert not any(item.get("pair") == "claudia_dress"
+                       for item in store.rooms[c_rid]["wardrobe"]["items"])
+        assert any(item["id"] == "claudia_orange_sash"
+                   for item in store.rooms[c_rid]["wardrobe"]["items"])
         assert {item["pair"] for item in store.outfit_of("Claudia.txt")["body"] if item["pair"]} == {"claudia_dress"}
         assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
         assert any(item["id"] == "gemina_cat_ears" and item["part"] == "external"
@@ -201,7 +204,7 @@ def main():
             "outfit": {"body": ["style_top"], "lower_body": ["style_skirt"], "head": ["style_pin"]},
         }}
         styled.sync_personas([("NewOne.txt", "NewOne")], generated)
-        assert any(item["id"] == "style_pin" for item in styled.rooms[persona_room_id("NewOne.txt")]["wardrobe"]["items"])
+        assert not any(item["id"] == "style_pin" for item in styled.rooms[persona_room_id("NewOne.txt")]["wardrobe"]["items"])
         assert styled.outfit_of("NewOne.txt")["head"][0]["id"] == "style_pin"
 
         # 2. 钥匙分发、公共空间与从内部反锁（有钥匙也打不开）
@@ -220,19 +223,34 @@ def main():
         assert store.set_room_lock(c_rid, "Claudia.txt", False, "Claudia") == ""
         assert store.rooms["lounge"]["locked_inside"] is False
         assert store.enter_room("user", c_rid, "我") == "", "解除反锁后凭钥匙可以进入"
+        store.positions["user"] = store.position_of("Claudia.txt")
         assert store.change_at_wardrobe(c_rid, "user", "Claudia.txt", "claudia_dress_body") == ""
         assert not any(item.get("pair") == "claudia_dress"
                        for part in ("body", "lower_body", "feet") for item in store.outfit_of("Claudia.txt")[part])
         assert store.change_at_wardrobe(c_rid, "Claudia.txt", "Claudia.txt", "claudia_dress_body") == ""
         assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
-        assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_black_bodice") == ""
-        assert any(item["id"] == "claudia_black_bodice" for item in store.outfit_of("user")["body"])
+        assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_black_bodice") != ""
         assert store.change_at_wardrobe(c_rid, "user", "Gemina.txt", "user_newsboy_cap")
 
         assert "至少需要一件遮盖性衣物" in store.change_at_wardrobe(
             c_rid, "user", "user", "user_white_shirt")
+        store.reset_turn_hands("user")
+        assert store.change_clothing(c_rid, "Claudia.txt", "Claudia.txt",
+                                     "claudia_white_blouse", "remove") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
+        store.reset_turn_hands("user")
+        assert store.change_clothing_coverage(
+            c_rid, "user", "Claudia.txt", "claudia_dress_body", "N") == ""
+        assert store.change_clothing_coverage(
+            c_rid, "user", "Claudia.txt", "claudia_dress_body", "C") == ""
+        store.reset_turn_hands("user")
+        assert "只能调整其他角色当前能看到的衣物" in store.change_clothing_coverage(
+            c_rid, "user", "Claudia.txt", "claudia_bra", "N")
+        store.reset_turn_hands("user")
+        store.pending["user"] = [{"hand": "right", "part": "肩膀"}]
+        assert store._clothing_hand("user") == "left"
+        store.pending["user"] = []
         assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "add", "袖口微皱", "left") == ""
         assert "袖口微皱" in next(item for item in store.outfit_of("user")["body"]
                                   if item["id"] == "claudia_white_blouse")["modifiers"]
@@ -244,6 +262,63 @@ def main():
         assert store.change_clothing_modifier(c_rid, "user", "user", "claudia_white_blouse", "remove", "袖口微皱", "left") == ""
         assert "袖口微皱" not in next(item for item in store.outfit_of("user")["body"]
                                        if item["id"] == "claudia_white_blouse")["modifiers"]
+
+        # 衣物只有一个位置：脱下留在原处、同位置拾取、跨衣柜取放与全体人设可见
+        clothing_store = RoomStore(os.path.join(tmp, "clothing_state"))
+        clothing_store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
+        clothing_cid = persona_room_id("Claudia.txt")
+        clothing_gid = persona_room_id("Gemina.txt")
+        assert clothing_store.enter_room("user", clothing_cid, "我", force=True) == ""
+        clothing_store.occupants["Gemina.txt"] = clothing_cid
+        clothing_store.positions["user"] = "房间中央"
+        clothing_store.positions["Claudia.txt"] = "房间中央"
+        clothing_store.positions["Gemina.txt"] = "墙边"
+        assert clothing_store.change_clothing(
+            clothing_cid, "user", "user", "user_tan_coat", "remove") == ""
+        assert clothing_store.hand_state("user", "right") == "used"
+        assert clothing_store.clothing_location("user_tan_coat") == {
+            "state": "dropped", "room_id": clothing_cid, "position": "房间中央"
+        }
+        assert not any(item["id"] == "user_tan_coat"
+                       for entries in clothing_store.outfit_of("user").values() for item in entries)
+        assert "user_tan_coat" in {item["id"] for item in clothing_store.dropped_clothes_at(clothing_cid)}
+        far_prompt, _ = build_actor_turn_prompt(
+            "你是 Gemina。", clothing_store, clothing_store.rooms[clothing_cid], "Gemina.txt", "Gemina",
+            {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"}, [])
+        assert "user_tan_coat" in far_prompt
+        far_note = phone_room_status_note(
+            clothing_store, "Gemina.txt", "Gemina",
+            {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
+        assert "user_tan_coat" in far_note
+        assert clothing_store.change_clothing(
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "pickup", hand="left") != ""
+        clothing_store.positions["Gemina.txt"] = "房间中央"
+        assert clothing_store.change_clothing(
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "pickup", hand="left") == ""
+        clothing_store.reset_turn_hands("Gemina.txt")
+        assert clothing_store.change_clothing(
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "store", hand="right",
+            wardrobe_room_id=clothing_gid) == ""
+        assert clothing_store.clothing_location("user_tan_coat") == {
+            "state": "wardrobe", "room_id": clothing_gid
+        }
+        assert sum(item["id"] == "user_tan_coat"
+                   for item in clothing_store.rooms[clothing_gid]["wardrobe"]["items"]) == 1
+        clothing_store.reset_turn_hands("Gemina.txt")
+        assert clothing_store.change_clothing(
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "take", hand="left",
+            wardrobe_room_id=clothing_gid) == ""
+        assert clothing_store.clothing_location("user_tan_coat") == {
+            "state": "carried", "owner": "Gemina.txt"
+        }
+        for item_id, location in clothing_store.clothing_locations.items():
+            assert location.get("state") in {"worn", "carried", "wardrobe", "dropped"}, item_id
+        parsed_clothing = parse_actor_reply(
+            '{"clothing":{"item_id":"user_tan_coat","action":"store",'
+            '"wardrobe_room_id":"home_Gemina_txt","hand":"left"}}',
+            {"Gemina.txt", "user"}, {clothing_cid}, default_target="Gemina.txt")
+        assert parsed_clothing["clothing"]["target_id"] == "Gemina.txt"
+        assert parsed_clothing["clothing"]["wardrobe_room_id"] == "home_Gemina_txt"
 
         closet_store = RoomStore(os.path.join(tmp, "wardrobe_renovation"))
         closet_store.sync_personas([("Claudia.txt", "Claudia")])
@@ -396,7 +471,6 @@ def main():
         assert "大家都能听见" in [e["text"] for e in store.visible_logs_for("Gemina.txt", c_rid)]
 
         # 小屋 ↔ 手机沟通双向上下文互通（遵守听觉隔离，不泄密）
-        from comm.comm_room import build_actor_turn_prompt, phone_room_status_note
         c_phone_note = phone_room_status_note(store, "Claudia.txt", "Claudia", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
         g_phone_note = phone_room_status_note(store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
         assert "只在墙边轻语的秘密" in c_phone_note and "大家都能听见" in c_phone_note
@@ -406,8 +480,9 @@ def main():
         store.enter_room("Gemina.txt", g_rid, "Gemina", force=True)
         g_far_phone_note = phone_room_status_note(
             store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
-        assert "可见角色穿着" not in g_far_phone_note and "衣柜库存" not in g_far_phone_note
-        assert "可用 wardrobe=" not in g_far_phone_note
+        assert "可见角色穿着" not in g_far_phone_note
+        assert "所有衣柜外摆放的衣物" in g_far_phone_note and "衣柜库存" in g_far_phone_note
+        assert "可用 wardrobe=" in g_far_phone_note
         store.enter_room("Gemina.txt", c_rid, "Gemina", force=True)
         store.move_position("Gemina.txt", "椅子", "Gemina")
         sys_p, turn_msgs = build_actor_turn_prompt(
@@ -493,6 +568,7 @@ def main():
         tool_store = RoomStore(os.path.join(tmp, "impression_tool"))
         tool_store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
         assert tool_store.enter_room("user", persona_room_id("Claudia.txt"), "我", force=True) == ""
+        tool_store.positions["user"] = tool_store.position_of("Claudia.txt")
         wardrobe_result = execute_room_tool(
             tool_store, "Claudia.txt", "Claudia",
             {"wardrobe": {"target_id": "user", "item_id": "claudia_black_bodice"}},

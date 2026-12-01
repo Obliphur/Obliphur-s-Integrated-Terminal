@@ -962,8 +962,8 @@ document.getElementById("modalMask").addEventListener("click", (e) => {
 });
 
 function openWardrobeModal() {
-  if (!STATE || !STATE.wardrobe || !STATE.wardrobe.enabled) {
-    showToast("当前房间没有可用的衣柜。", true);
+  if (!STATE || !STATE.wardrobe || !(STATE.wardrobe.destinations || []).length) {
+    showToast("当前没有可用衣柜。", true);
     return;
   }
   const data = STATE.wardrobe;
@@ -972,6 +972,41 @@ function openWardrobeModal() {
   let partId = "body";
   let itemBox = null;
   let visibleBox = null;
+  let destinationSelect = null;
+  let takeItemSelect = null;
+  let storeItemSelect = null;
+  const destinationItems = () => {
+    const destination = (STATE.wardrobe.destinations || []).find(x => x.room_id === destinationSelect?.value);
+    return destination ? (destination.items || []) : [];
+  };
+  const renderTransfer = () => {
+    if (!destinationSelect || !takeItemSelect || !storeItemSelect) return;
+    const currentDestinations = STATE.wardrobe.destinations || [];
+    const selectedDestination = destinationSelect.value;
+    destinationSelect.innerHTML = "";
+    for (const destination of currentDestinations) {
+      const option = document.createElement("option");
+      option.value = destination.room_id;
+      option.textContent = destination.name;
+      destinationSelect.appendChild(option);
+    }
+    destinationSelect.value = currentDestinations.some(x => x.room_id === selectedDestination)
+      ? selectedDestination : (currentDestinations[0]?.room_id || "");
+    takeItemSelect.innerHTML = "";
+    for (const item of destinationItems()) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.name;
+      takeItemSelect.appendChild(option);
+    }
+    storeItemSelect.innerHTML = "";
+    for (const item of (STATE.wardrobe.items || []).filter(x => x.state === "carried")) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.name;
+      storeItemSelect.appendChild(option);
+    }
+  };
   const renderItems = () => {
     itemBox.innerHTML = "";
     const actor = (STATE.wardrobe.actors || []).find(x => x.id === actorId);
@@ -991,10 +1026,13 @@ function openWardrobeModal() {
       const button = document.createElement("button");
       button.className = "btn" + (isWorn ? " btn-accent" : "");
       button.style.cssText = "width:100%;text-align:left;white-space:normal;";
-      button.textContent = `${isWorn ? "✓ " : ""}${item.name} [${item.coverage === "C" ? (labels.c || "遮盖性 C") : (labels.n || "非遮盖性 N")}]${isWorn ? " · " + (labels.worn || "当前穿着") : ""}`;
+      const itemState = isWorn ? "worn" : item.state;
+      const stateLabel = itemState === "dropped" ? " · 掉落" : itemState === "carried" ? " · 随身" : "";
+      button.textContent = `${isWorn ? "✓ " : ""}${item.name} [${item.coverage === "C" ? (labels.c || "遮盖性 C") : (labels.n || "非遮盖性 N")}]${isWorn ? " · " + (labels.worn || "当前穿着") : stateLabel}`;
       button.addEventListener("click", async () => {
-        const result = await doAction({ type: "wardrobe_toggle", actor_id: actorId, item_id: item.id });
-        if (result.ok) renderItems();
+        const action = itemState === "worn" ? "remove" : itemState === "dropped" ? "pickup" : "wear";
+        const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action });
+        if (result.ok) { renderItems(); renderTransfer(); }
       });
       itemBox.appendChild(button);
     }
@@ -1014,6 +1052,47 @@ function openWardrobeModal() {
     actorSelect.value = actorId;
     actorSelect.addEventListener("change", () => { actorId = actorSelect.value; renderItems(); });
     body.append(actorLabel, actorSelect);
+
+    const transferLabel = document.createElement("div");
+    transferLabel.className = "field-label";
+    transferLabel.textContent = labels.wardrobe_room || "选择衣柜：";
+    destinationSelect = document.createElement("select");
+    destinationSelect.className = "select";
+    destinationSelect.addEventListener("change", renderTransfer);
+    body.append(transferLabel, destinationSelect);
+    const takeRow = document.createElement("div");
+    takeRow.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
+    takeItemSelect = document.createElement("select");
+    takeItemSelect.className = "select";
+    const takeButton = document.createElement("button");
+    takeButton.className = "btn";
+    takeButton.textContent = labels.take || "从衣柜取出";
+    takeButton.addEventListener("click", async () => {
+      if (!takeItemSelect.value || !destinationSelect.value) return;
+      const result = await doAction({ type: "clothing_action", target_id: "user",
+        item_id: takeItemSelect.value, action: "take",
+        wardrobe_room_id: destinationSelect.value });
+      if (result.ok) { renderTransfer(); renderItems(); }
+    });
+    takeRow.append(takeItemSelect, takeButton);
+    body.appendChild(takeRow);
+    const storeRow = document.createElement("div");
+    storeRow.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
+    storeItemSelect = document.createElement("select");
+    storeItemSelect.className = "select";
+    const storeButton = document.createElement("button");
+    storeButton.className = "btn";
+    storeButton.textContent = labels.store || "放入衣柜";
+    storeButton.addEventListener("click", async () => {
+      if (!storeItemSelect.value || !destinationSelect.value) return;
+      const result = await doAction({ type: "clothing_action", target_id: "user",
+        item_id: storeItemSelect.value, action: "store",
+        wardrobe_room_id: destinationSelect.value });
+      if (result.ok) { renderTransfer(); renderItems(); }
+    });
+    storeRow.append(storeItemSelect, storeButton);
+    body.appendChild(storeRow);
+    renderTransfer();
     const partLabel = document.createElement("div");
     partLabel.className = "field-label";
     partLabel.textContent = labels.part || "选择部位：";
@@ -1152,7 +1231,6 @@ function openSelfClothingModal() {
       target_id: "user",
       item_id: item.id,
       coverage,
-      hand: "right",
     });
     if (result.ok) render();
   };
@@ -1286,7 +1364,15 @@ mapBox.addEventListener("click", (e) => {
       { label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) },
     ]);
   } else if (act === "position") {
-    doAction({ type: "move_position", label: hs.label, hs });
+    const dropped = (STATE && STATE.dropped_clothing || []).filter(x => (x.position || "") === hs.label);
+    const menu = [{ label: `移动到「${hs.label}」`, onClick: () => doAction({ type: "move_position", label: hs.label, hs }) }];
+    for (const item of dropped) {
+      menu.push({ label: `拾起「${item.name || item.id}」`, onClick: async () => {
+        await doAction({ type: "move_position", label: hs.label, hs });
+        await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
+      }});
+    }
+    openMenu(e.clientX, e.clientY, menu);
   } else if (["timer", "contract", "knowledge"].includes(act)) {
     doAction({ type: "open_page", page: act });
   } else if (act === "music") {
@@ -1572,9 +1658,41 @@ async function openActorModal(actorId, actorName) {
     clothingTab.textContent = wardrobeLabels.clothing || "服饰";
     const clothingPage = document.createElement("div");
     clothingPage.style.cssText = "display:none;flex-direction:column;gap:10px;";
+    if (info.same_position && (info.available_clothing || []).length) {
+      const wearRow = document.createElement("div");
+      wearRow.style.cssText = "display:flex;gap:6px;align-items:center;";
+      const clothingSelect = document.createElement("select");
+      clothingSelect.className = "select";
+      for (const item of info.available_clothing) {
+        if (info.outfit && Object.values(info.outfit).some(items => items.some(worn => worn.id === item.id))) continue;
+        const option = document.createElement("option");
+        option.value = item.id; option.textContent = item.name;
+        clothingSelect.appendChild(option);
+      }
+      if (clothingSelect.options.length) {
+        const wearButton = document.createElement("button");
+        wearButton.className = "btn btn-accent";
+        wearButton.textContent = wardrobeLabels.wear || "穿上";
+        wearButton.addEventListener("click", async () => {
+          const result = await doAction({ type: "clothing_action", target_id: actorId,
+            item_id: clothingSelect.value, action: "wear" });
+          if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
+        });
+        wearRow.append(clothingSelect, wearButton);
+        clothingPage.appendChild(wearRow);
+      }
+    }
     const outfit = info.outfit || {};
+    const visibleIds = new Set(info.visible_item_ids || []);
+    const clothingHandAvailable = (side) => {
+      const h = info.hands[side] || {};
+      if (!info.same_position || ["bound", "held"].includes(h.state)) return false;
+      const note = String(h.note || "");
+      return !(h.state === "used" && ["调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜"]
+        .some(prefix => note.startsWith(prefix)));
+    };
     for (const part of (info.wear_parts || [])) {
-      const items = outfit[part.id] || [];
+      const items = (outfit[part.id] || []).filter(item => actorId === "user" || visibleIds.has(item.id));
       if (!items.length) continue;
       const section = document.createElement("div");
       section.className = "field-label";
@@ -1595,11 +1713,13 @@ async function openActorModal(actorId, actorName) {
         hand.style.width = "85px";
         for (const [id, name] of [["left", "左手"], ["right", "右手"]]) {
           const option = document.createElement("option"); option.value = id; option.textContent = name;
-          option.disabled = ["bound", "held"].includes(info.hands[id].state);
+           option.disabled = !clothingHandAvailable(id);
           hand.appendChild(option);
         }
+         const firstHand = ["left", "right"].find(clothingHandAvailable);
+         hand.value = firstHand || "left";
         const submit = async (operation) => {
-          if (hand.selectedOptions[0].disabled) { showToast(wardrobeLabels.hand_unavailable || "这只手当前无法行动。", true); return; }
+           if (!clothingHandAvailable(hand.value)) { showToast(wardrobeLabels.hand_unavailable || "这只手当前无法行动。", true); return; }
           const result = await doAction({ type: "wardrobe_modifier", target_id: actorId, item_id: item.id,
             operation, modifier: input.value.trim(), hand: hand.value });
           if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
@@ -1609,6 +1729,33 @@ async function openActorModal(actorId, actorName) {
           button.addEventListener("click", () => submit(operation)); row.appendChild(button);
         }
         row.prepend(label, input, hand);
+        if (info.same_position) {
+           for (const [coverage, text] of [["C", wardrobeLabels.set_c || "遮盖性 C"], ["N", wardrobeLabels.set_n || "非遮盖性 N"]]) {
+             const coverageButton = document.createElement("button"); coverageButton.className = "btn";
+             coverageButton.textContent = text;
+             coverageButton.disabled = item.coverage === coverage;
+             coverageButton.addEventListener("click", async () => {
+               if (!clothingHandAvailable(hand.value)) { showToast(wardrobeLabels.hand_unavailable || "这只手当前无法行动。", true); return; }
+               const result = await doAction({ type: "wardrobe_coverage", target_id: actorId,
+                 item_id: item.id, coverage, hand: hand.value });
+               if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
+             });
+             row.appendChild(coverageButton);
+           }
+          const wear = document.createElement("button"); wear.className = "btn";
+          wear.textContent = wardrobeLabels.wear || "Wear";
+          wear.addEventListener("click", async () => {
+            const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action: "wear", hand: hand.value });
+            if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
+          });
+          const takeOff = document.createElement("button"); takeOff.className = "btn";
+          takeOff.textContent = wardrobeLabels.take_off || "Take off";
+          takeOff.addEventListener("click", async () => {
+            const result = await doAction({ type: "clothing_action", target_id: actorId, item_id: item.id, action: "remove", hand: hand.value });
+            if (result.ok) { closeModal(); openActorModal(actorId, actorName); }
+          });
+          row.append(wear, takeOff);
+        }
         clothingPage.appendChild(row);
       }
     }
