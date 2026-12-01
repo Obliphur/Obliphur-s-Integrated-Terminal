@@ -15,6 +15,8 @@ from comm.comm_memory import strip_machine_template_blocks
 from comm.comm_realism import (
     anti_repeat_note,
     callback_note,
+    daily_progress_due,
+    daily_progress_note,
     life_arcs_note,
     persona_evolution_note,
     realism_note,
@@ -104,6 +106,16 @@ def main():
     assert len(seen_stages) >= 4, "跨天应持续演进阶段"
     assert life_arcs_note("无生活线模板", "Assistant.txt", d0) == ""
 
+    # 每日进程总结仅晚间触发，按人设/日期稳定抽样，且一天至多一次。
+    eligible_days = [d0 + timedelta(days=i) for i in range(100) if daily_progress_due("Claudia.txt", d0 + timedelta(days=i), 21)]
+    assert 15 <= len(eligible_days) <= 45, f"100天抽样应接近30%，实际 {len(eligible_days)} 天"
+    eligible_day = eligible_days[0]
+    assert not daily_progress_due("Claudia.txt", eligible_day, 17)
+    assert not daily_progress_due("Claudia.txt", eligible_day, 21, eligible_day.isoformat())
+    daily_note = daily_progress_note(tmpl, "Claudia.txt", eligible_day, 21, "", {}, False)
+    assert "[OIT_DAILY_PROGRESS]" in daily_note and "一两句话总结性地提及" in daily_note
+    assert daily_progress_note(tmpl, "Claudia.txt", eligible_day, 21, eligible_day.isoformat(), {}, False) == ""
+
     # 3. 跨周趋势洞察：share_enabled 门控 + 升降判断 + 连续趋势
     cond_days = {}
     # 前7天（day 8..14 ago）：每天 3h 专注, 2h 空闲
@@ -160,20 +172,35 @@ def main():
     # 6. Comm 实例端到端整合检查（使用临时目录，不碰真实数据）
     with tempfile.TemporaryDirectory() as tmp:
         c = Comm(tmp, str(Path(tmp) / "personas"))
-        c.now = lambda: datetime(2026, 11, 24, 21, 0, 0)
+        active_days = iter(eligible_days[:2])
+        current_day = [next(active_days)]
+        c.now = lambda: datetime.combine(current_day[0], datetime.min.time()).replace(hour=21)
         c.user_day_fn = lambda _d: (0, 0)
         c.cfg["mem_live"] = mem_live
         c.cfg["cond_days"] = cond_days
         c.messages = list(rep_msgs)
         note_no_share = c.realism_note()
+        assert "[OIT_DAILY_PROGRESS]" in note_no_share
         assert "[OIT_LIFE_ARC]" in note_no_share
         assert "[OIT_CALLBACK_DUE]" in note_no_share
         assert "[OIT_ANTI_REPEAT:" in note_no_share
         assert "[OIT_WEEKLY_TREND:" not in note_no_share
+        assert c._state_of(c.pid)["life_progress_day"] == current_day[0].isoformat()
+        assert "[OIT_DAILY_PROGRESS]" not in c.realism_note(), "同一天重复请求不再注入长期进程"
 
         c.share["on"] = True
+        current_day[0] = next(active_days)
+        next_cond_days = {}
+        for i in range(8, 15):
+            next_cond_days[(current_day[0] - timedelta(days=i)).isoformat()] = [3 * 3600, 2 * 3600]
+        for idx, i in enumerate(range(7, 0, -1)):
+            next_cond_days[(current_day[0] - timedelta(days=i)).isoformat()] = [(4 + idx * 0.3) * 3600, 3600]
+        next_cond_days[current_day[0].isoformat()] = [int(2.5 * 3600), 1800]
+        c.cfg["cond_days"] = next_cond_days
         note_with_share = c.realism_note()
+        assert "[OIT_DAILY_PROGRESS]" in note_with_share
         assert "[OIT_WEEKLY_TREND:" in note_with_share
+        assert "[OIT_DAILY_PROGRESS]" not in c.realism_note()
 
     # 7. 双端同步核验：Android Kotlin 文件包含对应解析与实现
     kt_rules = (ROOT / "Android version/app/src/main/java/com/obliphur/oit/core/CommRules.kt").read_text(encoding="utf-8")
@@ -181,9 +208,10 @@ def main():
     kt_comm = (ROOT / "Android version/app/src/main/java/com/obliphur/oit/core/Comm.kt").read_text(encoding="utf-8")
     for token in ("fun personaClock(", "fun personaMilestones(", "fun lifeArcSpecs(", "fun lifeArcs(", "fun trend(", "fun callback(", "fun antiRepeat("):
         assert token in kt_rules, f"CommRules.kt 缺少 {token}"
-    for token in ("object CommRealism", "[OIT_PERSONA_EVOLUTION]", "[OIT_LIFE_ARC]", "[OIT_WEEKLY_TREND:", "[OIT_CALLBACK_DUE]", "[OIT_ANTI_REPEAT:"):
+    for token in ("object CommRealism", "dailyProgressNote(", "[OIT_PERSONA_EVOLUTION]", "[OIT_DAILY_PROGRESS]", "[OIT_LIFE_ARC]", "[OIT_WEEKLY_TREND:", "[OIT_CALLBACK_DUE]", "[OIT_ANTI_REPEAT:"):
         assert token in kt_realism, f"CommRealism.kt 缺少 {token}"
     assert "CommRealism.realismNote(" in kt_comm and "persona:clock" in kt_comm and "persona:milestones" in kt_comm
+    assert "lifeProgressDay" in kt_comm and "life_progress:$p" in kt_comm
 
     print("comm_realism_check OK")
 

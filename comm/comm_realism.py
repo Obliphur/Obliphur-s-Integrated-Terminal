@@ -5,7 +5,7 @@
 """
 
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import re
 import zlib
 
@@ -187,6 +187,39 @@ def life_arcs_note(text: str, owner_name: str, today: date) -> str:
         mark = "★今日焦点 " if idx == focus_idx else ""
         lines.append(f"- {mark}{arc_id}(第{pos + 1}/{span}天): {stage_text}{transition}")
     return "\n".join(lines)
+
+
+def daily_progress_due(owner_name: str, today: date, hour: int, last_day: str = "") -> bool:
+    """每天晚间按人设与日期稳定抽样一次，避免多轮请求重复触发。"""
+    if hour < 18 or last_day == today.isoformat():
+        return False
+    owner = str(owner_name or "").strip().lower()
+    return _crc32(f"{owner}:{today.isoformat()}:daily_progress") % 100 < 30
+
+
+def daily_progress_note(
+    text: str,
+    owner_name: str,
+    today: date,
+    hour: int,
+    last_day: str,
+    cond_days: dict,
+    share_enabled: bool,
+) -> str:
+    if not daily_progress_due(owner_name, today, hour, last_day):
+        return ""
+    blocks = [
+        life_arcs_note(text, owner_name, today),
+        weekly_trend_note(text, cond_days, today, share_enabled),
+    ]
+    blocks = [block for block in blocks if block]
+    if not blocks:
+        return ""
+    return (
+        "[OIT_DAILY_PROGRESS] 今日唯一一次长期进程提及机会：若当前话题自然合适，用一两句话总结性地提及；"
+        "不要逐项汇报，不要为此强行转移话题，今天之后也不要重复提及。\n"
+        + "\n".join(blocks)
+    )
 
 
 def weekly_trend_note(text: str, cond_days: dict, today: date, share_enabled: bool) -> str:
@@ -401,12 +434,14 @@ def realism_note(
     mem_live: str,
     cond_days: dict,
     share_enabled: bool,
+    now: datetime = None,
+    life_progress_day: str = "",
 ) -> str:
     """拼装拟真增强与动态时间线的紧凑动态块；未命中或未声明模板时返回空字符串。"""
+    current_time = now or datetime.combine(today, datetime.min.time())
     blocks = [
         persona_evolution_note(persona_text, today),
-        life_arcs_note(persona_text, owner_name, today),
-        weekly_trend_note(persona_text, cond_days, today, share_enabled),
+        daily_progress_note(persona_text, owner_name, today, current_time.hour, life_progress_day, cond_days, share_enabled),
         callback_note(persona_text, mem_live, today),
         anti_repeat_note(persona_text, messages),
     ]

@@ -670,6 +670,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             doc[f"mute:{pid}"] = self.is_muted(pid)
         for pid in self.chat_pids():
             st = self._state_of(pid)
+            if st.get("life_progress_day"):
+                doc[f"life_progress:{pid}"] = st["life_progress_day"]
             d = interaction_norm(st.get("interaction"))
             if d["ts"]:
                 doc[f"interaction:{pid}"] = dict(d, clear=st["clear_ts"])
@@ -782,6 +784,18 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 if merged != current:
                     merged["ts"] = max(merged["ts"], st["clear_ts"] + 1)
                     st["interaction"] = merged
+                    touched[rest][1] = True
+                continue
+            if kind == "life_progress" and isinstance(val, str):
+                try:
+                    day = datetime.strptime(val, "%Y-%m-%d").date().isoformat()
+                except ValueError:
+                    continue
+                if day != val:
+                    continue
+                st = st_of(rest)[0]
+                if day > str(st.get("life_progress_day") or ""):
+                    st["life_progress_day"] = day
                     touched[rest][1] = True
                 continue
             if kind == "subagent" and isinstance(val, dict):

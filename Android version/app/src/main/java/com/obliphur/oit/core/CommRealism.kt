@@ -360,6 +360,27 @@ object CommRealism {
         return "[OIT_ANTI_REPEAT: 近期高频表达(请换用其他说法，避免复读): $bodyText$forbidPart]"
     }
 
+    private fun dailyProgressNote(
+        text: String,
+        ownerName: String,
+        today: LocalDate,
+        hour: Int,
+        lastDay: String,
+        condDays: Map<String, Pair<Long, Long>>,
+        shareEnabled: Boolean
+    ): String {
+        if (hour < 18 || lastDay == today.toString()) return ""
+        val owner = ownerName.trim().lowercase(Locale.ROOT)
+        if (crc32("$owner:$today:daily_progress") % 100L >= 30L) return ""
+        val blocks = listOf(
+            lifeArcsNote(text, ownerName, today),
+            weeklyTrendNote(text, condDays, today, shareEnabled)
+        ).filter { it.isNotEmpty() }
+        if (blocks.isEmpty()) return ""
+        return "[OIT_DAILY_PROGRESS] 今日唯一一次长期进程提及机会：若当前话题自然合适，用一两句话总结性地提及；" +
+            "不要逐项汇报，不要为此强行转移话题，今天之后也不要重复提及。\n" + blocks.joinToString("\n")
+    }
+
     fun realismNote(
         personaText: String,
         ownerName: String,
@@ -367,11 +388,12 @@ object CommRealism {
         aiTexts: List<String>,
         memLive: String,
         condDays: Map<String, Pair<Long, Long>>,
-        shareEnabled: Boolean
+        shareEnabled: Boolean,
+        hour: Int = 0,
+        lifeProgressDay: String = ""
     ): String = listOf(
         personaEvolutionNote(personaText, today),
-        lifeArcsNote(personaText, ownerName, today),
-        weeklyTrendNote(personaText, condDays, today, shareEnabled),
+        dailyProgressNote(personaText, ownerName, today, hour, lifeProgressDay, condDays, shareEnabled),
         callbackNote(personaText, memLive, today),
         antiRepeatNote(personaText, aiTexts)
     ).filter { it.isNotEmpty() }.joinToString("\n")

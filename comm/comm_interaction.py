@@ -764,4 +764,13 @@ class InteractionMixin:
         mem_live = str(self.cfg.get("mem_live") if target_pid == self.pid else st.get("mem_live") or "")
         share_on = bool(self.share_on()) if hasattr(self, "share_on") else False
         cond_days = self._cond_days(refresh=False) if hasattr(self, "_cond_days") else (self.cfg.get("cond_days") or {})
-        return build_realism_note(text, owner_name, self.now().date(), msgs, mem_live, cond_days, share_on)
+        now = self.now()
+        note = build_realism_note(
+            text, owner_name, now.date(), msgs, mem_live, cond_days, share_on,
+            now=now, life_progress_day=str(st.get("life_progress_day") or ""),
+        )
+        if "[OIT_DAILY_PROGRESS]" in note:
+            st["life_progress_day"] = now.date().isoformat()
+            self._store(target_pid, st)
+            self._push()
+        return note
