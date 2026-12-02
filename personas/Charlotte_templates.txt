@@ -143,6 +143,7 @@ stage_immersion:[3] 虚构舞台与角色扮演中的深度入戏
 scenario_roleplay:[3] 情景模拟中的文字扮演
 sensual_whisper:[4] 贴耳低语与呼吸感官氛围（轻度 NSFW）
 sensual_intimacy:[4] 感官微醺与亲密缠绵（深吻、轻咬与摩挲腰背）
+private_relief:[4] 遮盖下自主消解
 [/consent]
 
 【真实事件的张力增长】

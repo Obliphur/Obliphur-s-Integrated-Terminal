@@ -145,10 +145,10 @@ class PagesMixin:
             self._log_window(f"ERROR    joint_hp {type(e).__name__}: {e}")
 
     def _show_persona_change(self, change: dict):
-        """人设文件被手动改过: 确认是否清空对应的聊天数据, 或者还原文件."""
+        """确认保留人设修改或还原文件。"""
         try:
             name = change["name"]
-            msg = tr("{name},修改人设会清除聊天数据,你确定吗?", name=self.dm.username or "")
+            msg = tr("保留人设修改？新内容将在下一轮对话生效。")
             if comm_mod.persona_title(name).casefold().split("_")[0] == "claudia":
                 msg = tr("主管{name},我希望你尊重对方的人格.", name=self.dm.username or "") + "\n" + msg
             toast.notice(tr("人设文件被修改"), msg, [

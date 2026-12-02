@@ -2107,8 +2107,8 @@ def _selftest():
     with open(pfile, "a", encoding="utf-8") as f:
         f.write("再改一次")
     assert ch.check_persona_changes()
-    ch.resolve_persona_change("改我.txt", True)            # 确定: 清空聊天
-    assert ch.visible() == [], "改人设后确认: 对应聊天清空"
+    ch.resolve_persona_change("改我.txt", True)
+    assert len(ch.visible()) == 2 and "再改一次" in persona_system(folder, "改我.txt")
     ch.flush()
 
     # ---- Claudia 默认人设: 升级链里有上一版 (没改过的自动换) ----
@@ -3634,7 +3634,7 @@ def _selftest():
     wait(cr)
     info_call = calls[n0 + 1][1][-1]["content"]
     assert "你自己的 OIT 数据" in info_call and "【整点记录·今天】" in info_call and "<HH>" not in info_call and "格式模板" not in info_call, info_call
-    # 改日程文件 → 弹"修改人设"; 聊天清的是它的人设
+    # 改日程文件 → 弹"修改人设"
     cr.check_persona_changes()
     template_path = os.path.join(rt_personas, "Claudia_templates.txt")
     write_file(template_path, read_file(template_path) + "\n")

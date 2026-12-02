@@ -293,20 +293,22 @@ def interaction_valence_add(d, events, burst_rate, now_ms, sleep=False):
         d["valence"] = interaction_valence(d["valence"] + max(-40, min(40, total)))
 
 
-def burst_consent_status_fields(d, consent_rules):
+def burst_consent_status_fields(d, consent_items):
     """返回声明项目的同意状态；未主动勾选的项目按未同意处理。"""
-    if not consent_rules:
-        return "", ""
+    if not consent_items:
+        return ", CONSENT={}", "当前同意项目及内容级别（以本轮清单为准）：无\n"
     states = d.get("burst_consent") or {}
-    pairs = ", ".join(f"{cid}:{'YES' if states.get(cid) else 'NO'}" for cid in consent_rules)
+    pairs = ", ".join(f"{cid}:{'YES' if states.get(cid) else 'NO'}" for cid in consent_items)
+    current = "，".join(f"{key}:[{level}] {label}" for key, (level, label) in consent_items.items())
     note = (
+        "当前同意项目及内容级别（以本轮清单为准）：" + current + "\n"
         "同意声明：CONSENT 中的 YES 表示用户希望你依据当前人设实施对应内容，而不只是允许；"
         "NO 表示未获同意，严禁使用、试探或绕过；YES 仍须遵守人设、关系条件与其他边界，且可随时撤回。"
     )
     return f", CONSENT={{{pairs}}}", note
 
 
-def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=False, scenario_cfg=None, user_adult=False, consent_rules=None):
+def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=False, scenario_cfg=None, user_adult=False, consent_items=None):
     d = interaction_norm(d)
     special = special or bool(d["burst_until"])
     mode = "软件聊天"
@@ -314,7 +316,7 @@ def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=Fa
     stage = "0-50" if effective < config.COMM_TENSION_LOW else "50-90" if effective <= config.COMM_TENSION_CAP else "90+"
     rules = rules or {}
     burst_rules = burst_rules or {"burst_rate": 1.0}
-    consent_tag, consent_note = burst_consent_status_fields(d, consent_rules)
+    consent_tag, consent_note = burst_consent_status_fields(d, consent_items)
     return (f"[OIT_STATUS: MODE={mode}, USER_ADULT={'YES' if user_adult else 'UNKNOWN'}, TENSION={d['tension']}, EFFECTIVE_STAGE={stage}, "
             f"VALENCE={d['valence']}, INITIAL_VALENCE={interaction_valence_baseline(d)}, OFFENSE_COUNT={len(offenses_active(d))}, VALENCE_RISE_RATE={offenses_rate(d):g}, BURST={'YES' if d['burst_until'] else 'NO'}, PERIOD={'特殊空闲' if special else '日常'}, SHAME_AFTERMATH={'YES' if d['shame_turns'] else 'NO'}{consent_tag}]\n"
             + (tr("当前人设未声明[valence]条件，不进行效价判断，现有效价仅向平衡点回归。") if not rules else
@@ -736,7 +738,7 @@ class InteractionMixin:
         sleep = is_claudia(owner_name) and bool(status) and status.get("kind") == "sleep"
         return interaction_prompt(
             d, total, self._interaction_special(status), valence_rules(text), valence_burst_rules(text),
-            sleep, scenario_rules(text), user_adult=self.user_adult(), consent_rules=burst_consent_rules(text),
+            sleep, scenario_rules(text), user_adult=self.user_adult(), consent_items=burst_consent_items(text),
         )
 
     def room_interaction_note(self, pid=None):

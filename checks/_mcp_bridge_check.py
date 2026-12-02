@@ -35,6 +35,40 @@ def _http_json(port: int, token: str, path: str, body=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _check_persona_context_update(port, bridge, chat, personas_dir):
+    persona_path = os.path.join(personas_dir, "ContextTest.txt")
+    template_path = os.path.join(personas_dir, "ContextTest_templates.txt")
+    with open(persona_path, "w", encoding="utf-8") as fh:
+        fh.write("你是测试角色。")
+    with open(template_path, "w", encoding="utf-8") as fh:
+        fh.write("[consent]\ncomfort:[3] 测试规范\n[/consent]\n")
+    conversation = "conv-persona-context"
+    bound = _http_json(port, bridge.token, "/session/bind", {
+        "conversation_id": conversation, "persona_name": "ContextTest", "host": "antigravity",
+    })
+    assert bound["ok"]
+    path = f"/turn/context?conversation_id={conversation}&delta=1"
+    before = _http_json(port, bridge.token, path)["system_message"]
+    assert "你是测试角色。" in before and "comfort:[3] 测试规范" in before
+    chat._add("me", "这条消息应保留。")
+    history_before = list(chat.messages)
+    with open(persona_path, "w", encoding="utf-8") as fh:
+        fh.write("你是更新后的测试角色。")
+    with open(template_path, "w", encoding="utf-8") as fh:
+        fh.write("[consent]\ncomfort:[4] 新测试规范\n[/consent]\n")
+    updated = _http_json(port, bridge.token, path)
+    assert "你是更新后的测试角色。" in updated["system_message"]
+    assert "comfort:[4] 新测试规范" in updated["system_message"]
+    assert not updated["trigger"] and chat.messages == history_before
+    unchanged = _http_json(port, bridge.token, path)["system_message"]
+    assert "你是更新后的测试角色。" not in unchanged
+    assert "comfort:[4] 新测试规范" not in unchanged
+    with open(template_path, "w", encoding="utf-8") as fh:
+        fh.write("[consent]\n[/consent]\n")
+    removed = _http_json(port, bridge.token, path)["system_message"]
+    assert "CONSENT={}" in removed and "comfort:" not in removed
+
+
 def main():
     with open(os.path.join(ROOT, "defaults", "comm_tools.json"), encoding="utf-8") as fh:
         desktop_tools = json.load(fh)
@@ -509,18 +543,18 @@ def main():
             st_awake = _http_json(port, bridge.token, f"/ui/state?cursor={cursor_before_sleep}")
             assert [m["text"] for m in st_awake["messages"][-2:]] == ["早安,睡醒了吗?", "昨晚休息得怎么样?"]
             assert all(m["at"].startswith("2026-11-25T06:30:") for m in st_awake["messages"][-2:])
-            assert st_awake["toolbar"]["burst_consent_available"] is True and len(st_awake["burst_consent_items"]) == 9
+            assert st_awake["toolbar"]["burst_consent_available"] is True and len(st_awake["burst_consent_items"]) == 10
             assert sum(1 for it in st_awake["burst_consent_items"] if it.get("level") == 3) == 7
-            assert sum(1 for it in st_awake["burst_consent_items"] if it.get("level") == 4) == 2
+            assert sum(1 for it in st_awake["burst_consent_items"] if it.get("level") == 4) == 3
             c.set_cfg(persona="Charlotte.txt")
             st_charlotte = _http_json(port, bridge.token, "/ui/state", None)
-            assert st_charlotte["toolbar"]["burst_consent_available"] is True and len(st_charlotte["burst_consent_items"]) == 7
+            assert st_charlotte["toolbar"]["burst_consent_available"] is True and len(st_charlotte["burst_consent_items"]) == 8
             assert sum(1 for it in st_charlotte["burst_consent_items"] if it.get("level") == 3) == 5
-            assert sum(1 for it in st_charlotte["burst_consent_items"] if it.get("level") == 4) == 2
+            assert sum(1 for it in st_charlotte["burst_consent_items"] if it.get("level") == 4) == 3
             c.set_cfg(persona="Gemina.txt")
             st_gemina = _http_json(port, bridge.token, "/ui/state", None)
-            assert st_gemina["toolbar"]["burst_consent_available"] is True and len(st_gemina["burst_consent_items"]) == 1
-            assert st_gemina["burst_consent_items"][0]["id"] == "private_contact" and st_gemina["burst_consent_items"][0]["level"] == 4.5
+            assert st_gemina["toolbar"]["burst_consent_available"] is True and len(st_gemina["burst_consent_items"]) == 2
+            assert {it["id"] for it in st_gemina["burst_consent_items"]} == {"private_relief", "sensual_intimacy"}
             # 切到无同意声明的人设时，toolbar["burst_consent_available"] 必须为 False。
             c.set_cfg(persona="Assistant.txt")
             st_no_consent = _http_json(port, bridge.token, "/ui/state", None)
@@ -1189,7 +1223,7 @@ def main():
         claudia_consent = burst_consent_rules(claudia_tpl)
         claudia_items = burst_consent_items(claudia_tpl)
         assert (
-            len(claudia_consent) == 9
+            len(claudia_consent) == 10
             and "intimate_shelter" in claudia_consent
             and "restraint_actions" in claudia_consent
             and "unequal_dynamics" in claudia_consent
@@ -1197,13 +1231,14 @@ def main():
             and claudia_items["sensual_whisper"][0] == 4
             and claudia_items["sensual_intimacy"][0] == 4
             and claudia_items["intimate_shelter"][0] == 3
+            and claudia_items["private_relief"][0] == 4
         )
         with open(os.path.join(personas_dir, "Charlotte_templates.txt"), encoding="utf-8") as _f:
             charlotte_items = burst_consent_items(_f.read())
-        assert len(charlotte_items) == 7 and charlotte_items["sensual_whisper"][0] == 4 and charlotte_items["sensual_intimacy"][0] == 4
+        assert len(charlotte_items) == 8 and charlotte_items["sensual_whisper"][0] == 4 and charlotte_items["sensual_intimacy"][0] == 4 and charlotte_items["private_relief"][0] == 4
         with open(os.path.join(personas_dir, "Gemina_templates.txt"), encoding="utf-8") as _f:
             gemina_items = burst_consent_items(_f.read())
-        assert gemina_items == {"private_contact": (4.5, "隐私部位接触")}
+        assert set(gemina_items) == {"private_relief", "sensual_intimacy"} and all(level == 4 for level, _label in gemina_items.values())
         assert burst_consent_items("[consent]\nnew_item:默认三级\n[/consent]") == {"new_item": (3, "默认三级")}
         assert burst_consent_items("[burst:consent]\nlegacy_item:默认三级\n[/burst:consent]") == {"legacy_item": (3, "默认三级")}
         fake_prof = {"provider": "openai", "protocol": "openai", "api_key": "sk-test", "base_url": "https://api.example.com/v1", "model": "gpt-4o"}
@@ -1268,6 +1303,10 @@ def main():
         finally:
             root.destroy()
 
+        bridge = OitMcpBridge(c, tmp, open_native_dialog=lambda kind, p: opened.append((kind, p)) or {"ok": True})
+        c.mcp_bridge = bridge
+        port = bridge.start()
+        _check_persona_context_update(port, bridge, c, personas_dir)
         print("MCP BRIDGE & SERVER CHECK OK")
     finally:
         config.AI_CHAT_TAKEOVER = old_takeover

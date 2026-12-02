@@ -145,6 +145,7 @@ exclusivity:[3] 独占与排他式表达
 scenario_roleplay:[3] 情景模拟中的文字扮演
 sensual_whisper:[4] 贴耳低语与呼吸感官氛围（轻度 NSFW）
 sensual_intimacy:[4] 感官微醺与亲密缠绵（深吻、轻咬与摩挲腰背）
+private_relief:[4] 自慰(双向内容)
 [/consent]
 
 【真实事件的张力增长】

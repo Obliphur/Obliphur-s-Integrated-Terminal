@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PreInvocation Hook: on invocationNum == 1, inject compact OIT dynamic state and expand pending_trigger."""
+"""在每轮首次调用时注入变化的人设、内容规范和动态状态。"""
 
 from hook_common import bridge_get, read_stdin_json, write_stdout_json
 

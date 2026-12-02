@@ -133,7 +133,7 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
     )
     from comm.comm_persona import read_persona_rules
     from comm.comm_rules import (
-        tension_rules, tension_relationship_rules, valence_rules, valence_burst_rules, burst_consent_rules,
+        tension_rules, tension_relationship_rules, valence_rules, valence_burst_rules, burst_consent_items,
     )
 
     d = comm_obj._interaction_prepare(pid, status)
@@ -145,7 +145,7 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
     stage = "0-50" if effective < config.COMM_TENSION_LOW else "50-90" if effective <= config.COMM_TENSION_CAP else "90+"
 
     persona_text = read_persona_rules(comm_obj.personas, comm_obj.persona_name())
-    consent_tag, consent_note = burst_consent_status_fields(d, burst_consent_rules(persona_text))
+    consent_tag, consent_note = burst_consent_status_fields(d, burst_consent_items(persona_text))
 
     user_adult = bool(comm_obj.user_adult()) if hasattr(comm_obj, "user_adult") else bool(comm_obj.cfg.get("user_adult"))
     status_line = (
@@ -155,9 +155,7 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
         f"BURST={'YES' if d['burst_until'] else 'NO'}, PERIOD={'特殊空闲' if eff_special else '日常'}, "
         f"SHAME_AFTERMATH={'YES' if d['shame_turns'] else 'NO'}{consent_tag}]"
     )
-    lines = [status_line]
-    if consent_note:
-        lines.append(consent_note)
+    lines = [status_line, consent_note.strip()]
     lines.append("规则: 聊天与情景模式均禁动作描写；动作互动转小屋，调用 oit_room_action；衣物穿脱、拾取和放下使用 clothing，衣柜换装使用 wardrobe；TENSION只在小屋动作中体现。勿透露机制。")
     if d["burst_until"]:
         lines.append("爆发中: 持续至当前特殊空闲结束（结束后自动降为20并进2轮冷静期）。")
@@ -173,7 +171,6 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
     if not candidates:
         return lines
 
-    persona_text = read_persona_rules(comm_obj.personas, comm_obj.persona_name())
     rules = tension_rules(persona_text)
     rel_rules = tension_relationship_rules(persona_text)
     is_related = bool(comm_obj.related()) if hasattr(comm_obj, "related") else False
@@ -1127,16 +1124,19 @@ class OitMcpBridge:
             }
         return self._call_main(work)
 
-    def _persona_bootstrap_payload(self) -> dict:
+    def _current_persona_prompt(self) -> str:
         name = self.comm.persona_name() if hasattr(self.comm, "persona_name") else ""
-        pid = getattr(self.comm, "pid", "")
-        system = ""
         if name and hasattr(self.comm, "personas"):
             from comm.comm_persona import persona_system
             try:
-                system = persona_system(self.comm.personas, name, False)
+                return persona_system(self.comm.personas, name, False)
             except Exception:
-                system = ""
+                pass
+        return ""
+
+    def _persona_bootstrap_payload(self) -> dict:
+        pid = getattr(self.comm, "pid", "")
+        system = self._current_persona_prompt()
         mem = self.comm.memory_block_of(self.comm.cfg) if hasattr(self.comm, "memory_block_of") else ""
         recent = _recent_history_block(self.comm)
         return {
@@ -1147,8 +1147,7 @@ class OitMcpBridge:
             "recent_history": recent,
         }
 
-    def _persona_bootstrap_text(self) -> str:
-        info = self._persona_bootstrap_payload()
+    def _persona_bootstrap_text(self, info: dict) -> str:
         parts = []
         if info.get("system_prompt"):
             parts.append(str(info["system_prompt"]))
@@ -1243,6 +1242,9 @@ class OitMcpBridge:
                 wd = ""
             head = f"[OIT动态状态] {now:%Y-%m-%d} {wd} {now:%H:%M} | {_display_persona_name(self.comm)}".replace("  ", " ")
             lines = []
+            use_delta = bool(delta and consume and cid and not turn)
+            prev_delta = dict(self._delta_state.get(cid) or {}) if use_delta else {}
+            cur_delta = {}
             # 无状态单轮模式（turn_id）：每轮始终下发完整人设、记忆卡、用户背景、联合行动说明与 OIT 完整近期历史（单一真相源）
             if turn:
                 info = self._persona_bootstrap_payload()
@@ -1262,23 +1264,28 @@ class OitMcpBridge:
                         "近期完整对话记录（来自 OIT，包含桌面端、手机端与系统事件，按时间顺序；请以此作为唯一对话上下文，绝不编造未发生的对话）:\n"
                         + str(info["recent_history"])
                     )
-            else:
+            elif (delta or bootstrap) and cid and self.is_bound_conversation(cid):
                 # 兼容旧版绑定会话：尚未注入人设时在 delta/bootstrap 中一次性补齐
-                need_bootstrap = bool(
-                    (delta or bootstrap) and cid and self.is_bound_conversation(cid)
-                    and cid not in self._bootstrapped_cids
-                )
+                need_bootstrap = cid not in self._bootstrapped_cids
                 if need_bootstrap:
-                    boot_txt = self._persona_bootstrap_text()
+                    info = self._persona_bootstrap_payload()
+                    cur_delta["persona_context"] = info["system_prompt"]
+                    boot_txt = self._persona_bootstrap_text(info)
                     if boot_txt:
                         lines.append(boot_txt)
                     if consume:
                         with self._lock:
                             self._bootstrapped_cids.add(cid)
 
-            use_delta = bool(delta and consume and cid and not turn)
-            prev_delta = dict(self._delta_state.get(cid) or {}) if use_delta else {}
-            cur_delta = {}
+                else:
+                    persona_context = self._current_persona_prompt()
+                    cur_delta["persona_context"] = persona_context
+                    if prev_delta.get("persona_context") != persona_context:
+                        lines.append(
+                            "[OIT上下文更新：人设提示词]\n"
+                            "后续回复以此完整版本为准，覆盖先前的人设提示词。\n"
+                            + (persona_context or "当前无人设提示词。")
+                        )
 
             lines.append(head)
             sched_line = _compact_schedule_line(self.comm, now, status)
@@ -1463,7 +1470,7 @@ class OitMcpBridge:
             if turn_id:
                 lines.append(f"[OIT单轮提交] 回复时请调用 oit_reply(turn_id={turn_id!r}, bubbles=[...])，完成后仅输出 ✓ 结束。")
 
-            if consume and cid and not turn:
+            if use_delta or (bootstrap and consume and cid and not turn):
                 with self._lock:
                     self._delta_state[cid] = cur_delta
 

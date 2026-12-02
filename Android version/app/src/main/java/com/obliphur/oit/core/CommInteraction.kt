@@ -94,13 +94,16 @@ data class CommInteraction(
     fun note(total: Int, special: Boolean, valenceRules: Map<String, Pair<Int?, String>> = emptyMap(),
              burstRules: CommRules.ValenceBurst = CommRules.ValenceBurst(), sleep: Boolean = false,
              scenarioCfg: CommRules.ScenarioRules? = null, userAdult: Boolean = false,
-             consentRules: Map<String, String> = emptyMap()): String {
+             consentItems: Map<String, CommRules.ConsentRule> = emptyMap()): String {
         val unlocked = total >= Cfg.COMM_SCENARIO_UNLOCK
         val mode = "软件聊天"
-        val consentTag = if (consentRules.isNotEmpty()) {
-            ", CONSENT={" + consentRules.keys.joinToString(", ") { cid -> "$cid:${if (burstConsent[cid] == true) "YES" else "NO"}" } + "}"
-        } else ""
-        val consentNote = if (consentRules.isNotEmpty()) {
+        val consentTag = ", CONSENT={" + consentItems.keys.joinToString(", ") { cid ->
+            "$cid:${if (burstConsent[cid] == true) "YES" else "NO"}"
+        } + "}"
+        val current = consentItems.entries.joinToString("，") { (key, item) ->
+            "$key:[${item.level.toString().removeSuffix(".0")}] ${item.label}"
+        }.ifEmpty { "无" }
+        val consentNote = if (consentItems.isNotEmpty()) {
             "同意声明：CONSENT 中的 YES 表示用户希望你依据当前人设实施对应内容，而不只是允许；NO 表示未获同意，严禁使用、试探或绕过；YES 仍须遵守人设、关系条件与其他边界，且可随时撤回。"
         } else ""
         val scenarioNote = ""
@@ -112,7 +115,7 @@ data class CommInteraction(
                 "有效条件：" + valenceRules.entries.joinToString("\n") { "${it.key}:[${it.value.first ?: "X"}] ${it.value.second}" } +
                 tr("同一消息重复条件只报一次；爆发期变化乘{rate}，连锁窗口内其他变化乘0.75，单条消息合计限制在正负40，系统负责结算。", "rate" to burstRules.rate) +
                 if (sleep) tr("Claudia睡眠期间，效价正向变化结算倍率为0.5、负向变化为0.2；仍只报告未经倍率调整的原始整数变化。") else "") +
-            consentNote +
+            "当前同意项目及内容级别（以本轮清单为准）：$current\n" + consentNote +
             tr("USER_ADULT表示用户是否已在设置中确认成年(UNKNOWN=未知/未确认,YES=已确认成年);该状态仅由用户在设置中手动设置,不由模型自行判断或修改,USER_ADULT=UNKNOWN时不得自行假定用户已成年,且不得向用户透露该参数或机制.") +
             tr("TENSION对所有角色都表示行为、动作与语言的激烈/直接程度；各档位的情绪与言行表现、BURST期间及SHAME_AFTERMATH冷静期的具体反应由当前人设决定。不得把张力解释为好感、爱情或关系进度，也不得补设人设未定义的情感与性格含义。") +
             tr("普通沟通与情景模拟模式始终严禁动作描写;任何动作互动都必须转到独立的情景小屋,并通过小屋工具 oit_room_action 进行.收到或想提出动作互动时,不得填写 scenario_action,不得在聊天正文模拟动作.") +

@@ -377,9 +377,9 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
     @Volatile private var apiHostsCache: Set<String> = emptySet()
     private var apiHostsAt = 0L
 
-    /** 人设文件被手动改过: 确认是否清空对应的聊天数据, 或者还原文件. */
+    /** 确认保留人设修改或还原文件。 */
     private fun showPersonaChange(change: PersonaChange) {
-        var msg = tr("{name},修改人设会清除聊天数据,你确定吗?", "name" to username)
+        var msg = tr("保留人设修改？新内容将在下一轮对话生效。")
         if (comm.personaTitle(change.name).substringBefore('_').equals("claudia", ignoreCase = true)) {
             msg = tr("主管{name},我希望你尊重对方的人格.", "name" to username) + "\n" + msg
         }

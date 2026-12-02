@@ -1136,7 +1136,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         n = self.cfg.get("persona") or ""
         return n if n in list_personas(self.personas) else ""
 
-    # ---- 人设文件被手动修改: 先备份, 用户确认后清掉对应聊天 ----
+    # ---- 人设文件被手动修改 ----
     def _persona_backup_path(self, name: str) -> str:
         return os.path.join(self._persona_backup_dir, name)
 
@@ -1202,7 +1202,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         return None
 
     def resolve_persona_change(self, name: str, accept: bool):
-        """accept=True: 确定, 清空这个人设的聊天; False: 还原文件, 聊天保留."""
+        """确认更新或还原人设文件，保留聊天历史。"""
         old = None
         try:
             old = read_file(self._persona_backup_path(name))
@@ -1213,28 +1213,14 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             if cur is not None:
                 migrate_file(os.path.join(self.personas, name))
                 self._backup_persona_file(name)
-            self._clear_persona_chat(name)
         elif old is not None:
             self._write_persona_raw(name, old)
-            self._seg_sig = None
-            if self.persona_name() in (name, base_persona_of(self.personas, name)):
-                self.reload_schedule("还原人设")
+        if self.persona_name() in (name, base_persona_of(self.personas, name)):
+            self.reload_schedule("更新人设" if accept else "还原人设")
         self._persona_pending = None
         self._persona_sig.pop(name, None)
         self._changed()
-
-    def _clear_persona_chat(self, name: str):
-        if is_companion_name(self.personas, name):               # 改的是配套文件: 清的是它的人设的聊天
-            name = base_persona_of(self.personas, name) or name
-        self.voice.clear(name)
-        pid = pid_of(name)
-        if not pid:
-            return
-        if pid == self.pid:
-            self.clear()
-        else:
-            self._store(pid, {"messages": [], "clear_ts": self._ms(), "retry": {}, "pro_key": ""})
-            self._others.pop(pid, None)
+        if accept or old is not None:
             self._push()
 
     def _upgrade_assistant_prompt(self):
@@ -1356,7 +1342,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
 
     def _migrate_claudia(self):
         """第一次带上这个检查的版本: 没改过的 Claudia 换成当前内置版本; 认不出来的 (用户改过) 留着,
-        备份写成当前内置版本, 之后 check_persona_changes 会弹"修改人设会清除聊天数据"."""
+        备份写成当前内置版本，之后 check_persona_changes 会弹出修改确认。"""
         if self.cfg.get("claudia_migrated"):
             return
         if os.path.isfile(self._claudia_path()) and not self.cfg.get("claudia_modified"):

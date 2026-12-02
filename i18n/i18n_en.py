@@ -950,7 +950,7 @@ EN = {
     # ---- 沟通: Claudia 人设文件被手动修改 ----
     "人设文件被修改": "Persona file modified",
     "主管{name},我希望你尊重对方的人格.": "Director {name}, I hope you respect their personality.",
-    "{name},修改人设会清除聊天数据,你确定吗?": "{name}, editing a persona will clear its chat data. Are you sure?",
+    "保留人设修改？新内容将在下一轮对话生效。": "Keep the persona changes? They apply on the next conversation turn.",
     "还原文件": "Restore file",
     "还原人设文件": "Restore persona file",
     "继续": "Continue",
