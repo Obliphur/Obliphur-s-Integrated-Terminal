@@ -2445,16 +2445,19 @@ class RoomPage(tk.Frame):
                 reply = fn(profile, system, msgs, max_tokens=1200, temperature=0.85, timeout=90.0)
                 parsed = parse_actor_reply(reply, set(occ_ids), set(self.store.rooms.keys()), default_target="user")
                 self.after(0, lambda: self._finish_actor_reply(
-                    room_id, actor_id, parsed, "", summon=summon, generation=generation))
+                    room_id, actor_id, parsed, "", summon=summon, generation=generation,
+                    user_observed=trigger_reason == "user"))
             except Exception as exc:
                 self.after(0, lambda e=exc: self._finish_actor_reply(
-                    room_id, actor_id, None, str(e), summon=summon, generation=generation))
+                    room_id, actor_id, None, str(e), summon=summon, generation=generation,
+                    user_observed=trigger_reason == "user"))
 
         threading.Thread(target=work, daemon=True, name=f"oit-room-{actor_id}").start()
         return True
 
     def _finish_actor_reply(self, room_id: str, actor_id: str, parsed: dict | None, err: str,
-                            summon: bool = False, generation: int | None = None):
+                            summon: bool = False, generation: int | None = None,
+                            user_observed: bool = False):
         if (self._actor_request_generation.get(actor_id) == generation
                 and (generation is not None or actor_id in self._busy_actors)):
             self._actor_request_generation.pop(actor_id, None)
@@ -2577,7 +2580,8 @@ class RoomPage(tk.Frame):
             listeners = self.store.listeners_for_volume(room_id, actor_id, vol)
             self.store.append_log(room_id, actor_id, actor_name, listeners,
                                   "say" if combined else "action", combined,
-                                  actions=acts, volume=vol, pos=self.store.position_of(actor_id))
+                                  actions=acts, volume=vol, pos=self.store.position_of(actor_id),
+                                  observers=["user"] if user_observed else None)
             apply_room_vt(self.comm, actor_id, acts)
 
         # 6. 自主移动 / 拜访其他房间（bring_user=True 或牵手时可把用户一起带出去）

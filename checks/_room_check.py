@@ -151,10 +151,13 @@ def main():
         journal.append_log("my_home", "user", "你", ["all"], "say", "我的房间日记")
         journal.enter_room("user", "lounge", "你", force=True)
         journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "亲历的客厅对话")
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "直接互动的延迟回复",
+                           observers=["user"])
         journal.enter_room("user", "my_home", "你", force=True)
         journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "离开后发生的对话")
         journal_texts = [entry["text"] for entry in journal.user_display_logs("my_home", {})]
         assert "我的房间日记" in journal_texts and "亲历的客厅对话" in journal_texts
+        assert "直接互动的延迟回复" in journal_texts
         assert "用户不在场时的对话" not in journal_texts
         assert "用户不在场时的定向记录" not in journal_texts and "离开后发生的对话" not in journal_texts
         assert any(entry.get("room_name") for entry in journal.user_display_logs("my_home", {}))
