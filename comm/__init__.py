@@ -136,6 +136,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         self.reading_mode = False
         self.coread_session_id = ""
         self.user_day_fn = lambda day: None      # (日期) → (专注秒数, 空闲秒数) 或 None; app 接上 (dm.day_kinds), [condition] 判定用
+        self.user_objective_fn = lambda now: {}  # 近30天睡眠、短专注与无序闲置的系统统计
+        self.contract_history_fn = lambda: []    # 合约中断条件读取真实合约流水
         self._cond_next = 0.0
         self.break_end_fn = lambda: None     # 用户这次休息真正结束的时刻 (datetime; 没在休息 = None); app 接上, 联合行动结束后对方的休息跟着它
         self.state_fn = lambda: ""    # 计时器现在的状态 ("idle" / "break" / "focus" / "sleep" / "out"); app 接上, 用来记空闲时间里开着沟通界面多久

@@ -306,6 +306,8 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
             val k = dm.dayKinds(day, if (day == now.toLocalDate()) timer.calendarLive() else null, now, false)
             (k["study"] ?: 0.0) to (k["idle"] ?: 0.0)
         }
+        comm.userObjectiveFn = { now -> objectiveConditionFacts(now) }
+        comm.contractHistoryFn = { contract.history.toList() }
         comm.hardBlock = { contract.has("silent") && !settings.devMode }
         comm.onProactive = { if (isLatestActive()) host.playCommSound() }
         comm.onJointDue = { j -> jointDue(j) }
@@ -316,6 +318,106 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
                 runCatching { com.obliphur.oit.service.appLabel(com.obliphur.oit.OitApp.instance, pkg) }.getOrDefault(pkg)
             }
         }
+    }
+
+    private fun objectiveConditionFacts(now: LocalDateTime): Map<String, Double?> {
+        val firstDay = now.toLocalDate().minusDays(29)
+        val records = dm.focusRecords()
+        val live = timer.calendarLive()
+        val sleepSpans = records.filter { it.kind == "sleep" }.map { it.start to it.end }.toMutableList()
+        if (live?.first == "sleep" && live.second.isBefore(now)) sleepSpans.add(live.second to now)
+        val mergedSleep = mutableListOf<Pair<LocalDateTime, LocalDateTime>>()
+        for ((start, end) in sleepSpans.sortedBy { it.first }) {
+            val last = mergedSleep.lastOrNull()
+            if (last != null && !start.isAfter(last.second)) mergedSleep[mergedSleep.lastIndex] = last.first to maxOf(last.second, end)
+            else mergedSleep.add(start to end)
+        }
+        val dailySleep = (0 until 30).mapNotNull { offset ->
+            val start = firstDay.plusDays(offset.toLong()).atStartOfDay()
+            val end = minOf(start.plusDays(1), now)
+            val spans = mergedSleep.mapNotNull { (a, b) ->
+                val lo = maxOf(a, start)
+                val hi = minOf(b, end)
+                if (hi.isAfter(lo)) lo to hi else null
+            }
+            if (spans.isEmpty()) null else spans.sumOf { secondsBetween(it.first, it.second) } / 3600.0
+        }
+        val sleepRange = if (dailySleep.size == 30) (dailySleep.maxOrNull() ?: 0.0) - (dailySleep.minOrNull() ?: 0.0) else null
+        if (sleepRange == null) return emptyMap()
+
+        val idleByFocus = records.filter { it.kind == "idle" && !it.pause }.groupBy { it.focus }
+        var shortFocus = 0
+        val studies = records.filter { it.kind == "study" && !it.end.toLocalDate().isBefore(firstDay) && !it.end.isAfter(now) }
+            .groupBy { it.start }.values.map { group -> group.maxBy { it.end } }
+        for (session in studies) {
+            val end = session.end
+            if (!end.isAfter(session.start)) continue
+            val holes = idleByFocus[session.start.withNano(0).format(Fmt.TS)].orEmpty()
+                .mapNotNull { hole ->
+                    val lo = maxOf(session.start, hole.start)
+                    val hi = minOf(end, hole.end)
+                    if (hi.isAfter(lo)) lo to hi else null
+                }.sortedBy { it.first }
+            var removed = 0.0
+            var cursor: LocalDateTime? = null
+            for ((a, b) in holes) {
+                val lo = cursor?.let { maxOf(it, a) } ?: a
+                if (b.isAfter(lo)) removed += secondsBetween(lo, b)
+                if (cursor == null || b.isAfter(cursor)) cursor = b
+            }
+            val effective = secondsBetween(session.start, end) - removed
+            if (effective > 0 && effective < 40 * 60) shortFocus++
+        }
+
+        var idleDays = 0
+        val autoValue = I18n.autoNamesIn(dm.autoValue)
+        for (offset in 0 until 30) {
+            val day = firstDay.plusDays(offset.toLong())
+            val dayStart = day.atStartOfDay()
+            val dayEnd = minOf(dayStart.plusDays(1), now)
+            if (!dayEnd.isAfter(dayStart)) continue
+            val active = dm.dayIntervals(day, if (day == now.toLocalDate()) live else null, now)
+                .map { it.second to it.third }.toMutableList()
+            val dateKey = day.toString()
+            val hours = dm.hourDays[dateKey].orEmpty()
+            val halves = dm.hourHalves[dateKey].orEmpty()
+            for (hour in 0..23) {
+                val pair = halves[hour.toString()]
+                if (pair != null && pair.size >= 2) {
+                    for (index in 0..1) {
+                        val text = pair[index]
+                        if (text.isBlank() || I18n.autoNamesIn(text) == autoValue) continue
+                        val start = dayStart.plusHours(hour.toLong()).plusMinutes(index * 30L)
+                        val end = minOf(start.plusMinutes(30), dayEnd)
+                        if (end.isAfter(start)) active.add(start to end)
+                    }
+                } else {
+                    val text = hours[hour.toString()].orEmpty()
+                    if (text.isBlank() || I18n.autoNamesIn(text) == autoValue) continue
+                    val start = dayStart.plusHours(hour.toLong())
+                    val end = minOf(start.plusHours(1), dayEnd)
+                    if (end.isAfter(start)) active.add(start to end)
+                }
+            }
+            val merged = mutableListOf<Pair<LocalDateTime, LocalDateTime>>()
+            for ((start, end) in active.sortedBy { it.first }) {
+                val lo = maxOf(start, dayStart)
+                val hi = minOf(end, dayEnd)
+                if (!hi.isAfter(lo)) continue
+                val last = merged.lastOrNull()
+                if (last != null && !lo.isAfter(last.second)) merged[merged.lastIndex] = last.first to maxOf(last.second, hi)
+                else merged.add(lo to hi)
+            }
+            var cursor = dayStart
+            var longGap = false
+            for ((start, end) in merged) {
+                if (secondsBetween(cursor, start) >= 4 * 3600) { longGap = true; break }
+                if (end.isAfter(cursor)) cursor = end
+            }
+            if (!longGap && secondsBetween(cursor, dayEnd) >= 4 * 3600) longGap = true
+            if (longGap) idleDays++
+        }
+        return mapOf("sleep_range" to sleepRange, "short_focus" to shortFocus.toDouble(), "idle_days" to idleDays.toDouble())
     }
 
     private val shareSel = mapOf(

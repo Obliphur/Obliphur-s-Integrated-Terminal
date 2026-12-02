@@ -42,8 +42,20 @@ class JointMixin:
         previous = self.cfg.get("joint") or {}
         history = {str(x.get("pid")) + ":" + str(x.get("id")): x
                    for x in previous.get("rest_history", []) if isinstance(x, dict)}
+        misses = {str(x.get("pid")) + ":" + str(x.get("id")): x
+                  for x in previous.get("miss_history", []) if isinstance(x, dict)}
         j = {} if replace else dict(previous)
         j.update(changes)
+        if j.get("state") == "missed" and previous.get("id") == j.get("id") and previous.get("state") == "yes":
+            missed = {"id": str(j.get("id") or self._ms()), "pid": str(j.get("pid") or self.pid),
+                      "start": str(j.get("start") or ""), "at": self.now().isoformat(timespec="seconds")}
+            misses[missed["pid"] + ":" + missed["id"]] = missed
+        for source in (previous, j):
+            for rec in source.get("miss_history", []):
+                if isinstance(rec, dict) and rec.get("id") and rec.get("pid"):
+                    misses[str(rec["pid"]) + ":" + str(rec["id"])] = rec
+        if misses:
+            j["miss_history"] = sorted(misses.values(), key=lambda x: str(x.get("at") or x.get("start")))[-60:]
         for source in (previous, j):
             rec = self._rt_joint_entry(source)
             if rec and source.get("scheduled_reward"):

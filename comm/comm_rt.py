@@ -181,7 +181,7 @@ class RtMixin:
         return rec
 
     def _cond_days(self, refresh: bool = True) -> dict:
-        """{日期: [专注秒, 空闲秒]}: 用户的计时记录只留最近 7 天, 所以最近 7 天每次都重算存下来, 更早的用以前存的."""
+        """{日期: [专注秒, 空闲秒]}: 每次重算最近 7 天，更早的用已有日账。"""
         now = self.now()
         days = {k: list(v) for k, v in (self.cfg.get("cond_days") or {}).items() if isinstance(v, (list, tuple)) and len(v) == 2}
         if refresh:
@@ -234,7 +234,8 @@ class RtMixin:
             return [("!", tr("条件模板缺失或格式错误"), "", "", False)]
         values, enabled = parsed
         P = dict(joint_days=1, joint_lv=0, joint_n=0, study_days=1, study_h=0.0,
-                 idle_h=0.0, msgs=0, today_h=0.0)
+                 idle_h=0.0, msgs=0, today_h=0.0, contract_breaks=0,
+                 sleep_range=0.0, short_focus=0, idle_days=0)
         P.update(values)
         now = self.now()
         today = now.date()
@@ -275,6 +276,52 @@ class RtMixin:
                 special = bool(cur) and routine.seg_class(cur) == "special"
             except Exception:       # noqa: BLE001
                 special = False
+        objective = {}
+        try:
+            if set(enabled) & {"sleep_range", "short_focus", "idle_days"}:
+                objective = self.user_objective_fn(now) or {}
+        except Exception as e:      # noqa: BLE001
+            self.log(f"COND objective FAIL {type(e).__name__}: {e}")
+        records = []
+        try:
+            for rec in self.contract_history_fn() or []:
+                if not isinstance(rec, dict):
+                    continue
+                stamp = rec.get("end") or rec.get("start")
+                try:
+                    at = datetime.fromisoformat(str(stamp))
+                except (TypeError, ValueError):
+                    continue
+                result = rec.get("result")
+                records.append((at, result != "completed"))
+        except Exception as e:      # noqa: BLE001
+            self.log(f"COND contracts FAIL {type(e).__name__}: {e}")
+            records = []
+        joint = self.cfg.get("joint") or {}
+        for rec in joint.get("miss_history", []):
+            if not isinstance(rec, dict):
+                continue
+            try:
+                at = datetime.fromisoformat(str(rec.get("at") or rec.get("start")))
+            except (TypeError, ValueError):
+                continue
+            records.append((at, True))
+        records = sorted(((at, failed) for at, failed in records if at <= now), key=lambda entry: entry[0])[-30:]
+        objective["contract_breaks"] = sum(failed for _at, failed in records) if len(records) == 30 else None
+
+        def objective_row(number, key, desc, unit, threshold):
+            value = objective.get(key)
+            if value is None:
+                cur = "记录不足，不能判定"
+                ok = False
+            elif unit == "小时":
+                cur = f"{float(value):.1f} 小时"
+                ok = float(value) <= threshold
+            else:
+                cur = f"{int(value)} {unit}"
+                ok = int(value) <= threshold
+            return (number, desc, cur, f"≤ {threshold:g} {unit}", ok)
+
         rows = [
             ("I", f"包括今天在内的前 {P['joint_days']} 天, 你与用户共同完成难度>={P['joint_lv']}的合约", f"{joint_n} 场", f"{P['joint_n']} 场", joint_n >= P["joint_n"]),
             ("II", f"用户在包括今天在内的前 {P['study_days']} 天, 专注时间>={P['study_h']:g}h 并且空闲时间<={P['idle_h']:g}h",
@@ -283,9 +330,14 @@ class RtMixin:
             ("III", "你与用户互相发送的信息", msg_progress, f"{P['msgs']} 条", max(msgs, fixed_total) >= P["msgs"]),
             ("IV", "用户今天的专注时长", f"{today_h:.1f}h", f"{P['today_h']:g}h", today_h >= P["today_h"]),
             ("V", "现在是特殊空闲时段", "是" if special else "不是", "是", special),
+            objective_row("VI", "contract_breaks", "近30次普通合约与联合行动记录中的中途中断/爽约", "次", P["contract_breaks"]),
+            objective_row("VII", "sleep_range", "近30天有效睡眠记录的每日总时长极差", "小时", P["sleep_range"]),
+            objective_row("VIII", "short_focus", "近30天有效时长少于40分钟的专注次数", "次", P["short_focus"]),
+            objective_row("IX", "idle_days", "近30天连续4小时及以上无计划/无记录闲置的天数", "天", P["idle_days"]),
         ]
 
-        keys = dict(joint="I", study="II", messages="III", today="IV", period="V")
+        keys = dict(joint="I", study="II", messages="III", today="IV", period="V",
+                    contract_breaks="VI", sleep_range="VII", short_focus="VIII", idle_days="IX")
         return [row for row in rows if row[0] in {keys[k] for k in enabled}]
 
     def messages_text(self) -> str:

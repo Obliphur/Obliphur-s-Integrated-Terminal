@@ -292,6 +292,8 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self.comm.data_fn = self._comm_data
         self.comm.info_fn = self._comm_info
         self.comm.user_day_fn = self._comm_user_day          # 人设里的 [condition] 判定用: 某一天的 (专注秒, 空闲秒)
+        self.comm.user_objective_fn = self._comm_objective_facts
+        self.comm.contract_history_fn = lambda: list(self.contract.history)
         self.comm.share_fn = self._comm_share            # share data (MECHANICS 24.12): 某一页上用户和对方的数据
         self.comm.on_share_open = lambda: self.show_page("timer")      # 用户接受了对方的 share data 邀请: 跳到计时器页
         self.comm.on_share_notice = self.comm.queue_focus_notice

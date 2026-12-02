@@ -186,7 +186,9 @@ def condition_rules(text, strict=False):
     out, enabled = {}, []
     fields = {"joint": ("joint_days", "joint_lv", "joint_n"),
               "study": ("study_days", "study_h", "idle_h"),
-              "messages": ("msgs",), "today": ("today_h",)}
+              "messages": ("msgs",), "today": ("today_h",),
+              "contract_breaks": ("contract_breaks",), "sleep_range": ("sleep_range",),
+              "short_focus": ("short_focus",), "idle_days": ("idle_days",)}
     for line in rule_lines(text, "condition:strict" if strict else "condition"):
         pair = re.split(r"[:：]", line, maxsplit=1)
         if len(pair) != 2:
@@ -213,9 +215,9 @@ def condition_rules(text, strict=False):
         for name, v in zip(fields[key], values):
             if name in ("joint_days", "study_days") and not (1 <= v <= config.COMM_CONDITION_KEEP_DAYS and v.is_integer()):
                 return None
-            if name in ("joint_lv", "joint_n", "msgs") and (v > 2147483647 or not v.is_integer()):
+            if name in ("joint_lv", "joint_n", "msgs", "contract_breaks", "short_focus", "idle_days") and (v > 2147483647 or not v.is_integer()):
                 return None
-            out[name] = int(v) if name not in ("study_h", "idle_h", "today_h") else v
+            out[name] = int(v) if name not in ("study_h", "idle_h", "today_h", "sleep_range") else v
     return (out, enabled) if enabled else None
 
 

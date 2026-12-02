@@ -178,6 +178,8 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
         return days.associateWith { studyAll(it) }
     }
 
+    fun focusRecords(): List<FocusSeg> = focus + peerFocus()
+
     /** 其他设备的专注 / 休息时间段. */
     private fun peerFocus(): List<FocusSeg> = peers().flatMap { l ->
         val arr = l.optJSONArray("focus") ?: return@flatMap emptyList()
@@ -188,9 +190,9 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
         }
     }
 
-    // ---- 专注计时: 每一段专注 / 休息的起止时刻, 只留最近 7 天 ----
+    // ---- 专注计时: 每一段专注 / 休息的起止时刻, 保留最近 30 天 ----
 
-    private fun focusFloor() = LocalDateTime.now().floorDay().minusDays(6)
+    private fun focusFloor() = LocalDateTime.now().floorDay().minusDays(29)
 
     private fun loadFocus() {
         focus.clear()
@@ -220,7 +222,7 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
     fun peerActive(start: LocalDateTime, end: LocalDateTime): Boolean =
         peerFocus().any { (it.kind == "study" || it.kind == "break") && it.start.isBefore(end) && start.isBefore(it.end) }
 
-    /** 某一天四种时间各多少秒 (只有最近 7 天有专注计时记录): study 专注 / break 休息 / sleep 睡眠 / idle 空闲.
+    /** 某一天四种时间各多少秒: study 专注 / break 休息 / sleep 睡眠 / idle 空闲.
      *  空闲 = 这一天 (今天只算到此刻) 里不属于前三种的时间. live: 正在进行的一段 (kind, start), kind 可以是 sleep. 同 data_manager.day_kinds. */
     fun dayKinds(day: LocalDate, live: Pair<String, LocalDateTime>?, now: LocalDateTime = LocalDateTime.now(), pauseAsIdle: Boolean = true): Map<String, Double> {
         val d0 = day.atStartOfDay()

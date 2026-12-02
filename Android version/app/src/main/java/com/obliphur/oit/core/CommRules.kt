@@ -190,7 +190,9 @@ object CommRules {
     fun conditions(text: String, strict: Boolean = false): Conditions? {
         val fields = mapOf("joint" to listOf("joint_days", "joint_lv", "joint_n"),
             "study" to listOf("study_days", "study_h", "idle_h"),
-            "messages" to listOf("msgs"), "today" to listOf("today_h"))
+            "messages" to listOf("msgs"), "today" to listOf("today_h"),
+            "contract_breaks" to listOf("contract_breaks"), "sleep_range" to listOf("sleep_range"),
+            "short_focus" to listOf("short_focus"), "idle_days" to listOf("idle_days"))
         val out = mutableMapOf<String, Double>()
         val enabled = linkedSetOf<String>()
         for (line in lines(text, if (strict) "condition:strict" else "condition")) {
@@ -209,7 +211,7 @@ object CommRules {
             if (values.size != names.size) return null
             for ((name, n) in names.zip(values)) {
                 if (name in listOf("joint_days", "study_days") && (n !in 1.0..Cfg.COMM_CONDITION_KEEP_DAYS.toDouble() || n != Math.floor(n))) return null
-                if (name in listOf("joint_lv", "joint_n", "msgs") && (n > Int.MAX_VALUE || n != Math.floor(n))) return null
+                if (name in listOf("joint_lv", "joint_n", "msgs", "contract_breaks", "short_focus", "idle_days") && (n > Int.MAX_VALUE || n != Math.floor(n))) return null
                 out[name] = n
             }
         }

@@ -13,6 +13,7 @@ from comm import comm_data
 import config
 import toast
 from config import ON_BREAK, RUNNING
+import i18n
 from i18n import tr
 
 
@@ -401,6 +402,100 @@ class CommMixin:
         now = datetime.now()
         k = self.dm.day_kinds(datetime.combine(day, datetime.min.time()), self._calendar_live() if day == now.date() else None, now, False)
         return k["study"], k["idle"]
+
+    def _comm_objective_facts(self, now: datetime) -> dict:
+        from data_manager.data_common import _merge_spans, _subtract
+
+        first_day = now.date() - timedelta(days=29)
+        records = list(self.dm.focus_sessions)
+        for ledger in self.dm.peer_ledgers() or []:
+            records.extend(r for r in ledger.get("focus", []) if isinstance(r, dict))
+        parsed = []
+        for row in records:
+            try:
+                start = datetime.strptime(row["s"], self.dm._TS)
+                end = datetime.strptime(row["e"], self.dm._TS)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if end > start:
+                parsed.append((row, start, end))
+
+        sleep_spans = [(start, end) for row, start, end in parsed if row.get("k") == "sleep"]
+        live = self._calendar_live()
+        if live and live[0] == "sleep" and live[1] < now:
+            sleep_spans.append((live[1], now))
+        sleep_spans = _merge_spans(sleep_spans)
+        daily_sleep = []
+        for offset in range(30):
+            day_start = datetime.combine(first_day + timedelta(days=offset), datetime.min.time())
+            day_end = min(day_start + timedelta(days=1), now)
+            spans = [(max(a, day_start), min(b, day_end)) for a, b in sleep_spans
+                     if a < day_end and b > day_start]
+            seconds = sum(max(0.0, (b - a).total_seconds()) for a, b in spans)
+            daily_sleep.append(seconds / 3600.0 if seconds > 0 else None)
+        complete = all(value is not None for value in daily_sleep)
+        sleep_range = max(daily_sleep) - min(daily_sleep) if complete else None
+
+        idle_by_focus = {}
+        studies = {}
+        for row, start, end in parsed:
+            if row.get("k") == "study" and end <= now:
+                studies[start] = max(studies.get(start, end), end)
+            elif row.get("k") == "idle" and not row.get("p"):
+                idle_by_focus.setdefault(str(row.get("f") or ""), []).append((start, end))
+        short_focus = None
+        if complete:
+            short_focus = 0
+            for start, end in studies.items():
+                if end.date() < first_day:
+                    continue
+                pieces = _subtract(start, end, idle_by_focus.get(start.strftime(self.dm._TS), []))
+                effective = sum((b - a).total_seconds() for a, b in pieces)
+                if 0 < effective < 40 * 60:
+                    short_focus += 1
+
+        idle_days = None
+        if complete:
+            idle_days = 0
+            default_auto = i18n.auto_names_in(self.dm.auto_text)
+            for offset in range(30):
+                day = first_day + timedelta(days=offset)
+                day_start = datetime.combine(day, datetime.min.time())
+                day_end = min(day_start + timedelta(days=1), now)
+                if day_end <= day_start:
+                    continue
+                active = [(a, b) for _kind, a, b in self.dm.day_intervals(
+                    day_start, live if day == now.date() else None, now)]
+                date_key = f"{day:%Y-%m-%d}"
+                day_halves = self.dm.hour_halves.get(date_key, {})
+                day_hours = self.dm.hour_days.get(date_key, {})
+                for hour in range(24):
+                    halves = day_halves.get(str(hour))
+                    if isinstance(halves, list) and len(halves) == 2:
+                        slots = [(halves[i], i * 30, (i + 1) * 30) for i in range(2)]
+                    else:
+                        text = str(day_hours.get(str(hour)) or "")
+                        slots = [(text, 0, 60)]
+                    for text, start_minute, end_minute in slots:
+                        if not text or i18n.auto_names_in(text) == default_auto:
+                            continue
+                        start = day_start + timedelta(hours=hour, minutes=start_minute)
+                        end = min(day_start + timedelta(hours=hour, minutes=end_minute), day_end)
+                        if end > start:
+                            active.append((start, end))
+                cursor = day_start
+                has_long_gap = False
+                for start, end in _merge_spans(active):
+                    start, end = max(start, day_start), min(end, day_end)
+                    if start > cursor and (start - cursor).total_seconds() >= 4 * 3600:
+                        has_long_gap = True
+                        break
+                    cursor = max(cursor, end)
+                if not has_long_gap and (day_end - cursor).total_seconds() >= 4 * 3600:
+                    has_long_gap = True
+                idle_days += int(has_long_gap)
+
+        return {"sleep_range": sleep_range, "short_focus": short_focus, "idle_days": idle_days}
 
     def _comm_info(self, tag: str) -> str:
         """对方查询的模块 ([模块名]): 只给一个参考模板 (格式和占位符, 24.2.1), 具体内容由对方按人设自己填写; 没有用户的真实数据, 黑雾中也能给."""

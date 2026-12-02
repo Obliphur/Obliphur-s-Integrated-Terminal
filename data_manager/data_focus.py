@@ -17,7 +17,7 @@ from data_manager.data_common import (
 class FocusMixin:
     # ---- 专注计时: 每一段专注 / 休息的起止时刻 ----
 
-    FOCUS_DAYS = 7
+    FOCUS_DAYS = 30
     _TS = '%Y-%m-%d %H:%M:%S'
 
     def _focus_floor(self, now: datetime = None) -> datetime:
@@ -205,7 +205,7 @@ class FocusMixin:
 
     def day_kinds(self, day: datetime, live=None, now: datetime = None,
                   pause_as_idle: bool = True) -> dict:
-        """某一天四种时间各多少秒 (只有最近 7 天有专注计时记录): 专注 study / 休息 break / 睡眠 sleep / 空闲 idle.
+        """某一天四种时间各多少秒: 专注 study / 休息 break / 睡眠 sleep / 空闲 idle.
 
         空闲 = 这一天 (今天只算到此刻) 里不属于前三种的时间. live: 正在进行的一段 (kind, start), kind 可以是 sleep.
         pause_as_idle: 专注暂停的时段算空闲 (统计 / 日历用); False 时当作专注 (沟通的 [condition] 判定用, MECHANICS 6.9)."""
