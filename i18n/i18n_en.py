@@ -2154,6 +2154,7 @@ EN = {
     "外部装饰": "External accessories",
     "衣柜换装": "Wardrobe",
     "包裹": "Packages",
+    "你获得了衣物包裹「{name}」，其中包含：{items}。已放入自己的衣柜第三页。何时拿出和赠送由你决定。": "You received the clothing package “{name}”, containing: {items}. It has been placed on your wardrobe's third page. You can decide when to take it out or give it away.",
     "当前房间没有可用衣柜。": "There is no wardrobe in the current room.",
     "拆开": "Open",
     "打包衣物": "Pack garments",

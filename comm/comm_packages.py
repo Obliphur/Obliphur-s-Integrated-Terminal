@@ -3,6 +3,8 @@ import json
 import os
 import uuid
 
+from i18n import tr
+
 from .comm_wardrobe import normalize_items
 
 
@@ -44,8 +46,10 @@ class PackageMixin:
             "state": "wardrobe", "room_id": room_id, "owner": actor_id, "event_id": event_id,
         }
         self.clothing_events[event_id] = True
+        item_names = "、".join(str(item.get("name") or item["id"]) for item in items)
         self.append_log(self.occupants.get(actor_id) or room_id, "sys", "系统", [actor_id], "private_sys",
-                        f"你获得了衣物包裹「{name}」，已放入自己的衣柜第三页。何时拿出和赠送由你决定。")
+                        tr("你获得了衣物包裹「{name}」，其中包含：{items}。已放入自己的衣柜第三页。何时拿出和赠送由你决定。",
+                           name=name, items=item_names))
         self.save()
         return True
 

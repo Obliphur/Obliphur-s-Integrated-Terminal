@@ -359,7 +359,9 @@ def main():
         assert package_store.can_hear(package_store.logs[-1], "Claudia.txt")
         assert not package_store.can_hear(package_store.logs[-1], "user")
         assert event_package["outfit"]["feet"][-2:] == ["user_formal_trousers_feet", "user_formal_oxford_shoes"]
-        assert any("晨昏律动" in entry["text"] for entry in package_store.logs)
+        event_log = package_store.logs[-1]["text"]
+        assert "晨昏律动" in event_log
+        assert all(item["name"] in event_log for item in event_package["items"])
         assert not any(item["id"] == "user_formal_wing_shirt"
                        for item in package_store.rooms[package_closet]["wardrobe"]["items"])
         assert package_store.enter_room("user", package_closet, "我", force=True) == ""
