@@ -2154,7 +2154,6 @@ EN = {
     "外部装饰": "External accessories",
     "衣柜换装": "Wardrobe",
     "包裹": "Packages",
-    "衣柜第三页：包裹": "Wardrobe page 3: Packages",
     "当前房间没有可用衣柜。": "There is no wardrobe in the current room.",
     "拆开": "Open",
     "打包衣物": "Pack garments",

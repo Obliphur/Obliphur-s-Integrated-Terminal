@@ -495,7 +495,7 @@ class RoomPage(tk.Frame):
                     "outfit_name": tr("配装名称"), "apply_outfit": tr("使用"),
                     "rename_outfit": tr("重命名"), "delete_outfit": tr("删除"),
                     "missing_outfit": tr("缺少组件，无法使用"),
-                    "packages": tr("衣柜第三页：包裹"), "open_package": tr("拆开"),
+                    "packages": tr("包裹"), "open_package": tr("拆开"),
                     "pack": tr("打包衣物"), "package_name": tr("包裹名称"),
                     "give": tr("赠送"), "package_empty": tr("暂无包裹。"),
                     "package_items": tr("选择要打包的衣物"),
@@ -1428,7 +1428,7 @@ class RoomPage(tk.Frame):
             dlg.cancel()
             self.after(0, self._open_package_dialog)
 
-        ttk.Button(dlg.buttons, text=tr("衣柜第三页：包裹"), command=open_packages).pack(side="left", padx=(8, 0))
+        ttk.Button(dlg.buttons, text=tr("包裹"), command=open_packages).pack(side="left", padx=(8, 0))
         ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right", padx=(0, 8))
         dlg.wait()
 
