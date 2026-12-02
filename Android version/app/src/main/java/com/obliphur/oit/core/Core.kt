@@ -343,7 +343,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
             if (spans.isEmpty()) null else spans.sumOf { secondsBetween(it.first, it.second) } / 3600.0
         }
         val sleepRange = if (dailySleep.size == 30) (dailySleep.maxOrNull() ?: 0.0) - (dailySleep.minOrNull() ?: 0.0) else null
-        if (sleepRange == null) return emptyMap()
+        if (sleepRange == null) return mapOf("sleep_range" to null, "short_focus" to null, "idle_days" to null)
 
         val idleByFocus = records.filter { it.kind == "idle" && !it.pause }.groupBy { it.focus }
         var shortFocus = 0

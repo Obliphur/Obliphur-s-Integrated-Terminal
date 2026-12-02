@@ -44,8 +44,21 @@ class JointMixin:
                    for x in previous.get("rest_history", []) if isinstance(x, dict)}
         misses = {str(x.get("pid")) + ":" + str(x.get("id")): x
                   for x in previous.get("miss_history", []) if isinstance(x, dict)}
+        actions = {str(x.get("pid")) + ":" + str(x.get("id")): x
+                   for x in previous.get("action_history", []) if isinstance(x, dict)}
         j = {} if replace else dict(previous)
         j.update(changes)
+        if previous.get("state") == "run" and j.get("state") == "rest" and previous.get("id") == j.get("id"):
+            action = {"id": str(j.get("cid") or j.get("id")), "pid": str(j.get("pid") or self.pid),
+                      "start": str(j.get("began") or previous.get("began") or j.get("start") or ""),
+                      "end": str(j.get("ended") or ""), "result": str(j.get("result") or "failed")}
+            actions[action["pid"] + ":" + action["id"]] = action
+        for source in (previous, j):
+            for rec in source.get("action_history", []):
+                if isinstance(rec, dict) and rec.get("id") and rec.get("pid"):
+                    actions[str(rec["pid"]) + ":" + str(rec["id"])] = rec
+        if actions:
+            j["action_history"] = sorted(actions.values(), key=lambda x: str(x.get("end") or x.get("start")))[-120:]
         if j.get("state") == "missed" and previous.get("id") == j.get("id") and previous.get("state") == "yes":
             missed = {"id": str(j.get("id") or self._ms()), "pid": str(j.get("pid") or self.pid),
                       "start": str(j.get("start") or ""), "at": self.now().isoformat(timespec="seconds")}

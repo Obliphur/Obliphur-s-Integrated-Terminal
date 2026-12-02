@@ -68,6 +68,7 @@ data class Joint(
     val scheduledReward: Boolean = false,
     val restHistory: List<JSONObject> = emptyList(),
     val missHistory: List<JSONObject> = emptyList(),
+    val actionHistory: List<JSONObject> = emptyList(),
 ) {
     fun json(): JSONObject = JSONObject().put("id", id).put("pid", pid).put("state", state).put("terms", JSONArray(terms))
         .put("start", start).put("end", end).put("ts", ts).apply {
@@ -83,13 +84,14 @@ data class Joint(
             if (scheduledReward) put("scheduled_reward", true)
             if (restHistory.isNotEmpty()) put("rest_history", JSONArray(restHistory))
             if (missHistory.isNotEmpty()) put("miss_history", JSONArray(missHistory))
+            if (actionHistory.isNotEmpty()) put("action_history", JSONArray(actionHistory))
             if (hp.isNotEmpty()) put("hp", JSONArray().apply { hp.forEach { put(JSONArray().put(it.first).put(it.second)) } })
         }
 
     companion object {
         /** 没有 state (清空了, 只剩 ts) 的返回 null. */
         fun parse(o: JSONObject?): Joint? {
-            if (o == null || (o.optString("state").isEmpty() && o.optJSONArray("rest_history") == null && o.optJSONArray("miss_history") == null)) return null
+            if (o == null || (o.optString("state").isEmpty() && o.optJSONArray("rest_history") == null && o.optJSONArray("miss_history") == null && o.optJSONArray("action_history") == null)) return null
             val terms = ArrayList<String>()
             o.optJSONArray("terms")?.let { a -> for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { terms.add(it) } }
             val hp = ArrayList<Pair<String, String>>()
@@ -99,7 +101,8 @@ data class Joint(
                 o.optString("ended"), o.optLong("rest_s", 0L), o.optString("rest_until"), hp, o.optString("message"),
                 o.optBoolean("violated"), o.optBoolean("scheduled_reward"),
                 o.optJSONArray("rest_history")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty(),
-                o.optJSONArray("miss_history")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty())
+                o.optJSONArray("miss_history")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty(),
+                o.optJSONArray("action_history")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty())
         }
     }
 }
@@ -5609,17 +5612,25 @@ class Comm(
         val days = condLedger()
         val objective = if (p.enabled.any { it in setOf("sleep_range", "short_focus", "idle_days") })
             runCatching { userObjectiveFn(t) }.getOrDefault(emptyMap()) else emptyMap()
-        val contractEvents = mutableListOf<Pair<LocalDateTime, Boolean>>()
+        val contractEvents = mutableMapOf<String, Pair<LocalDateTime, Boolean>>()
         for (rec in runCatching { contractHistoryFn() }.getOrDefault(emptyList())) {
             val at = runCatching { LocalDateTime.parse((rec.optString("end").ifEmpty { rec.optString("start") }).replace(' ', 'T')) }.getOrNull() ?: continue
-            contractEvents.add(at to (rec.optString("result") != "completed"))
+            val id = rec.optString("id").ifEmpty { at.toString() }
+            contractEvents["ordinary:$id"] = at to (rec.optString("result") != "completed")
+        }
+        for (collection in listOf(joint?.actionHistory.orEmpty(), joint?.restHistory.orEmpty())) for (rec in collection) {
+            val stamp = rec.optString("end").ifEmpty { rec.optString("ended") }
+            val at = runCatching { LocalDateTime.parse(stamp.replace(' ', 'T')) }.getOrNull() ?: continue
+            val id = rec.optString("cid").ifEmpty { rec.optString("id", stamp) }
+            val result = rec.optString("result", "completed")
+            contractEvents["joint:$id"] = at to (result != "completed")
         }
         for (rec in joint?.missHistory.orEmpty()) {
             val at = runCatching { LocalDateTime.parse((rec.optString("at").ifEmpty { rec.optString("start") }).replace(' ', 'T')) }.getOrNull() ?: continue
-            contractEvents.add(at to true)
+            contractEvents["joint:${rec.optString("id")}"] = at to true
         }
-        val contractBreaks = contractEvents.filter { !it.first.isAfter(t) }.sortedBy { it.first }.takeLast(30)
-            .takeIf { it.size == 30 }?.count { it.second }
+        val recentContracts = contractEvents.values.filter { !it.first.isAfter(t) }.sortedBy { it.first }.takeLast(30)
+        val contractBreaks = recentContracts.takeIf { it.size == 30 }?.count { it.second }
         // I. 共同完成的合约 (只有带日程文件的人设记得到)
         var jointN = 0
         val st = if (rt != null) runCatching { rtSync(t) }.getOrNull() else null
@@ -5628,6 +5639,7 @@ class Comm(
             for (x in st.joint) {
                 val end = runCatching { LocalDateTime.parse(x.optString("end").replace(' ', 'T')) }.getOrNull() ?: continue
                 if (!end.isBefore(floor) && !end.isAfter(t) && x.optInt("level") >= p.jointLv) jointN++
+            if (rec.has("joint")) continue
             }
         }
         // II / IV. 用户的专注 / 空闲
@@ -5946,7 +5958,8 @@ class Comm(
             it.put("pid", source.pid)
             history[source.pid + ":" + it.getString("id")] = it
         }
-        joint = j.copy(ts = jointTs, restHistory = history.values.sortedBy { it.optString("end") }.takeLast(Routine.KEEP_JOINT), missHistory = missHistory)
+        joint = j.copy(ts = jointTs, restHistory = history.values.sortedBy { it.optString("end") }.takeLast(Routine.KEEP_JOINT),
+            missHistory = missHistory, actionHistory = actionHistory)
         saveCfg(); changed(); push()
     }
 
@@ -6070,6 +6083,19 @@ class Comm(
         val j = curJoint()?.takeIf { it.state == "wait" } ?: return
         val a = jointSpan(j)?.first
         if (ans == "yes") jointSet(j.copy(state = if (a != null && now().isBefore(a)) "yes" else "missed")) else jointSet(j.copy(state = "no"))
+        val actions = (joint?.actionHistory.orEmpty() + j.actionHistory)
+            .associateBy { it.optString("pid") + ":" + it.optString("id") }.toMutableMap()
+        if (joint?.state == "run" && j.state == "rest" && joint?.id == j.id) {
+            val actionId = j.cid.ifEmpty { j.id }
+            actions[j.pid + ":" + actionId] = JSONObject().put("id", actionId).put("pid", j.pid)
+                .put("start", j.began.ifEmpty { j.start }).put("end", j.ended).put("result", j.result.ifEmpty { "failed" })
+        }
+        for (source in listOfNotNull(joint, j)) for (record in source.actionHistory) {
+            val id = record.optString("id")
+            val owner = record.optString("pid")
+            if (id.isNotEmpty() && owner.isNotEmpty()) actions["$owner:$id"] = record
+        }
+        val actionHistory = actions.values.sortedBy { it.optString("end", it.optString("start")) }.takeLast(120)
     }
 
     /** 用户按约开始了合约 (Core 在合约开始时调用): 词条和约定的一样, 时间在约定开始的前 10 分钟 ~ 后 5 分钟里, 联合行动开始. */
@@ -8399,8 +8425,9 @@ class Comm(
         love = Love(ts = nowMs()); msgGone = 0               // 新对话: 亲密关系 / 告白 / 信息条数也跟着记忆卡一起清掉 (别的设备一起)
         joint?.takeIf { it.pid == pid }?.let { current ->
             jointTs = maxOf(nowMs(), jointTs + 1)
-            joint = current.takeIf { it.missHistory.isNotEmpty() }
-                ?.let { Joint("", "", "", emptyList(), "", "", jointTs, missHistory = it.missHistory) }
+            joint = current.takeIf { it.missHistory.isNotEmpty() || it.actionHistory.isNotEmpty() || it.restHistory.isNotEmpty() }
+                ?.let { Joint("", "", "", emptyList(), "", "", jointTs, restHistory = it.restHistory,
+                    missHistory = it.missHistory, actionHistory = it.actionHistory) }
         }
         jointDraft = null
         if (net.ts != 0L) net = NetState(ts = maxOf(nowMs(), net.ts + 1))           // 新对话: 限时网络也作废 (别的设备一起)

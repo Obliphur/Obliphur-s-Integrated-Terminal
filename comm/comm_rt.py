@@ -282,31 +282,44 @@ class RtMixin:
                 objective = self.user_objective_fn(now) or {}
         except Exception as e:      # noqa: BLE001
             self.log(f"COND objective FAIL {type(e).__name__}: {e}")
-        records = []
+        events = {}
         try:
             for rec in self.contract_history_fn() or []:
-                if not isinstance(rec, dict):
+                if not isinstance(rec, dict) or rec.get("joint"):
                     continue
                 stamp = rec.get("end") or rec.get("start")
                 try:
                     at = datetime.fromisoformat(str(stamp))
                 except (TypeError, ValueError):
                     continue
-                result = rec.get("result")
-                records.append((at, result != "completed"))
+                event_id = str(rec.get("id") or f"ordinary:{stamp}")
+                events["ordinary:" + event_id] = (at, rec.get("result") != "completed")
         except Exception as e:      # noqa: BLE001
             self.log(f"COND contracts FAIL {type(e).__name__}: {e}")
-            records = []
+            events = {}
         joint = self.cfg.get("joint") or {}
+        for collection, default_result in (("action_history", "failed"), ("rest_history", "completed")):
+            for rec in joint.get(collection, []):
+                if not isinstance(rec, dict):
+                    continue
+                stamp = rec.get("end") or rec.get("ended") or rec.get("at")
+                try:
+                    at = datetime.fromisoformat(str(stamp))
+                except (TypeError, ValueError):
+                    continue
+                event_id = str(rec.get("cid") or rec.get("id") or stamp)
+                result = str(rec.get("result") or default_result)
+                events[f"joint:{event_id}"] = (at, result != "completed")
         for rec in joint.get("miss_history", []):
             if not isinstance(rec, dict):
                 continue
+            stamp = rec.get("at") or rec.get("start")
             try:
-                at = datetime.fromisoformat(str(rec.get("at") or rec.get("start")))
+                at = datetime.fromisoformat(str(stamp))
             except (TypeError, ValueError):
                 continue
-            records.append((at, True))
-        records = sorted(((at, failed) for at, failed in records if at <= now), key=lambda entry: entry[0])[-30:]
+            events[f"joint:{rec.get('id')}"] = (at, True)
+        records = sorted((event for event in events.values() if event[0] <= now), key=lambda entry: entry[0])[-30:]
         objective["contract_breaks"] = sum(failed for _at, failed in records) if len(records) == 30 else None
 
         def objective_row(number, key, desc, unit, threshold):

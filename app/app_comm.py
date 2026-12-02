@@ -434,6 +434,8 @@ class CommMixin:
             seconds = sum(max(0.0, (b - a).total_seconds()) for a, b in spans)
             daily_sleep.append(seconds / 3600.0 if seconds > 0 else None)
         complete = all(value is not None for value in daily_sleep)
+        if not complete:
+            return {"sleep_range": None, "short_focus": None, "idle_days": None}
         sleep_range = max(daily_sleep) - min(daily_sleep) if complete else None
 
         idle_by_focus = {}
