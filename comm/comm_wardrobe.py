@@ -229,7 +229,7 @@ def default_outfit(actor_id: str, item_catalog: dict[str, dict]) -> dict[str, li
         if key == "user":
             for item in result.get("body", []):
                 if item.get("id") == "user_tan_coat":
-                    item["modifiers"] = ["披在肩上"]
+                    item["modifiers"] = ["向前敞开"]
                     break
         return result
     body = [copy.deepcopy(item) for item in item_catalog.values()
