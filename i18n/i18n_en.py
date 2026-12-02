@@ -2231,6 +2231,8 @@ EN = {
     "衣柜里没有这件衣物": "This garment is not in the wardrobe.",
     "换装者和目标角色都必须在衣柜所在房间": "Both the changer and target must be in the wardrobe's room.",
     "衣物数据无效": "Invalid garment data.",
+    "指定房间不存在": "The specified room does not exist.",
+    "物品信息无效": "Invalid item data.",
     "连体衣缺少另一部位的配套衣物": "The one-piece outfit is missing its matching piece for the other body part.",
     "身体至少需要一件遮盖性衣物": "The body must keep at least one covering garment.",
     "下半身至少需要一件遮盖性衣物": "The lower body must keep at least one covering garment.",

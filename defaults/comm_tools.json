@@ -221,6 +221,7 @@
               "reset",
               "prescript",
               "condition",
+              "relationship",
               "messages"
             ]
           },

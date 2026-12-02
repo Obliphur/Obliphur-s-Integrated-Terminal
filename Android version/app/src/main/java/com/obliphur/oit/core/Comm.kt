@@ -2955,9 +2955,10 @@ class Comm(
     var onSync: (() -> Unit)? = null
     var snapshot: () -> CommSnap? = { null }
     /** 系统触发的请求 (主动发 / 重试): 这条系统消息先不进记录, 对方真的回复了才和回复一起记下. */
-    private class Extra(val body: String, val api: String)
+    private class Extra(val body: String, val api: String, val relationshipRequest: Long = 0L)
     /** 一个聊天对象的聊天记录和状态. */
     private class ChatState {
+        var relationship = JSONObject()
         val messages = ArrayList<ChatMsg>()
         var clearTs = 0L
         var retryAt = 0L
@@ -2984,6 +2985,9 @@ class Comm(
     private class Result(val kind: String, val extra: Extra?, val reply: String, val err: String, val epoch: Int, val op: JointPlan? = null, val musicId: String = "", val batch: ReplyBatch? = null, val memoryEdit: MemoryEdit? = null, val musicAction: JSONObject? = null, val coreadQuote: String = "", val coreadEnd: String = "", val errKind: String = "")
     private class MemResult(val reply: String, val err: String, val upto: Long, val owner: String)
     private val results = ConcurrentLinkedQueue<Result>()
+    @Volatile private var relationship = JSONObject()
+    private class RelationshipResult(val epoch: Int, val trigger: String, val request: Long, val subjective: JSONObject?)
+    private val relationshipResults = ConcurrentLinkedQueue<RelationshipResult>()
     private val replyEvents = ConcurrentLinkedQueue<Pair<ReplyBatch, String>>()
     private var replyBatch: ReplyBatch? = null
     private var replyRewrite = false
@@ -3084,6 +3088,7 @@ class Comm(
 
     private fun parseState(o: JSONObject?): ChatState {
         val st = ChatState()
+        st.relationship = o?.optJSONObject("relationship") ?: JSONObject()
         val arr = o?.optJSONArray("messages")
         val usedIds = HashSet<Int>()
         var maxId = 0
@@ -3149,6 +3154,7 @@ class Comm(
             .put("retry_n", st.retryN).put("retry_upstream", st.retryUpstream).put("pro_key", st.proKey)
             .put("mem_auto", st.memAuto).put("mem_live", st.memLive).put("mem_upto", st.memUpto).put("mem_ts", st.memTs)
             .put("mem_auto_ts", st.memAutoTs).put("mem_live_ts", st.memLiveTs).put("cut_until", st.cutUntil)
+            .put("relationship", st.relationship)
             .put("life_progress_day", st.lifeProgressDay)
             .put("mem_fixed", JSONArray(messageMilestones(st)))
             .put("love", st.love.json()).put("msg_gone", st.msgGone).put("shift", CommShift.json(st.shift)).put("sleep_delay", SleepDelay.json(st.sleepDelay))
@@ -3161,6 +3167,7 @@ class Comm(
 
     /** 把某个对象的聊天记录换成现在聊的. */
     private fun loadState(st: ChatState) {
+        relationship = st.relationship
         messages.clear(); messages.addAll(st.messages)
         clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; retryUpstream = st.retryUpstream; proKey = st.proKey
         memAuto = st.memAuto; memLive = st.memLive; memUpto = st.memUpto; memTs = st.memTs; memAutoTs = st.memAutoTs; memLiveTs = st.memLiveTs; cutUntil = st.cutUntil; love = st.love; msgGone = st.msgGone; shift = st.shift; sleepDelay = st.sleepDelay; lifeProgressDay = st.lifeProgressDay
@@ -3171,6 +3178,7 @@ class Comm(
     }
 
     private fun activeState() = ChatState().also {
+        it.relationship = relationship
         it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.retryUpstream = retryUpstream; it.proKey = proKey
         it.memAuto = memAuto; it.memLive = memLive; it.memUpto = memUpto; it.memTs = memTs; it.memAutoTs = memAutoTs; it.memLiveTs = memLiveTs; it.cutUntil = cutUntil; it.love = love; it.msgGone = msgGone; it.shift = shift; it.sleepDelay = sleepDelay; it.lifeProgressDay = lifeProgressDay
         it.interaction = interaction
@@ -3606,6 +3614,7 @@ class Comm(
             if (st.love.ts != 0L) doc["love:$p"] = st.love.json()                       // 亲密关系 / 告白: 后改的为准
             if (st.shift.isNotEmpty()) doc["shift:$p"] = CommShift.json(st.shift)       // 起点平移记录: 两边合起来 (按记下的时刻去重)
             if (st.sleepDelay.isNotEmpty()) doc["sleep_delay:$p"] = SleepDelay.json(st.sleepDelay)
+            if (st.relationship.optLong("ts") > 0) doc["relationship:$p"] = st.relationship
             val memT = maxOf(st.memTs, st.memAutoTs, st.memLiveTs)
             if (memT > 0L)
                 doc["mem:$p"] = JSONObject()
@@ -3642,6 +3651,13 @@ class Comm(
                     if (v.optString("pid").isNotBlank() && v.optString("state") in listOf("queued", "invite", "") &&
                         v.optLong("ts") > coreadOffer.optLong("ts")) {
                         coreadOffer = JSONObject(v.toString()); saveCfg(); changed()
+                    }
+                }
+                kind == "relationship" && v is JSONObject -> {
+                    val tc = touch(rest)
+                    if (v.optLong("ts") > maxOf(tc.st.clearTs, tc.st.relationship.optLong("ts"))) {
+                        tc.st.relationship = v
+                        tc.dirty = true
                     }
                 }
                 kind == "interaction" && v is JSONObject -> {
@@ -3713,6 +3729,7 @@ class Comm(
                     if (t > tc.st.clearTs) {
                         listPersonas().firstOrNull { pidOf(it) == rest }?.let { voice.clear(it) }
                         tc.st.clearTs = t
+                        if (tc.st.relationship.optLong("ts") <= t) tc.st.relationship = JSONObject()
                         tc.st.interaction = CommInteraction(offenses = tc.st.interaction.offenses,
                             ts = if (tc.st.interaction.offenses.isEmpty()) 0L else t + 1L)
                         tc.st.memFixed = emptyList()
@@ -5614,6 +5631,7 @@ class Comm(
             runCatching { userObjectiveFn(t) }.getOrDefault(emptyMap()) else emptyMap()
         val contractEvents = mutableMapOf<String, Pair<LocalDateTime, Boolean>>()
         for (rec in runCatching { contractHistoryFn() }.getOrDefault(emptyList())) {
+            if (rec.has("joint")) continue
             val at = runCatching { LocalDateTime.parse((rec.optString("end").ifEmpty { rec.optString("start") }).replace(' ', 'T')) }.getOrNull() ?: continue
             val id = rec.optString("id").ifEmpty { at.toString() }
             contractEvents["ordinary:$id"] = at to (rec.optString("result") != "completed")
@@ -5639,7 +5657,6 @@ class Comm(
             for (x in st.joint) {
                 val end = runCatching { LocalDateTime.parse(x.optString("end").replace(' ', 'T')) }.getOrNull() ?: continue
                 if (!end.isBefore(floor) && !end.isAfter(t) && x.optInt("level") >= p.jointLv) jointN++
-            if (rec.has("joint")) continue
             }
         }
         // II / IV. 用户的专注 / 空闲
@@ -5700,6 +5717,122 @@ class Comm(
     // ---- 亲密关系 / 告白 (1.0.397, 同桌面版 comm.py "亲密关系 / 告白") ----
     /** 已经确立亲密关系了吗. */
     fun related(): Boolean = love.rel != 0L
+
+    private fun relationshipSet(vararg fields: Pair<String, Any>) {
+        val state = JSONObject(relationship.toString())
+        for ((key, value) in fields) state.put(key, value)
+        state.put("ts", maxOf(nowMs(), clearTs + 1, state.optLong("ts") + 1))
+        relationship = state
+        saveChat(); changed(); push()
+    }
+
+    private fun relationshipText(): String = RelationshipMemory.text(relationship)
+
+    private fun relationshipReply(prompt: String, requestTs: Long = 0L) {
+        val body = RelationshipMemory.TAG + " " + prompt + "\n" + relationshipText()
+        request("user", Extra(body, compose(now(), CommText.oitText(body)), requestTs))
+    }
+
+    private fun relationshipUser(): Boolean {
+        if (related()) return false
+        val latest = messages.lastOrNull { it.role == "me" && !it.noReply } ?: return false
+        val state = relationship
+        if (state.optBoolean("pending") && latest.ts > state.optLong("pending_ts")) {
+            val anchor = messages.find { it.uid == state.optString("pending_key") }
+            if (anchor != null && anchor.pendingReply == null && anchor.shown in 1..latest.ts) {
+                val timely = latest.ts - anchor.shown <= RelationshipMemory.DAY
+                relationshipSet("pending" to false, "pending_key" to "")
+                if (timely && !offenseBlocked()) {
+                    relationshipSet("special_cool" to nowMs() + 5 * RelationshipMemory.DAY)
+                    trigger("love", RelationshipMemory.TAG + " 用户已回复你想谈谈的邀请。对方愿意继续且时机合适才正式告白，否则自然回应或拒绝。\n" + relationshipText())
+                    return true
+                }
+            }
+        }
+        val requested = messages.asReversed().takeWhile { it.role != "ai" || it.hold || it.pendingReply != null }
+            .firstOrNull { it.role == "me" && !it.noReply && RelationshipMemory.isRequest(it.text) } ?: return false
+        if (nowMs() < state.optLong("user_cool")) {
+            val current = state.optJSONObject("current")
+            val allowed = state.optLong("user_ts") == requested.ts && current?.optString("trigger") == "user" &&
+                current.optString("result") == "全部通过" && !offenseBlocked()
+            relationshipReply(if (allowed) "本轮可按人设接受，明确同意时提交 accept_relationship。"
+                else "两天冷却期内不能重新判定或接受关系请求。", if (allowed) requested.ts else 0L)
+            return true
+        }
+        return relationshipStart("user", requested.ts)
+    }
+
+    private fun relationshipSpecial(start: LocalDateTime): Boolean {
+        val begin = start.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        if (related() || loveInvite() || offenseBlocked() || nowMs() < relationship.optLong("special_cool") ||
+            begin <= relationship.optLong("special_ts") || !relationshipStart("special")) return false
+        relationshipSet("special_ts" to begin, "pending" to false, "pending_key" to "")
+        return true
+    }
+
+    private fun relationshipStart(trigger: String, requestTs: Long = 0L): Boolean {
+        if (busy || !leader()) return false
+        val requestEpoch = epoch
+        val profile = profileFor()
+        val rules = readPersonaRules(personaName())
+        val history = messages.filter { it.role in listOf("me", "ai") && !it.hold && it.pendingReply == null }.takeLast(80)
+            .map { JSONObject().put("at", it.at).put("role", it.role).put("text", it.text.take(350)) }
+        val task = JSONObject().put("now", now().toString()).put("persona_rules", RelationshipMemory.rules(rules))
+            .put("memory", JSONArray(listOf(memAuto, memLive))).put("history", JSONArray(history)).toString()
+        busy = true
+        busySince = nowMs()
+        changed()
+        Thread {
+            val assessed = runCatching {
+                RelationshipMemory.subject(chatFn(profile, RelationshipMemory.PROMPT, listOf("user" to task)), rules)
+            }.getOrNull()
+            relationshipResults.add(RelationshipResult(requestEpoch, trigger, requestTs, assessed))
+        }.apply { isDaemon = true; start() }
+        return true
+    }
+
+    private fun relationshipFinish(result: RelationshipResult) {
+        if (result.epoch != epoch) return
+        busy = false
+        changed()
+        if (!leader() || related() || aiProblem().isNotEmpty()) return
+        val subject = result.subjective
+        if (subject == null) {
+            if (result.trigger == "user") relationshipReply("本次条件判定不可用。请说明情况，勿接受或编造结果。")
+            else if (again && unanswered()) { again = false; askUser() }
+            return
+        }
+        val rows = conditionState()
+        val objective = JSONObject().put("pass", rows.isNotEmpty() && rows.all { it.ok }).put("conditions", JSONArray(rows.map {
+            JSONObject().put("id", it.key).put("condition", it.desc).put("current", it.cur).put("requirement", it.need)
+                .put("status", if (it.ok) "pass" else if (it.cur.isEmpty() || "记录不足" in it.cur) "unknown" else "fail")
+        }))
+        val passed = subject.optBoolean("pass") && objective.optBoolean("pass")
+        val now = nowMs()
+        val current = JSONObject().put("ts", now).put("trigger", result.trigger).put("subjective", subject)
+            .put("objective", objective).put("result", if (passed) "全部通过" else "不通过")
+        val previous = relationship.optJSONObject("current") ?: JSONObject()
+        when {
+            result.trigger == "user" -> {
+                relationshipSet("current" to current, "previous" to previous, "user_ts" to result.request,
+                    "user_cool" to now + 2 * RelationshipMemory.DAY, "pending" to false, "pending_key" to "")
+                val allowed = passed && !offenseBlocked()
+                relationshipReply(if (allowed) "本轮可按人设接受，明确同意时提交 accept_relationship。"
+                    else "拒绝关系请求，指出一两项关键不足或证据缺口；有上次列表时如实比较，给予适当反馈。若存在未原谅冒犯则含蓄回应。",
+                    if (allowed) result.request else 0L)
+            }
+            else -> {
+                val fields = arrayOf("current" to current, "previous" to previous)
+                if (!passed) relationshipSet(*fields, "special_cool" to now + 5 * RelationshipMemory.DAY)
+                else relationshipSet(*fields)
+                if (again && unanswered()) { again = false; askUser(); return }
+                if (specialPeriod(otherStatus()) && !offenseBlocked()) {
+                    if (!passed) trigger("relationship_hint", RelationshipMemory.TAG + " 含蓄提示与上次相比的变化；首次只提示现状。\n" + relationshipText())
+                    else trigger("relationship_talk", RelationshipMemory.TAG + " 时机合适时只说想和用户谈谈，等回应后再告白。时机不合适请拒绝回复。\n" + relationshipText())
+                }
+            }
+        }
+    }
 
     private fun offenseBlocked(): Boolean = personaTitle(personaName()).trim().equals("Claudia", ignoreCase = true) &&
         CommOffenses.active(interaction.offenses).isNotEmpty()
@@ -5949,6 +6082,19 @@ class Comm(
         val history = (joint?.restHistory.orEmpty() + j.restHistory).associateBy { it.optString("pid") + ":" + it.optString("id") }.toMutableMap()
         val misses = (joint?.missHistory.orEmpty() + j.missHistory)
             .associateBy { it.optString("pid") + ":" + it.optString("id") }.toMutableMap()
+        val actions = (joint?.actionHistory.orEmpty() + j.actionHistory)
+            .associateBy { it.optString("pid") + ":" + it.optString("id") }.toMutableMap()
+        if (joint?.state == "run" && j.state == "rest" && joint?.id == j.id) {
+            val actionId = j.cid.ifEmpty { j.id }
+            actions[j.pid + ":" + actionId] = JSONObject().put("id", actionId).put("pid", j.pid)
+                .put("start", j.began.ifEmpty { j.start }).put("end", j.ended).put("result", j.result.ifEmpty { "failed" })
+        }
+        for (source in listOfNotNull(joint, j)) for (record in source.actionHistory) {
+            val id = record.optString("id")
+            val owner = record.optString("pid")
+            if (id.isNotEmpty() && owner.isNotEmpty()) actions["$owner:$id"] = record
+        }
+        val actionHistory = actions.values.sortedBy { it.optString("end", it.optString("start")) }.takeLast(120)
         if (j.state == "missed" && joint?.id == j.id && joint?.pid == j.pid && joint?.state == "yes") {
             misses[j.pid + ":" + j.id] = JSONObject().put("id", j.id).put("pid", j.pid)
                 .put("start", j.start).put("at", now().iso())
@@ -6083,19 +6229,6 @@ class Comm(
         val j = curJoint()?.takeIf { it.state == "wait" } ?: return
         val a = jointSpan(j)?.first
         if (ans == "yes") jointSet(j.copy(state = if (a != null && now().isBefore(a)) "yes" else "missed")) else jointSet(j.copy(state = "no"))
-        val actions = (joint?.actionHistory.orEmpty() + j.actionHistory)
-            .associateBy { it.optString("pid") + ":" + it.optString("id") }.toMutableMap()
-        if (joint?.state == "run" && j.state == "rest" && joint?.id == j.id) {
-            val actionId = j.cid.ifEmpty { j.id }
-            actions[j.pid + ":" + actionId] = JSONObject().put("id", actionId).put("pid", j.pid)
-                .put("start", j.began.ifEmpty { j.start }).put("end", j.ended).put("result", j.result.ifEmpty { "failed" })
-        }
-        for (source in listOfNotNull(joint, j)) for (record in source.actionHistory) {
-            val id = record.optString("id")
-            val owner = record.optString("pid")
-            if (id.isNotEmpty() && owner.isNotEmpty()) actions["$owner:$id"] = record
-        }
-        val actionHistory = actions.values.sortedBy { it.optString("end", it.optString("start")) }.takeLast(120)
     }
 
     /** 用户按约开始了合约 (Core 在合约开始时调用): 词条和约定的一样, 时间在约定开始的前 10 分钟 ~ 后 5 分钟里, 联合行动开始. */
@@ -7218,9 +7351,9 @@ class Comm(
                     for (i in 0 until modules.length()) {
                         val module = modules.getString(i)
                         val value = runCatching {
-                            val own = if (module in listOf("condition", "messages")) "" else routineInfo(module)
-                            val text = when (module) { "condition" -> conditionText(); "messages" -> messagesText(); else -> own.ifEmpty { infoFn(module) } }
-                            val type = when { module == "condition" -> "condition"; module == "messages" -> "count"; own.isNotEmpty() -> "own_data"; else -> "reference_template" }
+                            val own = if (module in listOf("condition", "relationship", "messages")) "" else routineInfo(module)
+                            val text = when (module) { "condition" -> conditionText(); "relationship" -> relationshipText(); "messages" -> messagesText(); else -> own.ifEmpty { infoFn(module) } }
+                            val type = when { module in listOf("condition", "relationship") -> "condition"; module == "messages" -> "count"; own.isNotEmpty() -> "own_data"; else -> "reference_template" }
                             JSONObject().put("type", type).put("data", CommText.nativePersonaText(text)).put("available", text.isNotEmpty())
                         }.getOrElse {
                             log("TOOL query $module FAIL ${it.javaClass.simpleName}")
@@ -7530,6 +7663,7 @@ class Comm(
 
     private fun request(kind: String, extra: Extra? = null) {
         if (busy) { again = true; return }
+        if (extra == null && kind in listOf("user", "retry") && relationshipUser()) return
         followAt = 0L                                           // 有新请求了: 排着的第二次调用取消
         followMsg = 0
         reqTs = messages.filter { it.role == "me" }.maxOfOrNull { it.ts } ?: 0L
@@ -7805,7 +7939,8 @@ class Comm(
                 text = tr(if (shiftAns == "yes") "✓ 同意了起点平移" else "✗ 拒绝了起点平移")
         }
         var accept = r.err.isEmpty() && !refused && !queried && (r.kind == "user" || r.kind == "retry" || r.kind == "followup") &&
-            !related() && (if (ToolProtocol.unpack(r.reply) != null) ToolProtocol.args(r.reply).optBoolean("accept_relationship") else CommText.ACCEPT_RE.containsMatchIn(r.reply))
+            !related() && r.extra?.relationshipRequest?.let { it > 0 && it == relationship.optLong("user_ts") } == true &&
+            (if (ToolProtocol.unpack(r.reply) != null) ToolProtocol.args(r.reply).optBoolean("accept_relationship") else CommText.ACCEPT_RE.containsMatchIn(r.reply))
         if (accept && text.isEmpty()) text = tr("✓ 接受了你发展亲密关系的请求")        // 只回了 [accept]: 聊天里写一行结果
         val empty = r.err.isEmpty() && !refused && text.isEmpty()            // 去掉 [] 之后什么也没剩: 当没回复
         // 第二次调用 (规则 VIII) 等回复的时候用户又说话了: 这条不要了 (用户的新消息重新回复)
@@ -7884,6 +8019,7 @@ class Comm(
             if (shareInvite) { m.shareInvite = true; deliverInvites(m) }
             delivered = true
             deliveredId = m.id
+            if (r.kind == "relationship_talk") relationshipSet("pending" to true, "pending_key" to m.uid, "pending_ts" to m.ts)
             if (jointAns.isNotEmpty() && !drop) jointAnswer(jointAns)
             if (accept && !drop) loveConfirm("user")              // 记入系统: 以后每次请求都会告诉对方 (长期记忆里的「系统记录」)
             if (r.kind == "love" && !offenseBlocked()) loveSet(inv = nowMs())          // 告白发出去了: 聊天页上等用户点 接受 / 拒绝
@@ -7921,6 +8057,7 @@ class Comm(
         if ((interrupted || replyRewrite) && !busy && leader() && blocked().isEmpty() && aiProblem().isEmpty() && awayKind().isEmpty()) askUser()
         replyDrain()
         while (true) finish(results.poll() ?: break)
+        while (true) relationshipFinish(relationshipResults.poll() ?: break)
         while (true) bgFinish(bgResults.poll() ?: break)
         while (true) memFinish(memResults.poll() ?: break)
         releaseHeld()
@@ -8147,7 +8284,8 @@ class Comm(
         val segs = rtSegs(t.minusHours(14), t.plusMinutes(4), spec, seed, ctx == null)
         val morning = Routine.statusIn(segs, t)
         if (morning != null && morning.kind in listOf("idle", "rest") && !morning.gap && burstMorning(t, morning.start, ctx)) return
-        if (ctx == null && loveCheck(t, segs, done)) return                              // 每次进入特殊空闲: 判定主动告白
+        if (ctx == null && morning != null && Routine.segClass(morning) == "special" &&
+            secondsBetween(morning.start, t) <= PROACTIVE_LATE && relationshipSpecial(morning.start)) return
         fun pct(kind: String) = if (ctx != null) proPct(ctx.probs, kind) else proPercent(kind)
         fun hm(x: LocalDateTime) = "%02d:%02d".format(x.hour, x.minute)
         val cur = Routine.statusIn(segs, t)
@@ -8417,6 +8555,7 @@ class Comm(
         clearPackageDrafts()
         voice.clear(personaName())
         clearTs = maxOf(nowMs(), lastTs)
+        relationship = JSONObject()
         messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false
         followAt = 0L                                       // 清空前排着的第二次调用不要了
         followMsg = 0

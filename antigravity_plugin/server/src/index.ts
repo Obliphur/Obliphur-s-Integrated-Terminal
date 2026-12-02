@@ -201,6 +201,7 @@ function buildTools(): ToolSpec[] {
                 "reset",
                 "prescript",
                 "condition",
+                "relationship",
                 "messages",
               ],
             },

@@ -89,6 +89,7 @@ class MiscMixin:
         self.cfg["mem_live_ts"] = now_ms
         self.cfg["dream_day"] = ""
         self.cfg["love"] = love_norm({"ts": self._ms()})   # 新对话: 亲密关系 / 告白 / 信息条数也跟着记忆卡一起清掉 (别的设备一起)
+        self.cfg["relationship"] = {}
         self.cfg["msg_gone"] = 0
         jj = self.cfg.get("joint")
         if jj and (not jj.get("pid") or jj.get("pid") == self.pid):     # 新对话: 联合行动也作废 (别的设备一起); 清空的是别的对象的聊天 (联合行动属于另一个对象) 不动它 (1.0.404)

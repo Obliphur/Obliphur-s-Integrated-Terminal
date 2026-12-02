@@ -651,7 +651,7 @@ class RtMixin:
         cur = routine.status_in(segs, now)
         if cur and cur["kind"] in ("idle", "rest") and not cur.get("gap") and self._burst_morning(now, cur["start"], ctx):
             return
-        if ctx is None and self._love_check(now, segs, done):             # 每次进入特殊空闲: 判定主动告白
+        if ctx is None and cur and routine.seg_class(cur) == "special" and self._relationship_special_check(now, cur):
             return
 
         def pct(kind):

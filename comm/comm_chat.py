@@ -455,7 +455,7 @@ class ChatMixin:
         """用户发了消息之后: 对方在专注 / 睡眠就不调用接口, 消息 (连同发送时间, 已经在每条的开头) 先存着, 记下 hold,
         对方第一次空闲 / 休息时 tick() 一次性发给它; 否则马上请求."""
         kind = self._away_kind()
-        if not kind:
+        if not kind or self._relationship_pending_user():
             self._request("user", reading_context=reading_context)
             return
         if reading_context:

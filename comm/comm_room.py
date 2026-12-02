@@ -625,7 +625,7 @@ class RoomStore(PackageMixin):
         self.persona_wardrobes: dict[str, dict] = {}
         self.clothing_modifiers: dict[str, dict[str, list[str]]] = {}
         self.clothing_locations: dict[str, dict] = {}
-        self.dropped_clothing: dict[str, list[dict]] = {}
+        self.placed_items: dict[str, list[dict]] = {}
         self.name_map: dict[str, str] = {}          # 运行时由界面写入，给系统日志用
         self.logs: list[dict] = []
         self.daily_outfit_hints: dict[str, str] = {}
@@ -889,7 +889,7 @@ class RoomStore(PackageMixin):
         self.outfits = {}
         self.clothing_modifiers = {}
         self.clothing_locations = {}
-        self.dropped_clothing = {}
+        self.placed_items = {}
         self.logs = []
         self.daily_outfit_hints = {}
         if os.path.isfile(self.path):
@@ -1072,12 +1072,21 @@ class RoomStore(PackageMixin):
                             for item_id, value in saved_locations.items()
                             if isinstance(item_id, str) and isinstance(value, dict)
                         }
-                    saved_dropped = data.get("dropped_clothing") or {}
-                    if isinstance(saved_dropped, dict):
-                        self.dropped_clothing = {
-                            str(room_id): [dict(item) for item in items if isinstance(item, dict) and item.get("id")]
-                            for room_id, items in saved_dropped.items() if isinstance(items, list)
+                    saved_placed = data.get("placed_items")
+                    if isinstance(saved_placed, dict):
+                        self.placed_items = {
+                            str(room_id): [record for raw in items
+                                           if (record := self._normalize_placed_item_record(raw))]
+                            for room_id, items in saved_placed.items() if isinstance(items, list)
                         }
+                    else:
+                        saved_dropped = data.get("dropped_clothing") or {}
+                        if isinstance(saved_dropped, dict):
+                            self.placed_items = {
+                                str(room_id): [record for raw in items
+                                               if (record := self._normalize_placed_item_record(raw, "clothing"))]
+                                for room_id, items in saved_dropped.items() if isinstance(items, list)
+                            }
                     for actor, outfit in self.outfits.items():
                         for entries in outfit.values():
                             if not isinstance(entries, list):
@@ -1149,7 +1158,15 @@ class RoomStore(PackageMixin):
             "outfits": self.outfits,
             "clothing_modifiers": self.clothing_modifiers,
             "clothing_locations": self.clothing_locations,
-            "dropped_clothing": self.dropped_clothing,
+            "placed_items": self.placed_items,
+            "dropped_clothing": {
+                room_id: [
+                    {**copy.deepcopy(record["item"]), "position": record["position"]}
+                    for record in records if record["item_type"] == "clothing"
+                ]
+                for room_id, records in self.placed_items.items()
+                if any(record["item_type"] == "clothing" for record in records)
+            },
             "hands": self.hands,
             "logs": self.logs[-MAX_ROOM_LOGS:],
             "daily_outfit_hints": self.daily_outfit_hints,
@@ -1410,6 +1427,86 @@ class RoomStore(PackageMixin):
                 catalog[item["id"]] = item
         return catalog
 
+    @staticmethod
+    def _normalize_placed_item_record(raw: dict, fallback_type: str = "") -> dict | None:
+        if not isinstance(raw, dict):
+            return None
+        if isinstance(raw.get("item"), dict):
+            item = copy.deepcopy(raw["item"])
+            item_type = str(raw.get("item_type") or fallback_type or "").strip().lower()
+            position = str(raw.get("position") or item.get("position") or "房间中央")[:30]
+        else:
+            item = copy.deepcopy(raw)
+            item_type = str(raw.get("item_type") or fallback_type or "clothing").strip().lower()
+            position = str(raw.get("position") or "房间中央")[:30]
+        item_id = str(item.get("id") or "").strip()
+        if not item_type or len(item_type) > 40 or not item_id or len(item_id) > 80:
+            return None
+        item.pop("position", None)
+        item.pop("item_type", None)
+        return {"item_type": item_type, "item_id": item_id,
+                "position": position, "item": item}
+
+    def placed_items_at(self, room_id: str, position: str = "",
+                        item_type: str = "") -> list[dict]:
+        position = str(position or "").strip()
+        item_type = str(item_type or "").strip().lower()
+        result = []
+        for raw in self.placed_items.get(room_id, []):
+            record = self._normalize_placed_item_record(raw)
+            if not record or item_type and record["item_type"] != item_type:
+                continue
+            if position and record["position"] != position:
+                continue
+            item = copy.deepcopy(record["item"])
+            item.update(item_type=record["item_type"], position=record["position"])
+            result.append(item)
+        return result
+
+    def place_room_item(self, room_id: str, position: str, item_type: str,
+                        item: dict) -> str:
+        """Store a typed room item; callers enforce ownership and save domain state."""
+        record = self._normalize_placed_item_record(
+            {"item_type": item_type, "item": item, "position": position})
+        if room_id not in self.rooms:
+            return "指定房间不存在"
+        if not record:
+            return "物品信息无效"
+        self._remove_placed_room_items(record["item_type"], {record["item_id"]})
+        self.placed_items.setdefault(room_id, []).append(record)
+        return ""
+
+    def pickup_room_item(self, room_id: str, position: str,
+                         item_type: str, item_id: str) -> dict | None:
+        """Remove and return a typed room item; callers enforce pickup permissions."""
+        item_type = str(item_type or "").strip().lower()
+        item_id = str(item_id or "").strip()
+        position = str(position or "").strip()
+        if not item_type or not item_id or not position:
+            return None
+        for record in self.placed_items.get(room_id, []):
+            normalized = self._normalize_placed_item_record(record)
+            if (normalized and normalized["item_type"] == item_type
+                    and normalized["item_id"] == item_id
+                    and normalized["position"] == position):
+                self._remove_placed_room_items(item_type, {item_id})
+                return copy.deepcopy(normalized["item"])
+        return None
+
+    def _remove_placed_room_items(self, item_type: str, item_ids: set[str]):
+        item_type = str(item_type or "").strip().lower()
+        item_ids = {str(item_id) for item_id in item_ids if str(item_id)}
+        if not item_type or not item_ids:
+            return
+        for room_id, records in list(self.placed_items.items()):
+            self.placed_items[room_id] = [
+                record for record in records
+                if not (record.get("item_type") == item_type
+                        and str(record.get("item_id") or "") in item_ids)
+            ]
+            if not self.placed_items[room_id]:
+                self.placed_items.pop(room_id, None)
+
     def clothing_catalog(self) -> dict[str, dict]:
         catalog = {}
         for item_id, location in self.clothing_locations.items():
@@ -1423,10 +1520,12 @@ class RoomStore(PackageMixin):
                         catalog.setdefault(item["id"], item)
         for item_id, item in self.wardrobe_catalog().items():
             catalog.setdefault(item_id, item)
-        for items in self.dropped_clothing.values():
-            for item in items:
-                if item.get("id"):
-                    catalog.setdefault(item["id"], item)
+        for records in self.placed_items.values():
+            for record in records:
+                if record.get("item_type") == "clothing":
+                    item = record.get("item") or {}
+                    if item.get("id"):
+                        catalog.setdefault(item["id"], item)
         return catalog
 
     def _normalize_clothing_locations(self):
@@ -1452,11 +1551,14 @@ class RoomStore(PackageMixin):
                 if item_id:
                     wardrobe_in.setdefault(item_id, []).append(room_id)
                     catalog.setdefault(item_id, item)
-        for room_id, items in self.dropped_clothing.items():
-            for item in items:
+        for room_id, records in self.placed_items.items():
+            for record in records:
+                if record.get("item_type") != "clothing":
+                    continue
+                item = record.get("item") or {}
                 item_id = str(item.get("id") or "") if isinstance(item, dict) else ""
                 if item_id:
-                    position = str(item.get("position") or "房间中央")[:30]
+                    position = str(record.get("position") or "房间中央")[:30]
                     dropped_in.setdefault(item_id, []).append((room_id, position))
                     catalog.setdefault(item_id, item)
 
@@ -1530,7 +1632,13 @@ class RoomStore(PackageMixin):
             if part in PART_LABELS and not any(entry.get("id") == item_id for entry in outfit.get(part, [])):
                 outfit.setdefault(part, []).append(item)
 
-        dropped: dict[str, list[dict]] = {}
+        placed = {
+            room_id: [normalized for raw in records
+                      if (normalized := self._normalize_placed_item_record(raw))
+                      and normalized["item_type"] != "clothing"]
+            for room_id, records in self.placed_items.items()
+        }
+        placed = {room_id: records for room_id, records in placed.items() if records}
         for item_id, location in locations.items():
             if location.get("state") != "dropped":
                 continue
@@ -1540,8 +1648,12 @@ class RoomStore(PackageMixin):
             item = copy.deepcopy(catalog.get(item_id) or {})
             if not item:
                 continue
-            item["position"] = str(location.get("position") or "房间中央")[:30]
-            dropped.setdefault(room_id, []).append(item)
+            record = self._normalize_placed_item_record({
+                "item_type": "clothing", "item": item,
+                "position": str(location.get("position") or "房间中央")[:30],
+            })
+            if record:
+                placed.setdefault(room_id, []).append(record)
         for room_id, room in self.rooms.items():
             wardrobe = room.get("wardrobe") or {}
             items = wardrobe.get("items") or []
@@ -1550,12 +1662,33 @@ class RoomStore(PackageMixin):
                                   and locations.get(str(item.get("id") or ""), {}).get("room_id") == room_id]
             room["wardrobe"] = wardrobe
         self.clothing_locations = locations
-        self.dropped_clothing = dropped
+        self.placed_items = placed
 
     def dropped_clothes_at(self, room_id: str, position: str = "") -> list[dict]:
-        pos = str(position or "").strip()
-        return [copy.deepcopy(item) for item in self.dropped_clothing.get(room_id, [])
-                if not pos or str(item.get("position") or "房间中央") == pos]
+        return self.placed_items_at(room_id, position, "clothing")
+
+    def placed_items_overview(self, item_type: str = "") -> list[dict]:
+        self._normalize_clothing_locations()
+        item_type = str(item_type or "").strip().lower()
+        result = []
+        for room_id, records in self.placed_items.items():
+            room = self.rooms.get(room_id) or {}
+            by_position = {}
+            for record in records:
+                normalized = self._normalize_placed_item_record(record)
+                if not normalized or item_type and normalized["item_type"] != item_type:
+                    continue
+                item = copy.deepcopy(normalized["item"])
+                item.update(item_type=normalized["item_type"], position=normalized["position"])
+                by_position.setdefault(normalized["position"], []).append(item)
+            for position, items in by_position.items():
+                result.append({
+                    "room_id": room_id,
+                    "room_name": room.get("name") or room_id,
+                    "position": position,
+                    "items": items,
+                })
+        return result
 
     def clothing_location(self, item_id: str) -> dict:
         self._normalize_clothing_locations()
@@ -1730,8 +1863,7 @@ class RoomStore(PackageMixin):
             self._remove_items_from_dropped(old_ids)
             for item_id in old_ids:
                 item = copy.deepcopy(catalog.get(item_id) or {})
-                item["position"] = self.position_of(actor_id)
-                self.dropped_clothing.setdefault(room_id, []).append(item)
+                self.place_room_item(room_id, self.position_of(actor_id), "clothing", item)
                 self.clothing_locations[item_id] = {"state": "dropped", "room_id": room_id,
                                                      "position": self.position_of(actor_id), "item": item}
         self._remove_items_from_wardrobes(desired_ids)
@@ -1744,23 +1876,8 @@ class RoomStore(PackageMixin):
         return ""
 
     def dropped_clothing_overview(self) -> list[dict]:
-        """返回所有不在衣柜中的摆放衣物，供非用户实体观察。"""
-        self._normalize_clothing_locations()
-        result = []
-        for room_id, items in self.dropped_clothing.items():
-            room = self.rooms.get(room_id) or {}
-            by_position = {}
-            for item in items:
-                position = str(item.get("position") or "房间中央")[:30]
-                by_position.setdefault(position, []).append(copy.deepcopy(item))
-            for position, placed in by_position.items():
-                result.append({
-                    "room_id": room_id,
-                    "room_name": room.get("name") or room_id,
-                    "position": position,
-                    "items": placed,
-                })
-        return result
+        """兼容旧调用：返回摆放在衣柜外的衣物。"""
+        return self.placed_items_overview("clothing")
 
     def ensure_outfit(self, actor_id: str) -> bool:
         if actor_id in self.outfits:
@@ -1829,12 +1946,7 @@ class RoomStore(PackageMixin):
             room["wardrobe"] = wardrobe
 
     def _remove_items_from_dropped(self, item_ids: set[str]):
-        item_ids = {str(item_id) for item_id in item_ids if str(item_id)}
-        if not item_ids:
-            return
-        for room_id, items in list(self.dropped_clothing.items()):
-            self.dropped_clothing[room_id] = [item for item in items
-                                              if str(item.get("id") or "") not in item_ids]
+        self._remove_placed_room_items("clothing", item_ids)
 
     def _add_items_to_wardrobe(self, room_id: str, items: list[dict]):
         room = self.rooms.get(room_id) or {}
@@ -2000,8 +2112,8 @@ class RoomStore(PackageMixin):
             self._remove_items_from_dropped(item_ids)
             for candidate_id in item_ids:
                 dropped = copy.deepcopy(worn_items.get(candidate_id) or catalog.get(candidate_id) or item)
-                dropped["position"] = drop_pos
-                self.dropped_clothing.setdefault(room_id, []).append(dropped)
+                if error := self.place_room_item(room_id, drop_pos, "clothing", dropped):
+                    return error
                 self.clothing_locations[candidate_id] = {"state": "dropped", "room_id": room_id,
                                                          "position": drop_pos,
                                                          "item": copy.deepcopy(dropped)}
@@ -2010,10 +2122,13 @@ class RoomStore(PackageMixin):
         if action == "pickup":
             if not same_location("dropped", room=room_id, position=self.position_of(actor_id)):
                 return "这件衣物不在你所在的位置"
-            self._remove_items_from_dropped(item_ids)
             for candidate_id in item_ids:
+                picked_item = self.pickup_room_item(
+                    room_id, self.position_of(actor_id), "clothing", candidate_id)
+                if not picked_item:
+                    return "这件衣物不在你所在的位置"
                 self.clothing_locations[candidate_id] = {"state": "carried", "owner": actor_id,
-                                                         "item": copy.deepcopy(catalog.get(candidate_id) or item)}
+                                                         "item": picked_item}
             return self._finish_clothing_action(room_id, actor_id, item, "拾起", hand)
 
         if action == "place":
@@ -2023,8 +2138,8 @@ class RoomStore(PackageMixin):
             self._remove_items_from_dropped(item_ids)
             for candidate_id in item_ids:
                 dropped = copy.deepcopy(catalog.get(candidate_id) or item)
-                dropped["position"] = drop_pos
-                self.dropped_clothing.setdefault(room_id, []).append(dropped)
+                if error := self.place_room_item(room_id, drop_pos, "clothing", dropped):
+                    return error
                 self.clothing_locations[candidate_id] = {"state": "dropped", "room_id": room_id,
                                                          "position": drop_pos,
                                                          "item": copy.deepcopy(dropped)}

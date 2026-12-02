@@ -15,6 +15,7 @@ SHIFT_LO, SHIFT_HI = 0, 24 * 60 - 1   # 存档只校验合法钟点；新请求�
 SHIFT_KEEP = 30                       # 每个聊天对象最多留多少条平移记录
 SLEEP_DELAY_KEEP = 30                 # 每个聊天对象最多留多少条睡眠延迟记录
 MEM_MAX = 2000                        # 记忆卡最多多少字
+REL_MAX = 24000                       # 亲密关系条件列表最多多少字
 PERSONA_EXT = (".txt", ".md")
 
 
@@ -51,6 +52,90 @@ def love_line(st) -> str:
     day = datetime.fromtimestamp(d["rel"] / 1000).strftime("%Y-%m-%d")
     who = "用户提出, 你接受了" if d["by"] == "user" else "你提出, 用户接受了"
     return f"- 【系统记录】已确立亲密关系 ({day} 起, {who})."
+
+
+def _relationship_condition_norm(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    cid = str(value.get("id") or "").strip()[:80]
+    condition = str(value.get("condition") or value.get("name") or "").strip()[:1000]
+    status = str(value.get("status") or "").strip().lower()
+    status = {"通过": "pass", "不通过": "fail", "证据不足": "unknown",
+              "passed": "pass", "failed": "fail", "insufficient": "unknown"}.get(status, status)
+    if status not in ("pass", "fail", "unknown"):
+        status = "unknown"
+    if not cid:
+        cid = f"condition-{zlib.crc32(condition.encode('utf-8')):08x}" if condition else ""
+    if not condition:
+        return {}
+    out = {"id": cid, "condition": condition, "status": status,
+           "evidence": str(value.get("evidence") or "").strip()[:1200]}
+    for key in ("current", "requirement"):
+        text = str(value.get(key) or "").strip()
+        if text:
+            out[key] = text[:600]
+    if value.get("key") is True:
+        out["key"] = True
+    return out
+
+
+def relationship_part_norm(value) -> dict:
+    """Normalize one subjective/objective part of the relationship condition list."""
+    if not isinstance(value, dict):
+        return {"conditions": [], "pass": False, "summary": ""}
+    rows = []
+    conditions = value.get("conditions")
+    for item in conditions if isinstance(conditions, list) else []:
+        row = _relationship_condition_norm(item)
+        if row and not any(x["id"] == row["id"] for x in rows):
+            rows.append(row)
+        if len(rows) >= 64:
+            break
+    explicit = value.get("pass")
+    passed = bool(explicit) if isinstance(explicit, bool) else bool(rows) and all(x["status"] == "pass" for x in rows)
+    return {"conditions": rows, "pass": passed,
+            "summary": str(value.get("summary") or "").strip()[:2000]}
+
+
+def relationship_result_norm(value) -> dict:
+    """Normalize the persisted relationship condition list and its trigger state."""
+    if not isinstance(value, dict):
+        value = {}
+
+    def ts(name):
+        try:
+            return max(0, int(value.get(name) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def list_norm(raw):
+        if not isinstance(raw, dict):
+            return {}
+        subject = relationship_part_norm(raw.get("subjective"))
+        objective = relationship_part_norm(raw.get("objective"))
+        result = "全部通过" if subject["pass"] and objective["pass"] else "不通过"
+        return {"ts": ts_from(raw.get("ts")), "trigger": str(raw.get("trigger") or "")[:32],
+                "subjective": subject, "objective": objective, "result": result,
+                "summary": str(raw.get("summary") or "").strip()[:2400]}
+
+    def ts_from(raw):
+        try:
+            return max(0, int(raw or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    current = list_norm(value.get("current"))
+    previous = list_norm(value.get("previous"))
+    out = {
+        "ts": ts("ts"), "user_ts": ts("user_ts"), "special_ts": ts("special_ts"),
+        "user_cool": ts("user_cool"), "special_cool": ts("special_cool"),
+        "pending": bool(value.get("pending")),
+        "pending_key": str(value.get("pending_key") or "")[:80],
+        "pending_ts": ts("pending_ts"), "current": current, "previous": previous,
+    }
+    if out["pending"] and not out["pending_key"]:
+        out["pending"] = False
+    return out
 
 
 def shift_norm(v) -> list:
@@ -163,6 +248,7 @@ def mem_fields(d) -> dict:
             "life_progress_day": str(d.get("life_progress_day") or "")[:10],
             "cut_until": int(d.get("cut_until") or 0),      # 对方切断谈话到什么时候 (毫秒时间戳; 0 = 没有)
             "love": love_norm(d.get("love")),               # 亲密关系 / 告白 (1.0.397)
+            "relationship": relationship_result_norm(d.get("relationship")),
             "shift": shift_norm(d.get("shift")),            # 起点平移记录 (1.0.402)
             "sleep_delay": sleep_delay_norm(d.get("sleep_delay")),
             "msg_gone": max(0, int(d.get("msg_gone") or 0)),

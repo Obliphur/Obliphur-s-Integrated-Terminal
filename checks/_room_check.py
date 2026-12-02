@@ -286,6 +286,22 @@ def main():
         assert "袖口微皱" not in next(item for item in store.outfit_of("user")["body"]
                                        if item["id"] == "claudia_white_blouse")["modifiers"]
 
+        # 通用摆放接口按类型区分物品，并在重启后保留位置
+        generic_store = RoomStore(os.path.join(tmp, "generic_room_items"))
+        generic_item = {"id": "room_item_test", "name": "测试道具", "payload": {"kind": "fixture"}}
+        assert generic_store.place_room_item("my_home", "书桌旁", "fixture", generic_item) == ""
+        assert generic_store.place_room_item(
+            "my_home", "窗边", "other-fixture", generic_item) == ""
+        assert generic_store.placed_items_at("my_home", "书桌旁", "FIXTURE") == [
+            {**generic_item, "item_type": "fixture", "position": "书桌旁"}
+        ]
+        generic_store.save()
+        restored_generic_store = RoomStore(os.path.join(tmp, "generic_room_items"))
+        assert restored_generic_store.pickup_room_item(
+            "my_home", "书桌旁", "fixture", "room_item_test") == generic_item
+        assert restored_generic_store.placed_items_at("my_home", "书桌旁", "fixture") == []
+        assert restored_generic_store.placed_items_at("my_home", "窗边", "other-fixture")
+
         # 衣物只有一个位置：脱下留在原处、同位置拾取、跨衣柜取放与全体人设可见
         clothing_store = RoomStore(os.path.join(tmp, "clothing_state"))
         clothing_store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])

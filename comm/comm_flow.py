@@ -397,6 +397,11 @@ class FlowMixin:
         return ""
 
     def _request(self, kind: str, extra=None, reading_context: str = ""):
+        if self.busy:
+            self._again = True
+            return
+        if not extra and self._relationship_user(kind, reading_context):
+            return
         retry_since = int(getattr(self, "_retry_since", 0) or 0)
         self._retry_since = 0
         if self._antigravity_active():
@@ -470,7 +475,8 @@ class FlowMixin:
                             self._changed()
                             return
                 self._req_ts = max([int(m.get("ts") or 0) for m in self.messages if m.get("role") == "me"] or [0])
-                bridge.push_proactive(self.pid, str(extra[0] or ""), kind=kind)
+                bridge.push_proactive(self.pid, str(extra[0] or ""), kind=kind,
+                                      extra={"relationship_request": int(extra[2] or 0)} if kind == "user" and len(extra) > 2 else None)
                 self.error = ""
                 self._changed()
                 return
@@ -508,9 +514,6 @@ class FlowMixin:
                     self.error = tr("已由 Antigravity 桌面版接管：未检测到运行中的 OIT Proactive Bridge，请在 Antigravity 的 Customizations 中启用 OIT Companion 插件。")
                 self._reply_rewrite = False
                 self._changed()
-            return
-        if self.busy:
-            self._again = True
             return
         self._follow_at = 0                                # 有新请求了: 排着的第二次调用取消 (用户又说了 / 主动发 / 重试)
         self._follow_msg = ""

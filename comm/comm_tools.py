@@ -89,6 +89,9 @@ class ToolsMixin:
                     try:
                         if module == "condition":
                             values[module] = {"type": "condition", "data": native_persona_text(self.condition_text())}
+                        elif module == "relationship":
+                            text = self.relationship_text()
+                            values[module] = {"type": "condition", "data": native_persona_text(text), "available": bool(text)}
                         elif module == "messages":
                             values[module] = {"type": "count", "data": native_persona_text(self.messages_text())}
                         else:

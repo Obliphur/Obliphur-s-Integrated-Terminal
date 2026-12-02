@@ -87,6 +87,9 @@ OP_OFFER_MAX = 12                     # 给对方看的开始时间最多列几�
 COND_KEEP_DAYS = config.COMM_CONDITION_KEEP_DAYS                   # 条件判定可使用的最长记录窗口
 LOVE_NO_DAYS = 15                     # 用户拒绝了对方的告白 / 对方自己否决了 (回 [refuse to reply]) 之后, 这么多天内不再判定主动告白
 LOVE_TAG = "[系统·告白]"               # 告白相关的系统消息 (不是 "[系统]" 开头: 不算主动消息)
+RELATION_USER_COOLDOWN_DAYS = 2
+RELATION_SPECIAL_COOLDOWN_DAYS = 5
+RELATION_TALK_TAG = "[系统·关系]"
 _ACCEPT_RE = re.compile(r"[\[［]\s*accept\s*[\]］]", re.I)       # 前置 prompt XVII: 用户提出发展亲密关系, 对方决定接受
 MAX_INFO_ROUNDS = 2                   # 一次回复里, 对方最多可以要几次资料 ([contract])
 CHAT_TIMEOUT = 240.0                  # 一次请求最多等多久 (回复长 / 资料多时要久一点)
@@ -134,7 +137,7 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
             "mem_auto_ts": 0, "mem_live_ts": 0, "dream_day": "",                          # 拆分双端记忆时间戳与每日 Dreaming 日期
             "shift": [],                                     # 起点平移记录 (跟着聊天对象走, 同步; 不改人设文件)
             "sleep_delay": [],                               # 睡眠延迟记录 (跟着聊天对象走, 同步)
-            "love": {}, "msg_gone": 0,                       # 亲密关系状态 (跟着聊天对象走, 同步) / 被 KEEP 砍掉的信息条数 (本机)
+            "love": {}, "relationship": {}, "msg_gone": 0,   # 亲密关系与判定列表 / 被 KEEP 砍掉的信息条数 (本机)
             "alarm_co": {},                                  # 共时闹钟 (1.0.359): {pid, devs: [响铃的设备 id], ts}; pid 为空 = 关闭
             "net": {}, "cli_sessions": {}, "mcp_sessions": {}}  # 本地会话与 Antigravity MCP 1:1 绑定
 
@@ -148,7 +151,7 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
 # (claudia_base / routine_base / background_base) 判断, 以后改默认人设再按需往里放.
 CLAUDIA_LEGACIES = ()
 ROUTINE_LEGACIES = ()
-CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "life_progress_day", "cut_until", "love", "msg_gone", "shift", "sleep_delay", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
+CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
 
 
 

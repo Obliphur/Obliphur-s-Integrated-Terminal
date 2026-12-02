@@ -52,8 +52,7 @@ from .comm_builtin import (
 )
 from .comm_persona import is_profile_name, profile_files, other_profiles_text
 from .comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, MENTAL_WORDS, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text
-from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, ROUTINE_OLD_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs
-
+from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, ROUTINE_OLD_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs
 from .comm_const import *
 from .comm_rules import typing_delay_rules
 
@@ -90,10 +89,11 @@ def follow_delay(profile: dict, override: float = None) -> float:
 from .comm_interaction import InteractionMixin, interaction_norm, tension_clean
 from .comm_tools import ToolsMixin
 from .comm_delivery import DeliveryMixin, ReplyBatch, reply_parts
+from .comm_relationship import RelationshipMixin, TAG as RELATIONSHIP_TAG
 from ai_assist.ai_tools import unpack, args_of, text_of
 
 
-class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin, ChatMixin, FlowMixin, SchedMixin, ShareMixin, CoReadMixin, RtMixin, MiscMixin):
+class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin, ChatMixin, FlowMixin, SchedMixin, ShareMixin, CoReadMixin, RtMixin, MiscMixin):
     """聊天记录, 设置, 发请求 (线程), 主动发消息, 对方不方便时的重试, 设备同步. 界面线程每秒调一次 tick().
 
     设备同步 (MECHANICS 24.6): 聊天记录 / 清空 / "30 分钟内不重复"的记录 / 重试状态 / 主动消息的标记随设备同步 (文档 comm);
@@ -186,6 +186,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         self._pending = {}
         self._writing = False
         self._results = []
+        self._relationship_results = []
         self._reply_events = []
         self._reply_batch = None
         self._reply_rewrite = False
@@ -724,6 +725,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 doc[f"cut:{pid}"] = int(st["cut_until"])
             if love_norm(st.get("love"))["ts"]:
                 doc[f"love:{pid}"] = love_norm(st.get("love"))      # 亲密关系 / 告白: 后改的为准
+            if st["relationship"]["ts"]:
+                doc[f"relationship:{pid}"] = st["relationship"]
             if shift_norm(st.get("shift")):
                 doc[f"shift:{pid}"] = shift_norm(st.get("shift"))   # 起点平移记录: 两边合起来 (按记下的时刻去重)
             if sleep_delay_norm(st.get("sleep_delay")):
@@ -837,6 +840,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                         if pid_of(name) == pid:
                             self.voice.clear(name)
                     st["clear_ts"] = t
+                    st["relationship"] = relationship_result_norm({})
                     offenses = interaction_norm(st.get("interaction"))["offenses"]
                     st["interaction"] = interaction_norm({"offenses": offenses, "ts": t + 1 if offenses else 0})
                     st["mem_fixed"] = []
@@ -1040,6 +1044,12 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 nv = love_norm(val)
                 if nv["ts"] > love_norm(st.get("love"))["ts"]:
                     st["love"] = nv
+                    touched[rest][1] = True
+            elif kind == "relationship" and isinstance(val, dict):
+                st = st_of(rest)[0]
+                incoming = relationship_result_norm(val)
+                if incoming["ts"] > max(st["clear_ts"], st["relationship"]["ts"]):
+                    st["relationship"] = incoming
                     touched[rest][1] = True
             elif kind == "shift" and isinstance(val, list):
                 st = st_of(rest)[0]
@@ -1811,8 +1821,13 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             shift_ans = joint_answer(reply)
             if shift_ans and not text:                          # 只回了 [Yes] / [No]: 聊天里写一行结果
                 text = tr("✓ 同意了起点平移") if shift_ans == "yes" else tr("✗ 拒绝了起点平移")
-        accept = (not err and not refused and not queried and kind in ("user", "retry", "followup") and not self.related()
-                  and (bool(args_of(reply).get("accept_relationship")) if unpack(reply) is not None else bool(_ACCEPT_RE.search(reply))))
+        asked_to_accept = bool(args_of(reply).get("accept_relationship")) if unpack(reply) is not None else bool(_ACCEPT_RE.search(reply))
+        accepted_request = extra[2] if extra and len(extra) > 2 else 0
+        accept = bool(not err and not refused and not queried and asked_to_accept and not self.related()
+                      and accepted_request and accepted_request == self.cfg["relationship"]["user_ts"]
+                      and self._relationship_accept_allowed(accepted_request))
+        if asked_to_accept and not accept and not (err or refused or queried):
+            text = tr("我现在还不能答应。")
         if accept and not text:                                 # 只回了 [accept]: 聊天里写一行结果
             text = tr("✓ 接受了你发展亲密关系的请求")
         empty = not err and not refused and not text           # 去掉 [] 之后什么也没剩 / 是查询: 当没回复 (不重试)
@@ -1834,12 +1849,6 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             if keep_upstream_retry:
                 self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
                 self.save_cfg()
-            if kind == "love":
-                if err:                                 # 出错: 这次的判定作废, 下一轮 tick 再来 (这一段特殊空闲里)
-                    self._love_unmark()
-                else:                                   # 对方判断现在告白不合适 (回了 [refuse to reply]): 进入冷却, LOVE_NO_DAYS 天内不再判定
-                    self._love_set(no=self._ms() + LOVE_NO_DAYS * 86400 * 1000)
-                    self.log(f"LOVE 对方判断不合适, 没有告白 ({LOVE_NO_DAYS} 天内不再判定)")
             if kind == "share_ask":                     # 出错 / 对方不方便 / 没回: 这次请求作废 (不重试)
                 self._share_ask_end("{name} 现在不方便, share data 没有打开" if refused else "{name} 没有回复, share data 没有打开")
             elif kind in ("user", "retry") and self.share_asking():
@@ -1866,7 +1875,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 else:
                     self.cfg["retry"] = {}
                 self.save_cfg()
-            if extra:
+            if extra and not str(extra[0]).startswith(RELATIONSHIP_TAG):
                 self._add("sys", extra[0], extra[1])
             if kind in ("user", "retry"):
                 burst = self._interaction_judged(tension_reply)
@@ -1955,6 +1964,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 self._love_confirm("user")              # 记入系统: 以后每次请求都会告诉对方 (长期记忆里的「系统记录」)
             if kind == "love" and not self.offense_blocked():
                 self._love_set(inv=self._ms())          # 告白发出去了: 聊天页上等用户点 接受 / 拒绝
+            if kind == "relationship_talk":
+                self._relationship_set(pending=True, pending_key=m["uid"], pending_ts=m["ts"])
             if kind == "share_ask" or (kind in ("user", "retry") and self.share_asking()):
                 self._share_answer(share_ans)
             if kind in ("user", "retry") and self.scenario_asking():
@@ -2213,6 +2224,10 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             drm, self._dream_results = self._dream_results, []
         for res in drm:
             self._dream_finish(*res)
+        with self._lock:
+            assessments, self._relationship_results = self._relationship_results, []
+        for assessment in assessments:
+            self._relationship_finish(*assessment)
         self._release_held()
         self._music_tick()
         self._joint_tick(self.now())
