@@ -84,6 +84,10 @@ def main():
     assert desktop_protocol == android_protocol, "桌面和 Android 必须使用一致的沟通协议"
     assert "始终禁动作描写" in desktop_protocol and "oit_room_action" in desktop_protocol, \
         "沟通协议必须把动作互动转入小屋"
+    sleep_delay = next(item for item in desktop_tools if item.get("name") == "oit_reply")["parameters"]["properties"]["sleep_delay_minutes"]["description"]
+    assert "不等用户要求" in sleep_delay and "每个睡眠段至多一次" in sleep_delay \
+        and "活动结束后的回复中须明确说明" in sleep_delay
+    assert "睡眠延后：" in desktop_protocol and "活动结束后的回复中须明确说明" in desktop_protocol
     room_tool = next((item for item in desktop_tools if item.get("name") == "oit_room_action"), None)
     assert room_tool and {"impressions", "wardrobe", "clothing", "package"} <= set(room_tool["parameters"]["properties"]), \
         "小屋工具应支持角色印象更新、衣柜换装与衣物操作"
