@@ -17,6 +17,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { bridgeGet, bridgePost } from "./bridge.js";
+import { roomTool } from "./room_tool.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://oit/chat.html";
@@ -50,6 +51,7 @@ const AUX_PANE_META = {
 
 function buildTools(): ToolSpec[] {
   return [
+    roomTool,
     {
       name: "oit_kb_search", description: "查询个人技巧库（绝不读取概念库）。先判断题型并传 problem_mode；卡片按通用性及思路参考设置筛选。返回技巧溯源、模式与不考虑的技巧。看图提取特征后再检索。",
       annotations: READONLY_ANNOTATIONS,

@@ -10,6 +10,8 @@ import time
 import unicodedata
 import uuid
 
+from .comm_packages import PackageMixin
+
 from i18n import tr
 from .comm_wardrobe import (PARTS, PART_LABELS, default_items, normalize_items, normalize_outfit,
                             default_outfit, normalize_modifiers, toggle_worn, visible_outfit_text,
@@ -435,7 +437,12 @@ def normalize_room(raw: dict) -> dict:
             inventory.extend(item for item in default_items(owner) if item["id"] not in known_ids)
     else:
         inventory = default_items(owner) if is_bedroom else []
-    has_wardrobe = is_bedroom or bool(wardrobe_raw.get("enabled")) or bool(inventory)
+    # Old/custom room files may only contain the [衣柜] hotspot and omit the
+    # wardrobe object. The hotspot is itself the persisted facility contract.
+    has_wardrobe = (is_bedroom or bool(wardrobe_raw.get("enabled")) or bool(inventory)
+                    or "[衣柜]" in joined or any(
+                        isinstance(item, dict) and item.get("action") == "wardrobe"
+                        for item in (raw.get("facilities") or [])))
     if has_wardrobe and "[衣柜]" not in joined and "[衣橱]" not in joined:
         if len(clean_lines) > 2 and clean_lines[1].startswith("│"):
             row = clean_lines[1][:-1].rstrip() if clean_lines[1].endswith("│") else clean_lines[1].rstrip()
@@ -464,8 +471,10 @@ def normalize_room(raw: dict) -> dict:
             tok = f"[{tok}]"
         label = str(item.get("label") or tok.strip("[]")).strip()[:24]
         action = str(item.get("action") or "").strip()
-        if action not in FACILITY_ACTIONS:
-            action = _infer_action(label)
+        if action not in FACILITY_ACTIONS or action == "custom":
+            inferred_action = _infer_action(label)
+            if inferred_action != "custom":
+                action = inferred_action
         fac_by_token[tok] = {
             "token": tok,
             "label": label,
@@ -487,6 +496,28 @@ def normalize_room(raw: dict) -> dict:
                 "desc": FACILITY_ACTIONS.get(action, "点击互动"),
             }
 
+    raw_outfits = wardrobe_raw.get("outfits")
+    outfits = {}
+    if isinstance(raw_outfits, dict):
+        for actor_id, entries in raw_outfits.items():
+            if not isinstance(actor_id, str) or not isinstance(entries, list):
+                continue
+            clean_entries = []
+            for entry in entries[:10]:
+                if not isinstance(entry, dict):
+                    continue
+                preset_id = str(entry.get("id") or uuid.uuid4().hex[:12]).strip()[:40]
+                name = str(entry.get("name") or "未命名配装").strip()[:40] or "未命名配装"
+                outfit = entry.get("outfit") if isinstance(entry.get("outfit"), dict) else {}
+                clean_outfit = {}
+                for part, layers in outfit.items():
+                    if not isinstance(part, str) or not isinstance(layers, list):
+                        continue
+                    clean_outfit[part] = [copy.deepcopy(item) for item in layers[:80]
+                                         if isinstance(item, dict) and str(item.get("id") or "").strip()]
+                clean_entries.append({"id": preset_id, "name": name, "outfit": clean_outfit})
+            if clean_entries:
+                outfits[actor_id] = clean_entries
     return {
         "id": rid,
         "name": name,
@@ -504,7 +535,7 @@ def normalize_room(raw: dict) -> dict:
         "doors": _normalize_doors(raw.get("doors")),
         "ascii_map": clean_lines,
         "facilities": list(fac_by_token.values()),
-        "wardrobe": {"enabled": has_wardrobe, "items": inventory},
+        "wardrobe": {"enabled": has_wardrobe, "items": inventory, "outfits": outfits},
     }
 
 
@@ -532,44 +563,20 @@ def _normalize_doors(raw) -> dict[str, dict]:
 
 
 def render_room_map(room: dict, occupants: list[tuple[str, str]]) -> tuple[str, list[dict]]:
-    """渲染严格对齐的房间字符画，把在场人物放进地图底部空行，并返回精确的字符级热点列表。"""
+    """渲染房间字符画与设施热点；在场人物列表由地图下方的独立栏显示。"""
     base_lines = list(room.get("ascii_map") or [])
     if not base_lines:
         base_lines = ["┌──────────────────────────┐", "│                          │", "└───────────[门]───────────┘"]
 
     lines = list(base_lines)
-    if occupants:
-        actor_tokens = [f"[@{name}]" for _aid, name in occupants]
-        actor_rows = []
-        for i in range(0, len(actor_tokens), 3):
-            chunk = "  ".join(actor_tokens[i:i + 3])
-            actor_rows.append(f"│  在场: {chunk}  │")
-        insert_at = len(lines) - 1 if len(lines) >= 2 else len(lines)
-        for offset, row in enumerate(actor_rows):
-            lines.insert(insert_at + offset, row)
-
     lines = align_room_map(lines)
     fac_map = {f["token"]: f for f in room.get("facilities") or []}
-    actor_by_token = {f"[@{name}]": (aid, name) for aid, name in occupants}
     hotspots = []
 
     for line_idx, line in enumerate(lines, start=1):
         for m in _TOKEN_RE.finditer(line):
             tok = m.group(0)
-            if tok in actor_by_token:
-                aid, name = actor_by_token[tok]
-                hotspots.append({
-                    "kind": "actor",
-                    "id": aid,
-                    "label": name,
-                    "action": "interact_actor",
-                    "desc": tr("点击与 {name} 互动（展开部位与位置互动）", name=name)
-                    if aid != "user" else tr("这是你自己，点击可整理衣物修饰"),
-                    "line": line_idx,
-                    "col_start": m.start(),
-                    "col_end": m.end(),
-                })
-            elif tok in fac_map:
+            if tok in fac_map:
                 f = fac_map[tok]
                 hotspots.append({
                     "kind": "facility",
@@ -589,7 +596,7 @@ def _ms_now(now_ms: int = None) -> int:
     return int(time.time() * 1000) if now_ms is None else int(now_ms)
 
 
-class RoomStore:
+class RoomStore(PackageMixin):
     """管理分人设房间、钥匙分发、内部反锁、牵手/跟随带人、室内位置、双手槽位与定向听觉日志。"""
 
     def __init__(self, data_dir: str):
@@ -621,6 +628,7 @@ class RoomStore:
         self.dropped_clothing: dict[str, list[dict]] = {}
         self.name_map: dict[str, str] = {}          # 运行时由界面写入，给系统日志用
         self.logs: list[dict] = []
+        self.daily_outfit_hints: dict[str, str] = {}
         self.on_map_changed = None
         self.load()
 
@@ -836,6 +844,8 @@ class RoomStore:
             if generated_items:
                 wardrobe = self.rooms[rid].setdefault("wardrobe", {"enabled": True, "items": []})
                 known = {item["id"] for item in wardrobe.get("items", [])}
+                known.update(item["id"] for package in self.clothing_packages.values()
+                             for item in package["items"])
                 extra = [item for item in generated_items if item["id"] not in known]
                 if extra:
                     wardrobe["items"].extend(extra)
@@ -857,6 +867,8 @@ class RoomStore:
         return changed
 
     def load(self):
+        self.clothing_packages = {}
+        self.clothing_events = {}
         self.rooms = {}
         self.occupants = {}
         self.positions = {}
@@ -878,11 +890,21 @@ class RoomStore:
         self.clothing_locations = {}
         self.dropped_clothing = {}
         self.logs = []
+        self.daily_outfit_hints = {}
         if os.path.isfile(self.path):
             try:
                 with open(self.path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
+                    self.clothing_packages = {
+                        str(key): value for key, value in (data.get("clothing_packages") or {}).items()
+                        if isinstance(value, dict) and isinstance(value.get("items"), list)
+                        and value.get("state") in ("wardrobe", "carried")
+                    }
+                    self.clothing_events = dict(data.get("clothing_events") or {})
+                    hints = data.get("daily_outfit_hints") or {}
+                    if isinstance(hints, dict):
+                        self.daily_outfit_hints = {str(key): str(value) for key, value in hints.items()}
                     for rid, raw in (data.get("rooms") or {}).items():
                         if rid == "partner_home" or not isinstance(raw, dict):
                             continue
@@ -1094,6 +1116,8 @@ class RoomStore:
     def save(self):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         payload = {
+            "clothing_packages": self.clothing_packages,
+            "clothing_events": self.clothing_events,
             "rooms": self.rooms,
             "occupants": self.occupants,
             "positions": self.positions,
@@ -1114,6 +1138,7 @@ class RoomStore:
             "dropped_clothing": self.dropped_clothing,
             "hands": self.hands,
             "logs": self.logs[-MAX_ROOM_LOGS:],
+            "daily_outfit_hints": self.daily_outfit_hints,
         }
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -1391,6 +1416,10 @@ class RoomStore:
         return catalog
 
     def _normalize_clothing_locations(self):
+        packed = {item["id"] for package in self.clothing_packages.values() for item in package["items"]}
+        self._remove_items_from_wardrobes(packed)
+        for item_id in packed:
+            self.clothing_locations.pop(item_id, None)
         catalog = self.clothing_catalog()
         worn_by: dict[str, list[str]] = {}
         wardrobe_in: dict[str, list[str]] = {}
@@ -1591,6 +1620,114 @@ class RoomStore:
             result.append(entry)
         return result
 
+    def wardrobe_outfits(self, room_id: str, actor_id: str) -> list[dict]:
+        room = self.rooms.get(room_id) or {}
+        entries = ((room.get("wardrobe") or {}).get("outfits") or {}).get(actor_id) or []
+        catalog = self.clothing_catalog()
+        result = []
+        for entry in entries[:10]:
+            if not isinstance(entry, dict):
+                continue
+            outfit = entry.get("outfit") if isinstance(entry.get("outfit"), dict) else {}
+            ids = [str(item.get("id") or "") for layers in outfit.values() if isinstance(layers, list)
+                   for item in layers if isinstance(item, dict) and item.get("id")]
+            missing = [item_id for item_id in ids if item_id not in catalog]
+            result.append({"id": str(entry.get("id") or ""),
+                           "name": str(entry.get("name") or "未命名配装"),
+                           "outfit": copy.deepcopy(outfit),
+                           "missing": list(dict.fromkeys(missing)),
+                           "usable": not missing})
+        return result
+
+    def save_wardrobe_outfit(self, room_id: str, actor_id: str, name: str,
+                             preset_id: str = "") -> str:
+        room = self.rooms.get(room_id) or {}
+        wardrobe = room.get("wardrobe") or {}
+        if not wardrobe.get("enabled"):
+            return "当前房间没有可用的衣柜"
+        actor_id = str(actor_id or "user")
+        name = str(name or "").strip()[:40]
+        if not name:
+            return "请填写配装名称"
+        entries = wardrobe.setdefault("outfits", {}).setdefault(actor_id, [])
+        outfit = copy.deepcopy(self.outfit_of(actor_id))
+        preset_id = str(preset_id or "").strip()
+        if preset_id:
+            target = next((item for item in entries if item.get("id") == preset_id), None)
+            if not target:
+                return "找不到这套配装"
+            target.update({"name": name, "outfit": outfit})
+        else:
+            if len(entries) >= 10:
+                return "最多只能保存 10 套配装"
+            entries.append({"id": uuid.uuid4().hex[:12], "name": name, "outfit": outfit})
+        room["wardrobe"] = wardrobe
+        self.save()
+        return ""
+
+    def rename_wardrobe_outfit(self, room_id: str, actor_id: str, preset_id: str, name: str) -> str:
+        room = self.rooms.get(room_id) or {}
+        entries = ((room.get("wardrobe") or {}).get("outfits") or {}).get(actor_id) or []
+        target = next((item for item in entries if item.get("id") == str(preset_id or "")), None)
+        clean = str(name or "").strip()[:40]
+        if not target:
+            return "找不到这套配装"
+        if not clean:
+            return "请填写配装名称"
+        target["name"] = clean
+        self.save()
+        return ""
+
+    def delete_wardrobe_outfit(self, room_id: str, actor_id: str, preset_id: str) -> str:
+        room = self.rooms.get(room_id) or {}
+        outfits = (room.get("wardrobe") or {}).get("outfits") or {}
+        entries = outfits.get(actor_id) or []
+        kept = [item for item in entries if item.get("id") != str(preset_id or "")]
+        if len(kept) == len(entries):
+            return "找不到这套配装"
+        outfits[actor_id] = kept
+        self.save()
+        return ""
+
+    def apply_wardrobe_outfit(self, room_id: str, actor_id: str, preset_id: str) -> str:
+        preset = next((item for item in self.wardrobe_outfits(room_id, actor_id)
+                       if item.get("id") == str(preset_id or "")), None)
+        if not preset:
+            return "找不到这套配装"
+        if preset.get("missing"):
+            return "这套配装缺少组件，无法使用"
+        catalog = self.clothing_catalog()
+        desired = normalize_outfit(preset.get("outfit"), catalog)
+        if error := outfit_coverage_error(desired):
+            return error
+        desired_ids = {item["id"] for layers in desired.values() for item in layers}
+        self._normalize_clothing_locations()
+        for item_id in desired_ids:
+            location = self.clothing_locations.get(item_id) or {}
+            if location.get("state") == "worn" and location.get("owner") != actor_id:
+                return "配装中的衣物正在被其他角色穿着"
+            if location.get("state") not in ("worn", "wardrobe", "carried", "dropped"):
+                return "配装中的衣物当前不可用"
+        current = self.outfit_of(actor_id)
+        current_ids = {item["id"] for layers in current.values() for item in layers}
+        old_ids = current_ids - desired_ids
+        if old_ids:
+            self._remove_items_from_dropped(old_ids)
+            for item_id in old_ids:
+                item = copy.deepcopy(catalog.get(item_id) or {})
+                item["position"] = self.position_of(actor_id)
+                self.dropped_clothing.setdefault(room_id, []).append(item)
+                self.clothing_locations[item_id] = {"state": "dropped", "room_id": room_id,
+                                                     "position": self.position_of(actor_id), "item": item}
+        self._remove_items_from_wardrobes(desired_ids)
+        self._remove_items_from_dropped(desired_ids)
+        self.outfits[actor_id] = desired
+        for item_id in desired_ids:
+            self.clothing_locations[item_id] = {"state": "worn", "owner": actor_id,
+                                                 "item": copy.deepcopy(catalog[item_id])}
+        self.save()
+        return ""
+
     def dropped_clothing_overview(self) -> list[dict]:
         """返回所有不在衣柜中的摆放衣物，供非用户实体观察。"""
         self._normalize_clothing_locations()
@@ -1729,21 +1866,24 @@ class RoomStore:
             return "调整衣物时，双方必须在同一房间"
         if not wardrobe_transfer and self.position_of(actor_id) != self.position_of(target_id):
             return "调整衣物时，双方必须在同一个位置"
-        if action not in ("wear", "remove", "pickup", "place", "take", "store"):
+        if action not in ("wear", "remove", "pickup", "place", "take", "store", "give"):
             return "衣物操作无效"
         if action in ("pickup", "place") and target_id != actor_id:
             return "拾取或放下衣物时，目标必须是操作者自己"
-        hand = str(hand or "").strip().lower() or self._clothing_hand(actor_id)
-        if hand not in ("left", "right"):
-            return "当前没有可用的手。"
-        state = self.hand_state(actor_id, hand)
-        if state in ("bound", "held"):
-            return "这只手当前无法行动"
-        if any(entry.get("hand") == hand for entry in self.pending_of(actor_id)):
-            return "这只手已有待发送的互动动作"
-        if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith((
-                "调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")):
-            return "这只手刚用于调整衣物"
+        if action == "store":
+            hand = ""
+        else:
+            hand = str(hand or "").strip().lower() or self._clothing_hand(actor_id)
+            if hand not in ("left", "right"):
+                return "当前没有可用的手。"
+            state = self.hand_state(actor_id, hand)
+            if state in ("bound", "held"):
+                return "这只手当前无法行动"
+            if any(entry.get("hand") == hand for entry in self.pending_of(actor_id)):
+                return "这只手已有待发送的互动动作"
+            if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith((
+                    "调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")):
+                return "这只手刚用于调整衣物"
         self._normalize_clothing_locations()
         catalog = self.clothing_catalog()
         item = copy.deepcopy(catalog.get(item_id))
@@ -1775,6 +1915,17 @@ class RoomStore:
                 if position and candidate_location.get("position") != position:
                     return False
             return True
+
+        if action == "give":
+            if target_id == actor_id or not same_location("carried", owner=actor_id):
+                return "只能赠送自己携带的衣物给其他实体"
+            for candidate_id in item_ids:
+                self.clothing_locations[candidate_id] = {
+                    "state": "carried", "owner": target_id,
+                    "item": copy.deepcopy(catalog[candidate_id]),
+                }
+            return self._finish_clothing_action(
+                room_id, actor_id, item, "赠送给 " + self.name_map.get(target_id, target_id) + "：", hand)
 
         if action == "take":
             source_room_id = wardrobe_room_id or room_id
@@ -2284,11 +2435,13 @@ class RoomStore:
                 self.rooms[prev]["locked_reason"] = ""
             leave_msg = (tr("{who} 带着 {comp} 推开门，离开了房间。", who=who, comp=comp_names)
                          if comp_names else tr("{who} 推开门，离开了房间。", who=who))
-            self.append_log(prev, "sys", "系统", ["all"], "move", leave_msg)
+            self.append_log(prev, "sys", "系统", ["all"], "move", leave_msg,
+                            observers=[actor_id, *companions])
 
         enter_msg = (tr("{who} 带着 {comp} 一起走进了「{room}」。", who=who, comp=comp_names, room=self.rooms[room_id]["name"])
                      if comp_names else tr("{who} 推开门，走进了「{room}」。", who=who, room=self.rooms[room_id]["name"]))
-        self.append_log(room_id, "sys", "系统", ["all"], "move", enter_msg)
+        self.append_log(room_id, "sys", "系统", ["all"], "move", enter_msg,
+                        observers=[actor_id, *companions])
         self.save()
         return ""
 
@@ -2798,7 +2951,7 @@ class RoomStore:
 
     def append_log(self, room_id: str, sender: str, sender_name: str, targets: list[str],
                    kind: str, text: str, actions: list[dict] = None,
-                   volume: str = "normal", pos: str = "") -> dict:
+                   volume: str = "normal", pos: str = "", observers: list[str] = None) -> dict:
         clean_targets = [str(t) for t in (targets or ["all"]) if str(t)]
         if not clean_targets:
             clean_targets = ["all"]
@@ -2818,15 +2971,33 @@ class RoomStore:
             "text": str(text or "").strip(),
             "actions": list(actions or []),
         }
+        observed = set(self.occupants_in(room_id))
+        if sender and sender != "sys":
+            observed.add(sender)
+        observed.update(str(actor) for actor in (observers or []) if str(actor))
         if vol == "shout" and kind in ("say", "action"):
             entry["spill"] = self.neighbors(room_id)      # 隔壁房间也听得见
+            for spill_room in entry["spill"]:
+                observed.update(self.occupants_in(spill_room))
             self._annoy_quiet_ones(room_id, sender, sender_name)
+        entry["observers"] = sorted(observed)
         self.logs.append(entry)
         self._bump_room_counts(room_id, sender, clean_targets, kind)
         if len(self.logs) > MAX_ROOM_LOGS:
             self.logs = self.logs[-MAX_ROOM_LOGS:]
         self.save()
         return entry
+
+    def append_daily_outfit_hint(self, actor_id: str, room_id: str, actor_name: str = "") -> bool:
+        day = time.strftime("%Y-%m-%d")
+        if self.daily_outfit_hints.get(actor_id) == day:
+            return False
+        outfit = self.visible_outfit(actor_id)
+        text = f"{actor_name or actor_id} 今天穿着：{outfit or '没有可见的衣物。'}"
+        self.append_log(room_id, "sys", "系统", ["all"], "sys", text)
+        self.daily_outfit_hints[actor_id] = day
+        self.save()
+        return True
 
     def clear_logs(self) -> int:
         """清空小屋聊天历史与由这些互动记录累计的部位解锁计数。"""
@@ -2866,6 +3037,8 @@ class RoomStore:
         return dict(mood)
 
     def can_hear(self, entry: dict, actor_id: str) -> bool:
+        if entry.get("kind") == "private_sys":
+            return entry.get("sender") == actor_id or actor_id in (entry.get("targets") or [])
         if entry.get("kind") in ("sys", "move"):
             return True
         if entry.get("sender") == actor_id:
@@ -2947,32 +3120,51 @@ class RoomStore:
         return out[-limit:]
 
     def user_display_logs(self, room_id: str, name_map: dict[str, str], limit: int = 120) -> list[dict]:
+        del room_id, name_map
         out = []
-        picked = [x for x in self.logs if x.get("room_id") == room_id or self.spills_to(x, room_id)]
-        for e in picked[-limit:]:
-            spilled = e.get("room_id") != room_id
-            if self.can_hear(e, "user") or spilled:
-                item = self.entry_for_room(e, room_id) if spilled else dict(e)
-                item["redacted"] = False
-                out.append(item)
+        for e in self.logs:
+            observers = e.get("observers")
+            if isinstance(observers, list):
+                was_present = "user" in observers
             else:
-                where = e.get("pos") or self.position_of(e["sender"])
-                out.append({
-                    "id": e["id"],
-                    "ts": e["ts"],
-                    "room_id": room_id,
-                    "sender": e["sender"],
-                    "sender_name": e["sender_name"],
-                    "targets": e.get("targets") or [],
-                    "volume": e.get("volume", "whisper"),
-                    "pos": where,
-                    "kind": "private_hint",
-                    "text": tr("{who} 在「{pos}」轻声说了些什么（你不在同一位置，没有听清）。",
-                               who=e["sender_name"], pos=where),
-                    "actions": [],
-                    "redacted": True,
-                })
-        return out
+                was_present = e.get("sender") == "user" or "user" in (e.get("targets") or [])
+            if not was_present:
+                continue
+            item = dict(e)
+            room = self.rooms.get(e.get("room_id")) or {}
+            item["room_name"] = room.get("name") or e.get("room_id") or ""
+            if e.get("kind") not in ("sys", "move"):
+                can_hear = (e.get("sender") == "user" or "all" in (e.get("targets") or [])
+                            or "user" in (e.get("targets") or []))
+                actions = self.visible_actions_for(e, "user")
+                if not can_hear and not actions:
+                    where = e.get("pos") or "原处"
+                    out.append({
+                        "id": e["id"],
+                        "ts": e["ts"],
+                        "room_id": e.get("room_id", ""),
+                        "room_name": item["room_name"],
+                        "sender": e.get("sender", ""),
+                        "sender_name": e.get("sender_name", ""),
+                        "targets": e.get("targets") or [],
+                        "volume": e.get("volume", "whisper"),
+                        "pos": where,
+                        "kind": "private_hint",
+                        "text": tr("{who} 在「{pos}」轻声说了些什么（你不在同一位置，没有听清）。",
+                                   who=e.get("sender_name", "有人"), pos=where),
+                        "actions": [],
+                        "redacted": True,
+                    })
+                    continue
+                item["actions"] = actions
+                if not can_hear:
+                    item["text"] = ""
+                item["redacted"] = False
+            else:
+                item["redacted"] = False
+            out.append(item)
+        out.sort(key=lambda item: int(item.get("ts") or 0))
+        return out[-limit:]
 
 
 # ══════════════ AI 协议与辅助 ══════════════
@@ -2996,6 +3188,21 @@ def _extract_json(text: str) -> dict | None:
         return None
 
 
+def _map_corner_hints(map_text: str) -> str:
+    lines = str(map_text or "").splitlines()
+    if not lines:
+        return "左上、右上、左下、右下四个角落均应视为可布置区域"
+    width = max((display_width(line) for line in lines), default=0)
+    points = (("左上", 0, 0), ("右上", 0, max(0, width - 12)),
+              ("左下", max(0, len(lines) - 1), 0),
+              ("右下", max(0, len(lines) - 1), max(0, width - 12)))
+    result = []
+    for label, row, col in points:
+        line = lines[row] if row < len(lines) else ""
+        result.append(f"{label}附近：{line[max(0, col):max(0, col) + 12] or '边界空位'}")
+    return "；".join(result)
+
+
 def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topology: str = "") -> tuple[str, list[dict]]:
     system = (
         "你是古早文字冒险游戏的场景地图设计师。请根据用户协商的主题与场景描述，生成或装修一个字符画房间地图。\n"
@@ -3014,12 +3221,13 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "2. 所有可点击设施与位置必须用半角方括号包裹，如 [钢琴]、[书架]、[书桌]、[椅子]、[墙边]、[门]。\n"
         "3. 地图底部必须包含 [门]（action 为 door），方便玩家进出房间。\n"
         "4. action 映射：钢琴/乐器用 piano，书架用 bookshelf，书桌用 desk，布告板用 board，门用 door；计时/合约/知识库/音乐/共读/联合行动分别用 timer/contract/knowledge/music/coread/joint；椅子/墙边/沙发/窗台等位置用 position，其他用 custom。\n"
-        "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。\n"
+        "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。装修时必须明确识别地图左上、右上、左下、右下四个角落，并将用户要求的设施放到对应角落，而不是只按文字顺序摆放。\n"
         "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。成套衣物用相同 pair 关联不同 part，穿脱任一项时整组同步；长裤、长裙类衣物额外增加一个 part=feet、coverage=C 的脚部覆盖项，并与下半身衣物使用相同 pair。"
     )
     user_msg = f"主题：{theme.strip()}\n场景设定与细节：{desc.strip() or '按主题自由发挥，富有复古文字游戏质感。'}"
     if old_map:
         user_msg += f"\n\n旧地图（请参考并修改）：\n{old_map}"
+        user_msg += f"\n\n旧地图角落定位：{_map_corner_hints(old_map)}"
     if topology:
         user_msg += f"\n\n当前世界房间连接（请用 map_note 自然语言复述相关连接）：\n{topology}"
     return system, [{"role": "user", "content": user_msg}]
@@ -3109,7 +3317,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         f"所有可访问衣柜及库存（可跨房间取放）：\n{wardrobe_global_desc}\n"
         "在衣柜换装时，可选择当前房间库存衣物，也可主动转交自己当前穿着的衣物；不能直接拿走其他角色穿着的衣物。转交时衣物双方必须处于同一位置，成套衣物整体转交，并保留身体与下半身的 C 覆盖。\n\n"
         "只有和目标处于同一房间、同一室内位置时才可整理衣物。可用 clothing={\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为自己或目标穿上 / 脱下、拾取或放下衣物；脱下衣物留在当前位置，任何同位置实体都可拾取；每件衣物仅能处于穿着、携带、衣柜、掉落四种状态之一。替其他人脱衣只能选择当前可见衣物。\n"
-        "任何实体都可以用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜所在房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制。\n"
+        "任何实体都可以用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜所在房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制，store 不占用手。可用 package={\"action\":\"take|store|open|give|pack\",\"package_id\":\"包裹 id\",\"wardrobe_room_id\":\"衣柜房间 id\",\"target_id\":\"收件人 id\",\"name\":\"包裹名称\",\"item_ids\":[\"衣物 id\"]} 管理包裹；拆包仅能在衣柜进行且不占用手，赠送要求同房间同位置。\n"
         "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n"
         "【世界房间列表】\n" + "\n".join(world_lines) + "\n\n"
         "【规则】\n"
@@ -3131,9 +3339,9 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "11. 请严格只输出一个 JSON 对象，保持你原本的人设语气：\n"
         '{"silent": false, "volume": "normal", "action": "简短动作描写(可为空)", "speech": "你的台词(可为空)", "wardrobe_item_id": null, '
         '"clothing": {"target_id": null, "item_id": null, "action": null, "wardrobe_room_id": null, "hand": null}, '
-        '"clothing_modifiers": [], "clothing_coverage": [], "actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
+        '"package": null, "clothing_modifiers": [], "clothing_coverage": [], "actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
     )
-    system = (persona_sys or f"你正在扮演 {actor_name}。") + (memory_block or "") + room_guide
+    system = (persona_sys or f"你正在扮演 {actor_name}。") + (memory_block or "") + room_guide + store.package_brief(actor_id)
     existing = store.impression_brief(actor_id, all_names)
     if existing:
         system += "\n\n【你对其他角色的既有印象（仅供你自己参考）】\n" + existing
@@ -3275,7 +3483,7 @@ def _parse_clothing_action(raw, valid_ids: set[str], default_target: str = "") -
     hand = str(raw.get("hand") or "").strip().lower()
     wardrobe_room_id = str(raw.get("wardrobe_room_id") or "").strip()[:80]
     if (not target or (valid_ids and target not in valid_ids) or not item_id
-            or action not in ("wear", "remove", "pickup", "place", "take", "store")
+            or action not in ("wear", "remove", "pickup", "place", "take", "store", "give")
             or hand and hand not in ("left", "right")):
         return None
     return {"target_id": target, "item_id": item_id, "action": action, "hand": hand,
@@ -3327,6 +3535,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
             "clothing_modifiers": _parse_clothing_modifier_changes(obj.get("clothing_modifiers"), valid_ids),
             "clothing_coverage": _parse_clothing_coverage_changes(obj.get("clothing_coverage"), valid_ids),
             "clothing": _parse_clothing_action(obj.get("clothing"), valid_ids, default_target),
+            "package": obj.get("package") if isinstance(obj.get("package"), dict) else None,
             "impressions": {
                 str(target): str(value).strip()[:240]
                 for target, value in obj.get("impressions", {}).items()
@@ -3354,6 +3563,7 @@ def parse_actor_reply(reply_text: str, valid_ids: set[str], valid_rooms: set[str
         "clothing_modifiers": [],
         "clothing_coverage": [],
         "clothing": None,
+        "package": None,
         "impressions": {},
         "position": None,
         "bind_hands": None,
@@ -3544,6 +3754,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
         f"{impression_block}"
         f"小屋房间：{'；'.join(rooms_brief)}。"
         f"{wardrobe_block}"
+        f"{store.package_brief(actor_id)}"
         f"{recent_block}\n"
         f"你此刻正通过手机与用户聊天。{wardrobe_instruction}也可同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
         "牵手或放开（hold_hand）、束缚用户的双手（bind_hands）、对同房间同位置的成员做手部 / 目光动作（actions）、按实际互动修改衣物修饰（clothing_modifiers），或根据你亲历的新互动更新对同房间其他角色的完整印象（impressions；按角色 id 填写，不含自己和用户），可调用 oit_room_action 工具。"
@@ -3559,6 +3770,7 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
     args = args if isinstance(args, dict) else {}
     results = []
     cur_rid = store.occupants.get(actor_id) or persona_room_id(actor_id)
+    store.append_daily_outfit_hint(actor_id, cur_rid, actor_name)
     count_of = msg_count_of if callable(msg_count_of) else store.pair_msg_count
 
     move_to = str(args.get("move_to") or "").strip()
@@ -3651,6 +3863,11 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
             results.append(f"已为 {all_names.get(target_id, target_id)} 换装；当前可见穿着：{store.visible_outfit(target_id)}")
 
     clothing = args.get("clothing")
+    package = args.get("package")
+    if isinstance(package, dict):
+        err = store.change_package(cur_rid, actor_id, package)
+        results.append(f"包裹操作失败：{err}" if err else "已执行包裹操作")
+
     if isinstance(clothing, dict):
         target_id = str(clothing.get("target_id") or actor_id).strip()
         item_id = str(clothing.get("item_id") or "").strip()

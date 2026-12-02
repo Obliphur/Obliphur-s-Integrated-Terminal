@@ -327,6 +327,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
     font-size: 12px; color: var(--text-dim);
   }
+  .room-occupants { grid-column: 1; grid-row: 2; padding: 0 2px; }
+  .room-occupants + .panel { grid-column: 2; grid-row: 1 / span 2; }
   .chip {
     display: inline-flex; align-items: center; gap: 4px;
     background: var(--bg); color: var(--text);
@@ -533,16 +535,17 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     <div class="panel">
       <div class="ambience" id="ambience"></div>
       <div class="map-box" id="mapBox"></div>
-      <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。</div>
-      <div class="occ-bar">
-        <span>当前在场：</span>
-        <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
-      </div>
+      <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。</div>
+    </div>
+
+    <div class="occ-bar room-occupants">
+      <span>当前在场：</span>
+      <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
     </div>
 
     <div class="panel">
       <div class="log-head">
-        <div class="log-title">📜 房间记录（即时）</div>
+        <div class="log-title">📜 日志（即时）</div>
         <div style="display:flex;align-items:center;gap:8px;">
           <div class="busy-lbl" id="busyLbl"></div>
           <button class="btn" id="btnClearLogs" type="button" title="清空记录">🗑</button>
@@ -585,7 +588,7 @@ _ROOM_HTML = r"""<!DOCTYPE html>
 
 <script>
 const TOKEN = __TOKEN__;
-const DEFAULT_HOVER = "点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。";
+const DEFAULT_HOVER = "点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。";
 
 let STATE = null;
 let lastMapSig = "";
@@ -691,6 +694,7 @@ function applyState(st) {
   renderOccupants(st.occupants);
   renderHands(st.hands, st.pending_actions);
   renderLogs(st.room.id, st.logs);
+  document.querySelector(".log-title").textContent = st.log_title || "📜 日志（即时）";
 
   document.getElementById("busyLbl").textContent = st.busy_text || "";
   const clearLogs = document.getElementById("btnClearLogs");
@@ -732,8 +736,7 @@ function renderMap(text, hotspots) {
       }
       const sp = document.createElement("span");
       let cls = "hs ";
-      if (hs.kind === "actor") cls += (hs.id === "user" ? "hs-actor-me" : "hs-actor");
-      else if (hs.action === "door") cls += "hs-door";
+      if (hs.action === "door") cls += "hs-door";
       else if (hs.action === "position") cls += "hs-pos";
       else cls += "hs-fac";
       sp.className = cls;
@@ -827,13 +830,13 @@ function buildLogNode(e) {
   if (kind === "sys" || kind === "move") {
     const d = document.createElement("div");
     d.className = "log-sys";
-    d.textContent = "* " + e.text;
+    d.textContent = "* " + (e.room_name ? `【${e.room_name}】 ` : "") + e.text;
     return d;
   }
   if (kind === "private_hint") {
     const d = document.createElement("div");
     d.className = "log-private";
-    d.textContent = "… " + e.text;
+    d.textContent = "… " + (e.room_name ? `【${e.room_name}】 ` : "") + e.text;
     return d;
   }
   const wrap = document.createElement("div");
@@ -844,7 +847,7 @@ function buildLogNode(e) {
   if (e.volume === "whisper") volTag = `（在「${e.pos || "原处"}」轻语）`;
   else if (e.volume === "shout") volTag = "（大声呼喊）";
   const fromTag = e.from_room ? `[从「${e.from_room}」隔墙传来] ` : "";
-  hdr.textContent = fromTag + `${e.sender_name}${volTag}：`;
+  hdr.textContent = (e.room_name ? `【${e.room_name}】 ` : "") + fromTag + `${e.sender_name}${volTag}：`;
   wrap.appendChild(hdr);
   const acts = e.actions || [];
   acts.forEach((a, idx) => {
@@ -1123,7 +1126,124 @@ function openWardrobeModal() {
     visibleBox.className = "dim-tip";
     body.appendChild(visibleBox);
     renderItems();
-  }, [{ label: "关闭", onClick: closeModal }]);
+  }, [
+    { label: labels.outfits || "配装", onClick: () => { closeModal(); openOutfitModal(); } },
+    { label: labels.packages || "包裹", onClick: () => { closeModal(); openPackageModal(); } },
+    { label: "关闭", onClick: closeModal },
+  ]);
+}
+
+function openOutfitModal() {
+  const data = (STATE && STATE.wardrobe) || {};
+  const labels = data.labels || {};
+  let actorId = (data.actors || []).find(x => x.id === "user")?.id || "user";
+  let selectedId = "";
+  let listBox = null;
+  const actor = () => (((STATE && STATE.wardrobe && STATE.wardrobe.actors) || data.actors || []).find(x => x.id === actorId) || {});
+  const render = () => {
+    listBox.innerHTML = "";
+    const entries = actor().outfits || [];
+    if (!entries.length) {
+      const empty = document.createElement("div"); empty.className = "dim-tip";
+      empty.textContent = "还没有保存的配装。"; listBox.appendChild(empty); return;
+    }
+    for (const preset of entries) {
+      const card = document.createElement("div"); card.className = "card-box";
+      const head = document.createElement("div"); head.className = "row-between";
+      const title = document.createElement("button"); title.className = "btn";
+      title.textContent = preset.name; title.style.flex = "1";
+      const usable = !!preset.usable;
+      const apply = document.createElement("button"); apply.className = "btn btn-accent";
+      apply.textContent = labels.apply_outfit || "使用"; apply.disabled = !usable;
+      apply.title = usable ? "" : (labels.missing_outfit || "缺少组件，无法使用");
+      apply.onclick = async () => { const r = await doAction({ type: "wardrobe_outfit_apply", actor_id: actorId, preset_id: preset.id }); if (r.ok) render(); };
+      const rename = document.createElement("button"); rename.className = "btn"; rename.textContent = labels.rename_outfit || "重命名";
+      rename.onclick = async () => { const name = window.prompt(labels.outfit_name || "配装名称", preset.name); if (name) { await doAction({ type: "wardrobe_outfit_rename", actor_id: actorId, preset_id: preset.id, name }); } };
+      const del = document.createElement("button"); del.className = "btn"; del.textContent = labels.delete_outfit || "删除";
+      del.onclick = async () => { if (window.confirm("删除这套配装？")) await doAction({ type: "wardrobe_outfit_delete", actor_id: actorId, preset_id: preset.id }); };
+      head.append(title, apply, rename, del); card.appendChild(head);
+      const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
+      const rows = [];
+      for (const [part, items] of Object.entries(preset.outfit || {})) for (const item of items || []) rows.push(item.name || item.id);
+      details.textContent = (rows.length ? rows.join("、") : "空配装") + (usable ? "" : " · " + (labels.missing_outfit || "缺少组件，无法使用"));
+      title.onclick = () => { details.style.display = details.style.display === "none" ? "" : "none"; };
+      card.appendChild(details); listBox.appendChild(card);
+    }
+  };
+  openModal(labels.outfits || "配装", (body) => {
+    const actorLabel = document.createElement("div"); actorLabel.className = "field-label"; actorLabel.textContent = labels.actor || "选择角色：";
+    const actorSelect = document.createElement("select"); actorSelect.className = "select";
+    for (const item of ((STATE && STATE.wardrobe && STATE.wardrobe.actors) || data.actors || [])) { const option = document.createElement("option"); option.value = item.id; option.textContent = item.name; actorSelect.appendChild(option); }
+    actorSelect.value = actorId; actorSelect.onchange = () => { actorId = actorSelect.value; render(); };
+    body.append(actorLabel, actorSelect);
+    const saveRow = document.createElement("div"); saveRow.style.cssText = "display:flex;gap:6px;align-items:center;";
+    const nameInput = document.createElement("input"); nameInput.className = "input"; nameInput.placeholder = labels.outfit_name || "配装名称";
+    const saveButton = document.createElement("button"); saveButton.className = "btn btn-accent"; saveButton.textContent = labels.save_outfit || "保存当前配装";
+    saveButton.onclick = async () => { const name = nameInput.value.trim(); if (!name) { showToast("请填写配装名称", true); return; } const r = await doAction({ type: "wardrobe_outfit_save", actor_id: actorId, name }); if (r.ok) { nameInput.value = ""; render(); } };
+    saveRow.append(nameInput, saveButton); body.appendChild(saveRow);
+    listBox = document.createElement("div"); listBox.style.cssText = "display:flex;flex-direction:column;gap:8px;"; body.appendChild(listBox); render();
+  }, [{ label: "返回换装", onClick: () => { closeModal(); openWardrobeModal(); } },
+      { label: labels.packages || "包裹", onClick: () => { closeModal(); openPackageModal(); } },
+      { label: "关闭", onClick: closeModal }]);
+}
+
+function openPackageModal() {
+  const labels = (STATE.wardrobe || {}).labels || {};
+  const wardrobeRoomId = (STATE.room || {}).id || "";
+  let listBox, clothesBox, recipient, nameInput;
+  const send = async (action, packageId = "") => {
+    const itemIds = Array.from(clothesBox.querySelectorAll("input:checked")).map(input => input.value);
+    const result = await doAction({ type: "package_action", action, package_id: packageId,
+      wardrobe_room_id: wardrobeRoomId, target_id: recipient.value,
+      name: nameInput.value.trim(), item_ids: itemIds });
+    if (result.ok) render();
+  };
+  const render = () => {
+    listBox.replaceChildren(); clothesBox.replaceChildren();
+    const data = STATE.wardrobe || {};
+    const wardrobe = (data.destinations || []).find(item => item.room_id === wardrobeRoomId) || {};
+    const carried = (data.items || []).filter(item => item.state === "carried");
+    const items = new Map([...(wardrobe.items || []), ...carried].map(item => [item.id, item]));
+    for (const item of items.values()) {
+      const row = document.createElement("label"); row.className = "check-opt";
+      const check = document.createElement("input"); check.type = "checkbox"; check.value = item.id;
+      row.append(check, document.createTextNode(item.name)); clothesBox.appendChild(row);
+    }
+    const packages = (data.packages || []).filter(item => item.state === "carried" || item.room_id === wardrobeRoomId);
+    if (!packages.length) listBox.textContent = labels.package_empty || "暂无包裹。";
+    for (const item of packages) {
+      const row = document.createElement("div"); row.style.cssText = "display:flex;gap:6px;align-items:center;flex-wrap:wrap;";
+      const title = document.createElement("span"); title.textContent = item.name; title.style.flex = "1";
+      row.appendChild(title);
+      const actions = item.state === "wardrobe"
+        ? [["take", labels.take], ["open", labels.open_package]]
+        : [["store", labels.store], ["give", labels.give]];
+      for (const [action, text] of actions) {
+        const button = document.createElement("button"); button.className = "btn"; button.textContent = text;
+        button.onclick = () => send(action, item.id); row.appendChild(button);
+      }
+      listBox.appendChild(row);
+    }
+  };
+  openModal(labels.packages || "包裹", body => {
+    const field = text => { const label = document.createElement("div"); label.className = "field-label"; label.textContent = text; body.appendChild(label); };
+    field(labels.give);
+    recipient = document.createElement("select"); recipient.className = "select";
+    const user = (STATE.wardrobe.actors || []).find(item => item.id === "user");
+    for (const item of STATE.wardrobe.actors || []) { if (item.id === "user" || (user && item.position !== user.position)) continue; const option = document.createElement("option"); option.value = item.id; option.textContent = item.name; recipient.appendChild(option); }
+    body.appendChild(recipient);
+    listBox = document.createElement("div"); listBox.style.cssText = "display:flex;flex-direction:column;gap:8px;"; body.appendChild(listBox);
+    field(labels.package_name);
+    nameInput = document.createElement("input"); nameInput.className = "input"; body.appendChild(nameInput);
+    field(labels.package_items);
+    clothesBox = document.createElement("div"); clothesBox.style.cssText = "display:flex;flex-direction:column;gap:6px;"; body.appendChild(clothesBox);
+    const pack = document.createElement("button"); pack.className = "btn"; pack.textContent = labels.pack; pack.onclick = () => send("pack"); body.appendChild(pack);
+    render();
+  }, [
+    { label: labels.title, onClick: () => { closeModal(); openWardrobeModal(); } },
+    { label: labels.outfits, onClick: () => { closeModal(); openOutfitModal(); } },
+    { label: "关闭", onClick: closeModal },
+  ]);
 }
 
 function openSelfClothingModal() {

@@ -354,6 +354,8 @@ class RtMixin:
         if self.related() or self.offense_blocked():
             return
         self._love_set(rel=self._ms(), by=by, inv=0)
+        if hasattr(self, "room_store"):
+            self.room_store.grant_relationship_clothing(self.persona_name())
         self.log(f"LOVE 亲密关系确立 (by {by})")
         self.save_chat()
         self._changed()

@@ -607,15 +607,30 @@
         },
         "clothing": {
           "type": "object",
-          "description": "与同一位置的自己或其他实体穿上、脱下、拾起或放下衣物；脱下的衣物留在当前位置。action=take/store 时可从任意衣柜取出或放入自己携带的衣物，不受同位置限制。",
+          "description": "与同一位置的自己或其他实体穿上、脱下、拾起、放下或赠送衣物；脱下的衣物留在当前位置。action=take/store 时可从任意衣柜取出或放入自己携带的衣物，不受同位置限制。action=give 将自己携带的衣物赠予同房间同位置的 target_id，配套衣物整体赠送。",
           "properties": {
             "target_id": {"type": "string", "maxLength": 80},
             "item_id": {"type": "string", "maxLength": 64},
-            "action": {"type": "string", "enum": ["wear", "remove", "pickup", "place", "take", "store"]},
+            "action": {"type": "string", "enum": ["wear", "remove", "pickup", "place", "take", "store", "give"]},
             "hand": {"type": "string", "enum": ["left", "right"]},
             "wardrobe_room_id": {"type": "string", "maxLength": 80}
           },
           "required": ["item_id", "action"],
+          "additionalProperties": false
+        },
+        "package": {
+          "type": "object",
+          "description": "衣柜第三页的命名衣物包裹。pack 将指定衣柜内或自己携带的衣物打包，name 与 item_ids 必填，配套衣物整体打包。take 从指定衣柜取出；store 放入指定衣柜；open 在衣柜拆开，衣物进入该衣柜。give 将自己携带的包裹赠送给同房间同位置的 target_id。事件奖励由实体自行决定何时取出及赠送。",
+          "properties": {
+            "action": {"type": "string", "enum": ["pack", "take", "store", "open", "give"]},
+            "package_id": {"type": "string", "maxLength": 80},
+            "name": {"type": "string", "maxLength": 80},
+            "item_ids": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 300},
+            "wardrobe_room_id": {"type": "string", "maxLength": 80},
+            "target_id": {"type": "string", "maxLength": 80},
+            "hand": {"type": "string", "enum": ["left", "right"]}
+          },
+          "required": ["action"],
           "additionalProperties": false
         },
         "move_to": {

@@ -137,6 +137,29 @@ def main():
         assert "partner_home" not in store.rooms, "不应再存在模糊的通用 partner_home"
         assert store.current_room_id() == "my_home"
         assert store.rooms["my_home"]["wardrobe"]["enabled"]
+        daily_store = RoomStore(os.path.join(tmp, "daily_outfit"))
+        assert daily_store.append_daily_outfit_hint("user", "my_home", "user")
+        assert daily_store.logs[-1]["kind"] == "sys" and daily_store.logs[-1]["text"]
+        assert not daily_store.append_daily_outfit_hint("user", "my_home", "user")
+        assert RoomStore(os.path.join(tmp, "daily_outfit")).daily_outfit_hints["user"] == daily_store.daily_outfit_hints["user"]
+        journal = RoomStore(os.path.join(tmp, "personal_journal"))
+        journal.enter_room("Claudia.txt", "lounge", "Claudia", force=True)
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "用户不在场时的对话")
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["user"], "say", "用户不在场时的定向记录")
+        assert all("用户不在场时的对话" not in entry["text"]
+                   for entry in journal.user_display_logs("my_home", {}))
+        journal.append_log("my_home", "user", "你", ["all"], "say", "我的房间日记")
+        journal.enter_room("user", "lounge", "你", force=True)
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "亲历的客厅对话")
+        journal.enter_room("user", "my_home", "你", force=True)
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "离开后发生的对话")
+        journal_texts = [entry["text"] for entry in journal.user_display_logs("my_home", {})]
+        assert "我的房间日记" in journal_texts and "亲历的客厅对话" in journal_texts
+        assert "用户不在场时的对话" not in journal_texts
+        assert "用户不在场时的定向记录" not in journal_texts and "离开后发生的对话" not in journal_texts
+        assert any(entry.get("room_name") for entry in journal.user_display_logs("my_home", {}))
+        reloaded_journal = RoomStore(os.path.join(tmp, "personal_journal"))
+        assert "亲历的客厅对话" in [entry["text"] for entry in reloaded_journal.user_display_logs("my_home", {})]
         user_wardrobe = {item["id"]: item for item in store.rooms["my_home"]["wardrobe"]["items"]}
         assert "user_tan_long_pants" not in user_wardrobe
         assert "user_tan_long_pants_feet" not in user_wardrobe
@@ -320,6 +343,89 @@ def main():
         assert parsed_clothing["clothing"]["target_id"] == "Gemina.txt"
         assert parsed_clothing["clothing"]["wardrobe_room_id"] == "home_Gemina_txt"
 
+        package_store = RoomStore(os.path.join(tmp, "clothing_packages"))
+        package_store.sync_personas([("Claudia.txt", "Claudia")])
+        package_closet = persona_room_id("Claudia.txt")
+        assert package_store.grant_relationship_clothing("Claudia.txt")
+        assert not package_store.grant_relationship_clothing("Claudia.txt")
+        event_package = package_store.clothing_packages["event_claudia_relationship"]
+        restored_package_store = RoomStore(os.path.join(tmp, "clothing_packages"))
+        assert restored_package_store.clothing_packages["event_claudia_relationship"]["name"] == "晨昏律动"
+        assert restored_package_store.clothing_events["claudia_relationship"]
+        assert event_package["name"] == "晨昏律动" and len(event_package["items"]) == 11
+        assert event_package["event_id"] == "claudia_relationship"
+        assert package_store.packages_for("Claudia.txt") == [event_package]
+        assert not package_store.packages_for("user")
+        assert package_store.can_hear(package_store.logs[-1], "Claudia.txt")
+        assert not package_store.can_hear(package_store.logs[-1], "user")
+        assert event_package["outfit"]["feet"][-2:] == ["user_formal_trousers_feet", "user_formal_oxford_shoes"]
+        assert any("晨昏律动" in entry["text"] for entry in package_store.logs)
+        assert not any(item["id"] == "user_formal_wing_shirt"
+                       for item in package_store.rooms[package_closet]["wardrobe"]["items"])
+        assert package_store.enter_room("user", package_closet, "我", force=True) == ""
+        package_store.positions["user"] = package_store.position_of("Claudia.txt")
+        event_package_id = event_package["id"]
+        assert package_store.change_package(package_closet, "user", {
+            "action": "take", "package_id": event_package_id, "wardrobe_room_id": package_closet,
+        }) == "这个事件包裹由收件人自行管理"
+        assert package_store.change_package(package_closet, "Claudia.txt", {
+            "action": "take", "package_id": event_package_id, "wardrobe_room_id": package_closet,
+        }) == ""
+        package_store.reset_turn_hands("Claudia.txt")
+        assert package_store.change_package(package_closet, "Claudia.txt", {
+            "action": "give", "package_id": event_package_id, "target_id": "user",
+        }) == ""
+        assert package_store.clothing_packages[event_package_id]["owner"] == "user"
+        package_store.reset_turn_hands("user")
+        package_store.set_hand_bound("user", "both", True, "包裹测试")
+        assert package_store.change_package(package_closet, "user", {
+            "action": "store", "package_id": event_package_id, "wardrobe_room_id": "my_home",
+        }) == ""
+        assert package_store.hand_state("user", "left") == "bound"
+        assert package_store.hand_state("user", "right") == "bound"
+        assert package_store.change_package(package_closet, "user", {
+            "action": "open", "package_id": event_package_id, "wardrobe_room_id": "my_home",
+        }) == ""
+        assert package_store.hand_state("user", "left") == "bound"
+        assert package_store.hand_state("user", "right") == "bound"
+        assert event_package_id not in package_store.clothing_packages
+        assert {item["id"] for item in package_store.rooms["my_home"]["wardrobe"]["items"]} >= {
+            "user_formal_wing_shirt", "user_formal_trousers", "user_formal_trousers_feet",
+        }
+        saved_outfit = next(item for item in package_store.wardrobe_outfits("my_home", "user")
+                            if item["name"] == "晨昏律动")
+        assert saved_outfit["usable"]
+        package_store.set_hand_bound("user", "both", False)
+        package_store.positions["Claudia.txt"] = package_store.position_of("user")
+        package_store.reset_turn_hands("user")
+        assert package_store.change_clothing(
+            package_closet, "user", "user", "user_formal_oxford_shoes", "take",
+            wardrobe_room_id="my_home") == ""
+        package_store.set_hand_bound("user", "both", True, "衣物存放测试")
+        assert package_store.change_clothing(
+            package_closet, "user", "user", "user_formal_oxford_shoes", "store",
+            wardrobe_room_id=package_closet) == ""
+        assert package_store.clothing_location("user_formal_oxford_shoes") == {
+            "state": "wardrobe", "room_id": package_closet
+        }
+        assert package_store.hand_state("user", "left") == "bound"
+        assert package_store.hand_state("user", "right") == "bound"
+        package_store.set_hand_bound("user", "both", False)
+        assert package_store.change_clothing(
+            package_closet, "user", "user", "user_formal_oxford_shoes", "take",
+            wardrobe_room_id=package_closet) == ""
+        package_store.reset_turn_hands("user")
+        assert package_store.change_clothing(
+            package_closet, "user", "Claudia.txt", "user_formal_oxford_shoes", "give") == ""
+        assert package_store.clothing_location("user_formal_oxford_shoes") == {
+            "state": "carried", "owner": "Claudia.txt"
+        }
+
+        parsed_package = parse_actor_reply(
+            '{"package":{"action":"give","package_id":"event_claudia_relationship",'
+            '"target_id":"user"}}', {"Claudia.txt", "user"}, {package_closet})
+        assert parsed_package["package"]["action"] == "give"
+
         closet_store = RoomStore(os.path.join(tmp, "wardrobe_renovation"))
         closet_store.sync_personas([("Claudia.txt", "Claudia")])
         closet_id = persona_room_id("Claudia.txt")
@@ -357,8 +463,19 @@ def main():
         )
         widths = {display_width(line) for line in text.splitlines()}
         assert len(widths) == 1, f"字符画各行显示宽度必须完全一致，实际: {widths}"
-        assert "[钢琴]" in text and "[书架]" in text and "[椅子]" in text and "[墙边]" in text and "[@Claudia]" in text
+        assert "[钢琴]" in text and "[书架]" in text and "[椅子]" in text and "[墙边]" in text
+        assert "[@Claudia]" not in text and "在场:" not in text
+        assert not any(h["kind"] == "actor" for h in hotspots), "人物列表应只显示在地图下方"
         assert {"piano", "bookshelf", "desk", "door", "position", "wardrobe"} <= {h["action"] for h in hotspots if h["kind"] == "facility"}
+
+        legacy_closet = normalize_room({
+            "id": "legacy_closet",
+            "ascii_map": ["┌──────┐", "│[衣柜]│", "└──[门]┘"],
+            "facilities": [{"token": "[衣柜]", "label": "衣柜", "action": "custom"}],
+            "wardrobe": {"enabled": True, "items": []},
+        })
+        _, legacy_hotspots = render_room_map(legacy_closet, [])
+        assert next(h for h in legacy_hotspots if h["label"] == "衣柜")["action"] == "wardrobe"
 
         assert store.move_position("user", "墙边", "Madam Chen") is True
         wall_labels = [lbl for _id, lbl, _req in position_interactions_for(store.position_of("user"), "房间中央")]
@@ -876,13 +993,19 @@ def main():
                 "item_id": "claudia_white_blouse", "operation": "clear", "hand": "right",
             })
 
-            self_clicks = []
-            original_self_dialog = page._open_self_clothing_dialog
-            page._open_self_clothing_dialog = lambda: self_clicks.append(True)
-            self_hs = next(h for h in page._hotspots if h["kind"] == "actor" and h["id"] == "user")
-            page._on_hotspot_click(self_hs)
-            page._open_self_clothing_dialog = original_self_dialog
-            assert self_clicks == [True]
+            if page._use_webview:
+                assert 'class="occ-bar room-occupants"' in _ROOM_HTML
+                assert "openSelfClothingModal" in _ROOM_HTML
+            else:
+                self_clicks = []
+                original_self_dialog = page._open_self_clothing_dialog
+                page._open_self_clothing_dialog = lambda: self_clicks.append(True)
+                self_chip = next(child for child in page.occ_chips.winfo_children()
+                                 if "[我]" in child.cget("text"))
+                self_chip.event_generate("<Button-1>")
+                root.update()
+                page._open_self_clothing_dialog = original_self_dialog
+                assert self_clicks == [True], "地图下方的人物列表应保留自己的衣物入口"
 
             turn_ids = [aid for aid in page.store.occupants if aid != "user"][:2]
             test_turn_ids = []

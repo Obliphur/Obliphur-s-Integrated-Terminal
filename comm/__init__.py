@@ -2024,6 +2024,10 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             except (OSError, ValueError, TypeError):
                 pass
         changed = self.room_store.sync_personas(plist, wardrobes)
+        for persona in personas:
+            if love_norm(self._state_of(persona).get("love"))["rel"]:
+                if self.room_store.grant_relationship_clothing(persona):
+                    changed = True
         self.room_store.attn_half_min = max(1, int(self.cfg.get("room_npc_idle_min") or 15))
         self.room_store.react_to_move = bool(self.cfg.get("room_react_to_move", False))
         names = {p: title for p, title in plist}

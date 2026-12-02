@@ -465,9 +465,12 @@ class RoomPage(tk.Frame):
                 "enabled": bool((room.get("wardrobe") or {}).get("enabled")),
                 "items": self.store.clothing_items_at(rid, "user", self.store.position_of("user")),
                 "destinations": self.store.wardrobe_destinations(include_items=True),
+                "packages": self.store.packages_for("user", rid),
                 "parts": [{"id": part, "label": tr(label)} for part, label in PARTS],
-                "actors": [{"id": aid, "name": names.get(aid, aid), "outfit": self.store.outfit_of(aid),
-                            "visible": self.store.visible_outfit(aid)} for aid in occ_ids],
+                "actors": [{"id": aid, "name": names.get(aid, aid),
+                            "position": self.store.position_of(aid), "outfit": self.store.outfit_of(aid),
+                            "visible": self.store.visible_outfit(aid),
+                            "outfits": self.store.wardrobe_outfits(rid, aid)} for aid in occ_ids],
                 "dropped": self.store.dropped_clothes_at(rid),
                 "labels": {
                     "title": tr("衣柜换装"), "actor": tr("选择角色："), "part": tr("选择部位："),
@@ -488,6 +491,14 @@ class RoomPage(tk.Frame):
                     "take": tr("从衣柜取出"), "store": tr("放入衣柜"),
                     "wardrobe_room": tr("选择衣柜："), "carried": tr("随身携带"),
                     "no_destinations": tr("当前没有可用衣柜。"),
+                    "outfits": tr("配装"), "save_outfit": tr("保存当前配装"),
+                    "outfit_name": tr("配装名称"), "apply_outfit": tr("使用"),
+                    "rename_outfit": tr("重命名"), "delete_outfit": tr("删除"),
+                    "missing_outfit": tr("缺少组件，无法使用"),
+                    "packages": tr("衣柜第三页：包裹"), "open_package": tr("拆开"),
+                    "pack": tr("打包衣物"), "package_name": tr("包裹名称"),
+                    "give": tr("赠送"), "package_empty": tr("暂无包裹。"),
+                    "package_items": tr("选择要打包的衣物"),
                 },
             },
             "lock_tag": lock_tag,
@@ -509,6 +520,7 @@ class RoomPage(tk.Frame):
             "clear_logs_label": tr("清空记录"),
             "clear_logs_confirm": tr("清空所有小屋聊天记录？房间与当前状态会保留。"),
             "clear_logs_done": tr("小屋聊天记录已清空。"),
+            "log_title": tr("📜 日志（即时）"),
             "volume": vol,
             "vol_hint": vol_hint,
             "action_text_labels": {
@@ -569,6 +581,30 @@ class RoomPage(tk.Frame):
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("已更新穿着。"),
                     "warn": bool(err), "state": self._build_web_state()}
+        if atype in ("wardrobe_outfit_save", "wardrobe_outfit_rename", "wardrobe_outfit_delete", "wardrobe_outfit_apply"):
+            actor_id = str(body.get("actor_id") or "user").strip()
+            preset_id = str(body.get("preset_id") or "").strip()
+            if atype == "wardrobe_outfit_save":
+                err = self.store.save_wardrobe_outfit(self.store.current_room_id(), actor_id,
+                                                       str(body.get("name") or ""), preset_id)
+            elif atype == "wardrobe_outfit_rename":
+                err = self.store.rename_wardrobe_outfit(self.store.current_room_id(), actor_id,
+                                                         preset_id, str(body.get("name") or ""))
+            elif atype == "wardrobe_outfit_delete":
+                err = self.store.delete_wardrobe_outfit(self.store.current_room_id(), actor_id, preset_id)
+            else:
+                err = self.store.apply_wardrobe_outfit(self.store.current_room_id(), actor_id, preset_id)
+                if not err:
+                    self._notify_room_action_change()
+            self.refresh()
+            return {"ok": not bool(err), "toast": tr(err) if err else tr("配装已更新。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype == "package_action":
+            err = self.store.change_package(self.store.current_room_id(), "user", body)
+            if err:
+                return {"ok": False, "toast": tr(err), "warn": True}
+            self._notify_room_action_change()
+            return {"ok": True, "state": self._build_web_state()}
         if atype == "clothing_action":
             item_id = str(body.get("item_id") or "").strip()
             action = str(body.get("action") or "").strip().lower()
@@ -822,6 +858,7 @@ class RoomPage(tk.Frame):
         main.grid_columnconfigure(0, weight=11, uniform="room_cols")
         main.grid_columnconfigure(1, weight=10, uniform="room_cols")
         main.grid_rowconfigure(0, weight=1)
+        main.grid_rowconfigure(1, weight=0)
 
         # ---- 左栏：字符画地图 ----
         left = tk.Frame(main, bg=card, highlightthickness=1, highlightbackground=border)
@@ -847,24 +884,24 @@ class RoomPage(tk.Frame):
         self.map_text.tag_configure("actor_me", foreground="#a6e3a1", underline=False)
         self.map_text.tag_configure("hover", background="#24344d", underline=True)
 
-        self.lbl_hover = tk.Label(left, text=tr("点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。"),
+        self.lbl_hover = tk.Label(left, text=tr("点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。"),
                                   bg=card, fg=COLORS["accent"], font=config.font("small"), anchor="w")
         self.lbl_hover.pack(fill="x", padx=12, pady=(0, 6))
 
-        occ_bar = tk.Frame(left, bg=card)
-        occ_bar.pack(fill="x", padx=12, pady=(0, 10))
-        tk.Label(occ_bar, text=tr("当前在场："), bg=card, fg=COLORS["text_dim"],
+        occ_bar = tk.Frame(main, bg=bg)
+        occ_bar.grid(row=1, column=0, sticky="ew", padx=(0, 10), pady=(6, 0))
+        tk.Label(occ_bar, text=tr("当前在场："), bg=bg, fg=COLORS["text_dim"],
                  font=config.font("small")).pack(side="left")
-        self.occ_chips = tk.Frame(occ_bar, bg=card)
+        self.occ_chips = tk.Frame(occ_bar, bg=bg)
         self.occ_chips.pack(side="left", fill="x", expand=True)
 
         # ---- 右栏：复古日志 + 行动与发言区 ----
         right = tk.Frame(main, bg=card, highlightthickness=1, highlightbackground=border)
-        right.grid(row=0, column=1, sticky="nsew")
+        right.grid(row=0, column=1, rowspan=2, sticky="nsew")
 
         log_head = tk.Frame(right, bg=card)
         log_head.pack(fill="x", padx=12, pady=(10, 4))
-        self.lbl_log_title = tk.Label(log_head, text=tr("📜 房间记录"), bg=card, fg=COLORS["text"],
+        self.lbl_log_title = tk.Label(log_head, text=tr("📜 日志"), bg=card, fg=COLORS["text"],
                                       font=config.font("body", bold=True))
         self.lbl_log_title.pack(side="left")
         self.lbl_busy = tk.Label(log_head, text="", bg=card, fg=COLORS["accent"], font=config.font("small"))
@@ -967,6 +1004,8 @@ class RoomPage(tk.Frame):
         if self.comm is not None:
             self.comm.room_viewing = True
         self._sync_persona_rooms()
+        room = self.store.current_room()
+        self.store.append_daily_outfit_hint("user", room["id"], self._actor_name("user"))
         if self._use_webview and self._wv_host is not None and self._web_server is not None:
             if self._wv_show_job is not None:
                 try:
@@ -1059,7 +1098,7 @@ class RoomPage(tk.Frame):
         cfg(self.lbl_room_theme, text=f"[{room['theme']}{lock_tag}]",
             fg="#ef4444" if room.get("locked_inside") else COLORS["accent"])
         cfg(self.lbl_ambience, text=room.get("ambience") or tr("安静的文字空间。"))
-        cfg(self.lbl_log_title, text=tr("📜 房间记录（即时）"))
+        cfg(self.lbl_log_title, text=tr("📜 日志（即时）"))
 
         rooms = self.store.room_list()
         self._room_ids = [r["id"] for r in rooms]
@@ -1122,7 +1161,7 @@ class RoomPage(tk.Frame):
     def _on_hotspot_leave(self, start: str, end: str):
         self.map_text.configure(cursor="arrow")
         self.map_text.tag_remove("hover", start, end)
-        cfg(self.lbl_hover, text=tr("点击地图中的 [设施] 打开对应功能，点击 [@人物] 互动或整理自己的衣物。"))
+        cfg(self.lbl_hover, text=tr("点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。"))
 
     def _render_occupant_chips(self, room_id: str, names: dict[str, str]):
         for child in self.occ_chips.winfo_children():
@@ -1225,13 +1264,14 @@ class RoomPage(tk.Frame):
         w.configure(state="normal")
         w.delete("1.0", "end")
         if not entries:
-            w.insert("end", tr("* 你环顾四周，房间里安静而温暖。点击左侧地图上的设施或人物开始互动吧。\n"), "sys")
+            w.insert("end", tr("* 你的日志还是空的。进入房间或开始互动后，亲历的记录会按时间连续留在这里。\n"), "sys")
         for e in entries:
             kind = e.get("kind")
+            room_tag = f"【{e.get('room_name')}】 " if e.get("room_name") else ""
             if kind in ("sys", "move"):
-                w.insert("end", f"* {e['text']}\n", "sys")
+                w.insert("end", f"* {room_tag}{e['text']}\n", "sys")
             elif kind == "private_hint":
-                w.insert("end", f"… {e['text']}\n", "private")
+                w.insert("end", f"… {room_tag}{e['text']}\n", "private")
             else:
                 tag = "who_me" if e.get("sender") == "user" else "who_npc"
                 if e.get("volume") == "whisper":
@@ -1240,6 +1280,7 @@ class RoomPage(tk.Frame):
                     header = f"{e['sender_name']}（大声呼喊）：\n"
                 else:
                     header = f"{e['sender_name']}：\n"
+                header = room_tag + header
                 if e.get("from_room"):
                     header = f"[从「{e['from_room']}」隔墙传来] " + header
                 w.insert("end", header, tag)
@@ -1383,7 +1424,71 @@ class RoomPage(tk.Frame):
             self.after(0, self._open_wardrobe_transfer_dialog)
 
         ttk.Button(dlg.buttons, text=tr("跨衣柜取放"), command=open_transfer).pack(side="left", padx=(8, 0))
+        def open_packages():
+            dlg.cancel()
+            self.after(0, self._open_package_dialog)
+
+        ttk.Button(dlg.buttons, text=tr("衣柜第三页：包裹"), command=open_packages).pack(side="left", padx=(8, 0))
         ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right", padx=(0, 8))
+        dlg.wait()
+
+    def _open_package_dialog(self):
+        room_id = self.store.current_room_id()
+        room = self.store.rooms.get(room_id) or {}
+        if not (room.get("wardrobe") or {}).get("enabled"):
+            toast.warn(tr("当前房间没有可用衣柜。"))
+            return
+        dlg = Modal(self.winfo_toplevel(), tr("包裹"), width=config.scaled(600), height=config.scaled(600))
+        bg = COLORS["bg"]
+        package_list = tk.Listbox(dlg.body, height=5, exportselection=False)
+        package_list.pack(fill="both", expand=True, pady=(8, 0))
+        user_position = self.store.position_of("user")
+        recipients = [actor for actor in self.store.occupants_in(room_id)
+                      if actor != "user" and self.store.position_of(actor) == user_position]
+        recipient = ttk.Combobox(dlg.body, state="readonly", values=[self._actor_name(actor) for actor in recipients])
+        recipient.pack(fill="x", pady=8)
+        if recipients:
+            recipient.current(0)
+        package_rows = []
+        clothing_rows = []
+
+        def refresh():
+            package_list.delete(0, "end")
+            clothes.delete(0, "end")
+            package_rows[:] = self.store.packages_for("user", room_id)
+            for package in package_rows:
+                package_list.insert("end", package["name"])
+            wardrobe_items = self.store.wardrobe_destinations(True)
+            destination = next((item for item in wardrobe_items if item["room_id"] == room_id), {})
+            carried = [item for item in self.store.clothing_items_at(room_id, "user") if item.get("state") == "carried"]
+            clothing_rows[:] = list({item["id"]: item for item in (destination.get("items") or []) + carried}.values())
+            for item in clothing_rows:
+                clothes.insert("end", item["name"])
+
+        def perform(action):
+            selection = package_list.curselection()
+            args = {"action": action, "wardrobe_room_id": room_id,
+                    "package_id": package_rows[selection[0]]["id"] if selection else "",
+                    "target_id": recipients[recipient.current()] if recipient.current() >= 0 else "",
+                    "name": name.get(), "item_ids": [clothing_rows[index]["id"] for index in clothes.curselection()]}
+            err = self.store.change_package(self.store.current_room_id(), "user", args)
+            if err:
+                toast.warn(tr(err))
+                return
+            refresh()
+            self._notify_room_action_change()
+
+        actions = tk.Frame(dlg.body, bg=bg)
+        actions.pack(fill="x")
+        for label, action in (("从衣柜取出", "take"), ("放入衣柜", "store"), ("拆开", "open"), ("赠送", "give")):
+            ttk.Button(actions, text=tr(label), command=lambda action=action: perform(action)).pack(side="left")
+        name = ttk.Entry(dlg.body)
+        name.pack(fill="x", pady=8)
+        clothes = tk.Listbox(dlg.body, selectmode="multiple", height=7, exportselection=False)
+        clothes.pack(fill="both", expand=True)
+        ttk.Button(dlg.body, text=tr("打包衣物"), command=lambda: perform("pack")).pack(anchor="w", pady=8)
+        ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right")
+        refresh()
         dlg.wait()
 
     def _open_wardrobe_transfer_dialog(self):
@@ -2374,6 +2479,10 @@ class RoomPage(tk.Frame):
                                       set(self.store.occupants_in(room_id)))
 
         clothing = parsed.get("clothing")
+        if isinstance(parsed.get("package"), dict):
+            err = self.store.change_package(room_id, actor_id, parsed["package"])
+            if err:
+                self.store.append_log(room_id, "sys", "系统", [actor_id], "sys", f"包裹操作失败：{err}")
         if isinstance(clothing, dict):
             target_id = str(clothing.get("target_id") or actor_id)
             err = self.store.change_clothing(
@@ -2463,6 +2572,7 @@ class RoomPage(tk.Frame):
         action = parsed.get("action") or ""
         combined = f"（{action}）{speech}".strip() if action and speech else (f"（{action}）" if action else speech)
         if combined or acts:
+            self.store.append_daily_outfit_hint(actor_id, room_id, actor_name)
             vol = parsed.get("volume") or "normal"
             listeners = self.store.listeners_for_volume(room_id, actor_id, vol)
             self.store.append_log(room_id, actor_id, actor_name, listeners,

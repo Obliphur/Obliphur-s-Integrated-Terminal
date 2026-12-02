@@ -156,7 +156,7 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
         f"SHAME_AFTERMATH={'YES' if d['shame_turns'] else 'NO'}{consent_tag}]"
     )
     lines = [status_line, consent_note.strip()]
-    lines.append("规则: 聊天与情景模式均禁动作描写；动作互动转小屋，调用 oit_room_action；衣物穿脱、拾取和放下使用 clothing，衣柜换装使用 wardrobe；TENSION只在小屋动作中体现。勿透露机制。")
+    lines.append("规则: 聊天与情景模式均禁动作描写；动作互动转小屋，调用 oit_room_action；衣物穿脱、拾取、放下和赠送使用 clothing，衣柜换装使用 wardrobe；衣物包裹使用 package（pack/take/store/open/give），事件奖励由实体自行决定何时取出与赠送；TENSION只在小屋动作中体现。勿透露机制。")
     if d["burst_until"]:
         lines.append("爆发中: 持续至当前特殊空闲结束（结束后自动降为20并进2轮冷静期）。")
     if d["shame_turns"]:
