@@ -81,6 +81,7 @@ _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 RETRY_GAP = 10 * 60                   # 对方不方便回复时, 多久再把消息交给模型
 RETRY_MAX = 12
+UPSTREAM_RETRY_GAP = config.COMM_UPSTREAM_RETRY_SECONDS
 OP_MIN_LEAD = 5 * 60                  # 对方发起联合行动: 开始时间要离现在至少这么久 (秒), 不然用户来不及准备
 OP_OFFER_MAX = 12                     # 给对方看的开始时间最多列几个 (最近的; 定开始时间时 OIT 仍然从全部里找)
 COND_KEEP_DAYS = config.COMM_CONDITION_KEEP_DAYS                   # 条件判定可使用的最长记录窗口
@@ -258,6 +259,7 @@ __all__ = [
     "_CJK_RE",
     "RETRY_GAP",
     "RETRY_MAX",
+    "UPSTREAM_RETRY_GAP",
     "OP_MIN_LEAD",
     "OP_OFFER_MAX",
     "COND_KEEP_DAYS",

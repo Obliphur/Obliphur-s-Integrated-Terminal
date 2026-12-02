@@ -31,8 +31,8 @@ def main():
     tasks, calls, all_tasks = Queue(), [], []
     old_chat, old_delay, old_cjk = ai_assist.chat_messages, comm.CHAR_DELAY, comm.CHAR_DELAY_CJK
 
-    def task(text, chunks=(), fail=False):
-        item = dict(text=text, chunks=chunks, fail=fail, ready=threading.Event(), done=threading.Event())
+    def task(text, chunks=(), fail=False, reply=None):
+        item = dict(text=text, chunks=chunks, fail=fail, reply=reply, ready=threading.Event(), done=threading.Event())
         all_tasks.append(item); tasks.put(item)
         return item
 
@@ -48,8 +48,10 @@ def main():
         assert item["text"].startswith(prefix)
         callback(item["text"][len(prefix):])
         if item["fail"]:
+            if item["fail"] == "upstream":
+                raise ai_assist.AIError("upstream", "服务商在流式响应中返回错误")
             raise ai_assist.AIError("network", "流式响应中断，回复尚未完成")
-        return pack(text=item["text"])
+        return item["reply"] if item["reply"] is not None else pack(text=item["text"])
 
     def pump(until):
         end = time.monotonic() + 5
@@ -90,7 +92,7 @@ def main():
         first = task("irony 甲\n<oit_message>\n乙\n<oit_message>\n丙 irony", ("irony 甲\n<oit_m", "essage>\n"))
         start(first, "irony 在吗 irony")
         assert [m["text"] for m in c.visible()] == ["在吗"]
-        assert "同意并希望你继续" in c.messages[0]["api"]
+        assert "非字面标记" in c.messages[0]["api"]
         pending = c.messages[-1]
         assert pending["text"] == "甲" and pending["due"] - c._ms() == 200
         assert f"m:{c.pid}:{pending['uid']}" not in c.sync_doc()
@@ -164,6 +166,33 @@ def main():
         end(broken)
         assert c.visible()[-1]["text"] == "保留" and c.error
         assert not any("不完整尾段" in m["text"] for m in c.messages)
+
+        # 上游流式错误每分钟重试；静默和拒绝不能清除红字或终止重试。
+        upstream = task("", fail="upstream")
+        start(upstream, "上游异常")
+        end(upstream)
+        stream_error = "服务商在流式响应中返回错误"
+        assert c.error == stream_error
+        assert c.cfg["retry"].get("upstream")
+        silent = task("", reply=pack(name="oit_reply", arguments={"silent": True}))
+        clock[0] += timedelta(seconds=59); c.tick()
+        assert not c.busy
+        clock[0] += timedelta(seconds=1); c.tick()
+        assert silent["ready"].wait(3)
+        end(silent)
+        assert c.error == stream_error and c.cfg["retry"].get("upstream")
+        refused = task("", reply=pack(name="oit_reply", arguments={"refuse": True}))
+        clock[0] += timedelta(seconds=60); c.tick()
+        assert refused["ready"].wait(3)
+        end(refused)
+        assert c.error == stream_error and c.cfg["retry"].get("upstream")
+        recovered = task("上游恢复了")
+        clock[0] += timedelta(seconds=60); c.tick()
+        assert recovered["ready"].wait(3)
+        end(recovered)
+        assert not c.error and not c.cfg["retry"].get("upstream")
+        clock[0] += timedelta(seconds=5); c.tick()
+        assert c.visible()[-1]["text"] == "上游恢复了"
 
         # 完整响应的待发正文可持久化，未验证片段重启后不复活。
         saved = task("持久化正文", ("持久化正文\n<oit_message>\n",))

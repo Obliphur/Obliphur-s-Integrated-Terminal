@@ -2856,6 +2856,7 @@ class Comm(
     /** 对方不方便时的重试状态 (随设备同步): 上一次被拒绝的时刻 (毫秒, 0 = 没有) 和已经重试的次数. */
     private var retryAt = 0L
     private var retryN = 0
+    private var retryUpstream = false
     /** 最后一次清空的时刻 (毫秒); 这之前的记录不再显示, 也不会从别的设备并进来. */
     private var clearTs = 0L
     /** 记忆卡 (跟着聊天对象走; 全部由模型自动整理, UI 上不展示): 内容, 整理到哪一条 (ts), 改动时刻. */
@@ -2917,6 +2918,7 @@ class Comm(
         var clearTs = 0L
         var retryAt = 0L
         var retryN = 0
+        var retryUpstream = false
         var proKey = ""
         var memAuto = ""
         var memLive = ""
@@ -2935,7 +2937,7 @@ class Comm(
     }
     private data class MemoryEdit(val action: String, val target: String, val text: String)
     private data class ToolOutcome(val plan: JointPlan?, val reply: String, val musicId: String, val memoryEdit: MemoryEdit?, val musicAction: JSONObject? = null, val coreadQuote: String = "", val coreadEnd: String = "")
-    private class Result(val kind: String, val extra: Extra?, val reply: String, val err: String, val epoch: Int, val op: JointPlan? = null, val musicId: String = "", val batch: ReplyBatch? = null, val memoryEdit: MemoryEdit? = null, val musicAction: JSONObject? = null, val coreadQuote: String = "", val coreadEnd: String = "")
+    private class Result(val kind: String, val extra: Extra?, val reply: String, val err: String, val epoch: Int, val op: JointPlan? = null, val musicId: String = "", val batch: ReplyBatch? = null, val memoryEdit: MemoryEdit? = null, val musicAction: JSONObject? = null, val coreadQuote: String = "", val coreadEnd: String = "", val errKind: String = "")
     private class MemResult(val reply: String, val err: String, val upto: Long, val owner: String)
     private val results = ConcurrentLinkedQueue<Result>()
     private val replyEvents = ConcurrentLinkedQueue<Pair<ReplyBatch, String>>()
@@ -3006,8 +3008,11 @@ class Comm(
         PersonaCodec.migrate(personaBackupDir())
         migrateAvatars()
         val last = messages.lastOrNull()
-        if (last != null && last.role == "me" && !last.noReply && ageSeconds(last) < 6 * 3600 && retryAt == 0L)
-            retryAt = nowMs() - RETRY_GAP * 1000L + 60_000        // 上次关程序时还没收到回复: 1 分钟后让 (最后操作的) 设备再试一次
+        val pendingUpstream = retryUpstream && messages.any { it.role == "me" && !it.noReply }
+        if (retryAt == 0L && (pendingUpstream || last != null && last.role == "me" && !last.noReply && ageSeconds(last) < 6 * 3600)) {
+            val gap = if (retryUpstream) Cfg.COMM_UPSTREAM_RETRY_SECONDS else RETRY_GAP
+            retryAt = nowMs() - gap * 1000L + 60_000              // 上次关程序时还没收到回复: 1 分钟后让 (最后操作的) 设备再试一次
+        }
         reloadSchedule("启动")
     }
 
@@ -3024,7 +3029,7 @@ class Comm(
         if (o == null && p.isNotEmpty() && !legacyDone && legacyChatFile.exists()) {
             // 以前所有对象共用一份 comm_chat.json: 归给现在选着的这个人设 (一次)
             o = (Store.readObj(legacyChatFile) ?: JSONObject()).put("clear_ts", clearTs).put("retry_at", retryAt)
-                .put("retry_n", retryN).put("pro_key", proKey)
+                .put("retry_n", retryN).put("retry_upstream", retryUpstream).put("pro_key", proKey)
             legacyDone = true
             writeState(p, parseState(o))
             legacyChatFile.delete()
@@ -3063,6 +3068,7 @@ class Comm(
         st.clearTs = o?.optLong("clear_ts", 0L) ?: 0L
         st.retryAt = o?.optLong("retry_at", 0L) ?: 0L
         st.retryN = o?.optInt("retry_n", 0) ?: 0
+        st.retryUpstream = o?.optBoolean("retry_upstream", false) ?: false
         st.proKey = o?.optString("pro_key", "") ?: ""
         st.memAuto = (o?.optString("mem_auto", "") ?: "").take(MEM_MAX)
         st.memLive = (o?.optString("mem_live", "") ?: "").take(MEM_MAX)
@@ -3096,7 +3102,7 @@ class Comm(
                 if (m.sendAt != 0L) put("send_at", m.sendAt)
             })
         return JSONObject().put("interaction", st.interaction.json()).put("messages", arr).put("clear_ts", st.clearTs).put("retry_at", st.retryAt)
-            .put("retry_n", st.retryN).put("pro_key", st.proKey)
+            .put("retry_n", st.retryN).put("retry_upstream", st.retryUpstream).put("pro_key", st.proKey)
             .put("mem_auto", st.memAuto).put("mem_live", st.memLive).put("mem_upto", st.memUpto).put("mem_ts", st.memTs)
             .put("mem_auto_ts", st.memAutoTs).put("mem_live_ts", st.memLiveTs).put("cut_until", st.cutUntil)
             .put("life_progress_day", st.lifeProgressDay)
@@ -3112,7 +3118,7 @@ class Comm(
     /** 把某个对象的聊天记录换成现在聊的. */
     private fun loadState(st: ChatState) {
         messages.clear(); messages.addAll(st.messages)
-        clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; proKey = st.proKey
+        clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; retryUpstream = st.retryUpstream; proKey = st.proKey
         memAuto = st.memAuto; memLive = st.memLive; memUpto = st.memUpto; memTs = st.memTs; memAutoTs = st.memAutoTs; memLiveTs = st.memLiveTs; cutUntil = st.cutUntil; love = st.love; msgGone = st.msgGone; shift = st.shift; sleepDelay = st.sleepDelay; lifeProgressDay = st.lifeProgressDay
         interaction = st.interaction
         memFixed = messageMilestones(st)
@@ -3121,7 +3127,7 @@ class Comm(
     }
 
     private fun activeState() = ChatState().also {
-        it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.proKey = proKey
+        it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.retryUpstream = retryUpstream; it.proKey = proKey
         it.memAuto = memAuto; it.memLive = memLive; it.memUpto = memUpto; it.memTs = memTs; it.memAutoTs = memAutoTs; it.memLiveTs = memLiveTs; it.cutUntil = cutUntil; it.love = love; it.msgGone = msgGone; it.shift = shift; it.sleepDelay = sleepDelay; it.lifeProgressDay = lifeProgressDay
         it.interaction = interaction
         it.memFixed = memFixed
@@ -3204,6 +3210,7 @@ class Comm(
             proKey = d.optString("pro_key", "")
             retryAt = d.optLong("retry_at", 0L)
             retryN = d.optInt("retry_n", 0)
+            retryUpstream = d.optBoolean("retry_upstream", false)
             clearTs = d.optLong("clear_ts", 0L)
         }
         pid = pidOf(persona)
@@ -3548,8 +3555,8 @@ class Comm(
                     }
             }
             if (st.proKey.isNotEmpty()) doc["pro:$p"] = st.proKey
-            if (st.retryAt != 0L || st.retryN != 0) doc["retry:$p"] = JSONObject().put("at", st.retryAt).put("n", if (st.retryN == HOLD_N) 0 else st.retryN)
-                .apply { if (st.retryN == HOLD_N) put("hold", true) }
+            if (st.retryAt != 0L || st.retryN != 0 || st.retryUpstream) doc["retry:$p"] = JSONObject().put("at", st.retryAt).put("n", if (st.retryN == HOLD_N) 0 else st.retryN)
+                .apply { if (st.retryN == HOLD_N) put("hold", true); if (st.retryUpstream) put("upstream", true) }
             if (st.clearTs != 0L) doc["clear:$p"] = st.clearTs
             if (st.cutUntil > nowMs()) doc["cut:$p"] = st.cutUntil
             if (st.love.ts != 0L) doc["love:$p"] = st.love.json()                       // 亲密关系 / 告白: 后改的为准
@@ -3667,7 +3674,7 @@ class Comm(
                         tc.st.memFixed = emptyList()
                         tc.st.msgGone = 0       // 清空累计数量，避免重新补出旧对话的门槛。
                         tc.st.messages.removeAll { it.ts <= t }
-                        tc.st.retryAt = 0; tc.st.retryN = 0
+                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false
                         tc.known = tc.st.messages.map { it.uid }.toHashSet()
                         tc.dirty = true
                         if (rest == pid) clearedActive = true
@@ -3716,7 +3723,7 @@ class Comm(
                     tc.known.add(uid)
                     tc.dirty = true
                     if (role == "ai") {
-                        tc.st.retryAt = 0; tc.st.retryN = 0
+                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false
                         if (!(viewing && p == pid) && !msg.hold) unread++
                     }
                 }
@@ -3752,6 +3759,7 @@ class Comm(
                     val tc = touch(rest)
                     tc.st.retryAt = o?.optLong("at", 0L) ?: 0L
                     tc.st.retryN = if (o?.optBoolean("hold", false) == true) HOLD_N else o?.optInt("n", 0) ?: 0
+                    tc.st.retryUpstream = o?.optBoolean("upstream", false) ?: false
                     tc.dirty = true
                 }
                 kind == "cut" && v is Number -> {                        // 对方切断了谈话: 取更晚的
@@ -6629,7 +6637,8 @@ class Comm(
     /** 用户发出一条之后的收尾. */
     private fun sentOut() {
         replyInterrupt()
-        error = ""; catchup = false; retryAt = 0; retryN = 0
+        if (!retryUpstream) error = ""
+        catchup = false; retryAt = 0; retryN = 0
         saveCfg(); saveChat(); changed(); push()
     }
 
@@ -7582,7 +7591,7 @@ class Comm(
                 Result(kind, extra, reply, "", ep, op, musicId, batch, memoryEdit, musicAction, coreadQuote, coreadEnd)
             } catch (e: AiError) {
                 log("REQ $kind FAIL ${(System.currentTimeMillis() - started) / 1000.0}s ${e.kind}: ${e.message}")
-                Result(kind, extra, "", e.message ?: "", ep, batch = batch)
+                Result(kind, extra, "", e.message ?: "", ep, batch = batch, errKind = e.kind)
             } catch (e: Exception) {
                 log("REQ $kind FAIL ${(System.currentTimeMillis() - started) / 1000.0}s ${e.javaClass.simpleName}: ${e.message}")
                 Result(kind, extra, "", e.javaClass.simpleName, ep, batch = batch)
@@ -7597,7 +7606,7 @@ class Comm(
         replyDrain()
         result.batch?.finished = true
         val tensionReply = result.reply
-        val r = Result(result.kind, result.extra, CommInteraction.cleanTension(result.reply), result.err, result.epoch, result.op, result.musicId, result.batch, result.memoryEdit, result.musicAction, result.coreadQuote, result.coreadEnd)
+        val r = Result(result.kind, result.extra, CommInteraction.cleanTension(result.reply), result.err, result.epoch, result.op, result.musicId, result.batch, result.memoryEdit, result.musicAction, result.coreadQuote, result.coreadEnd, result.errKind)
         busy = false
         busySince = 0L
         if (!leader()) { replyDiscard(r.batch); again = false; changed(); return }  // 外出设备正在实际聊天: 家中设备的在途回复丢弃
@@ -7619,18 +7628,25 @@ class Comm(
             if (leader() && aiProblem().isEmpty()) askUser()
             return
         }
+        val upstreamRetry = r.kind in listOf("user", "retry") && retryUpstream
+        val upstreamError = r.kind in listOf("user", "retry") && r.errKind == "upstream"
+        val keepUpstreamRetry = upstreamRetry || upstreamError
         if (r.err.isEmpty() && r.kind in listOf("user", "retry", "proactive", "chase", "followup") && ToolProtocol.args(r.reply).optBoolean("silent")) {
             if (coreadWait) coreadAskEnd("{name} 没有明确同意, 共读室没有打开")
             // 主动沉默不显示气泡、不重试，也不结算情绪或提交尚未生效的工具操作。
             replyDiscard(r.batch)
-            error = ""; catchup = false
-            if (r.kind in listOf("user", "retry")) {
+            if (keepUpstreamRetry) {
+                retryUpstream = true; retryAt = nowMs(); saveCfg()
+            } else {
+                error = ""; catchup = false
+            }
+            if (r.kind in listOf("user", "retry") && !keepUpstreamRetry) {
                 val handled = messages.filter { it.role == "me" && it.ts <= reqTs }
                 handled.forEach { it.noReply = true; musicDiscourtesyUids.remove(it.uid) }
                 val ids = handled.map { it.uid }.toSet()
                 val d = interactionPrepare()
                 interactionSet(d.copy(pending = d.pending.filterKeys { it !in ids }))
-                if (!newerMe(reqTs)) { retryAt = 0; retryN = 0 }
+                if (!newerMe(reqTs)) { retryAt = 0; retryN = 0; retryUpstream = false }
             }
             activeReplyAfter = 0L
             saveCfg(); saveChat(); changed(); push()
@@ -7701,7 +7717,9 @@ class Comm(
         if (r.err.isNotEmpty() || refused || drop || empty) {
             if (coreadWait) coreadAskEnd("{name} 没有明确同意, 共读室没有打开")
             replyDiscard(r.batch)
-            error = r.err
+            if (r.err.isNotEmpty()) error = r.err
+            else if (!keepUpstreamRetry) error = ""
+            if (keepUpstreamRetry) { retryUpstream = true; retryAt = nowMs(); saveCfg() }
             if (r.kind == "love") {
                 if (r.err.isNotEmpty()) loveUnmark()           // 出错: 这次的判定作废, 下一轮 tick 再来 (这一段特殊空闲里)
                 else { loveSet(no = nowMs() + LOVE_NO_DAYS * 86_400_000L); log("LOVE 对方判断不合适, 没有告白 ($LOVE_NO_DAYS 天内不再判定)") }       // 对方回了 [refuse to reply]: 进入冷却
@@ -7711,7 +7729,7 @@ class Comm(
             if (r.kind in listOf("user", "retry") && scenarioAsking())
                 scenarioAskEnd(if (refused) "{name} 现在不方便, 情景模拟未开启" else "{name} 没有回复, 情景模拟未开启")
             if (r.kind == "shift_ask") shiftAskEnd(if (refused) "{name} 现在不方便, 起点没有平移" else "{name} 没有回复, 起点没有平移")
-            if (refused && (unanswered() || isCatchup)) {
+            if (refused && (unanswered() || isCatchup) && !keepUpstreamRetry) {
                 if (isCatchup) catchup = true                 // 回复已经显示过, unanswered() 为假: 重试要靠这个记号
                 if (retryN != HOLD_N) {                        // 用户的新消息存着 (对方在专注 / 睡眠): 保持存着, 不改成 10 分钟后重试
                     retryN++
@@ -7720,10 +7738,12 @@ class Comm(
                 saveCfg()
             }
         } else {
-            error = ""; catchup = false
-            if (retryN == HOLD_N && newerMe(reqTs)) retryAt = nowMs()          // 等回复的时候用户又发了消息, 而这时对方在专注 / 睡眠: 存着的还在
-            else { retryAt = 0; retryN = 0 }
-            saveCfg()
+            if (!keepUpstreamRetry) {
+                error = ""; catchup = false
+                if (retryN == HOLD_N && newerMe(reqTs)) retryAt = nowMs()      // 等回复的时候用户又发了消息, 而这时对方在专注 / 睡眠: 存着的还在
+                else { retryAt = 0; retryN = 0; retryUpstream = false }
+                saveCfg()
+            }
             r.extra?.let { add("sys", it.body, it.api) }
             if (r.kind in listOf("user", "retry")) {
                 val burst = interactionJudged(tensionReply)
@@ -7738,7 +7758,13 @@ class Comm(
             }
             // AI API 原文含控制标记；只存用户可见文本，避免详情/同步接口泄露调用痕迹。
             val alreadyShown = r.batch?.messages?.filter { it.pendingReply == null }.orEmpty()
-            val m = replyComplete(text, r.batch) ?: run { saveChat(); changed(); return }
+            val m = replyComplete(text, r.batch) ?: run {
+                if (keepUpstreamRetry) { retryUpstream = true; retryAt = nowMs(); saveCfg() }
+                saveChat(); changed(); return
+            }
+            if (keepUpstreamRetry) {
+                error = ""; catchup = false; retryAt = 0L; retryN = 0; retryUpstream = false; saveCfg()
+            }
             activeReplyAfter = 0L
             if (ToolProtocol.unpack(r.reply) != null && ToolProtocol.args(r.reply).has("sleep_delay_minutes")) {
                 val delayErr = applySleepDelay(ToolProtocol.args(r.reply).optInt("sleep_delay_minutes", -1))
@@ -7786,6 +7812,7 @@ class Comm(
     /** 大约每秒调用一次 (Core.tick). */
     @Synchronized
     fun tick() {
+        if (retryUpstream && error.isEmpty()) { error = tr("服务商在流式响应中返回错误"); changed() }
         if (coreadAskPid.isNotEmpty() && (coreadAskPid != pid || nowMs() - coreadAskTs >= Cfg.COMM_COREAD_OFFER_SECONDS * 1000L))
             coreadAskEnd("{name} 没有回复, 共读室没有打开")
         if (personaName().isNotEmpty()) interactionPrepare()
@@ -7823,15 +7850,19 @@ class Comm(
                         "请现在一次性处理并回复; 如果仍然不方便, 返回${CommText.REFUSE}.")
                     return
                 }
+                retryUpstream = false
+                saveCfg()
             }
-        } else if (retryAt != 0L && nowMs() >= retryAt + RETRY_GAP * 1000L) {
-            retryAt = 0
+        } else if (retryAt != 0L && nowMs() >= retryAt + (if (retryUpstream) Cfg.COMM_UPSTREAM_RETRY_SECONDS else RETRY_GAP) * 1000L) {
+            retryAt = if (retryUpstream) nowMs() else 0L
+            if (retryUpstream) saveChat()
             saveCfg()
-            if (unanswered() || catchup) {
+            if (unanswered() || catchup || retryUpstream && messages.any { it.role == "me" && !it.noReply }) {
                 catchup = false
                 trigger("retry", "现在是 ${CommText.stamp(t)}. 用户之前发来的消息你还没有回复, 请现在一次性处理并回复; 如果仍然不方便, 返回${CommText.REFUSE}.")
                 return
             }
+            if (retryUpstream) { retryUpstream = false; retryAt = 0L; saveChat(); saveCfg() }
         }
         if (checkNet()) return
         if (checkWait()) return
@@ -8286,7 +8317,7 @@ class Comm(
         clearPackageDrafts()
         voice.clear(personaName())
         clearTs = maxOf(nowMs(), lastTs)
-        messages.clear(); unread = 0; retryAt = 0; retryN = 0; error = ""; catchup = false; replyRewrite = false
+        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false
         followAt = 0L                                       // 清空前排着的第二次调用不要了
         followMsg = 0
         interaction = CommInteraction(offenses = interaction.offenses, ts = if (interaction.offenses.isEmpty()) 0L else clearTs + 1L)

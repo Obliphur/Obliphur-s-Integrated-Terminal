@@ -947,16 +947,16 @@ def _selftest():
         raise AssertionError("不能接受中断的流式回复")
     except AIError as error:
         assert error.kind == "network"
-    for rejected in (
-        b'data: {"error":{"message":"overloaded"}}\n\n',
-        b'data: invalid-json\n\n',
-        sse({"choices": [{"delta": {"content": "partial"}, "finish_reason": "length"}]})
+    for rejected, kind in (
+        (b'data: {"error":{"message":"overloaded"}}\n\n', "upstream"),
+        (b'data: invalid-json\n\n', "format"),
+        (sse({"choices": [{"delta": {"content": "partial"}, "finish_reason": "length"}]}), "format"),
     ):
         try:
             _ai_http._send_stream(stream_profile, {}, 10, _SseOpener(rejected), lambda _text: None)
             raise AssertionError("不能接受错误或截断的流式回复")
         except AIError as error:
-            assert error.kind == "format"
+            assert error.kind == kind
 
     real_stream, real_send = _ai_http._send_stream, _ai_http._send
     _ai_http.STREAM_REJECT.discard(_ai_http.endpoint(stream_profile))

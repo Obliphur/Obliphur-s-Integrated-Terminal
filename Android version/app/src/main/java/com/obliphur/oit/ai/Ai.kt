@@ -545,7 +545,7 @@ object Ai {
                     val raw = line.substringAfter("data:").trim()
                     if (raw == "[DONE]") { complete = true; return@forEach }
                     val chunk = runCatching { JSONObject(raw) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
-                    if (chunk.has("error")) throw AiError("format", "服务商在流式响应中返回错误")
+                    if (chunk.has("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
                     chunk.optJSONObject("usage")?.let { usage = it }
                     val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return@forEach
                     val delta = choice.optJSONObject("delta") ?: JSONObject()
@@ -589,7 +589,7 @@ object Ai {
                     if (data.isEmpty()) return
                     val obj = runCatching { JSONObject(data.joinToString("\n")) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
                     when (obj.optString("type", event)) {
-                        "error" -> throw AiError("format", "服务商在流式响应中返回错误")
+                        "error" -> throw AiError("upstream", "服务商在流式响应中返回错误")
                         "message_stop" -> complete = true
                         "message_start" -> obj.optJSONObject("message")?.optJSONObject("usage")?.let { merge(usage, it) }
                         "content_block_start" -> {
@@ -648,7 +648,7 @@ object Ai {
             reader.useLines { lines -> lines.forEach { line ->
                 if (!line.startsWith("data:")) return@forEach
                 val chunk = runCatching { JSONObject(line.substringAfter("data:").trim()) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
-                if (chunk.has("error")) throw AiError("format", "服务商在流式响应中返回错误")
+                if (chunk.has("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
                 val incoming = chunk.optJSONArray("candidates") ?: JSONArray()
                 for (n in 0 until incoming.length()) {
                     val cand = incoming.optJSONObject(n) ?: continue

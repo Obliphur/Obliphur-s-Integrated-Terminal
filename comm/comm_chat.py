@@ -313,9 +313,11 @@ class ChatMixin:
         """用户发出一条之后的收尾."""
         self._reply_interrupt()
         self._kb_citations_pending = []
-        self.error = ""
+        retry = self.cfg.get("retry") or {}
+        if not retry.get("upstream"):
+            self.error = ""
         self._catchup = False
-        self.cfg["retry"] = {}
+        self.cfg["retry"] = dict(retry, at=0) if retry.get("upstream") else {}
         self.save_cfg()
         self.save_chat()
         self._changed()
@@ -469,7 +471,8 @@ class ChatMixin:
                 break
             if m["role"] == "me":
                 since = int(m["ts"])
-        self.cfg["retry"] = {"hold": True, "at": self._ms(), "n": 0, "since": since}
+        self.cfg["retry"] = {"hold": True, "at": self._ms(), "n": 0, "since": since,
+                             **({"upstream": True} if (self.cfg.get("retry") or {}).get("upstream") else {})}
         self.save_cfg()
         self.log(f"HOLD 对方在{STATUS_TEXT[kind]}: 用户的消息先存着, 等对方空闲 / 休息时一次性发")
         self._changed()

@@ -68,6 +68,7 @@ class CommTest {
                 calls.add(system to msgs.toList())
                 webLog.add(Comm.webLocal.get() == true)
                 val r = script.removeFirst()
+                if (r.startsWith("UPSTREAM_ERR:")) throw AiError("upstream", r.substringAfter("UPSTREAM_ERR:"))
                 if (r.startsWith("ERR:")) throw AiError("network", r.substring(4))
                 r
             }
@@ -3187,6 +3188,54 @@ class CommTest {
         c.flush()
     }
 
+    @Test
+    fun upstreamStreamErrorRetriesUntilReplyIsCommitted() {
+        val td = Files.createTempDirectory("oit-upstream").toFile()
+        File(td, "p").mkdirs()
+        File(td, "p/上游.txt").writeText("你是上游测试人设")
+        val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
+        c.set(persona = "上游.txt", splitSend = false)
+        c.snapshot = { CommSnap("idle") }
+        clock = LocalDateTime.of(2026, 12, 10, 13, 0)
+        script.clear(); follow.clear()
+        val streamError = "服务商在流式响应中返回错误"
+        script.add("UPSTREAM_ERR:$streamError")
+        assertEquals("", c.send("在吗"))
+        wait(c)
+        assertEquals(streamError, c.error)
+        assertTrue((c.syncDoc()["retry:${c.pid}"] as JSONObject).optBoolean("upstream"))
+
+        script.add(ToolProtocol.pack(name = "oit_reply", args = JSONObject().put("silent", true)))
+        clock = clock.plusSeconds(Cfg.COMM_UPSTREAM_RETRY_SECONDS - 1L)
+        c.tick()
+        assertFalse(c.busy)
+        clock = clock.plusSeconds(1)
+        c.tick()
+        assertTrue(c.busy)
+        wait(c)
+        assertEquals(streamError, c.error)
+        assertTrue((c.syncDoc()["retry:${c.pid}"] as JSONObject).optBoolean("upstream"))
+
+        script.add(CommText.REFUSE)
+        clock = clock.plusSeconds(Cfg.COMM_UPSTREAM_RETRY_SECONDS.toLong())
+        c.tick()
+        assertTrue(c.busy)
+        wait(c)
+        assertEquals(streamError, c.error)
+        assertTrue((c.syncDoc()["retry:${c.pid}"] as JSONObject).optBoolean("upstream"))
+
+        script.add("上游恢复了")
+        clock = clock.plusSeconds(Cfg.COMM_UPSTREAM_RETRY_SECONDS.toLong())
+        c.tick()
+        assertTrue(c.busy)
+        wait(c)
+        assertEquals("", c.error)
+        assertFalse(c.syncDoc().containsKey("retry:${c.pid}"))
+        assertEquals("上游恢复了", c.visible().last().text)
+        c.flush()
+        td.deleteRecursively()
+    }
+
     /** 对方切断谈话 (前置 prompt XIII): [cut off][N] (对应 comm.py 自检). */
     @Test
     fun cutOff() {
@@ -3416,6 +3465,7 @@ class CommTest {
                         method == "GET" -> reply(out, 200, bing)
                         path.startsWith("/nosearch") -> reply(out, 400, """{"error":{"message":"unknown tool"}}""")
                         path.startsWith("/legacy") -> reply(out, 200, """{"choices":[{"message":{"content":"完整 JSON"}}]}""")
+                        path.startsWith("/stream-error") -> reply(out, 200, "data: {\"error\":{\"message\":\"overloaded\"}}\n\n")
                         path.startsWith("/broken") -> reply(out, 200, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
                         path.startsWith("/plain-think") -> reply(out, 200,
                             listOf("<thi", "nk>内部推理</thi", "nk>hello ", "world").joinToString("") { part ->
@@ -3536,6 +3586,12 @@ class CommTest {
             } catch (error: AiError) {
                 assertEquals("network", error.kind)
                 assertEquals(1, seen.size)
+            }
+            try {
+                Ai.chatMessages(pf.copy(baseUrl = "$base/stream-error"), "SYS", m1, onDelta = {})
+                throw AssertionError("服务商流式错误必须保留独立分类")
+            } catch (error: AiError) {
+                assertEquals("upstream", error.kind)
             }
         } finally {
             Ai.SEARCH_URL = saved

@@ -692,14 +692,14 @@ class FlowMixin:
                     if unpack(reply) is not None and unpack(reply)["name"] not in ("", "oit_reply"):
                         retry_op, reply = self._tool_rounds(ask, convo, reply, kind, epoch)
                         op = op or retry_op
-                res = (kind, extra, reply, "", epoch, op, batch)
+                res = (kind, extra, reply, "", epoch, op, batch, "")
                 self.log(f"REQ {kind} ok {time.monotonic() - started:.1f}s reply_chars={len(reply)}")
             except ai_assist.AIError as e:
-                res = (kind, extra, "", e.message, epoch, None, batch)
+                res = (kind, extra, "", e.message, epoch, None, batch, e.kind)
                 self.log(f"REQ {kind} FAIL {time.monotonic() - started:.1f}s {e.kind}: {e.message}"
                          + (f" (系统代理 {ai_assist.proxy_hint()})" if e.kind == "network" else ""))
             except Exception as e:      # noqa: BLE001
-                res = (kind, extra, "", f"{type(e).__name__}", epoch, None, batch)
+                res = (kind, extra, "", f"{type(e).__name__}", epoch, None, batch, "")
                 self.log(f"REQ {kind} FAIL {time.monotonic() - started:.1f}s {type(e).__name__}: {e}")
             self._active_image = None
             with self._lock:

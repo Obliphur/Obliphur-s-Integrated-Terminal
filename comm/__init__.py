@@ -263,9 +263,13 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         self._seed_default_avatars()
         last = self.messages[-1] if self.messages else None
         rt = self.cfg.get("retry") or {}
-        if last and last["role"] == "me" and not last.get("no_reply") and self._age(last) < 6 * 3600 and not rt.get("at"):
+        pending_upstream = rt.get("upstream") and any(m.get("role") == "me" and not m.get("no_reply") for m in self.messages)
+        if (not rt.get("at") and (pending_upstream or
+                (last and last["role"] == "me" and not last.get("no_reply") and self._age(last) < 6 * 3600))):
             # 上次关程序时还没收到回复: 1 分钟后让 (最后操作的) 设备再试一次
-            self.cfg["retry"] = {"at": self._ms() - RETRY_GAP * 1000 + 60000, "n": int(rt.get("n") or 0)}
+            gap = UPSTREAM_RETRY_GAP if rt.get("upstream") else RETRY_GAP
+            self.cfg["retry"] = {"at": self._ms() - gap * 1000 + 60000, "n": int(rt.get("n") or 0),
+                                 **({"upstream": True} if rt.get("upstream") else {})}
         self.reload_schedule("启动")
         self._room_map_changed(self.room_store.map_description())
 
@@ -1659,7 +1663,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         self.voice.request(persona if persona is not None else self.persona_name(), m)
         return m
 
-    def _finish(self, kind: str, extra, reply: str, err: str, epoch: int = 0, op=None, batch=None):
+    def _finish(self, kind: str, extra, reply: str, err: str, epoch: int = 0, op=None, batch=None, err_kind: str = ""):
         self._reply_drain()
         if batch:
             batch.finished = True
@@ -1671,6 +1675,9 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             self._changed()
             return
         coread_wait = kind in ("user", "retry") and epoch == self._epoch and self._coread_asking()
+        upstream_retry = kind in ("user", "retry") and bool((self.cfg.get("retry") or {}).get("upstream"))
+        upstream_error = kind in ("user", "retry") and err_kind == "upstream"
+        keep_upstream_retry = upstream_retry or upstream_error
         if self.hard_block():                           # 等回复的时候"无言为真"生效了: 这条回复不要了
             if coread_wait:
                 self._coread_ask_end("{name} 没有回复, 共读室没有打开")
@@ -1708,9 +1715,13 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 self._coread_ask_end("{name} 没有明确同意, 共读室没有打开")
             # 主动保持沉默是已处理，不沿用「暂时不便」的重试，也不结算情绪或提交工具操作。
             self._reply_discard(batch)
-            self.error = ""
-            self._catchup = False
-            if kind in ("user", "retry"):
+            if keep_upstream_retry:
+                self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
+                self.save_cfg()
+            else:
+                self.error = ""
+                self._catchup = False
+            if kind in ("user", "retry") and not keep_upstream_retry:
                 d = self._interaction_prepare()
                 for message in self.messages:
                     if message["role"] == "me" and int(message.get("ts") or 0) <= self._req_ts:
@@ -1817,7 +1828,13 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             if coread_wait:
                 self._coread_ask_end("{name} 没有明确同意, 共读室没有打开")
             self._reply_discard(batch)
-            self.error = err
+            if err:
+                self.error = err
+            elif not keep_upstream_retry:
+                self.error = ""
+            if keep_upstream_retry:
+                self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
+                self.save_cfg()
             if kind == "love":
                 if err:                                 # 出错: 这次的判定作废, 下一轮 tick 再来 (这一段特殊空闲里)
                     self._love_unmark()
@@ -1832,7 +1849,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 self._scenario_ask_end("{name} 现在不方便, 情景模拟未开启" if refused else "{name} 没有回复, 情景模拟未开启")
             if kind == "shift_ask":
                 self._shift_ask_end("{name} 现在不方便, 起点没有平移" if refused else "{name} 没有回复, 起点没有平移")
-            if refused and (self.unanswered() or catchup):
+            if refused and (self.unanswered() or catchup) and not keep_upstream_retry:
                 if catchup:
                     self._catchup = True                  # 回复已经显示过, unanswered() 为假: 重试要靠这个记号
                 rt = self.cfg.get("retry") or {}
@@ -1841,14 +1858,15 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                     self.cfg["retry"] = {"at": self._ms(), "n": n} if n <= RETRY_MAX else {"at": 0, "n": n}
                     self.save_cfg()
         else:
-            self.error = ""
-            self._catchup = False
-            rt0 = self.cfg.get("retry") or {}
-            if rt0.get("hold") and self._newer_me(self._req_ts):         # 等回复的时候用户又发了消息, 而这时对方在专注 / 睡眠: 存着的还在
-                self.cfg["retry"] = dict(rt0, at=self._ms())
-            else:
-                self.cfg["retry"] = {}
-            self.save_cfg()
+            if not keep_upstream_retry:
+                self.error = ""
+                self._catchup = False
+                rt0 = self.cfg.get("retry") or {}
+                if rt0.get("hold") and self._newer_me(self._req_ts):
+                    self.cfg["retry"] = dict(rt0, at=self._ms())
+                else:
+                    self.cfg["retry"] = {}
+                self.save_cfg()
             if extra:
                 self._add("sys", extra[0], extra[1])
             if kind in ("user", "retry"):
@@ -1863,9 +1881,17 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             m = self._reply_complete(text, batch)
             self._active_reply_after = 0
             if m is None:
+                if keep_upstream_retry:
+                    self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
+                    self.save_cfg()
                 self.save_chat()
                 self._changed()
                 return
+            if keep_upstream_retry:
+                self.error = ""
+                self._catchup = False
+                self.cfg["retry"] = {}
+                self.save_cfg()
             delay_arg = args_of(reply).get("sleep_delay_minutes") if unpack(reply) is not None else None
             if delay_arg is not None:
                 err_delay = self.apply_sleep_delay(delay_arg)
@@ -2116,6 +2142,9 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
     def tick(self):
         if getattr(self, "mcp_bridge", None) is not None:
             self.mcp_bridge.ensure_discovery()
+        if (self.cfg.get("retry") or {}).get("upstream") and not self.error:
+            self.error = tr("服务商在流式响应中返回错误")
+            self._changed()
         if self.persona_name():
             self._interaction_prepare()
         self._count_idle()
@@ -2165,7 +2194,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         rt = self.cfg.get("retry") or {}
         if rt.get("hold"):                                          # 用户在对方专注 / 睡眠时发的消息存着: 对方第一次空闲 / 休息了, 一次性发给它
             if not self._away_kind():
-                self.cfg["retry"] = {}
+                self.cfg["retry"] = {"at": 0, "n": int(rt.get("n") or 0), "upstream": True} if rt.get("upstream") else {}
                 self.save_cfg()
                 if any(m["role"] == "me" and int(m["ts"]) >= int(rt.get("since") or 0) for m in self.messages):
                     self.log("HOLD 对方空闲 / 休息了: 把存着的消息一次性发给它")
@@ -2173,15 +2202,23 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                     self._trigger("retry", f"现在是 {stamp(now)}. 你刚从专注 / 睡眠里出来. 用户在你忙的时候发来了上面的消息 (每条前面写着发送时间), "
                                            f"请现在一次性处理并回复; 如果仍然不方便, 返回{REFUSE}.")
                     return
-        elif rt.get("at") and self._ms() >= int(rt["at"]) + RETRY_GAP * 1000:
-            self.cfg["retry"] = {"at": 0, "n": int(rt.get("n") or 0)}
+        elif rt.get("at") and self._ms() >= int(rt["at"]) + (UPSTREAM_RETRY_GAP if rt.get("upstream") else RETRY_GAP) * 1000:
+            self.cfg["retry"] = dict(rt, at=self._ms() if rt.get("upstream") else 0,
+                                     n=int(rt.get("n") or 0))
             self.save_cfg()
-            if self.unanswered() or self._catchup:
+            if rt.get("upstream"):
+                self.save_chat()
+            if self.unanswered() or self._catchup or (rt.get("upstream") and any(
+                    m.get("role") == "me" and not m.get("no_reply") for m in self.messages)):
                 self._catchup = False
                 self._retry_since = 0
                 self._trigger("retry", f"现在是 {stamp(now)}. 用户之前发来的消息你还没有回复, 请现在一次性处理并回复; "
                                        f"如果仍然不方便, 返回{REFUSE}.")
                 return
+            if rt.get("upstream"):
+                self.cfg["retry"] = {}
+                self.save_cfg()
+                self.save_chat()
         if self._check_net():
             return
         if self._check_wait():

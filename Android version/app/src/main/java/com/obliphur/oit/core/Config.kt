@@ -27,6 +27,7 @@ object Cfg {
     const val MUSIC_HUMANIZE_RELEASE_FRACTION = 0.15
     const val COMM_SCENARIO_UNLOCK = 200
     const val COMM_SPLIT_INTERVAL_SECONDS = 5 // 分条续发固定等待时间（秒）
+    const val COMM_UPSTREAM_RETRY_SECONDS = 60 // 上游流式错误后，沟通回复的重试间隔
     const val COMM_TOOL_ROUNDS = 6 // 单次沟通最多进行的查询 / 联合行动工具轮数
     const val COMM_COREAD_QUOTE_SECONDS = 30 * 60 // 共读申请引用的用户原话有效期
     const val COMM_COREAD_OFFER_SECONDS = 5 * 60 // 共读邀请展示后的有效期

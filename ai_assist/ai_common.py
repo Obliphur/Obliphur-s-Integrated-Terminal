@@ -16,7 +16,7 @@ import securefile
 
 
 class AIError(Exception):
-    """kind: config / network / blocked / auth / http / format"""
+    """kind: config / network / blocked / auth / http / format / upstream"""
 
     def __init__(self, kind: str, message: str):
         super().__init__(message)

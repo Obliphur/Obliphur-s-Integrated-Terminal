@@ -518,7 +518,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     except ValueError:
                         raise AIError("format", "服务商返回了无效的流式数据")
                     if chunk.get("error"):
-                        raise AIError("format", "服务商在流式响应中返回错误")
+                        raise AIError("upstream", "服务商在流式响应中返回错误")
                     if isinstance(chunk.get("usage"), dict):
                         usage = chunk["usage"]
                     choices = chunk.get("choices") or []
@@ -574,7 +574,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                         raise AIError("format", "服务商返回了无效的流式数据")
                     kind = obj.get("type") or event_name
                     if kind == "error":
-                        raise AIError("format", "服务商在流式响应中返回错误")
+                        raise AIError("upstream", "服务商在流式响应中返回错误")
                     if kind == "message_stop":
                         complete = True
                     if kind == "message_start":
@@ -644,7 +644,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                 except ValueError:
                     raise AIError("format", "服务商返回了无效的流式数据")
                 if chunk.get("error"):
-                    raise AIError("format", "服务商在流式响应中返回错误")
+                    raise AIError("upstream", "服务商在流式响应中返回错误")
                 for cand in chunk.get("candidates") or []:
                     index = cand.get("index", 0)
                     saved = candidates.setdefault(index, {"content": {"role": "model", "parts": []}})

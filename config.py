@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.863"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.865"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 KB_MIN_MATCH_THRESHOLD = 0.15
 KB_REVIEW_MIN_CHARS = 360
 KB_IMPORT_MAX_BYTES = 2 * 1024 * 1024
@@ -226,6 +226,7 @@ AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（�
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
 COMM_REWARD_CARRY_PERCENT = 85          # Claudia 完成奖励填满循环后，剩余休息的结转百分比
 COMM_TOOL_ROUNDS = 6                     # 单次沟通最多进行的查询 / 联合行动工具轮数
+COMM_UPSTREAM_RETRY_SECONDS = 60         # 上游流式错误后，沟通回复的重试间隔
 COMM_COREAD_QUOTE_SECONDS = 30 * 60      # 共读申请引用的用户原话有效期
 COMM_COREAD_OFFER_SECONDS = 5 * 60       # 共读邀请展示后的有效期
 COMM_COREAD_ACTIVITY_SECONDS = 10 * 60   # 每次共读与循环专注、重要活动、睡眠重叠的合计上限
