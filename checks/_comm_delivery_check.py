@@ -167,7 +167,7 @@ def main():
         assert c.visible()[-1]["text"] == "保留" and c.error
         assert not any("不完整尾段" in m["text"] for m in c.messages)
 
-        # 上游流式错误每分钟重试；静默和拒绝不能清除红字或终止重试。
+        # 上游流式错误每分钟重试；有效静默回复清除红字和重试，拒绝仍保留。
         upstream = task("", fail="upstream")
         start(upstream, "上游异常")
         end(upstream)
@@ -180,6 +180,10 @@ def main():
         clock[0] += timedelta(seconds=1); c.tick()
         assert silent["ready"].wait(3)
         end(silent)
+        assert not c.error and not c.cfg["retry"].get("upstream")
+        upstream_again = task("", fail="upstream")
+        start(upstream_again, "再次上游异常")
+        end(upstream_again)
         assert c.error == stream_error and c.cfg["retry"].get("upstream")
         refused = task("", reply=pack(name="oit_reply", arguments={"refuse": True}))
         clock[0] += timedelta(seconds=60); c.tick()

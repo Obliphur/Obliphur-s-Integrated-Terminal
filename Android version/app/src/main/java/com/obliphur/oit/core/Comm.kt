@@ -7635,18 +7635,14 @@ class Comm(
             if (coreadWait) coreadAskEnd("{name} 没有明确同意, 共读室没有打开")
             // 主动沉默不显示气泡、不重试，也不结算情绪或提交尚未生效的工具操作。
             replyDiscard(r.batch)
-            if (keepUpstreamRetry) {
-                retryUpstream = true; retryAt = nowMs(); saveCfg()
-            } else {
-                error = ""; catchup = false
-            }
-            if (r.kind in listOf("user", "retry") && !keepUpstreamRetry) {
+            error = ""; catchup = false
+            if (r.kind in listOf("user", "retry")) {
                 val handled = messages.filter { it.role == "me" && it.ts <= reqTs }
                 handled.forEach { it.noReply = true; musicDiscourtesyUids.remove(it.uid) }
                 val ids = handled.map { it.uid }.toSet()
                 val d = interactionPrepare()
                 interactionSet(d.copy(pending = d.pending.filterKeys { it !in ids }))
-                if (!newerMe(reqTs)) { retryAt = 0; retryN = 0; retryUpstream = false }
+                if (keepUpstreamRetry || !newerMe(reqTs)) { retryAt = 0; retryN = 0; retryUpstream = false }
             }
             activeReplyAfter = 0L
             saveCfg(); saveChat(); changed(); push()

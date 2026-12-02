@@ -1715,13 +1715,9 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 self._coread_ask_end("{name} 没有明确同意, 共读室没有打开")
             # 主动保持沉默是已处理，不沿用「暂时不便」的重试，也不结算情绪或提交工具操作。
             self._reply_discard(batch)
-            if keep_upstream_retry:
-                self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
-                self.save_cfg()
-            else:
-                self.error = ""
-                self._catchup = False
-            if kind in ("user", "retry") and not keep_upstream_retry:
+            self.error = ""
+            self._catchup = False
+            if kind in ("user", "retry"):
                 d = self._interaction_prepare()
                 for message in self.messages:
                     if message["role"] == "me" and int(message.get("ts") or 0) <= self._req_ts:
@@ -1729,7 +1725,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                         d["pending"].pop(message["uid"], None)
                         self._music_discourtesy_uids.discard(message["uid"])
                 self._interaction_set(d)
-                if not self._newer_me(self._req_ts):
+                if keep_upstream_retry or not self._newer_me(self._req_ts):
                     self.cfg["retry"] = {}
             self._active_reply_after = 0
             self.save_cfg()

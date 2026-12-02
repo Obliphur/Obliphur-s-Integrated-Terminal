@@ -3189,7 +3189,7 @@ class CommTest {
     }
 
     @Test
-    fun upstreamStreamErrorRetriesUntilReplyIsCommitted() {
+    fun upstreamStreamErrorRetriesUntilValidReply() {
         val td = Files.createTempDirectory("oit-upstream").toFile()
         File(td, "p").mkdirs()
         File(td, "p/上游.txt").writeText("你是上游测试人设")
@@ -3212,6 +3212,12 @@ class CommTest {
         clock = clock.plusSeconds(1)
         c.tick()
         assertTrue(c.busy)
+        wait(c)
+        assertEquals("", c.error)
+        assertFalse(c.syncDoc().containsKey("retry:${c.pid}"))
+
+        script.add("UPSTREAM_ERR:$streamError")
+        assertEquals("", c.send("再次上游异常"))
         wait(c)
         assertEquals(streamError, c.error)
         assertTrue((c.syncDoc()["retry:${c.pid}"] as JSONObject).optBoolean("upstream"))
