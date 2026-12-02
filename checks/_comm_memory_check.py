@@ -89,6 +89,12 @@ def main():
         # 按正文移除（兼容旧习惯）
         ok, live, _, _ = apply_live_edit(live, "remove", "[回访:2026-11-28] 物理期末考改期", "")
         assert ok and "物理期末考" not in live and "[#E2]" in live
+        capped = ""
+        for index in range(20):
+            ok, capped, _, err = apply_live_edit(capped, "add", "", f"短期事件{index + 1}")
+            assert ok, (index, err)
+        ok, _, _, err = apply_live_edit(capped, "add", "", "第21条事件")
+        assert not ok and "上限" in err
 
         # 3. 双端拆分 mem_auto_ts / mem_live_ts 独立合并（互不覆盖）
         now_t = [datetime(2026, 11, 27, 2, 0, 0)]

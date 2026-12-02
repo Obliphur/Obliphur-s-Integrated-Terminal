@@ -64,7 +64,7 @@ class ToolsMixin:
                 from comm.comm_memory import apply_live_edit
                 action, target, content = args["action"], args["target"].strip(), args["text"].strip()
                 ok_edit, _preview, _disp, err_msg = apply_live_edit(
-                    str(self.cfg.get("mem_live") or ""), action, target, content, max_items=15, max_chars=MEM_MAX
+                    str(self.cfg.get("mem_live") or ""), action, target, content, max_chars=MEM_MAX
                 )
                 if ok_edit:
                     op = {"type": "memory_event", "action": action, "target": target, "text": content}
@@ -318,7 +318,7 @@ class ToolsMixin:
         from comm.comm_memory import apply_live_edit
         action, target, content = op.get("action"), op.get("target", ""), op.get("text", "")
         ok_edit, new_text, _disp, _err = apply_live_edit(
-            str(self.cfg.get("mem_live") or ""), action, target, content, max_items=15, max_chars=MEM_MAX
+            str(self.cfg.get("mem_live") or ""), action, target, content, max_chars=MEM_MAX
         )
         if not ok_edit:
             return False

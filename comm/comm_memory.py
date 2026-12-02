@@ -11,6 +11,8 @@ import re
 
 from comm.comm_persona import MEM_MAX
 
+LIVE_MAX_ITEMS = 20
+
 # 运行时已由 Python/Kotlin 程序解析并按需注入状态标签的纯机读模板块；
 # 从发给模型的 System Prompt 中剥离可显著减少上下文噪声，且不改变任何规则解析行为。
 MACHINE_TEMPLATE_BLOCKS = (
@@ -193,7 +195,7 @@ def apply_live_edit(
     target: str,
     text: str,
     *,
-    max_items: int = 15,
+    max_items: int = LIVE_MAX_ITEMS,
     max_chars: int = MEM_MAX,
 ) -> tuple[bool, str, list[str], str]:
     """执行实时记忆 add/correct/remove；返回 (ok, new_mem_live, display_entries, error_msg)。"""

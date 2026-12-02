@@ -630,6 +630,7 @@ class RoomStore(PackageMixin):
         self.logs: list[dict] = []
         self.daily_outfit_hints: dict[str, str] = {}
         self.on_map_changed = None
+        self.on_clothing_event = None
         self.load()
 
     def map_description(self) -> str:
@@ -899,8 +900,21 @@ class RoomStore(PackageMixin):
                     self.clothing_packages = {
                         str(key): value for key, value in (data.get("clothing_packages") or {}).items()
                         if isinstance(value, dict) and isinstance(value.get("items"), list)
-                        and value.get("state") in ("wardrobe", "carried")
+                        and (value.get("state") in ("wardrobe", "carried")
+                             or (value.get("state") == "opened" and value.get("event_id")))
                     }
+                    for package in self.clothing_packages.values():
+                        if not package.get("event_id"):
+                            continue
+                        event_owner = package.get("event_owner")
+                        if not event_owner:
+                            event_owner = "Claudia.txt" if package.get("event_id") == "claudia_relationship" else package.get("owner", "")
+                            package["event_owner"] = event_owner
+                        if "event_sent" not in package:
+                            package["event_sent"] = package.get("owner") != event_owner
+                        package.setdefault("given_item_ids", [])
+                        if package["event_sent"] and not package["given_item_ids"]:
+                            package["given_item_ids"] = [str(item.get("id") or "") for item in package["items"]]
                     self.clothing_events = dict(data.get("clothing_events") or {})
                     hints = data.get("daily_outfit_hints") or {}
                     if isinstance(hints, dict):
@@ -1416,7 +1430,8 @@ class RoomStore(PackageMixin):
         return catalog
 
     def _normalize_clothing_locations(self):
-        packed = {item["id"] for package in self.clothing_packages.values() for item in package["items"]}
+        packed = {item["id"] for package in self.clothing_packages.values()
+                  if package.get("state") in ("wardrobe", "carried") for item in package["items"]}
         self._remove_items_from_wardrobes(packed)
         for item_id in packed:
             self.clothing_locations.pop(item_id, None)
@@ -1924,6 +1939,7 @@ class RoomStore(PackageMixin):
                     "state": "carried", "owner": target_id,
                     "item": copy.deepcopy(catalog[candidate_id]),
                 }
+            self._note_event_clothing_given(actor_id, item_ids)
             return self._finish_clothing_action(
                 room_id, actor_id, item, "赠送给 " + self.name_map.get(target_id, target_id) + "：", hand)
 

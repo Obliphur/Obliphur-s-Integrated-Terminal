@@ -130,6 +130,7 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         from .comm_room import RoomStore
         self.room_store = RoomStore(data_dir)
         self.room_store.on_map_changed = self._room_map_changed
+        self.room_store.on_clothing_event = self._room_clothing_event
         self._room_sync_at = 0.0
         self._room_idle_at = 0.0
         self.reading_mode = False
@@ -2011,6 +2012,41 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
         if changed:
             self._changed()
 
+    def _room_clothing_event(self, action, actor_id, event_id, package):
+        from .comm_memory import apply_live_edit, parse_live_entries
+        pid = pid_of(actor_id)
+        if not pid:
+            return
+        st = self._state_of(pid)
+        live = str(st.get("mem_live") or "")
+        marker = f"[系统赠衣:{event_id}]"
+        existing = next(((eid, body) for eid, body in parse_live_entries(live) if marker in body), None)
+        if action == "give":
+            if not existing:
+                return
+            ok, updated, _, _ = apply_live_edit(live, "remove", existing[0], "")
+        elif action in ("grant", "update"):
+            given = set(package.get("given_item_ids") or [])
+            remaining = [item for item in package.get("items", []) if str(item.get("id") or "") not in given]
+            names = "、".join(str(item.get("name") or item.get("id") or "") for item in remaining)
+            content = f"{marker}「{package.get('name') or '系统赠衣'}」尚未送出：{names}。"
+            if existing:
+                if existing[1] == content:
+                    return
+                ok, updated, _, _ = apply_live_edit(live, "correct", existing[0], content)
+            else:
+                ok, updated, _, _ = apply_live_edit(live, "add", "", content)
+        else:
+            return
+        if not ok or updated == live:
+            return
+        now_ms = self._ms()
+        st["mem_live"] = updated
+        st["mem_live_ts"] = max(now_ms, int(st.get("mem_live_ts") or 0) + 1)
+        st["mem_ts"] = max(now_ms, int(st.get("mem_ts") or 0), st["mem_live_ts"])
+        self._store(pid, st)
+        self._changed()
+
     def _room_sync(self):
         personas = room_personas(self.personas, self.cfg.get("mute_pro"))
         plist = [(p, persona_title(p)) for p in personas]
@@ -2028,6 +2064,11 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
             if love_norm(self._state_of(persona).get("love"))["rel"]:
                 if self.room_store.grant_relationship_clothing(persona):
                     changed = True
+            for package in self.room_store.clothing_packages.values():
+                owner = package.get("event_owner", package.get("owner"))
+                if owner == persona:
+                    action = "give" if package.get("event_sent") else "grant"
+                    self._room_clothing_event(action, owner, package.get("event_id"), package)
         self.room_store.attn_half_min = max(1, int(self.cfg.get("room_npc_idle_min") or 15))
         self.room_store.react_to_move = bool(self.cfg.get("room_react_to_move", False))
         names = {p: title for p, title in plist}

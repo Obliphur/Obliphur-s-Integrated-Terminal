@@ -390,7 +390,7 @@ def main():
         }) == ""
         assert package_store.hand_state("user", "left") == "bound"
         assert package_store.hand_state("user", "right") == "bound"
-        assert event_package_id not in package_store.clothing_packages
+        assert package_store.clothing_packages[event_package_id]["state"] == "opened"
         assert {item["id"] for item in package_store.rooms["my_home"]["wardrobe"]["items"]} >= {
             "user_formal_wing_shirt", "user_formal_trousers", "user_formal_trousers_feet",
         }
@@ -895,6 +895,7 @@ def main():
         personas_dir = os.path.join(tmp, "personas")
         os.makedirs(personas_dir, exist_ok=True)
         c = comm_mod.Comm(tmp, personas_dir)
+        from comm.comm_persona import pid_of
         assert c.cfg.get("room_react_to_move") is False
         c.set_cfg(room_react_to_move=True)
         assert c.room_store.react_to_move is True
@@ -909,6 +910,34 @@ def main():
         c.room_store.add_room({"name": "记忆测试房", "theme": "测试", "ascii_map": ["┌─[门]─┐", "└─────┘"]})
         memory_after = c._state_of(c.pid).get("mem_live", "")
         assert "【房间地图】" in memory_after and memory_after != memory_before
+        clothing_memory_pid = pid_of("Claudia.txt")
+        clothing_package = {
+            "name": "晨昏律动",
+            "items": [{"id": "shirt", "name": "衬衫"}, {"id": "shoes", "name": "鞋子"}],
+            "given_item_ids": [],
+        }
+        c._room_clothing_event("grant", "Claudia.txt", "test_clothing", clothing_package)
+        clothing_memory = c._state_of(clothing_memory_pid)["mem_live"]
+        assert "[系统赠衣:test_clothing]" in clothing_memory and "衬衫、鞋子" in clothing_memory
+        clothing_package["given_item_ids"] = ["shirt"]
+        c._room_clothing_event("update", "Claudia.txt", "test_clothing", clothing_package)
+        clothing_memory = c._state_of(clothing_memory_pid)["mem_live"]
+        assert "鞋子" in clothing_memory and "衬衫" not in clothing_memory
+        c._room_clothing_event("give", "Claudia.txt", "test_clothing", clothing_package)
+        assert "[系统赠衣:test_clothing]" not in c._state_of(clothing_memory_pid)["mem_live"]
+        gift_store = RoomStore(os.path.join(tmp, "gift_memory"))
+        gift_store.sync_personas([("Claudia.txt", "Claudia")])
+        gift_store.on_clothing_event = c._room_clothing_event
+        assert gift_store.grant_relationship_clothing("Claudia.txt")
+        gifted = gift_store.clothing_packages["event_claudia_relationship"]
+        clothing_memory = c._state_of(clothing_memory_pid)["mem_live"]
+        assert "[系统赠衣:claudia_relationship]" in clothing_memory and "晨昏律动" in clothing_memory
+        gift_store._note_event_clothing_given("Claudia.txt", [gifted["items"][0]["id"]])
+        assert "[系统赠衣:claudia_relationship]" in c._state_of(clothing_memory_pid)["mem_live"]
+        remaining_gift_ids = [item["id"] for item in gifted["items"][1:]]
+        gift_store._note_event_clothing_given("Claudia.txt", remaining_gift_ids)
+        assert gifted["event_sent"]
+        assert "[系统赠衣:claudia_relationship]" not in c._state_of(clothing_memory_pid)["mem_live"]
         assert c.msg_total_for("Claudia.txt") >= 0
         assert int(c.cfg.get("room_npc_idle_min")) == 15
         note = c.room_status_note()

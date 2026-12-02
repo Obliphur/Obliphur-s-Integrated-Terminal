@@ -1780,7 +1780,7 @@ class OitMcpBridge:
                 target = str(args.get("target") or "").strip()
                 text = str(args.get("text") or "").strip()
                 ok_edit, new_live, disp_entries, err_msg = apply_live_edit(
-                    str(self.comm.cfg.get("mem_live") or ""), action, target, text, max_items=15, max_chars=MEM_MAX
+                    str(self.comm.cfg.get("mem_live") or ""), action, target, text, max_chars=MEM_MAX
                 )
                 if not ok_edit:
                     return {"ok": False, "error": err_msg or "记忆事件不匹配或已达到数量上限"}

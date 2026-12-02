@@ -7394,7 +7394,7 @@ class Comm(
         val validText = '\n' !in cleanText && '\r' !in cleanText && "【系统记录】" !in cleanText
         when (action.lowercase()) {
             "add" -> {
-                if (target.isNotEmpty() || cleanText.isEmpty() || !validText || entries.size >= 15) return null
+                if (target.isNotEmpty() || cleanText.isEmpty() || !validText || entries.size >= 20) return null
                 if (entries.any { it.second == cleanText }) return null
                 entries.add(nextId() to cleanText)
             }

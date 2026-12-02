@@ -44,6 +44,7 @@ class PackageMixin:
             "id": package_id, "name": name, "items": items,
             "outfit": copy.deepcopy(payload.get("outfit") or {}),
             "state": "wardrobe", "room_id": room_id, "owner": actor_id, "event_id": event_id,
+            "event_owner": actor_id, "given_item_ids": [], "event_sent": False,
         }
         self.clothing_events[event_id] = True
         item_names = "、".join(str(item.get("name") or item["id"]) for item in items)
@@ -51,7 +52,30 @@ class PackageMixin:
                         tr("你获得了衣物包裹「{name}」，其中包含：{items}。已放入自己的衣柜第三页。何时拿出和赠送由你决定。",
                            name=name, items=item_names))
         self.save()
+        callback = self.on_clothing_event
+        if callable(callback):
+            callback("grant", actor_id, event_id, self.clothing_packages[package_id])
         return True
+
+    def _note_event_clothing_given(self, actor_id, item_ids):
+        selected = {str(item_id) for item_id in item_ids if item_id}
+        if not selected:
+            return
+        for package in self.clothing_packages.values():
+            if (not package.get("event_id") or package.get("event_sent")
+                    or package.get("event_owner", package.get("owner")) != actor_id):
+                continue
+            package_items = {str(item.get("id") or "") for item in package.get("items", [])}
+            given = set(package.get("given_item_ids") or []) | (package_items & selected)
+            if given == set(package.get("given_item_ids") or []):
+                continue
+            package["given_item_ids"] = sorted(given)
+            action = "give" if package_items <= given else "update"
+            if action == "give":
+                package["event_sent"] = True
+            callback = self.on_clothing_event
+            if callable(callback):
+                callback(action, actor_id, package["event_id"], package)
 
     def grant_relationship_clothing(self, actor_id):
         if actor_id != "Claudia.txt" or "claudia_relationship" in self.clothing_events:
@@ -129,6 +153,12 @@ class PackageMixin:
             if package.get("state") != "carried" or package.get("owner") != actor_id:
                 return "包裹不在你身上"
             package["owner"] = target_id
+            if package.get("event_id"):
+                package["event_sent"] = True
+                package["given_item_ids"] = [str(item.get("id") or "") for item in package.get("items", [])]
+                callback = self.on_clothing_event
+                if callable(callback):
+                    callback("give", actor_id, package["event_id"], package)
         elif action == "open":
             if package.get("state") != "wardrobe" or package.get("room_id") != wardrobe_id or not wardrobe.get("enabled"):
                 return "请先将包裹放入指定衣柜"
@@ -143,7 +173,10 @@ class PackageMixin:
                           for part, item_ids in package['outfit'].items()}
                 presets = wardrobe.setdefault("outfits", {}).setdefault(actor_id, [])
                 presets.append({"id": package_id, "name": package["name"], "outfit": outfit})
-            del self.clothing_packages[package_id]
+            if package.get("event_id"):
+                package.update(state="opened", room_id="")
+            else:
+                del self.clothing_packages[package_id]
         else:
             return "包裹操作无效"
         verbs = {"pack": "打包", "take": "从衣柜取出", "store": "放入衣柜", "open": "拆开", "give": "赠送给 " + self.name_map.get(str(args.get("target_id") or ""), str(args.get("target_id") or "")) + "："}
