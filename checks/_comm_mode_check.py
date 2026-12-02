@@ -239,7 +239,7 @@ try:
                 assert i18n.tr("情景房间") in text and "🏠" in text
                 assert i18n.tr("同意声明") in text and "🛡" in text
                 assert i18n.tr("说教") in text
-                irony_help = "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记并按反话理解。你用它表示同意并希望对方继续；它不会撤回或修改任何同意声明。"
+                irony_help = "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记，正文不按字面理解而由语境判断实际含义；含义不一定与字面相反，也不限于表示同意。它不会撤回或修改任何同意声明。"
                 assert i18n.tr("反话标记") in text and "irony" in text
                 assert i18n.tr(irony_help) in text
                 assert i18n.tr("阅读") in text and "coread" in text

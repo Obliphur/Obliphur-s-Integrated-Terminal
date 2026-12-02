@@ -43,12 +43,6 @@ class SyncMixin:
             return
         try:
             self.sync_runner.pump()
-            states = self.sync.device_states()
-            summary = tuple(sorted((str(d.get("id") or ""), str(d.get("name") or ""))
-                                   for d in states))
-            if summary != getattr(self, "_device_summary", None):
-                self.comm.ai.refresh_devices(states)
-                self._device_summary = summary
         except Exception as e:
             self._log_window(f"ERROR    sync pump {type(e).__name__}: {e}")
         finally:

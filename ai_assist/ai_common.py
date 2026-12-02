@@ -75,14 +75,6 @@ PROVIDERS = {
         "family": "gemini",
         "effort": "auto",
     },
-    "device": {
-        "label": "设备代理",
-        "protocol": "device",
-        "model": "由设备处理",
-        "models": [],
-        "kind": "device",
-        "family": "other",
-    },
     "claude": {
         "label": "Claude",
         "base_url": "https://api.anthropic.com",

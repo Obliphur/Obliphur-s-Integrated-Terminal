@@ -470,7 +470,9 @@ class CommPage(CommVoiceMixin, tk.Frame):
             if img_path and os.path.isfile(img_path):
                 img_url = self._media_url("chat_img", name=img_name)
             try:
-                when = datetime.fromisoformat(m["at"]).strftime("%H:%M")
+                shown = int(m.get("shown") or 0)
+                when = (datetime.fromtimestamp(shown / 1000).strftime("%H:%M") if shown
+                        else datetime.fromisoformat(m["at"]).strftime("%H:%M"))
             except (KeyError, ValueError):
                 when = ""
             cits = []
@@ -1257,7 +1259,9 @@ class CommPage(CommVoiceMixin, tk.Frame):
                       activebackground=fill, activeforeground=COLORS["accent"], relief="flat", bd=0,
                       padx=3, pady=0, cursor="hand2", font=config.font("small"), takefocus=True).pack(anchor="sw", padx=1, pady=1)
         try:
-            when = datetime.fromisoformat(m["at"]).strftime("%H:%M")
+            shown = int(m.get("shown") or 0)
+            when = (datetime.fromtimestamp(shown / 1000).strftime("%H:%M") if shown
+                    else datetime.fromisoformat(m["at"]).strftime("%H:%M"))
         except (KeyError, ValueError):
             when = ""
         tk.Label(box, text=when, bg=bg, fg=COLORS["text_dim"], font=config.font("small")).pack(
@@ -1728,7 +1732,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         dlg = Modal(self.winfo_toplevel(), tr("帮助"), width=width, height=config.scaled(400))
         bg = COLORS["bg"]
         rows = (("❓", "帮助", "打开这个说明."),
-                ("↔", "反话标记", "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记并按反话理解。你用它表示同意并希望对方继续；它不会撤回或修改任何同意声明。"),
+                ("↔", "反话标记", "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记，正文不按字面理解而由语境判断实际含义；含义不一定与字面相反，也不限于表示同意。它不会撤回或修改任何同意声明。"),
                 ("📚", "阅读", "选择「自己阅读」可独自打开书库；选择「发起 coread」会作为附件加入待发送内容，随下一条消息发送，待对方明确同意后才打开共读室。共读期间请在阅读网页聊天，结束后恢复沟通。手机需连接 Windows 的阅读服务。"),
                 ("🛡", "同意声明", "当且仅当当前人设有同意声明时在工具栏显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。"),
                 ("💬", "说教", "你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案；主题会简短记入记忆卡，实际完成改变后才移除。"),

@@ -511,6 +511,8 @@ class RtMixin:
         return comm_data.net_text("offline", used, total, "代理 (Proxy)", self._rt_reasons_text(st, now, prefix))
 
     def _check_proactive(self, now, snap: dict, ctx=None):
+        if not self.leader():
+            return
         if ctx is None and (self.is_muted() or self.joint_live()):         # 联合行动的同步阶段: 对方陪着用户, 不主动找话题
             return
         done = self._pro_done(ctx)
@@ -726,7 +728,15 @@ class RtMixin:
 
     def _pro_fire(self, key: str, due, now, p: float, body: str, ctx=None, force=False):
         """这个时间点处理一次: 记下来 (不管发没发), 没错过太久 / 摇中了概率 / 最近没发过, 才真的让对方发."""
+        if not self.leader():
+            return
         self._pro_mark(key, ctx)
+        if ctx:
+            self._store(ctx["pid"], ctx["st"])
+        else:
+            self.save_chat()
+            self.save_cfg()
+        self._push()
         late = (now - due).total_seconds() > PROACTIVE_LATE          # 错过太久 (程序刚打开) 就算了
         hit = p >= 1.0 or random.Random(key + "#p").random() < p
         recent = self._pro_recent(now, ctx)

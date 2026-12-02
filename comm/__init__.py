@@ -682,6 +682,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 doc[f"milestone:{pid}:{n}"] = {"clear": st["clear_ts"]}
             for m in [x for x in st["messages"] if "pending_reply" not in x][-SYNC_N:]:
                 e = {"role": m["role"], "text": m["text"], "at": m["at"], "ts": int(m["ts"])}
+                if m.get("shown"):
+                    e["shown"] = int(m["shown"])
                 if m.get("api"):
                     e["api"] = m["api"]
                 if m.get("img"):
@@ -848,6 +850,11 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                 if ts <= st["clear_ts"] or val.get("role") not in ("me", "ai", "sys"):
                     continue
                 if uid in known:
+                    shown = int(val.get("shown") or 0)
+                    existing = next((m for m in st["messages"] if m["uid"] == uid), None)
+                    if existing is not None and shown > int(existing.get("shown") or 0):
+                        existing["shown"] = shown
+                        touched[pid][1] = True
                     if val.get("role") == "me" and val.get("no_reply") is True:
                         existing = next((m for m in st["messages"] if m["uid"] == uid and m["role"] == "me"), None)
                         if existing is not None and not existing.get("no_reply"):
@@ -861,6 +868,8 @@ class Comm(DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin,
                     continue
                 m = {"id": self._take_id(), "uid": uid, "role": val["role"], "text": str(val.get("text") or ""),
                      "at": str(val.get("at") or ""), "ts": ts}
+                if isinstance(val.get("shown"), (int, float)) and val["shown"] > 0:
+                    m["shown"] = int(val["shown"])
                 if m["role"] == "me" and val.get("no_reply") is True:
                     m["no_reply"] = True
                 if val.get("api"):

@@ -57,7 +57,6 @@ object Ai {
         "deepseek" to Provider("DeepSeek", "https://api.deepseek.com", "openai", "deepseek-chat",
             listOf("deepseek-chat", "deepseek-reasoner")),
         "custom" to Provider("自定义供应商", "", "openai", "", emptyList()),
-        "device" to Provider("设备代理", "", "device", "由设备处理", emptyList()),
     )
 
     /** 模型类型 (family): 决定接口协议和提示缓存的策略, 一个类型只走自己的那一条路. 自定义供应商必须由用户明确选 (同 ai_assist.FAMILIES). */
@@ -1201,8 +1200,7 @@ object Ai {
 }
 
 data class Profile(val provider: String, val baseUrl: String, val protocol: String, val model: String, val apiKey: String,
-                   val family: String = "", val preset: String = "", val kind: String = "api",
-                   val targetDevice: String = "", val targetName: String = "")
+                   val family: String = "", val preset: String = "", val kind: String = "api")
 
 data class AiCfg(val id: String, val name: String)
 
@@ -1225,7 +1223,6 @@ class AiConfig(private val file: File) {
 
     private fun defaults() {
         for ((k, def) in Ai.PROVIDERS) {
-            if (k == "device") continue
             val fam = if (k in Ai.FAMILY_PROTOCOL) k else "other"
             profiles[k] = Profile(k, def.baseUrl, Ai.FAMILY_PROTOCOL[fam]!!, def.model, "", fam, k)
             order.add(k)
@@ -1242,6 +1239,8 @@ class AiConfig(private val file: File) {
             while (keys.hasNext()) {
                 val k = keys.next()
                 val o = ps.optJSONObject(k) ?: continue
+                if (o.optString("preset") == "device" || o.optString("kind") == "device" ||
+                    o.optString("protocol") == "device") continue
                 // 桌面专用订阅 CLI 不在 Android 上显示；避免被旧版解析成自定义 API。
                 if (k in setOf("claude_code", "codex", "antigravity") ||
                     o.optString("preset", "") in setOf("claude_code", "codex", "antigravity")) continue
@@ -1257,10 +1256,9 @@ class AiConfig(private val file: File) {
                     base.contains("deepseek.com") -> "deepseek"
                     else -> "other"
                 }
-                val device = preset == "device" || o.optString("kind") == "device"
-                profiles[k] = Profile(preset, base, if (device) "device" else if (preset == "custom") o.optString("protocol").takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!,
+                profiles[k] = Profile(preset, base, if (preset == "custom") o.optString("protocol").takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!,
                     o.optString("model", def.model), Ai.decryptKey(o.optString("api_key", "")), fam, preset,
-                    if (device) "device" else o.optString("kind", "api"), o.optString("target_device", ""), o.optString("target_name", ""))
+                    o.optString("kind", "api"))
             }
         }
         if (profiles.isEmpty()) { defaults(); return }
@@ -1367,41 +1365,6 @@ class AiConfig(private val file: File) {
         return "$b $n"
     }
 
-    /** 按本机绑定列表生成设备代理配置；设备配置本身不携带地址或密钥。 */
-    fun refreshDevices(devices: List<Pair<String, String>>): Boolean {
-        val wanted = devices.filter { it.first.isNotBlank() }
-            .associate { "device_${it.first}" to it }
-        var changed = false
-        for (id in profiles.keys.toList()) {
-            if (profiles[id]?.kind == "device" && id !in wanted) {
-                profiles.remove(id)
-                order.remove(id)
-                names.remove(id)
-                assign.entries.removeAll { it.value == id }
-                taskAssign.entries.removeAll { it.value == id }
-                changed = true
-            }
-        }
-        for ((id, pair) in wanted) {
-            val name = pair.second.ifBlank { pair.first }.take(80)
-            val fresh = Profile("device", "", "device", "由${name}处理", "", "other", "device", "device", pair.first, name)
-            val old = profiles[id]
-            if (old == null) {
-                profiles[id] = fresh
-                names[id] = "由${name}处理"
-                order.add(id)
-                changed = true
-            } else if (old.targetDevice != pair.first || old.targetName != name || old.model != fresh.model || old.kind != "device") {
-                profiles[id] = fresh
-                names[id] = "由${name}处理"
-                changed = true
-            }
-        }
-        trim()
-        if (changed) save()
-        return changed
-    }
-
     fun renameConfig(id: String, name: String): Boolean {
         val nm = name.trim()
         if (id !in profiles || nm.isEmpty() || names.any { it.key != id && it.value == nm }) return false
@@ -1432,11 +1395,6 @@ class AiConfig(private val file: File) {
         if (id !in profiles) return
         val preset = p.preset.ifEmpty { if (id in Ai.PROVIDERS) id else "custom" }
             .takeIf { it in Ai.PROVIDERS } ?: "custom"
-        if (preset == "device") {
-            profiles[id] = p.copy(provider = preset, preset = preset, protocol = "device", kind = "device",
-                baseUrl = "", apiKey = "", model = p.model.ifBlank { "由${p.targetName.ifBlank { "设备" }}处理" })
-            return
-        }
         val fam = (if (preset in Ai.FAMILY_PROTOCOL) preset else p.family)
             .takeIf { it in Ai.FAMILY_PROTOCOL } ?: "other"
         var base = p.baseUrl.trim()
@@ -1450,7 +1408,7 @@ class AiConfig(private val file: File) {
         val ps = JSONObject()
         for ((k, p) in profiles) ps.put(k, JSONObject().put("base_url", p.baseUrl).put("protocol", p.protocol)
             .put("model", p.model).put("family", p.family).put("preset", p.preset)
-            .put("kind", p.kind).put("target_device", p.targetDevice).put("target_name", p.targetName)
+            .put("kind", p.kind)
             .put("api_key", runCatching { Ai.encryptKey(p.apiKey) }.getOrDefault("")))
         val ord = JSONArray()
         order.forEach { ord.put(it) }

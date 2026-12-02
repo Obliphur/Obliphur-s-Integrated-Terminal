@@ -209,7 +209,7 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
         return p.kind != "device" && p.kind != "cli" && p.preset !in desktopCliIds && p.preset != "device"
     }
 
-    /** API 配置: 最多 20 份命名配置 (仅同步共享 API 配置, 不同步本机选中的主模型 / 设备代理 / 桌面 CLI).
+    /** API 配置: 最多 20 份命名配置 (仅同步共享 API 配置, 不同步本机选中的主模型 / 桌面 CLI).
      *  Key 在同步通道里由配对密钥封着传, 落到对方设备后再用本机的 Keystore 加密保存; 空 Key 不往外发. */
     private fun aiDoc(): Map<String, Any?> {
         val cfg = AiConfig(java.io.File(core.dir, "ai_config.json"))
@@ -340,21 +340,16 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
                 val items = LinkedHashMap(changes)
                 val orderText = items.remove("order")?.toString() ?: ""
                 items.remove("provider")                     // 本机当前选中的主模型不同步，避免跨设备互冲
-                if ("order" in changes) {                    // 配置列表 (增删) 以这份为准, 但保留本机设备代理并忽略桌面 CLI
+                if ("order" in changes) {                    // 配置列表 (增删) 以这份为准, 忽略本机桌面 CLI
                     val ids = orderText.split(",").filter {
                         it.isNotEmpty() && it !in desktopCliIds && !it.startsWith("device_")
                     }
-                    val localDeviceIds = cfg.order.filter { cfg.profiles[it]?.kind == "device" }.toMutableList()
-                    for ((id, p) in cfg.profiles) if (p.kind == "device" && id !in localDeviceIds) localDeviceIds.add(id)
-                    val localDeviceSet = localDeviceIds.toSet()
                     for (id in ids) if (id !in cfg.profiles) {
                         cfg.profiles[id] = Profile("custom", "", "openai", "", "", "other", "custom")
                         cfg.names.putIfAbsent(id, id)
                     }
-                    val sharedCap = (Ai.MAX_CONFIGS - localDeviceIds.size).coerceAtLeast(0)
                     cfg.order.clear()
-                    cfg.order.addAll(ids.filter { it in cfg.profiles && it !in localDeviceSet }.take(sharedCap))
-                    for (id in localDeviceIds) if (id in cfg.profiles && id !in cfg.order) cfg.order.add(id)
+                    cfg.order.addAll(ids.filter { it in cfg.profiles }.take(Ai.MAX_CONFIGS))
                     val keep = cfg.order.toSet()
                     for (id in cfg.profiles.keys.toList()) {
                         if (id !in keep) { cfg.profiles.remove(id); cfg.names.remove(id) }

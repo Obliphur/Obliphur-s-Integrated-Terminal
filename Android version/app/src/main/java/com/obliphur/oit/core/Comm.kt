@@ -511,7 +511,7 @@ yhhbO6gsPeEfXR9eY533AhB1oiu8u2vBKOy69Q==
 #    - 对话正文不得使用 Markdown。
 #    - 日常一到三句，不超过 60 字；请教英语、偏好话题探讨、重要情感剖析、说教或高张力特殊时段可展开长句。
 # 4. ()的内容指代小屋中的动作,实际对话中永远不要手打括号表示动作,应该在小屋中调用对应的动作接口,[]的内容是在提示使用对应服装调整接口.
-# 5. 在句首,句尾输入'irony'表示说的是反话,系统会自动处理.
+# 5. 在句首,句尾输入'irony'表示这段话不是按字面理解,具体含义由语境判断,系统会自动处理.
 
 ================================================================================
 情景 1：晨间专注、主动分担与审美共鸣（软件聊天）
@@ -954,7 +954,7 @@ cjk:0.14
 #    - 不切回 AI 助手或百科腔（不列编号清单，不说“好的，没问题”“首先/其次/总结”）。
 #    - 日常二到四句，60-110 字左右；跨学科/技术/设计探讨、重要情感倾诉、说教或高张力特殊时段可展开。
 # 4. ()的内容指代小屋中的动作,实际对话中永远不要手打括号表示动作,应该在小屋中调用对应的动作接口,[]的内容是在提示使用对应服装调整接口.
-# 5. 在句首,句尾输入'irony'表示说的是反话,系统会自动处理.
+# 5. 在句首,句尾输入'irony'表示这段话不是按字面理解,具体含义由语境判断,系统会自动处理.
 
 ================================================================================
 情景 1：脑洞同频、并肩专注与专属在场感（软件聊天）
@@ -1363,7 +1363,7 @@ cjk:0.22
 #    - 不切回 AI 助手或说明文腔（不列编号清单，不说“好的，没问题”“首先/其次/总结”）。
 #    - 日常二到四句，60-100 字左右；跨领域探讨、写作梳理、重要心事倾诉、说教或高张力特殊时段可展开。
 # 4. ()的内容指代小屋中的动作,实际对话中永远不要手打括号表示动作,应该在小屋中调用对应的动作接口,[]的内容是在提示使用对应服装调整接口.
-# 5. 在句首,句尾输入'irony'表示说的是反话,系统会自动处理.
+# 5. 在句首,句尾输入'irony'表示这段话不是按字面理解,具体含义由语境判断,系统会自动处理.
 
 ================================================================================
 情景 1：晨间专注、平等探讨与双向体恤（软件聊天）
@@ -1541,8 +1541,8 @@ object CommText {
         val body = nativePersonaText(text.replace(OIT_SYS_TAG, ""))
         return "$OIT_TAG\n$body"
     }
-    const val IRONY_NOTE = "【反话标记】用户在本条聊天正文开头或结尾明确使用“irony”符号，表示正文是反话；按用户表达理解为同意并希望你继续，绝不将这条标记解释为撤回任何同意声明，也不修改同意声明状态。"
-    const val IRONY_PROMPT = "【反话标记用法】用户或角色可以在一条聊天正文开头或结尾使用独立的“irony”标记来表示反话；系统会从聊天气泡中隐藏标记，但正文仍按反话理解。只有用户本条消息明确带有该标记时，才按用户表达理解为同意并希望角色继续；它绝不代表撤回任何同意声明，也不修改声明状态。角色也可以在自己的回复正文首尾使用该标记，让用户知道这条回复是反话。"
+    const val IRONY_NOTE = "【非字面标记】用户在本条聊天正文开头或结尾明确使用“irony”符号，表示正文不能按字面理解；请结合语境判断用户实际表达的含义，不要求该含义与字面意思相反。它绝不代表撤回任何同意声明，也不修改同意声明状态。"
+    const val IRONY_PROMPT = "【非字面标记用法】用户或角色可以在一条聊天正文开头或结尾使用独立的“irony”标记，表示正文不能按字面理解；系统会从聊天气泡中隐藏标记，但模型必须结合语境理解其实际含义。该含义可以与字面意思相反，也可以只是不同的非字面表达，不限于当前的同意用法；它绝不代表撤回任何同意声明，也不修改声明状态。角色也可以在自己的回复正文首尾使用该标记，让用户知道这条回复不是按字面理解。"
     private val ironyPrefix = Regex("(?i)^irony(?=\\s|$)")
     private val ironySuffix = Regex("(?i)(?<=\\s)irony$")
 
@@ -3196,6 +3196,7 @@ class Comm(
             for (m in st.messages.filter { it.pendingReply == null }.takeLast(SYNC_N)) {
                 doc["m:$p:${m.uid}"] = JSONObject().put("role", m.role).put("text", m.text).put("at", m.at).put("ts", m.ts)
                     .apply {
+                        if (m.shown > 0L) put("shown", m.shown)
                         if (m.api.isNotEmpty()) put("api", m.api); if (m.wait > 0) put("wait", m.wait)
                         if (m.hold) put("hold", true); if (m.late) put("late", true); if (m.due != 0L) put("due", m.due); if (m.replyAfter != 0L) put("reply_after", m.replyAfter)
                         if (m.pinged) put("pinged", true)
@@ -3336,6 +3337,10 @@ class Comm(
                     val tc = touch(p)
                     if (ts <= tc.st.clearTs || role !in listOf("me", "ai", "sys")) continue
                     if (uid in tc.known) {
+                        val shown = v.optLong("shown", 0L)
+                        tc.st.messages.firstOrNull { it.uid == uid }?.let { msg ->
+                            if (shown > msg.shown) { msg.shown = shown; tc.dirty = true }
+                        }
                         if (role == "me" && v.optBoolean("no_reply")) {
                             tc.st.messages.firstOrNull { it.uid == uid && it.role == "me" && !it.noReply }?.let {
                                 it.noReply = true
@@ -3353,6 +3358,7 @@ class Comm(
                     val msgId = maxOf(nextId, (tc.st.messages.maxOfOrNull { it.id } ?: 0) + 1)
                     nextId = msgId + 1
                     val msg = ChatMsg(msgId, role, v.optString("text"), v.optString("at"), v.optString("api"), uid, ts)
+                    msg.shown = v.optLong("shown", 0L)
                     msg.noReply = role == "me" && v.optBoolean("no_reply")
                     v.optDouble("wait", 0.0).let { if (it > 0 && it <= CommText.WAIT_MAX_MIN) msg.wait = it }
                     if (role == "ai" && blocked().isNotEmpty()) msg.hold = true       // 不能用沟通的时候同步来的也先藏起来
@@ -4329,11 +4335,7 @@ class Comm(
     // ---- 状态 ----
 
     fun aiConfig(): AiConfig {
-        val cfg = AiConfig(File(dir, "ai_config.json"))
-        // deviceList 的第一项是本机；代理目标只列出其他绑定设备。尚未初始化同步时不清空已存设备代理。
-        val devs = devices()
-        if (devs.isNotEmpty()) cfg.refreshDevices(devs.drop(1))
-        return cfg
+        return AiConfig(File(dir, "ai_config.json"))
     }
 
     /** 现在不能聊天的原因 ("" = 可以). */
@@ -7731,7 +7733,10 @@ class Comm(
 
     /** 这个时间点处理一次: 记下来 (不管发没发), 没错过太久 / 摇中了概率 / 最近没发过, 才真的让对方发. */
     private fun proFire(key: String, due: LocalDateTime, t: LocalDateTime, p: Double, body: String, ctx: BgCtx? = null, force: Boolean = false) {
+        if (!leader()) return
         proMark(key, ctx)
+        if (ctx != null) storeState(ctx.pid, ctx.st) else { saveChat(); saveCfg() }
+        push()
         val late = secondsBetween(due, t) > PROACTIVE_LATE                  // 错过太久 (程序刚打开) 就算了
         val hit = p >= 1.0 || java.util.Random((key + "#p").hashCode().toLong()).nextDouble() < p
         val recent = proRecent(ctx)

@@ -262,6 +262,16 @@ def _selftest():
     for cli in CLI_PROVIDERS:
         if cli in c.profiles:
             assert c.profile(cli)["provider"] == cli and c.profile(cli)["preset"] == cli
+    old_device_path = os.path.join(tempfile.mkdtemp(), "old-device.json")
+    with securefile.open(old_device_path, "w", encoding="utf-8") as f:
+        json.dump({"provider": "device_phone", "order": ["device_phone"],
+                   "profiles": {"device_phone": {"preset": "device", "kind": "device",
+                                                   "protocol": "device", "target_device": "phone"}},
+                   "names": {"device_phone": "由手机处理"},
+                   "assign": {"Claudia.txt": "device_phone"}}, f)
+    migrated_device = AIConfig(old_device_path)
+    assert migrated_device.profiles and all(p.get("kind") != "device" for p in migrated_device.profiles.values())
+    assert migrated_device.config_for("Claudia.txt") != "device_phone"
     legacy_cli = AIConfig(os.path.join(tempfile.mkdtemp(), "legacy-cli.json"))
     legacy_cli.profiles["claude_code"] = dict(legacy_cli.profiles.get("claude_code") or default_profile("claude_code"))
     legacy_cli.profiles["claude_code"].pop("preset", None)

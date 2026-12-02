@@ -459,6 +459,14 @@ def _selftest():
     other = Comm(os.path.join(td, "prof"), folder, now=lambda: clock[0], chat_fn=fake) if os.makedirs(os.path.join(td, "prof")) is None else None
     other.apply_doc(mc.sync_doc())
     assert other.cfg["user_profile"] == "我是大二的学生, 在准备考研."
+    delayed_ai = next(m for m in reversed(mc.messages) if m["role"] == "ai")
+    delayed_ai["shown"] = mc._ms() + 1234
+    other.apply_doc(mc.sync_doc())
+    synced_ai = next(m for m in other._state_of(pid_of("小夏.txt"))["messages"] if m["uid"] == delayed_ai["uid"])
+    assert synced_ai["shown"] == delayed_ai["shown"], "延迟消息实际显示时刻应随消息同步"
+    delayed_ai["shown"] += 1
+    other.apply_doc(mc.sync_doc())
+    assert synced_ai["shown"] == delayed_ai["shown"], "已有消息合并时保留较新的显示时刻"
     # 记忆卡也随设备同步: 后改的为准
     mc.cfg["mem_auto"] = "- 下周三考试"
     mc.cfg["mem_live"] = "- 这周内完成报名"
@@ -1249,6 +1257,19 @@ def _selftest():
     assert A.visible() == [] and B.visible() == []
     pull(A, B)
     assert B.visible() == []
+    # 主动事件必须在模型请求前同步认领。
+    proactive_dir = os.path.join(td, "proactive-claim")
+    os.makedirs(proactive_dir)
+    proactive = Comm(proactive_dir, folder, now=lambda: clock[0], chat_fn=fake)
+    proactive.device = lambda: "aaaa"
+    proactive.leader = lambda: True
+    proactive_order = []
+    proactive.on_sync = lambda: proactive_order.append("sync")
+    proactive._trigger = lambda kind, body: proactive_order.append("trigger")
+    proactive._pro_recent = lambda now, ctx=None: False
+    proactive._pro_fire("F2026-11-03T12:30", clock[0], clock[0], 1.0, "主动消息")
+    trigger_at = proactive_order.index("trigger")
+    assert trigger_at > 0 and proactive_order[trigger_at - 1] == "sync"
     # 外出设备回来时, 同一外出窗口内由家中设备生成的旧 API 回复不能覆盖外出设备的实际聊天.
     start = int(clock[0].timestamp() * 1000)
     remote = A._mk("me", "外出期间的真实消息")
@@ -3310,13 +3331,17 @@ def _selftest():
     cr._pro_cache["sleep"] = 100.0
     sleep_seg = plan[-1]
     fired = []
-    cr._trigger = lambda kind, text: fired.append((kind, text))
+    dispatch_order = []
+    cr.on_sync = lambda: dispatch_order.append("sync")
+    cr._trigger = lambda kind, text: (dispatch_order.append("trigger"), fired.append((kind, text)))
     clock[0] = sleep_seg["start"] + timedelta(minutes=4, seconds=30)
     cr._check_proactive(clock[0], {})
     assert not fired, "睡眠开始后 5 分钟才发"
     clock[0] = sleep_seg["start"] + timedelta(minutes=5, seconds=10)
     cr._check_proactive(clock[0], {})
     assert fired and "进入睡眠约 5 分钟" in fired[0][1], "睡眠后 5 分钟: 按实际睡眠开始"
+    trigger_at = dispatch_order.index("trigger")
+    assert trigger_at > 0 and dispatch_order[trigger_at - 1] == "sync", "主动事件必须先同步认领，再调用模型"
     # 空闲 / 休息段开始前 1~3 分钟 (睡眠被延迟的空档不触发)
     fired.clear()
     cr._pro_cache.update({"idle": 100.0, "rest": 100.0})
