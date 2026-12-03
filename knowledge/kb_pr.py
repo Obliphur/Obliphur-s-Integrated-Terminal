@@ -75,7 +75,7 @@ class ProposalMixin:
                 duplicate, _ = find_similar_card(same_subject, probe, threshold=0.62)
                 if duplicate is None:
                     hits = self.search_tactical(subject, title + " " + " ".join(changes.get("triggers", [])), 5)
-                    duplicate = next((c for c in hits if c["match_score"] >= .65), None)
+                    duplicate = next((c for c in hits if not c.get("unverified") and c["match_score"] >= .65), None)
                 if duplicate:
                     target_card_id = duplicate.get("id") or duplicate.get("card_id")
                     existing_card = self.cards.get(target_card_id, duplicate)
@@ -125,6 +125,10 @@ class ProposalMixin:
                 elif key in ("category", "topic") and old is not None and not str(value or "").strip():
                     continue
                 pr["proposed_card"][key] = value
+            if old is not None and pr.get("action") == "MERGE_ALIAS":
+                existing_card = self.cards.get(target_card_id, {})
+                if action == "UPDATE_CARD" or _has_supplement_fields(existing_card, pr["proposed_card"]):
+                    pr["action"] = "UPDATE_CARD"
             pr.update(parent_ids=parents or pr.get("parent_ids", []), summary=summary or pr.get("summary", ""), updated_at=now())
             pr["evidence"].extend(evidence)
             pr["squash_count"] += 1
@@ -174,8 +178,9 @@ class ProposalMixin:
                     if key in changes and isinstance(changes[key], str) and old.get(key):
                         changes[key] = _merge_text_supplement(old.get(key), changes[key])
             parents = changes.get("parent_ids", pr.get("parent_ids", old.get("parent_ids", [])))
+            edited_title = str((edits or {}).get("title") or "").strip()
             card = {**old, **changes, "kind": "tactical", "subject": pr["subject"],
-                    "title": old.get("title", pr["title"]), "parent_ids": parents}
+                    "title": edited_title or old.get("title", pr["title"]), "parent_ids": parents}
             # Save the authoritative card first; backlink updates remain idempotent.
             saved = self.save_card(card, maintainer=True)
             paths = [saved["file_path"]]

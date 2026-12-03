@@ -29,17 +29,18 @@ class DocSyncMixin:
         """本机文档 + 每一项的修改时间. 和上一次相比变了的项, 修改时间记为现在."""
         now = _now_ms()
         out = {}
-        track = self.state["track"]
-        for doc, kv in local_docs.items():
-            t = track.setdefault(doc, {})
-            for key, val in kv.items():
-                h = _hash(val)
-                if key not in t or t[key][0] != h:
-                    t[key] = [h, now]
-            for key in list(t):
-                if key not in kv and t[key][0] != H_NONE:
-                    t[key] = [H_NONE, now]
-            out[doc] = {key: [t[key][1], kv.get(key)] for key in t}
+        with self.lock:
+            track = self.state["track"]
+            for doc, kv in local_docs.items():
+                t = track.setdefault(doc, {})
+                for key, val in kv.items():
+                    h = _hash(val)
+                    if key not in t or t[key][0] != h:
+                        t[key] = [h, now]
+                for key in list(t):
+                    if key not in kv and t[key][0] != H_NONE:
+                        t[key] = [H_NONE, now]
+                out[doc] = {key: [t[key][1], kv.get(key)] for key in t}
         return out
 
 
@@ -167,12 +168,14 @@ class DocSyncMixin:
                 if init or cur is None or self._wins(doc, key, mt, val, cur, win_r, win_l):
                     if cur is None or cur[1] != val:
                         changes[key] = val
-                    track.setdefault(doc, {})[key] = [_hash(val), mt]
+                    with self.lock:
+                        track.setdefault(doc, {})[key] = [_hash(val), mt]
             if init:
                 for key, cur in mine.items():
                     if key not in entries and cur[1] is not None:
                         changes[key] = None
-                        track[doc][key] = [H_NONE, now]
+                        with self.lock:
+                            track.setdefault(doc, {})[key] = [H_NONE, now]
             if changes:
                 try:
                     self.local.apply(doc, changes)

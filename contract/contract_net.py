@@ -101,7 +101,7 @@ class NetMixin:
         n = self.live.get("net")
         new_share = self.net_share()
         if isinstance(n, dict) and old_share is not None and new_share is not None:
-            n["limit"] = float(n.get("limit") or 0) + float(n.get("base") or 0) * (new_share - old_share)
+            n["limit"] = max(float(n.get("limit") or 0), float(n.get("last") or 0)) + float(n.get("base") or 0) * (new_share - old_share)
         # 支援短缺: 同样多给低一档多出来的那部分; 失效了就不再限制
         new_supply = self._supply_share(self.live["terms"])
         if new_supply is None:

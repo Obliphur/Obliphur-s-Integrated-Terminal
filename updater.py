@@ -540,7 +540,10 @@ class Updater:
             if done:
                 done(self)
             return
-        self.state = "downloading"
+        with self._lock:
+            if self.state == "downloading":
+                return
+            self.state = "downloading"
 
         def run():
             try:
@@ -582,14 +585,15 @@ class Updater:
 
     def install(self, done=None):
         """下载并覆盖程序文件; 完成后调用 done(self). 成功后 state = installed."""
-        if self.state != "available" or not self.release:
-            return
         if is_dev_checkout():
             self.state = "dev"
             if done:
                 done(self)
             return
-        self.state = "downloading"
+        with self._lock:
+            if self.state != "available" or not self.release:
+                return
+            self.state = "downloading"
 
         def run():
             path = None

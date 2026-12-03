@@ -500,9 +500,10 @@ class WebPageAdapter(tk.Frame):
 
         if kind == "text":
             try:
-                node["text"] = widget.get("1.0", "end-1c")
+                node["value"] = widget.get("1.0", "end-1c")
+                node["disabled"] = str(widget.cget("state")) == "disabled"
             except Exception:
-                pass
+                node["value"] = ""
         elif kind == "progressbar":
             try:
                 node["value"] = float(widget.cget("value") or 0)
@@ -571,7 +572,7 @@ class WebPageAdapter(tk.Frame):
             if child_node.get("kind") == "skip":
                 continue
             if child_node.get("text") or child_node.get("children") or child_node.get("svg") or child_node.get("kind") in (
-                    "button", "checkbutton", "radiobutton", "entry", "spinbox", "combobox",
+                    "button", "checkbutton", "radiobutton", "entry", "spinbox", "combobox", "text",
                     "treeview", "separator", "progressbar"):
                 node["children"].append(child_node)
         return node
@@ -597,11 +598,15 @@ class WebPageAdapter(tk.Frame):
         if kind.startswith("t"):
             kind = kind[1:]
         try:
-            if body.get("type") == "set" and kind in ("entry", "spinbox", "combobox"):
+            if body.get("type") == "set" and kind in ("entry", "spinbox", "combobox", "text"):
                 value = str(body.get("value") or "")
                 if kind == "combobox":
                     widget.set(value)
                     widget.event_generate("<<ComboboxSelected>>")
+                elif kind == "text":
+                    widget.delete("1.0", "end")
+                    widget.insert("1.0", value)
+                    widget.event_generate("<FocusOut>")
                 else:
                     widget.delete(0, "end")
                     widget.insert(0, value)
@@ -1084,6 +1089,11 @@ function control(n){
   if(k==='combobox'){
     const s=document.createElement('select');(n.options||[]).forEach(x=>{const o=document.createElement('option');o.textContent=x;o.value=x;s.appendChild(o)});
     s.value=n.value||'';s.onchange=()=>action(n.id,'set',s.value);return s;
+  }
+  if(k==='text'){
+    const ta=document.createElement('textarea');ta.dataset.id=n.id;ta.value=n.value||'';ta.disabled=!!n.disabled;
+    ta.rows=4;ta.style.cssText='width:100%;min-height:76px;resize:vertical;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:inherit';
+    ta.onchange=()=>action(n.id,'set',ta.value);return ta;
   }
   return null;
 }

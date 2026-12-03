@@ -222,6 +222,7 @@ class MiscMixin:
         except Exception:
             pass
         self.sync.stop()
+        self._stop_prestart(final=True)
         self._stop_all_recorders(wait=8.0)
         self.net.release()
         self.comm.voice.close()

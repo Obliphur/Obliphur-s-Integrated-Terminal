@@ -18,8 +18,13 @@ class AchievementsMixin:
         """每 5 秒 (以及启动时) 判定一遍; 新达成的弹出提示, 浮在窗口上直到手动关掉."""
         if self.shutting_down or self.dm.resetting:
             return
-        study = {d: self.dm._study_all(d) for d in set(self.dm.study_data).union(
-            *((led.get("study") or {}) for led in (self.dm.peer_ledgers() or [])))}
+        days = set(self.dm.study_data).union(
+            *((led.get("study") or {}) for led in (self.dm.peer_ledgers() or [])))
+        try:
+            days.update(self.dm.extra_days())
+        except Exception:
+            pass
+        study = {d: self.dm._study_all(d) for d in days}
         facts = achievements.Facts(datetime.now(), self.ach.first, self.settings.in_setup(),
                                    study, self.dm.hour_days, self.contract.history,
                                    carry=self.break_carry)

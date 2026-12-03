@@ -263,7 +263,8 @@ def _anki_groups(path):
             members = archive.infolist()
             if len(members) > 60000 or sum(member.file_size for member in members) > MAX_ANKI_UNPACKED:
                 raise ValueError("Anki 解压内容超过安全上限")
-            db_member = next((member for member in members if Path(member.filename).name in {"collection.anki2", "collection.anki21"}), None)
+            db_member = (next((member for member in members if Path(member.filename).name == "collection.anki21"), None)
+                         or next((member for member in members if Path(member.filename).name == "collection.anki2"), None))
             media_member = next((member for member in members if Path(member.filename).name == "media"), None)
             if not db_member:
                 raise ValueError("Anki 文件缺少卡片数据库")
@@ -271,7 +272,12 @@ def _anki_groups(path):
                 shutil.copyfileobj(source, target)
             media_map = {}
             if media_member:
-                media_map = json.loads(archive.read(media_member).decode("utf-8"))
+                try:
+                    raw_media = json.loads(archive.read(media_member).decode("utf-8"))
+                    if isinstance(raw_media, dict):
+                        media_map = raw_media
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                    media_map = {}
             connection = sqlite3.connect(str(db_path))
             try:
                 models_row = connection.execute("SELECT models FROM col LIMIT 1").fetchone()
@@ -320,7 +326,16 @@ def _anki_groups(path):
 
 
 def _read_text(path):
-    text = path.read_text(encoding="utf-8-sig")
+    raw = path.read_bytes()
+    text = None
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
     if path.suffix.casefold() == ".json":
         try:
             text = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
@@ -347,9 +362,14 @@ def _source_groups(root, extensions):
     for path in files:
         if path.suffix.casefold() == ".apkg":
             resolved = path.resolve()
-            for item in _anki_groups(path):
-                item["file_paths"] = {resolved}
-                groups.append(item)
+            try:
+                for item in _anki_groups(path):
+                    item["file_paths"] = {resolved}
+                    groups.append(item)
+            except (OSError, ValueError, zipfile.BadZipFile, sqlite3.Error):
+                if len(files) == 1:
+                    raise
+                continue
     return groups, len(files)
 
 

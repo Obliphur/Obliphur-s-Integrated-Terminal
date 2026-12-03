@@ -268,15 +268,18 @@ class SyncMixin:
 
     def after_sync_settings(self, keys):
         """同步来的设置生效之后: 和本机修改生效时一样刷新."""
-        if "LANGUAGE" in keys or "THEME" in keys:
-            i18n.init_from_config()
-            self.root.after(50, self.rebuild_ui)
-            return
         if "HOUR_LOG_ENABLED" in keys:
             self._sync_hour_log_setting()
         if "BEHAVIOR_MODE" in keys and getattr(self, "behavior", None) is not None:
             self.behavior.sync_mode()
             self._behavior_tick()
+        if "AI_CHAT_TAKEOVER" in keys:
+            self._sync_mcp_bridge()
+            self._sync_prestart_exempt()
+        if "LANGUAGE" in keys or "THEME" in keys:
+            i18n.init_from_config()
+            self.root.after(50, self.rebuild_ui)
+            return
         if "FILTER_MODE" in keys and "rules" in self.pages:
             self.pages["rules"].refresh(force=True)
         if "settings" in self.pages:

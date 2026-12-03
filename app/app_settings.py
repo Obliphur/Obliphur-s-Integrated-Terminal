@@ -171,21 +171,22 @@ class SettingsMixin:
             self._sync_mcp_bridge()
             # 接管宿主同时进入过滤代理 / 应用名单的动态白名单, 设置切换后立即生效.
             self._sync_prestart_exempt()
-        if status != "instant":
+        if status != "instant" and key is not None:
             return
-        if key == "FULLSCREEN_DEFAULT":
-            self._set_fullscreen(bool(config.FULLSCREEN_DEFAULT))       # 改了这一项: 当场切换
-        if key == "BEHAVIOR_MODE" and getattr(self, "behavior", None) is not None:
+        if key in ("FULLSCREEN_DEFAULT", None):
+            want_fs = bool(config.FULLSCREEN_DEFAULT)
+            if key == "FULLSCREEN_DEFAULT" or bool(getattr(self, "_fullscreen", False)) != want_fs:
+                self._set_fullscreen(want_fs)       # 改了这一项: 当场切换
+        if key in ("BEHAVIOR_MODE", None) and getattr(self, "behavior", None) is not None:
             self.behavior.sync_mode()
             self._behavior_tick()
             if "log" in self.pages:
                 self.pages["log"].refresh()
         if key in ("HOUR_LOG_ENABLED", "AUTO_TEXT", "FILL_WINDOW", None):
-
             if key in ("AUTO_TEXT", "FILL_WINDOW", None):
                 if "log" in self.pages:
                     self.pages["log"].refresh()
-            if key == "HOUR_LOG_ENABLED":
+            if key in ("HOUR_LOG_ENABLED", None):
                 self._sync_hour_log_setting()
 
     def update_settings_badge(self):

@@ -110,7 +110,7 @@ class ContractMediaMixin:
     def _purge_recordings(self):
         """录像超过 3 天自动清除 (MECHANICS 18.8): 打开时清一次, 之后每小时一次."""
         try:
-            busy = [str(getattr(r, "path", "")) for r in self._recorders.values()]
+            busy = [str(w) for r in self._recorders.values() for w in (getattr(r, "writing", None),) if w]
             n = recorder.purge_old(self.dm.data_dir, busy=busy)
             if n:
                 self._log_notice(f"RECORD purged {n} file(s) older than {recorder.MAX_AGE_DAYS} days")

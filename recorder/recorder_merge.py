@@ -224,10 +224,14 @@ def merge(data_dir: str, cid: str, kind: str = "screen", extra=()) -> str:
     used = {s["name"] for s in segs}
     consumed = read_consumed(data_dir, cid, kind)
     if consumed - used:
-        # 以前合进去的片段已经清掉了 (SETTLE_HOURS 之后): 重合并时它们取自现有的最终录像, 不然迟到的片段会把整段录像盖成残缺的
-        for n in os.listdir(merged_dir(data_dir, kind)):
-            if cid_of(n) == _safe_cid(cid) and n.lower().endswith(EXT):
-                segs.append({"path": os.path.join(merged_dir(data_dir, kind), n), "name": n, "start": None, "local": False})
+        # 以前合进去的片段已经清掉了 (SETTLE_HOURS 之后): 重合并时它们取自现有的最终录像, 并过滤掉已合入的片段避免重复拼接
+        existing_merged = [
+            {"path": os.path.join(merged_dir(data_dir, kind), n), "name": n, "start": None, "local": False}
+            for n in os.listdir(merged_dir(data_dir, kind))
+            if cid_of(n) == _safe_cid(cid) and n.lower().endswith(EXT)
+        ]
+        if existing_merged:
+            segs = [s for s in segs if s["name"] not in consumed] + existing_merged
 
     def when(s):
         return s["start"] or datetime.strptime(os.path.basename(s["name"])[:15], "%Y%m%d-%H%M%S")
@@ -246,7 +250,10 @@ def merge(data_dir: str, cid: str, kind: str = "screen", extra=()) -> str:
             p = s["path"]
             if p.lower().endswith(EXT):
                 out = os.path.join(work, f"{i:04d}.mp4")
-                decrypt_file(p, out)
+                try:
+                    decrypt_file(p, out)
+                except (OSError, ValueError):
+                    continue        # 损坏或未写完的密文片段跳过，不拖垮整次合并
                 plain.append((out, s.get("local", False)))
             else:
                 plain.append((p, s.get("local", False)))
@@ -275,7 +282,10 @@ def merge(data_dir: str, cid: str, kind: str = "screen", extra=()) -> str:
         for n in os.listdir(d):                   # 这个合约这一路的旧结果先删 (本次重新合并盖掉)
             if cid_of(n) == _safe_cid(cid):
                 _remove(os.path.join(d, n))
-        stem = when(segs[0]).strftime("%Y%m%d-%H%M%S")
+        try:
+            stem = when(segs[0]).strftime("%Y%m%d-%H%M%S")
+        except (ValueError, IndexError):
+            stem = datetime.now().strftime("%Y%m%d-%H%M%S")
         dst = os.path.join(d, f"{stem}__{_safe_cid(cid)}{EXT}")
         encrypt_file(raw, dst)
         write_consumed(data_dir, cid, kind, consumed | used)

@@ -139,13 +139,28 @@ class FocusMixin:
             segs += [(k, st, en) for k, st, en in self.extra_focus(day)]
         except Exception:
             pass
-        # 空闲的优先级最高: 同一段专注 (开始时刻相同) 里和空闲重叠的部分画成空白 (哪台设备记的都一样); 休息照常
+        # 空闲的优先级最高: 同一段专注 (含被断电/重叠拆分后的子段, 其空闲记录的 f <= st) 里和空闲重叠的部分画成空白; 休息照常
+        def _holes_for(st, en):
+            key = st.strftime(self._TS)
+            hs = list(idle.get(key, []))
+            for fk, spans in idle.items():
+                if fk == key or not fk:
+                    continue
+                try:
+                    fdt = datetime.strptime(fk, self._TS)
+                except ValueError:
+                    continue
+                if fdt <= st:
+                    for ia, ib in spans:
+                        if ib > st and ia < en:
+                            hs.append((ia, ib))
+            return hs
         cut = []
         for kind, st, en in segs:
             if kind == "break":
                 cut.append((kind, st, en))
                 continue
-            cut += [(kind, a, b) for a, b in _subtract(st, en, idle.get(st.strftime(self._TS), []))]
+            cut += [(kind, a, b) for a, b in _subtract(st, en, _holes_for(st, en))]
         for kind, st, en in cut:
             for h in range(24):
                 h0 = day0 + timedelta(hours=h)
@@ -194,9 +209,24 @@ class FocusMixin:
             segs += [x for x in self.extra_focus(day) if x[0] in ("study", "break")]
         except Exception:
             pass
+        def _day_holes_for(st, en):
+            key = st.strftime(self._TS)
+            hs = list(idle.get(key, []))
+            for fk, spans in idle.items():
+                if fk == key or not fk:
+                    continue
+                try:
+                    fdt = datetime.strptime(fk, self._TS)
+                except ValueError:
+                    continue
+                if fdt <= st:
+                    for ia, ib in spans:
+                        if ib > st and ia < en:
+                            hs.append((ia, ib))
+            return hs
         out = set()
         for kind, st, en in segs:
-            pieces = _subtract(st, en, idle.get(st.strftime(self._TS), [])) if kind == "study" else [(st, en)]
+            pieces = _subtract(st, en, _day_holes_for(st, en)) if kind == "study" else [(st, en)]
             for a, b in pieces:
                 a, b = max(a, day0), min(b, day1)
                 if (b - a).total_seconds() >= 1:

@@ -490,6 +490,7 @@ class Prestart:
         try:
             if pids:
                 audiomute.set_muted(pids, True)         # 新出现的会话也静音
+                self._muted_pids = getattr(self, "_muted_pids", set()) | pids
         except Exception:
             pass
 
@@ -507,11 +508,13 @@ class Prestart:
             except Exception:
                 pass
         self.hidden.clear()
+        to_unmute = set(self.pids) | set(getattr(self, "_muted_pids", set()))
         try:
-            if self.pids:
-                audiomute.set_muted(self.pids, False)
+            if to_unmute:
+                audiomute.set_muted(to_unmute, False)
         except Exception:
             pass
+        self._muted_pids = set()
         self.pids = set()
         self.marked = set()
         self.items = []

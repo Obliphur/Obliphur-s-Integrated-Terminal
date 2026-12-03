@@ -902,6 +902,8 @@ class TimerMixin:
             self.update_job = self.root.after(200, self.update)
 
         elif self.state == ON_BREAK:
+            if self.break_end_wall is not None:
+                self.countdown_seconds = max(0, int(round((self.break_end_wall - datetime.now()).total_seconds())))
             if self.countdown_seconds > 0:
                 if config.BREAK_WARN_ENABLED and not self._break_warned and self.countdown_seconds <= 60:
                     self._break_warned = True

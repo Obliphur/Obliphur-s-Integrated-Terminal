@@ -168,7 +168,9 @@ def refresh(program_dir: str, version: str, root=None, path: str = UNINSTALL_PAT
     if not m or sys.platform != "win32":
         return False
     python = launchable_python(m.get("python") or sys.executable)
-    if registered_version(root, path) == version and registered_value("UninstallString", root, path) == uninstall_command(program_dir, python)             and os.path.exists(python):
+    if not os.path.exists(python):
+        python = launchable_python(sys.executable)
+    if registered_version(root, path) == version and registered_value("UninstallString", root, path) == uninstall_command(program_dir, python) and os.path.exists(python):
         return False
     ok = register(program_dir, version, python, int(m.get("size_kb") or 0), root, path)
     if ok:

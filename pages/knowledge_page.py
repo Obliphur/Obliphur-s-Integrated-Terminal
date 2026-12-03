@@ -146,8 +146,14 @@ class KnowledgePage(tk.Frame):
                     pass
             self._search_job = self.after(120, self.show)
         self.query.trace_add("write", _on_query_change)
-        self.bind_all("<Control-f>", lambda e: self._focus_search() if self.winfo_ismapped() else None, add="+")
-        self.bind_all("<Control-F>", lambda e: self._focus_search() if self.winfo_ismapped() else None, add="+")
+        def _on_ctrl_f(_e=None):
+            try:
+                if self.winfo_exists() and self.winfo_ismapped():
+                    self._focus_search()
+            except tk.TclError:
+                pass
+        self.bind_all("<Control-f>", _on_ctrl_f, add="+")
+        self.bind_all("<Control-F>", _on_ctrl_f, add="+")
         self.sort_box = ttk.Combobox(self, textvariable=self.sort, state="readonly", values=[tr(x) for x in ("综合权重", "频次", "最近使用", "层级视图")])
         self.sort_box.pack(fill="x", padx=18, pady=3)
         self.sort_box.bind("<<ComboboxSelected>>", lambda _: self.show())

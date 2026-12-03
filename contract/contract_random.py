@@ -269,7 +269,9 @@ class RandomMixin:
         out = []
         for t in due:
             a, b = wait[t]
-            if now < b and t not in self.terms and not blocked_by(t, self.terms) and not needs_of(t, self.terms):
+            if (now < b and t not in self.terms and not blocked_by(t, self.terms)
+                    and not needs_of(t, self.terms)
+                    and not (t in LIFE and life_of(self.terms + [t]) <= self.violations)):
                 self._enable(t, b)
                 out.append(t)
         self.save()

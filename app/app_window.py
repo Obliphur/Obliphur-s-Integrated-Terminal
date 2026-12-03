@@ -41,6 +41,9 @@ class _LazyPages(dict):
     def __contains__(self, key):
         return dict.__contains__(self, key) or key in self.factories
 
+    def created(self, key):
+        return dict.__contains__(self, key)
+
     def __getitem__(self, key):
         if not dict.__contains__(self, key):
             factory = self.factories.pop(key, None)
@@ -564,7 +567,7 @@ class WindowMixin(SidebarMixin):
                 pass
             self.web_sidebar = None
         for k in ("comm", "room", "timer", "log", "knowledge"):
-            if k in self.pages and hasattr(self.pages[k], "hide"):
+            if dict.__contains__(self.pages, k) and hasattr(self.pages[k], "hide"):
                 self.pages[k].hide()
         for job in (self.midnight_job, self.hourly_job, self.update_job,
                     self.net_job, getattr(self, "apply_job", None)):
@@ -680,9 +683,9 @@ class WindowMixin(SidebarMixin):
 
     def _set_username(self, name: str):
         self.dm.set_username(name)
-        if "room" in self.pages:
+        if dict.__contains__(self.pages, "room"):
             self.pages["room"].refresh()
-        if "comm" in self.pages:
+        if dict.__contains__(self.pages, "comm"):
             self.pages["comm"].refresh(force=True)
 
     def show_page(self, key: str):

@@ -182,16 +182,17 @@ class FlowMixin:
                 self._finish("expired", now, cur=cur)
                 return
         elif kind == "IV":
+            if expires is not None and now >= expires:
+                self._finish("expired", now, cur=cur)
+                return
             daily = self._daily(now)
             try:
                 hours = float(self.today_hours_fn())
             except (TypeError, ValueError):
                 hours = 0.0
-            if hours >= float(daily.get("n_iv", 0) or 0) - 1e-9:
+            target_h = float(cur.get("n") if cur.get("n") is not None else (daily.get("n_iv", 0) or 0))
+            if hours >= target_h - 1e-9:
                 self._finish("completed", now, 1.0, cur=cur)
-                return
-            if expires is not None and now >= expires:
-                self._finish("expired", now, cur=cur)
                 return
         elif kind == "VI":
             if self._page() == "stats" and not self._minimized():
@@ -199,8 +200,9 @@ class FlowMixin:
                     cur["stats_since"] = _iso(now)
                     self._dirty = True
                 since = _parse(cur.get("stats_since"))
-                if since is not None and (now - since).total_seconds() >= REFLECT_TARGET:
-                    self._finish("completed", now, 1.0, cur=cur)
+                cap = min(now, expires) if expires is not None else now
+                if since is not None and (cap - since).total_seconds() >= REFLECT_TARGET:
+                    self._finish("completed", cap, 1.0, cur=cur)
                     return
             elif cur.get("stats_since"):
                 cur["stats_since"] = None

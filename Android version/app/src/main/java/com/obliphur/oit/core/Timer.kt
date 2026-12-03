@@ -1059,12 +1059,12 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
             state == TState.RUNNING && sw != null -> JSONObject().put("state", "running").put("owner", o)
                 .put("start", sw.iso()).put("checks", focusChecks).put("ok", focusOk.toLong())
                 .also {
-                    if (pauseTotal > 0 || focusPaused) it.put("paused", pauseTotal)
+                    if (pauseTotal > 0 || focusPaused) it.put("paused", kotlin.math.round(pauseTotal * 10.0) / 10.0)
                     pauseWall?.let { p -> it.put("pause", p.iso()) }
                 }
             state == TState.ON_BREAK && bs != null && be != null -> JSONObject().put("state", "break").put("owner", o)
                 .put("break_start", bs.iso()).put("break_end", be.iso()).put("bonus", bonusBreakActive)
-                .put("cbreak", contractBreakActive).put("cpre", breakPre).put("ccid", breakCid)
+                .put("cbreak", contractBreakActive).put("cpre", kotlin.math.round(breakPre * 10.0) / 10.0).put("ccid", breakCid)
                 .put("crestover", contractRestOver)
             else -> JSONObject().put("state", "idle").put("owner", o)
         }
@@ -1077,7 +1077,8 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
         val newOwner = l.optString("owner")
         if (st == cur.optString("state") && l.optString("start") == cur.optString("start") &&
             l.optString("break_end") == cur.optString("break_end") && l.optString("since") == cur.optString("since") &&
-            l.optString("pause") == cur.optString("pause") && l.optDouble("paused", 0.0) == cur.optDouble("paused", 0.0)) {
+            l.optString("pause") == cur.optString("pause") &&
+            kotlin.math.abs(l.optDouble("paused", 0.0) - cur.optDouble("paused", 0.0)) < 0.05) {
             if (st == "running" && l.optInt("checks") > focusChecks) {
                 closeCheck()                    // 在别的设备上确认过"还在吗"了
                 focusChecks = l.optInt("checks")
