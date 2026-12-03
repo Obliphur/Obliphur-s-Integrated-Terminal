@@ -580,7 +580,18 @@ function midiToStep(m) {
   const oct = Math.floor(m / 12) - 1;
   return oct * 7 + DIATONIC_MAP[m % 12];
 }
-function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults, activeBeat) {
+const STAFF_X_START = 76;
+const STAFF_NOTE_SPACING = 36;
+
+function beatsPerMeasureFromSig(timeSig) {
+  const parts = String(timeSig || '4/4').split('/');
+  const num = parseInt(parts[0] || '4', 10);
+  const den = parseInt(parts[1] || '4', 10);
+  if (!num || !den) return 4;
+  return num * (4 / den);
+}
+
+function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults) {
   const yMid = 62; // B4 for treble, D3 for bass
   const refStep = clef === 'bass' ? midiToStep(50) : midiToStep(71); // D3=50, B4=71
   const stepH = 5;
@@ -591,7 +602,8 @@ function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults,
   }
   svg += `<text x="22" y="${yMid + 8}" font-size="28" fill="#0f172a" font-family="serif">${clef==='bass'?'𝄢':'𝄞'}</text>`;
   notes.forEach((n, idx) => {
-    const x = xStart + (n.beat !== undefined ? n.beat * noteSpacing : idx * noteSpacing);
+    const beatVal = n.beat !== undefined ? n.beat : idx;
+    const x = xStart + beatVal * noteSpacing;
     const step = midiToStep(n.midi);
     const y = yMid - (step - refStep) * stepH;
     // 加线
@@ -611,7 +623,7 @@ function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults,
     if (noteResults && noteResults[idx]) fill = noteResults[idx].ok ? '#059669' : '#dc2626';
     const dur = n.dur || 1;
     const hollow = dur >= 2;
-    svg += `<ellipse cx="${x}" cy="${y}" rx="6.5" ry="4.5" fill="${hollow?'#ffffff':fill}" stroke="${fill}" stroke-width="1.8" transform="rotate(-15 ${x} ${y})"/>`;
+    svg += `<ellipse class="notehead" data-beat="${beatVal}" cx="${x}" cy="${y}" rx="6.5" ry="4.5" fill="${hollow?'#ffffff':fill}" stroke="${fill}" stroke-width="1.8" transform="rotate(-15 ${x} ${y})"/>`;
     if (dur < 4) {
       const stemUp = step <= refStep;
       const sx = stemUp ? x + 5.5 : x - 5.5;
@@ -625,28 +637,46 @@ function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults,
       svg += `<text x="${x-3}" y="${y-14}" font-size="10" fill="#475569">${n.finger}</text>`;
     }
   });
-  if (activeBeat !== null && activeBeat !== undefined) {
-    const cx = xStart + activeBeat * noteSpacing;
-    svg += `<line x1="${cx}" y1="16" x2="${cx}" y2="106" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 2"/>`;
-  }
   return svg;
 }
 
-function renderStaffSVG(notes, clef, noteResults = null, activeBeat = null, timeSig = '4/4') {
+function renderStaffSVG(notes, clef, noteResults = null, activeBeat = null, timeSig = '4/4', startMeasure = 1) {
   const maxBeat = notes.reduce((a, n) => Math.max(a, (n.beat || 0) + (n.dur || 1)), Math.max(4, notes.length));
-  const noteSpacing = 36;
-  const xStart = 76;
+  const noteSpacing = STAFF_NOTE_SPACING;
+  const xStart = STAFF_X_START;
   const width = Math.max(460, xStart + maxBeat * noteSpacing + 30);
-  if (clef === 'grand') {
+  const bpm = beatsPerMeasureFromSig(timeSig);
+  const numBars = Math.max(1, Math.ceil(maxBeat / bpm));
+  const isGrand = clef === 'grand';
+  const height = isGrand ? 216 : 122;
+  const yTop = isGrand ? 42 : 42;
+  const yBot = isGrand ? 178 : 82;
+
+  let barsSvg = '';
+  for (let m = 0; m < numBars; m++) {
+    const bx = xStart + m * bpm * noteSpacing - 12;
+    if (m > 0) {
+      barsSvg += `<line x1="${bx}" y1="${yTop}" x2="${bx}" y2="${yBot}" stroke="#94a3b8" stroke-width="1"/>`;
+    }
+    barsSvg += `<text x="${Math.max(54, bx + 4)}" y="16" font-size="10.5" fill="#64748b" font-weight="600">${startMeasure + m}</text>`;
+  }
+
+  const hasHead = activeBeat !== null && activeBeat !== undefined;
+  const hx = hasHead ? (xStart + activeBeat * noteSpacing) : xStart;
+  const playheadSvg = `<line id="playheadLine" x1="${hx}" y1="20" x2="${hx}" y2="${height - 10}" stroke="#2563eb" stroke-width="2.2" stroke-dasharray="4 2" style="display:${hasHead?'inline':'none'}"/>`;
+
+  if (isGrand) {
     const rh = notes.filter(n => (n.hand ? n.hand === 'R' : n.midi >= 60));
     const lh = notes.filter(n => (n.hand ? n.hand === 'L' : n.midi < 60));
     return `<svg width="${width}" height="216" viewBox="0 0 ${width} 216">
       <line x1="16" y1="42" x2="16" y2="176" stroke="#0f172a" stroke-width="2.5"/>
-      <g>${renderSingleStaff(rh, 'treble', width, xStart, noteSpacing, null, activeBeat)}</g>
-      <g transform="translate(0, 96)">${renderSingleStaff(lh, 'bass', width, xStart, noteSpacing, null, activeBeat)}</g>
+      ${barsSvg}
+      <g>${renderSingleStaff(rh, 'treble', width, xStart, noteSpacing, null)}</g>
+      <g transform="translate(0, 96)">${renderSingleStaff(lh, 'bass', width, xStart, noteSpacing, null)}</g>
+      ${playheadSvg}
     </svg>`;
   }
-  return `<svg width="${width}" height="122" viewBox="0 0 ${width} 122">${renderSingleStaff(notes, clef || 'treble', width, xStart, noteSpacing, noteResults, activeBeat)}</svg>`;
+  return `<svg width="${width}" height="122" viewBox="0 0 ${width} 122">${barsSvg}${renderSingleStaff(notes, clef || 'treble', width, xStart, noteSpacing, noteResults)}${playheadSvg}</svg>`;
 }
 
 function renderVirtualPiano() {
@@ -921,6 +951,176 @@ function saveRecDelayMode(val) {
   try { localStorage.setItem('oit_course_rec_delay', val); } catch (_) {}
 }
 
+function savedAutoPageTurn() {
+  try {
+    const v = localStorage.getItem('oit_course_auto_turn');
+    return v === null ? true : v === '1';
+  } catch (_) {
+    return true;
+  }
+}
+
+function saveAutoPageTurn(on) {
+  try { localStorage.setItem('oit_course_auto_turn', on ? '1' : '0'); } catch (_) {}
+}
+
+function createScoreFollower(notes, timeSig = '4/4', startMeasure = 1) {
+  const sorted = (notes || []).slice().sort((a, b) => (a.beat || 0) - (b.beat || 0));
+  const groups = [];
+  sorted.forEach(n => {
+    const b = Number(n.beat || 0);
+    const last = groups[groups.length - 1];
+    if (last && Math.abs(b - last.beat) <= 0.05) {
+      if (!last.midis.includes(n.midi)) last.midis.push(n.midi);
+    } else {
+      groups.push({beat: b, midis: [n.midi]});
+    }
+  });
+  const bpm = beatsPerMeasureFromSig(timeSig);
+  let cursor = 0;
+  let matchedInGroup = new Set();
+  let pendingJump = null;
+  let hasLocked = false;
+
+  function advanceTo(idx) {
+    cursor = Math.min(groups.length, idx);
+    matchedInGroup = new Set();
+    pendingJump = null;
+    hasLocked = true;
+  }
+
+  return {
+    reset() {
+      cursor = 0;
+      matchedInGroup = new Set();
+      pendingJump = null;
+      hasLocked = false;
+    },
+    hasLocked() { return hasLocked; },
+    currentBeat() {
+      if (!groups.length) return 0;
+      if (cursor >= groups.length) return groups[groups.length - 1].beat;
+      return groups[cursor].beat;
+    },
+    currentMeasure() {
+      return startMeasure + Math.floor(this.currentBeat() / bpm);
+    },
+    progressPct() {
+      if (!groups.length) return 0;
+      return Math.min(100, Math.round((cursor / groups.length) * 100));
+    },
+    isDone() {
+      return groups.length > 0 && cursor >= groups.length;
+    },
+    onNoteOn(midi) {
+      if (!groups.length || cursor >= groups.length) {
+        return {matched: false, done: this.isDone(), beat: this.currentBeat()};
+      }
+      const cur = groups[cursor];
+      if (cur.midis.includes(midi)) {
+        matchedInGroup.add(midi);
+        hasLocked = true;
+        const need = cur.midis.length <= 1 ? 1 : Math.ceil(cur.midis.length * 0.6);
+        if (matchedInGroup.size >= need) {
+          advanceTo(cursor + 1);
+        }
+        return {matched: true, done: this.isDone(), beat: this.currentBeat()};
+      }
+      // 容错 1 步跳音恢复
+      if (cursor + 1 < groups.length && groups[cursor + 1].midis.includes(midi)) {
+        advanceTo(cursor + 2);
+        return {matched: true, done: this.isDone(), beat: this.currentBeat()};
+      }
+      // 两音确认的前瞻恢复，避免单次按错导致误翻页
+      if (pendingJump !== null && pendingJump < groups.length && groups[pendingJump].midis.includes(midi)) {
+        advanceTo(pendingJump + 1);
+        return {matched: true, done: this.isDone(), beat: this.currentBeat()};
+      }
+      pendingJump = null;
+      for (let look = cursor + 2; look <= Math.min(groups.length - 2, cursor + 4); look++) {
+        if (groups[look].midis.includes(midi)) {
+          pendingJump = look + 1;
+          break;
+        }
+      }
+      return {matched: false, done: this.isDone(), beat: this.currentBeat()};
+    },
+  };
+}
+
+function initPerfFollower() {
+  const w = workspace;
+  if (!w || w.mode !== 'performance') return;
+  const ex = currentPerfEx();
+  if (!ex) return;
+  w.follower = createScoreFollower(ex.notes, ex.time_sig, w.startMeasure || 1);
+  w.followBeat = 0;
+}
+
+function scrollStaffToBeat(beat, force = false) {
+  const w = workspace;
+  const box = $('staffBox');
+  if (!w || !box) return;
+  if (!w.autoPageTurn && !force) return;
+  const maxScroll = box.scrollWidth - box.clientWidth;
+  if (maxScroll <= 0) return;
+  const px = STAFF_X_START + Number(beat || 0) * STAFF_NOTE_SPACING;
+  const rel = px - box.scrollLeft;
+  if (force || rel > box.clientWidth * 0.62 || rel < 24) {
+    const target = Math.max(0, Math.min(maxScroll, px - box.clientWidth * 0.25));
+    box.scrollTo({left: target, behavior: force ? 'auto' : 'smooth'});
+  }
+}
+
+function updatePerfLiveUI() {
+  const w = workspace;
+  if (!w || w.mode !== 'performance') return;
+  // 1. 虚拟键盘高亮
+  const vp = $('virtualPiano');
+  if (vp) {
+    vp.querySelectorAll('[data-midi]').forEach(k => {
+      const m = parseInt(k.getAttribute('data-midi'), 10);
+      k.classList.toggle('active', activeMidiKeys.has(m));
+    });
+  }
+  // 2. 光标位置（优先跟谱识别位置，未锁定时回退节拍器游标）
+  const locked = w.follower && w.follower.hasLocked();
+  const beat = locked ? w.followBeat : w.activeBeat;
+  const line = $('playheadLine');
+  if (line) {
+    if (beat !== null && beat !== undefined) {
+      const hx = STAFF_X_START + Number(beat) * STAFF_NOTE_SPACING;
+      line.setAttribute('x1', hx);
+      line.setAttribute('x2', hx);
+      line.style.display = 'inline';
+    } else {
+      line.style.display = 'none';
+    }
+  }
+  // 3. 已弹过音符的轻量进度标记
+  const box = $('staffBox');
+  if (box && locked) {
+    box.querySelectorAll('ellipse.notehead[data-beat]').forEach(el => {
+      const nb = parseFloat(el.getAttribute('data-beat') || '0');
+      el.style.opacity = nb < Number(beat || 0) ? '0.45' : '1';
+    });
+  }
+  // 4. 状态徽标与录音计数
+  const pill = $('followStatusPill');
+  if (pill && w.follower) {
+    pill.textContent = locked
+      ? `跟谱中 · 第 ${w.follower.currentMeasure()} 小节 (${w.follower.progressPct()}%)`
+      : '等待琴键跟谱…';
+  }
+  const stopBtn = $('btnStopRec');
+  if (stopBtn && w.recording) {
+    stopBtn.textContent = `⏹ 停止并评分（已录 ${w.recordedEvents.filter(x => x.type === 'on').length} 音）`;
+  }
+  if (beat !== null && beat !== undefined) {
+    scrollStaffToBeat(beat, false);
+  }
+}
+
 function effectiveDelaySec(ex, mode) {
   if (mode === 'auto') {
     if (ex && ex.kind === 'sight_reading') return Math.max(0, Number(ex.prep_sec || 30));
@@ -930,8 +1130,12 @@ function effectiveDelaySec(ex, mode) {
   return isNaN(n) ? 3 : Math.max(0, n);
 }
 
-async function startFunPiece(pieceId, startMeasure = 1) {
+async function startFunPiece(pieceId, startMeasure = 1, keepPrefs = false) {
   stopPerfTimers();
+  const prevBpm = keepPrefs && workspace ? workspace.bpmRatio : 0.8;
+  const prevMetro = keepPrefs && workspace ? workspace.metronomeOn : true;
+  const prevTurn = keepPrefs && workspace ? workspace.autoPageTurn : savedAutoPageTurn();
+  const prevDelay = keepPrefs && workspace ? workspace.recDelayMode : savedRecDelayMode();
   const res = await postAction({type: 'start_fun_piece', piece_id: pieceId, start_measure: startMeasure, num_measures: 8});
   if (!res.ok) return;
   const sess = res.session;
@@ -942,18 +1146,22 @@ async function startFunPiece(pieceId, startMeasure = 1) {
     totalMeasures: sess.total_measures || 8,
     exercises: sess.exercises || [],
     exIdx: 0,
-    bpmRatio: 0.8,
-    metronomeOn: true,
-    recDelayMode: savedRecDelayMode(),
+    bpmRatio: prevBpm,
+    metronomeOn: prevMetro,
+    autoPageTurn: prevTurn,
+    recDelayMode: prevDelay,
     recording: false,
     recordedEvents: [],
     prepLeft: 0,
     prepTimer: null,
     metroTimer: null,
     activeBeat: null,
+    followBeat: 0,
+    follower: null,
     lastResult: null,
     takeResults: {},
   };
+  initPerfFollower();
   renderMain();
 }
 
@@ -967,6 +1175,7 @@ async function startPerf(unitId, mode) {
     exIdx: 0,
     bpmRatio: 1.0,
     metronomeOn: true,
+    autoPageTurn: savedAutoPageTurn(),
     recDelayMode: savedRecDelayMode(),
     recording: false,
     recordedEvents: [],
@@ -974,9 +1183,12 @@ async function startPerf(unitId, mode) {
     prepTimer: null,
     metroTimer: null,
     activeBeat: null,
+    followBeat: 0,
+    follower: null,
     lastResult: null,
     takeResults: {},
   };
+  initPerfFollower();
   renderMain();
 }
 
@@ -1024,11 +1236,17 @@ function renderPerfWorkspace(area) {
           <label class="dim">速度 ${Math.round(w.bpmRatio*100)}% (${curBpm} BPM)</label>
           <input type="range" min="${w.sessMode==='fun'?50:60}" max="100" step="5" value="${Math.round(w.bpmRatio*100)}" id="bpmSlider"/>
           <button class="btn" id="btnToggleMetro">${w.metronomeOn?'节拍器: 开':'节拍器: 关'}</button>
+          <button class="btn ${w.autoPageTurn?'btn-ok':''}" id="btnAutoTurn">${w.autoPageTurn?'📖 自动翻页: 开':'📖 自动翻页: 关'}</button>
+          <button class="btn" id="btnResetFollow">↺ 回到开头</button>
           <button class="btn" id="btnDemoPlay">▶ 示范试听</button>
         </div>
       </div>
-      <div class="dim">${ex.tips}</div>
-      <div class="staff-box">${renderStaffSVG(ex.notes, ex.clef, res ? res.note_results : null, w.activeBeat, ex.time_sig)}</div>
+      <div class="row">
+        <div class="dim">${ex.tips}</div>
+        <div class="spacer"></div>
+        <span class="pill" id="followStatusPill">${w.follower && w.follower.hasLocked() ? `跟谱中 · 第 ${w.follower.currentMeasure()} 小节 (${w.follower.progressPct()}%)` : '等待琴键跟谱…'}</span>
+      </div>
+      <div class="staff-box" id="staffBox">${renderStaffSVG(ex.notes, ex.clef, res ? res.note_results : null, (w.follower && w.follower.hasLocked()) ? w.followBeat : w.activeBeat, ex.time_sig, w.startMeasure || 1)}</div>
       <div class="row">
         <select class="select" id="recDelaySelect" ${(w.recording || w.prepLeft > 0) ? 'disabled' : ''}>
           <option value="auto" ${w.recDelayMode==='auto'?'selected':''}>延时: 自动(视奏${ex.prep_sec||30}s/其他3s)</option>
@@ -1076,13 +1294,22 @@ function renderPerfWorkspace(area) {
     const r = await postAction({type: 'new_sight_reading', unit_id: w.unitId});
     if (r && r.ok && r.exercise) {
       w.exercises[w.exIdx] = r.exercise;
+      initPerfFollower();
       renderMain();
     }
   };
-  if ($('btnPrevSeg')) $('btnPrevSeg').onclick = () => startFunPiece(w.pieceId, Math.max(1, (w.startMeasure || 1) - 8));
-  if ($('btnNextSeg')) $('btnNextSeg').onclick = () => startFunPiece(w.pieceId, (w.startMeasure || 1) + 8);
+  if ($('btnPrevSeg')) $('btnPrevSeg').onclick = () => startFunPiece(w.pieceId, Math.max(1, (w.startMeasure || 1) - 8), true);
+  if ($('btnNextSeg')) $('btnNextSeg').onclick = () => startFunPiece(w.pieceId, (w.startMeasure || 1) + 8, true);
   $('bpmSlider').oninput = (e) => { w.bpmRatio = parseInt(e.target.value, 10) / 100; renderMain(); };
   $('btnToggleMetro').onclick = () => { w.metronomeOn = !w.metronomeOn; renderMain(); };
+  $('btnAutoTurn').onclick = () => { w.autoPageTurn = !w.autoPageTurn; saveAutoPageTurn(w.autoPageTurn); renderMain(); };
+  $('btnResetFollow').onclick = () => {
+    if (w.follower) w.follower.reset();
+    w.followBeat = 0;
+    w.activeBeat = null;
+    renderMain();
+    scrollStaffToBeat(0, true);
+  };
   $('btnDemoPlay').onclick = () => {
     const beatSec = 60 / curBpm;
     ex.notes.forEach(n => playTone(n.midi, n.dur * beatSec * 0.9, n.beat * beatSec));
@@ -1118,6 +1345,7 @@ function switchPerfEx(i) {
   workspace.exIdx = i;
   workspace.recording = false;
   workspace.lastResult = workspace.takeResults[workspace.exercises[i].id] || null;
+  initPerfFollower();
   renderMain();
 }
 
@@ -1153,13 +1381,15 @@ function startActualRec() {
   w.prepLeft = 0;
   w.recording = true;
   w.activeBeat = 0;
+  if (w.follower) w.follower.reset();
+  w.followBeat = 0;
   const curBpm = Math.round((ex.target_bpm || 60) * w.bpmRatio);
   const beatMs = 60000 / curBpm;
   if (w.metronomeOn) playClick(true);
   w.metroTimer = setInterval(() => {
     w.activeBeat = (w.activeBeat || 0) + 1;
     if (w.metronomeOn) playClick(w.activeBeat % 4 === 0);
-    renderMain();
+    updatePerfLiveUI();
   }, beatMs);
   renderMain();
 }
@@ -1184,14 +1414,28 @@ async function stopAndGradePerf() {
 
 function handlePerfMidi(midi, isOn) {
   if (isOn) activeMidiKeys.add(midi); else activeMidiKeys.delete(midi);
-  if (workspace && workspace.prepLeft > 0 && isOn && midi >= 79) {
+  const w = workspace;
+  if (w && w.prepLeft > 0 && isOn && midi >= 79) {
     startActualRec();
     return;
   }
-  if (workspace && workspace.recording) {
-    workspace.recordedEvents.push({type: isOn ? 'on' : 'off', midi, ts_ms: performance.now()});
+  if (w && w.recording) {
+    w.recordedEvents.push({type: isOn ? 'on' : 'off', midi, ts_ms: performance.now()});
   }
-  renderMain();
+  if (w && isOn && w.follower) {
+    const res = w.follower.onNoteOn(midi);
+    w.followBeat = res.beat;
+    updatePerfLiveUI();
+    if (w.sessMode === 'fun' && w.autoPageTurn && !w.recording && res.done && ((w.startMeasure || 1) + 8 <= (w.totalMeasures || 8))) {
+      setTimeout(() => {
+        if (workspace === w && !w.recording) {
+          startFunPiece(w.pieceId, (w.startMeasure || 1) + 8, true);
+        }
+      }, 350);
+    }
+    return;
+  }
+  updatePerfLiveUI();
 }
 
 document.querySelectorAll('#navTabs .tab').forEach(btn => {

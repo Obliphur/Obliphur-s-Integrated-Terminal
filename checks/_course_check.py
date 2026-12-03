@@ -180,10 +180,12 @@ def main():
         mp = grade_melody_playback([60, 62, 64], [60, 62, 64])
         assert mp["passed"] and mp["score"] == 100.0
 
-        # 5. 侧边栏归一化含 course + 录制延时选项存在
+        # 5. 侧边栏归一化含 course + 录制延时 & 自动翻页选项存在
         assert "course" in DEFAULT_ORDER
         assert "course" in normalize_order(["timer", "comm"])
         assert "recDelaySelect" in _COURSE_HTML and "oit_course_rec_delay" in _COURSE_HTML
+        for token in ("createScoreFollower", "oit_course_auto_turn", "btnAutoTurn", "scrollStaffToBeat", "updatePerfLiveUI"):
+            assert token in _COURSE_HTML, f"missing {token} in _COURSE_HTML"
 
         # 6. CoursePage 生命周期与 Action 调度（离屏 Tk）
         class _FakeComm:
