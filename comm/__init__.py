@@ -186,6 +186,9 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._pending = {}
         self._writing = False
         self._results = []
+        self._relationship_clothing_lock = threading.Lock()
+        self._relationship_clothing_pending = set()
+        self._relationship_clothing_results = []
         self._relationship_results = []
         self._reply_events = []
         self._reply_batch = None
@@ -2060,6 +2063,65 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._store(pid, st)
         self._changed()
 
+    def _queue_relationship_clothing(self, actor_id):
+        event_id = self.room_store.relationship_clothing_event_id(actor_id)
+        if event_id in self.room_store.clothing_events or not self.leader():
+            return False
+        with self._relationship_clothing_lock:
+            if actor_id in self._relationship_clothing_pending:
+                return False
+            self._relationship_clothing_pending.add(actor_id)
+        try:
+            persona_text = read_persona_full(self.personas, actor_id)
+            profile = self.profile(actor_id)
+            wardrobe = (self.room_store.rooms.get("my_home") or {}).get("wardrobe") or {}
+            recipient_items = {item["id"]: item for item in wardrobe.get("items", []) if item.get("id")}
+            for entries in self.room_store.outfit_of("user").values():
+                for item in entries:
+                    if item.get("id"):
+                        recipient_items[item["id"]] = item
+            thread = threading.Thread(
+                target=self._relationship_clothing_worker,
+                args=(actor_id, profile, persona_text,
+                      [copy.deepcopy(item) for item in recipient_items.values()]),
+                daemon=True,
+            )
+            thread.start()
+            return True
+        except Exception as exc:
+            with self._lock:
+                self._relationship_clothing_results.append((actor_id, None, "", type(exc).__name__))
+            return False
+
+    def _relationship_clothing_worker(self, actor_id, profile, persona_text, recipient_items):
+        try:
+            from .comm_clothing_design import design_relationship_clothing
+            result = design_relationship_clothing(self.chat_fn, profile, actor_id,
+                                                  persona_title(actor_id), persona_text, recipient_items)
+            payload, name, error = result["payload"], result["name"], ""
+        except Exception as exc:
+            payload, name, error = None, "晨昏律动", type(exc).__name__
+        with self._lock:
+            self._relationship_clothing_results.append((actor_id, payload, name, error))
+
+    def _apply_relationship_clothing_results(self):
+        with self._lock:
+            results, self._relationship_clothing_results = self._relationship_clothing_results, []
+        with self._relationship_clothing_lock:
+            self._relationship_clothing_pending.difference_update(result[0] for result in results)
+        changed = False
+        for actor_id, payload, name, error in results:
+            if not love_norm(self._state_of(pid_of(actor_id)).get("love"))["rel"]:
+                continue
+            if error:
+                self.log(f"RELATIONSHIP CLOTHING FALLBACK {actor_id}: {error}")
+            try:
+                if self.room_store.grant_relationship_clothing(actor_id, payload, name or "晨昏律动"):
+                    changed = True
+            except Exception as exc:
+                self.log(f"RELATIONSHIP CLOTHING FAIL {actor_id}: {type(exc).__name__}")
+        return changed
+
     def _room_sync(self):
         personas = room_personas(self.personas, self.cfg.get("mute_pro"))
         plist = [(p, persona_title(p)) for p in personas]
@@ -2074,9 +2136,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 pass
         changed = self.room_store.sync_personas(plist, wardrobes)
         for persona in personas:
-            if love_norm(self._state_of(persona).get("love"))["rel"]:
-                if self.room_store.grant_relationship_clothing(persona):
-                    changed = True
+            if love_norm(self._state_of(pid_of(persona)).get("love"))["rel"]:
+                self._queue_relationship_clothing(persona)
             for package in self.room_store.clothing_packages.values():
                 owner = package.get("event_owner", package.get("owner"))
                 if owner == persona:
@@ -2092,7 +2153,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
 
     def _room_tick(self):
         now_m = time.monotonic()
-        changed = False
+        changed = self._apply_relationship_clothing_results()
         status_map = None
         if now_m - self._room_sync_at >= 5.0:
             self._room_sync_at = now_m

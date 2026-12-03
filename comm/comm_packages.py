@@ -77,15 +77,41 @@ class PackageMixin:
             if callable(callback):
                 callback(action, actor_id, package["event_id"], package)
 
-    def grant_relationship_clothing(self, actor_id):
-        if actor_id != "Claudia.txt" or "claudia_relationship" in self.clothing_events:
+    def relationship_clothing_event_id(self, actor_id):
+        from .comm_persona import pid_of
+
+        return "claudia_relationship" if actor_id == "Claudia.txt" else f"relationship_{pid_of(actor_id)}"
+
+    def grant_relationship_clothing(self, actor_id, payload=None, name="晨昏律动"):
+        if not actor_id:
             return False
         from .comm_room import persona_room_id
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "defaults", "clothing_events", "dawn_dusk.json")
-        with open(path, encoding="utf-8") as stream:
-            payload = json.load(stream)
-        return self.grant_clothing_event(actor_id, "claudia_relationship", payload,
-                                         persona_room_id(actor_id), "晨昏律动")
+        from .comm_persona import pid_of
+
+        event_id = self.relationship_clothing_event_id(actor_id)
+        if event_id in self.clothing_events:
+            return False
+        if payload is None:
+            path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "defaults", "clothing_events", "dawn_dusk.json")
+            with open(path, encoding="utf-8") as stream:
+                payload = json.load(stream)
+            if actor_id != "Claudia.txt":
+                prefix = f"gift_{pid_of(actor_id)}"
+                item_ids = {item["id"]: f"{prefix}_{index:02d}"
+                            for index, item in enumerate(payload.get("items") or [], 1)}
+                pair_ids = {}
+                for item in payload.get("items") or []:
+                    if item.get("pair") and item["pair"] not in pair_ids:
+                        pair_ids[item["pair"]] = f"{prefix}_pair_{len(pair_ids) + 1:02d}"
+                for item in payload.get("items") or []:
+                    item["id"] = item_ids[item["id"]]
+                    item["pair"] = pair_ids.get(item.get("pair"), "")
+                payload["outfit"] = {
+                    part: [item_ids.get(item_id, item_id) for item_id in item_ids_for_part]
+                    for part, item_ids_for_part in (payload.get("outfit") or {}).items()
+                }
+        return self.grant_clothing_event(actor_id, event_id, payload,
+                                         persona_room_id(actor_id), name)
 
     def change_package(self, room_id, actor_id, args):
         action = str(args.get("action") or "")

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """情景房间系统自检：房间导航、分人设房间、互动、AI 建房、NPC 行为与 RoomPage 渲染。"""
 
+import json
 import os
 import random
 import sys
@@ -35,6 +36,7 @@ from comm.comm_room import (
     summon_targets,
 )
 from comm.comm_wardrobe import normalize_items, visible_items
+from comm.comm_clothing_design import design_relationship_clothing
 from pages.room_page import RoomPage
 from pages.webview2_host import WebView2Host
 from app.app_window import WindowMixin
@@ -361,6 +363,60 @@ def main():
             {"Gemina.txt", "user"}, {clothing_cid}, default_target="Gemina.txt")
         assert parsed_clothing["clothing"]["target_id"] == "Gemina.txt"
         assert parsed_clothing["clothing"]["wardrobe_room_id"] == "home_Gemina_txt"
+
+        relationship_design = {
+            "name": "星夜誓约",
+            "items": [
+                {"id": "gift_shirt", "name": "象牙白礼服衬衫", "part": "body", "coverage": "C"},
+                {"id": "gift_cravat", "name": "深蓝丝质领巾", "part": "body", "coverage": "N"},
+                {"id": "gift_vest", "name": "银线暗纹马甲", "part": "body", "coverage": "N"},
+                {"id": "gift_coat", "name": "午夜蓝礼服长外套", "part": "body", "coverage": "N"},
+                {"id": "gift_gloves", "name": "白色礼仪手套", "part": "hands", "coverage": "N"},
+                {"id": "gift_trousers", "name": "午夜蓝长裤", "part": "lower_body", "coverage": "C", "pair": "gift_trousers"},
+                {"id": "gift_trouser_feet", "name": "长裤脚部覆盖", "part": "feet", "coverage": "C", "pair": "gift_trousers"},
+                {"id": "gift_shoes", "name": "银扣礼鞋", "part": "feet", "coverage": "N"},
+                {"id": "gift_hat", "name": "星纹礼帽", "part": "head", "coverage": "N"},
+                {"id": "gift_pin", "name": "蓝宝石胸针", "part": "body", "coverage": "N"},
+            ],
+            "outfit": {
+                "head": ["gift_hat"],
+                "body": ["gift_shirt", "gift_cravat", "gift_vest", "gift_coat", "gift_pin"],
+                "hands": ["gift_gloves"],
+                "lower_body": ["gift_trousers"],
+                "feet": ["gift_trouser_feet", "gift_shoes"],
+            },
+        }
+        def fake_clothing_chat(_profile, system, messages, **_kwargs):
+            design_request = json.loads(messages[0]["content"])
+            assert design_request["persona_style_reference"] == "优雅克制，偏爱星空与银蓝色。"
+            assert "固定模板" in system
+            return json.dumps(relationship_design, ensure_ascii=False)
+
+        designed_clothing = design_relationship_clothing(
+            fake_clothing_chat, {}, "Custom.txt", "Custom", "优雅克制，偏爱星空与银蓝色。")
+        assert designed_clothing["name"] == "星夜誓约"
+        assert len(designed_clothing["payload"]["items"]) == 10
+        assert all(item["id"].startswith(f"gift_{comm_mod.pid_of('Custom.txt')}_")
+                   for item in designed_clothing["payload"]["items"])
+        custom_package_store = RoomStore(os.path.join(tmp, "custom_relationship_clothing"))
+        custom_package_store.sync_personas([("Custom.txt", "Custom")])
+        assert custom_package_store.grant_relationship_clothing(
+            "Custom.txt", designed_clothing["payload"], designed_clothing["name"])
+        custom_event_id = custom_package_store.relationship_clothing_event_id("Custom.txt")
+        custom_package = custom_package_store.clothing_packages[f"event_{custom_event_id}"]
+        assert custom_package["event_id"] == custom_event_id
+        assert custom_package["name"] == "星夜誓约"
+        assert custom_package_store.packages_for("Custom.txt") == [custom_package]
+        assert not custom_package_store.packages_for("user")
+        assert not custom_package_store.grant_relationship_clothing(
+            "Custom.txt", designed_clothing["payload"], designed_clothing["name"])
+        fallback_package_store = RoomStore(os.path.join(tmp, "fallback_relationship_clothing"))
+        fallback_package_store.sync_personas([("Fallback.txt", "Fallback")])
+        assert fallback_package_store.grant_relationship_clothing("Fallback.txt")
+        fallback_event_id = fallback_package_store.relationship_clothing_event_id("Fallback.txt")
+        fallback_package = fallback_package_store.clothing_packages[f"event_{fallback_event_id}"]
+        assert all(item["id"].startswith(f"gift_{comm_mod.pid_of('Fallback.txt')}_")
+                   for item in fallback_package["items"])
 
         package_store = RoomStore(os.path.join(tmp, "clothing_packages"))
         package_store.sync_personas([("Claudia.txt", "Claudia")])
@@ -915,6 +971,16 @@ def main():
         os.makedirs(personas_dir, exist_ok=True)
         c = comm_mod.Comm(tmp, personas_dir)
         from comm.comm_persona import pid_of
+        custom_persona = "RelationshipGift.txt"
+        with open(os.path.join(personas_dir, custom_persona), "w", encoding="utf-8") as stream:
+            stream.write("偏爱星空与银蓝色。")
+        relationship_comm = comm_mod.Comm(os.path.join(tmp, "relationship_comm"), personas_dir)
+        relationship_comm.set_cfg(persona=custom_persona)
+        relationship_comm._love_set(rel=1, by="user")
+        queued_gifts = []
+        relationship_comm._queue_relationship_clothing = lambda actor_id: queued_gifts.append(actor_id) or True
+        relationship_comm._room_sync()
+        assert custom_persona in queued_gifts
         assert c.cfg.get("room_react_to_move") is False
         c.set_cfg(room_react_to_move=True)
         assert c.room_store.react_to_move is True
@@ -1121,7 +1187,6 @@ def main():
 
             # 9. WebView2 本地服务状态接口与动作闭环验证（含 token 鉴权）
             if page._use_webview and page._web_server is not None:
-                import json
                 import urllib.error
                 import urllib.request
 
