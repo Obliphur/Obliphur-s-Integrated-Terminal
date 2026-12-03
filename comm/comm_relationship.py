@@ -137,7 +137,7 @@ class RelationshipMixin:
                            "memory": [self.cfg.get("mem_auto", ""), self.cfg.get("mem_live", "")],
                            "archive": [{"at": row.get("at"), "role": row.get("role"), "text": str(row.get("text") or "")[:240]} for row in archive],
                            "history": history}, ensure_ascii=False)
-        profile = self.profile()
+        profile = self.profile(isolated=True)
         call = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
         self.busy = True
         import time

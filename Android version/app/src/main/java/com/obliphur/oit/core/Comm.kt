@@ -7830,7 +7830,6 @@ class Comm(
             Comm.thinkLocal.set(why.isNotEmpty())
             Comm.webLocal.set(web)
             Comm.deltaLocal.set { text -> replyEvents.add(batch to text); Unit }
-            if (image != null) Ai.imageLocal.set(image)
             val res = try {
                 var convo = msgs.toMutableList()
                 if (kind == "user" || kind == "retry") {
@@ -7852,14 +7851,22 @@ class Comm(
                                 maxTokens = 700, temperature = 0.1, timeoutMs = 180_000)
                             subagentSessions[key] = (history + (task to analysis)).takeLast(5).toMutableList()
                             saveSubagentHistory()
-                            if (analysis.isNotBlank()) convo.add("user" to CommText.oitText(
-                                "心理子代理内部分析（用户不可见；仅供你组织本轮回复，不能提及子代理或分析过程）:\n$analysis"))
+                            if (analysis.isNotBlank()) {
+                                val mentalNote = CommText.oitText(
+                                    "心理子代理内部分析（用户不可见；仅供你组织本轮回复，不能提及子代理或分析过程）:\n$analysis")
+                                if (convo.isNotEmpty() && convo.last().first == "user") {
+                                    convo[convo.lastIndex] = "user" to (convo.last().second + "\n\n" + mentalNote)
+                                } else {
+                                    convo.add("user" to mentalNote)
+                                }
+                            }
                             log("MENTAL subagent ok reason=$mentalReason chars=${analysis.length}")
                         } catch (e: Exception) {
                             log("MENTAL subagent FAIL ${e.javaClass.simpleName}")
                         }
                     }
                 }
+                if (image != null) Ai.imageLocal.set(image)
                 var reply = chatFn(profile, system, convo)
                 var op: JointPlan? = null
                 var musicId = ""
@@ -7914,7 +7921,8 @@ class Comm(
                 }
                 if ((kind == "proactive" || kind == "net" || kind == "net_again") && CommText.isRefusal(reply) && CommText.infoTags(reply).isEmpty()) {     // 主动发起的对话 / 搜索那次请求不能 [refuse to reply]: 再要求一次
                     log("PRO $kind 回了 [refuse to reply]: 不允许, 再要求一次")
-                    reply = chatFn(profile, system, convo + ("assistant" to reply) + ("user" to CommText.oitText(if (kind == "net" || kind == "net_again") CommText.NET_NO_REFUSE else CommText.PRO_NO_REFUSE)))
+                    convo = (convo + ("assistant" to reply) + ("user" to CommText.oitText(if (kind == "net" || kind == "net_again") CommText.NET_NO_REFUSE else CommText.PRO_NO_REFUSE))).toMutableList()
+                    reply = chatFn(profile, system, convo)
                 }
                 if (ToolProtocol.unpack(reply)?.optString("name")?.let { it.isNotEmpty() && it != "oit_reply" } == true) {
                     val handled = toolRounds(profile, system, convo, reply, kind, ep)

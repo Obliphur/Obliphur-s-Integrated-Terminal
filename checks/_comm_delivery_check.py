@@ -292,6 +292,7 @@ def main():
             c._finish("user", None, "先看步骤\n<oit_message>\n<oit_answer_image>\n<oit_message>\n不懂再问我", "", epoch=c._epoch, batch=None)
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
+                c.tick()
                 if any(m.get("answer_image") and m.get("img") for m in c.messages):
                     break
                 time.sleep(0.05)

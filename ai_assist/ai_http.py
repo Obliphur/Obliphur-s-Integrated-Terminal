@@ -14,7 +14,7 @@ import urllib.request
 
 import securefile
 from ai_assist.ai_common import *
-from ai_assist.ai_config import cache_key, check_profile, family_of, is_deepseek, think_on_field
+from ai_assist.ai_config import cache_key, check_profile, family_of, is_deepseek, is_openai_reasoning, think_on_field
 from ai_assist.ai_web import web_mode, web_search
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -220,8 +220,13 @@ def _build_body(profile: dict, system: str, messages: list, max_tokens: int, tem
     body = {"model": profile["model"], "max_tokens": max_tokens, "temperature": temperature,
             "messages": [{"role": "system", "content": system}] + list(messages)}
     if fam in ("chatgpt", "gemini"):                        # Gemini 的 OpenAI 中转也不发送其他模型的 thinking 字段
-        if cache and fam == "chatgpt":
-            body["prompt_cache_key"] = cache_key(system, profile.get("model"))
+        if fam == "chatgpt":
+            if is_openai_reasoning(profile):
+                body.pop("max_tokens", None)
+                body.pop("temperature", None)
+                body["max_completion_tokens"] = max_tokens
+            if cache:
+                body["prompt_cache_key"] = cache_key(system, profile.get("model"))
         return body
     if fam == "deepseek":                                   # 官方地址: 用自己的思考开关
         if think_on:
@@ -256,22 +261,32 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
             if not (e.kind == "http" and e.message.startswith(WEB_UNSUPPORTED)):
                 raise
             system = system + WEB_FAIL_NOTE
-    if think and max_tokens > THINK_BUDGET and profile.get("base_url") and endpoint(profile) not in THINK_ON_REJECT:
+    tkey = endpoint(profile) if profile.get("base_url") else ""
+    dropped_think_on = False
+    if think and max_tokens > THINK_BUDGET and tkey and tkey not in THINK_ON_REJECT:
         try:
             return _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, False, True, on_delta)
         except AIError as e:
             if not (e.kind == "http" and e.message.startswith("服务商返回 400")):
                 raise
-            THINK_ON_REJECT.add(endpoint(profile))
-    tkey = endpoint(profile) if profile.get("base_url") else ""
+            dropped_think_on = True
+    dropped_think_off = False
     if tkey and tkey not in THINK_REJECT:
         try:
-            return _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, True, on_delta=on_delta)
+            res = _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, True, on_delta=on_delta)
+            if dropped_think_on:
+                THINK_ON_REJECT.add(tkey)
+            return res
         except AIError as e:
             if not (e.kind == "http" and e.message.startswith("服务商返回 400") and not is_deepseek(profile)):
                 raise
-            THINK_REJECT.add(tkey)
-    return _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, False, on_delta=on_delta)
+            dropped_think_off = True
+    res = _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, False, on_delta=on_delta)
+    if dropped_think_on:
+        THINK_ON_REJECT.add(tkey)
+    if dropped_think_off:
+        THINK_REJECT.add(tkey)
+    return res
 
 
 def strip_think(text: str) -> str:
@@ -316,23 +331,29 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     cache: 提示缓存 (后续对话及工具往返可复用前面的历史). 标缓存位置 / 带缓存键的只有
     Anthropic (cache_control) 和 ChatGPT (prompt_cache_key); Gemini 靠相同的 systemInstruction 自动命中, 别家不假设有缓存.
     on_usage(输入 token 数, 命中缓存的 token 数): 响应里有用量时调用."""
-    if cache and endpoint(profile) in CACHE_REJECT:          # 这个地址以前就不认 cache_control: 这次直接不标
+    ep = endpoint(profile)
+    if cache and ep in CACHE_REJECT:          # 这个地址以前就不认 cache_control: 这次直接不标
         cache = False
     body = _build_body(profile, system, messages, max_tokens, temperature, cache, think_off, think_on)
-    stream = bool(on_delta and endpoint(profile) not in STREAM_REJECT)
+    stream = bool(on_delta and ep not in STREAM_REJECT)
+    last_dropped = ""
     while True:
         try:
             data = _send_stream(profile, body, timeout, opener, on_delta) if stream else _send(profile, body, timeout, opener)
+            if last_dropped == "stream":
+                STREAM_REJECT.add(ep)
+            elif last_dropped == "cache":
+                CACHE_REJECT.add(ep)
             break
         except AIError as e:
             if e.kind != "http" or not e.message.startswith("服务商返回 400"):
                 raise
             if stream:
                 stream = False
-                STREAM_REJECT.add(endpoint(profile))
+                last_dropped = "stream"
             elif cache:
                 cache = False
-                CACHE_REJECT.add(endpoint(profile))
+                last_dropped = "cache"
                 body = _build_body(profile, system, messages, max_tokens, temperature, False, think_off, think_on)
             else:
                 raise
@@ -501,6 +522,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     raise AIError("format", "服务商返回了无效的 JSON 响应") from e
             if protocol == "openai":
                 message = {"role": "assistant", "content": "", "tool_calls": []}
+                reasoning_content = ""
                 usage, finish = None, None
                 complete = False
                 tools = {}
@@ -526,6 +548,9 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                         continue
                     choice = choices[0]
                     delta = choice.get("delta") or {}
+                    reasoning = delta.get("reasoning_content")
+                    if isinstance(reasoning, str):
+                        reasoning_content += reasoning
                     content = delta.get("content")
                     if isinstance(content, str):
                         message["content"] += content
@@ -551,6 +576,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     raise AIError("network", "流式响应中断，回复尚未完成")
                 if finish in ("length", "content_filter"):
                     raise AIError("format", "模型回复被截断或拦截")
+                if reasoning_content:
+                    message["reasoning_content"] = reasoning_content
                 message["tool_calls"] = [{k: v for k, v in item.items() if not k.startswith("_")} for _, item in sorted(tools.items())]
                 if not message["tool_calls"]:
                     message.pop("tool_calls")
@@ -595,6 +622,10 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                             block["text"] = block.get("text", "") + text
                             if not request_body.get("tools"):
                                 emit_plain(text)
+                        elif delta.get("type") == "thinking_delta":
+                            block["thinking"] = block.get("thinking", "") + (delta.get("thinking") or "")
+                        elif delta.get("type") == "signature_delta":
+                            block["signature"] = block.get("signature", "") + (delta.get("signature") or "")
                         elif delta.get("type") == "input_json_delta":
                             raw = block.get("_raw", "") + (delta.get("partial_json") or "")
                             block["_raw"] = raw
@@ -651,8 +682,12 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     parts = saved["content"]["parts"]
                     for incoming in (cand.get("content") or {}).get("parts") or []:
                         if "text" in incoming:
-                            if parts and "text" in parts[-1] and parts[-1].get("thought") == incoming.get("thought"):
+                            if (parts and "text" in parts[-1]
+                                    and parts[-1].get("thought") == incoming.get("thought")
+                                    and not (parts[-1].get("thoughtSignature") and incoming.get("thoughtSignature"))):
                                 parts[-1]["text"] += incoming["text"]
+                                if incoming.get("thoughtSignature"):
+                                    parts[-1]["thoughtSignature"] = incoming["thoughtSignature"]
                             else:
                                 parts.append(dict(incoming))
                             if not request_body.get("tools") and not incoming.get("thought"):

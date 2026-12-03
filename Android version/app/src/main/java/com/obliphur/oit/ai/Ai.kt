@@ -230,26 +230,33 @@ object Ai {
                 sys = system + WEB_FAIL_NOTE
             }
         }
-        // think = true: 这一次开思考 (沟通里规则判断出需要时, Comm.thinkReason); 开思考的字段回 400 时改回不开思考重试, 并记住这个地址 (同 ai_assist.chat_messages)
-        if (think && maxTokens > THINK_BUDGET && p.baseUrl.isNotBlank() && endpoint(p) !in THINK_ON_REJECT) {
+        val tkey = if (p.baseUrl.isNotBlank()) endpoint(p) else ""
+        var droppedThinkOn = false
+        // think = true: 这一次开思考 (沟通里规则判断出需要时, Comm.thinkReason); 开思考的字段回 400 时改回不开思考重试, 重试成功再记住 (同 ai_assist.chat_messages)
+        if (think && maxTokens > THINK_BUDGET && tkey.isNotEmpty() && tkey !in THINK_ON_REJECT) {
             try {
                 return chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, false, true, onDelta)
             } catch (e: AiError) {
                 if (!(e.kind == "http" && (e.message ?: "").startsWith("服务商返回 400"))) throw e
-                THINK_ON_REJECT.add(endpoint(p))
+                droppedThinkOn = true
             }
         }
-        // 默认关思考 (thinking disabled); 服务商 (中转) 不认这个字段回 400 时去掉重试一次, 并记住这个地址 (同 ai_assist.chat_messages)
-        val tkey = if (p.baseUrl.isNotBlank()) endpoint(p) else ""
+        // 默认关思考 (thinking disabled); 服务商 (中转) 不认这个字段回 400 时去掉重试一次, 重试成功再记住 (同 ai_assist.chat_messages)
+        var droppedThinkOff = false
         if (tkey.isNotEmpty() && tkey !in THINK_REJECT) {
             try {
-                return chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, true, onDelta = onDelta)
+                val res = chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, true, onDelta = onDelta)
+                if (droppedThinkOn) THINK_ON_REJECT.add(tkey)
+                return res
             } catch (e: AiError) {
                 if (!(e.kind == "http" && (e.message ?: "").startsWith("服务商返回 400") && !isDeepSeek(p))) throw e
-                THINK_REJECT.add(tkey)
+                droppedThinkOff = true
             }
         }
-        return chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, false, onDelta = onDelta)
+        val res = chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, false, onDelta = onDelta)
+        if (droppedThinkOn) THINK_ON_REJECT.add(tkey)
+        if (droppedThinkOff) THINK_REJECT.add(tkey)
+        return res
     }
 
     /** 回了 400 的 endpoint (只在内存里): 它不认 thinking 字段, 之后不再带. */
@@ -269,6 +276,9 @@ object Ai {
 
     private val ADAPTIVE_RE = Regex("claude[-_ ]?(opus|sonnet|haiku)[-_ ]?(\\d+)(?:[-_.](\\d{1,2})(?!\\d))?", RegexOption.IGNORE_CASE)
     private val ADAPTIVE_NAME_RE = Regex("claude[-_ ]?(fable|mythos)", RegexOption.IGNORE_CASE)
+    private val OPENAI_REASONING_RE = Regex("^(?:openai/)?(?:o[134]|gpt-5)(?:$|[-_.])", RegexOption.IGNORE_CASE)
+
+    fun isOpenAiReasoning(model: String): Boolean = OPENAI_REASONING_RE.containsMatchIn(model.trim())
 
     /** 这个模型开思考要用 {"type":"adaptive"}: Claude 4.6 及以后的 opus / sonnet / haiku (含 5.x) 和 fable / mythos (同 ai_assist.adaptive_thinking);
      *  它们不认 enabled + budget_tokens (Haiku 5.5 等直接 400). 更老的 Claude 和别家的模型仍然用 budget_tokens. */
@@ -308,16 +318,18 @@ object Ai {
     }
 
     /** 一条带图片的用户消息的 content (各协议的写法不同). */
-    private fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray =
-        if (p.protocol == "anthropic") JSONArray()
+    internal fun imageContent(protocol: String, img: ImagePart, text: String): JSONArray =
+        if (protocol == "anthropic") JSONArray()
             .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", img.mime).put("data", img.b64)))
             .put(JSONObject().put("type", "text").put("text", text))
-        else if (p.protocol == "gemini") JSONArray()
+        else if (protocol == "gemini") JSONArray()
             .put(JSONObject().put("inlineData", JSONObject().put("mimeType", img.mime).put("data", img.b64)))
             .put(JSONObject().put("text", text))
         else JSONArray()
             .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:${img.mime};base64,${img.b64}")))
             .put(JSONObject().put("type", "text").put("text", text))
+
+    private fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray = imageContent(p.protocol, img, text)
 
     /** 测试用: 带这张图片的识别请求体长什么样 (不发出去). */
     internal fun requestBodyForTest(p: Profile, data: ByteArray): String {
@@ -404,7 +416,14 @@ object Ai {
         }
         body.put("messages", arr)
         when (fam) {
-            "chatgpt" -> if (cache) body.put("prompt_cache_key", cacheKey(system, p.model))   // OpenAI 不认 thinking 字段
+            "chatgpt" -> {
+                if (isOpenAiReasoning(p.model)) {
+                    body.remove("max_tokens")
+                    body.remove("temperature")
+                    body.put("max_completion_tokens", maxTokens)
+                }
+                if (cache) body.put("prompt_cache_key", cacheKey(system, p.model))   // OpenAI 不认 thinking 字段
+            }
             "gemini" -> Unit                               // OpenAI 中转不发送其他模型的思考字段
             "deepseek" -> {
                 if (thinkOn) body.remove("temperature")
@@ -536,34 +555,51 @@ object Ai {
             val reader = source!!.bufferedReader(Charsets.UTF_8)
             if (p.protocol == "openai") {
                 val message = JSONObject().put("role", "assistant").put("content", "")
+                val reasoning = StringBuilder()
                 val tools = sortedMapOf<Int, JSONObject>()
                 var usage: JSONObject? = null
                 var finish = ""
                 var complete = false
+                var firstToolIndex: Int? = null
                 reader.useLines { lines -> lines.forEach { line ->
                     if (!line.startsWith("data:")) return@forEach
                     val raw = line.substringAfter("data:").trim()
                     if (raw == "[DONE]") { complete = true; return@forEach }
                     val chunk = runCatching { JSONObject(raw) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
-                    if (chunk.has("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
+                    if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
                     chunk.optJSONObject("usage")?.let { usage = it }
                     val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return@forEach
                     val delta = choice.optJSONObject("delta") ?: JSONObject()
-                    delta.optString("content").takeIf { it.isNotEmpty() }?.let {
-                        message.put("content", message.optString("content") + it)
-                        if (!requestBody.has("tools")) emitPlain(it)
+                    if (!delta.isNull("reasoning_content")) {
+                        delta.optString("reasoning_content").takeIf { it.isNotEmpty() }?.let { reasoning.append(it) }
+                    }
+                    if (!delta.isNull("content")) {
+                        delta.optString("content").takeIf { it.isNotEmpty() }?.let {
+                            message.put("content", message.optString("content") + it)
+                            if (!requestBody.has("tools")) emitPlain(it)
+                        }
                     }
                     val calls = delta.optJSONArray("tool_calls") ?: JSONArray()
                     for (i in 0 until calls.length()) {
                         val part = calls.optJSONObject(i) ?: continue
                         val index = part.optInt("index")
+                        if (firstToolIndex == null) firstToolIndex = index
                         val tool = tools.getOrPut(index) { JSONObject().put("id", "").put("type", "function").put("function", JSONObject().put("name", "").put("arguments", "")).put("_sent", "") }
-                        if (part.has("id")) tool.put("id", tool.optString("id") + part.optString("id"))
+                        if (!part.isNull("id")) {
+                            val id = part.optString("id")
+                            if (id.isNotEmpty()) tool.put("id", id)
+                        }
                         val fn = part.optJSONObject("function") ?: JSONObject()
                         val call = tool.getJSONObject("function")
-                        if (fn.has("name")) call.put("name", call.optString("name") + fn.optString("name"))
-                        if (fn.has("arguments")) call.put("arguments", call.optString("arguments") + fn.optString("arguments"))
-                        if (call.optString("name") == "oit_reply") {
+                        if (!fn.isNull("name")) {
+                            val n = fn.optString("name")
+                            if (n.isNotEmpty()) call.put("name", call.optString("name") + n)
+                        }
+                        if (!fn.isNull("arguments")) {
+                            val a = fn.optString("arguments")
+                            if (a.isNotEmpty()) call.put("arguments", call.optString("arguments") + a)
+                        }
+                        if (index == firstToolIndex && call.optString("name") == "oit_reply") {
                             val sent = tool.optString("_sent")
                             val piece = partialText(call.optString("arguments"), sent)
                             if (piece.isNotEmpty()) { tool.put("_sent", sent + piece); onDelta(piece) }
@@ -573,6 +609,7 @@ object Ai {
                 } }
                 if (!complete && finish.isEmpty()) throw AiError("network", "流式响应中断，回复尚未完成")
                 if (finish in setOf("length", "content_filter")) throw AiError("format", "模型回复被截断或拦截")
+                if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
                 if (tools.isNotEmpty()) message.put("tool_calls", JSONArray().also { a -> tools.values.forEach { it.remove("_sent"); a.put(it) } })
                 val choice = JSONObject().put("message", message).put("finish_reason", finish)
                 val result = JSONObject().put("choices", JSONArray().put(choice))
@@ -583,6 +620,7 @@ object Ai {
                 val blocks = sortedMapOf<Int, JSONObject>()
                 val usage = JSONObject()
                 var complete = false
+                var firstToolBlock: Int? = null
                 var event = ""
                 val data = ArrayList<String>()
                 fun processEvent() {
@@ -593,25 +631,39 @@ object Ai {
                         "message_stop" -> complete = true
                         "message_start" -> obj.optJSONObject("message")?.optJSONObject("usage")?.let { merge(usage, it) }
                         "content_block_start" -> {
+                            val idx = obj.optInt("index")
                             val block = JSONObject(obj.optJSONObject("content_block")?.toString() ?: "{}")
                             block.put("_raw", "").put("_sent", "")
-                            blocks[obj.optInt("index")] = block
+                            blocks[idx] = block
+                            if (block.optString("type") == "tool_use" && firstToolBlock == null) firstToolBlock = idx
                             if (block.optString("type") == "text" && !requestBody.has("tools")) emitPlain(block.optString("text"))
                         }
                         "content_block_delta" -> {
-                            val block = blocks.getOrPut(obj.optInt("index")) { JSONObject().put("type", "text").put("text", "") }
+                            val idx = obj.optInt("index")
+                            val block = blocks.getOrPut(idx) { JSONObject().put("type", "text").put("text", "") }
                             val delta = obj.optJSONObject("delta") ?: JSONObject()
-                            if (delta.optString("type") == "text_delta") {
-                                val text = delta.optString("text")
-                                block.put("text", block.optString("text") + text)
-                                if (!requestBody.has("tools")) emitPlain(text)
-                            } else if (delta.optString("type") == "input_json_delta") {
-                                val raw = block.optString("_raw") + delta.optString("partial_json")
-                                block.put("_raw", raw)
-                                if (block.optString("name") == "oit_reply") {
-                                    val sent = block.optString("_sent")
-                                    val piece = partialText(raw, sent)
-                                    if (piece.isNotEmpty()) { block.put("_sent", sent + piece); onDelta(piece) }
+                            when (delta.optString("type")) {
+                                "text_delta" -> {
+                                    val text = if (!delta.isNull("text")) delta.optString("text") else ""
+                                    block.put("text", block.optString("text") + text)
+                                    if (!requestBody.has("tools")) emitPlain(text)
+                                }
+                                "thinking_delta" -> {
+                                    val thinking = if (!delta.isNull("thinking")) delta.optString("thinking") else ""
+                                    block.put("thinking", block.optString("thinking") + thinking)
+                                }
+                                "signature_delta" -> {
+                                    val sig = if (!delta.isNull("signature")) delta.optString("signature") else ""
+                                    block.put("signature", block.optString("signature") + sig)
+                                }
+                                "input_json_delta" -> {
+                                    val raw = block.optString("_raw") + (if (!delta.isNull("partial_json")) delta.optString("partial_json") else "")
+                                    block.put("_raw", raw)
+                                    if (idx == firstToolBlock && block.optString("name") == "oit_reply") {
+                                        val sent = block.optString("_sent")
+                                        val piece = partialText(raw, sent)
+                                        if (piece.isNotEmpty()) { block.put("_sent", sent + piece); onDelta(piece) }
+                                    }
                                 }
                             }
                         }
@@ -645,10 +697,13 @@ object Ai {
             }
             val candidates = sortedMapOf<Int, JSONObject>()
             var usage: JSONObject? = null
+            var firstFunctionCallSeen = false
             reader.useLines { lines -> lines.forEach { line ->
                 if (!line.startsWith("data:")) return@forEach
-                val chunk = runCatching { JSONObject(line.substringAfter("data:").trim()) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
-                if (chunk.has("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
+                val raw = line.substringAfter("data:").trim()
+                if (raw.isEmpty() || raw == "[DONE]") return@forEach
+                val chunk = runCatching { JSONObject(raw) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
+                if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
                 val incoming = chunk.optJSONArray("candidates") ?: JSONArray()
                 for (n in 0 until incoming.length()) {
                     val cand = incoming.optJSONObject(n) ?: continue
@@ -658,19 +713,30 @@ object Ai {
                     for (i in 0 until deltaParts.length()) {
                         val part = deltaParts.optJSONObject(i) ?: continue
                         if (part.has("text")) {
-                            val text = part.optString("text")
-                            if (parts.length() > 0 && parts.optJSONObject(parts.length() - 1)?.has("text") == true &&
-                                parts.getJSONObject(parts.length() - 1).optBoolean("thought") == part.optBoolean("thought")) {
-                                val last = parts.getJSONObject(parts.length() - 1)
-                                last.put("text", last.optString("text") + text)
+                            val text = if (!part.isNull("text")) part.optString("text") else ""
+                            val prev = if (parts.length() > 0) parts.optJSONObject(parts.length() - 1) else null
+                            val partHasSig = part.has("thoughtSignature") && !part.isNull("thoughtSignature")
+                            val prevHasSig = prev != null && prev.has("thoughtSignature") && !prev.isNull("thoughtSignature")
+                            if (prev != null && prev.has("text") && prev.optBoolean("thought") == part.optBoolean("thought") && !(prevHasSig && partHasSig)) {
+                                prev.put("text", prev.optString("text") + text)
+                                if (partHasSig) prev.put("thoughtSignature", part.optString("thoughtSignature"))
                             } else parts.put(JSONObject(part.toString()))
                             if (!requestBody.has("tools") && !part.optBoolean("thought")) emitPlain(text)
                         } else if (part.has("functionCall")) {
                             parts.put(JSONObject(part.toString()))
+                            if (part.optBoolean("thought")) continue
+                            val isFirst = !firstFunctionCallSeen
+                            firstFunctionCallSeen = true
                             val call = part.getJSONObject("functionCall")
-                            val text = call.optJSONObject("args")?.optString("text").orEmpty()
-                            val sent = saved.optString("_sent")
-                            if (call.optString("name") == "oit_reply" && text.startsWith(sent)) { onDelta(text.substring(sent.length)); saved.put("_sent", text) }
+                            if (isFirst && call.optString("name") == "oit_reply") {
+                                val argsObj = call.optJSONObject("args")
+                                val text = if (argsObj != null && !argsObj.isNull("text")) argsObj.optString("text") else ""
+                                val sent = saved.optString("_sent")
+                                if (text.isNotEmpty() && text.startsWith(sent)) {
+                                    onDelta(text.substring(sent.length))
+                                    saved.put("_sent", text)
+                                }
+                            }
                         }
                     }
                     cand.optString("finishReason").takeIf { it.isNotEmpty() }?.let { saved.put("finishReason", it) }
@@ -714,18 +780,22 @@ object Ai {
                          maxTokens: Int, temperature: Double, timeoutMs: Int,
                          cache: Boolean, onUsage: ((Long, Long) -> Unit)?, thinkOff: Boolean, thinkOn: Boolean = false,
                          onDelta: ((String) -> Unit)? = null): String {
-        var useCache = cache && endpoint(p) !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
-        var useStream = onDelta != null && endpoint(p) !in STREAM_REJECT
+        val ep = endpoint(p)
+        var useCache = cache && ep !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
+        var useStream = onDelta != null && ep !in STREAM_REJECT
+        var lastDropped = ""
         var d: JSONObject
         while (true) {
             try {
                 val body = buildBody(p, system, messages, maxTokens, temperature, useCache, thinkOff, thinkOn)
                 d = if (useStream) sendStream(p, body, timeoutMs, onDelta!!) else send(p, body, timeoutMs)
+                if (lastDropped == "stream") STREAM_REJECT.add(ep)
+                else if (lastDropped == "cache") CACHE_REJECT.add(ep)
                 break
             } catch (e: AiError) {
                 if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
-                if (useStream) { useStream = false; STREAM_REJECT.add(endpoint(p)) }
-                else if (useCache) { useCache = false; CACHE_REJECT.add(endpoint(p)) }
+                if (useStream) { useStream = false; lastDropped = "stream" }
+                else if (useCache) { useCache = false; lastDropped = "cache" }
                 else throw e
             }
         }

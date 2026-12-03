@@ -377,9 +377,14 @@ class ToolsMixin:
         if not original or not styled:
             return
         message["_img_wait_until"] = self._ms() + 30000
+        citations = list(message.get("kb_citations") or [])
+        msg_uid = message["uid"]
+        session = pending.get("session") or self.persona_name()
+        domain = pending.get("domain") or "学科"
+        source_image = pending.get("image")
 
         def work():
-            attached = False
+            name = ""
             try:
                 prompt = (
                     "请根据下面的原始学科解答和聊天 AI 已经写好的用户可见版本，生成一份最终的解答图片排版稿。"
@@ -389,7 +394,7 @@ class ToolsMixin:
                 )
                 try:
                     formatted = self.subagent_call(
-                        "subject", f"answer-image:{pending.get('session') or self.persona_name()}", prompt,
+                        "subject", f"answer-image:{session}", prompt,
                         max_tokens=1400, temperature=0.1, timeout=180)
                 except Exception as sub_err:  # noqa: BLE001
                     self.log(f"ANSWER_IMAGE format fallback ({type(sub_err).__name__}): {sub_err}")
@@ -401,30 +406,35 @@ class ToolsMixin:
                 if self._epoch != epoch or not self.answer_images_on():
                     return
                 import answer_images
-                citations = message.get("kb_citations", [])
                 if citations:
                     formatted += "\n\n" + tr("引用技巧") + ": " + "; ".join(c["title"] + " ← " + " ← ".join(p["title"] for p in c.get("lineage", [])) for c in citations)
-                data = answer_images.render(formatted, pending.get("image"), title=f"{pending.get('domain') or '学科'}解答")
+                data = answer_images.render(formatted, source_image, title=f"{domain}解答")
                 if not data:
                     detail = answer_images.last_error() if hasattr(answer_images, "last_error") else ""
                     self.log(f"ANSWER_IMAGE renderer unavailable: {detail}" if detail else "ANSWER_IMAGE renderer unavailable")
                     return
-                name = self._save_chat_image(message["uid"] + "-answer", data)
-                if name and self._epoch == epoch:
-                    message["img"] = name
-                    message["answer_image"] = True
-                    attached = True
-                    self.save_chat()
-                    self._push()
+                name = self._save_chat_image(msg_uid + "-answer", data)
             except Exception as e:  # noqa: BLE001
                 self.log(f"ANSWER_IMAGE FAIL {type(e).__name__}: {e}")
             finally:
-                message.pop("_img_wait_until", None)
-                if not attached and message.get("hold") and message.get("text") == "[图片]" and not message.get("img"):
-                    try:
-                        self.messages.remove(message)
-                    except ValueError:
-                        pass
-                self._changed()
+                with self._lock:
+                    self._answer_image_results.append((message, epoch, name))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _answer_image_finish(self, message, epoch: int, name: str):
+        """主线程收尾解答图片：挂载图片、清理占位气泡并安全写盘/刷新 UI。"""
+        attached = False
+        message.pop("_img_wait_until", None)
+        if name and self._epoch == epoch and self.answer_images_on() and message in self.messages:
+            message["img"] = name
+            message["answer_image"] = True
+            attached = True
+            self.save_chat()
+            self._push()
+        if not attached and message.get("hold") and message.get("text") == "[图片]" and not message.get("img"):
+            try:
+                self.messages.remove(message)
+            except ValueError:
+                pass
+        self._changed()

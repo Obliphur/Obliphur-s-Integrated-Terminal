@@ -1,6 +1,8 @@
 package com.obliphur.oit.core
 
+import com.obliphur.oit.ai.Ai
 import com.obliphur.oit.ai.AiError
+import com.obliphur.oit.ai.Profile
 import com.obliphur.oit.ai.ToolProtocol
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,6 +63,7 @@ class ToolProtocolTest {
                     assertEquals("tool", result.getString("role"))
                     assertEquals("call_1", result.getString("tool_call_id"))
                     assertEquals("hidden", original.getString("reasoning_content"))
+                    assertEquals(false, body.getBoolean("parallel_tool_calls"))
                 }
                 "anthropic" -> {
                     assertEquals("call_1", result.getJSONArray("content").getJSONObject(0).getString("tool_use_id"))
@@ -70,6 +73,7 @@ class ToolProtocolTest {
                     assertEquals("oit_query", result.getJSONArray("parts").getJSONObject(0).getJSONObject("functionResponse").getString("name"))
                     assertEquals("call_1", result.getJSONArray("parts").getJSONObject(0).getJSONObject("functionResponse").getString("id"))
                     assertEquals("signed", original.getJSONArray("parts").getJSONObject(0).getString("thoughtSignature"))
+                    assertFalse("Gemini 不应发送 OpenAI 的 parallel_tool_calls 字段", body.has("parallel_tool_calls"))
                 }
             }
             val text = "[timer] [cut off][9] [burst:end]"
@@ -182,5 +186,145 @@ class ToolProtocolTest {
         assertEquals(0L, CommInteraction(burstUntil = 123L).settle(123L).burstUntil)
         assertTrue("USER_ADULT=UNKNOWN" in CommInteraction().note(0, false, userAdult = false))
         assertTrue("USER_ADULT=YES" in CommInteraction().note(0, false, userAdult = true))
+    }
+
+    @Test fun applyBodyPreservesThreadLocalImageAcrossToolRounds() {
+        for (protocol in listOf("openai", "anthropic", "gemini")) {
+            val query = call("oit_query", JSONObject().put("modules", JSONArray().put("timer")), protocol)
+            val body = JSONObject().put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", "system")))
+                .put("systemInstruction", JSONObject().put("parts", JSONArray()))
+            Ai.imageLocal.set(Ai.ImagePart("image/png", "AA=="))
+            try {
+                ToolProtocol.applyBody(body, protocol, listOf("user" to "看图", "assistant" to query, "user" to "{\"ok\":true}"), false)
+            } finally {
+                Ai.imageLocal.remove()
+            }
+            val arr = body.getJSONArray(if (protocol == "gemini") "contents" else "messages")
+            val userMsg = arr.getJSONObject(if (protocol == "openai") 1 else 0)
+            val content = userMsg.getJSONArray(if (protocol == "gemini") "parts" else "content")
+            when (protocol) {
+                "gemini" -> assertTrue(content.getJSONObject(0).has("inlineData"))
+                "anthropic" -> assertEquals("image", content.getJSONObject(0).getString("type"))
+                else -> assertEquals("image_url", content.getJSONObject(0).getString("type"))
+            }
+        }
+    }
+
+    @Test fun openAiReasoningModelsUseMaxCompletionTokens() {
+        for (model in listOf("o3-mini", "gpt-5", "openai/o4-mini")) {
+            val p = Profile(provider = "chatgpt", baseUrl = "https://api.openai.com/v1",
+                protocol = "openai", model = model, apiKey = "k", family = "chatgpt")
+            val body = Ai.buildBody(p, "sys", listOf("user" to "hi"), 2048, 0.8, true, false, false)
+            assertEquals(2048, body.getInt("max_completion_tokens"))
+            assertFalse(body.has("max_tokens"))
+            assertFalse(body.has("temperature"))
+        }
+    }
+
+    @Test fun streamPreservesThinkingSignaturesAndHandlesNullDeltas() {
+        val server = java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("127.0.0.1"))
+        val currentPayload = java.util.concurrent.atomic.AtomicReference("")
+        val worker = Thread {
+            while (!server.isClosed) {
+                val sock = try { server.accept() } catch (_: Exception) { break }
+                try {
+                    val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
+                    var contentLen = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.lowercase().startsWith("content-length:")) {
+                            contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLen > 0) {
+                        val buf = CharArray(contentLen)
+                        var read = 0
+                        while (read < contentLen) {
+                            val n = reader.read(buf, read, contentLen - read)
+                            if (n <= 0) break
+                            read += n
+                        }
+                    }
+                    val bodyBytes = currentPayload.get().toByteArray(Charsets.UTF_8)
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().use { out ->
+                        out.write(header.toByteArray(Charsets.UTF_8))
+                        out.write(bodyBytes)
+                        out.flush()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val base = "http://127.0.0.1:${server.localPort}"
+        try {
+            // 1. OpenAI SSE: null content/name/id, repeated id, reasoning_content, and parallel tool preview guard
+            currentPayload.set(listOf(
+                """data: {"choices":[{"delta":{"content":null,"reasoning_content":"深度","tool_calls":[{"index":0,"id":"call_1","function":{"name":"oit_query","arguments":"{\"modules\":"}}]},"finish_reason":null}]}""",
+                """data: {"choices":[{"delta":{"content":null,"reasoning_content":"思考","tool_calls":[{"index":0,"id":"call_1","function":{"name":null,"arguments":"[\"timer\"]}"}},{"index":1,"id":"call_2","function":{"name":"oit_reply","arguments":"{\"text\":\"不应预览\"}"}}]},"finish_reason":null}]}""",
+                """data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                """data: [DONE]"""
+            ).joinToString("\n") + "\n")
+            val preview = StringBuilder()
+            val pOpenAi = Profile(provider = "custom", baseUrl = base, protocol = "openai", model = "m", apiKey = "", family = "deepseek")
+            val oa = Ai.sendStream(pOpenAi, JSONObject().put("tools", JSONArray().put(1)), 5000, { preview.append(it) })
+            val oaMsg = oa.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+            assertEquals("", oaMsg.getString("content"))
+            assertEquals("深度思考", oaMsg.getString("reasoning_content"))
+            val tc0 = oaMsg.getJSONArray("tool_calls").getJSONObject(0)
+            assertEquals("call_1", tc0.getString("id"))
+            assertEquals("oit_query", tc0.getJSONObject("function").getString("name"))
+            assertEquals("", preview.toString())
+
+            // 2. Anthropic SSE: thinking_delta + signature_delta
+            currentPayload.set(listOf(
+                "event: message_start",
+                """data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}""",
+                "",
+                "event: content_block_start",
+                """data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}""",
+                "",
+                "event: content_block_delta",
+                """data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先想"}}""",
+                "",
+                "event: content_block_delta",
+                """data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_123"}}""",
+                "",
+                "event: content_block_start",
+                """data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_a","name":"oit_query","input":{}}}""",
+                "",
+                "event: content_block_delta",
+                """data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"modules\":[\"timer\"]}"}}""",
+                "",
+                "event: message_delta",
+                """data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}""",
+                "",
+                "event: message_stop",
+                """data: {"type":"message_stop"}""",
+                ""
+            ).joinToString("\n") + "\n")
+            val pAnth = Profile(provider = "custom", baseUrl = base, protocol = "anthropic", model = "m", apiKey = "", family = "claude")
+            val anth = Ai.sendStream(pAnth, JSONObject().put("tools", JSONArray().put(1)), 5000, {})
+            val thinkBlock = anth.getJSONArray("content").getJSONObject(0)
+            assertEquals("先想", thinkBlock.getString("thinking"))
+            assertEquals("sig_123", thinkBlock.getString("signature"))
+
+            // 3. Gemini SSE: thoughtSignature preserved on merged text + data: [DONE] ignored
+            currentPayload.set(listOf(
+                """data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"想"}]}}]}""",
+                """data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"完了","thoughtSignature":"tsig_9"}]}}]}""",
+                """data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"oit_reply","args":{"text":"好"}}}]},"finishReason":"STOP"}]}""",
+                """data: [DONE]"""
+            ).joinToString("\n") + "\n")
+            val pGem = Profile(provider = "custom", baseUrl = base, protocol = "gemini", model = "m", apiKey = "", family = "gemini")
+            val gem = Ai.sendStream(pGem, JSONObject().put("tools", JSONArray().put(1)), 5000, {})
+            assertEquals("tsig_9", gem.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("thoughtSignature"))
+        } finally {
+            runCatching { server.close() }
+            worker.join(1000)
+        }
     }
 }

@@ -219,7 +219,7 @@ class FlowMixin:
         body = (f"当前时间: {stamp(self.now())}\n\n对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n{persona}\n\n现有记忆卡:\n" + memory + "\n\n最近一段对话 (每条前面是发送时间):\n" + "\n".join(lines))
         upto = int(batch[-1].get("ts") or 0)
         pid = self.pid
-        profile = self.profile()
+        profile = self.profile(isolated=True)
         self._mem_busy = True
         started = time.monotonic()
         self.log(f"MEM start n={len(batch)}")
@@ -325,7 +325,7 @@ class FlowMixin:
         upto = max((int(m.get("ts") or 0) for m in recent), default=0)
         clear_snap = int(self.cfg.get("clear_ts") or 0)
         pid = self.pid
-        profile = self.profile()
+        profile = self.profile(isolated=True)
         self._dream_busy = True
         started = time.monotonic()
         self.log(f"DREAM start day={today} msgs={len(recent)}")
@@ -568,6 +568,21 @@ class FlowMixin:
         image = self._request_image
         self._request_image = None
         self._request_image_path = ""
+        if not image and kind in ("user", "retry") and hasattr(self, "chat_image_path"):
+            for m in reversed(self.messages):
+                if m.get("role") == "ai" and not m.get("hold") and "pending_reply" not in m:
+                    break
+                if m.get("role") == "me" and not m.get("no_reply") and int(m.get("ts") or 0) <= self._req_ts and m.get("img"):
+                    img_file = self.chat_image_path(m["img"])
+                    if img_file and os.path.isfile(img_file):
+                        try:
+                            if os.path.getsize(img_file) <= ai_assist.OCR_MAX_BYTES:
+                                with open(img_file, "rb") as f:
+                                    image = f.read()
+                        except OSError:
+                            pass
+                    if image:
+                        break
         self._active_image = image
         self._answer_image_pending = None
         self._kb_citations_pending = []
@@ -637,8 +652,26 @@ class FlowMixin:
                             "mental_health", f"{self.persona_name()}:{self.pid}", mental_task,
                             max_tokens=700, temperature=0.1, timeout=180)
                         if analysis:
-                            convo.append({"role": "user", "content": oit_text(
-                                "心理子代理内部分析（用户不可见；仅供你组织本轮回复，不能提及子代理或分析过程）:\n" + analysis)})
+                            mental_note = oit_text(
+                                "心理子代理内部分析（用户不可见；仅供你组织本轮回复，不能提及子代理或分析过程）:\n" + analysis)
+                            if convo and convo[-1].get("role") == "user":
+                                last_content = convo[-1].get("content")
+                                if isinstance(last_content, list):
+                                    parts = [dict(part) if isinstance(part, dict) else part for part in last_content]
+                                    merged = False
+                                    for idx in range(len(parts) - 1, -1, -1):
+                                        if isinstance(parts[idx], dict) and "text" in parts[idx]:
+                                            parts[idx]["text"] = str(parts[idx].get("text") or "") + "\n\n" + mental_note
+                                            merged = True
+                                            break
+                                    if not merged:
+                                        parts.append({"text": mental_note} if profile.get("protocol") == "gemini"
+                                                     else {"type": "text", "text": mental_note})
+                                    convo[-1] = dict(convo[-1], content=parts)
+                                else:
+                                    convo[-1] = dict(convo[-1], content=str(last_content or "") + "\n\n" + mental_note)
+                            else:
+                                convo.append({"role": "user", "content": mental_note})
                             self.log(f"MENTAL subagent ok reason={mental_reason} chars={len(analysis)}")
                     except Exception as e:  # noqa: BLE001
                         self.log(f"MENTAL subagent FAIL {type(e).__name__}")
@@ -690,7 +723,7 @@ class FlowMixin:
                 if kind in ("proactive", "net", "net_again") and is_refusal(reply) and not info_tags(reply):       # 主动发起的对话 / 搜索那次请求不能 [refuse to reply]: 再要求一次 (告白可以: 对方判断不合适就是不告白)
                     self.log(f"PRO {kind} 回了 [refuse to reply]: 不允许, 再要求一次")
                     convo = convo + [{"role": "assistant", "content": reply},
-                                     {"role": "user", "content": oit_text(NET_NO_REFUSE if kind == "net" else PRO_NO_REFUSE)}]
+                                     {"role": "user", "content": oit_text(NET_NO_REFUSE if kind in ("net", "net_again") else PRO_NO_REFUSE)}]
                     reply = ask(convo)
                     if unpack(reply) is not None and unpack(reply)["name"] not in ("", "oit_reply"):
                         retry_op, reply = self._tool_rounds(ask, convo, reply, kind, epoch)

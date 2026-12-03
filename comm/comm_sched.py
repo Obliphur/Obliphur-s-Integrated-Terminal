@@ -113,14 +113,44 @@ class SchedMixin:
         def work():
             reply, err = "", ""
             try:
-                reply = self.chat_fn(profile, system, msgs, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
-                                     timeout=CHAT_TIMEOUT, cache=True,
-                                     on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **think_kw)
+                from ai_assist.ai_tools import unpack
+
+                def ask_bg(convo):
+                    return self.chat_fn(profile, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
+                                        timeout=CHAT_TIMEOUT, cache=True,
+                                        on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **think_kw)
+
+                def resolve_bg_tools(convo, cur_reply):
+                    for _ in range(min(3, config.COMM_TOOL_ROUNDS)):
+                        data = unpack(cur_reply)
+                        if data is None or data["name"] in ("", "oit_reply"):
+                            return convo, cur_reply
+                        name, args = data["name"], data["arguments"]
+                        if name == "oit_memory_search":
+                            from comm.comm_memory import search_memory_archive
+                            result = search_memory_archive(
+                                self.dir, pid, st["messages"],
+                                query=str(args.get("query") or ""),
+                                date_from=str(args.get("date_from") or ""),
+                                date_to=str(args.get("date_to") or ""),
+                                limit=int(args.get("limit") or 8),
+                            )
+                        else:
+                            result = {"ok": False, "error": "后台主动消息仅支持直接通过 oit_reply 回复，当前不能调用此工具"}
+                        convo = convo + [{"role": "assistant", "content": cur_reply},
+                                         {"role": "user", "content": json.dumps(result, ensure_ascii=False)}]
+                        cur_reply = ask_bg(convo)
+                    return convo, cur_reply
+
+                convo = list(msgs)
+                reply = ask_bg(convo)
+                convo, reply = resolve_bg_tools(convo, reply)
                 if kind == "proactive" and is_refusal(reply) and not info_tags(reply):          # 主动发起的对话不能 [refuse to reply]: 再要求一次
                     self.log(f"PRO bg [{ctx['name']}] 回了 [refuse to reply]: 不允许, 再要求一次")
-                    reply = self.chat_fn(profile, system, msgs + [{"role": "assistant", "content": reply}, {"role": "user", "content": PRO_NO_REFUSE}],
-                                         max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE, timeout=CHAT_TIMEOUT, cache=True,
-                                         on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **think_kw)
+                    convo = convo + [{"role": "assistant", "content": reply},
+                                     {"role": "user", "content": oit_text(PRO_NO_REFUSE)}]
+                    reply = ask_bg(convo)
+                    convo, reply = resolve_bg_tools(convo, reply)
             except ai_assist.AIError as e:
                 err = e.message
             except Exception as e:      # noqa: BLE001

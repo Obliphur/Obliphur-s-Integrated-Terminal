@@ -45,6 +45,9 @@ _ADAPTIVE_RE = re.compile(r"claude[-_ ]?(opus|sonnet|haiku)[-_ ]?(\d+)(?:[-_.](\
 _ADAPTIVE_NAME_RE = re.compile(r"claude[-_ ]?(fable|mythos)", re.I)
 
 
+_OPENAI_REASONING_RE = re.compile(r"^(?:openai/)?(?:o[134]|gpt-5)(?:$|[-_.])", re.I)
+
+
 def default_profile(provider: str = "custom") -> dict:
     p = PROVIDERS.get(provider, PROVIDERS["custom"])
     fam = p.get("family") or (provider if provider in FAMILY_PROTOCOL else "other")
@@ -568,6 +571,12 @@ def adaptive_thinking(profile: dict) -> bool:
         return True
     m = _ADAPTIVE_RE.search(model)
     return bool(m) and (int(m.group(2)), int(m.group(3) or 0)) >= (4, 6)
+
+
+def is_openai_reasoning(profile: dict) -> bool:
+    """OpenAI o1/o3/o4/gpt-5 系列在 Chat Completions 下要求 max_completion_tokens 且不接受自定义 temperature."""
+    model = str(profile.get("model") or "").strip()
+    return bool(_OPENAI_REASONING_RE.match(model))
 
 
 def think_on_field(profile: dict) -> dict:

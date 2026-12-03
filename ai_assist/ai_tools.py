@@ -121,10 +121,11 @@ def apply_body(body, protocol, messages, search=False):
                 converted.append({"role": "tool", "tool_call_id": raw["tool_calls"][0]["id"], "content": content})
             pending = None
         elif protocol == "gemini":
-            parts = content if isinstance(content, list) else [{"text": content}]
+            parts = [dict(part) if isinstance(part, dict) else part for part in content] if isinstance(content, list) else [{"text": content}]
             converted.append({"role": "model" if m["role"] == "assistant" else "user", "parts": parts})
         else:
-            converted.append(dict(m, content=content))
+            copied = [dict(part) if isinstance(part, dict) else part for part in content] if isinstance(content, list) else content
+            converted.append(dict(m, content=copied))
     if pending:
         raise AIError("format", "工具调用缺少执行结果")
     if protocol == "gemini":
@@ -136,10 +137,12 @@ def apply_body(body, protocol, messages, search=False):
             last = converted[-1]
             if isinstance(last["content"], str):
                 last["content"] = [{"type": "text", "text": last["content"]}]
-            if last["content"]:
-                last["content"][-1]["cache_control"] = {"type": "ephemeral"}
+            elif isinstance(last["content"], list):
+                last["content"] = [dict(part) if isinstance(part, dict) else part for part in last["content"]]
+            if last["content"] and isinstance(last["content"][-1], dict):
+                last["content"][-1] = dict(last["content"][-1], cache_control={"type": "ephemeral"})
     body["tools"] = declarations(protocol, search)
-    if protocol in ("openai", "gemini"):
+    if protocol == "openai":
         body["parallel_tool_calls"] = False
     return body
 
@@ -228,28 +231,36 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
     from . import ai_http as http
     protocol = profile["protocol"]
     history = list(messages)
+    ep = http.endpoint(profile)
     for round_index in range(http.WEB_ROUNDS + 1):
-        use_cache = cache and http.endpoint(profile) not in http.CACHE_REJECT
-        use_think = think and http.endpoint(profile) not in http.THINK_ON_REJECT
-        use_stream = bool(on_delta and http.endpoint(profile) not in http.STREAM_REJECT)
+        use_cache = cache and ep not in http.CACHE_REJECT
+        use_think = think and max_tokens > http.THINK_BUDGET and ep not in http.THINK_ON_REJECT
+        use_stream = bool(on_delta and ep not in http.STREAM_REJECT)
+        last_dropped = ""
         for attempt in range(4):
             body = http._build_body(profile, system, history, max_tokens, temperature, use_cache, False, use_think)
             apply_body(body, protocol, history, web and round_index < http.WEB_ROUNDS)
             try:
                 data = http._send_stream(profile, body, timeout, opener, on_delta) if use_stream else http._send(profile, body, timeout, opener)
+                if last_dropped == "stream":
+                    http.STREAM_REJECT.add(ep)
+                elif last_dropped == "cache":
+                    http.CACHE_REJECT.add(ep)
+                elif last_dropped == "think":
+                    http.THINK_ON_REJECT.add(ep)
                 break
             except AIError as e:
                 if not (e.kind == "http" and e.message.startswith("服务商返回 400")):
                     raise
                 if use_stream:
                     use_stream = False
-                    http.STREAM_REJECT.add(http.endpoint(profile))
+                    last_dropped = "stream"
                 elif use_cache:
                     use_cache = False
-                    http.CACHE_REJECT.add(http.endpoint(profile))
+                    last_dropped = "cache"
                 elif use_think:
                     use_think = False
-                    http.THINK_ON_REJECT.add(http.endpoint(profile))
+                    last_dropped = "think"
                 else:
                     raise
         else:

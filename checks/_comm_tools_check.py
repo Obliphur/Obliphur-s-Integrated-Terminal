@@ -98,7 +98,7 @@ def transport_checks():
             assert history[-1]["parts"][0]["functionResponse"]["name"] == "oit_query"
             assert history[-1]["parts"][0]["functionResponse"]["id"] == "call_1"
             assert history[-2]["parts"][0]["thoughtSignature"] == "signed"
-            assert packets[0]["parallel_tool_calls"] is False
+            assert "parallel_tool_calls" not in packets[0]
         native = call("oit_reply", {"text": "[timer] [cut off][9] [burst:end]", "tension": [{"index": 1, "condition": "other", "gain": 4}]}, protocol)
         assert not comm.info_tags(native) and comm.cut_minutes(native) is None
         assert comm.clean_reply(native)[0] == "[timer] [cut off][9] [burst:end]"
@@ -825,9 +825,183 @@ def adult_state_checks():
     c.voice.close(); reloaded.flush(); reloaded.voice.close(); peer.flush(); peer.voice.close()
 
 
+def api_edge_case_checks():
+    """回归：流式思维签名、多模态深拷贝、400 不误拉黑、推理模型参数、CLI 隔离、图片重载、心理合并与后台工具。"""
+    import base64
+    import io
+
+    def profile(protocol):
+        base = {"anthropic": "https://api.anthropic.com", "gemini": "https://generativelanguage.googleapis.com"}.get(protocol, "https://api.openai.com/v1")
+        fam = {"anthropic": "claude", "gemini": "gemini"}.get(protocol, "chatgpt")
+        return {"protocol": protocol, "provider": fam, "family": fam, "base_url": base, "model": "test-model", "api_key": "k"}
+
+    # 1. OpenAI 推理模型使用 max_completion_tokens 且不发 temperature
+    for model in ("o3-mini", "gpt-5", "openai/o4-mini"):
+        p = {"protocol": "openai", "provider": "chatgpt", "family": "chatgpt",
+             "base_url": "https://api.openai.com/v1", "model": model, "api_key": "k"}
+        b = ai_http._build_body(p, "sys", [{"role": "user", "content": "hi"}], 2048, 0.8, True)
+        assert b.get("max_completion_tokens") == 2048 and "max_tokens" not in b and "temperature" not in b, (model, b)
+
+    # 2. Anthropic apply_body 多模态深拷贝，不污染原始 history
+    p_anth = profile("anthropic")
+    img_block = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}},
+                 {"type": "text", "text": "看图"}]
+    history = [{"role": "user", "content": img_block}]
+    b_cached = ai_http._build_body(p_anth, "sys", history, 2048, 0.8, True, False, False)
+    tools.apply_body(b_cached, "anthropic", history, False)
+    assert "cache_control" not in img_block[-1], "apply_body 不应原地修改 history 中的多模态 dict"
+    b_nocache = ai_http._build_body(p_anth, "sys", history, 2048, 0.8, False, False, False)
+    tools.apply_body(b_nocache, "anthropic", history, False)
+    assert "cache_control" not in b_nocache["messages"][-1]["content"][-1]
+
+    # 3. 无关 400 不得污染 STREAM_REJECT / CACHE_REJECT / THINK_ON_REJECT
+    p_bad = {"protocol": "openai", "provider": "custom", "family": "other",
+             "base_url": "https://example.invalid/v1", "model": "bad-400-test", "api_key": "k"}
+    ep = ai_http.endpoint(p_bad)
+    ai_http.STREAM_REJECT.discard(ep)
+    ai_http.CACHE_REJECT.discard(ep)
+    ai_http.THINK_ON_REJECT.discard(ep)
+    with patch.object(ai_http, "_send_stream", side_effect=ai_assist.AIError("http", "服务商返回 400: context length exceeded")), \
+            patch.object(ai_http, "_send", side_effect=ai_assist.AIError("http", "服务商返回 400: context length exceeded")):
+        try:
+            ai_assist.chat_messages(p_bad, "sys", [{"role": "user", "content": "hi"}],
+                                    max_tokens=2048, cache=True, think=True, tools=True, on_delta=lambda _t: None)
+            raise AssertionError("应抛出 400 错误")
+        except ai_assist.AIError as exc:
+            assert exc.kind == "http"
+    assert ep not in ai_http.STREAM_REJECT and ep not in ai_http.CACHE_REJECT and ep not in ai_http.THINK_ON_REJECT
+
+    # 4. 流式响应保留 Anthropic thinking/signature、DeepSeek reasoning_content、Gemini thoughtSignature
+    class _FakeResp(io.BytesIO):
+        def __init__(self, payload: bytes):
+            super().__init__(payload)
+            self.headers = {"Content-Type": "text/event-stream"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    anth_sse = "\n".join([
+        'event: message_start',
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}',
+        '',
+        'event: content_block_start',
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}',
+        '',
+        'event: content_block_delta',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先想"}}',
+        '',
+        'event: content_block_delta',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_123"}}',
+        '',
+        'event: content_block_start',
+        'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_a","name":"oit_query","input":{}}}',
+        '',
+        'event: content_block_delta',
+        'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"modules\\":[\\"timer\\"]}"}}',
+        '',
+        'event: message_delta',
+        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}',
+        '',
+        'event: message_stop',
+        'data: {"type":"message_stop"}',
+        '',
+    ]).encode("utf-8")
+    anth_data = ai_http._send_stream(p_anth, {"model": "m", "tools": [1]}, 10, lambda req, timeout=None: _FakeResp(anth_sse), lambda _t: None)
+    assert anth_data["content"][0]["thinking"] == "先想" and anth_data["content"][0]["signature"] == "sig_123", anth_data
+
+    ds_sse = "\n".join([
+        'data: {"choices":[{"delta":{"reasoning_content":"深度"},"finish_reason":null}]}',
+        'data: {"choices":[{"delta":{"reasoning_content":"思考","tool_calls":[{"index":0,"id":"c1","function":{"name":"oit_query","arguments":"{\\"modules\\":[\\"timer\\"]}"}}]},"finish_reason":null}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+        'data: [DONE]',
+    ]).encode("utf-8")
+    ds_data = ai_http._send_stream(profile("openai"), {"model": "m", "tools": [1]}, 10, lambda req, timeout=None: _FakeResp(ds_sse), lambda _t: None)
+    assert ds_data["choices"][0]["message"]["reasoning_content"] == "深度思考", ds_data
+
+    gem_sse = "\n".join([
+        'data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"想"}]}}]}',
+        'data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"完了","thoughtSignature":"tsig_9"}]}}]}',
+        'data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"oit_reply","args":{"text":"好"}}}]},"finishReason":"STOP"}]}',
+        'data: [DONE]',
+    ]).encode("utf-8")
+    gem_data = ai_http._send_stream(profile("gemini"), {"tools": [1]}, 10, lambda req, timeout=None: _FakeResp(gem_sse), lambda _t: None)
+    assert gem_data["candidates"][0]["content"]["parts"][0]["thoughtSignature"] == "tsig_9", gem_data
+
+    # 5. CLI isolated=True 不绑定主会话；心理子代理合并用户消息；图片重试回读；后台主动工具闭环
+    root = Path(tempstore.mkdtemp("misc", prefix="comm-api-edge-"))
+    (root / "personas").mkdir()
+    (root / "personas" / "A.txt").write_text("你是A。\n", encoding="utf-8")
+    (root / "personas" / "B.txt").write_text("你是B。\n12:00-13:00:空闲\n空闲发起谈话概率:100%\n", encoding="utf-8")
+    captured = []
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/n6sAAAAASUVORK5CYII=")
+
+    def fake_chat(prof, system, messages, **kwargs):
+        captured.append((prof, system, messages, kwargs))
+        if len(captured) == 1:
+            raise ai_assist.AIError("network", "临时断网")
+        return tools.pack("收到了", "oit_reply", {"text": "收到了"})
+
+    c = comm.Comm(str(root / "data"), str(root / "personas"),
+                  now=lambda: datetime(2026, 6, 1, 10, 0), chat_fn=fake_chat)
+    c.ai.set_profile("claude", api_key="k")
+    c.ai.provider = "claude"
+    c.set_persona("A.txt")
+    c.ai.assign_config("A.txt", "claude")
+    c.ai.assign_config("B.txt", "claude")
+    # CLI profile isolation check
+    with patch.object(ai_assist, "is_cli_profile", return_value=True):
+        assert "_session_store" in c.profile("A.txt")
+        assert "_session_store" not in c.profile("A.txt", isolated=True)
+    # Image reload on retry + mental_health merges into last user message (no consecutive user turns)
+    with patch.object(c, "subagent_call", return_value="情绪有些低落"):
+        assert c.send("我好累好难受不想活了", image=png) == ""
+        deadline = time.monotonic() + 3.0
+        while c.busy and time.monotonic() < deadline:
+            c.tick(); time.sleep(0.02)
+        c.tick()
+        assert c.error and c._request_image is None
+        c._request("retry")
+        deadline = time.monotonic() + 3.0
+        while c.busy and time.monotonic() < deadline:
+            c.tick(); time.sleep(0.02)
+        c.tick()
+    assert len(captured) >= 2
+    for _prof, _sys, msgs, _kw in captured[:2]:
+        roles = [m["role"] for m in msgs]
+        assert all(roles[i] != roles[i + 1] for i in range(len(roles) - 1)), f"不应出现连续相同角色: {roles}"
+        last_content = msgs[-1]["content"]
+        assert isinstance(last_content, list) and any(p.get("type") == "image" for p in last_content), "重试后图片应从磁盘回读"
+        assert any("心理子代理内部分析" in str(p.get("text", "")) for p in last_content), "心理分析应合并到末尾用户消息"
+
+    # Background proactive tool call should get a tool result and complete with oit_reply
+    bg_calls = []
+    def bg_fake(prof, system, messages, **kwargs):
+        bg_calls.append(messages)
+        if len(bg_calls) == 1:
+            return tools.pack("", "oit_query", {"modules": ["timer"]},
+                              wire={"role": "assistant", "content": [{"type": "tool_use", "id": "bg1", "name": "oit_query", "input": {"modules": ["timer"]}}]})
+        return tools.pack("午安呀", "oit_reply", {"text": "午安呀"})
+
+    c.chat_fn = bg_fake
+    pid_b = comm.pid_of("B.txt")
+    entries, probs, rt = c._info_of("B.txt")
+    ctx = {"pid": pid_b, "name": "B.txt", "st": c._state_of(pid_b), "entries": entries, "rt": rt,
+           "segs": [(e["kind"], e["start"]) for e in entries if e["kind"]], "probs": probs}
+    c._bg_request(ctx, "proactive", "[系统] 主动打招呼")
+    deadline = time.monotonic() + 3.0
+    while c._bg_busy and time.monotonic() < deadline:
+        c.tick(); time.sleep(0.02)
+    c.tick()
+    assert len(bg_calls) == 2, f"后台主动消息调工具后应继续完成 oit_reply: {len(bg_calls)}"
+    assert any(m.get("text") == "午安呀" for m in c._state_of(ctx["pid"])["messages"])
+    c.flush(); c.voice.close()
+
+
 if __name__ == "__main__":
     tempstore.session("comm-tools-check")
     transport_checks()
+    api_edge_case_checks()
     silence_checks()
     state_checks()
     request_attachment_checks()

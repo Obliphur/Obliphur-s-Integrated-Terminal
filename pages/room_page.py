@@ -2386,7 +2386,7 @@ class RoomPage(tk.Frame):
         if not self.comm or actor_id in self._busy_actors or self._active_actor_id:
             return False
         try:
-            profile = self.comm.profile()
+            profile = self.comm.profile(actor_id, isolated=True)
             ai_assist.check_profile(profile)
         except Exception:
             if trigger_reason == "user":

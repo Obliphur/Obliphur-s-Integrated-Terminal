@@ -38,7 +38,8 @@ from .ai_key import (
 )
 from .ai_config import (
     AIConfig, _ADAPTIVE_NAME_RE, _ADAPTIVE_RE, _CONFIGS, adaptive_thinking, cache_key, cache_plan,
-    check_profile, cli_subscription_enabled, default_profile, family_of, is_deepseek, shared_config, think_on_field
+    check_profile, cli_subscription_enabled, default_profile, family_of, is_deepseek, is_openai_reasoning,
+    shared_config, think_on_field
 )
 from .ai_http import (
     MODEL_CACHE, _DIRECT, _Fresh, _NoRedirect, _OPENER, _THINK_BLOCK_RE, _THINK_CLOSE_RE, _THINK_OPEN_RE,

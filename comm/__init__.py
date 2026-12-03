@@ -190,6 +190,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._relationship_clothing_pending = set()
         self._relationship_clothing_results = []
         self._relationship_results = []
+        self._answer_image_results = []
+        self._subagent_dirty = False
         self._reply_events = []
         self._reply_batch = None
         self._reply_rewrite = False
@@ -444,14 +446,19 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             pass
 
     # ---- AI 配置 (每个 AI 各用一份; 规则页的 AI 建议用默认的那份) ----
-    def profile(self, persona: str = None) -> dict:
-        """这个人设现在用的 API 配置的接口参数."""
+    def profile(self, persona: str = None, *, isolated: bool = False) -> dict:
+        """这个人设现在用的 API 配置的接口参数. isolated=True 时不绑定主聊天 CLI 会话，避免内部系统任务串台."""
         persona = persona or self.persona_name()
         cid = self.ai.config_for(persona)
         prof = self.ai.profile(cid)
-        if ai_assist.is_cli_profile(prof):
+        if not isolated and ai_assist.is_cli_profile(prof):
             # 会话存档跟着聊天对象走；OIT 仍只显示自己的干净消息记录。
-            sessions = self.cfg.setdefault("cli_sessions", {})
+            target_pid = pid_of(persona) if persona else self.pid
+            if target_pid and target_pid != self.pid:
+                st = self._state_of(target_pid)
+                sessions = st.setdefault("cli_sessions", {})
+            else:
+                sessions = self.cfg.setdefault("cli_sessions", {})
             prof["_session_store"] = sessions
             prof["_session_key"] = f"{persona}:{cid}"
         return prof
@@ -508,16 +515,26 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         """标准化短期子代理：每个人设/会话只保留最近五轮，不发送聊天历史。"""
         session = str(session or "default").strip()[:80] or "default"
         role = str(role or "").strip()
-        agents = self.cfg.setdefault("subagents", {})
-        sessions = agents.setdefault(role, {})
-        history = sessions.get(session, []) if isinstance(sessions, dict) else []
+        with self._lock:
+            agents = self.cfg.setdefault("subagents", {})
+            sessions = agents.setdefault(role, {})
+            history = list(sessions.get(session, [])) if isinstance(sessions, dict) else []
         profile_role = "review" if role == "music_review" else role
         profile = self.ai.task_profile(profile_role, fallback=self.ai.config_for(self.persona_name()))
         result = ai_assist.subagent_invoke(profile, role, task, history, image=image,
                                            max_tokens=max_tokens, temperature=temperature,
                                            timeout=timeout, cache=False, chat=self.chat_fn)
-        sessions[session] = ai_assist.subagent_record(history, task, result)
-        self.save_chat()
+        updated = ai_assist.subagent_record(history, task, result)
+        with self._lock:
+            agents = self.cfg.setdefault("subagents", {})
+            sessions = agents.setdefault(role, {})
+            if isinstance(sessions, dict):
+                sessions[session] = updated
+            self._subagent_dirty = True
+        if threading.current_thread() is threading.main_thread():
+            with self._lock:
+                self._subagent_dirty = False
+            self.save_chat()
         return result
 
     def _write_loop(self):
@@ -2288,8 +2305,14 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             self._dream_finish(*res)
         with self._lock:
             assessments, self._relationship_results = self._relationship_results, []
+            answer_images, self._answer_image_results = self._answer_image_results, []
+            subagent_dirty, self._subagent_dirty = self._subagent_dirty, False
         for assessment in assessments:
             self._relationship_finish(*assessment)
+        for item in answer_images:
+            self._answer_image_finish(*item)
+        if subagent_dirty:
+            self.save_chat()
         self._release_held()
         self._music_tick()
         self._joint_tick(self.now())

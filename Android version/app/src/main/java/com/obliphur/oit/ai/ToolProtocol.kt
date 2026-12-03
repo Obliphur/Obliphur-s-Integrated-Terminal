@@ -82,8 +82,24 @@ object ToolProtocol {
     fun applyBody(body: JSONObject, protocol: String, messages: List<Pair<String, String>>, search: Boolean): JSONObject {
         val converted = JSONArray()
         var pending: JSONObject? = null
+        val img = Ai.imageLocal.get()
+        var imgIndex = -1
+        if (img != null) {
+            var scanPending = false
+            for ((idx, pair) in messages.withIndex()) {
+                val (role, raw) = pair
+                if (role == "assistant" && unpack(raw)?.optJSONObject("wire") != null) {
+                    scanPending = true
+                } else if (scanPending && role == "user") {
+                    scanPending = false
+                } else if (role == "user") {
+                    imgIndex = idx
+                }
+            }
+        }
         if (protocol == "openai") converted.put(body.getJSONArray("messages").getJSONObject(0))
-        for ((role, raw) in messages) {
+        for ((idx, pair) in messages.withIndex()) {
+            val (role, raw) = pair
             val envelope = if (role == "assistant") unpack(raw) else null
             val wire = envelope?.optJSONObject("wire")
             if (wire != null) { converted.put(wire); pending = envelope; continue }
@@ -107,6 +123,9 @@ object ToolProtocol {
                     else -> JSONObject().put("role", "tool").put("tool_call_id", original.getJSONArray("tool_calls").getJSONObject(0).getString("id")).put("content", content)
                 })
                 pending = null
+            } else if (img != null && idx == imgIndex && role == "user") {
+                val parts = Ai.imageContent(protocol, img, content)
+                converted.put(if (protocol == "gemini") JSONObject().put("role", "user").put("parts", parts) else JSONObject().put("role", "user").put("content", parts))
             } else converted.put(if (protocol == "gemini") JSONObject().put("role", if (role == "assistant") "model" else "user").put("parts", JSONArray().put(JSONObject().put("text", content))) else JSONObject().put("role", role).put("content", content))
         }
         if (pending != null) throw AiError("format", "工具调用缺少执行结果")
@@ -119,7 +138,7 @@ object ToolProtocol {
             if (blocks.length() > 0) blocks.getJSONObject(blocks.length() - 1).put("cache_control", JSONObject().put("type", "ephemeral"))
         }
         body.put("tools", declarations(protocol, search))
-        if (protocol == "openai" || protocol == "gemini") body.put("parallel_tool_calls", false)
+        if (protocol == "openai") body.put("parallel_tool_calls", false)
         return body
     }
 
@@ -211,19 +230,27 @@ object ToolProtocol {
     fun chat(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double, timeoutMs: Int,
              cache: Boolean, onUsage: ((Long, Long) -> Unit)?, think: Boolean, web: Boolean, onDelta: ((String) -> Unit)? = null): String {
         var history = messages
+        val ep = Ai.endpoint(p)
         for (round in 0..Ai.WEB_ROUNDS) {
-            var useCache = cache && Ai.endpoint(p) !in Ai.CACHE_REJECT
-            var useThink = think && Ai.endpoint(p) !in Ai.THINK_ON_REJECT
-            var useStream = onDelta != null && Ai.endpoint(p) !in Ai.STREAM_REJECT
+            var useCache = cache && ep !in Ai.CACHE_REJECT
+            var useThink = think && maxTokens > Ai.THINK_BUDGET && ep !in Ai.THINK_ON_REJECT
+            var useStream = onDelta != null && ep !in Ai.STREAM_REJECT
+            var lastDropped = ""
             var response: JSONObject? = null
             for (attempt in 0..3) {
                 val body = applyBody(Ai.buildBody(p, system, history, maxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS)
-                try { response = if (useStream) Ai.sendStream(p, body, timeoutMs, onDelta!!) else Ai.send(p, body, timeoutMs); break }
+                try {
+                    response = if (useStream) Ai.sendStream(p, body, timeoutMs, onDelta!!) else Ai.send(p, body, timeoutMs)
+                    if (lastDropped == "stream") Ai.STREAM_REJECT.add(ep)
+                    else if (lastDropped == "cache") Ai.CACHE_REJECT.add(ep)
+                    else if (lastDropped == "think") Ai.THINK_ON_REJECT.add(ep)
+                    break
+                }
                 catch (e: AiError) {
                     if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
-                    if (useStream) { useStream = false; Ai.STREAM_REJECT.add(Ai.endpoint(p)) }
-                    else if (useCache) { useCache = false; Ai.CACHE_REJECT.add(Ai.endpoint(p)) }
-                    else if (useThink) { useThink = false; Ai.THINK_ON_REJECT.add(Ai.endpoint(p)) }
+                    if (useStream) { useStream = false; lastDropped = "stream" }
+                    else if (useCache) { useCache = false; lastDropped = "cache" }
+                    else if (useThink) { useThink = false; lastDropped = "think" }
                     else throw e
                 }
             }
