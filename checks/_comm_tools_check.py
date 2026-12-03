@@ -1009,6 +1009,39 @@ def api_edge_case_checks():
     assert c._check_wait() is False and not wait_msg.get("chased")
     c.flush(); c.voice.close()
 
+    # 6. 流式 upstream 错误保留真实原因并脱敏 Key；未吐正文前自动非流式重试一次且不拉黑 STREAM_REJECT
+    err_sse = 'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded key-secret-999"}}\n\n'.encode("utf-8")
+    p_err = dict(profile("anthropic"), api_key="key-secret-999")
+    try:
+        ai_http._send_stream(p_err, {"model": "m", "tools": [1]}, 10, lambda req, timeout=None: _FakeResp(err_sse), lambda _t: None)
+        raise AssertionError("应抛出 upstream 错误")
+    except ai_assist.AIError as exc:
+        assert exc.kind == "upstream"
+        assert "overloaded_error" in exc.message and "Overloaded" in exc.message and "key-secret-999" not in exc.message, exc.message
+
+    ep_retry = ai_http.endpoint(p_anth)
+    ai_http.STREAM_REJECT.discard(ep_retry)
+    send_ok = {"content": [{"type": "tool_use", "id": "call_ok", "name": "oit_reply", "input": {"text": "重试成功"}}]}
+    with patch.object(ai_http, "_send_stream", side_effect=ai_assist.AIError("upstream", "服务商在流式响应中返回错误: overloaded_error")), \
+            patch.object(ai_http, "_send", return_value=send_ok) as mock_send:
+        res_retry = ai_assist.chat_messages(p_anth, "sys", [{"role": "user", "content": "hi"}],
+                                            max_tokens=2048, cache=False, think=False, tools=True, on_delta=lambda _t: None)
+        assert tools.text_of(res_retry) == "重试成功" and mock_send.call_count == 1
+    assert ep_retry not in ai_http.STREAM_REJECT, "upstream 瞬时错误重试不应拉黑 STREAM_REJECT"
+
+    def stream_after_delta(_prof, _body, _to, _op, delta_cb, **_kw):
+        delta_cb("前半句")
+        raise ai_assist.AIError("upstream", "服务商在流式响应中返回错误: overloaded_error")
+
+    with patch.object(ai_http, "_send_stream", side_effect=stream_after_delta), \
+            patch.object(ai_http, "_send", side_effect=AssertionError("已吐出正文后不应重试")):
+        try:
+            ai_assist.chat_messages(p_anth, "sys", [{"role": "user", "content": "hi"}],
+                                    max_tokens=2048, cache=False, think=False, tools=True, on_delta=lambda _t: None)
+            raise AssertionError("已吐出正文后遇 upstream 应直接报错")
+        except ai_assist.AIError as exc:
+            assert exc.kind == "upstream"
+
 
 if __name__ == "__main__":
     tempstore.session("comm-tools-check")

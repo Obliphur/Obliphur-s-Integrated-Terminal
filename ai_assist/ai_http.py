@@ -7,6 +7,7 @@ import os
 import random
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.parse
@@ -337,15 +338,29 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     body = _build_body(profile, system, messages, max_tokens, temperature, cache, think_off, think_on)
     stream = bool(on_delta and ep not in STREAM_REJECT)
     last_dropped = ""
+    upstream_retried = False
     while True:
+        emitted = [False]
+        if stream and on_delta:
+            def delta_hook(text):
+                if text:
+                    emitted[0] = True
+                on_delta(text)
+        else:
+            delta_hook = on_delta
         try:
-            data = _send_stream(profile, body, timeout, opener, on_delta) if stream else _send(profile, body, timeout, opener)
+            data = _send_stream(profile, body, timeout, opener, delta_hook) if stream else _send(profile, body, timeout, opener)
             if last_dropped == "stream":
                 STREAM_REJECT.add(ep)
             elif last_dropped == "cache":
                 CACHE_REJECT.add(ep)
             break
         except AIError as e:
+            if stream and e.kind == "upstream" and not emitted[0] and not upstream_retried:
+                upstream_retried = True
+                stream = False
+                time.sleep(min(1.5, max(0.0, float(timeout) / 30.0)))
+                continue
             if e.kind != "http" or not e.message.startswith("服务商返回 400"):
                 raise
             if stream:
@@ -460,6 +475,25 @@ def _partial_json_text(raw: str, sent: str) -> str:
     return text[len(sent):] if text.startswith(sent) else ""
 
 
+def _stream_error_detail(obj: dict, key: str) -> str:
+    """提取流式 SSE error 载荷里的真实错误类型与说明，并抹掉可能回显的 Key。"""
+    err = obj.get("error") if isinstance(obj, dict) else None
+    detail = ""
+    if isinstance(err, dict):
+        etype = str(err.get("type") or err.get("code") or "").strip()
+        emsg = str(err.get("message") or "").strip()
+        if etype and emsg:
+            detail = f"{etype}: {emsg}"
+        else:
+            detail = emsg or etype or str(err)
+    elif err:
+        detail = str(err).strip()
+    elif isinstance(obj, dict) and obj.get("message"):
+        detail = str(obj.get("message")).strip()
+    detail = redact(detail, key)[:240]
+    return "服务商在流式响应中返回错误" + (f": {detail}" if detail else "")
+
+
 def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, url: str = None) -> dict:
     """接收 SSE 并重建为原协议完整响应；只把正式回复正文增量交给预览回调."""
     check_profile(profile)
@@ -509,6 +543,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             emit(visible[len(plain_sent):])
             plain_sent = visible
     try:
+        deadline = time.monotonic() + max(5.0, float(timeout))
         with _open_url(req, timeout, opener) as resp:
             content_type = str(getattr(resp, "headers", {}).get("Content-Type", "")).split(";", 1)[0].strip().lower()
             if content_type == "application/json" or content_type.endswith("+json"):
@@ -528,6 +563,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                 tools = {}
                 first_tool_index = None
                 for line in resp:
+                    if time.monotonic() > deadline:
+                        raise AIError("network", "流式响应超时，回复尚未完成")
                     line = line.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
                         continue
@@ -540,7 +577,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     except ValueError:
                         raise AIError("format", "服务商返回了无效的流式数据")
                     if chunk.get("error"):
-                        raise AIError("upstream", "服务商在流式响应中返回错误")
+                        raise AIError("upstream", _stream_error_detail(chunk, key))
                     if isinstance(chunk.get("usage"), dict):
                         usage = chunk["usage"]
                     choices = chunk.get("choices") or []
@@ -601,7 +638,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                         raise AIError("format", "服务商返回了无效的流式数据")
                     kind = obj.get("type") or event_name
                     if kind == "error":
-                        raise AIError("upstream", "服务商在流式响应中返回错误")
+                        raise AIError("upstream", _stream_error_detail(obj, key))
                     if kind == "message_stop":
                         complete = True
                     if kind == "message_start":
@@ -639,6 +676,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                         stop_reason = delta.get("stop_reason") or stop_reason
                         usage.update(obj.get("usage") or {})
                 for line in resp:
+                    if time.monotonic() > deadline:
+                        raise AIError("network", "流式响应超时，回复尚未完成")
                     line = line.decode("utf-8", "replace").rstrip("\r\n")
                     if line.startswith("event:"):
                         event_name = line[6:].strip()
@@ -665,6 +704,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             candidates, usage = {}, None
             first_function_call_seen = False
             for line in resp:
+                if time.monotonic() > deadline:
+                    raise AIError("network", "流式响应超时，回复尚未完成")
                 line = line.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -675,7 +716,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                 except ValueError:
                     raise AIError("format", "服务商返回了无效的流式数据")
                 if chunk.get("error"):
-                    raise AIError("upstream", "服务商在流式响应中返回错误")
+                    raise AIError("upstream", _stream_error_detail(chunk, key))
                 for cand in chunk.get("candidates") or []:
                     index = cand.get("index", 0)
                     saved = candidates.setdefault(index, {"content": {"role": "model", "parts": []}})

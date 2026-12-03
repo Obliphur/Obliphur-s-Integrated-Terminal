@@ -231,17 +231,27 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
     from . import ai_http as http
     protocol = profile["protocol"]
     history = list(messages)
+    import time
     ep = http.endpoint(profile)
     for round_index in range(http.WEB_ROUNDS + 1):
         use_cache = cache and ep not in http.CACHE_REJECT
         use_think = think and max_tokens > http.THINK_BUDGET and ep not in http.THINK_ON_REJECT
         use_stream = bool(on_delta and ep not in http.STREAM_REJECT)
         last_dropped = ""
-        for attempt in range(4):
+        upstream_retried = False
+        for attempt in range(5):
+            emitted = [False]
+            if use_stream and on_delta:
+                def delta_hook(text):
+                    if text:
+                        emitted[0] = True
+                    on_delta(text)
+            else:
+                delta_hook = on_delta
             body = http._build_body(profile, system, history, max_tokens, temperature, use_cache, False, use_think)
             apply_body(body, protocol, history, web and round_index < http.WEB_ROUNDS)
             try:
-                data = http._send_stream(profile, body, timeout, opener, on_delta) if use_stream else http._send(profile, body, timeout, opener)
+                data = http._send_stream(profile, body, timeout, opener, delta_hook) if use_stream else http._send(profile, body, timeout, opener)
                 if last_dropped == "stream":
                     http.STREAM_REJECT.add(ep)
                 elif last_dropped == "cache":
@@ -250,6 +260,11 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                     http.THINK_ON_REJECT.add(ep)
                 break
             except AIError as e:
+                if use_stream and e.kind == "upstream" and not emitted[0] and not upstream_retried:
+                    upstream_retried = True
+                    use_stream = False
+                    time.sleep(min(1.5, max(0.0, float(timeout) / 30.0)))
+                    continue
                 if not (e.kind == "http" and e.message.startswith("服务商返回 400")):
                     raise
                 if use_stream:

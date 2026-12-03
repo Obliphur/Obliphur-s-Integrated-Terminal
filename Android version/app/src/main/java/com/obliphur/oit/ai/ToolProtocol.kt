@@ -236,17 +236,31 @@ object ToolProtocol {
             var useThink = think && maxTokens > Ai.THINK_BUDGET && ep !in Ai.THINK_ON_REJECT
             var useStream = onDelta != null && ep !in Ai.STREAM_REJECT
             var lastDropped = ""
+            var upstreamRetried = false
             var response: JSONObject? = null
-            for (attempt in 0..3) {
+            for (attempt in 0..4) {
+                var emitted = false
+                val deltaHook: ((String) -> Unit)? = if (useStream && onDelta != null) {
+                    { text ->
+                        if (text.isNotEmpty()) emitted = true
+                        onDelta(text)
+                    }
+                } else onDelta
                 val body = applyBody(Ai.buildBody(p, system, history, maxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS)
                 try {
-                    response = if (useStream) Ai.sendStream(p, body, timeoutMs, onDelta!!) else Ai.send(p, body, timeoutMs)
+                    response = if (useStream) Ai.sendStream(p, body, timeoutMs, deltaHook!!) else Ai.send(p, body, timeoutMs)
                     if (lastDropped == "stream") Ai.STREAM_REJECT.add(ep)
                     else if (lastDropped == "cache") Ai.CACHE_REJECT.add(ep)
                     else if (lastDropped == "think") Ai.THINK_ON_REJECT.add(ep)
                     break
                 }
                 catch (e: AiError) {
+                    if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
+                        upstreamRetried = true
+                        useStream = false
+                        Thread.sleep(minOf(1500L, maxOf(0L, timeoutMs.toLong() / 30L)))
+                        continue
+                    }
                     if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
                     if (useStream) { useStream = false; lastDropped = "stream" }
                     else if (useCache) { useCache = false; lastDropped = "cache" }

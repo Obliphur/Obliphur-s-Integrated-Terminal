@@ -322,6 +322,20 @@ class ToolProtocolTest {
             val pGem = Profile(provider = "custom", baseUrl = base, protocol = "gemini", model = "m", apiKey = "", family = "gemini")
             val gem = Ai.sendStream(pGem, JSONObject().put("tools", JSONArray().put(1)), 5000, {})
             assertEquals("tsig_9", gem.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("thoughtSignature"))
+
+            // 4. Anthropic SSE error event preserves upstream error type & message
+            currentPayload.set(listOf(
+                "event: error",
+                """data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}""",
+                ""
+            ).joinToString("\n") + "\n")
+            try {
+                Ai.sendStream(pAnth, JSONObject().put("tools", JSONArray().put(1)), 5000, {})
+                fail("应抛出 upstream 错误")
+            } catch (e: AiError) {
+                assertEquals("upstream", e.kind)
+                assertTrue(e.message!!.contains("overloaded_error") && e.message!!.contains("Overloaded"))
+            }
         } finally {
             runCatching { server.close() }
             worker.join(1000)

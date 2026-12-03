@@ -489,6 +489,27 @@ object Ai {
         return if (value.startsWith(sent)) value.substring(sent.length) else ""
     }
 
+    private fun streamErrorDetail(obj: JSONObject, key: String): String {
+        val err = obj.opt("error")
+        var detail = when (err) {
+            is JSONObject -> {
+                val etype = (if (!err.isNull("type")) err.optString("type") else "")
+                    .ifBlank { if (!err.isNull("code")) err.optString("code") else "" }.trim()
+                val emsg = (if (!err.isNull("message")) err.optString("message") else "").trim()
+                when {
+                    etype.isNotEmpty() && emsg.isNotEmpty() -> "$etype: $emsg"
+                    emsg.isNotEmpty() -> emsg
+                    etype.isNotEmpty() -> etype
+                    else -> err.toString()
+                }
+            }
+            null, JSONObject.NULL -> if (!obj.isNull("message")) obj.optString("message").trim() else ""
+            else -> err.toString().trim()
+        }
+        detail = redact(detail, key).take(240)
+        return "服务商在流式响应中返回错误" + if (detail.isNotEmpty()) ": $detail" else ""
+    }
+
     /** SSE 流结束后重建成现有解析器使用的完整响应对象。 */
     internal fun sendStream(p: Profile, body: JSONObject, timeoutMs: Int, onDelta: (String) -> Unit, url: String? = null): JSONObject {
         checkProfile(p)
@@ -553,6 +574,7 @@ object Ai {
                     .getOrElse { throw AiError("format", "服务商返回了无效的 JSON 响应") }
             }
             val reader = source!!.bufferedReader(Charsets.UTF_8)
+            val deadline = System.currentTimeMillis() + maxOf(5_000L, timeoutMs.toLong())
             if (p.protocol == "openai") {
                 val message = JSONObject().put("role", "assistant").put("content", "")
                 val reasoning = StringBuilder()
@@ -562,11 +584,12 @@ object Ai {
                 var complete = false
                 var firstToolIndex: Int? = null
                 reader.useLines { lines -> lines.forEach { line ->
+                    if (System.currentTimeMillis() > deadline) throw AiError("network", "流式响应超时，回复尚未完成")
                     if (!line.startsWith("data:")) return@forEach
                     val raw = line.substringAfter("data:").trim()
                     if (raw == "[DONE]") { complete = true; return@forEach }
                     val chunk = runCatching { JSONObject(raw) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
-                    if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
+                    if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", streamErrorDetail(chunk, key))
                     chunk.optJSONObject("usage")?.let { usage = it }
                     val choice = chunk.optJSONArray("choices")?.optJSONObject(0) ?: return@forEach
                     val delta = choice.optJSONObject("delta") ?: JSONObject()
@@ -627,7 +650,7 @@ object Ai {
                     if (data.isEmpty()) return
                     val obj = runCatching { JSONObject(data.joinToString("\n")) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
                     when (obj.optString("type", event)) {
-                        "error" -> throw AiError("upstream", "服务商在流式响应中返回错误")
+                        "error" -> throw AiError("upstream", streamErrorDetail(obj, key))
                         "message_stop" -> complete = true
                         "message_start" -> obj.optJSONObject("message")?.optJSONObject("usage")?.let { merge(usage, it) }
                         "content_block_start" -> {
@@ -674,6 +697,7 @@ object Ai {
                     }
                 }
                 reader.useLines { lines -> lines.forEach { line ->
+                    if (System.currentTimeMillis() > deadline) throw AiError("network", "流式响应超时，回复尚未完成")
                     when {
                         line.startsWith("event:") -> event = line.substringAfter("event:").trim()
                         line.startsWith("data:") -> data.add(line.substringAfter("data:").trimStart())
@@ -699,11 +723,12 @@ object Ai {
             var usage: JSONObject? = null
             var firstFunctionCallSeen = false
             reader.useLines { lines -> lines.forEach { line ->
+                if (System.currentTimeMillis() > deadline) throw AiError("network", "流式响应超时，回复尚未完成")
                 if (!line.startsWith("data:")) return@forEach
                 val raw = line.substringAfter("data:").trim()
                 if (raw.isEmpty() || raw == "[DONE]") return@forEach
                 val chunk = runCatching { JSONObject(raw) }.getOrElse { throw AiError("format", "服务商返回了无效的流式数据") }
-                if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", "服务商在流式响应中返回错误")
+                if (chunk.has("error") && !chunk.isNull("error")) throw AiError("upstream", streamErrorDetail(chunk, key))
                 val incoming = chunk.optJSONArray("candidates") ?: JSONArray()
                 for (n in 0 until incoming.length()) {
                     val cand = incoming.optJSONObject(n) ?: continue
@@ -784,15 +809,29 @@ object Ai {
         var useCache = cache && ep !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
         var useStream = onDelta != null && ep !in STREAM_REJECT
         var lastDropped = ""
+        var upstreamRetried = false
         var d: JSONObject
         while (true) {
+            var emitted = false
+            val deltaHook: ((String) -> Unit)? = if (useStream && onDelta != null) {
+                { text ->
+                    if (text.isNotEmpty()) emitted = true
+                    onDelta(text)
+                }
+            } else onDelta
             try {
                 val body = buildBody(p, system, messages, maxTokens, temperature, useCache, thinkOff, thinkOn)
-                d = if (useStream) sendStream(p, body, timeoutMs, onDelta!!) else send(p, body, timeoutMs)
+                d = if (useStream) sendStream(p, body, timeoutMs, deltaHook!!) else send(p, body, timeoutMs)
                 if (lastDropped == "stream") STREAM_REJECT.add(ep)
                 else if (lastDropped == "cache") CACHE_REJECT.add(ep)
                 break
             } catch (e: AiError) {
+                if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
+                    upstreamRetried = true
+                    useStream = false
+                    Thread.sleep(minOf(1500L, maxOf(0L, timeoutMs.toLong() / 30L)))
+                    continue
+                }
                 if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
                 if (useStream) { useStream = false; lastDropped = "stream" }
                 else if (useCache) { useCache = false; lastDropped = "cache" }
