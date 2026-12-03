@@ -17,6 +17,11 @@ from config import COLORS
 from course import (
     ALL_UNITS,
     DIM_LABELS,
+    ENG_DIM_LABELS,
+    ENG_EXAMS,
+    ENG_RUBRIC_DIMS,
+    ENG_STAGES,
+    ENG_UNITS,
     LIT_EXAMS,
     LIT_GENRES,
     LIT_RUBRIC_DIMS,
@@ -24,23 +29,34 @@ from course import (
     LIT_UNITS,
     MUSIC_STAGES,
     STAGE_EXAMS,
+    format_english_inspection_prompt,
     format_inspection_prompt,
     format_literature_inspection_prompt,
+    generate_english_drill_session,
+    generate_english_exemplar_local,
+    generate_english_exemplar_with_ai,
+    generate_english_writing_session,
     generate_exemplar_local,
     generate_exemplar_with_ai,
     generate_literature_session,
     generate_music_performance_session,
     generate_music_theory_session,
+    generate_placement_test,
     generate_sight_reading,
     generate_stage_exam,
     get_course_store,
+    get_eng_unit_meta,
     get_lit_unit_meta,
     get_stage_for_unit,
     get_unit_meta,
+    grade_english_drill_session,
+    grade_english_writing_local,
+    grade_english_writing_with_ai,
     grade_literature_local,
     grade_literature_with_ai,
     grade_melody_playback,
     grade_performance_take,
+    grade_placement_test,
     grade_rhythm_tap,
     grade_theory_session,
     list_stage_repertoire,
@@ -89,6 +105,8 @@ class CoursePage(tk.Frame):
 
         self._lit_jobs_lock = threading.Lock()
         self._lit_jobs: dict[str, dict] = {}
+        self._eng_jobs_lock = threading.Lock()
+        self._eng_jobs: dict[str, dict] = {}
 
         self.bind("<Destroy>", self._destroy, add="+")
         if self._use_webview:
@@ -417,6 +435,7 @@ class CoursePage(tk.Frame):
         self._sync_inspection_from_comm()
         snap = self.store.snapshot()
         lit_snap = snap.get("literature") or self.store.literature_snapshot()
+        eng_snap = snap.get("english") or self.store.english_snapshot()
         return {
             "theme": {
                 "bg": COLORS.get("bg", "#0f131b"),
@@ -444,6 +463,14 @@ class CoursePage(tk.Frame):
                 "dim_labels": DIM_LABELS,
             },
             "lit_snapshot": lit_snap,
+            "eng_meta": {
+                "stages": ENG_STAGES,
+                "units": ENG_UNITS,
+                "exams": ENG_EXAMS,
+                "dims": ENG_RUBRIC_DIMS,
+                "dim_labels": ENG_DIM_LABELS,
+            },
+            "eng_snapshot": eng_snap,
             "has_ai": self._ai_profile() is not None,
             "coread_ready": self._coread_service() is not None,
             "midi": {
@@ -874,6 +901,205 @@ class CoursePage(tk.Frame):
             if rep is None:
                 return {"ok": False, "error": "no_sessions_today"}
             prompt_text = format_literature_inspection_prompt(rep)
+            ephemeral_ctx = str(rep.get("ephemeral_context") or "")
+            send_err = ""
+            if self.comm is not None and hasattr(self.comm, "send"):
+                try:
+                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
+                    self._pending_report_id = rep["id"]
+                    try:
+                        send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
+                    except TypeError:
+                        send_err = str(self.comm.send(prompt_text) or "")
+                    if not send_err:
+                        self._reply_poll_ticks = 0
+                        self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
+                except Exception as exc:
+                    send_err = str(exc)
+            return {"ok": True, "report": rep, "comm_error": send_err}
+
+        # ---- 英语素养动作 ----
+
+        if atype == "eng_start_placement":
+            return {"ok": True, "session": generate_placement_test()}
+
+        if atype == "eng_submit_placement":
+            answers = dict(body.get("answers") or {})
+            res = grade_placement_test(answers)
+            placement = self.store.apply_english_placement(
+                recommended_stage=res["recommended_stage"],
+                score=res["score"],
+                stage_scores=res["stage_scores"],
+            )
+            return {"ok": True, "result": res, "placement": placement}
+
+        if atype == "eng_start_drill":
+            unit_id = str(body.get("unit_id") or "0.1")
+            mode = str(body.get("mode") or "lesson")
+            weak = self.store.due_weak_items("drill", limit=4, course="english")
+            sess = generate_english_drill_session(unit_id, weak_items=weak, mode=mode)
+            return {"ok": True, "session": sess}
+
+        if atype == "eng_submit_drill":
+            session_obj = dict(body.get("session") or {})
+            answers = dict(body.get("answers") or {})
+            unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
+            mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
+            res = grade_english_drill_session(session_obj, answers)
+            for wk in res.get("weak_items") or []:
+                self.store.record_weak_item(
+                    "drill", unit_id, wk.get("kind", "choice"), wk.get("prompt", ""), wk.get("target") or "",
+                    course="english",
+                )
+            ses = self.store.record_session(
+                track="drill",
+                unit=unit_id,
+                score=res["score"],
+                grade=res["grade"],
+                mode=mode,
+                hard_gate_failed=res.get("hard_gate_failed"),
+                breakdown=res.get("breakdown"),
+                highlights=res.get("highlights"),
+                weaknesses=res.get("weaknesses"),
+                duration_sec=int(body.get("duration_sec") or 0),
+                course="english",
+            )
+            return {"ok": True, "result": res, "session": ses}
+
+        if atype == "eng_start_writing":
+            unit_id = str(body.get("unit_id") or "0.1")
+            mode = str(body.get("mode") or "lesson")
+            sess = generate_english_writing_session(unit_id, mode=mode)
+            return {"ok": True, "session": sess}
+
+        if atype == "eng_submit_writing":
+            payload = dict(body.get("payload") or body)
+            unit_id = str(payload.get("unit") or payload.get("unit_id") or "0.1")
+            payload["unit"] = unit_id
+            mode = str(payload.get("mode") or "lesson")
+            task = payload.get("task") or {}
+            unit_meta = get_eng_unit_meta(unit_id)
+            profile = self._ai_profile() if body.get("use_ai", True) else None
+
+            def _commit_eng_result(graded: dict) -> dict:
+                rev_cnt = max(0, int(payload.get("revision_count") or 0))
+                init_score = payload.get("initial_score")
+                prev_score = payload.get("prev_score")
+                score_delta = round(float(graded["score"]) - float(prev_score), 1) if prev_score is not None else 0.0
+                return self.store.record_session(
+                    track="writing",
+                    unit=unit_id,
+                    score=graded["score"],
+                    grade=graded["grade"],
+                    mode=mode,
+                    hard_gate_failed=graded.get("hard_gate_failed"),
+                    breakdown=graded.get("breakdown"),
+                    highlights=graded.get("highlights"),
+                    weaknesses=graded.get("weaknesses"),
+                    duration_sec=int(body.get("duration_sec") or 0),
+                    course="english",
+                    meta={
+                        "task_id": task.get("task_id") or payload.get("task_id") or "",
+                        "task_title": task.get("title") or payload.get("task_title") or unit_meta.get("title") or "",
+                        "source_excerpt": payload.get("source_excerpt") or task.get("source_excerpt") or "",
+                        "prompt_en": payload.get("prompt_en") or task.get("prompt_en") or "",
+                        "draft": payload.get("draft") or "",
+                        "chinglish_notes": graded.get("chinglish_notes") or [],
+                        "evaluator": graded.get("evaluator") or "local",
+                        "feedback": graded.get("feedback") or "",
+                        "revision_count": rev_cnt,
+                        "initial_score": init_score,
+                        "score_delta": score_delta,
+                    },
+                )
+
+            if profile is None:
+                res = grade_english_writing_local(payload)
+                ses = _commit_eng_result(res)
+                return {"ok": True, "status": "done", "result": res, "session": ses}
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._eng_jobs_lock:
+                self._eng_jobs[job_id] = {"status": "running", "kind": "grade"}
+
+            def _run_eng_grade():
+                res = grade_english_writing_with_ai(profile, payload)
+                ses = _commit_eng_result(res)
+                with self._eng_jobs_lock:
+                    self._eng_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
+                srv = self._web_server
+                if srv is not None and not self._destroyed:
+                    srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "grade", "result": res, "session": ses})
+                    srv.notify("update")
+
+            threading.Thread(target=_run_eng_grade, daemon=True, name="OIT-eng-grade").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "eng_generate_exemplar":
+            payload = dict(body.get("payload") or {})
+            grade_result = dict(body.get("grade_result") or {})
+            profile = self._ai_profile() if body.get("use_ai", True) else None
+            if profile is None:
+                ex = generate_english_exemplar_local(payload, grade_result)
+                return {"ok": True, "status": "done", "exemplar": ex, "source": "local"}
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._eng_jobs_lock:
+                self._eng_jobs[job_id] = {"status": "running", "kind": "exemplar"}
+
+            def _run_eng_ex():
+                ex, src = generate_english_exemplar_with_ai(profile, payload, grade_result)
+                with self._eng_jobs_lock:
+                    self._eng_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
+                srv = self._web_server
+                if srv is not None and not self._destroyed:
+                    srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "exemplar", "exemplar": ex, "source": src})
+
+            threading.Thread(target=_run_eng_ex, daemon=True, name="OIT-eng-ex").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "eng_job_status":
+            jid = str(body.get("job_id") or "")
+            with self._eng_jobs_lock:
+                job = self._eng_jobs.get(jid)
+            if not job:
+                return {"ok": False, "error": "job_not_found"}
+            return {"ok": True, **job}
+
+        if atype == "eng_add_expression":
+            try:
+                item = self.store.add_expression(
+                    phrase=str(body.get("phrase") or ""),
+                    note=str(body.get("note") or ""),
+                    before=str(body.get("before") or ""),
+                    after=str(body.get("after") or ""),
+                    unit=str(body.get("unit") or ""),
+                )
+                return {"ok": True, "expression": item}
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "eng_remove_expression":
+            ok = self.store.remove_expression(str(body.get("id") or ""))
+            return {"ok": ok}
+
+        if atype == "eng_preview_daily_report":
+            rep = self.store.build_daily_report(course="english")
+            if rep is None:
+                return {"ok": False, "error": "no_sessions_today"}
+            return {
+                "ok": True,
+                "report": rep,
+                "prompt": format_english_inspection_prompt(rep),
+                "ephemeral_context": rep.get("ephemeral_context") or "",
+            }
+
+        if atype == "eng_submit_daily_report":
+            persona = self._persona_name()
+            rep = self.store.submit_daily_report(persona=persona, course="english")
+            if rep is None:
+                return {"ok": False, "error": "no_sessions_today"}
+            prompt_text = format_english_inspection_prompt(rep)
             ephemeral_ctx = str(rep.get("ephemeral_context") or "")
             send_err = ""
             if self.comm is not None and hasattr(self.comm, "send"):

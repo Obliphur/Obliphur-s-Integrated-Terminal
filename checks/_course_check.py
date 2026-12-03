@@ -15,32 +15,49 @@ from app.app_sidebar import DEFAULT_ORDER, normalize_order
 from course import (
     ALL_UNITS,
     CourseStore,
+    ENG_EXAMS,
+    ENG_STAGES,
+    ENG_UNITS,
     LIT_EXAMS,
     LIT_GENRES,
     LIT_STAGES,
     LIT_UNITS,
     MUSIC_STAGES,
+    PLACEMENT_QUESTIONS,
     STAGE0_EXAM,
     STAGE0_UNITS,
     STAGE_EXAMS,
     STAGE_REPERTOIRE,
+    check_english_hard_anchors,
+    detect_chinglish,
+    format_english_inspection_prompt,
     format_inspection_prompt,
     format_literature_inspection_prompt,
     generate_dynamic_theory_session,
+    generate_english_drill_session,
+    generate_english_exemplar_local,
+    generate_english_exemplar_with_ai,
+    generate_english_writing_session,
     generate_exemplar_local,
     generate_exemplar_with_ai,
     generate_literature_session,
     generate_music_performance_session,
     generate_music_theory_session,
     generate_performance_session,
+    generate_placement_test,
     generate_sight_reading,
     generate_stage0_exam,
     generate_stage_exam,
     generate_theory_session,
+    grade_dictation_sentence,
+    grade_english_drill_session,
+    grade_english_writing_local,
+    grade_english_writing_with_ai,
     grade_literature_local,
     grade_literature_with_ai,
     grade_melody_playback,
     grade_performance_take,
+    grade_placement_test,
     grade_rhythm_tap,
     grade_theory_session,
     list_stage_repertoire,
@@ -397,6 +414,157 @@ def main():
             assert "轮渡的汽笛唤醒" not in comm.sent[-1]
             page._sync_inspection_from_comm()
             assert page.store.literature_snapshot()["latest_inspected"]["inspection_reply"] == "原文细节抓得不错，继续保持。"
+
+            # 8. 英语素养 Stage 0–4（摸底 + 听写 diff + 轨 A/B + 硬锚点/Chinglish + 修正重交 + 表达库）
+            assert len(ENG_STAGES) == 5 and len(ENG_UNITS) == 20 and len(ENG_EXAMS) == 5
+            assert len(PLACEMENT_QUESTIONS) == 10
+            pl_test = generate_placement_test()
+            assert len(pl_test["questions"]) == 10 and "answer" not in pl_test["questions"][0]
+
+            # 8a. 摸底分级测试：低分→Stage 0，全对→Stage 4，中等→Stage 2
+            pl_low = grade_placement_test({})
+            assert pl_low["recommended_stage"] == 0 and pl_low["score"] == 0.0
+            all_right = {q["id"]: q["answer"] for q in PLACEMENT_QUESTIONS}
+            pl_high = grade_placement_test(all_right)
+            assert pl_high["recommended_stage"] == 4 and pl_high["score"] == 100.0
+            mid_ans = {q["id"]: q["answer"] for q in PLACEMENT_QUESTIONS if q["stage"] <= 2}
+            pl_mid = grade_placement_test(mid_ans)
+            assert pl_mid["recommended_stage"] == 2
+
+            # 8b. 听写逐词对齐与轨 A 评分
+            d_ok = grade_dictation_sentence("Don't forget to turn off the lights.", "Do not forget to turn off the lights")
+            assert d_ok["passed"] and d_ok["score"] == 100.0
+            d_miss = grade_dictation_sentence("Despite the tight schedule we finished", "Despite the schedule")
+            assert not d_miss["passed"] and any(w["status"] == "missing" for w in d_miss["word_diff"])
+
+            drill_s = generate_english_drill_session("1.1", mode="lesson")
+            assert len(drill_s["questions"]) == 6
+            drill_ans = {}
+            for q in drill_s["questions"]:
+                drill_ans[q["id"]] = q["sentence"] if q["qtype"] == "dictation" else q["answer"]
+            drill_res = grade_english_drill_session(drill_s, drill_ans)
+            assert drill_res["grade"] == "excellent" and drill_res["score"] == 100.0
+
+            # 8c. 轨 B 写作硬锚点（字数不足、非英文、照抄范例）+ Chinglish 检出 + AI 评分/降级
+            w_sess = generate_english_writing_session("2.1")
+            assert w_sess["stage"] == 2 and w_sess["min_words"] == 80 and w_sess["stage_exemplar"]
+            bad_short = check_english_hard_anchors({"unit": "2.1", "draft": "Hi Rachel, delay to Thursday."})
+            assert "insufficient_words" in bad_short["hard_gate_failed"]
+            bad_zh = check_english_hard_anchors({"unit": "2.1", "draft": "你好这是中文回复不是英文" * 4})
+            assert "non_english_response" in bad_zh["hard_gate_failed"]
+            bad_copy = grade_english_writing_local({
+                "unit": "2.1",
+                "task": w_sess["task"],
+                "draft": w_sess["task"]["natural_exemplar"],
+            })
+            assert bad_copy["grade"] == "fail" and "copied_exemplar" in bad_copy["hard_gate_failed"]
+
+            ch_notes = detect_chinglish("I very like this plan, and there have many reasons to discuss about it.")
+            assert len(ch_notes) >= 3
+
+            good_eng_draft = (
+                "Hi Rachel, I wanted to give you a quick heads-up regarding tomorrow's draft. "
+                "Given that the upstream dataset arrived two days late, I need a bit more time to run final checks "
+                "so we do not ship incomplete figures. Would pushing the deadline to Thursday afternoon work on your end? "
+                "Meanwhile, I can send over the outline today if that helps you review the structure in advance. "
+                "Please let me know if you prefer another time slot. Thanks so much for your flexibility and understanding."
+            )
+            good_eng_payload = {
+                "unit": "2.1",
+                "stage": 2,
+                "min_words": 80,
+                "scenario_zh": w_sess["task"]["scenario_zh"],
+                "source_excerpt": w_sess["task"]["source_excerpt"],
+                "prompt_en": w_sess["task"]["prompt_en"],
+                "target_expressions": w_sess["task"]["target_expressions"],
+                "keywords": w_sess["task"]["keywords"],
+                "task": w_sess["task"],
+                "draft": good_eng_draft,
+            }
+            eng_loc = grade_english_writing_local(good_eng_payload)
+            assert eng_loc["grade"] in ("pass", "excellent") and eng_loc["score"] >= 75
+
+            eng_ai_ok = grade_english_writing_with_ai(
+                {"api_key": "k"},
+                good_eng_payload,
+                chat_fn=lambda *a, **k: (
+                    '{"breakdown":{"accuracy":23,"naturalness":23,"precision":22,"coherence":23},'
+                    '"chinglish_notes":[],"highlights":["语域得体"],"weaknesses":[],"feedback":"结构清晰自然。"}',
+                    {},
+                ),
+            )
+            assert eng_ai_ok["evaluator"] == "ai" and eng_ai_ok["grade"] == "excellent"
+
+            eng_ai_veto = grade_english_writing_with_ai(
+                {"api_key": "k"},
+                {**good_eng_payload, "draft": "too short"},
+                chat_fn=lambda *a, **k: ('{"breakdown":{"accuracy":25,"naturalness":25,"precision":25,"coherence":25}}', {}),
+            )
+            assert eng_ai_veto["grade"] == "fail" and "insufficient_words" in eng_ai_veto["hard_gate_failed"]
+
+            eng_ai_fb = grade_english_writing_with_ai({"api_key": "k"}, good_eng_payload, chat_fn=lambda *a, **k: ("broken", {}))
+            assert eng_ai_fb["evaluator"] == "local"
+
+            eng_ex_loc = generate_english_exemplar_local(good_eng_payload, eng_loc)
+            assert eng_ex_loc["natural"] and eng_ex_loc["advanced"]
+            eng_ex_ai, eng_ex_src = generate_english_exemplar_with_ai(
+                {"api_key": "k"},
+                good_eng_payload,
+                eng_loc,
+                chat_fn=lambda *a, **k: ('{"natural":"Natural ver.","advanced":"Advanced ver.","key_upgrades":["动词升级"],"rewrite_tips":["精简"]}', {}),
+            )
+            assert eng_ex_src == "ai" and eng_ex_ai["advanced"] == "Advanced ver."
+
+            # 8d. CoursePage 英语全链路联调 + 切换至英语自动关闭 MIDI
+            assert page._handle_web_action({"type": "set_active_course", "course": "english"})["active_course"] == "english"
+            assert page._midi_input is None
+            res_epl = page._handle_web_action({"type": "eng_submit_placement", "answers": mid_ans})
+            assert res_epl["ok"] and res_epl["placement"]["stage"] == 2
+            assert "2.1" in page.store.english_snapshot()["tracks"]["drill"]["unlocked_units"]
+
+            res_ed = page._handle_web_action({"type": "eng_start_drill", "unit_id": "2.1"})
+            assert res_ed["ok"] and len(res_ed["session"]["questions"]) == 6
+            res_ed_sub = page._handle_web_action({
+                "type": "eng_submit_drill",
+                "session": res_ed["session"],
+                "answers": {q["id"]: (q["sentence"] if q["qtype"] == "dictation" else q["answer"]) for q in res_ed["session"]["questions"]},
+            })
+            assert res_ed_sub["ok"] and res_ed_sub["result"]["grade"] == "excellent"
+
+            res_ew_sub = page._handle_web_action({"type": "eng_submit_writing", "payload": good_eng_payload, "use_ai": False})
+            assert res_ew_sub["ok"] and res_ew_sub["status"] == "done" and res_ew_sub["result"]["grade"] in ("pass", "excellent")
+
+            res_ew_rev = page._handle_web_action({
+                "type": "eng_submit_writing",
+                "payload": {
+                    **good_eng_payload,
+                    "revision_count": 1,
+                    "initial_score": res_ew_sub["result"]["score"],
+                    "prev_score": res_ew_sub["result"]["score"],
+                },
+                "use_ai": False,
+            })
+            assert res_ew_rev["ok"] and res_ew_rev["session"]["meta"]["revision_count"] == 1
+
+            # 表达库增删与去重
+            ex1 = page._handle_web_action({"type": "eng_add_expression", "phrase": "bear the brunt", "note": "首当其冲"})
+            ex2 = page._handle_web_action({"type": "eng_add_expression", "phrase": "Bear The Brunt", "note": "首当其冲承受"})
+            assert ex1["ok"] and ex2["ok"] and ex1["expression"]["id"] == ex2["expression"]["id"]
+            assert len(page.store.english_snapshot()["expression_bank"]) == 1
+            assert page._handle_web_action({"type": "eng_remove_expression", "id": ex1["expression"]["id"]})["ok"]
+
+            # 英语日报预览与提交 + [课程原文参考] 临时上下文透传
+            res_eprev = page._handle_web_action({"type": "eng_preview_daily_report"})
+            assert res_eprev["ok"] and "[课程原文参考]" in res_eprev["ephemeral_context"]
+            assert "Rachel" in res_eprev["ephemeral_context"] and "修正进步：" in res_eprev["prompt"]
+            res_ehandin = page._handle_web_action({"type": "eng_submit_daily_report"})
+            assert res_ehandin["ok"]
+            assert "[课程原文参考]" in comm.reading_contexts[-1] and "Rachel" in comm.reading_contexts[-1]
+            assert "Rachel" not in comm.sent[-1]
+            page._sync_inspection_from_comm()
+            assert page.store.english_snapshot()["latest_inspected"]["inspection_reply"] == "原文细节抓得不错，继续保持。"
+
+            assert "eng_submit_writing" in _COURSE_HTML and "speakEnglish" in _COURSE_HTML
 
             # 切回音乐素养确保不影响状态
             page._handle_web_action({"type": "set_active_course", "course": "music"})

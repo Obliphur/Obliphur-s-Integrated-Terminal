@@ -1,7 +1,35 @@
 # -*- coding: utf-8 -*-
-"""长期课程模块（通用课程引擎 + 音乐素养 Stage 0–4 + 文学素养 Stage 0–4）。"""
+"""长期课程模块（通用课程引擎 + 音乐素养 Stage 0–4 + 文学素养 Stage 0–4 + 英语素养 Stage 0–4）。"""
 
 from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
+from .english_grader import (
+    ENG_DIM_LABELS,
+    ENG_RUBRIC_DIMS,
+    build_english_ephemeral_context,
+    check_english_hard_anchors,
+    detect_chinglish,
+    format_english_inspection_prompt,
+    generate_english_exemplar_local,
+    generate_english_exemplar_with_ai,
+    grade_dictation_sentence,
+    grade_english_drill_session,
+    grade_english_writing_local,
+    grade_english_writing_with_ai,
+)
+from .english_stages import (
+    ENG_EXAMS,
+    ENG_STAGE_EXEMPLARS,
+    ENG_STAGES,
+    ENG_UNITS,
+    PLACEMENT_QUESTIONS,
+    generate_english_drill_session,
+    generate_english_writing_session,
+    generate_placement_test,
+    get_eng_stage_exemplar,
+    get_eng_stage_for_unit,
+    get_eng_unit_meta,
+    grade_placement_test,
+)
 from .literature_grader import (
     DIM_LABELS,
     LIT_RUBRIC_DIMS,
@@ -115,4 +143,28 @@ __all__ = [
     "generate_exemplar_with_ai",
     "build_literature_ephemeral_context",
     "format_literature_inspection_prompt",
+    "ENG_STAGES",
+    "ENG_UNITS",
+    "ENG_EXAMS",
+    "ENG_STAGE_EXEMPLARS",
+    "PLACEMENT_QUESTIONS",
+    "ENG_RUBRIC_DIMS",
+    "ENG_DIM_LABELS",
+    "get_eng_unit_meta",
+    "get_eng_stage_for_unit",
+    "get_eng_stage_exemplar",
+    "generate_placement_test",
+    "grade_placement_test",
+    "generate_english_drill_session",
+    "generate_english_writing_session",
+    "grade_dictation_sentence",
+    "grade_english_drill_session",
+    "check_english_hard_anchors",
+    "detect_chinglish",
+    "grade_english_writing_local",
+    "grade_english_writing_with_ai",
+    "generate_english_exemplar_local",
+    "generate_english_exemplar_with_ai",
+    "build_english_ephemeral_context",
+    "format_english_inspection_prompt",
 ]
