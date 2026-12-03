@@ -70,7 +70,7 @@
 
 #### 原生工具协议（1.0.553，覆盖本节旧方括号控制写法）
 
-沟通的实时模型请求统一声明服务商原生工具：OpenAI 兼容接口使用 `tools/function`、`tool_calls` 和带 `tool_call_id` 的 `tool` 结果；Anthropic 使用 `input_schema`、`tool_use` 和 `tool_result`；Gemini 使用 `functionDeclarations`、`functionCall` 和 `functionResponse`。每轮只执行一个调用，往返保留调用编号以及服务商返回的思考签名 / Gemini `thoughtSignature` / DeepSeek `reasoning_content`。本地再次校验工具名、参数类型、必填字段、枚举和数值范围；未知工具和非法参数报错，不执行。若服务商忽略单调用限制并返回多个工具，OIT 只接纳返回顺序中的第一个，按其结果让模型继续下一轮，避免整轮回复丢失。中转须支持所选协议的原生工具；不会降级为正文标记执行。名单建议、OCR 和记忆整理沿用各自文本接口。
+沟通的实时模型请求统一声明服务商原生工具：OpenAI 兼容接口使用 `tools/function`、`tool_calls` 和带 `tool_call_id` 的 `tool` 结果；Anthropic 使用 `input_schema`、`tool_use` 和 `tool_result`；Gemini 使用 `functionDeclarations`、`functionCall` 和 `functionResponse`。每轮只执行一个调用，往返保留调用编号以及服务商返回的思考签名 / Gemini `thoughtSignature` / DeepSeek `reasoning_content`。本地再次校验工具名、参数类型、必填字段、枚举和数值范围；公共 prompt 明确要求模型严格遵守本轮 JSON Schema、不得提交未声明字段或 `null`，无法生成合法参数时改为有效正文回复。未知工具和非法参数仍报错且不执行。若服务商忽略单调用限制并返回多个工具，OIT 只接纳返回顺序中的第一个，按其结果让模型继续下一轮，避免整轮回复丢失。中转须支持所选协议的原生工具；不会降级为正文标记执行。名单建议、OCR 和记忆整理沿用各自文本接口。
 
 工具定义在 `defaults/comm_tools.json`，公共前置 prompt 在 `defaults/comm_protocol.txt`；安卓 `app/src/main/resources/` 保存相同内容。Claudia、Assistant 和其他自定义人设都收到公共协议，Assistant 仍不模拟打字，内置 Assistant 的专注可用例外保留。人设文件的身份、日程与关系规则不变；旧控制写法在发送前转换为工具说明，不覆盖用户自定义文件，内置人设按升级链迁移。人设、已标记的 OIT 系统提示、记忆整理输入和查询工具返回的模板都会在发给模型前转换旧控制写法。工具参数只供程序处理，用户可见正文单独填写 `oit_reply.text`；例如 `wait_minutes` 只设置追问时限，不会显示为聊天内容。旧控制标签只为历史聊天兼容解析，不再要求模型输出。
 
