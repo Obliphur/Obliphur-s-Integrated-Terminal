@@ -204,6 +204,52 @@ class CommDeliveryTest {
             assertEquals("", c.send("新会话问题")); beforeClear.done.countDown()
             pump { fresh.ready.count == 0L }; end(fresh)
             assertEquals(listOf("新会话问题", "新会话回复"), c.visible().map { it.text })
+
+            // 回归：blocked() 期间同步来的历史/已显示 AI 消息不会被 hold，也不会在解锁时被覆盖 shown/at
+            val peerDir = File(root, "peer").apply { mkdirs() }
+            val peer = Comm(peerDir, personas, { clock }) { _, _, _ -> error("peer") }
+            try {
+                peer.set(persona = c.personaName(), splitSend = false)
+                val pid = peer.pid
+                val nowMs = clock.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val oldTs = nowMs - 3600_000L
+                val oldAt = clock.minusHours(1).iso()
+                val recentTs = nowMs - 60_000L
+                val recentAt = clock.minusMinutes(1).iso()
+                peer.blocked = { "睡眠中不能使用沟通" }
+                peer.applyDoc(mapOf(
+                    "m:$pid:hist-ai" to org.json.JSONObject().put("role", "ai").put("text", "历史消息").put("at", oldAt).put("ts", oldTs),
+                    "m:$pid:shown-ai" to org.json.JSONObject().put("role", "ai").put("text", "已显示消息").put("at", recentAt).put("ts", recentTs).put("shown", recentTs),
+                ))
+                val histM = peer.messages.first { it.uid == "hist-ai" }
+                val shownM = peer.messages.first { it.uid == "shown-ai" }
+                assertFalse(histM.hold)
+                assertFalse(shownM.hold)
+                peer.blocked = { "" }
+                clock = clock.plusMinutes(10)
+                peer.tick()
+                assertEquals(oldAt, histM.at)
+                assertEquals(0L, histM.shown)
+                assertEquals(recentAt, shownM.at)
+                assertEquals(recentTs, shownM.shown)
+
+                // 回归：远端释放 hold 消息后，applyDoc 同步解除 hold 并更新 at
+                val heldTs = clock.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                peer.applyDoc(mapOf(
+                    "m:$pid:held-ai" to org.json.JSONObject().put("role", "ai").put("text", "延迟消息")
+                        .put("at", clock.iso()).put("ts", heldTs).put("hold", true).put("due", heldTs + 60_000L)
+                ))
+                val heldM = peer.messages.first { it.uid == "held-ai" }
+                assertTrue(heldM.hold)
+                peer.applyDoc(mapOf(
+                    "m:$pid:held-ai" to org.json.JSONObject().put("role", "ai").put("text", "延迟消息")
+                        .put("at", "2026-11-24T05:30:00").put("ts", heldTs).put("shown", heldTs + 5_000L)
+                ))
+                assertFalse(heldM.hold)
+                assertEquals("2026-11-24T05:30:00", heldM.at)
+            } finally {
+                peer.flush(); peer.voice.close()
+            }
         } finally {
             all.forEach { it.done.countDown() }
             Comm.charDelay = oldDelay; Comm.charDelayCjk = oldCjk

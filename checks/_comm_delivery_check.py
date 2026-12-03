@@ -346,6 +346,44 @@ def main():
         slot_msg["shown"] = c._ms()
         c_peer.apply_doc(c.sync_doc())
         assert peer_msg.get("img") == "ans.png" and peer_msg.get("answer_image") is True and not peer_msg.get("hold"), peer_msg
+
+        # 回归：blocked() 期间同步来的历史/已显示 AI 消息不会被 hold，也不会在解锁时覆盖 shown 和 at
+        c_peer.clear()
+        clock[0] += timedelta(hours=2)
+        old_ts = c._ms() - 3600_000
+        old_at = (clock[0] - timedelta(hours=1)).isoformat(timespec="seconds")
+        shown_ts = c._ms() - 60_000
+        recent_shown_at = (clock[0] - timedelta(minutes=1)).isoformat(timespec="seconds")
+        c_peer.blocked = lambda: "睡眠中不能使用沟通"
+        c_peer.apply_doc({
+            f"m:{c.pid}:hist-ai": {"role": "ai", "text": "历史消息", "at": old_at, "ts": old_ts},
+            f"m:{c.pid}:shown-ai": {"role": "ai", "text": "已显示消息", "at": recent_shown_at, "ts": shown_ts, "shown": shown_ts},
+        })
+        hist_m = next(m for m in c_peer.messages if m["uid"] == "hist-ai")
+        shown_m = next(m for m in c_peer.messages if m["uid"] == "shown-ai")
+        assert not hist_m.get("hold") and not shown_m.get("hold"), (hist_m, shown_m)
+        c_peer.blocked = lambda: ""
+        clock[0] += timedelta(minutes=10)
+        c_peer.tick()
+        assert hist_m["at"] == old_at and not hist_m.get("shown"), hist_m
+        assert shown_m["at"] == recent_shown_at and shown_m["shown"] == shown_ts, shown_m
+
+        # 回归：远端释放 hold 消息后，apply_doc 同步解除 hold 并更新 at
+        c.clear()
+        c_peer.clear()
+        clock[0] += timedelta(seconds=10)
+        held_m = c._add("ai", "延迟消息")
+        held_m["hold"] = True
+        held_m["due"] = c._ms() + 60_000
+        c_peer.apply_doc(c.sync_doc())
+        peer_held = next(m for m in c_peer.messages if m["uid"] == held_m["uid"])
+        assert peer_held.get("hold")
+        held_m.pop("hold", None)
+        held_m.pop("due", None)
+        held_m["at"] = "2026-11-24T05:30:00"
+        held_m["shown"] = c._ms()
+        c_peer.apply_doc(c.sync_doc())
+        assert not peer_held.get("hold") and peer_held["at"] == "2026-11-24T05:30:00", peer_held
         c_peer.flush(); c_peer.voice.close()
     finally:
         for item in all_tasks:

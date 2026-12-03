@@ -897,10 +897,12 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                         if isinstance(val.get("kb_citations"), list) and val["kb_citations"] and not existing.get("kb_citations"):
                             existing["kb_citations"] = val["kb_citations"]
                             touched[pid][1] = True
-                        if existing.get("hold") and not val.get("hold") and shown > 0 and not self.blocked():
+                        if existing.get("hold") and not val.get("hold") and not isinstance(val.get("due"), (int, float)) and not self.blocked():
                             existing.pop("hold", None)
                             existing.pop("due", None)
                             existing.pop("late", None)
+                            if val.get("at") and str(val["at"]) != existing.get("at"):
+                                existing["at"] = str(val["at"])
                             touched[pid][1] = True
                     if val.get("role") == "me" and val.get("no_reply") is True:
                         existing = next((m for m in st["messages"] if m["uid"] == uid and m["role"] == "me"), None)
@@ -929,7 +931,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                     m["kb_citations"] = val["kb_citations"]
                 if isinstance(val.get("wait"), (int, float)) and 0 < val["wait"] <= WAIT_MAX_MIN:
                     m["wait"] = float(val["wait"])
-                if m["role"] == "ai" and self.blocked():       # 不能用沟通的时候同步来的也先藏起来
+                if m["role"] == "ai" and self.blocked() and not m.get("shown") and self._ms() - ts < 5 * 60_000:       # 不能用沟通的时候同步来的也先藏起来
                     m["hold"] = True
                 if val.get("hold") or isinstance(val.get("due"), (int, float)):
                     m["hold"] = True                            # 对方那边还在藏着的: 这边也先藏着 (1.0.438)

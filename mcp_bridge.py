@@ -2362,7 +2362,8 @@ class OitMcpBridge:
                     m.pop("due", None)
                     send_at = int(m.pop("send_at", 0) or 0)
                     late = bool(m.pop("late", False))
-                    m["shown"] = now_ms
+                    if not int(m.get("shown") or 0):
+                        m["shown"] = now_ms
                     if late:
                         eff = min(due, now_ms) if (not away and due > 0) else (due or now_ms)
                         m["at"] = datetime.fromtimestamp(eff / 1000).isoformat(timespec="seconds")
@@ -2377,6 +2378,8 @@ class OitMcpBridge:
                         m["ts"] = max(send_ms, int(m.get("ts") or 0))
                         last_ts = int(getattr(self.comm, "_last_ts", 0) or 0)
                         self.comm._last_ts = max(last_ts, m["ts"])
+                    elif due > 0:
+                        m["at"] = datetime.fromtimestamp(due / 1000).isoformat(timespec="seconds")
                     if hasattr(self.comm, "_deliver_invites"):
                         self.comm._deliver_invites(m)
                     delivered_msg = m

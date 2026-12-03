@@ -227,7 +227,8 @@ class ChatMixin:
             due = due_of(m)
             del m["hold"]
             m.pop("due", None)
-            m["shown"] = now                               # 等用户回复的时间从这时候算起 (规则 IX)
+            if not int(m.get("shown") or 0):
+                m["shown"] = now                           # 等用户回复的时间从这时候算起 (规则 IX)
             pending = m.pop("pending_reply", None) is not None
             m.pop("reply_source", None)
             m.pop("reply_ready", None)
@@ -245,6 +246,8 @@ class ChatMixin:
                 m["ts"] = ts_val
                 prev_ts = ts_val
                 self._last_ts = max(self._last_ts, ts_val)
+            elif due > 0:
+                m["at"] = datetime.fromtimestamp(due / 1000).isoformat(timespec="seconds")
             self._deliver_invites(m)
             self._music_deliver(m)
         if not self.viewing:

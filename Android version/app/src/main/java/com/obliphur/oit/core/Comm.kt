@@ -3756,6 +3756,14 @@ class Comm(
                         val shown = v.optLong("shown", 0L)
                         tc.st.messages.firstOrNull { it.uid == uid }?.let { msg ->
                             if (shown > msg.shown) { msg.shown = shown; tc.dirty = true }
+                            if (msg.hold && !v.optBoolean("hold", false) && !v.has("due") && blocked().isEmpty()) {
+                                msg.hold = false
+                                msg.due = 0L
+                                msg.late = false
+                                val remoteAt = v.optString("at")
+                                if (remoteAt.isNotEmpty() && remoteAt != msg.at) msg.at = remoteAt
+                                tc.dirty = true
+                            }
                         }
                         if (role == "me" && v.optBoolean("no_reply")) {
                             tc.st.messages.firstOrNull { it.uid == uid && it.role == "me" && !it.noReply }?.let {
@@ -3777,7 +3785,7 @@ class Comm(
                     msg.shown = v.optLong("shown", 0L)
                     msg.noReply = role == "me" && v.optBoolean("no_reply")
                     v.optDouble("wait", 0.0).let { if (it > 0 && it <= CommText.WAIT_MAX_MIN) msg.wait = it }
-                    if (role == "ai" && blocked().isNotEmpty()) msg.hold = true       // 不能用沟通的时候同步来的也先藏起来
+                    if (role == "ai" && blocked().isNotEmpty() && msg.shown == 0L && nowMs() - ts < 5 * 60_000L) msg.hold = true       // 不能用沟通的时候同步来的也先藏起来
                     if (v.optBoolean("hold", false) || v.has("due")) msg.hold = true   // 对方那边还在藏着的: 这边也先藏着 (1.0.438)
                     if (v.optBoolean("late", false)) msg.late = true
                     if (v.has("due")) msg.due = v.optLong("due", 0L)
@@ -6781,7 +6789,7 @@ class Comm(
         var prevTs = 0L
         held.forEach {
             val due = dueOf(it)
-            it.hold = false; it.shown = now                                   // 等用户回复的时间从这时候算起 (规则 IX)
+            it.hold = false; if (it.shown == 0L) it.shown = now                                   // 等用户回复的时间从这时候算起 (规则 IX)
             val pending = it.pendingReply != null
             it.pendingReply = null; it.replySource = null; it.replyReady = false
             val sendAt = it.sendAt; it.sendAt = 0L
@@ -6802,6 +6810,8 @@ class Comm(
                 it.ts = tsVal
                 prevTs = tsVal
                 lastTs = maxOf(lastTs, tsVal)
+            } else if (due > 0L) {
+                it.at = java.time.Instant.ofEpochMilli(due).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().iso()
             }
             it.due = 0L
             deliverInvites(it)

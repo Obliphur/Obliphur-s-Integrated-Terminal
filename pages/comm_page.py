@@ -470,10 +470,14 @@ class CommPage(CommVoiceMixin, tk.Frame):
             if img_path and os.path.isfile(img_path):
                 img_url = self._media_url("chat_img", name=img_name)
             try:
-                shown = int(m.get("shown") or 0)
-                when = (datetime.fromtimestamp(shown / 1000).strftime("%H:%M") if shown
-                        else datetime.fromisoformat(m["at"]).strftime("%H:%M"))
-            except (KeyError, ValueError):
+                at_s = str(m.get("at") or "")
+                if at_s:
+                    when = datetime.fromisoformat(at_s).strftime("%H:%M")
+                elif int(m.get("ts") or 0) > 0:
+                    when = datetime.fromtimestamp(int(m["ts"]) / 1000).strftime("%H:%M")
+                else:
+                    when = ""
+            except (KeyError, ValueError, TypeError, OSError):
                 when = ""
             cits = []
             if m.get("role") != "me" and m.get("kb_citations"):
@@ -1259,10 +1263,14 @@ class CommPage(CommVoiceMixin, tk.Frame):
                       activebackground=fill, activeforeground=COLORS["accent"], relief="flat", bd=0,
                       padx=3, pady=0, cursor="hand2", font=config.font("small"), takefocus=True).pack(anchor="sw", padx=1, pady=1)
         try:
-            shown = int(m.get("shown") or 0)
-            when = (datetime.fromtimestamp(shown / 1000).strftime("%H:%M") if shown
-                    else datetime.fromisoformat(m["at"]).strftime("%H:%M"))
-        except (KeyError, ValueError):
+            at_s = str(m.get("at") or "")
+            if at_s:
+                when = datetime.fromisoformat(at_s).strftime("%H:%M")
+            elif int(m.get("ts") or 0) > 0:
+                when = datetime.fromtimestamp(int(m["ts"]) / 1000).strftime("%H:%M")
+            else:
+                when = ""
+        except (KeyError, ValueError, TypeError, OSError):
             when = ""
         tk.Label(box, text=when, bg=bg, fg=COLORS["text_dim"], font=config.font("small")).pack(
             anchor="e" if mine else "w")
