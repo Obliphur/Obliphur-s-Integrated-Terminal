@@ -8045,9 +8045,16 @@ class Comm(
             if (shiftAns.isNotEmpty() && text.isEmpty())              // 只回了 [Yes] / [No]: 聊天里写一行结果
                 text = tr(if (shiftAns == "yes") "✓ 同意了起点平移" else "✗ 拒绝了起点平移")
         }
+        val askedToAccept = if (ToolProtocol.unpack(r.reply) != null) ToolProtocol.args(r.reply).optBoolean("accept_relationship") else CommText.ACCEPT_RE.containsMatchIn(r.reply)
+        val acceptedRequest = r.extra?.relationshipRequest ?: 0L
+        val relCurrent = relationship.optJSONObject("current")
         var accept = r.err.isEmpty() && !refused && !queried && (r.kind == "user" || r.kind == "retry" || r.kind == "followup") &&
-            !related() && r.extra?.relationshipRequest?.let { it > 0 && it == relationship.optLong("user_ts") } == true &&
-            (if (ToolProtocol.unpack(r.reply) != null) ToolProtocol.args(r.reply).optBoolean("accept_relationship") else CommText.ACCEPT_RE.containsMatchIn(r.reply))
+            !related() && askedToAccept && acceptedRequest > 0L && acceptedRequest == relationship.optLong("user_ts") &&
+            nowMs() < relationship.optLong("user_cool") && relCurrent?.optString("trigger") == "user" &&
+            relCurrent.optString("result") == "全部通过" && !offenseBlocked()
+        if (askedToAccept && !accept && r.err.isEmpty() && !refused && !queried) {
+            text = tr("我现在还不能答应。")
+        }
         if (accept && text.isEmpty()) text = tr("✓ 接受了你发展亲密关系的请求")        // 只回了 [accept]: 聊天里写一行结果
         val empty = r.err.isEmpty() && !refused && text.isEmpty()            // 去掉 [] 之后什么也没剩: 当没回复
         // 第二次调用 (规则 VIII) 等回复的时候用户又说话了: 这条不要了 (用户的新消息重新回复)

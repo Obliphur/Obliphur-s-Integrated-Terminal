@@ -215,7 +215,8 @@ def main():
             c_up.flush()
             c_up2 = comm.Comm(up_tmp, up_p, now=lambda: now_t[0])
             c_up2.set_persona("Gemina.txt")
-            assert "private_contact" in c_up2.burst_consent_rules_for(), "未修改的旧版 Gemina_templates 应自动升级补齐同意声明"
+            consent_rules = c_up2.burst_consent_rules_for()
+            assert "private_relief" in consent_rules and "sensual_intimacy" in consent_rules, "未修改的旧版 Gemina_templates 应自动升级补齐同意声明"
             with open(os.path.join(up_p, "Charlotte_templates.txt"), encoding="utf-8") as f:
                 assert f.read().strip() == "用户自定义的 Charlotte 模板", "用户手动改过的内置配套文件绝不能被覆盖"
             # CRLF 归一化与 Claudia claudia_differs() 假阳性防护
