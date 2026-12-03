@@ -415,7 +415,7 @@ class ChatMixin:
             parts.append(oit_text(CONSENT_TUTORIAL + "\n\n这是用户发来的情景模拟开启申请。请按人设与当前状态判断是否同意：同意就在oit_reply中填写answer=\"yes\"，不同意填写answer=\"no\"；只有明确同意后才会开启情景模拟。开启后双方均可随时结束。仅对此请求填写answer。"))
         music = requests.get("music")
         if music:
-            shown.append(tr("🎼 演奏评判"))
+            shown.append(tr(music.get("label") or "🎼 演奏复盘"))
             parts.append(oit_text(str(music.get("text", "")).strip()))
         now = self.now()
         text = str(text or "").strip()

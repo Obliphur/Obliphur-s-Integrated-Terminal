@@ -186,12 +186,17 @@ class JointMixin:
         if self.request_draft.get("scenario"):
             labels.append(tr("🎭 情景模拟"))
         if self.request_draft.get("music"):
-            labels.append(tr("🎼 演奏评判"))
+            music = self.request_draft["music"]
+            labels.append(tr(music.get("label") or "🎼 演奏复盘"))
         return labels
 
-    def set_music_review_draft(self, text: str, reply_delay_seconds: float = 0) -> None:
-        """暂存演奏评判结果, 随下一条用户消息发送。"""
-        self.request_draft["music"] = {"text": str(text or "").strip(), "delay": max(0, float(reply_delay_seconds))}
+    def set_music_review_draft(self, text: str, reply_delay_seconds: float = 0, label: str = "") -> None:
+        """暂存乐曲分析结果（演奏复盘 / 原曲解析）, 随下一条用户消息发送。"""
+        self.request_draft["music"] = {
+            "text": str(text or "").strip(),
+            "delay": max(0, float(reply_delay_seconds)),
+            "label": str(label or "").strip() or "🎼 演奏复盘",
+        }
         self._changed()
 
     def joint_label(self) -> str:

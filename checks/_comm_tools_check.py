@@ -492,14 +492,24 @@ def request_attachment_checks():
     assert c.visible()[0]["text"] == "🙈 share data\n📚 共读"
 
     c.set_music_review_draft("请评判演奏。", 0)
-    assert c.request_draft_labels() == ["🎼 演奏评判"]
+    assert c.request_draft_labels() == ["🎼 演奏复盘"]
     assert c.send("这是我的演奏") == ""
     until = time.monotonic() + 5
     while c.busy and time.monotonic() < until:
         time.sleep(0.01); c.tick()
     message = c.visible()[-1]["text"]
-    assert message == "🎼 演奏评判\n这是我的演奏"
+    assert message == "🎼 演奏复盘\n这是我的演奏"
     assert "请评判演奏。" in next(m["api"] for m in reversed(c.messages) if m["role"] == "me")
+
+    c.set_music_review_draft("请解析原曲技巧与情感。", 0, label="🎼 原曲解析")
+    assert c.request_draft_labels() == ["🎼 原曲解析"]
+    assert c.send("看看这首曲子") == ""
+    until = time.monotonic() + 5
+    while c.busy and time.monotonic() < until:
+        time.sleep(0.01); c.tick()
+    message = c.visible()[-1]["text"]
+    assert message == "🎼 原曲解析\n看看这首曲子"
+    assert "请解析原曲技巧与情感。" in next(m["api"] for m in reversed(c.messages) if m["role"] == "me")
 
     replies.append(call("oit_reply", {"text": "可以。", "answer": "yes"}))
     assert c.toggle_request_draft("coread") == ""

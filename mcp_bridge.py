@@ -2014,6 +2014,11 @@ class OitMcpBridge:
             now_ts = self.comm._ms() if hasattr(self.comm, "_ms") else _now_ms()
             batch_id = f"b_{now_ts}_{secrets.token_hex(4)}"
             req_ts = max([int(x.get("ts") or 0) for x in self.comm.messages if x.get("role") == "me"] or [0])
+            reply_after = max(
+                (int(x.get("reply_after") or 0) for x in self.comm.messages
+                 if x.get("role") == "me" and int(x.get("ts") or 0) <= req_ts),
+                default=0,
+            )
             self.comm._req_ts = max(int(getattr(self.comm, "_req_ts", 0) or 0), req_ts, now_ts)
             blocked_now = bool(callable(getattr(self.comm, "blocked", None)) and self.comm.blocked())
             answer_image = self._pending_answer_images.pop(scope_key, None) or self._pending_answer_images.pop(cid, None)
@@ -2043,6 +2048,7 @@ class OitMcpBridge:
             img_src_text = str(answer_image.get("text") or "") if attach_answer_image else ""
 
             cum_ms = 0
+            base_ts = max(now_ts, reply_after) if reply_after > now_ts else now_ts
             items = []
             created_msgs = []
             img_slot_index = -1
@@ -2059,8 +2065,12 @@ class OitMcpBridge:
                 created_msgs.append(m)
                 is_late = bool(m.get("late"))
                 m["hold"] = True
+                if reply_after > 0:
+                    m["reply_after"] = reply_after
                 if not is_late:
-                    m["due"] = max(int(m.get("due") or 0), now_ts + cum_ms)
+                    m["due"] = max(int(m.get("due") or 0), base_ts + cum_ms, reply_after)
+                elif reply_after > 0:
+                    m["due"] = max(int(m.get("due") or 0), reply_after)
                 if not blocked_now:
                     m["pending_reply"] = req_ts
                     m["reply_ready"] = True
@@ -2669,7 +2679,7 @@ def antigravity_help_text(en: bool = False) -> str:
         "3. 直接回到 OIT 原生界面聊天（无需绑定会话，无需聊天侧边栏）\n"
         "   • 每轮请求都会像 API 调用一样，由 OIT 打包完整人设、记忆卡与近期完整对话（含手机端与系统事件）\n"
         "     发起一次干净的临时单轮调用，回复完成后自动清理临时对话，彻底避免上下文割裂与膨胀。\n"
-        "   • 日常收发消息、分条延时、插话撤销、语音、联合行动 / Share Data / 共读 / 起点平移 / 演奏评判\n"
+        "   • 日常收发消息、分条延时、插话撤销、语音、联合行动 / Share Data / 共读 / 起点平移 / 乐曲分析\n"
         "     与手机同步全部留在 OIT 沟通页操作即可。\n"
         "   • 可选：在「设置 → 模型」给单个子代理指定外部 HTTP API，未指定则默认走 Antigravity 原生子代理。\n"
         "   • 更新 OIT 后如插件未生效，重点「自动部署」并在 MCP Servers 中 Restart oit。"

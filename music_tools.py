@@ -43,7 +43,7 @@ class MusicResult:
 
 TOOLS = {
     "audiveris": ToolSpec("audiveris", "Audiveris", (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"), (".mxl",)),
-    "musescore": ToolSpec("musescore", "MuseScore Studio", (".mxl", ".musicxml", ".xml", ".mscz", ".mscx"), (".mid", ".midi", ".mscz")),
+    "musescore": ToolSpec("musescore", "MuseScore Studio", (".mxl", ".musicxml", ".xml", ".mscz", ".mscx"), (".mid", ".midi", ".mscz", ".mxl")),
     "piano": ToolSpec("piano", "钢琴音频转 MIDI", (".wav", ".mp3", ".flac", ".ogg"), (".mid", ".midi")),
     "partitura": ToolSpec("partitura", "Partitura MIDI 分析", (), ()),
 }

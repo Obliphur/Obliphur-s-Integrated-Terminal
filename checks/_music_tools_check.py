@@ -294,4 +294,60 @@ with patch.object(music, "_require", return_value="MuseScore4.exe"), patch.objec
     assert not list(base.glob("performance.mp3.*"))
 fails(lambda: music.render_performance(render_input, base / "wrong.wav"))
 
+# 原曲解析：单份 MusicXML / MXL / MIDI 结构化特征提取（不依赖外部工具）。
+import music_score_analyze as SA
+import music_humanize as MH
+sample_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>Ballade Sample</work-title></work>
+  <identification><creator type="composer">Chopin</creator></identification>
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>-2</fifths><mode>minor</mode></key>
+        <time><beats>6</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+      </attributes>
+      <direction><direction-type><words>Largo</words></direction-type><sound tempo="54"/></direction>
+      <direction><direction-type><dynamics><p/></dynamics></direction-type></direction>
+      <direction><direction-type><pedal type="start"/></direction-type></direction>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><staff>1</staff><notations><slur type="start"/></notations></note>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><staff>1</staff></note>
+      <note><pitch><step>G</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice><staff>1</staff></note>
+    </measure>
+  </part>
+</score-partwise>"""
+xml_path = base / "sample.musicxml"
+xml_path.write_bytes(sample_xml)
+xml_res = SA.analyze_file(xml_path)
+assert xml_res["title"] == "Ballade Sample" and xml_res["composer"] == "Chopin"
+assert xml_res["summary"]["keys"][0]["key"] == "G minor"
+assert xml_res["summary"]["time_signatures"][0]["meter"] == "6/4"
+assert xml_res["summary"]["pedal_events"] == 1 and xml_res["sections"]
+mxl_path = base / "sample.mxl"
+with zipfile.ZipFile(mxl_path, "w") as zf:
+    zf.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>')
+    zf.writestr("score.xml", sample_xml)
+assert SA.analyze_file(mxl_path)["summary"]["total_notes"] == 3
+midi_path = base / "sample_score.mid"
+midi_bytes = MH.write_midi(0, 480, [[
+    MH.Event(0, b"\xff\x51\x03\x07\xa1\x20"),
+    MH.Event(0, b"\xff\x58\x04\x03\x02\x18\x08"),
+    MH.Event(0, b"\xff\x59\x02\xfd\x01"),
+    MH.Event(0, bytes([0x90, 60, 55])), MH.Event(240, bytes([0x80, 60, 0])),
+    MH.Event(480, bytes([0xB0, 64, 127])),
+    MH.Event(480, bytes([0x90, 64, 96])), MH.Event(480, bytes([0x90, 67, 98])), MH.Event(480, bytes([0x90, 72, 100])),
+    MH.Event(960, bytes([0x80, 64, 0])), MH.Event(960, bytes([0x80, 67, 0])), MH.Event(960, bytes([0x80, 72, 0])),
+    MH.Event(1200, bytes([0xB0, 64, 0])),
+    MH.Event(1440, b"\xff\x2f\x00"),
+]])
+midi_path.write_bytes(midi_bytes)
+midi_res = SA.analyze_file(midi_path)
+assert midi_res["source_format"] == "midi" and midi_res["summary"]["total_notes"] == 4
+assert midi_res["summary"]["keys"][0]["key"] == "C minor"
+assert midi_res["summary"]["pedal_usage"]["sustain_presses"] == 1
+assert "原曲解析" in SA.build_score_analysis_prompt(midi_res)
+
 print("music tools check OK")

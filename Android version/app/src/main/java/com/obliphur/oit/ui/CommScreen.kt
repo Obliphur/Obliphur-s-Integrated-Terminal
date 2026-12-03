@@ -1004,6 +1004,7 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
     val o = LocalOit.current
     val ctx = LocalContext.current
     val input = remember { comm.musicInput() }
+    var branch by remember { mutableStateOf("review") }
     var reference by remember { mutableStateOf<java.io.File?>(null) }
     var performance by remember { mutableStateOf<java.io.File?>(null) }
     var recorded by remember { mutableStateOf<ByteArray?>(null) }
@@ -1013,7 +1014,10 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
     var status by remember { mutableStateOf("") }
     val pickReference = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) Thread {
-            val target = java.io.File(ctx.cacheDir, "music-review-reference.${ctx.contentResolver.getType(uri)?.substringAfter('/') ?: "mid"}")
+            val ext = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.substringAfterLast('.', "") else ""
+            }.orEmpty().ifBlank { ctx.contentResolver.getType(uri)?.substringAfter('/') ?: "mid" }
+            val target = java.io.File(ctx.cacheDir, "music-review-reference.$ext")
             try { ctx.contentResolver.openInputStream(uri)?.use { it.copyTo(target.outputStream()) }; reference = target; status = "" }
             catch (e: Exception) { status = e.message.orEmpty() }
         }.apply { isDaemon = true; start() }
@@ -1040,43 +1044,58 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
     }
     DisposableEffect(Unit) { onDispose { input.close() } }
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, containerColor = o.bg,
-        title = { Text(tr("演奏评判"), color = o.text) },
+        title = { Text(tr("乐曲分析"), color = o.text) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton({ pickReference.launch(arrayOf("audio/midi", "audio/x-midi", "audio/*", "application/xml", "application/vnd.recordare.musicxml+xml", "application/vnd.recordare.musicxml")) }, enabled = !busy) {
-                    Text(reference?.name ?: comm.selectedScore()?.optString("title")?.takeIf { it.isNotEmpty() }?.let { tr("当前选曲: {title}", "title" to it) } ?: tr("选择参考 MIDI 或 MusicXML"))
+                androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ if (!recording) { branch = "review"; status = "" } }, enabled = !busy && !recording) {
+                        Text(tr("1. 演奏复盘"), color = if (branch == "review") o.accent else o.dim)
+                    }
+                    OutlinedButton({ if (!recording) { branch = "score"; status = "" } }, enabled = !busy && !recording) {
+                        Text(tr("2. 原曲解析"), color = if (branch == "score") o.accent else o.dim)
+                    }
                 }
-                OutlinedButton({ pickPerformance.launch(arrayOf("audio/*")) }, enabled = !busy) {
-                    Text(performance?.name ?: tr("选择演奏 MIDI 或录音"))
+                Text(
+                    if (branch == "review") tr("对比参考乐谱与你的演奏文件或实时 MIDI，输出客观练习评判。")
+                    else tr("只上传一份原乐谱或 MIDI，无需对比，提取调性、速度、力度、踏板与分小节特征，由对方解析演奏技巧与具体情感。"),
+                    color = o.dim, fontSize = 12.sp
+                )
+                OutlinedButton({ pickReference.launch(arrayOf("audio/midi", "audio/x-midi", "audio/*", "application/xml", "application/vnd.recordare.musicxml+xml", "application/vnd.recordare.musicxml", "*/*")) }, enabled = !busy) {
+                    Text(reference?.name ?: comm.selectedScore()?.optString("title")?.takeIf { it.isNotEmpty() }?.let { tr("当前选曲: {title}", "title" to it) } ?: if (branch == "review") tr("选择参考 MIDI 或 MusicXML") else tr("选择原乐谱或 MIDI"))
                 }
-                if (!recording) {
-                    androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (branch == "review") {
+                    OutlinedButton({ pickPerformance.launch(arrayOf("audio/*")) }, enabled = !busy) {
+                        Text(performance?.name ?: tr("选择演奏 MIDI 或录音"))
+                    }
+                    if (!recording) {
+                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton({
+                                val permissions = if (android.os.Build.VERSION.SDK_INT >= 31)
+                                    listOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_CONNECT)
+                                else listOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                                    val missing = permissions
+                                        .filter { androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+                                    if (missing.isEmpty()) { input.scanBluetooth(); status = tr("正在搜索蓝牙 MIDI 设备") }
+                                    else requestBluetooth.launch(missing.toTypedArray())
+                                } else { input.scanBluetooth(); status = tr("正在搜索蓝牙 MIDI 设备") }
+                            }, enabled = !busy) { Text(tr("扫描蓝牙 MIDI")) }
+                        }
+                        ports.forEach { port ->
+                            TextButton({
+                                input.start(port); recording = input.recording; status = if (input.recording) tr("等待 MIDI 首音") else input.error
+                            }, enabled = !busy) { Text(tr("录制: {name}", "name" to port.name), color = o.accent) }
+                        }
+                    } else {
+                        Text(tr("MIDI 首音数: {count}", "count" to input.noteCount), color = o.text)
                         OutlinedButton({
-                            val permissions = if (android.os.Build.VERSION.SDK_INT >= 31)
-                                listOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_CONNECT)
-                            else listOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                            if (android.os.Build.VERSION.SDK_INT >= 23) {
-                                val missing = permissions
-                                    .filter { androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
-                                if (missing.isEmpty()) { input.scanBluetooth(); status = tr("正在搜索蓝牙 MIDI 设备") }
-                                else requestBluetooth.launch(missing.toTypedArray())
-                            } else { input.scanBluetooth(); status = tr("正在搜索蓝牙 MIDI 设备") }
-                        }, enabled = !busy) { Text(tr("扫描蓝牙 MIDI")) }
+                            try {
+                                recorded = input.stop()
+                                performance = java.io.File(ctx.cacheDir, "music-review-recording.mid").also { it.writeBytes(recorded!!) }
+                                recording = false; status = tr("MIDI 录制完成")
+                            } catch (e: Exception) { recording = false; status = e.message.orEmpty() }
+                        }) { Text(tr("停止录制")) }
                     }
-                    ports.forEach { port ->
-                        TextButton({
-                            input.start(port); recording = input.recording; status = if (input.recording) tr("等待 MIDI 首音") else input.error
-                        }, enabled = !busy) { Text(tr("录制: {name}", "name" to port.name), color = o.accent) }
-                    }
-                } else {
-                    Text(tr("MIDI 首音数: {count}", "count" to input.noteCount), color = o.text)
-                    OutlinedButton({
-                        try {
-                            recorded = input.stop()
-                            performance = java.io.File(ctx.cacheDir, "music-review-recording.mid").also { it.writeBytes(recorded!!) }
-                            recording = false; status = tr("MIDI 录制完成")
-                        } catch (e: Exception) { recording = false; status = e.message.orEmpty() }
-                    }) { Text(tr("停止录制")) }
                 }
                 if (status.isNotEmpty()) Text(status, color = o.dim, fontSize = 12.sp)
             }
@@ -1085,6 +1104,24 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
             TextButton(onClick = {
                 if (busy) return@TextButton
                 val score = reference ?: comm.selectedScore()?.optString("path")?.takeIf { it.isNotEmpty() }?.let { java.io.File(it) }
+                if (branch == "score") {
+                    if (score == null) { status = tr("请先选择原乐谱或 MIDI 文件."); return@TextButton }
+                    busy = true; status = tr("正在解析原曲乐谱…")
+                    Thread {
+                        var reply = ""; var failure = ""
+                        try { reply = comm.analyzeScore(score) }
+                        catch (e: Exception) { failure = e.message.orEmpty() }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            busy = false
+                            if (failure.isNotEmpty()) status = failure
+                            else {
+                                comm.setMusicReviewDraft(reply, 0L, "🎼 原曲解析")
+                                onDismiss()
+                            }
+                        }
+                    }.apply { isDaemon = true; start() }
+                    return@TextButton
+                }
                 val played = performance
                 if (score == null || played == null) { status = tr("请选择参考曲目和演奏文件，或录制 MIDI"); return@TextButton }
                 busy = true; status = tr("正在分析演奏")
@@ -1096,12 +1133,12 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
                         busy = false
                         if (failure.isNotEmpty()) status = failure
                         else {
-                            comm.setMusicReviewDraft(reply, wait)
+                            comm.setMusicReviewDraft(reply, wait, "🎼 演奏复盘")
                             onDismiss()
                         }
                     }
                 }.apply { isDaemon = true; start() }
-            }, enabled = !busy && !recording) { Text(if (busy) tr("正在分析…") else tr("开始评判"), color = o.accent) }
+            }, enabled = !busy && !recording) { Text(if (busy) tr("正在分析…") else tr("开始分析"), color = o.accent) }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(tr("取消"), color = o.dim) } })
 }

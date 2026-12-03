@@ -1456,17 +1456,35 @@ class CommPage(CommVoiceMixin, tk.Frame):
         return None
 
     def _review_performance(self):
-        """选择参考谱和演奏文件，或录制实时 MIDI，再交给现有评判流程。"""
+        """乐曲分析弹窗：分支 1「演奏复盘」（对比参考谱与演奏/录制 MIDI），分支 2「原曲解析」（单份原谱/MIDI 技巧与情感解析）。"""
         from tkinter import filedialog
-        dlg = Modal(self.winfo_toplevel(), tr("演奏评判"), width=config.scaled(560), height=config.scaled(280))
-        paths = {"reference": "", "performance": ""}
+        dlg = Modal(self.winfo_toplevel(), tr("乐曲分析"), width=config.scaled(580), height=config.scaled(360))
+        mode = tk.StringVar(value="review")
+        paths = {"reference": "", "performance": "", "score": ""}
         recorded_midi = None
-        body = tk.Frame(dlg.body, bg=COLORS["bg"])
-        body.pack(fill="both", expand=True)
+
+        tab_bar = tk.Frame(dlg.body, bg=COLORS["bg"])
+        tab_bar.pack(fill="x", pady=(0, 10))
+        desc_var = tk.StringVar()
+
+        btn_tab_review = ttk.Button(tab_bar, text=tr("1. 演奏复盘"), command=lambda: set_mode("review"))
+        btn_tab_review.pack(side="left", padx=(0, 8))
+        btn_tab_score = ttk.Button(tab_bar, text=tr("2. 原曲解析"), command=lambda: set_mode("score"))
+        btn_tab_score.pack(side="left")
+
+        desc_lbl = tk.Label(dlg.body, textvariable=desc_var, bg=COLORS["bg"], fg=COLORS["text_dim"],
+                            font=config.font("small"), anchor="w", wraplength=config.scaled(530), justify="left")
+        desc_lbl.pack(fill="x", pady=(0, 10))
+
+        review_body = tk.Frame(dlg.body, bg=COLORS["bg"])
+        score_body = tk.Frame(dlg.body, bg=COLORS["bg"])
+
+        # 分支 1：演奏复盘
+        review_exts = "*.mid *.midi *.mxl *.musicxml *.xml *.mscz *.mscx *.mp3 *.wav *.flac *.ogg *.png *.jpg *.jpeg *.pdf *.tif *.tiff *.bmp"
         for col, (key, title) in enumerate((("reference", "参考乐谱 / MIDI"), ("performance", "演奏 MIDI / 音频"))):
-            frame = tk.Frame(body, bg=COLORS["bg"])
+            frame = tk.Frame(review_body, bg=COLORS["bg"])
             frame.grid(row=0, column=col, sticky="nsew", padx=(0, 12) if col == 0 else (12, 0))
-            body.grid_columnconfigure(col, weight=1)
+            review_body.grid_columnconfigure(col, weight=1)
             tk.Label(frame, text=tr(title), bg=COLORS["bg"], fg=COLORS["text"],
                      font=config.font("body", bold=True)).pack(anchor="w", pady=(4, 8))
             label = tk.Label(frame, text=tr("未选择"), bg=COLORS["bg"], fg=COLORS["text_dim"],
@@ -1474,9 +1492,8 @@ class CommPage(CommVoiceMixin, tk.Frame):
             label.pack(fill="x", pady=(0, 10))
             def choose(k=key, lab=label):
                 nonlocal recorded_midi
-                exts = "*.mid *.midi *.mp3 *.wav *.flac *.ogg *.png *.jpg *.jpeg *.pdf *.tif *.tiff *.bmp"
                 path = filedialog.askopenfilename(parent=dlg, title=tr("选择文件"),
-                    filetypes=[(tr("支持的音乐文件"), exts), (tr("所有文件"), "*.*")])
+                    filetypes=[(tr("支持的音乐文件"), review_exts), (tr("所有文件"), "*.*")])
                 if path:
                     paths[k] = path
                     if k == "performance":
@@ -1494,14 +1511,53 @@ class CommPage(CommVoiceMixin, tk.Frame):
                         lab.config(text=tr("已录制 MIDI"))
                 ttk.Button(frame, text=tr("录制 MIDI…"), command=record).pack(anchor="w", pady=(8, 0))
 
+        # 分支 2：原曲解析
+        score_exts = "*.mid *.midi *.mxl *.musicxml *.xml *.mscz *.mscx *.png *.jpg *.jpeg *.pdf *.tif *.tiff *.bmp"
+        tk.Label(score_body, text=tr("原乐谱 / MIDI"), bg=COLORS["bg"], fg=COLORS["text"],
+                 font=config.font("body", bold=True)).pack(anchor="w", pady=(4, 8))
+        score_label = tk.Label(score_body, text=tr("未选择"), bg=COLORS["bg"], fg=COLORS["text_dim"],
+                               font=config.font("small"), anchor="w", wraplength=config.scaled(520), justify="left")
+        score_label.pack(fill="x", pady=(0, 10))
+        def choose_score():
+            path = filedialog.askopenfilename(parent=dlg, title=tr("选择文件"),
+                filetypes=[(tr("支持的音乐文件"), score_exts), (tr("所有文件"), "*.*")])
+            if path:
+                paths["score"] = path
+                score_label.config(text=os.path.basename(path))
+        ttk.Button(score_body, text=tr("选择文件"), command=choose_score).pack(anchor="w")
+
+        def set_mode(next_mode):
+            mode.set(next_mode)
+            if next_mode == "review":
+                btn_tab_review.configure(style="Accent.TButton")
+                btn_tab_score.configure(style="TButton")
+                desc_var.set(tr("对比参考乐谱与你的演奏文件或实时 MIDI，输出客观练习评判。"))
+                score_body.pack_forget()
+                review_body.pack(fill="both", expand=True)
+            else:
+                btn_tab_review.configure(style="TButton")
+                btn_tab_score.configure(style="Accent.TButton")
+                desc_var.set(tr("只上传一份原乐谱或 MIDI，无需对比，提取调性、速度、力度、踏板与分小节特征，由对方解析演奏技巧与具体情感。"))
+                review_body.pack_forget()
+                score_body.pack(fill="both", expand=True)
+
+        set_mode("review")
+
         def start():
-            if not paths["reference"] or not (paths["performance"] or recorded_midi):
-                toast.warn(tr("请先选择参考文件和演奏文件，或录制 MIDI."))
-                return
+            cur_mode = mode.get()
+            if cur_mode == "review":
+                if not paths["reference"] or not (paths["performance"] or recorded_midi):
+                    toast.warn(tr("请先选择参考文件和演奏文件，或录制 MIDI."))
+                    return
+            else:
+                if not paths["score"]:
+                    toast.warn(tr("请先选择原乐谱或 MIDI 文件."))
+                    return
             target_pid = self.comm.pid
             target_config = self.comm.current_config()
             dlg.finish(True)
-            toast.info(tr("正在分析演奏文件…"))
+            toast.info(tr("正在分析演奏文件…") if cur_mode == "review" else tr("正在解析原曲乐谱…"))
+
             def work():
                 tmp = ""
                 try:
@@ -1511,39 +1567,79 @@ class CommPage(CommVoiceMixin, tk.Frame):
                     ext = external_software.manager(self.comm.dir)
                     music = music_tools.manager(self.comm.dir, ext)
                     tmp = tempstore.mkdtemp("misc", prefix="comm-review-")
-                    def as_midi(path, name):
-                        suffix = os.path.splitext(path)[1].lower()
-                        if suffix in (".mid", ".midi"):
-                            return path
-                        out = os.path.join(tmp, name + ".mid")
-                        music.convert(path, out)
-                        return out
-                    reference = as_midi(paths["reference"], "reference")
-                    if recorded_midi:
-                        from pathlib import Path
-                        performance = Path(tmp, "performance.mid")
-                        performance.write_bytes(recorded_midi)
+                    if cur_mode == "score":
+                        import music_score_analyze
+                        data = music_score_analyze.analyze_file(paths["score"], converter=music.convert, temp_dir=tmp)
+                        prompt = music_score_analyze.build_score_analysis_prompt(data)
+                        outcome = ("ok", prompt, 0, "🎼 原曲解析")
                     else:
-                        performance = as_midi(paths["performance"], "performance")
-                    data = music.compare_midi(reference, performance)
-                    session = "music:" + self.comm.persona_name()[:40] + ":" + os.path.basename(paths["reference"] or "reference")[:80]
-                    review = self.comm.subagent_call(
-                        "music_review", session,
-                        "本次结构化演奏差异:\n" + json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-                        max_tokens=500, temperature=0.2, timeout=120)
-                    duration = max(0, int(data.get("summary", {}).get("performance_duration_ms") or 0)) / 1000
-                    if os.path.splitext(paths["performance"])[1].lower() in (".mp3", ".wav", ".flac", ".ogg"):
-                        duration = max(duration, music.audio_duration(paths["performance"]))
-                    prompt = (
-                        "请结合独立评判和结构化演奏差异，以你平常的语气自然评判用户演奏，并给出简洁建议。"
-                        "额外留意用户对这一首的处理意图：根据整体速度比例、起音与时值误差、漏音/多音分布及独立评判，"
-                        "谨慎判断是否存在连贯且有依据的有意处理；只有能与偶发失误区分时，才自然提及你观察到的意图。"
-                        "证据不足、只有零散偏差或无法区分意图与失误时，不要推测或提及演奏意图，也不要把技术误差解释成表达。\n"
-                        "独立评判：\n" + str(review).strip()
-                        + "\n结构化差异：\n"
-                        + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-                    )
-                    outcome = ("ok", prompt, 60 + duration)
+                        def as_midi(path, name):
+                            suffix = os.path.splitext(path)[1].lower()
+                            if suffix in (".mid", ".midi"):
+                                return path
+                            out = os.path.join(tmp, name + ".mid")
+                            music.convert(path, out)
+                            return out
+                        reference = as_midi(paths["reference"], "reference")
+                        if recorded_midi:
+                            from pathlib import Path
+                            performance = Path(tmp, "performance.mid")
+                            performance.write_bytes(recorded_midi)
+                        else:
+                            performance = as_midi(paths["performance"], "performance")
+                        data = music.compare_midi(reference, performance)
+                        data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                        session = "music:" + self.comm.persona_name()[:40] + ":" + os.path.basename(paths["reference"] or "reference")[:80]
+                        bridge = getattr(self.comm, "mcp_bridge", None)
+                        takeover = bool(str(getattr(config, "AI_CHAT_TAKEOVER", "") or "").strip())
+                        use_host_subagent = False
+                        if takeover:
+                            route_mode = ""
+                            if bridge and hasattr(bridge, "_subagent_routes"):
+                                try:
+                                    route_mode = (bridge._subagent_routes().get("music_review") or {}).get("mode", "")
+                                except Exception:
+                                    route_mode = ""
+                            if route_mode:
+                                use_host_subagent = route_mode != "external_api"
+                            else:
+                                rev_cid = str(getattr(self.comm.ai, "task_assign", {}).get("review") or "").strip()
+                                rev_prof = getattr(self.comm.ai, "profiles", {}).get(rev_cid) if rev_cid else None
+                                has_ext = bool(
+                                    rev_prof and str(rev_prof.get("kind") or "") != "cli"
+                                    and str(rev_prof.get("protocol") or "") not in ("cli", "device")
+                                    and (str(rev_prof.get("api_key") or "").strip() or str(rev_prof.get("base_url") or "").strip())
+                                )
+                                use_host_subagent = not has_ext
+                        if use_host_subagent:
+                            review = ""
+                        else:
+                            review = self.comm.subagent_call(
+                                "music_review", session,
+                                "本次结构化演奏差异:\n" + data_json,
+                                max_tokens=500, temperature=0.2, timeout=120)
+                        duration = max(0, int(data.get("summary", {}).get("performance_duration_ms") or 0)) / 1000
+                        if os.path.splitext(paths["performance"])[1].lower() in (".mp3", ".wav", ".flac", ".ogg"):
+                            duration = max(duration, music.audio_duration(paths["performance"]))
+                        if review:
+                            prompt = (
+                                "请结合独立评判和结构化演奏差异，以你平常的语气自然评判用户演奏，并给出简洁建议。"
+                                "额外留意用户对这一首的处理意图：根据整体速度比例、起音与时值误差、漏音/多音分布及独立评判，"
+                                "谨慎判断是否存在连贯且有依据的有意处理；只有能与偶发失误区分时，才自然提及你观察到的意图。"
+                                "证据不足、只有零散偏差或无法区分意图与失误时，不要推测或提及演奏意图，也不要把技术误差解释成表达。\n"
+                                "独立评判：\n" + str(review).strip()
+                                + "\n结构化差异：\n"
+                                + data_json
+                            )
+                        else:
+                            prompt = (
+                                "请先调用原生子代理 oit-music-review 对以下结构化演奏差异做客观评判，再结合其结果以你平常的语气自然评判用户演奏，并给出简洁建议。"
+                                "额外留意用户对这一首的处理意图：根据整体速度比例、起音与时值误差、漏音/多音分布，"
+                                "谨慎判断是否存在连贯且有依据的有意处理；证据不足时不要推测或把技术误差解释成表达。\n"
+                                "结构化差异：\n"
+                                + data_json
+                            )
+                        outcome = ("ok", prompt, 60 + duration, "🎼 演奏复盘")
                 except Exception as error:
                     outcome = ("err", str(error))
                 finally:
@@ -1554,6 +1650,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
                     self.after(0, lambda: finish(outcome))
                 except Exception:
                     pass
+
             def finish(outcome):
                 if outcome[0] == "err":
                     toast.warn(tr(outcome[1]))
@@ -1561,12 +1658,13 @@ class CommPage(CommVoiceMixin, tk.Frame):
                     if self.comm.pid != target_pid or self.comm.current_config() != target_config:
                         toast.warn(tr("聊天对象或模型已更改，评判结果未发送."))
                         return
-                    self.comm.set_music_review_draft(outcome[1], outcome[2])
+                    self.comm.set_music_review_draft(outcome[1], outcome[2], label=outcome[3])
                     self.refresh(force=True)
+
             import threading
             threading.Thread(target=work, daemon=True).start()
 
-        ttk.Button(dlg.buttons, text=tr("开始评判"), style="Accent.TButton", command=start).pack(side="right")
+        ttk.Button(dlg.buttons, text=tr("开始分析"), style="Accent.TButton", command=start).pack(side="right")
         ttk.Button(dlg.buttons, text=tr("取消"), command=dlg.cancel).pack(side="right", padx=(0, 8))
         dlg.wait()
 
@@ -1745,7 +1843,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
                 ("📷", "拍照", "使用本机摄像头拍照并预览，确认后随消息发送；手机端会打开系统相机."),
                 ("🖼", "识别字体", "选一张图片，把识别出的文字放进聊天框供你编辑；用 📎 发送图片本身."),
                 ("🧾", "解答图片", "开启设置中的解答图片模式后，数学、物理、化学子代理的解答会由聊天 AI 风格化，再生成一张可滑动长图."),
-                ("🎼", "演奏评判", "左边选参考乐谱或 MIDI，右边选演奏文件或录制 MIDI。分析摘要会交给聊天对象."),
+                ("🎼", "乐曲分析", "含「演奏复盘」（对比参考谱与演奏/录制 MIDI）和「原曲解析」（单份乐谱/MIDI 技巧与情感解析），结果作为附件交给聊天对象."),
                 ("🤝", "联合行动", "邀请对方一起做一次合约: 在合约页选词条, 输入开始时间; 对方回 [Yes] 就按约开始. 有日程的人设会按自己的日程接续和结转剩余休息。"))
         area = ScrollArea(dlg.body, height=config.scaled(400), bg=bg)
         area.pack(fill="both", expand=True)

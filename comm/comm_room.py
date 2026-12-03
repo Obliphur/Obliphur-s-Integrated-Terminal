@@ -289,7 +289,7 @@ def make_persona_room(persona_name: str, display_name: str) -> dict:
         "facilities": [
             {"token": "[窗台]", "label": "窗台", "action": "position", "desc": "走到窗台边吹风、看风景。"},
             {"token": "[衣柜]", "label": "衣柜", "action": "wardrobe", "desc": "在这里为当前房间的角色换装。"},
-            {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开音乐演奏评判或曲库。"},
+            {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开乐曲分析或曲库。"},
             {"token": "[书架]", "label": "书架", "action": "bookshelf", "desc": "抽出一本书开启共读。"},
             {"token": "[椅子]", "label": "椅子", "action": "position", "desc": "坐到椅子上，或靠近椅子触发位置互动。"},
             {"token": "[墙边]", "label": "墙边", "action": "position", "desc": "靠近墙边站立，可触发靠墙/按在墙上等位置互动。"},
@@ -331,7 +331,7 @@ BUILTIN_ROOMS = {
             {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约词条或打开知识库。"},
             {"token": "[椅子]", "label": "椅子", "action": "position", "desc": "坐到椅子上，或靠近椅子触发位置互动。"},
             {"token": "[墙边]", "label": "墙边", "action": "position", "desc": "靠近墙边站立，可触发靠墙/按在墙上等位置互动。"},
-            {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开音乐演奏评判或曲库。"},
+            {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开乐曲分析或曲库。"},
             {"token": "[书架]", "label": "书架", "action": "bookshelf", "desc": "挑选书籍开启共读。"},
             {"token": "[门]", "label": "门", "action": "door", "desc": "推门走出房间，前往其他房间。"},
         ],

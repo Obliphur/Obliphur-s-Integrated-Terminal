@@ -516,7 +516,7 @@ _COMM_HTML = r"""<!DOCTYPE html>
     <button class="btn btn-icon" id="btnOcr" title="独立识字">🖼</button>
     <button class="btn btn-icon" id="btnImage" title="发送图片">📎</button>
     <button class="btn btn-icon" id="btnCamera" title="拍照">📷</button>
-    <button class="btn btn-icon" id="btnReview" title="演奏复盘">🎼</button>
+    <button class="btn btn-icon" id="btnReview" title="乐曲分析">🎼</button>
     <button class="btn btn-icon" id="btnCoread" title="阅读 / 共读">📚</button>
     <button class="btn btn-icon" id="btnConsent" title="同意声明" style="display:none;">🛡</button>
     <div id="invitesWrap" style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;"></div>
