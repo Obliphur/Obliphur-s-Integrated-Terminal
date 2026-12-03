@@ -1843,6 +1843,12 @@ async function startLitWorkspace(unitId, mode) {
     review: '',
     submitting: false,
     result: null,
+    revisionCount: 0,
+    initialScore: null,
+    prevResult: null,
+    exemplar: null,
+    exemplarLoading: false,
+    seenExemplarReview: '',
   };
   renderMain();
 }
@@ -1857,11 +1863,46 @@ function renderLitWorkspace(area) {
     const r = w.result;
     const bd = r.breakdown || {};
     const gates = r.hard_gate_failed || [];
+    const delta = (w.initialScore !== null) ? Math.round((Number(r.score || 0) - Number(w.initialScore)) * 10) / 10 : 0;
+    const progPill = (w.revisionCount > 0 && w.initialScore !== null)
+      ? `<span class="pill pill-accent">初稿 ${w.initialScore} → 第 ${w.revisionCount} 次修正 ${r.score}（${delta >= 0 ? '+' : ''}${delta}）</span>`
+      : '';
+    const ex = w.exemplar;
+    const exCard = w.exemplarLoading ? `
+      <div class="card" style="background:var(--bg-sub)">
+        <div class="dim">正在针对你贴出的原文生成示范范例与修正步骤…</div>
+      </div>` : (ex ? `
+      <div class="card" style="background:var(--bg-sub);border-color:var(--accent)">
+        <div class="card-hdr">
+          <div class="card-title">📖 针对本段原文的修正示范范例</div>
+          <span class="pill">${ex.source === 'ai' ? 'AI 示范' : '本地示范模板'}</span>
+        </div>
+        <div class="dim"><strong>诊断：</strong>${escHtml(ex.diagnosis || '')}</div>
+        <div>
+          <strong style="font-size:12.5px">建议修改步骤：</strong>
+          <ul style="margin:4px 0 0 18px;padding:0;line-height:1.55" class="dim">
+            ${(ex.revision_steps || []).map(st => `<li>${escHtml(st)}</li>`).join('')}
+          </ul>
+        </div>
+        <div style="border-left:3px solid var(--accent);padding-left:10px">
+          <div class="hint-gray">示范原句锚点：${escHtml(ex.exemplar_quote || '')}</div>
+          <div style="margin-top:4px;line-height:1.6">${escHtml(ex.exemplar_review || '')}</div>
+        </div>
+        <div>
+          <strong style="font-size:12.5px">为什么这样写有效：</strong>
+          <ul style="margin:4px 0 0 18px;padding:0;line-height:1.55" class="dim">
+            ${(ex.why_it_works || []).map(wt => `<li>${escHtml(wt)}</li>`).join('')}
+          </ul>
+        </div>
+        <div class="hint-gray">提示：参考思路后请用自己的话修正，直接照抄范例会触发防抄袭提醒。</div>
+      </div>` : '');
+
     area.innerHTML = `
       <div class="card">
         <div class="card-hdr">
           <div class="card-title">📊 文学细读评定结果 · ${escHtml(s.unit_id)} ${escHtml(s.title)}</div>
           <div class="row">
+            ${progPill}
             <span class="pill">${r.evaluator === 'ai' ? 'AI 客观 Rubric' : '本地硬锚点评定'}</span>
             ${gradeBadge(r.grade)}
           </div>
@@ -1886,14 +1927,81 @@ function renderLitWorkspace(area) {
           <div><strong>待强化</strong><div class="dim">${(r.weaknesses || []).map(escHtml).join('<br/>') || '暂无'}</div></div>
         </div>
         <div class="row">
+          <button class="btn btn-primary" id="btnLitRevise">✏️ 基于原稿修正重交</button>
+          <button class="btn" id="btnLitExemplar" ${w.exemplarLoading ? 'disabled' : ''}>📖 查看本段原文示范范例</button>
+          <div class="spacer"></div>
           <button class="btn" id="btnLitBackToday">返回今日</button>
-          <button class="btn btn-primary" id="btnLitGoHandin">预览并交卷（附原文临时参考）</button>
+          <button class="btn btn-ok" id="btnLitGoHandin">预览并交卷（附原文临时参考）</button>
         </div>
-      </div>`;
+      </div>
+      ${exCard}`;
+
+    $('btnLitRevise').onclick = () => {
+      w.prevResult = w.result;
+      w.result = null;
+      w.revisionCount = (w.revisionCount || 0) + 1;
+      renderMain();
+    };
+    $('btnLitExemplar').onclick = async () => {
+      if (w.exemplarLoading) return;
+      w.exemplarLoading = true;
+      renderMain();
+      const quotes = (w.quotesText || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+      const payload = {
+        unit_id: s.unit_id,
+        lens: s.lens,
+        genre: s.genre,
+        book: s.book || {},
+        excerpt: w.excerpt,
+        quotes,
+        answers: w.answers,
+        review: w.review,
+      };
+      const res = await postAction({type: 'lit_generate_exemplar', payload, grade_result: r, use_ai: true});
+      if (res && res.ok && res.status === 'running' && res.job_id) {
+        litPollJob(res.job_id, (done) => {
+          w.exemplarLoading = false;
+          w.exemplar = done.exemplar || null;
+          if (w.exemplar && w.exemplar.exemplar_review) w.seenExemplarReview = w.exemplar.exemplar_review;
+          renderMain();
+        });
+      } else if (res && res.ok) {
+        w.exemplarLoading = false;
+        w.exemplar = res.exemplar || null;
+        if (w.exemplar && w.exemplar.exemplar_review) w.seenExemplarReview = w.exemplar.exemplar_review;
+        renderMain();
+      } else {
+        w.exemplarLoading = false;
+        renderMain();
+      }
+    };
     $('btnLitBackToday').onclick = async () => { workspace = null; await fetchState(); };
     $('btnLitGoHandin').onclick = async () => { workspace = null; await fetchState(); openHandinPreview('literature'); };
     return;
   }
+
+  const stEx = s.stage_exemplar || null;
+  const stExHtml = stEx ? `
+    <details class="lit-details">
+      <summary>💡 动笔前看一眼高分范例（Stage ${s.stage} · ${escHtml(stEx.genre_tag || '')}）</summary>
+      <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+        <div class="hint-gray">示范短段：${escHtml(stEx.sample_excerpt || '')}</div>
+        <div class="dim"><span style="color:var(--err)">薄弱写法（易扣分）：</span>${escHtml(stEx.weak_example || '')}</div>
+        <div class="dim"><span style="color:var(--ok)">优秀写法（带原句锚定）：</span>${escHtml(stEx.strong_review || '')}</div>
+        <div class="hint-gray">${(stEx.why_strong || []).map(escHtml).join(' | ')}</div>
+      </div>
+    </details>` : '';
+
+  const revBanner = w.prevResult ? `
+    <div class="card" style="border-color:var(--warn);background:rgba(251,191,36,0.08)">
+      <div class="card-hdr">
+        <div class="card-title">✏️ 正在进行第 ${w.revisionCount} 次修正打磨（上轮 ${w.prevResult.score} 分）</div>
+        <span class="pill">原稿已保留，可直接修改后重交</span>
+      </div>
+      ${(w.prevResult.hard_gate_failed || []).length ? `<div class="dim" style="color:var(--err)">先修硬门槛：${w.prevResult.hard_gate_failed.map(escHtml).join('；')}</div>` : ''}
+      ${(w.prevResult.weaknesses || []).length ? `<div class="dim">优先补强：${w.prevResult.weaknesses.map(escHtml).join('；')}</div>` : ''}
+      <div class="hint-gray">${escHtml(w.prevResult.feedback || '')}</div>
+    </div>` : '';
 
   area.innerHTML = `
     <div class="card">
@@ -1912,7 +2020,9 @@ function renderLitWorkspace(area) {
           <input class="input" id="wsCoreadPage" type="number" min="1" value="1" style="width:76px" />
           <button class="btn" id="btnFetchCoreadPage">拉取共读页原文</button>` : ''}
       </div>
+      ${stExHtml}
     </div>
+    ${revBanner}
 
     <div class="card">
       <div class="card-hdr">
@@ -1990,17 +2100,23 @@ function renderLitWorkspace(area) {
       quotes,
       answers: w.answers,
       review: w.review,
+      reference_exemplar: w.seenExemplarReview || '',
+      revision_count: w.revisionCount || 0,
+      initial_score: w.initialScore,
+      prev_score: w.prevResult ? w.prevResult.score : null,
     };
     const res = await postAction({type: 'lit_submit_session', payload, use_ai: true});
     if (res && res.ok && res.status === 'running' && res.job_id) {
       litPollJob(res.job_id, (done) => {
         w.submitting = false;
         w.result = done.result;
+        if (w.initialScore === null && w.result) w.initialScore = w.result.score;
         renderMain();
       });
     } else if (res && res.ok) {
       w.submitting = false;
       w.result = res.result;
+      if (w.initialScore === null && w.result) w.initialScore = w.result.score;
       renderMain();
     } else {
       w.submitting = false;
@@ -2086,7 +2202,7 @@ function renderLitArchive(area) {
                   <strong>${m.book_title ? '《' + escHtml(m.book_title) + '》' : '自选书目'} · ${escHtml(s.unit)}</strong>
                   <span>${s.score} 分 ${gradeBadge(s.grade)}</span>
                 </div>
-                <div class="hint-gray">${escHtml(s.date)} · ${escHtml(litGenreLabel(m.genre || 'free'))} · ${m.evaluator === 'ai' ? 'AI评定' : '本地评定'}</div>
+                <div class="hint-gray">${escHtml(s.date)} · ${escHtml(litGenreLabel(m.genre || 'free'))} · ${m.evaluator === 'ai' ? 'AI评定' : '本地评定'}${m.revision_count > 0 ? ` · 含 ${m.revision_count} 次修正` : ''}</div>
                 ${m.feedback ? `<div class="dim" style="margin-top:4px">${escHtml(m.feedback)}</div>` : ''}
               </div>`;
           }).join('') : '<div class="dim">还没有文学细读记录。</div>'}

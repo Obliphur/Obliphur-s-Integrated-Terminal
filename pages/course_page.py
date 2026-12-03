@@ -26,6 +26,8 @@ from course import (
     STAGE_EXAMS,
     format_inspection_prompt,
     format_literature_inspection_prompt,
+    generate_exemplar_local,
+    generate_exemplar_with_ai,
     generate_literature_session,
     generate_music_performance_session,
     generate_music_theory_session,
@@ -769,6 +771,10 @@ class CoursePage(tk.Frame):
                         "reading", unit_id, wk.get("kind", "lit"), wk.get("prompt", ""), wk.get("target") or {},
                         course="literature",
                     )
+                rev_cnt = max(0, int(payload.get("revision_count") or 0))
+                init_score = payload.get("initial_score")
+                prev_score = payload.get("prev_score")
+                score_delta = round(float(graded["score"]) - float(prev_score), 1) if prev_score is not None else 0.0
                 return self.store.record_session(
                     track="reading",
                     unit=unit_id,
@@ -792,6 +798,9 @@ class CoursePage(tk.Frame):
                         "review": payload.get("review") or "",
                         "evaluator": graded.get("evaluator") or "local",
                         "feedback": graded.get("feedback") or "",
+                        "revision_count": rev_cnt,
+                        "initial_score": init_score,
+                        "score_delta": score_delta,
                     },
                 )
 
@@ -815,6 +824,29 @@ class CoursePage(tk.Frame):
                     srv.notify("update")
 
             threading.Thread(target=_run_grade, daemon=True, name="OIT-lit-grade").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "lit_generate_exemplar":
+            payload = dict(body.get("payload") or {})
+            grade_result = dict(body.get("grade_result") or {})
+            profile = self._ai_profile() if body.get("use_ai", True) else None
+            if profile is None:
+                ex = generate_exemplar_local(payload, grade_result)
+                return {"ok": True, "status": "done", "exemplar": ex, "source": "local"}
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._lit_jobs_lock:
+                self._lit_jobs[job_id] = {"status": "running", "kind": "exemplar"}
+
+            def _run_ex():
+                ex, src = generate_exemplar_with_ai(profile, payload, grade_result)
+                with self._lit_jobs_lock:
+                    self._lit_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
+                srv = self._web_server
+                if srv is not None and not self._destroyed:
+                    srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "exemplar", "exemplar": ex, "source": src})
+
+            threading.Thread(target=_run_ex, daemon=True, name="OIT-lit-ex").start()
             return {"ok": True, "status": "running", "job_id": job_id}
 
         if atype == "lit_job_status":

@@ -385,6 +385,9 @@ class CourseStore:
                 "review": str(meta.get("review") or "")[:2000],
                 "evaluator": str(meta.get("evaluator") or "local"),
                 "feedback": str(meta.get("feedback") or "")[:1000],
+                "revision_count": max(0, int(meta.get("revision_count") or 0)),
+                "initial_score": float(meta["initial_score"]) if meta.get("initial_score") is not None else score_val,
+                "score_delta": round(float(meta.get("score_delta") or 0.0), 1),
             }
 
         with self._lock:

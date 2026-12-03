@@ -27,6 +27,8 @@ from course import (
     format_inspection_prompt,
     format_literature_inspection_prompt,
     generate_dynamic_theory_session,
+    generate_exemplar_local,
+    generate_exemplar_with_ai,
     generate_literature_session,
     generate_music_performance_session,
     generate_music_theory_session,
@@ -334,16 +336,59 @@ def main():
             ai_veto = grade_literature_with_ai({"api_key": "k"}, {**good_payload, "excerpt": "太短"}, chat_fn=_mock_grade_ai)
             assert ai_veto["grade"] == "fail" and len(ai_veto["hard_gate_failed"]) >= 1
 
-            # 7d. CoursePage 文学提交与临时原文参考上下文透传
+            # 7d. 示范范例、修正重交与防照抄硬门槛
+            assert "stage_exemplar" in s_doc and s_doc["stage_exemplar"]["strong_review"]
+            assert "lit_generate_exemplar" in _COURSE_HTML and "btnLitRevise" in _COURSE_HTML and "btnLitExemplar" in _COURSE_HTML
+
+            ex_loc = generate_exemplar_local(good_payload, good_loc)
+            assert ex_loc["source"] == "local" and ex_loc["exemplar_review"] and len(ex_loc["revision_steps"]) >= 2
+
+            ex_ai, ex_src = generate_exemplar_with_ai(
+                {"api_key": "k"},
+                good_payload,
+                good_loc,
+                chat_fn=lambda *a, **k: '{"diagnosis":"缺少反问","revision_steps":["补一句追问"],"exemplar_quote":"把竹筐往肩上挪了半寸","exemplar_review":"作者借挪了半寸的动作写尽承重感。","why_it_works":["锚点准"]}',
+            )
+            assert ex_src == "ai" and ex_ai["exemplar_quote"] == "把竹筐往肩上挪了半寸"
+
+            ex_fb, ex_fb_src = generate_exemplar_with_ai({"api_key": "k"}, good_payload, good_loc, chat_fn=lambda *a, **k: "broken")
+            assert ex_fb_src == "local" and ex_fb["exemplar_review"]
+
+            copied_grade = grade_literature_local({
+                **good_payload,
+                "review": ex_loc["exemplar_review"],
+                "reference_exemplar": ex_loc["exemplar_review"],
+            })
+            assert copied_grade["grade"] == "fail" and any("重合度过高" in g for g in copied_grade["hard_gate_failed"])
+
+            # 7e. CoursePage 文学提交、示范生成、修正重交与临时原文参考上下文透传
             res_ls = page._handle_web_action({"type": "lit_start_session", "unit_id": "0.1", "book_id": bk_id})
-            assert res_ls["ok"] and res_ls["session"]["book"]["title"] == "江城"
+            assert res_ls["ok"] and res_ls["session"]["book"]["title"] == "江城" and res_ls["session"]["stage_exemplar"]
 
             res_lsub = page._handle_web_action({"type": "lit_submit_session", "payload": good_payload, "use_ai": False})
             assert res_lsub["ok"] and res_lsub["status"] == "done" and res_lsub["result"]["grade"] in ("pass", "excellent")
 
+            res_ex_gen = page._handle_web_action({
+                "type": "lit_generate_exemplar",
+                "payload": good_payload,
+                "grade_result": res_lsub["result"],
+                "use_ai": False,
+            })
+            assert res_ex_gen["ok"] and res_ex_gen["status"] == "done" and res_ex_gen["exemplar"]["exemplar_review"]
+
+            rev_payload = {
+                **good_payload,
+                "revision_count": 1,
+                "initial_score": res_lsub["result"]["score"],
+                "prev_score": res_lsub["result"]["score"],
+            }
+            res_lrev = page._handle_web_action({"type": "lit_submit_session", "payload": rev_payload, "use_ai": False})
+            assert res_lrev["ok"] and res_lrev["session"]["meta"]["revision_count"] == 1
+
             res_lprev = page._handle_web_action({"type": "lit_preview_daily_report"})
             assert res_lprev["ok"] and "[课程原文参考]" in res_lprev["ephemeral_context"]
             assert "轮渡的汽笛唤醒" in res_lprev["ephemeral_context"]
+            assert "修正打磨：" in res_lprev["prompt"]
 
             res_lhandin = page._handle_web_action({"type": "lit_submit_daily_report"})
             assert res_lhandin["ok"]
