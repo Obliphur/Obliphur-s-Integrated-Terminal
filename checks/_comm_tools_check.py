@@ -995,6 +995,18 @@ def api_edge_case_checks():
     c.tick()
     assert len(bg_calls) == 2, f"后台主动消息调工具后应继续完成 oit_reply: {len(bg_calls)}"
     assert any(m.get("text") == "午安呀" for m in c._state_of(ctx["pid"])["messages"])
+
+    # _check_wait must not fire or burn chased=True during hard_block or away state
+    c.set_persona("A.txt")
+    c.clear()
+    wait_msg = c._add("ai", "一会儿记得告诉我")
+    wait_msg["wait"] = 1
+    wait_msg["shown"] = c._ms() - 120_000
+    c.hard_block = lambda: True
+    assert c._check_wait() is False and not wait_msg.get("chased")
+    c.hard_block = lambda: False
+    c._away_kind = lambda: "sleep"
+    assert c._check_wait() is False and not wait_msg.get("chased")
     c.flush(); c.voice.close()
 
 

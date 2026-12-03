@@ -175,18 +175,24 @@ class DeliveryMixin:
 
     def _reply_complete(self, text, batch=None):
         """校验完整响应后补入尾段，已入队或已发出的前段不重复添加。"""
+        from knowledge.kb_trace import strip_citations
         batch = batch or ReplyBatch(self._epoch, self._req_ts, self._active_reply_after)
-        parts = reply_parts(text)
+        pairs = []
+        for raw_part in reply_parts(text):
+            clean_part, ids = strip_citations(raw_part)
+            if clean_part:
+                pairs.append((raw_part, clean_part, ids))
+        norm_parts = [clean_part for _raw, clean_part, _ids in pairs]
         existing = [ANSWER_IMAGE_TOKEN if m.get("_answer_image_slot") else m["text"] for m in batch.messages]
-        if parts[:len(existing)] != existing:
+        if norm_parts[:len(existing)] != existing:
             # 服务商改写了已预发的正文时，不把冲突内容追加为第二份回复。
             sent = [m for m in batch.messages if "pending_reply" not in m]
             self._reply_discard(batch)
             batch.messages = sent
             if sent:
                 return sent[-1]
-        for part in parts[len(batch.messages):]:
-            self._reply_queue(part, batch, ready=True)
+        for raw_part, _clean, _ids in pairs[len(batch.messages):]:
+            self._reply_queue(raw_part, batch, ready=True)
         blocked = bool(self.blocked())
         for m in batch.messages:
             if "pending_reply" in m:

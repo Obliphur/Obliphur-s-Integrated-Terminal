@@ -143,10 +143,17 @@ def upsert_room_map_memory(mem_live: str, description: str, max_chars: int = MEM
             continue
         if raw.strip():
             rows.append(raw.strip())
+    user_block = "\n".join(rows)
     text = str(description or "").strip().replace("\r", " ").replace("\n", " ")
-    if text:
-        rows.insert(0, f"{ROOM_MAP_MARKER}{text}")
-    return "\n".join(rows)[:max_chars]
+    if not text:
+        return user_block[:max_chars] if len(user_block) > max_chars else user_block
+    map_line = f"{ROOM_MAP_MARKER}{text}"
+    if not user_block:
+        return map_line[:max_chars]
+    budget = max_chars - len(user_block) - 1
+    if budget <= len(ROOM_MAP_MARKER):
+        return user_block
+    return map_line[:budget] + "\n" + user_block
 
 
 def _next_live_id(entries: list[tuple[str, str]]) -> str:
@@ -199,7 +206,17 @@ def apply_live_edit(
     max_chars: int = MEM_MAX,
 ) -> tuple[bool, str, list[str], str]:
     """执行实时记忆 add/correct/remove；返回 (ok, new_mem_live, display_entries, error_msg)。"""
-    entries = parse_live_entries(mem_live)
+    map_rows = []
+    user_rows = []
+    for raw in str(mem_live or "").splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith(ROOM_MAP_MARKER):
+            map_rows.append(s)
+        else:
+            user_rows.append(s)
+    entries = parse_live_entries("\n".join(user_rows))
     act = str(action or "").strip().lower()
     tgt = str(target or "").strip()
     content = str(text or "").strip()
@@ -230,7 +247,9 @@ def apply_live_edit(
     else:
         return False, mem_live, [], "不支持的记忆操作"
 
-    new_text = format_live_entries(entries)
+    formatted_user = format_live_entries(entries)
+    parts = [*map_rows, *([formatted_user] if formatted_user else [])]
+    new_text = "\n".join(parts)
     if len(new_text) > max_chars:
         return False, mem_live, [], "实时记忆总字数已达到上限"
     display = [f"[#{eid}] {body}" if eid else body for eid, body in entries]

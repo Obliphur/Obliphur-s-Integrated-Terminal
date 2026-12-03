@@ -550,9 +550,7 @@ class InteractionMixin:
             return 0.0, 0.0
 
         for cond, base in sorted(t_by_cond.items(), key=lambda kv: -kv[1]):
-            repeat, until = condition_repeat_rate(d["gain_cooldowns"], cond, now_ms)
-            gain = int(base * repeat * (1.0 if special else config.COMM_TENSION_DAILY_RATE))
-            d["gain_cooldowns"][cond] = until
+            gain = int(base * (1.0 if special else config.COMM_TENSION_DAILY_RATE))
             if gain > 0:
                 interaction_add(d, cond, gain, now_ms)
 
@@ -752,7 +750,22 @@ class InteractionMixin:
             "TENSION仍表示行为、动作与语言的激烈/直接程度；普通沟通和情景模拟不得描写动作，动作强度只在小屋 actions 中体现并结算。"
         )
 
-    def realism_note(self, pid=None):
+    def _commit_life_progress(self, day: str, pid=None):
+        """仅在请求实际发出并成功交付后推进当日生活线节点。"""
+        day = str(day or "").strip()
+        if not day:
+            return
+        from comm.comm_persona import list_personas, pid_of
+        target_pid = pid or self.pid
+        if not target_pid:
+            return
+        st = self._state_of(target_pid)
+        if day > str(st.get("life_progress_day") or ""):
+            st["life_progress_day"] = day
+            self._store(target_pid, st)
+            self._push()
+
+    def realism_note(self, pid=None, *, commit: bool = True):
         """拼装角色慢变量生活线、延迟回调、跨周趋势与工程层防复读提醒。"""
         from comm.comm_persona import read_persona_rules, list_personas, pid_of
         from comm.comm_realism import realism_note as build_realism_note
@@ -771,8 +784,6 @@ class InteractionMixin:
             text, owner_name, now.date(), msgs, mem_live, cond_days, share_on,
             now=now, life_progress_day=str(st.get("life_progress_day") or ""),
         )
-        if "[OIT_DAILY_PROGRESS]" in note:
-            st["life_progress_day"] = now.date().isoformat()
-            self._store(target_pid, st)
-            self._push()
+        if commit and "[OIT_DAILY_PROGRESS]" in note:
+            self._commit_life_progress(now.date().isoformat(), target_pid)
         return note

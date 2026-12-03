@@ -884,9 +884,24 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 if uid in known:
                     shown = int(val.get("shown") or 0)
                     existing = next((m for m in st["messages"] if m["uid"] == uid), None)
-                    if existing is not None and shown > int(existing.get("shown") or 0):
-                        existing["shown"] = shown
-                        touched[pid][1] = True
+                    if existing is not None:
+                        if shown > int(existing.get("shown") or 0):
+                            existing["shown"] = shown
+                            touched[pid][1] = True
+                        if val.get("img") and not existing.get("img"):
+                            existing["img"] = os.path.basename(str(val["img"]))
+                            touched[pid][1] = True
+                        if val.get("answer_image") and not existing.get("answer_image"):
+                            existing["answer_image"] = True
+                            touched[pid][1] = True
+                        if isinstance(val.get("kb_citations"), list) and val["kb_citations"] and not existing.get("kb_citations"):
+                            existing["kb_citations"] = val["kb_citations"]
+                            touched[pid][1] = True
+                        if existing.get("hold") and not val.get("hold") and shown > 0 and not self.blocked():
+                            existing.pop("hold", None)
+                            existing.pop("due", None)
+                            existing.pop("late", None)
+                            touched[pid][1] = True
                     if val.get("role") == "me" and val.get("no_reply") is True:
                         existing = next((m for m in st["messages"] if m["uid"] == uid and m["role"] == "me"), None)
                         if existing is not None and not existing.get("no_reply"):
@@ -1703,6 +1718,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             batch.finished = True
         self.busy = False
         self.busy_since = 0.0
+        pending_progress_day = str(getattr(self, "_pending_life_progress_day", "") or "")
+        self._pending_life_progress_day = ""
         if not self.leader():                            # 外出设备正在实际聊天: 家中设备的在途回复丢弃
             self._reply_discard(batch)
             self._again = False
@@ -1897,7 +1914,17 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                     self.cfg["retry"] = {}
                 self.save_cfg()
             if extra and not str(extra[0]).startswith(RELATIONSHIP_TAG):
-                self._add("sys", extra[0], extra[1])
+                first_idx = None
+                if batch and batch.messages:
+                    first_idx = min((self.messages.index(bm) for bm in batch.messages if bm in self.messages), default=None)
+                if first_idx is not None:
+                    sys_msg = self._mk("sys", extra[0], extra[1], True)
+                    first_ts = int(self.messages[first_idx].get("ts") or 0)
+                    if first_ts > 0:
+                        sys_msg["ts"] = min(int(sys_msg.get("ts") or first_ts), first_ts - 1)
+                    self.messages.insert(first_idx, sys_msg)
+                else:
+                    self._add("sys", extra[0], extra[1])
             if kind in ("user", "retry"):
                 burst = self._interaction_judged(tension_reply)
                 special, until, shame = getattr(self, "_interaction_turn", (False, 0, False))
@@ -1979,6 +2006,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             if scenario_end:
                 self.set_scenario(False)
             delivered = True
+            if pending_progress_day and hasattr(self, "_commit_life_progress"):
+                self._commit_life_progress(pending_progress_day, self.pid)
             if joint_ans and not drop:
                 self._joint_answer(joint_ans)
             if accept and not drop:
@@ -2373,7 +2402,12 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
 
     def _check_wait(self, ctx=None) -> bool:
         """规则 IX: 对方最后一条消息末尾写了 [waiting for reply]:[N], N 分钟 (从用户看到它算起) 过去了用户还没回复: 让对方可以追问一次."""
-        if ctx is None and self.is_muted():
+        if self.hard_block():
+            return False
+        if ctx is None:
+            if self.is_muted() or self._away_kind():
+                return False
+        elif (self.other_status(self.now(), ctx) or {}).get("kind") in HELD_KINDS:
             return False
         last = next((m for m in reversed(ctx["st"]["messages"] if ctx else self.messages) if m["role"] in ("me", "ai")), None)
         if not last or last["role"] != "ai" or not last.get("wait") or last.get("chased") or last.get("hold"):

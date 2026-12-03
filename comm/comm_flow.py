@@ -553,7 +553,8 @@ class FlowMixin:
         self._interaction_turn = (self._interaction_special(status),
                                   int(status["end"].timestamp() * 1000) if status.get("end") else 0, bool(d["shame_turns"]))
         note = oit_text(self.state_text() + "\n" + self.interaction_note(status) + "\n" + self._interaction_judge_note(kind))
-        r_note = self.realism_note() if hasattr(self, "realism_note") else ""
+        r_note = self.realism_note(commit=False) if hasattr(self, "realism_note") else ""
+        self._pending_life_progress_day = self.now().date().isoformat() if "[OIT_DAILY_PROGRESS]" in r_note else ""
         if r_note:
             note += "\n" + r_note
         rm_note = self.room_status_note() if hasattr(self, "room_status_note") else ""

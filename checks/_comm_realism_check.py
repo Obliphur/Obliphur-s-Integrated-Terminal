@@ -202,6 +202,22 @@ def main():
         assert "[OIT_WEEKLY_TREND:" in note_with_share
         assert "[OIT_DAILY_PROGRESS]" not in c.realism_note()
 
+        # 6b. 回归：commit=False 在请求失败时不推进 life_progress_day，成功交付后才推进
+        next_day = eligible_days[2] if len(eligible_days) > 2 else eligible_days[-1]
+        c.cfg["life_progress_day"] = ""
+        c._state_of(c.pid)["life_progress_day"] = ""
+        c.now = lambda: datetime.combine(next_day, datetime.min.time()).replace(hour=21)
+        prev_progress = c._state_of(c.pid)["life_progress_day"]
+        peek_note = c.realism_note(commit=False)
+        assert "[OIT_DAILY_PROGRESS]" in peek_note
+        assert c._state_of(c.pid)["life_progress_day"] == prev_progress, "commit=False 不应提前写入 life_progress_day"
+        c._pending_life_progress_day = next_day.isoformat()
+        c._finish("user", None, "", "network error", epoch=c._epoch, batch=None)
+        assert c._state_of(c.pid)["life_progress_day"] == prev_progress, "请求失败不应推进 life_progress_day"
+        c._pending_life_progress_day = next_day.isoformat()
+        c._finish("user", None, "今天写完渲染器了", "", epoch=c._epoch, batch=None)
+        assert c._state_of(c.pid)["life_progress_day"] == next_day.isoformat(), "成功交付后应推进 life_progress_day"
+
     # 7. 双端同步核验：Android Kotlin 文件包含对应解析与实现
     kt_rules = (ROOT / "Android version/app/src/main/java/com/obliphur/oit/core/CommRules.kt").read_text(encoding="utf-8")
     kt_realism = (ROOT / "Android version/app/src/main/java/com/obliphur/oit/core/CommRealism.kt").read_text(encoding="utf-8")

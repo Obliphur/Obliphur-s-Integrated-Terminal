@@ -731,6 +731,26 @@ def main():
         assert c_gaze and v_gaze > 0 and t_gaze > 0
         assert t_ear > t_gaze and t_ear_sec > t_ear
 
+        # 5b. 回归：apply_room_action_vt 不应双重计算冷却惩罚
+        import shutil as _shutil
+        import comm as _comm
+        vt_tmp = tempfile.mkdtemp(prefix="oit_room_vt_")
+        vt_p = os.path.join(vt_tmp, "personas")
+        os.makedirs(vt_p, exist_ok=True)
+        try:
+            c_vt = _comm.Comm(vt_tmp, vt_p)
+            c_vt.set_persona("Claudia.txt")
+            c_vt.snapshot = lambda: {"state": "break"}
+            import config as _cfg
+            dv, dt = c_vt.apply_room_action_vt("Claudia.txt", [{"part": "耳畔", "secret": False}])
+            expected_t = int(t_ear * _cfg.COMM_TENSION_DAILY_RATE)
+            assert dt == expected_t, f"首次小屋动作张力应为 {expected_t}（无双重冷却衰减），实际 {dt}"
+            cd = c_vt._interaction_prepare(_comm.pid_of("Claudia.txt"))["gain_cooldowns"].get(c_ear, 0)
+            assert cd - c_vt._ms() <= _cfg.COMM_TENSION_GAIN_COOLDOWN_SECONDS * 1000 + 5000, "首次冷却应为 2 小时而非 4 小时"
+            c_vt.flush(); c_vt.voice.close()
+        finally:
+            _shutil.rmtree(vt_tmp, ignore_errors=True)
+
         # 6. AI 建房与自主行动 / silent 回复解析
         gen = parse_generated_room('{"name":"旧书店","ascii_map":["┌──[书架]──┐","└──[门]──┘"]}', "书店")
         assert gen is not None and gen["name"] == "旧书店"

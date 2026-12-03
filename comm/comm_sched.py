@@ -92,7 +92,8 @@ class SchedMixin:
         system, msgs = cache_layout(profile, system, dynamic, msgs)
         status = self.other_status(self.now(), ctx)
         note = oit_text(self.state_text(ctx) + "\n" + self.interaction_note(status, pid))
-        r_note = self.realism_note(pid) if hasattr(self, "realism_note") else ""
+        r_note = self.realism_note(pid, commit=False) if hasattr(self, "realism_note") else ""
+        bg_progress_day = self.now().date().isoformat() if "[OIT_DAILY_PROGRESS]" in r_note else ""
         if r_note:
             note += "\n" + r_note
         if ctx.get("rt") and not status.get("joint"):
@@ -157,10 +158,10 @@ class SchedMixin:
                 err = type(e).__name__
             self.log(f"REQ bg-{kind} {'FAIL ' + err if err else 'ok'} {time.monotonic() - started:.1f}s")
             with self._lock:
-                self._bg_results.append((pid, kind, (body, api), reply, err, clear0))
+                self._bg_results.append((pid, kind, (body, api), reply, err, clear0, bg_progress_day))
         threading.Thread(target=work, daemon=True).start()
 
-    def _bg_finish(self, pid, kind, extra, reply, err, clear0):
+    def _bg_finish(self, pid, kind, extra, reply, err, clear0, bg_progress_day=""):
         self._bg_busy = None
         if self.hard_block() or not self.leader():
             return
@@ -191,6 +192,8 @@ class SchedMixin:
                 for m in shown:
                     m["pinged"] = True
         self._store(pid, st)
+        if bg_progress_day and hasattr(self, "_commit_life_progress"):
+            self._commit_life_progress(bg_progress_day, pid)
         self._changed()
         self._push()
 

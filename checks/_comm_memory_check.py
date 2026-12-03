@@ -194,6 +194,20 @@ def main():
         c1.clear()
         assert not os.path.isfile(ap), "清空对话时必须同步清理冷归档 JSONL"
 
+        # 6b. 回归：ROOM_MAP_MARKER 不得截断用户实时记忆，也不计入 20 条上限或被 edit 误删
+        from comm.comm_memory import ROOM_MAP_MARKER, upsert_room_map_memory
+        live_20 = "\n".join(f"- [#E{i}] 重要事件_{i}" for i in range(1, 21))
+        with_map = upsert_room_map_memory(live_20, "超长房间地图描述" * 300, max_chars=2400)
+        assert with_map.startswith(ROOM_MAP_MARKER)
+        for i in range(1, 21):
+            assert f"[#E{i}] 重要事件_{i}" in with_map, f"upsert_room_map_memory 不应截断已有条目 E{i}"
+        ok_del, _, _, _ = apply_live_edit(with_map, "remove", ROOM_MAP_MARKER.lstrip("- "), "")
+        assert not ok_del, "模型不得通过 oit_memory_edit 删除房间地图行"
+        live_19 = "\n".join(f"- [#E{i}] 重要事件_{i}" for i in range(1, 20))
+        with_map_19 = upsert_room_map_memory(live_19, "客厅与卧室", max_chars=2400)
+        ok_add20, new_20, _, err_20 = apply_live_edit(with_map_19, "add", "", "第二十条事件", max_items=20, max_chars=2400)
+        assert ok_add20 and "[#E20] 第二十条事件" in new_20 and new_20.startswith(ROOM_MAP_MARKER), (ok_add20, err_20)
+
         # 7. Gemina / Charlotte 内置文件自动升级：未改过的旧内置版本自动补齐 [consent]，用户自定义修改不覆盖
         up_tmp = tempfile.mkdtemp(prefix="oit_builtin_up_")
         up_p = os.path.join(up_tmp, "personas")

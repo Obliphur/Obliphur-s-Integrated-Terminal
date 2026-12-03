@@ -301,6 +301,52 @@ def main():
         assert all("_answer_image_slot" not in m for m in ai_msgs), ai_msgs
         assert ai_msgs[1].get("answer_image") and ai_msgs[1].get("img"), ai_msgs[1]
         assert int(ai_msgs[0]["due"]) < int(ai_msgs[1]["due"]) < int(ai_msgs[2]["due"]), ai_msgs
+
+        # 回归：流式首段含 <!-- kb_cite: ... --> 时 _reply_complete 不应误判冲突而丢掉第二段
+        c.clear()
+        batch_cite = c._reply_begin()
+        c._reply_events.append((batch_cite, "第一段 <!-- kb_cite: card_1 -->\n<oit_message>\n"))
+        c._reply_drain()
+        assert len(batch_cite.messages) == 1 and batch_cite.messages[0]["text"] == "第一段"
+        c._finish("user", None, "第一段 <!-- kb_cite: card_1 -->\n<oit_message>\n第二段内容", "", epoch=c._epoch, batch=batch_cite)
+        assert [m["text"] for m in c.messages if m["role"] == "ai"] == ["第一段", "第二段内容"], c.messages
+
+        # 回归：流式主动消息在 _finish 时把 sys 插到流式 ai 气泡之前，避免下一轮 api_messages 重发旧 sys
+        c.clear()
+        batch_pro = c._reply_begin()
+        c._reply_events.append((batch_pro, "早安呀\n<oit_message>\n"))
+        c._reply_drain()
+        c._finish("proactive", ("[系统] 主动打招呼", comm.oit_text("[系统] 主动打招呼")),
+                  "早安呀\n<oit_message>\n醒了吗", "", epoch=c._epoch, batch=batch_pro)
+        roles = [m["role"] for m in c.messages]
+        assert roles == ["sys", "ai", "ai"], f"sys 必须在流式 ai 气泡之前: {roles}"
+        clock[0] += timedelta(minutes=5)
+        c.tick()
+        c._add("me", "刚醒", "刚醒")
+        api_msgs = comm.api_messages(c.messages, include_latest_api=True)
+        assert not any("主动打招呼" in str(m.get("content") or "") for m in api_msgs), f"旧 sys 不应重发: {api_msgs}"
+
+        # 回归：apply_doc 对已同步过的 uid 也能补更新 img / answer_image 与解除 hold
+        c.clear()
+        slot_msg = c._add("ai", "[图片]")
+        slot_msg["hold"] = True
+        slot_msg["due"] = c._ms() + 60000
+        doc1 = c.sync_doc()
+        peer_dir = tempstore.mkdtemp("misc", prefix="comm-delivery-peer-")
+        c_peer = comm.Comm(peer_dir, personas, now=lambda: clock[0], chat_fn=c.chat_fn)
+        c_peer.set_cfg(persona=c.persona_name(), split_send=False)
+        c_peer.blocked = lambda: False
+        c_peer.apply_doc(doc1)
+        peer_msg = next(m for m in c_peer.messages if m["uid"] == slot_msg["uid"])
+        assert peer_msg.get("hold") and not peer_msg.get("img")
+        slot_msg["img"] = "ans.png"
+        slot_msg["answer_image"] = True
+        slot_msg.pop("hold", None)
+        slot_msg.pop("due", None)
+        slot_msg["shown"] = c._ms()
+        c_peer.apply_doc(c.sync_doc())
+        assert peer_msg.get("img") == "ans.png" and peer_msg.get("answer_image") is True and not peer_msg.get("hold"), peer_msg
+        c_peer.flush(); c_peer.voice.close()
     finally:
         for item in all_tasks:
             item["done"].set()
