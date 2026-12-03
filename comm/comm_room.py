@@ -623,6 +623,7 @@ class RoomStore(PackageMixin):
         self.impressions: dict[str, dict[str, str]] = {}  # observer_id -> target_id -> lasting impression
         self.outfits: dict[str, dict[str, list[dict]]] = {}
         self.persona_wardrobes: dict[str, dict] = {}
+        self.seeded_presets: list[str] = []
         self.clothing_modifiers: dict[str, dict[str, list[str]]] = {}
         self.clothing_locations: dict[str, dict] = {}
         self.placed_items: dict[str, list[dict]] = {}
@@ -852,6 +853,8 @@ class RoomStore(PackageMixin):
                     wardrobe["items"].extend(extra)
                     wardrobe["enabled"] = True
                     changed = True
+            if self._seed_preset_outfits(pid, rid):
+                changed = True
             if self.ensure_outfit(pid):
                 changed = True
         if self.ensure_outfit("user"):
@@ -867,7 +870,28 @@ class RoomStore(PackageMixin):
             self.save()
         return changed
 
+    def _seed_preset_outfits(self, pid: str, rid: str) -> bool:
+        """把人设自带的预设配装（日常装 / 礼装）放进她自己卧室的衣柜，每个预设只种一次。"""
+        from .comm_wardrobe import preset_outfits
+        wardrobe = (self.rooms.get(rid) or {}).get("wardrobe")
+        if not isinstance(wardrobe, dict) or not wardrobe.get("enabled"):
+            return False
+        entries = wardrobe.setdefault("outfits", {}).setdefault(pid, [])
+        changed = False
+        for preset in preset_outfits(pid):
+            key = f"{pid}:{preset['id']}"
+            if key in self.seeded_presets:
+                continue
+            self.seeded_presets.append(key)
+            changed = True
+            if len(entries) < 10 and not any(item.get("id") == preset["id"] for item in entries):
+                entries.append(preset)
+        if not entries:
+            wardrobe["outfits"].pop(pid, None)
+        return changed
+
     def load(self):
+        self.seeded_presets = []
         self.clothing_packages = {}
         self.clothing_events = {}
         self.rooms = {}
@@ -916,6 +940,8 @@ class RoomStore(PackageMixin):
                         if package["event_sent"] and not package["given_item_ids"]:
                             package["given_item_ids"] = [str(item.get("id") or "") for item in package["items"]]
                     self.clothing_events = dict(data.get("clothing_events") or {})
+                    self.seeded_presets = [str(key) for key in (data.get("seeded_presets") or [])
+                                           if isinstance(key, str)]
                     hints = data.get("daily_outfit_hints") or {}
                     if isinstance(hints, dict):
                         self.daily_outfit_hints = {str(key): str(value) for key, value in hints.items()}
@@ -1141,6 +1167,7 @@ class RoomStore(PackageMixin):
         payload = {
             "clothing_packages": self.clothing_packages,
             "clothing_events": self.clothing_events,
+            "seeded_presets": self.seeded_presets,
             "rooms": self.rooms,
             "occupants": self.occupants,
             "positions": self.positions,

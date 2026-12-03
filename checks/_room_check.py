@@ -421,13 +421,26 @@ def main():
         package_store = RoomStore(os.path.join(tmp, "clothing_packages"))
         package_store.sync_personas([("Claudia.txt", "Claudia")])
         package_closet = persona_room_id("Claudia.txt")
+        preset_names = [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")]
+        assert preset_names == ["日常装", "暮色礼装"], preset_names
+        assert all(p["usable"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt"))
+        assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_formal") == ""
+        assert any(i["id"] == "claudia_formal_mantle" for i in package_store.outfit_of("Claudia.txt")["body"])
+        assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_default") == ""
+        assert any(i["id"] == "claudia_capelet" for i in package_store.outfit_of("Claudia.txt")["body"])
+        assert package_store.delete_wardrobe_outfit(package_closet, "Claudia.txt", "preset_formal") == ""
+        package_store.sync_personas([("Claudia.txt", "Claudia")])
+        reloaded_presets = RoomStore(os.path.join(tmp, "clothing_packages"))
+        reloaded_presets.sync_personas([("Claudia.txt", "Claudia")])
+        assert [p["name"] for p in reloaded_presets.wardrobe_outfits(package_closet, "Claudia.txt")] == ["日常装"]
+        assert [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")] == ["日常装"]
         assert package_store.grant_relationship_clothing("Claudia.txt")
         assert not package_store.grant_relationship_clothing("Claudia.txt")
         event_package = package_store.clothing_packages["event_claudia_relationship"]
         restored_package_store = RoomStore(os.path.join(tmp, "clothing_packages"))
         assert restored_package_store.clothing_packages["event_claudia_relationship"]["name"] == "晨昏律动"
         assert restored_package_store.clothing_events["claudia_relationship"]
-        assert event_package["name"] == "晨昏律动" and len(event_package["items"]) == 11
+        assert event_package["name"] == "晨昏律动" and len(event_package["items"]) == 13
         assert event_package["event_id"] == "claudia_relationship"
         assert package_store.packages_for("Claudia.txt") == [event_package]
         assert not package_store.packages_for("user")

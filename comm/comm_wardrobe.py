@@ -54,6 +54,24 @@ _DEFAULT_ITEMS = {
         _item("claudia_orange_black_over_skirt", "橘黑刺绣外裙", "lower_body"),
         _item("claudia_white_tights", "白色连裤袜", "feet", "C"),
         _item("claudia_lace_boots", "奶油白系带短靴", "feet"),
+        # 暮色礼装：正式场合，与赠给用户的「晨昏律动」成对。
+        _item("claudia_formal_tiara", "金丝橙花细冠", "head"),
+        _item("claudia_formal_long_ribbon", "黑缎垂肩长丝带结", "head"),
+        _item("claudia_formal_earrings", "橙晶金链长耳坠", "face"),
+        _item("claudia_formal_chemise", "象牙白高立领真丝衬衣", "body", "C"),
+        _item("claudia_formal_gown_body", "墨黑丝绒礼服长裙（身体）", "body", "C", "claudia_formal_gown"),
+        _item("claudia_formal_waist_cincher", "金扣黑缎束腰与黑珐琅金怀表", "body"),
+        _item("claudia_formal_crest_brooch", "金框橙晶家徽胸针", "body"),
+        _item("claudia_formal_mantle", "墨黑丝绒曳地披风（橘线橙花刺绣内衬）", "body"),
+        _item("claudia_formal_gloves_arms", "黑缎过肘长手套（手臂）", "arms", "N", "claudia_formal_gloves"),
+        _item("claudia_formal_gloves_hands", "黑缎过肘长手套（手部）", "hands", "N", "claudia_formal_gloves"),
+        _item("claudia_formal_signet_ring", "橙晶家徽印章戒指", "hands"),
+        _item("claudia_formal_gown_skirt", "墨黑丝绒礼服长裙（下半身·橘黑刺绣前片）", "lower_body", "C",
+              "claudia_formal_gown"),
+        _item("claudia_formal_gown_train", "墨黑丝绒礼服长裙（曳地拖尾·脚部覆盖）", "feet", "C", "claudia_formal_gown"),
+        _item("claudia_formal_stockings", "黑色薄丝长袜", "feet", "C"),
+        _item("claudia_formal_heeled_boots", "黑缎金扣高跟短靴", "feet"),
+        _item("claudia_formal_fan", "黑檀骨橙纱折扇", "external"),
     ],
     "charlotte": [
         _item("charlotte_twist_hairpin", "银色缠绕结发饰", "head"),
@@ -135,6 +153,42 @@ _DEFAULT_OUTFITS = {
         "feet": ["gemina_slouch_socks", "gemina_platform_shoes"],
     },
 }
+
+
+_FORMAL_OUTFITS = {
+    "Claudia.txt": {
+        "head": ["claudia_formal_tiara", "claudia_formal_long_ribbon"],
+        "face": ["claudia_formal_earrings"],
+        "body": ["claudia_bra", "claudia_underwear_top", "claudia_formal_chemise", "claudia_formal_gown_body",
+                 "claudia_formal_waist_cincher", "claudia_formal_crest_brooch", "claudia_formal_mantle"],
+        "arms": ["claudia_formal_gloves_arms"],
+        "hands": ["claudia_formal_gloves_hands", "claudia_formal_signet_ring"],
+        "lower_body": ["claudia_underwear_bottom", "claudia_petticoat", "claudia_formal_gown_skirt"],
+        "feet": ["claudia_formal_stockings", "claudia_formal_gown_train", "claudia_formal_heeled_boots"],
+        "external": ["claudia_formal_fan"],
+    },
+}
+
+# 随房间自带的预设配装：(预设 id, 名称, 配装表)。每个预设只种一次，用户删除后不会再冒出来。
+_PRESET_OUTFITS = {
+    "Claudia.txt": [
+        ("preset_default", "日常装", _DEFAULT_OUTFITS["Claudia.txt"]),
+        ("preset_formal", "暮色礼装", _FORMAL_OUTFITS["Claudia.txt"]),
+    ],
+}
+
+
+def preset_outfits(owner_id: str) -> list[dict]:
+    """返回该人设自带的预设配装条目（含完整单品），缺单品的预设会被跳过。"""
+    catalog = {item["id"]: item for item in default_items(owner_id)}
+    result = []
+    for preset_id, name, layout in _PRESET_OUTFITS.get(str(owner_id or ""), []):
+        if any(item_id not in catalog for ids in layout.values() for item_id in ids):
+            continue
+        result.append({"id": preset_id, "name": name,
+                       "outfit": {part: [copy.deepcopy(catalog[item_id]) for item_id in ids]
+                                  for part, ids in layout.items()}})
+    return result
 
 
 def default_items(owner_id: str) -> list[dict]:

@@ -2,24 +2,26 @@
   "items": [
     {"id":"user_gold_round_glasses","name":"金丝细边双片圆眼镜","part":"face","coverage":"N","pair":""},
     {"id":"user_formal_wing_shirt","name":"象牙白细褶翼领衬衫","part":"body","coverage":"C","pair":""},
-    {"id":"user_formal_ascot_tie","name":"墨黑真丝领巾与橙花宝石领针","part":"body","coverage":"N","pair":""},
-    {"id":"user_formal_waistcoat","name":"奶油白暗纹双排扣马甲与金怀表链","part":"body","coverage":"N","pair":""},
-    {"id":"user_formal_frock_coat","name":"深鸦青双排扣长摆大衣与重瓣橙花","part":"body","coverage":"N","pair":""},
-    {"id":"user_formal_leather_gloves","name":"深灰软羊皮手套","part":"hands","coverage":"N","pair":""},
+    {"id":"user_formal_ascot_tie","name":"墨黑真丝领巾与缩小版橙晶家徽领针","part":"body","coverage":"N","pair":""},
+    {"id":"user_formal_waistcoat","name":"奶油白暗纹双排扣马甲与家徽表链（未挂怀表）","part":"body","coverage":"N","pair":""},
+    {"id":"user_formal_frock_coat","name":"晨雾灰羊毛长摆礼服大衣（墨黑缎面翻领·橘线橙花暗绣）","part":"body","coverage":"N","pair":""},
+    {"id":"user_formal_boutonniere","name":"Claudia 亲手别上的重瓣鲜橙花胸花","part":"body","coverage":"N","pair":""},
+    {"id":"user_formal_armband","name":"左臂黑缎丝带袖箍","part":"arms","coverage":"N","pair":""},
+    {"id":"user_formal_gloves","name":"象牙白小羊皮手套","part":"hands","coverage":"N","pair":""},
     {"id":"user_formal_trousers","name":"纯黑缎条礼服长裤","part":"lower_body","coverage":"C","pair":"user_formal_trousers"},
     {"id":"user_formal_silk_socks","name":"深黑高筒真丝薄袜","part":"feet","coverage":"C","pair":""},
     {"id":"user_formal_trousers_feet","name":"纯黑缎条礼服长裤（脚部覆盖）","part":"feet","coverage":"C","pair":"user_formal_trousers"},
-    {"id":"user_formal_oxford_shoes","name":"雕花漆皮牛津鞋","part":"feet","coverage":"N","pair":""},
-    {"id":"user_formal_cane","name":"金柄黑檀木随身手杖","part":"external","coverage":"N","pair":""}
+    {"id":"user_formal_oxford_shoes","name":"黑漆皮雕花牛津鞋","part":"feet","coverage":"N","pair":""},
+    {"id":"user_formal_invitation","name":"烫金家徽黑缎请柬夹","part":"external","coverage":"N","pair":""}
   ],
   "outfit": {
     "head": [],
     "face": ["user_gold_round_glasses"],
-    "body": ["user_underwear_top","user_formal_wing_shirt","user_formal_ascot_tie","user_formal_waistcoat","user_formal_frock_coat"],
-    "arms": [],
-    "hands": ["user_formal_leather_gloves"],
+    "body": ["user_underwear_top","user_formal_wing_shirt","user_formal_ascot_tie","user_formal_waistcoat","user_formal_frock_coat","user_formal_boutonniere"],
+    "arms": ["user_formal_armband"],
+    "hands": ["user_formal_gloves"],
     "lower_body": ["user_underwear_bottom","user_formal_trousers"],
     "feet": ["user_formal_silk_socks","user_formal_trousers_feet","user_formal_oxford_shoes"],
-    "external": ["user_formal_cane"]
+    "external": ["user_formal_invitation"]
   }
 }
