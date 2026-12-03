@@ -202,7 +202,9 @@ class CourseStore:
             tstate = mc["tracks"][track]
             tstate["last_practiced_at"] = now_iso
 
-            if mode == "exam":
+            if mode == "fun":
+                pass  # 娱乐名曲模式只记录练习日志和 last_practiced_at，不覆盖正式成绩或解锁进度
+            elif mode == "exam":
                 if grade in ("pass", "excellent"):
                     tstate["exam_passed"] = True
                     try:
@@ -322,20 +324,25 @@ class CourseStore:
             sessions = [s for s in self._music()["sessions"] if s.get("date") == date_str]
             if not sessions:
                 return None
-            avg_score = round(sum(float(s.get("score", 0)) for s in sessions) / len(sessions), 1)
+            formal = [s for s in sessions if s.get("mode") != "fun"]
+            eval_set = formal if formal else sessions
+            avg_score = round(sum(float(s.get("score", 0)) for s in eval_set) / len(eval_set), 1)
             gates: list[str] = []
             highlights: list[str] = []
             weaknesses: list[str] = []
-            for s in sessions:
-                gates.extend(s.get("hard_gate_failed") or [])
+            for s in eval_set:
+                if s.get("mode") != "fun":
+                    gates.extend(s.get("hard_gate_failed") or [])
                 highlights.extend(s.get("highlights") or [])
                 weaknesses.extend(s.get("weaknesses") or [])
             gates = list(dict.fromkeys(gates))
             highlights = list(dict.fromkeys(highlights))[:4]
             weaknesses = list(dict.fromkeys(weaknesses))
-            if gates or avg_score < 75:
+            if not formal:
+                overall_grade = "pass"
+            elif gates or avg_score < 75:
                 overall_grade = "fail"
-            elif avg_score >= 90 and all(s.get("grade") == "excellent" for s in sessions):
+            elif avg_score >= 90 and all(s.get("grade") == "excellent" for s in formal):
                 overall_grade = "excellent"
             else:
                 overall_grade = "pass"

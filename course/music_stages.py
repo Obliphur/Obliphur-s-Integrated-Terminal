@@ -527,36 +527,37 @@ def _build_stage1_4_perf(unit_id: str) -> list[dict]:
 
 
 def generate_music_theory_session(unit_id: str, weak_items: list[dict] | None = None, seed: int | None = None) -> dict:
-    uid = str(unit_id or "0.1")
-    if uid.startswith("0."):
-        return _gen_theory_s0(uid, weak_items=weak_items, seed=seed)
-    rng = random.Random(seed if seed is not None else 42)
-    meta = get_unit_meta(uid)
-    drills, quiz = _build_stage1_4_theory(uid, rng)
-    warmup = []
-    for idx, wk in enumerate((weak_items or [])[:3]):
-        d = _weak_to_drill(wk, idx)
-        if d is not None:
-            warmup.append(d)
-    return {
-        "unit_id": uid,
-        "title": f"Unit {uid} · {meta['title']}",
-        "concept_cards": copy.deepcopy(_STAGE1_4_CONCEPTS.get(uid, [])),
-        "drills": warmup + drills,
-        "quiz": quiz,
-    }
+    from .music_procedural import generate_dynamic_theory_session
+
+    return generate_dynamic_theory_session(unit_id, weak_items=weak_items, seed=seed)
 
 
 def generate_music_performance_session(unit_id: str, seed: int | None = None) -> dict:
+    from .music_procedural import generate_sight_reading
+
     uid = str(unit_id or "0.1")
     if uid.startswith("0.") and uid != "0.exam":
-        return _gen_perf_s0(uid, seed=seed)
-    meta = get_unit_meta(uid)
-    return {
-        "unit_id": uid,
-        "title": f"Unit {uid} · {meta['title']}",
-        "exercises": _build_stage1_4_perf(uid),
-    }
+        sess = _gen_perf_s0(uid, seed=seed)
+    else:
+        meta = get_unit_meta(uid)
+        sess = {
+            "unit_id": uid,
+            "title": f"Unit {uid} · {meta['title']}",
+            "exercises": _build_stage1_4_perf(uid),
+        }
+    # 视奏槽位替换为程序化不重样新谱
+    sr = generate_sight_reading(uid, seed=seed)
+    exercises = list(sess.get("exercises") or [])
+    replaced = False
+    for idx, ex in enumerate(exercises):
+        if ex.get("kind") == "sight_reading":
+            exercises[idx] = sr
+            replaced = True
+            break
+    if not replaced:
+        exercises.insert(1 if len(exercises) >= 1 else 0, sr)
+    sess["exercises"] = exercises
+    return sess
 
 
 def generate_stage_exam(stage: int = 0, seed: int | None = None) -> dict:

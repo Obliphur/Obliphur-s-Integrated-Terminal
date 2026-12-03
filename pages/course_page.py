@@ -19,6 +19,7 @@ from course import (
     format_inspection_prompt,
     generate_music_performance_session,
     generate_music_theory_session,
+    generate_sight_reading,
     generate_stage_exam,
     get_course_store,
     get_stage_for_unit,
@@ -27,6 +28,8 @@ from course import (
     grade_performance_take,
     grade_rhythm_tap,
     grade_theory_session,
+    list_stage_repertoire,
+    load_repertoire_exercise,
 )
 from i18n import tr
 from .course_web import _COURSE_HTML
@@ -371,6 +374,7 @@ class CoursePage(tk.Frame):
             "units": ALL_UNITS,
             "exams": STAGE_EXAMS,
             "exam": STAGE_EXAMS[0],
+            "repertoire": list_stage_repertoire(),
             "snapshot": self.store.snapshot(),
             "midi": {
                 "connected": self._midi_input is not None,
@@ -481,6 +485,29 @@ class CoursePage(tk.Frame):
             else:
                 sess = generate_music_performance_session(unit_id)
             return {"ok": True, "session": sess}
+
+        if atype == "new_sight_reading":
+            unit_id = str(body.get("unit_id") or "0.1")
+            return {"ok": True, "exercise": generate_sight_reading(unit_id)}
+
+        if atype == "start_fun_piece":
+            piece_id = str(body.get("piece_id") or "")
+            start_m = int(body.get("start_measure") or 1)
+            num_m = int(body.get("num_measures") or 8)
+            ex = load_repertoire_exercise(piece_id, start_measure=start_m, num_measures=num_m)
+            if ex is None:
+                return {"ok": False, "error": "piece_not_found"}
+            return {
+                "ok": True,
+                "session": {
+                    "unit_id": piece_id,
+                    "title": ex["title"],
+                    "piece_id": piece_id,
+                    "start_measure": ex["start_measure"],
+                    "total_measures": ex["total_measures"],
+                    "exercises": [ex],
+                },
+            }
 
         if atype == "grade_performance_take":
             ex = body.get("exercise") or {}

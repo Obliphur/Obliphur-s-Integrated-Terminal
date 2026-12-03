@@ -392,6 +392,28 @@ function renderToday(area) {
 
     <div class="card">
       <div class="card-hdr">
+        <div class="card-title">🎵 阶段娱乐名曲 · 边玩边练</div>
+        <span class="pill">Stage ${curStage} 真实古典名曲 · 轻松弹奏不计挂科</span>
+      </div>
+      <div class="grid-2">
+        ${(state.repertoire || []).filter(r => r.stage === curStage).map(r => `
+          <div style="padding:10px 12px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:6px">
+            <div class="row">
+              <strong>${r.title_zh}</strong>
+              <span class="pill">${r.simplify_label || r.simplify}</span>
+            </div>
+            <div class="dim">${r.composer} · ${r.tips}</div>
+            <div class="row">
+              <div class="spacer"></div>
+              <button class="btn btn-primary" onclick="startFunPiece('${r.id}', 1)">弹着玩</button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
         <div class="card-title">📝 最近检验批注与今日热身重点</div>
         <span class="dim">${latestInsp ? (latestInsp.persona || '检验官') + ' · ' + (latestInsp.date || '') : '暂无检验记录'}</span>
       </div>
@@ -470,7 +492,26 @@ function renderOutline(area) {
     </div>
   ` : '';
 
-  area.innerHTML = stageTabs + unitCards + examCard;
+  const funCards = (state.repertoire || []).filter(r => r.stage === outlineStage);
+  const funSection = funCards.length ? `
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">🎵 Stage ${outlineStage} 娱乐名曲库</div>
+        <span class="pill">内置公有领域经典乐谱</span>
+      </div>
+      <div class="grid-2">
+        ${funCards.map(r => `
+          <div style="padding:10px 12px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:6px">
+            <div class="row"><strong>${r.title_zh}</strong><span class="pill">${r.simplify_label || r.simplify}</span></div>
+            <div class="dim">${r.composer} · ${r.tips}</div>
+            <div class="row"><div class="spacer"></div><button class="btn" onclick="startFunPiece('${r.id}', 1)">弹着玩</button></div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  area.innerHTML = stageTabs + unitCards + examCard + funSection;
 }
 
 function selectOutlineStage(st) {
@@ -740,11 +781,20 @@ function renderTheoryWorkspace(area) {
         ${phaseStep('quiz', '3. 限时小测')}
         ${phaseStep('done', '4. 结算')}
       </div>
+      <div class="spacer"></div>
+      <button class="btn" id="btnRerollTheory">🎲 换一组新题</button>
     </div>
     ${body}
   `;
 
   $('btnExitWs').onclick = () => { workspace = null; fetchState(); };
+  $('btnRerollTheory').onclick = async () => {
+    await startTheory(w.unitId, 'lesson');
+    if (workspace && workspace.mode === 'theory') {
+      workspace.phase = 'drills'; workspace.idx = 0; workspace.itemStartedAt = performance.now();
+      renderMain();
+    }
+  };
   if ($('btnGoDrills')) $('btnGoDrills').onclick = () => { w.phase = 'drills'; w.idx = 0; w.itemStartedAt = performance.now(); renderMain(); };
   if ($('btnBackToday')) $('btnBackToday').onclick = () => { workspace = null; fetchState(); };
   if ($('btnPlayEar')) $('btnPlayEar').onclick = () => {
@@ -880,6 +930,33 @@ function effectiveDelaySec(ex, mode) {
   return isNaN(n) ? 3 : Math.max(0, n);
 }
 
+async function startFunPiece(pieceId, startMeasure = 1) {
+  stopPerfTimers();
+  const res = await postAction({type: 'start_fun_piece', piece_id: pieceId, start_measure: startMeasure, num_measures: 8});
+  if (!res.ok) return;
+  const sess = res.session;
+  workspace = {
+    mode: 'performance', unitId: pieceId, sessMode: 'fun',
+    pieceId,
+    startMeasure: sess.start_measure || 1,
+    totalMeasures: sess.total_measures || 8,
+    exercises: sess.exercises || [],
+    exIdx: 0,
+    bpmRatio: 0.8,
+    metronomeOn: true,
+    recDelayMode: savedRecDelayMode(),
+    recording: false,
+    recordedEvents: [],
+    prepLeft: 0,
+    prepTimer: null,
+    metroTimer: null,
+    activeBeat: null,
+    lastResult: null,
+    takeResults: {},
+  };
+  renderMain();
+}
+
 async function startPerf(unitId, mode) {
   const res = await postAction({type: 'start_performance', unit_id: unitId, mode});
   if (!res.ok) return;
@@ -938,8 +1015,14 @@ function renderPerfWorkspace(area) {
       <div class="card-hdr">
         <div class="card-title">${ex.title} (${ex.time_sig} · 目标 ${ex.target_bpm} BPM)</div>
         <div class="row">
+          ${w.sessMode === 'fun' ? '<span class="pill pill-accent">娱乐模式（轻松打卡，不影响晋级）</span>' : ''}
+          ${ex.kind === 'sight_reading' ? '<button class="btn" id="btnNewSR">🎲 换一首新视奏</button>' : ''}
+          ${w.sessMode === 'fun' ? `
+            <button class="btn" id="btnPrevSeg" ${(w.startMeasure || 1) <= 1 ? 'disabled' : ''}>⬅ 上一段</button>
+            <button class="btn" id="btnNextSeg" ${(w.startMeasure || 1) + 8 > (w.totalMeasures || 8) ? 'disabled' : ''}>下一段 ➡</button>
+          ` : ''}
           <label class="dim">速度 ${Math.round(w.bpmRatio*100)}% (${curBpm} BPM)</label>
-          <input type="range" min="60" max="100" step="5" value="${Math.round(w.bpmRatio*100)}" id="bpmSlider"/>
+          <input type="range" min="${w.sessMode==='fun'?50:60}" max="100" step="5" value="${Math.round(w.bpmRatio*100)}" id="bpmSlider"/>
           <button class="btn" id="btnToggleMetro">${w.metronomeOn?'节拍器: 开':'节拍器: 关'}</button>
           <button class="btn" id="btnDemoPlay">▶ 示范试听</button>
         </div>
@@ -987,6 +1070,17 @@ function renderPerfWorkspace(area) {
   `;
 
   $('btnExitPerf').onclick = () => { stopPerfTimers(); workspace = null; fetchState(); };
+  if ($('btnNewSR')) $('btnNewSR').onclick = async () => {
+    stopPerfTimers();
+    w.recording = false; w.prepLeft = 0; w.lastResult = null;
+    const r = await postAction({type: 'new_sight_reading', unit_id: w.unitId});
+    if (r && r.ok && r.exercise) {
+      w.exercises[w.exIdx] = r.exercise;
+      renderMain();
+    }
+  };
+  if ($('btnPrevSeg')) $('btnPrevSeg').onclick = () => startFunPiece(w.pieceId, Math.max(1, (w.startMeasure || 1) - 8));
+  if ($('btnNextSeg')) $('btnNextSeg').onclick = () => startFunPiece(w.pieceId, (w.startMeasure || 1) + 8);
   $('bpmSlider').oninput = (e) => { w.bpmRatio = parseInt(e.target.value, 10) / 100; renderMain(); };
   $('btnToggleMetro').onclick = () => { w.metronomeOn = !w.metronomeOn; renderMain(); };
   $('btnDemoPlay').onclick = () => {

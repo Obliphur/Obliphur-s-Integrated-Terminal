@@ -19,6 +19,13 @@ from .music_stage0 import (
     generate_theory_session,
     midi_to_name,
 )
+from .music_procedural import generate_dynamic_theory_session, generate_sight_reading
+from .music_repertoire import (
+    STAGE_REPERTOIRE,
+    extract_mscx_excerpt,
+    list_stage_repertoire,
+    load_repertoire_exercise,
+)
 from .music_stages import (
     ALL_UNITS,
     MUSIC_STAGES,
@@ -55,5 +62,11 @@ __all__ = [
     "generate_music_theory_session",
     "generate_music_performance_session",
     "generate_stage_exam",
+    "generate_sight_reading",
+    "generate_dynamic_theory_session",
+    "STAGE_REPERTOIRE",
+    "extract_mscx_excerpt",
+    "list_stage_repertoire",
+    "load_repertoire_exercise",
     "midi_to_name",
 ]

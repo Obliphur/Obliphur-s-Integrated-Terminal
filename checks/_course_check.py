@@ -19,10 +19,13 @@ from course import (
     STAGE0_EXAM,
     STAGE0_UNITS,
     STAGE_EXAMS,
+    STAGE_REPERTOIRE,
     format_inspection_prompt,
+    generate_dynamic_theory_session,
     generate_music_performance_session,
     generate_music_theory_session,
     generate_performance_session,
+    generate_sight_reading,
     generate_stage0_exam,
     generate_stage_exam,
     generate_theory_session,
@@ -30,6 +33,8 @@ from course import (
     grade_performance_take,
     grade_rhythm_tap,
     grade_theory_session,
+    list_stage_repertoire,
+    load_repertoire_exercise,
 )
 from pages.course_page import CoursePage
 from pages.course_web import _COURSE_HTML
@@ -101,6 +106,33 @@ def main():
         assert store.can_take_stage_exam(1)
         store.record_session("performance", "1.exam", 88.0, "pass", mode="exam", day="2026-12-03")
         assert store.snapshot()["stage"] == 2 and "2.1" in store.snapshot()["tracks"]["theory"]["unlocked_units"]
+
+        # 2c. 程序化无限视奏 & 动态乐理题库验证
+        sr_a = generate_sight_reading("1.2", seed=101)
+        sr_b = generate_sight_reading("1.2", seed=101)
+        sr_c = generate_sight_reading("1.2", seed=202)
+        assert sr_a == sr_b and sr_a["notes"] != sr_c["notes"]
+        dt_a = generate_dynamic_theory_session("2.2", seed=101)
+        dt_b = generate_dynamic_theory_session("2.2", seed=202)
+        assert dt_a["drills"] != dt_b["drills"]
+
+        # 2d. 真实名曲 .mscx 解析与 Stage 0–4 娱乐曲目验证
+        all_rep = list_stage_repertoire()
+        assert len(all_rep) >= 18
+        for st_idx in range(5):
+            st_reps = list_stage_repertoire(st_idx)
+            assert len(st_reps) >= 3
+        for pid in ("brahms-wiegenlied", "mozart-k545-1", "schumann-kinderszenen-07", "debussy-bergamasque-03", "mozart-k331-3"):
+            ex_fun = load_repertoire_exercise(pid, start_measure=1, num_measures=8)
+            assert ex_fun is not None and len(ex_fun["notes"]) > 0
+        ex_seg2 = load_repertoire_exercise("mozart-k545-1", start_measure=9, num_measures=8)
+        assert ex_seg2 is not None and ex_seg2["start_measure"] == 9 and len(ex_seg2["notes"]) > 0
+
+        # 2e. 娱乐模式存档不影响正式成绩与解锁
+        before_best = store.snapshot()["tracks"]["performance"]["unit_best_scores"].get("0.1")
+        store.record_session("performance", "brahms-wiegenlied", 55.0, "fail", mode="fun", day="2026-12-03")
+        after_best = store.snapshot()["tracks"]["performance"]["unit_best_scores"].get("0.1")
+        assert before_best == after_best
 
         ts1 = generate_theory_session("0.1", weak_items=store.due_weak_items("theory"), seed=1)
         ts2 = generate_theory_session("0.1", weak_items=store.due_weak_items("theory"), seed=1)
@@ -192,6 +224,10 @@ def main():
             assert res_p["ok"] and len(res_p["session"]["exercises"]) == 3
             res_ex = page._handle_web_action({"type": "start_performance", "unit_id": "3.exam", "mode": "exam"})
             assert res_ex["ok"] and res_ex["session"]["unit_id"] == "3.exam"
+            res_sr = page._handle_web_action({"type": "new_sight_reading", "unit_id": "1.1"})
+            assert res_sr["ok"] and len(res_sr["exercise"]["notes"]) > 0
+            res_fun = page._handle_web_action({"type": "start_fun_piece", "piece_id": "brahms-wiegenlied", "start_measure": 1})
+            assert res_fun["ok"] and len(res_fun["session"]["exercises"][0]["notes"]) > 0
 
             res_sub = page._handle_web_action({"type": "submit_daily_report"})
             assert res_sub["ok"] and len(comm.sent) == 1
