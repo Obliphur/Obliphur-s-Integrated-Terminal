@@ -1966,7 +1966,9 @@ const StudyApp: React.FC = () => {
         };
         poll();
         const timer = window.setInterval(poll, 2200);
-        return () => { alive = false; window.clearInterval(timer); };
+        const onVisible = () => { if (document.visibilityState === 'visible') poll(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
     }, [mode]);
 
     useEffect(() => { oitChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [oitChatMessages, oitChatOpen]);

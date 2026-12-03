@@ -141,12 +141,30 @@ class CommMixin:
                                          web=bool(kwargs.get("web")), tools=bool(kwargs.get("tools")))
         self.sync_runner.call(self.comm.save_chat, timeout=8.0)
         return {"reply": reply}
+    def _ensure_coread_bridge(self, service):
+        from coread_service import OitChatBridge
+        bridge = getattr(self, "coread_bridge", None)
+        if bridge is None or not bridge.port:
+            bridge = self.coread_bridge = OitChatBridge(self, service.access_key)
+            bridge.start()
+        service.bridge_port = bridge.port
+        return bridge
+
+    def _sync_coread_link(self, service):
+        if service is None or service.refresh() != "ready":
+            return
+        hosts = service.lan_hosts()
+        host = hosts[0] if hosts else "127.0.0.1"
+        desired = {"url": service.url(host).split("/?", 1)[0], "access_key": service.access_key}
+        if self.comm.cfg.get("coread_link") != desired:
+            self.comm.set_cfg(coread_link=desired)
+
     def _open_coread(self, together=True):
         """显示服务启动进度, 就绪后按所选模式打开本机阅读网页."""
         try:
             import webbrowser
             from urllib.parse import quote
-            from coread_service import OitChatBridge, manager
+            from coread_service import manager
             if together and not self.comm.pid:
                 toast.warn(tr("请先选择聊天对象，再开始共读."))
                 return
@@ -154,17 +172,12 @@ class CommMixin:
             service = getattr(self, "coread_service", None)
             if service is None:
                 service = self.coread_service = manager(self.dm.data_dir)
-            bridge = getattr(self, "coread_bridge", None)
-            if bridge is None:
-                bridge = self.coread_bridge = OitChatBridge(self, service.access_key)
-                bridge.start()
-            service.bridge_port = bridge.port
+            bridge = self._ensure_coread_bridge(service)
+            if service.refresh() == "ready" and getattr(service, "started_bridge_port", 0) != bridge.port:
+                service.stop()
 
             def open_page():
-                hosts = service.lan_hosts()
-                host = hosts[0] if hosts else "127.0.0.1"
-                self.comm.set_cfg(coread_link={"url": service.url(host).split("/?", 1)[0],
-                                               "access_key": service.access_key})
+                self._sync_coread_link(service)
                 mode = "coread" if together else "solo"
                 persona_name = quote(self.comm.share_ai_name()) if together else ""
                 name_arg = f"&persona_name={persona_name}" if persona_name else ""
@@ -220,6 +233,7 @@ class CommMixin:
         service = getattr(self, "coread_service", None)
         if service is None:
             service = self.coread_service = manager(self.dm.data_dir)
+        self._ensure_coread_bridge(service)
         if start and service.refresh() != "ready":
             raise RuntimeError(tr("本机共读服务没有运行."))
         return service
@@ -556,6 +570,9 @@ class CommMixin:
             if bridge is not None:
                 bridge.pump()
                 bridge.watchdog()
+            service = getattr(self, "coread_service", None)
+            if service is not None and service.state == "ready":
+                self._sync_coread_link(service)
             self._joint_break_watch()
             self.comm.tick()
             for text in self.comm.take_focus_notices():

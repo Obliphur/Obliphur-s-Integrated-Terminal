@@ -60,6 +60,21 @@ class CoReadMixin:
         if pending and message.get("uid") == pending.get("message") and not message.get("hold"):
             pending["ready"] = True
 
+    def end_reading(self, reason: str = ""):
+        """立即结束当前共读会话并恢复沟通页；优先走宿主回调以同步清理桥与锁定遮罩。"""
+        cb = getattr(self, "on_coread_end", None)
+        if callable(cb):
+            try:
+                cb(reason)
+                return
+            except TypeError:
+                cb()
+                return
+        self.reading_mode = False
+        self.coread_session_id = ""
+        self._coread_pending_end = None
+        self._changed()
+
     def coread_offer(self):
         offer = self.cfg.get("coread_offer") or {}
         if (not isinstance(offer, dict) or offer.get("pid") != self.pid

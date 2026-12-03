@@ -288,6 +288,8 @@ class OitMcpBridge:
         self._turns = {}                # turn_id -> dict (无状态单轮请求上下文，类 API 调用模式)
         self._interrupted = {}          # persona_id -> {"count": int, "ts": int}
         self._uploads = {}              # upload_id -> {"path": str, "mime": str, "name": str}
+        self._pending_coread_end = {}   # persona_id -> session_id
+        self._pending_coread_offer = {} # persona_id -> {"free_statement": str, "request_statement": str}
         self._recent_user_ms = {}       # conversation_id -> int
         self._last_batch = {}           # persona_id -> {"batch_id": str, "items": list}
         self._last_reply_ms = {}        # conversation_id/persona_id -> int
@@ -1656,6 +1658,36 @@ class OitMcpBridge:
             from ai_assist.ai_web import web_search
             return {"ok": True, "results": web_search(str(args.get("query") or ""))}
 
+        if name == "oit_reading_memory":
+            def prep_memory():
+                if cid:
+                    self._ensure_persona_for_conversation(cid)
+                fn = getattr(self.comm, "coread_memory_fn", None)
+                if not fn:
+                    return {"done": {"ok": False, "error": "共读书库服务不可用"}}
+                action = str(args.get("action") or "lookup")
+                if action == "save" and (not args.get("book_id") or not args.get("chapter")):
+                    return {"done": {"ok": False, "error": "保存章节记忆需要book_id和chapter"}}
+                return {"fn": fn, "action": action}
+            prep = self._call_main(prep_memory)
+            if "done" in prep:
+                return prep["done"]
+            action = prep["action"]
+            try:
+                result = prep["fn"](
+                    action=action, book_id=args.get("book_id"), book_title=args.get("book_title", ""),
+                    chapter=args.get("chapter", ""), chapter_title=args.get("chapter_title", ""),
+                    summary=args.get("summary", ""), annotations=args.get("annotations", ""),
+                    mode=args.get("mode", "replace"),
+                )
+                return {
+                    "ok": True, **(result if isinstance(result, dict) else {"data": result}),
+                    "instruction": ("共读记忆已更新；继续围绕当前章节自然回复。" if action == "save"
+                                     else "若书名与当前讨论相关，请只使用返回的章节记忆和批注作为依据。"),
+                }
+            except Exception as error:
+                return {"ok": False, "error": str(error)[:500]}
+
         if name == "oit_reading_acquire":
             def prep_acquire():
                 if cid:
@@ -1902,24 +1934,6 @@ class OitMcpBridge:
                     return {"ok": True, "data": self.comm._joint_offer_payload()}
                 return {"ok": True, "data": self.comm.info_fn("contract")}
 
-            if name == "oit_reading_memory":
-                fn = getattr(self.comm, "coread_memory_fn", None)
-                if not fn:
-                    return {"ok": False, "error": "共读书库服务不可用"}
-                action = str(args.get("action") or "lookup")
-                if action == "save" and (not args.get("book_id") or not args.get("chapter")):
-                    return {"ok": False, "error": "保存章节记忆需要book_id和chapter"}
-                try:
-                    result = fn(action=action, book_id=args.get("book_id"), book_title=args.get("book_title", ""),
-                                chapter=args.get("chapter", ""), chapter_title=args.get("chapter_title", ""),
-                                summary=args.get("summary", ""), annotations=args.get("annotations", ""),
-                                mode=args.get("mode", "replace"))
-                    return {"ok": True, **(result if isinstance(result, dict) else {"data": result}),
-                            "instruction": ("共读记忆已更新；继续围绕当前章节自然回复。" if action == "save"
-                                             else "若书名与当前讨论相关，请只使用返回的章节记忆和批注作为依据。")}
-                except Exception as error:
-                    return {"ok": False, "error": str(error)[:500]}
-
             if name == "oit_reading_books":
                 if not getattr(self.comm, "reading_mode", False):
                     return {"ok": False, "error": "当前未处于共读模式"}
@@ -1938,7 +1952,29 @@ class OitMcpBridge:
                     str(args["content"]), str(args.get("selected_text") or ""))
                 return {"ok": True, "result": res}
 
+            if name == "oit_reading_offer":
+                pid = str(getattr(self.comm, "pid", "") or "")
+                if not pid:
+                    return {"ok": False, "error": "请先选择聊天对象"}
+                if getattr(self.comm, "reading_mode", False) or (hasattr(self.comm, "coread_offer") and self.comm.coread_offer()):
+                    return {"ok": False, "error": "当前已在共读中或已有待确认的共读邀请"}
+                free_s = str(args.get("free_statement") or "").strip()
+                req_s = str(args.get("request_statement") or "").strip()
+                if not any(self.comm._coread_quote_is_recent(q) for q in (free_s, req_s)):
+                    return {"ok": False, "error": "引文必须是用户最近30分钟内发送过的原话片段"}
+                with self._lock:
+                    self._pending_coread_offer[pid] = {"free_statement": free_s, "request_statement": req_s}
+                return {"ok": True, "instruction": "共读邀请已就绪；请立即调用 oit_reply 发送邀请正文，送达后 OIT 将向用户显示接受/拒绝横幅。"}
+
             if name == "oit_reading_end":
+                if not getattr(self.comm, "reading_mode", False):
+                    return {"ok": False, "error": "当前未处于共读模式"}
+                pid = str(getattr(self.comm, "pid", "") or "")
+                sess = str(getattr(self.comm, "coread_session_id", "") or "")
+                if sess:
+                    with self._lock:
+                        self._pending_coread_end[pid] = sess
+                    return {"ok": True, "instruction": "已安排结束本次共读；请立即调用 oit_reply 发送结束说明，说明送达后共读室将自动关闭。"}
                 if hasattr(self.comm, "end_reading"):
                     self.comm.end_reading()
                 return {"ok": True}
@@ -1978,11 +2014,21 @@ class OitMcpBridge:
             if body.get("silent"):
                 self._pending_answer_images.pop(scope_key, None)
                 self._pending_answer_images.pop(cid, None)
+                with self._lock:
+                    end_sess = self._pending_coread_end.pop(pid, "")
+                    self._pending_coread_offer.pop(pid, None)
+                if end_sess and hasattr(self.comm, "end_reading"):
+                    self.comm.end_reading()
                 _emit_turn_done()
                 return {"ok": True, "silent": True, "batch_id": "", "items": []}
             if body.get("refuse"):
                 self._pending_answer_images.pop(scope_key, None)
                 self._pending_answer_images.pop(cid, None)
+                with self._lock:
+                    end_sess = self._pending_coread_end.pop(pid, "")
+                    self._pending_coread_offer.pop(pid, None)
+                if end_sess and hasattr(self.comm, "end_reading"):
+                    self.comm.end_reading()
                 _emit_turn_done()
                 return {"ok": True, "refuse": True, "batch_id": "", "items": []}
 
@@ -2144,6 +2190,19 @@ class OitMcpBridge:
             if hasattr(self.comm, "_coread_asking") and self.comm._coread_asking():
                 self.comm._coread_answer(ans)
                 applied["coread"] = ans or "none"
+            with self._lock:
+                pending_coread_offer = self._pending_coread_offer.pop(pid, None)
+                pending_coread_end = self._pending_coread_end.pop(pid, "")
+            if pending_coread_offer and created_msgs and hasattr(self.comm, "_coread_offer_apply"):
+                if self.comm._coread_offer_apply(pending_coread_offer, created_msgs[-1]):
+                    applied["coread_offer"] = True
+            if pending_coread_end:
+                if created_msgs and hasattr(self.comm, "_coread_end_apply"):
+                    self.comm._coread_end_apply({"session": pending_coread_end}, created_msgs[-1])
+                    applied["coread_end"] = "pending_delivery"
+                elif hasattr(self.comm, "end_reading"):
+                    self.comm.end_reading()
+                    applied["coread_end"] = "immediate"
             if hasattr(self.comm, "scenario_asking") and self.comm.scenario_asking():
                 self.comm._scenario_answer(ans)
                 applied["scenario"] = ans or "none"

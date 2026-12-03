@@ -18,6 +18,7 @@
       "mcp(oit_oit/oit_reading_books)",
       "mcp(oit_oit/oit_reading_page)",
       "mcp(oit_oit/oit_reading_comment)",
+      "mcp(oit_oit/oit_reading_offer)",
       "mcp(oit_oit/oit_reading_end)"
     ]
   }

@@ -566,7 +566,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._changed()
         if ("think_auto" in kw or "bg_pro" in kw or "mute_pro" in kw or "show_avatar" in kw
                 or "sched_follow" in kw or "pro_lang" in kw or "answer_images" in kw
-                or "room_auto_enter" in kw or "room_npc_always_api" in kw or "room_react_to_move" in kw):
+                or "room_auto_enter" in kw or "room_npc_always_api" in kw or "room_react_to_move" in kw
+                or "coread_link" in kw):
             self._push()
 
     def _changed(self):

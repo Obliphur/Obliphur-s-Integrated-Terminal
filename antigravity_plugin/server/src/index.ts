@@ -412,8 +412,21 @@ function buildTools(): ToolSpec[] {
       },
     },
     {
+      name: "oit_reading_offer",
+      description:
+        "在未开启共读时向用户主动发起共同阅读邀请。仅在用户最近30分钟内明确表示有空或想一起阅读时调用，须提供逐字引自用户消息的原话片段；随后立即调用 oit_reply 发送邀请正文。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          free_statement: { type: "string", maxLength: 300, description: "用户最近表示有空的原话片段。" },
+          request_statement: { type: "string", maxLength: 300, description: "用户最近表示想共同阅读的原话片段。" },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
       name: "oit_reading_end",
-      description: "结束当前进行中的共同阅读并恢复 OIT 聊天。",
+      description: "结束当前进行中的共同阅读并恢复 OIT 聊天（调用后再用 oit_reply 发送结束说明）。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     // ── App-only tools (hidden from the model) ──

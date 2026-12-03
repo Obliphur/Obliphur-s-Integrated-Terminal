@@ -337,7 +337,7 @@ class ChatMixin:
         has_requests = any(request_draft.values())
         if not text and not image and not self.joint_draft and not has_requests:
             return "empty"
-        if (self.joint_draft or has_requests) and reply_delay_seconds <= 0 and not image:
+        if not from_reader and (self.joint_draft or has_requests) and reply_delay_seconds <= 0 and not image:
             why = self._send_package(self.joint_draft, text, request_draft, irony=ironic)
             if not why:
                 self.joint_draft = {}

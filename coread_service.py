@@ -34,6 +34,7 @@ NODE_HOSTS = {"nodejs.org"}
 NODE_MAX_DOWNLOAD = 50 * 1024 * 1024
 COREAD_HTTP_PORTS = range(3000, 3010)
 API_TIMEOUT = 15
+HEARTBEAT_TIMEOUT_SECONDS = 90
 BRIDGE_BODY_MAX = 24 * 1024
 BRIDGE_CHAT_BODY_MAX = 4 * 1024 * 1024  # 共读聊天的 HTTP 请求大小保护，包含正文和阅读上下文
 
@@ -86,6 +87,8 @@ class CoReadService:
         self.port = 0
         self.access_key = ""
         self.bridge_port = 0
+        self.started_bridge_port = 0
+        self._source_cache = {}
         self.on_ready = None
         self.last_reader_heartbeat = 0.0
         self._load()
@@ -250,6 +253,7 @@ class CoReadService:
                 raise RuntimeError(tr("共读服务启动超时."))
             with self._lock:
                 self.process, self.state, self.error, self.progress = process, "ready", "", ""
+                self.started_bridge_port = int(self.bridge_port or 0)
             if self.on_ready:
                 callback, self.on_ready = self.on_ready, None
                 callback()
@@ -271,6 +275,7 @@ class CoReadService:
                 except subprocess.TimeoutExpired:
                     process.kill()
             self.state, self.progress = "stopped", ""
+            self.started_bridge_port = 0
             self.on_ready = None
 
     def lan_hosts(self):
@@ -306,9 +311,20 @@ class CoReadService:
         """从受支持的官方书源取全文；校验失败不写库，出处随正文备份。"""
         canonical, download, hosts, book_id = book_source(source_url)
         with self._book_lock:
-            for book in self.books():
+            existing_books = self.books()
+            cache = getattr(self, "_source_cache", None)
+            if not isinstance(cache, dict):
+                cache = self._source_cache = {}
+            cached_id = cache.get(canonical)
+            if cached_id is not None:
+                hit = next((b for b in existing_books if b.get("id") == cached_id), None)
+                if hit is not None:
+                    return {"ok": True, "book_id": hit["id"], "title": hit["title"], "source_url": canonical, "existing": True}
+                cache.pop(canonical, None)
+            for book in existing_books:
                 first = self._request(f"/v1/books/{int(book['id'])}?page=1").get("paragraphs", [])
                 if first and str(first[0].get("content", "")).startswith(f"OIT 书籍来源: {canonical}\n"):
+                    cache[canonical] = book["id"]
                     return {"ok": True, "book_id": book["id"], "title": book["title"], "source_url": canonical, "existing": True}
             stage = tempstore.mkdtemp("misc", prefix="coread-book-")
             try:
@@ -328,6 +344,8 @@ class CoReadService:
                 if not valid():
                     raise ValueError(tr("共读会话已结束，未加入书库"))
                 result = self._request("/v1/books", "POST", {"title": title, "content": provenance + "\n\n" + text})
+                if result.get("book_id") is not None:
+                    cache[canonical] = result["book_id"]
                 return {**result, "source_url": canonical, "sha256": digest, "integrity": integrity}
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
@@ -524,9 +542,21 @@ class OitChatBridge:
                         continue
                     requested_pid = str(item["body"].get("persona_pid") or "")
                     if requested_pid and not secrets.compare_digest(requested_pid, str(comm.pid)):
-                        item["status"], item["result"] = 409, {"ok": False, "error": "persona_mismatch",
-                                                                  "message": "OIT 当前聊天对象与阅读设备不一致。"}
-                        continue
+                        switched = False
+                        if not getattr(comm, "reading_mode", False) and not getattr(comm, "busy", False) and hasattr(comm, "personas") and hasattr(comm, "set_cfg"):
+                            try:
+                                from comm.comm_persona import list_personas, pid_of
+                                for fname in list_personas(comm.personas):
+                                    if secrets.compare_digest(pid_of(fname), requested_pid):
+                                        comm.set_cfg(persona=fname)
+                                        switched = secrets.compare_digest(str(comm.pid), requested_pid)
+                                        break
+                            except Exception:
+                                switched = False
+                        if not switched:
+                            item["status"], item["result"] = 409, {"ok": False, "error": "persona_mismatch",
+                                                                      "message": "OIT 当前聊天对象与阅读设备不一致。"}
+                            continue
                     if getattr(comm, "reading_mode", False):
                         if self.session_pid and secrets.compare_digest(self.session_pid, str(comm.pid)):
                             self.last_reader_heartbeat = time.monotonic()
@@ -618,7 +648,7 @@ class OitChatBridge:
             return
         if not self._within_activity_budget(comm):
             return
-        if time.monotonic() - self.last_reader_heartbeat > 15:
+        if time.monotonic() - self.last_reader_heartbeat > HEARTBEAT_TIMEOUT_SECONDS:
             self.app._end_coread_session()
 
     def close(self):
