@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""长期课程模块（通用课程引擎 + 音乐素养 Stage 0）。"""
+"""长期课程模块（通用课程引擎 + 音乐素养 Stage 0–4）。"""
 
-from .course_store import CourseStore, STAGE0_UNIT_ORDER, get_course_store
+from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
 from .music_grader import (
     EXCELLENCE_LINE,
     PASS_LINE,
@@ -19,11 +19,27 @@ from .music_stage0 import (
     generate_theory_session,
     midi_to_name,
 )
+from .music_stages import (
+    ALL_UNITS,
+    MUSIC_STAGES,
+    STAGE_EXAMS,
+    generate_music_performance_session,
+    generate_music_theory_session,
+    generate_stage_exam,
+    get_stage_for_unit,
+    get_unit_meta,
+)
 
 __all__ = [
+    "ALL_UNIT_ORDER",
+    "ALL_UNITS",
     "CourseStore",
+    "MUSIC_STAGES",
     "STAGE0_UNIT_ORDER",
+    "STAGE_EXAMS",
     "get_course_store",
+    "get_stage_for_unit",
+    "get_unit_meta",
     "PASS_LINE",
     "EXCELLENCE_LINE",
     "format_inspection_prompt",
@@ -36,5 +52,8 @@ __all__ = [
     "generate_theory_session",
     "generate_performance_session",
     "generate_stage0_exam",
+    "generate_music_theory_session",
+    "generate_music_performance_session",
+    "generate_stage_exam",
     "midi_to_name",
 ]

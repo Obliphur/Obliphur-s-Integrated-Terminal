@@ -13,12 +13,18 @@ if ROOT not in sys.path:
 import config
 from app.app_sidebar import DEFAULT_ORDER, normalize_order
 from course import (
+    ALL_UNITS,
     CourseStore,
+    MUSIC_STAGES,
     STAGE0_EXAM,
     STAGE0_UNITS,
+    STAGE_EXAMS,
     format_inspection_prompt,
+    generate_music_performance_session,
+    generate_music_theory_session,
     generate_performance_session,
     generate_stage0_exam,
+    generate_stage_exam,
     generate_theory_session,
     grade_melody_playback,
     grade_performance_take,
@@ -73,8 +79,29 @@ def main():
         snap = reloaded.snapshot(day="2026-12-03")
         assert snap["latest_inspected"]["inspection_reply"] == "节奏稳，继续保持。"
 
-        # 2. 课程包生成
+        # 2. 课程包生成（Stage 0–4 全阶段 20 单元 + 5 场大考）
         assert len(STAGE0_UNITS) == 4 and STAGE0_EXAM["id"] == "0.exam"
+        assert len(MUSIC_STAGES) == 5 and len(ALL_UNITS) == 20 and len(STAGE_EXAMS) == 5
+        for u in ALL_UNITS:
+            ts_u = generate_music_theory_session(u["id"], seed=1)
+            ps_u = generate_music_performance_session(u["id"], seed=1)
+            assert ts_u["drills"] and ts_u["quiz"] and len(ps_u["exercises"]) == 3
+        for st_idx in range(5):
+            ex_st = generate_stage_exam(st_idx, seed=1)
+            assert ex_st["theory_drills"] and len(ex_st["exercises"]) == 3
+
+        # 2b. 多阶段晋级：通过 0.exam 解锁 Stage 1 (1.1)，通过 1.exam 解锁 Stage 2 (2.1)
+        store.record_session("performance", "0.exam", 85.0, "pass", mode="exam", day="2026-12-03")
+        snap1 = store.snapshot(day="2026-12-03")
+        assert snap1["stage"] == 1 and "1.1" in snap1["tracks"]["theory"]["unlocked_units"]
+        assert "1.1" in snap1["tracks"]["performance"]["unlocked_units"]
+        for uid in ("1.1", "1.2", "1.3", "1.4"):
+            store.record_session("theory", uid, 80.0, "pass", day="2026-12-03")
+            store.record_session("performance", uid, 80.0, "pass", day="2026-12-03")
+        assert store.can_take_stage_exam(1)
+        store.record_session("performance", "1.exam", 88.0, "pass", mode="exam", day="2026-12-03")
+        assert store.snapshot()["stage"] == 2 and "2.1" in store.snapshot()["tracks"]["theory"]["unlocked_units"]
+
         ts1 = generate_theory_session("0.1", weak_items=store.due_weak_items("theory"), seed=1)
         ts2 = generate_theory_session("0.1", weak_items=store.due_weak_items("theory"), seed=1)
         assert ts1 == ts2 and ts1["drills"][0]["id"].startswith("d_wk_")
@@ -149,7 +176,7 @@ def main():
             page._use_webview = False
             page.show()
             st = page._build_web_state()
-            assert st["snapshot"]["stage"] == 0
+            assert st["snapshot"]["stage"] == 2 and len(st["stages"]) == 5 and len(st["units"]) == 20
 
             res_t = page._handle_web_action({"type": "start_theory", "unit_id": "0.1"})
             assert res_t["ok"] and len(res_t["session"]["drills"]) > 0
@@ -161,8 +188,10 @@ def main():
             })
             assert res_fin["ok"] and res_fin["result"]["grade"] == "excellent"
 
-            res_p = page._handle_web_action({"type": "start_performance", "unit_id": "0.1"})
+            res_p = page._handle_web_action({"type": "start_performance", "unit_id": "2.3"})
             assert res_p["ok"] and len(res_p["session"]["exercises"]) == 3
+            res_ex = page._handle_web_action({"type": "start_performance", "unit_id": "3.exam", "mode": "exam"})
+            assert res_ex["ok"] and res_ex["session"]["unit_id"] == "3.exam"
 
             res_sub = page._handle_web_action({"type": "submit_daily_report"})
             assert res_sub["ok"] and len(comm.sent) == 1

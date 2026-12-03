@@ -144,7 +144,7 @@ _COURSE_HTML = r"""<!DOCTYPE html>
   <div class="topbar">
     <div class="brand">
       <div class="brand-title">🎓 长期课程</div>
-      <span class="pill pill-accent">音乐素养 · Stage 0</span>
+      <span class="pill pill-accent" id="stageBadge">音乐素养 · Stage 0</span>
       <div class="tabs" id="navTabs">
         <button class="tab active" data-tab="today">今日</button>
         <button class="tab" data-tab="outline">大纲</button>
@@ -182,6 +182,7 @@ _COURSE_HTML = r"""<!DOCTYPE html>
 const TOKEN = __TOKEN__;
 let state = null;
 let currentTab = 'today';
+let outlineStage = null;
 let workspace = null; // null | {mode:'theory'|'performance', ...}
 let activeMidiKeys = new Set();
 let flashKeys = new Map(); // midi -> 'ok'|'err'
@@ -266,6 +267,8 @@ function applyTheme(t) {
 
 function renderTopMidi() {
   if (!state) return;
+  const snap = state.snapshot || {};
+  if ($('stageBadge')) $('stageBadge').textContent = '音乐素养 · Stage ' + (snap.stage || 0);
   const m = state.midi || {};
   $('midiDot').className = 'dot' + (m.connected ? ' on' : '');
   $('midiStatusText').textContent = m.connected ? ('MIDI 已连接: ' + (m.active_name || '')) : (m.error || 'MIDI 未连接（可用虚拟键盘）');
@@ -325,9 +328,17 @@ function renderToday(area) {
   const latestInsp = snap.latest_inspected;
   const weakItems = snap.weak_items || [];
 
-  const unitOpts = (unlocked, cur) => units.map(u => {
-    const ok = unlocked.includes(u.id);
-    return `<option value="${u.id}" ${u.id===cur?'selected':''} ${ok?'':'disabled'}>Unit ${u.id} · ${u.title}${ok?'':' (未解锁)'}</option>`;
+  const stages = state.stages || [{stage:0, title:'Stage 0'}];
+  const curStage = snap.stage || 0;
+  const canExamCur = Boolean(snap.can_exam);
+  const unitOpts = (unlocked, cur) => stages.map(st => {
+    const sUnits = units.filter(u => (u.stage || 0) === st.stage);
+    if (!sUnits.length) return '';
+    const opts = sUnits.map(u => {
+      const ok = unlocked.includes(u.id);
+      return `<option value="${u.id}" ${u.id===cur?'selected':''} ${ok?'':'disabled'}>Unit ${u.id} · ${u.title}${ok?'':' (未解锁)'}</option>`;
+    }).join('');
+    return `<optgroup label="${st.title}">${opts}</optgroup>`;
   }).join('');
 
   area.innerHTML = `
@@ -365,7 +376,7 @@ function renderToday(area) {
       <div class="card-hdr">
         <div class="card-title">📬 今日练习与交卷检验</div>
         <div class="row">
-          <button class="btn" id="btnStartExam" ${snap.can_exam ? '' : 'disabled'}>${snap.can_exam ? '开启 Stage 0 结业大考' : '结业大考（需先通过 0.1–0.4）'}</button>
+          <button class="btn" id="btnStartExam" ${canExamCur ? '' : 'disabled'}>${canExamCur ? `开启 Stage ${curStage} 结业大考` : `Stage ${curStage} 大考（需先通过 ${curStage}.1–${curStage}.4）`}</button>
           <button class="btn btn-primary" id="btnOpenHandin" ${todaySes.length ? '' : 'disabled'}>今日交卷（提交检验）</button>
         </div>
       </div>
@@ -393,16 +404,37 @@ function renderToday(area) {
 
   $('btnStartTheory').onclick = () => startTheory($('selTheoryUnit').value, 'lesson');
   $('btnStartPerf').onclick = () => startPerf($('selPerfUnit').value, 'lesson');
-  $('btnStartExam').onclick = () => startPerf('0.exam', 'exam');
+  $('btnStartExam').onclick = () => startPerf(`${curStage}.exam`, 'exam');
   $('btnOpenHandin').onclick = openHandinPreview;
 }
 
 function renderOutline(area) {
   const snap = state.snapshot || {};
-  const tState = (snap.tracks || {}).theory || {unlocked_units:['0.1'], unit_best_scores:{}};
-  const pState = (snap.tracks || {}).performance || {unlocked_units:['0.1'], unit_best_scores:{}};
-  const units = state.units || [];
-  area.innerHTML = units.map(u => {
+  const stages = state.stages || [{stage:0, title:'Stage 0 · 启蒙坐标', summary:''}];
+  const curStage = snap.stage || 0;
+  if (outlineStage === null) outlineStage = curStage;
+  const activeStageMeta = stages.find(s => s.stage === outlineStage) || stages[0];
+  const tState = (snap.tracks || {}).theory || {unlocked_units:['0.1'], unit_best_scores:{}, exams_passed:[]};
+  const pState = (snap.tracks || {}).performance || {unlocked_units:['0.1'], unit_best_scores:{}, exams_passed:[]};
+  const units = (state.units || []).filter(u => (u.stage || 0) === outlineStage);
+  const examMeta = (state.exams && state.exams[outlineStage]) || state.exam;
+  const canExam = Boolean((snap.can_exam_by_stage || {})[String(outlineStage)]);
+  const examPassed = (pState.exams_passed || []).includes(outlineStage);
+
+  const stageTabs = `
+    <div class="row">
+      <div class="phase-bar">
+        ${stages.map(s => `
+          <button class="phase-step ${s.stage===outlineStage?'active':''} ${(pState.exams_passed||[]).includes(s.stage)?'done':''}" onclick="selectOutlineStage(${s.stage})">
+            Stage ${s.stage}
+          </button>
+        `).join('')}
+      </div>
+      <span class="dim">${activeStageMeta.summary || ''}</span>
+    </div>
+  `;
+
+  const unitCards = units.map(u => {
     const tOk = tState.unlocked_units.includes(u.id);
     const pOk = pState.unlocked_units.includes(u.id);
     const tb = tState.unit_best_scores[u.id];
@@ -423,6 +455,27 @@ function renderOutline(area) {
       </div>
     `;
   }).join('');
+
+  const examCard = examMeta ? `
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">🏆 ${examMeta.title}</div>
+        ${examPassed ? '<span class="badge badge-excellent">已通过</span>' : `<span class="pill">${canExam ? '已解锁' : `需先通过 ${outlineStage}.1–${outlineStage}.4`}</span>`}
+      </div>
+      <div class="dim">${examMeta.summary}</div>
+      <div class="row">
+        <div class="spacer"></div>
+        <button class="btn btn-primary" ${canExam?'':'disabled'} onclick="startPerf('${examMeta.id}','exam')">进入 Stage ${outlineStage} 结业大考</button>
+      </div>
+    </div>
+  ` : '';
+
+  area.innerHTML = stageTabs + unitCards + examCard;
+}
+
+function selectOutlineStage(st) {
+  outlineStage = st;
+  renderMain();
 }
 
 function renderArchive(area) {
@@ -640,7 +693,7 @@ function renderTheoryWorkspace(area) {
   } else if (item) {
     const list = w.phase === 'quiz' ? w.quiz : w.drills;
     const isStaff = item.kind === 'staff_to_key';
-    const isEarChoice = ['ear_direction', 'ear_step_skip', 'ear_interval'].includes(item.kind);
+    const isEarChoice = ['ear_direction', 'ear_step_skip', 'ear_interval', 'ear_choice'].includes(item.kind);
     const isRhythm = item.kind === 'ear_rhythm_tap';
     const isMelody = item.kind === 'ear_melody_playback';
 
@@ -696,7 +749,13 @@ function renderTheoryWorkspace(area) {
   if ($('btnBackToday')) $('btnBackToday').onclick = () => { workspace = null; fetchState(); };
   if ($('btnPlayEar')) $('btnPlayEar').onclick = () => {
     w.replays += 1;
-    (item.target.play || []).forEach((m, i) => playTone(m, 0.5, i * 0.55));
+    (item.target.play || []).forEach((stepItem, i) => {
+      if (Array.isArray(stepItem)) {
+        stepItem.forEach(m => playTone(m, 0.75, i * 0.75));
+      } else {
+        playTone(stepItem, 0.5, i * 0.55);
+      }
+    });
     renderMain();
   };
   document.querySelectorAll('.ear-choice').forEach(btn => {

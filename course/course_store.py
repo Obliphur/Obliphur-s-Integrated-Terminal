@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 
 STAGE0_UNIT_ORDER = ("0.1", "0.2", "0.3", "0.4")
+ALL_UNIT_ORDER = tuple(f"{s}.{u}" for s in range(5) for u in range(1, 5))
 GRADE_RANK = {"fail": 0, "pass": 1, "excellent": 2}
 MAX_WEAK_ITEMS = 60
 MAX_SESSIONS = 400
@@ -36,6 +37,7 @@ def _default_track_state() -> dict:
         "unit_best_scores": {},
         "last_practiced_at": "",
         "exam_passed": False,
+        "exams_passed": [],
         "skill_mastery": {},
     }
 
@@ -64,11 +66,15 @@ def _default_state() -> dict:
 
 
 def _next_unit(unit_id: str) -> str | None:
-    if unit_id not in STAGE0_UNIT_ORDER:
+    if "." not in str(unit_id):
         return None
-    idx = STAGE0_UNIT_ORDER.index(unit_id)
-    if idx + 1 < len(STAGE0_UNIT_ORDER):
-        return STAGE0_UNIT_ORDER[idx + 1]
+    stage_str, sub_str = str(unit_id).split(".", 1)
+    if not (stage_str.isdigit() and sub_str.isdigit()):
+        return None
+    sub = int(sub_str)
+    if 1 <= sub < 4:
+        nxt = f"{stage_str}.{sub + 1}"
+        return nxt if nxt in ALL_UNIT_ORDER else None
     return None
 
 
@@ -120,6 +126,10 @@ class CourseStore:
                                     dt["unit_best_scores"] = copy.deepcopy(t["unit_best_scores"])
                                 dt["last_practiced_at"] = str(t.get("last_practiced_at") or "")
                                 dt["exam_passed"] = bool(t.get("exam_passed", False))
+                                passed_list = [int(x) for x in (t.get("exams_passed") or []) if str(x).isdigit()]
+                                if dt["exam_passed"] and 0 not in passed_list:
+                                    passed_list.append(0)
+                                dt["exams_passed"] = sorted(set(passed_list))
                                 if isinstance(t.get("skill_mastery"), dict):
                                     dt["skill_mastery"] = copy.deepcopy(t["skill_mastery"])
                                 mc["tracks"][tname] = dt
@@ -195,6 +205,21 @@ class CourseStore:
             if mode == "exam":
                 if grade in ("pass", "excellent"):
                     tstate["exam_passed"] = True
+                    try:
+                        exam_stage = int(str(unit).split(".")[0])
+                    except Exception:
+                        exam_stage = int(mc.get("stage") or 0)
+                    passed = list(tstate.get("exams_passed") or [])
+                    if exam_stage not in passed:
+                        passed.append(exam_stage)
+                    tstate["exams_passed"] = sorted(set(passed))
+                    if exam_stage < 4:
+                        next_stage = exam_stage + 1
+                        mc["stage"] = max(int(mc.get("stage") or 0), next_stage)
+                        first_next = f"{next_stage}.1"
+                        for tn in ("theory", "performance"):
+                            if first_next not in mc["tracks"][tn]["unlocked_units"]:
+                                mc["tracks"][tn]["unlocked_units"].append(first_next)
             else:
                 prev = tstate["unit_best_scores"].get(unit)
                 if not prev or score_val >= float(prev.get("score", -1)):
@@ -277,14 +302,19 @@ class CourseStore:
         with self._lock:
             return copy.deepcopy([s for s in self._music()["sessions"] if s.get("date") == target])
 
-    def can_take_stage0_exam(self) -> bool:
+    def can_take_stage_exam(self, stage: int = 0) -> bool:
+        st = max(0, min(4, int(stage)))
+        req_unit = f"{st}.4"
         with self._lock:
             tracks = self._music()["tracks"]
             for tname in ("theory", "performance"):
-                best = tracks[tname]["unit_best_scores"].get("0.4")
+                best = tracks[tname]["unit_best_scores"].get(req_unit)
                 if not best or best.get("grade") not in ("pass", "excellent"):
                     return False
             return True
+
+    def can_take_stage0_exam(self) -> bool:
+        return self.can_take_stage_exam(0)
 
     def build_daily_report(self, day: str | None = None) -> dict | None:
         date_str = _today_str(day)
@@ -378,7 +408,8 @@ class CourseStore:
                 "active_course": self._state["active_course"],
                 "stage": mc["stage"],
                 "tracks": copy.deepcopy(mc["tracks"]),
-                "can_exam": self.can_take_stage0_exam(),
+                "can_exam": self.can_take_stage_exam(mc["stage"]),
+                "can_exam_by_stage": {str(s): self.can_take_stage_exam(s) for s in range(5)},
                 "today_sessions": copy.deepcopy(today_ses),
                 "today_report_submitted": any(r.get("date") == date_str for r in mc["reports"]),
                 "weak_items": copy.deepcopy(mc["weak_items"]),

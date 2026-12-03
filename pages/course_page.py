@@ -13,13 +13,16 @@ import config
 import music_midi_input
 from config import COLORS
 from course import (
-    STAGE0_EXAM,
-    STAGE0_UNITS,
+    ALL_UNITS,
+    MUSIC_STAGES,
+    STAGE_EXAMS,
     format_inspection_prompt,
-    generate_performance_session,
-    generate_stage0_exam,
-    generate_theory_session,
+    generate_music_performance_session,
+    generate_music_theory_session,
+    generate_stage_exam,
     get_course_store,
+    get_stage_for_unit,
+    get_unit_meta,
     grade_melody_playback,
     grade_performance_take,
     grade_rhythm_tap,
@@ -364,8 +367,10 @@ class CoursePage(tk.Frame):
                 "accent_fill": COLORS.get("accent_fill", "#2563eb"),
                 "on_accent_fill": COLORS.get("on_accent_fill", "#ffffff"),
             },
-            "units": STAGE0_UNITS,
-            "exam": STAGE0_EXAM,
+            "stages": MUSIC_STAGES,
+            "units": ALL_UNITS,
+            "exams": STAGE_EXAMS,
+            "exam": STAGE_EXAMS[0],
             "snapshot": self.store.snapshot(),
             "midi": {
                 "connected": self._midi_input is not None,
@@ -427,7 +432,7 @@ class CoursePage(tk.Frame):
         if atype == "start_theory":
             unit_id = str(body.get("unit_id") or "0.1")
             weak = self.store.due_weak_items("theory", limit=3)
-            sess = generate_theory_session(unit_id, weak_items=weak)
+            sess = generate_music_theory_session(unit_id, weak_items=weak)
             return {"ok": True, "session": sess}
 
         if atype == "grade_rhythm_tap":
@@ -453,7 +458,7 @@ class CoursePage(tk.Frame):
                 self.store.record_weak_item(
                     "theory", unit_id, wk.get("kind", ""), wk.get("prompt", ""), wk.get("target") or {},
                 )
-            unit_meta = next((u for u in STAGE0_UNITS if u["id"] == unit_id), STAGE0_UNITS[0])
+            unit_meta = get_unit_meta(unit_id)
             self.store.record_session(
                 track="theory",
                 unit=unit_id,
@@ -471,10 +476,10 @@ class CoursePage(tk.Frame):
         if atype == "start_performance":
             unit_id = str(body.get("unit_id") or "0.1")
             mode = str(body.get("mode") or "lesson")
-            if mode == "exam" or unit_id == "0.exam":
-                sess = generate_stage0_exam()
+            if mode == "exam" or unit_id.endswith(".exam"):
+                sess = generate_stage_exam(get_stage_for_unit(unit_id))
             else:
-                sess = generate_performance_session(unit_id)
+                sess = generate_music_performance_session(unit_id)
             return {"ok": True, "session": sess}
 
         if atype == "grade_performance_take":
@@ -513,7 +518,7 @@ class CoursePage(tk.Frame):
             else:
                 avg, grade, gates, hls, wks, bd = 0.0, "fail", ["未完成任何曲目"], [], ["请至少录制一遍练习"], {}
 
-            unit_meta = next((u for u in STAGE0_UNITS if u["id"] == unit_id), STAGE0_EXAM)
+            unit_meta = get_unit_meta(unit_id)
             ses = self.store.record_session(
                 track="performance",
                 unit=unit_id,
