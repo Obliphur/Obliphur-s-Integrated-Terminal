@@ -800,6 +800,27 @@ async function recordTheoryAnswer(correct, msg = '') {
 }
 
 // ---------------- 轨道 2：演奏与视奏工作台 ----------------
+function savedRecDelayMode() {
+  try {
+    return localStorage.getItem('oit_course_rec_delay') || 'auto';
+  } catch (_) {
+    return 'auto';
+  }
+}
+
+function saveRecDelayMode(val) {
+  try { localStorage.setItem('oit_course_rec_delay', val); } catch (_) {}
+}
+
+function effectiveDelaySec(ex, mode) {
+  if (mode === 'auto') {
+    if (ex && ex.kind === 'sight_reading') return Math.max(0, Number(ex.prep_sec || 30));
+    return 3;
+  }
+  const n = parseInt(mode, 10);
+  return isNaN(n) ? 3 : Math.max(0, n);
+}
+
 async function startPerf(unitId, mode) {
   const res = await postAction({type: 'start_performance', unit_id: unitId, mode});
   if (!res.ok) return;
@@ -810,6 +831,7 @@ async function startPerf(unitId, mode) {
     exIdx: 0,
     bpmRatio: 1.0,
     metronomeOn: true,
+    recDelayMode: savedRecDelayMode(),
     recording: false,
     recordedEvents: [],
     prepLeft: 0,
@@ -866,9 +888,21 @@ function renderPerfWorkspace(area) {
       <div class="dim">${ex.tips}</div>
       <div class="staff-box">${renderStaffSVG(ex.notes, ex.clef, res ? res.note_results : null, w.activeBeat, ex.time_sig)}</div>
       <div class="row">
-        ${w.prepLeft > 0 ? `<span class="pill pill-accent">读谱倒计时：${w.prepLeft}s（按空格或高音区跳过）</span>` : ''}
+        <select class="select" id="recDelaySelect" ${(w.recording || w.prepLeft > 0) ? 'disabled' : ''}>
+          <option value="auto" ${w.recDelayMode==='auto'?'selected':''}>延时: 自动(视奏${ex.prep_sec||30}s/其他3s)</option>
+          <option value="0" ${w.recDelayMode==='0'?'selected':''}>无延时（立即开始）</option>
+          <option value="3" ${w.recDelayMode==='3'?'selected':''}>延时 3 秒</option>
+          <option value="5" ${w.recDelayMode==='5'?'selected':''}>延时 5 秒</option>
+          <option value="10" ${w.recDelayMode==='10'?'selected':''}>延时 10 秒</option>
+          <option value="15" ${w.recDelayMode==='15'?'selected':''}>延时 15 秒</option>
+          <option value="30" ${w.recDelayMode==='30'?'selected':''}>延时 30 秒</option>
+        </select>
+        ${w.prepLeft > 0 ? `
+          <span class="pill pill-accent">准备倒计时：${w.prepLeft}s（按空格或高音区立即开弹）</span>
+          <button class="btn" id="btnCancelPrep">⏹ 取消倒计时</button>
+        ` : ''}
         ${w.recording ? `<button class="btn btn-err" id="btnStopRec">⏹ 停止并评分（已录 ${w.recordedEvents.filter(x=>x.type==='on').length} 音）</button>`
-                      : `<button class="btn btn-primary" id="btnStartRec">⏺ 开始录制（${ex.kind==='sight_reading'?'含读谱准备':'直接开弹'}）</button>`}
+                      : (w.prepLeft > 0 ? '' : `<button class="btn btn-primary" id="btnStartRec">⏺ 开始录制（${effectiveDelaySec(ex, w.recDelayMode) > 0 ? effectiveDelaySec(ex, w.recDelayMode) + 's 后开始' : '立即开始'}）</button>`)}
         ${w.recording ? '<span class="pill pill-accent">正在监听 MIDI 琴键 / 虚拟键盘…</span>' : ''}
       </div>
       ${renderVirtualPiano()}
@@ -900,6 +934,16 @@ function renderPerfWorkspace(area) {
     const beatSec = 60 / curBpm;
     ex.notes.forEach(n => playTone(n.midi, n.dur * beatSec * 0.9, n.beat * beatSec));
   };
+  if ($('recDelaySelect')) $('recDelaySelect').onchange = (e) => {
+    w.recDelayMode = e.target.value;
+    saveRecDelayMode(w.recDelayMode);
+    renderMain();
+  };
+  if ($('btnCancelPrep')) $('btnCancelPrep').onclick = () => {
+    stopPerfTimers();
+    w.prepLeft = 0;
+    renderMain();
+  };
   if ($('btnStartRec')) $('btnStartRec').onclick = beginPerfRecording;
   if ($('btnStopRec')) $('btnStopRec').onclick = stopAndGradePerf;
   $('btnFinishPerf').onclick = async () => {
@@ -930,12 +974,18 @@ function beginPerfRecording() {
   stopPerfTimers();
   w.lastResult = null;
   w.recordedEvents = [];
-  if (ex.kind === 'sight_reading' && ex.prep_sec > 0) {
-    w.prepLeft = ex.prep_sec;
+  const delaySec = effectiveDelaySec(ex, w.recDelayMode);
+  if (delaySec > 0) {
+    w.prepLeft = delaySec;
+    if (w.metronomeOn && w.prepLeft <= 3) playClick(false);
     w.prepTimer = setInterval(() => {
       w.prepLeft -= 1;
-      if (w.prepLeft <= 0) startActualRec();
-      else renderMain();
+      if (w.prepLeft <= 0) {
+        startActualRec();
+      } else {
+        if (w.metronomeOn && w.prepLeft <= 3) playClick(false);
+        renderMain();
+      }
     }, 1000);
     renderMain();
   } else {

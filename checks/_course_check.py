@@ -26,6 +26,7 @@ from course import (
     grade_theory_session,
 )
 from pages.course_page import CoursePage
+from pages.course_web import _COURSE_HTML
 
 
 def _synth_events(notes, bpm: float = 60.0, pause_after: set[int] | None = None, drop: set[int] | None = None):
@@ -120,9 +121,10 @@ def main():
         mp = grade_melody_playback([60, 62, 64], [60, 62, 64])
         assert mp["passed"] and mp["score"] == 100.0
 
-        # 5. 侧边栏归一化含 course
+        # 5. 侧边栏归一化含 course + 录制延时选项存在
         assert "course" in DEFAULT_ORDER
         assert "course" in normalize_order(["timer", "comm"])
+        assert "recDelaySelect" in _COURSE_HTML and "oit_course_rec_delay" in _COURSE_HTML
 
         # 6. CoursePage 生命周期与 Action 调度（离屏 Tk）
         class _FakeComm:
