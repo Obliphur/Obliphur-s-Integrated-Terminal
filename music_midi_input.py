@@ -205,8 +205,9 @@ class _Take:
 
 
 class MidiInput:
-    def __init__(self, device_id, backend="winmm"):
-        self._bluetooth = _BluetoothMidiInput(device_id) if backend == "winrt" else None
+    def __init__(self, device_id, backend="winmm", on_event=None):
+        self._on_event = on_event
+        self._bluetooth = _BluetoothMidiInput(device_id, on_event=on_event) if backend == "winrt" else None
         if self._bluetooth:
             return
         self._api = _winmm()
@@ -230,13 +231,25 @@ class MidiInput:
     def _receive(self, _handle, message, _instance, packed, timestamp):
         # 回调线程只保存数据，不调用 WinMM 或 tkinter。
         if message in (_MIM_DATA, _MIM_ERROR):
+            emit = None
             with self._lock:
                 if not self._receiving:
                     return
                 if message == _MIM_ERROR:
                     self._take.error = "MIDI 输入收到无效数据，请重新录制."
                     return
-                self._take.receive(packed & 255, (packed >> 8) & 127, (packed >> 16) & 127, timestamp)
+                status = packed & 255
+                key = (packed >> 8) & 127
+                value = (packed >> 16) & 127
+                self._take.receive(status, key, value, timestamp)
+                kind = status & 0xF0
+                if self._on_event is not None and (kind in (0x80, 0x90) or (kind == 0xB0 and key == 64)):
+                    emit = (status, key, value, timestamp)
+            if emit is not None:
+                try:
+                    self._on_event(*emit)
+                except Exception:
+                    pass
 
     def status(self):
         if self._bluetooth:
@@ -269,8 +282,9 @@ class MidiInput:
 class _BluetoothMidiInput:
     """在独立 WinRT apartment 中接收系统配对的 BLE MIDI 消息。"""
 
-    def __init__(self, device_id):
+    def __init__(self, device_id, on_event=None):
         self.device_id = device_id
+        self._on_event = on_event
         self._lock = Lock()
         self._take = _Take()
         self._receiving = True
@@ -328,10 +342,20 @@ class _BluetoothMidiInput:
             reader.read_bytes(raw)
             if len(raw) < 3:
                 return
+            emit = None
             with self._lock:
                 if self._receiving:
-                    self._take.receive(raw[0], raw[1] & 127, raw[2] & 127,
-                                       round(monotonic() * 1000))
+                    status, key, value = raw[0], raw[1] & 127, raw[2] & 127
+                    ts = round(monotonic() * 1000)
+                    self._take.receive(status, key, value, ts)
+                    kind = status & 0xF0
+                    if self._on_event is not None and (kind in (0x80, 0x90) or (kind == 0xB0 and key == 64)):
+                        emit = (status, key, value, ts)
+            if emit is not None:
+                try:
+                    self._on_event(*emit)
+                except Exception:
+                    pass
         except Exception:
             with self._lock:
                 self._take.error = "蓝牙 MIDI 输入收到无效数据，请重新录制."

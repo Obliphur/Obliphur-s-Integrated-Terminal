@@ -8,7 +8,7 @@ from knowledge.kb_store import read_json, write_json
 from .app_base import _blend
 
 DIVIDER = "__divider__"
-DEFAULT_ORDER = ["prescript", "timer", "net", "log", "cal", "stats", "contract", "knowledge", "settings", DIVIDER, "comm", "reset"]
+DEFAULT_ORDER = ["prescript", "timer", "net", "log", "cal", "stats", "contract", "knowledge", "course", "settings", DIVIDER, "comm", "reset"]
 
 
 def normalize_order(value, keys=DEFAULT_ORDER):

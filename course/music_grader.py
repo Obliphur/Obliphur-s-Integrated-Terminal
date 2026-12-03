@@ -1,0 +1,424 @@
+# -*- coding: utf-8 -*-
+"""音乐素养 Stage 0 客观评分器：100 分制（合格 ≥ 75 / 优秀 ≥ 90）与一票否决硬门槛。"""
+
+from __future__ import annotations
+
+import statistics
+
+PASS_LINE = 75.0
+EXCELLENCE_LINE = 90.0
+
+
+def _beats_per_measure(time_sig: str) -> float:
+    try:
+        num = int(str(time_sig or "4/4").split("/")[0])
+        return float(max(1, num))
+    except Exception:
+        return 4.0
+
+
+def grade_theory_session(results: list[dict], unit_id: str = "0.1") -> dict:
+    if not results:
+        return {
+            "score": 0.0,
+            "grade": "fail",
+            "hard_gate_failed": ["未完成任何题目"],
+            "breakdown": {"accuracy": 0.0, "fluency": 0.0},
+            "highlights": [],
+            "weaknesses": ["本次未作答"],
+            "weak_items": [],
+        }
+
+    total = len(results)
+    correct_count = sum(1 for r in results if r.get("correct"))
+    acc_score = 70.0 * (correct_count / total)
+
+    fluencies: list[float] = []
+    core_total = 0
+    core_wrong = 0
+    weak_items: list[dict] = []
+    wrong_ear = 0
+    wrong_staff = 0
+
+    for r in results:
+        ok = bool(r.get("correct"))
+        kind = str(r.get("kind") or "")
+        is_ear = kind.startswith("ear_")
+        is_core = bool(r.get("is_core_staff"))
+        if is_core:
+            core_total += 1
+            if not ok:
+                core_wrong += 1
+        if not ok:
+            if is_ear:
+                wrong_ear += 1
+            else:
+                wrong_staff += 1
+            weak_items.append({
+                "kind": kind,
+                "prompt": str(r.get("prompt") or ""),
+                "target": r.get("target") or {},
+            })
+            fluencies.append(0.0)
+            continue
+
+        if is_ear:
+            replays = int(r.get("replays", 0) or 0)
+            if replays <= 1:
+                fluencies.append(1.0)
+            elif replays == 2:
+                fluencies.append(0.55)
+            else:
+                fluencies.append(0.25)
+        else:
+            resp_ms = float(r.get("response_ms", 2500.0) or 2500.0)
+            if resp_ms <= 3500.0:
+                fluencies.append(1.0)
+            else:
+                fluencies.append(max(0.2, 1.0 - (resp_ms - 3500.0) / 6500.0))
+
+    fluency_score = 30.0 * (sum(fluencies) / total)
+    total_score = round(min(100.0, max(0.0, acc_score + fluency_score)), 1)
+
+    hard_gates: list[str] = []
+    if core_total > 0 and (core_wrong / core_total) > 0.25:
+        hard_gates.append(f"核心音区识谱错误率 {round(core_wrong * 100 / core_total)}%（超过 25% 硬门槛）")
+
+    if hard_gates or total_score < PASS_LINE:
+        grade = "fail"
+    elif total_score >= EXCELLENCE_LINE:
+        grade = "excellent"
+    else:
+        grade = "pass"
+
+    highlights: list[str] = []
+    weaknesses: list[str] = []
+    acc_pct = round(correct_count * 100 / total)
+    if acc_pct >= 90:
+        highlights.append(f"Unit {unit_id} 乐理/练耳正确率达 {acc_pct}%")
+    if fluency_score >= 26.0:
+        highlights.append("识谱与听辨反应流畅")
+    if wrong_staff > 0:
+        weaknesses.append(f"识谱/按音错 {wrong_staff} 题，已加入错题巩固")
+    if wrong_ear > 0:
+        weaknesses.append(f"练耳听辨错 {wrong_ear} 题，建议控制重听次数再判断")
+    if not highlights and grade != "fail":
+        highlights.append(f"Unit {unit_id} 基础概念达标")
+
+    return {
+        "score": total_score,
+        "grade": grade,
+        "hard_gate_failed": hard_gates,
+        "breakdown": {
+            "accuracy": round(acc_score, 1),
+            "fluency": round(fluency_score, 1),
+        },
+        "highlights": highlights,
+        "weaknesses": weaknesses,
+        "weak_items": weak_items,
+    }
+
+
+def grade_rhythm_tap(expected_beats: list[float], tapped_ms: list[float], bpm: float = 66.0) -> dict:
+    if not expected_beats:
+        return {"score": 100.0, "passed": True, "offset_ms_avg": 0.0}
+    if not tapped_ms:
+        return {"score": 0.0, "passed": False, "offset_ms_avg": 999.0}
+    beat_ms = 60000.0 / max(30.0, float(bpm))
+    t0 = float(tapped_ms[0])
+    rel = [float(t) - t0 for t in tapped_ms]
+    exp_ms = [(float(b) - float(expected_beats[0])) * beat_ms for b in expected_beats]
+
+    used = set()
+    diffs: list[float] = []
+    matched = 0
+    tol = beat_ms * 0.38
+    for em in exp_ms:
+        best_i = None
+        best_d = 1e9
+        for i, rm in enumerate(rel):
+            if i in used:
+                continue
+            d = abs(rm - em)
+            if d < best_d:
+                best_d = d
+                best_i = i
+        if best_i is not None and best_d <= tol:
+            used.add(best_i)
+            matched += 1
+            diffs.append(best_d)
+
+    count_penalty = abs(len(rel) - len(exp_ms)) * 8.0
+    match_ratio = matched / len(exp_ms)
+    avg_err = statistics.mean(diffs) if diffs else tol
+    timing_bonus = max(0.0, 1.0 - avg_err / tol) * 25.0
+    score = round(max(0.0, min(100.0, match_ratio * 75.0 + timing_bonus - count_penalty)), 1)
+    return {
+        "score": score,
+        "passed": score >= PASS_LINE,
+        "offset_ms_avg": round(avg_err, 1),
+    }
+
+
+def grade_melody_playback(expected_midis: list[int], played_midis: list[int]) -> dict:
+    if not expected_midis:
+        return {"score": 100.0, "passed": True, "matched": 0, "total": 0}
+    if not played_midis:
+        return {"score": 0.0, "passed": False, "matched": 0, "total": len(expected_midis)}
+    matched = sum(1 for a, b in zip(expected_midis, played_midis) if int(a) == int(b))
+    extra_penalty = max(0, len(played_midis) - len(expected_midis)) * 10.0
+    score = round(max(0.0, (matched / len(expected_midis)) * 100.0 - extra_penalty), 1)
+    return {
+        "score": score,
+        "passed": score >= PASS_LINE and matched >= len(expected_midis) - 1,
+        "matched": matched,
+        "total": len(expected_midis),
+    }
+
+
+def grade_performance_take(
+    expected_notes: list[dict],
+    recorded_events: list[dict],
+    target_bpm: float = 60.0,
+    kind: str = "repertoire",
+    articulation: str = "normal",
+    time_sig: str = "4/4",
+) -> dict:
+    if not expected_notes:
+        return {
+            "score": 0.0,
+            "grade": "fail",
+            "hard_gate_failed": ["无参考乐谱音符"],
+            "breakdown": {"pitch": 0.0, "rhythm": 0.0, "touch": 0.0},
+            "achieved_bpm": 0.0,
+            "speed_ratio": 0.0,
+            "pitch_error_rate": 1.0,
+            "long_pauses": 0,
+            "red_measures": [],
+            "note_results": [],
+            "highlights": [],
+            "weaknesses": ["未检测到演奏数据"],
+        }
+
+    notes_on = [e for e in (recorded_events or []) if e.get("type") == "on"]
+    notes_off = [e for e in (recorded_events or []) if e.get("type") == "off"]
+    if not notes_on:
+        return {
+            "score": 0.0,
+            "grade": "fail",
+            "hard_gate_failed": ["未录到有效 MIDI 音符"],
+            "breakdown": {"pitch": 0.0, "rhythm": 0.0, "touch": 0.0},
+            "achieved_bpm": 0.0,
+            "speed_ratio": 0.0,
+            "pitch_error_rate": 1.0,
+            "long_pauses": 0,
+            "red_measures": [1],
+            "note_results": [{"index": i, "ok": False} for i in range(len(expected_notes))],
+            "highlights": [],
+            "weaknesses": ["未录到有效按键"],
+        }
+
+    notes_on = sorted(notes_on, key=lambda x: float(x.get("ts_ms", 0.0)))
+    exp_sorted = sorted(expected_notes, key=lambda x: (float(x["beat"]), int(x["midi"])))
+    bpm_target = max(30.0, float(target_bpm or 60.0))
+    bpm_measures = _beats_per_measure(time_sig)
+
+    # 1. 按顺序与音高匹配预期音符（允许同拍和弦内部任意顺序）
+    used_rec: set[int] = set()
+    matched_pairs: list[tuple[int, int]] = []  # (exp_idx, rec_idx)
+    note_results: list[dict] = []
+    red_measures_set: set[int] = set()
+
+    rec_cursor = 0
+    for ei, en in enumerate(exp_sorted):
+        target_midi = int(en["midi"])
+        found_ri = None
+        # 在当前游标附近窗口内寻找匹配音高
+        win_start = max(0, rec_cursor - 2)
+        win_end = min(len(notes_on), rec_cursor + 5)
+        for ri in range(win_start, win_end):
+            if ri in used_rec:
+                continue
+            if int(notes_on[ri]["midi"]) == target_midi:
+                found_ri = ri
+                break
+        if found_ri is not None:
+            used_rec.add(found_ri)
+            matched_pairs.append((ei, found_ri))
+            rec_cursor = max(rec_cursor, found_ri + 1)
+            note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": True})
+        else:
+            measure_no = int(float(en["beat"]) // bpm_measures) + 1
+            red_measures_set.add(measure_no)
+            note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": False})
+
+    extra_wrong = max(0, len(notes_on) - len(matched_pairs))
+    matched_count = len(matched_pairs)
+    total_exp = len(exp_sorted)
+    pitch_acc = matched_count / total_exp
+    extra_penalty = min(0.25, (extra_wrong / max(1, total_exp)) * 0.35)
+    pitch_error_rate = max(0.0, 1.0 - pitch_acc + extra_penalty * 0.5)
+    pitch_score = max(0.0, 40.0 * (pitch_acc - extra_penalty))
+
+    # 2. 估算实际速度 & 节奏稳度 & 停顿检测（用相邻音符局部速度，避免累计停顿拉歪节拍估算）
+    t0 = float(notes_on[0]["ts_ms"])
+    b0 = float(exp_sorted[0]["beat"])
+    beat_ms_estimates: list[float] = []
+    for k in range(1, len(matched_pairs)):
+        pei, pri = matched_pairs[k - 1]
+        ei, ri = matched_pairs[k]
+        db = float(exp_sorted[ei]["beat"]) - float(exp_sorted[pei]["beat"])
+        dt = float(notes_on[ri]["ts_ms"]) - float(notes_on[pri]["ts_ms"])
+        if db > 0.1 and dt > 0:
+            beat_ms_estimates.append(dt / db)
+
+    target_beat_ms = 60000.0 / bpm_target
+    if beat_ms_estimates:
+        est_beat_ms = statistics.median(beat_ms_estimates)
+        achieved_bpm = round(60000.0 / max(150.0, est_beat_ms), 1)
+    else:
+        est_beat_ms = target_beat_ms
+        achieved_bpm = round(bpm_target, 1) if matched_count >= 1 else 0.0
+
+    speed_ratio = achieved_bpm / bpm_target if bpm_target > 0 else 0.0
+
+    timing_errors: list[float] = []
+    long_pauses = 0
+    prev_pair = None
+    for ei, ri in matched_pairs:
+        exp_t = (float(exp_sorted[ei]["beat"]) - b0) * est_beat_ms
+        act_t = float(notes_on[ri]["ts_ms"]) - t0
+        err_beats = abs(act_t - exp_t) / max(150.0, est_beat_ms)
+        timing_errors.append(err_beats)
+        if err_beats > 0.45:
+            measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
+            red_measures_set.add(measure_no)
+        if prev_pair is not None:
+            pei, pri = prev_pair
+            exp_gap_beats = float(exp_sorted[ei]["beat"]) - float(exp_sorted[pei]["beat"])
+            act_gap_beats = (float(notes_on[ri]["ts_ms"]) - float(notes_on[pri]["ts_ms"])) / max(150.0, est_beat_ms)
+            if act_gap_beats - exp_gap_beats > 2.0:
+                long_pauses += 1
+                measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
+                red_measures_set.add(measure_no)
+        prev_pair = (ei, ri)
+
+    if timing_errors:
+        avg_err_beats = statistics.mean(timing_errors)
+        rhythm_ratio = max(0.0, 1.0 - avg_err_beats / 0.55)
+    else:
+        rhythm_ratio = 0.0
+    pause_penalty = long_pauses * 8.0
+    rhythm_score = max(0.0, 45.0 * rhythm_ratio * min(1.0, matched_count / max(1, total_exp * 0.6)) - pause_penalty)
+
+    # 3. 时值与粘连干净度（15 分）
+    off_map: dict[tuple[int, float], float] = {}
+    for off in notes_off:
+        m = int(off["midi"])
+        ts = float(off["ts_ms"])
+        # 记录每个 pitch 的后续 off
+        off_map.setdefault((m, ts), ts)
+
+    overlap_issues = 0
+    dur_matches = 0
+    dur_checked = 0
+    for idx in range(len(matched_pairs) - 1):
+        ei, ri = matched_pairs[idx]
+        nei, nri = matched_pairs[idx + 1]
+        if float(exp_sorted[nei]["beat"]) <= float(exp_sorted[ei]["beat"]):
+            continue
+        on_t = float(notes_on[ri]["ts_ms"])
+        next_on_t = float(notes_on[nri]["ts_ms"])
+        m = int(notes_on[ri]["midi"])
+        offs = sorted(float(o["ts_ms"]) for o in notes_off if int(o["midi"]) == m and float(o["ts_ms"]) >= on_t)
+        if offs:
+            dur_checked += 1
+            actual_dur = offs[0] - on_t
+            exp_dur_ms = float(exp_sorted[ei]["dur"]) * est_beat_ms
+            if offs[0] - next_on_t > 260.0 and articulation != "legato_staccato":
+                overlap_issues += 1
+            if 0.35 * exp_dur_ms <= actual_dur <= 1.65 * exp_dur_ms:
+                dur_matches += 1
+
+    if dur_checked > 0:
+        touch_ratio = (dur_matches / dur_checked) - (overlap_issues * 0.12)
+        touch_score = max(0.0, min(15.0, 15.0 * touch_ratio))
+    else:
+        touch_score = 12.0 if matched_count == total_exp else 8.0 * pitch_acc
+
+    total_score = round(min(100.0, max(0.0, pitch_score + rhythm_score + touch_score)), 1)
+
+    # 4. 硬门槛判定
+    hard_gates: list[str] = []
+    if kind == "sight_reading":
+        if long_pauses >= 2:
+            hard_gates.append(f"视奏中途停顿超过 2 拍达 {long_pauses} 次")
+        if pitch_error_rate > 0.20:
+            hard_gates.append(f"视奏错音率 {round(pitch_error_rate * 100)}%（超过 20% 硬门槛）")
+    else:
+        if pitch_error_rate > 0.25:
+            hard_gates.append(f"错音率 {round(pitch_error_rate * 100)}%（超过 25% 硬门槛）")
+        if speed_ratio < 0.75:
+            hard_gates.append(f"演奏速度仅达目标速度 {round(speed_ratio * 100)}%（低于 75%）")
+
+    if hard_gates or total_score < PASS_LINE:
+        grade = "fail"
+    elif speed_ratio < 0.85:
+        hard_gates.append(f"速度 {achieved_bpm} BPM 未达目标速度 85% 合格线")
+        grade = "fail"
+    elif total_score >= EXCELLENCE_LINE and speed_ratio >= 1.0:
+        grade = "excellent"
+    else:
+        grade = "pass"
+
+    highlights: list[str] = []
+    weaknesses: list[str] = []
+    if pitch_acc >= 0.92:
+        highlights.append(f"音准稳定（命中 {matched_count}/{total_exp} 音）")
+    if rhythm_score >= 38.0 and long_pauses == 0:
+        highlights.append(f"节拍稳健不断拍（约 {achieved_bpm} BPM）")
+    if red_measures_set:
+        ms = "、".join(f"第{m}小节" for m in sorted(red_measures_set)[:4])
+        weaknesses.append(f"{ms}出现错音或节奏波动")
+    if overlap_issues > 0:
+        weaknesses.append("部分音符抬手偏慢，注意避免前音粘连")
+    if speed_ratio < 1.0 and grade == "pass":
+        weaknesses.append(f"当前速度 {achieved_bpm} BPM（目标 {int(bpm_target)} BPM），可再提速冲刺优秀线")
+
+    return {
+        "score": total_score,
+        "grade": grade,
+        "hard_gate_failed": hard_gates,
+        "breakdown": {
+            "pitch": round(pitch_score, 1),
+            "rhythm": round(rhythm_score, 1),
+            "touch": round(touch_score, 1),
+        },
+        "achieved_bpm": achieved_bpm,
+        "speed_ratio": round(speed_ratio, 3),
+        "pitch_error_rate": round(pitch_error_rate, 3),
+        "long_pauses": long_pauses,
+        "red_measures": sorted(red_measures_set),
+        "note_results": note_results,
+        "highlights": highlights,
+        "weaknesses": weaknesses,
+    }
+
+
+def format_inspection_prompt(report: dict) -> str:
+    """把课程日报格式化为客观简报，交给当前人设在沟通中检验。"""
+    grade_cn = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(report.get("overall_grade"), "待定")
+    lines = [
+        f"[课程每日交卷 · 音乐素养] 日期：{report.get('date', '')}",
+        f"综合评分：{report.get('overall_score', 0)} 分（{grade_cn} | 合格线 75 / 优秀线 90）",
+        f"完成项目：{report.get('summary_text', '')}",
+    ]
+    gates = report.get("hard_gate_failed") or []
+    if gates:
+        lines.append("触发硬门槛：" + "；".join(gates))
+    hls = report.get("highlights") or []
+    if hls:
+        lines.append("今日亮点：" + "；".join(hls))
+    lines.append(f"头号短板：{report.get('top_weakness', '无')}")
+    lines.append("请按你的风格对这份客观成绩单进行简短检验与点评，并指出明天热身要盯紧的点。")
+    return "\n".join(lines)

@@ -22,6 +22,7 @@ from pages import (AchievementsPage, CalendarPage, CommPage, ContractPage, HourL
 from pages.share_dock import AiDataView, ShareDock
 from pages.widgets import LoadingCover, cfg, frozen
 from pages.knowledge_page import KnowledgePage
+from pages.course_page import CoursePage
 from pages.room_page import RoomPage
 from pages.timer_web import TimerPage
 from pages.web_page import ContractWebPageAdapter, WebPageAdapter, WebSidebar
@@ -372,6 +373,7 @@ class WindowMixin(SidebarMixin):
             "stats": tr("📊  统计"),
             "contract": tr("⚔  合约"),
             "knowledge": tr("📚  知识库"),
+            "course": tr("🎓  课程"),
             "settings": tr("⚙  设置"),
             "comm": tr("💬  沟通"),
             "reset": tr("🔄  重置")
@@ -405,6 +407,8 @@ class WindowMixin(SidebarMixin):
         self.pages = _LazyPages()
         self.pages.add_factory("knowledge", lambda: KnowledgePage(
             self.content, self.dm.data_dir, self.comm, self.show_page))
+        self.pages.add_factory("course", lambda: CoursePage(
+            self.content, self.dm.data_dir, comm=self.comm, show_page=self.show_page))
         if self._prescript_enabled():
             # 指令页整页盖在窗口上 (遮住侧边栏), 不放进 content 的 grid.
             self.pages.add_factory("prescript", lambda: PrescriptPage(
@@ -566,7 +570,7 @@ class WindowMixin(SidebarMixin):
             except Exception:
                 pass
             self.web_sidebar = None
-        for k in ("comm", "room", "timer", "log", "knowledge"):
+        for k in ("comm", "room", "timer", "log", "knowledge", "course"):
             if dict.__contains__(self.pages, k) and hasattr(self.pages[k], "hide"):
                 self.pages[k].hide()
         for job in (self.midnight_job, self.hourly_job, self.update_job,
@@ -792,6 +796,8 @@ class WindowMixin(SidebarMixin):
             self.pages["log"].show()
         elif key == "knowledge":
             self.pages["knowledge"].show()
+        elif key == "course":
+            self.pages["course"].show()
         elif key == "settings":
             self.pages["settings"].show()
         elif key == "ach":
