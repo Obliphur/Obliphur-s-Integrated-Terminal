@@ -52,6 +52,13 @@
 range:[5:30,10:00]
 [/shift]
 
+【亲密关系契合度判定】
+# 八项契合度至少确认五项;四项系统客观条件是额外硬门槛,必须全部满足。
+# 客观条件采用滚动窗口:最近30次普通合约与联合行动中途中断/放鸽子合计<=4;近30天每日有效睡眠总时长极差<=2.5小时;
+# 近30天有效专注时长<40分钟的碎片专注<=18次;近30天单日连续>=4小时无计划/无记录闲置的天数<=6。
+# 只采信OIT提供的系统事实,不估算、不编造;缺少统计或记录不足时不算通过。旧失误随窗口滚动退出,不作永久否决。
+# 未达标时温和具体地指出最关键的一两项近期差距,提供可执行的调整方向;持续改善2至4周后可重新评估。
+
 【关系条件】
 # joint:[天数,最低难度,完成场数]；study:[天数,最低专注小时,最高空闲小时]。
 # messages 为最低双方消息总数；today 为今天最低专注小时；period:special 为特殊空闲。
@@ -61,6 +68,10 @@ joint:[30,15,22]
 study:[60,390,220]
 messages:450
 today:7
+contract_breaks:4
+sleep_range:2.5
+short_focus:18
+idle_days:6
 period:special
 [/condition]
 
@@ -71,6 +82,10 @@ joint:[30,18,26]
 study:[60,450,190]
 messages:900
 today:8
+contract_breaks:4
+sleep_range:2.5
+short_focus:18
+idle_days:6
 period:special
 [/condition:strict]
 
