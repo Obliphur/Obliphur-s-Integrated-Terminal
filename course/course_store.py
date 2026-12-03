@@ -6,9 +6,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 import uuid
 from datetime import datetime
+
+from .literature_grader import LIT_RUBRIC_DIMS, build_literature_ephemeral_context
+
 
 STAGE0_UNIT_ORDER = ("0.1", "0.2", "0.3", "0.4")
 ALL_UNIT_ORDER = tuple(f"{s}.{u}" for s in range(5) for u in range(1, 5))
@@ -55,14 +59,36 @@ def _default_music_course() -> dict:
     }
 
 
+def _default_literature_course() -> dict:
+    return {
+        "stage": 0,
+        "preferred_genre": "free",
+        "bookshelf": [],
+        "active_book_id": "",
+        "tracks": {
+            "reading": _default_track_state(),
+        },
+        "weak_items": [],
+        "sessions": [],
+        "reports": [],
+        "recommendations": [],
+        "recommendations_source": "",
+    }
+
+
 def _default_state() -> dict:
     return {
         "version": 1,
         "active_course": "music",
         "courses": {
             "music": _default_music_course(),
+            "literature": _default_literature_course(),
         },
     }
+
+
+def _norm_book_title(title: str) -> str:
+    return re.sub(r"[\s《》<>\"'·•\-_:：,，.。!！?？]", "", str(title or "")).lower()
 
 
 def _next_unit(unit_id: str) -> str | None:
@@ -101,9 +127,31 @@ class CourseStore:
         return self._normalize(raw)
 
     @staticmethod
+    def _normalize_track(t: dict | None) -> dict:
+        dt = _default_track_state()
+        if not isinstance(t, dict):
+            return dt
+        unlocked = [str(u) for u in (t.get("unlocked_units") or ["0.1"]) if u]
+        if "0.1" not in unlocked:
+            unlocked.insert(0, "0.1")
+        dt["unlocked_units"] = list(dict.fromkeys(unlocked))
+        if isinstance(t.get("unit_best_scores"), dict):
+            dt["unit_best_scores"] = copy.deepcopy(t["unit_best_scores"])
+        dt["last_practiced_at"] = str(t.get("last_practiced_at") or "")
+        dt["exam_passed"] = bool(t.get("exam_passed", False))
+        passed_list = [int(x) for x in (t.get("exams_passed") or []) if str(x).isdigit()]
+        if dt["exam_passed"] and 0 not in passed_list:
+            passed_list.append(0)
+        dt["exams_passed"] = sorted(set(passed_list))
+        if isinstance(t.get("skill_mastery"), dict):
+            dt["skill_mastery"] = copy.deepcopy(t["skill_mastery"])
+        return dt
+
+    @staticmethod
     def _normalize(raw: dict) -> dict:
         state = _default_state()
-        state["active_course"] = str(raw.get("active_course") or "music")
+        ac = str(raw.get("active_course") or "music")
+        state["active_course"] = ac if ac in ("music", "literature") else "music"
         courses = raw.get("courses")
         if isinstance(courses, dict):
             for cid, cdata in courses.items():
@@ -115,24 +163,7 @@ class CourseStore:
                     tracks = cdata.get("tracks")
                     if isinstance(tracks, dict):
                         for tname in ("theory", "performance"):
-                            t = tracks.get(tname)
-                            if isinstance(t, dict):
-                                dt = _default_track_state()
-                                unlocked = [str(u) for u in (t.get("unlocked_units") or ["0.1"]) if u]
-                                if "0.1" not in unlocked:
-                                    unlocked.insert(0, "0.1")
-                                dt["unlocked_units"] = list(dict.fromkeys(unlocked))
-                                if isinstance(t.get("unit_best_scores"), dict):
-                                    dt["unit_best_scores"] = copy.deepcopy(t["unit_best_scores"])
-                                dt["last_practiced_at"] = str(t.get("last_practiced_at") or "")
-                                dt["exam_passed"] = bool(t.get("exam_passed", False))
-                                passed_list = [int(x) for x in (t.get("exams_passed") or []) if str(x).isdigit()]
-                                if dt["exam_passed"] and 0 not in passed_list:
-                                    passed_list.append(0)
-                                dt["exams_passed"] = sorted(set(passed_list))
-                                if isinstance(t.get("skill_mastery"), dict):
-                                    dt["skill_mastery"] = copy.deepcopy(t["skill_mastery"])
-                                mc["tracks"][tname] = dt
+                            mc["tracks"][tname] = CourseStore._normalize_track(tracks.get(tname))
                     if isinstance(cdata.get("weak_items"), list):
                         mc["weak_items"] = copy.deepcopy(cdata["weak_items"][-MAX_WEAK_ITEMS:])
                     if isinstance(cdata.get("sessions"), list):
@@ -140,6 +171,26 @@ class CourseStore:
                     if isinstance(cdata.get("reports"), list):
                         mc["reports"] = copy.deepcopy(cdata["reports"][-MAX_REPORTS:])
                     state["courses"]["music"] = mc
+                elif cid == "literature":
+                    lc = _default_literature_course()
+                    lc["stage"] = max(0, min(4, int(cdata.get("stage") or 0)))
+                    lc["preferred_genre"] = str(cdata.get("preferred_genre") or "free")
+                    if isinstance(cdata.get("bookshelf"), list):
+                        lc["bookshelf"] = copy.deepcopy(cdata["bookshelf"][:80])
+                    lc["active_book_id"] = str(cdata.get("active_book_id") or "")
+                    tracks = cdata.get("tracks")
+                    if isinstance(tracks, dict):
+                        lc["tracks"]["reading"] = CourseStore._normalize_track(tracks.get("reading"))
+                    if isinstance(cdata.get("weak_items"), list):
+                        lc["weak_items"] = copy.deepcopy(cdata["weak_items"][-MAX_WEAK_ITEMS:])
+                    if isinstance(cdata.get("sessions"), list):
+                        lc["sessions"] = copy.deepcopy(cdata["sessions"][-MAX_SESSIONS:])
+                    if isinstance(cdata.get("reports"), list):
+                        lc["reports"] = copy.deepcopy(cdata["reports"][-MAX_REPORTS:])
+                    if isinstance(cdata.get("recommendations"), list):
+                        lc["recommendations"] = copy.deepcopy(cdata["recommendations"][:8])
+                    lc["recommendations_source"] = str(cdata.get("recommendations_source") or "")
+                    state["courses"]["literature"] = lc
                 else:
                     state["courses"][cid] = copy.deepcopy(cdata)
         return state
@@ -153,6 +204,126 @@ class CourseStore:
 
     def _music(self) -> dict:
         return self._state["courses"]["music"]
+
+    def _lit(self) -> dict:
+        return self._state["courses"]["literature"]
+
+    def _course(self, course: str = "music") -> dict:
+        return self._lit() if course == "literature" else self._music()
+
+    def set_active_course(self, course_id: str) -> str:
+        cid = "literature" if str(course_id or "") == "literature" else "music"
+        with self._lock:
+            self._state["active_course"] = cid
+            self._save()
+        return cid
+
+    # ---- 文学书架与书目推荐持久化 ----
+
+    def add_book(
+        self,
+        title: str,
+        author: str = "",
+        genre: str = "free",
+        current_chapter: str = "",
+        notes: str = "",
+        coread_book_id: int | None = None,
+        select: bool = True,
+    ) -> dict:
+        clean_title = re.sub(r"^[《<]+|[》>]+$", "", str(title or "").strip())[:80]
+        if not clean_title:
+            raise ValueError("书名不能为空")
+        norm = _norm_book_title(clean_title)
+        now_iso = _now_iso()
+        with self._lock:
+            lc = self._lit()
+            for b in lc["bookshelf"]:
+                if _norm_book_title(b.get("title", "")) == norm:
+                    if author:
+                        b["author"] = str(author).strip()[:60]
+                    if genre:
+                        b["genre"] = str(genre).strip()
+                    if current_chapter:
+                        b["current_chapter"] = str(current_chapter).strip()[:80]
+                    if notes:
+                        b["notes"] = str(notes).strip()[:300]
+                    if coread_book_id is not None:
+                        b["coread_book_id"] = int(coread_book_id)
+                    b["updated_at"] = now_iso
+                    if select or not lc.get("active_book_id"):
+                        lc["active_book_id"] = b["id"]
+                    self._save()
+                    return copy.deepcopy(b)
+            entry = {
+                "id": f"bk_{uuid.uuid4().hex[:8]}",
+                "title": clean_title,
+                "author": str(author or "").strip()[:60],
+                "genre": str(genre or "free").strip(),
+                "current_chapter": str(current_chapter or "").strip()[:80],
+                "notes": str(notes or "").strip()[:300],
+                "coread_book_id": int(coread_book_id) if coread_book_id is not None else None,
+                "sessions_count": 0,
+                "added_at": now_iso,
+                "updated_at": now_iso,
+            }
+            lc["bookshelf"].insert(0, entry)
+            lc["bookshelf"] = lc["bookshelf"][:80]
+            if select or not lc.get("active_book_id"):
+                lc["active_book_id"] = entry["id"]
+            self._save()
+            return copy.deepcopy(entry)
+
+    def select_book(self, book_id: str) -> bool:
+        bid = str(book_id or "")
+        with self._lock:
+            lc = self._lit()
+            if any(b.get("id") == bid for b in lc["bookshelf"]):
+                lc["active_book_id"] = bid
+                self._save()
+                return True
+        return False
+
+    def update_book(self, book_id: str, **fields) -> dict | None:
+        bid = str(book_id or "")
+        with self._lock:
+            lc = self._lit()
+            for b in lc["bookshelf"]:
+                if b.get("id") == bid:
+                    for k in ("title", "author", "genre", "current_chapter", "notes"):
+                        if k in fields and fields[k] is not None:
+                            b[k] = str(fields[k]).strip()[:300]
+                    b["updated_at"] = _now_iso()
+                    self._save()
+                    return copy.deepcopy(b)
+        return None
+
+    def remove_book(self, book_id: str) -> bool:
+        bid = str(book_id or "")
+        with self._lock:
+            lc = self._lit()
+            before = len(lc["bookshelf"])
+            lc["bookshelf"] = [b for b in lc["bookshelf"] if b.get("id") != bid]
+            if len(lc["bookshelf"]) == before:
+                return False
+            if lc.get("active_book_id") == bid:
+                lc["active_book_id"] = lc["bookshelf"][0]["id"] if lc["bookshelf"] else ""
+            self._save()
+            return True
+
+    def set_preferred_genre(self, genre: str) -> str:
+        g = str(genre or "free").strip() or "free"
+        with self._lock:
+            self._lit()["preferred_genre"] = g
+            self._save()
+        return g
+
+    def save_recommendations(self, items: list[dict], source: str = "local") -> list[dict]:
+        with self._lock:
+            lc = self._lit()
+            lc["recommendations"] = copy.deepcopy(list(items or [])[:8])
+            lc["recommendations_source"] = str(source or "local")
+            self._save()
+            return copy.deepcopy(lc["recommendations"])
 
     def record_session(
         self,
@@ -168,9 +339,15 @@ class CourseStore:
         duration_sec: int = 0,
         skills: list[str] | None = None,
         day: str | None = None,
+        course: str = "music",
+        meta: dict | None = None,
     ) -> dict:
-        if track not in ("theory", "performance"):
-            raise ValueError(f"Unknown track: {track}")
+        cid = "literature" if course == "literature" else "music"
+        if cid == "music":
+            if track not in ("theory", "performance"):
+                raise ValueError(f"Unknown track: {track}")
+        else:
+            track = "reading"
         if grade not in GRADE_RANK:
             grade = "fail"
         score_val = round(max(0.0, min(100.0, float(score))), 1)
@@ -184,7 +361,7 @@ class CourseStore:
             "id": f"ses_{uuid.uuid4().hex[:10]}",
             "date": date_str,
             "ts": now_iso,
-            "course": "music",
+            "course": cid,
             "track": track,
             "unit": str(unit),
             "mode": str(mode or "lesson"),
@@ -196,10 +373,23 @@ class CourseStore:
             "weaknesses": wk,
             "duration_sec": max(0, int(duration_sec or 0)),
         }
+        if cid == "literature" and isinstance(meta, dict):
+            session["meta"] = {
+                "book_id": str(meta.get("book_id") or ""),
+                "book_title": str(meta.get("book_title") or "")[:80],
+                "book_author": str(meta.get("book_author") or "")[:60],
+                "genre": str(meta.get("genre") or "free"),
+                "chapter": str(meta.get("chapter") or "")[:80],
+                "excerpt": str(meta.get("excerpt") or "")[:6000],
+                "quotes": [str(q)[:400] for q in (meta.get("quotes") or [])[:5] if str(q).strip()],
+                "review": str(meta.get("review") or "")[:2000],
+                "evaluator": str(meta.get("evaluator") or "local"),
+                "feedback": str(meta.get("feedback") or "")[:1000],
+            }
 
         with self._lock:
-            mc = self._music()
-            tstate = mc["tracks"][track]
+            cobj = self._course(cid)
+            tstate = cobj["tracks"][track]
             tstate["last_practiced_at"] = now_iso
 
             if mode == "fun":
@@ -210,18 +400,18 @@ class CourseStore:
                     try:
                         exam_stage = int(str(unit).split(".")[0])
                     except Exception:
-                        exam_stage = int(mc.get("stage") or 0)
+                        exam_stage = int(cobj.get("stage") or 0)
                     passed = list(tstate.get("exams_passed") or [])
                     if exam_stage not in passed:
                         passed.append(exam_stage)
                     tstate["exams_passed"] = sorted(set(passed))
                     if exam_stage < 4:
                         next_stage = exam_stage + 1
-                        mc["stage"] = max(int(mc.get("stage") or 0), next_stage)
+                        cobj["stage"] = max(int(cobj.get("stage") or 0), next_stage)
                         first_next = f"{next_stage}.1"
-                        for tn in ("theory", "performance"):
-                            if first_next not in mc["tracks"][tn]["unlocked_units"]:
-                                mc["tracks"][tn]["unlocked_units"].append(first_next)
+                        for tn in cobj["tracks"]:
+                            if first_next not in cobj["tracks"][tn]["unlocked_units"]:
+                                cobj["tracks"][tn]["unlocked_units"].append(first_next)
             else:
                 prev = tstate["unit_best_scores"].get(unit)
                 if not prev or score_val >= float(prev.get("score", -1)):
@@ -235,6 +425,15 @@ class CourseStore:
                     if nxt and nxt not in tstate["unlocked_units"]:
                         tstate["unlocked_units"].append(nxt)
 
+            if cid == "literature" and isinstance(meta, dict) and meta.get("book_id"):
+                for b in cobj.get("bookshelf") or []:
+                    if b.get("id") == meta.get("book_id"):
+                        b["sessions_count"] = int(b.get("sessions_count") or 0) + 1
+                        if meta.get("chapter"):
+                            b["current_chapter"] = str(meta.get("chapter") or "")[:80]
+                        b["updated_at"] = now_iso
+                        break
+
             for sk in (skills or []):
                 sk_id = str(sk)
                 cur = tstate["skill_mastery"].get(sk_id) or {"score": 0.0, "attempts": 0, "last_ts": ""}
@@ -247,18 +446,19 @@ class CourseStore:
                     "last_ts": now_iso,
                 }
 
-            mc["sessions"].append(session)
-            if len(mc["sessions"]) > MAX_SESSIONS:
-                mc["sessions"] = mc["sessions"][-MAX_SESSIONS:]
+            cobj["sessions"].append(session)
+            if len(cobj["sessions"]) > MAX_SESSIONS:
+                cobj["sessions"] = cobj["sessions"][-MAX_SESSIONS:]
             self._save()
         return copy.deepcopy(session)
 
-    def record_weak_item(self, track: str, unit: str, kind: str, prompt: str, target) -> dict:
+    def record_weak_item(self, track: str, unit: str, kind: str, prompt: str, target, course: str = "music") -> dict:
+        cid = "literature" if course == "literature" else "music"
         with self._lock:
-            mc = self._music()
+            cobj = self._course(cid)
             now_iso = _now_iso()
             key_prompt = str(prompt or "").strip()
-            for item in mc["weak_items"]:
+            for item in cobj["weak_items"]:
                 if item.get("track") == track and item.get("kind") == kind and item.get("prompt") == key_prompt:
                     item["wrong_count"] = int(item.get("wrong_count", 1)) + 1
                     item["last_ts"] = now_iso
@@ -276,40 +476,44 @@ class CourseStore:
                 "wrong_count": 1,
                 "last_ts": now_iso,
             }
-            mc["weak_items"].append(entry)
-            if len(mc["weak_items"]) > MAX_WEAK_ITEMS:
-                mc["weak_items"].sort(key=lambda x: (int(x.get("wrong_count", 1)), str(x.get("last_ts", ""))))
-                mc["weak_items"] = mc["weak_items"][-MAX_WEAK_ITEMS:]
+            cobj["weak_items"].append(entry)
+            if len(cobj["weak_items"]) > MAX_WEAK_ITEMS:
+                cobj["weak_items"].sort(key=lambda x: (int(x.get("wrong_count", 1)), str(x.get("last_ts", ""))))
+                cobj["weak_items"] = cobj["weak_items"][-MAX_WEAK_ITEMS:]
             self._save()
             return copy.deepcopy(entry)
 
-    def clear_weak_item(self, item_id: str) -> bool:
+    def clear_weak_item(self, item_id: str, course: str = "music") -> bool:
+        cid = "literature" if course == "literature" else "music"
         with self._lock:
-            mc = self._music()
-            before = len(mc["weak_items"])
-            mc["weak_items"] = [x for x in mc["weak_items"] if x.get("id") != item_id]
-            changed = len(mc["weak_items"]) != before
+            cobj = self._course(cid)
+            before = len(cobj["weak_items"])
+            cobj["weak_items"] = [x for x in cobj["weak_items"] if x.get("id") != item_id]
+            changed = len(cobj["weak_items"]) != before
             if changed:
                 self._save()
             return changed
 
-    def due_weak_items(self, track: str, limit: int = 6) -> list[dict]:
+    def due_weak_items(self, track: str, limit: int = 6, course: str = "music") -> list[dict]:
+        cid = "literature" if course == "literature" else "music"
         with self._lock:
-            items = [x for x in self._music()["weak_items"] if x.get("track") == track]
+            items = [x for x in self._course(cid)["weak_items"] if x.get("track") == track]
             items.sort(key=lambda x: (-int(x.get("wrong_count", 1)), str(x.get("last_ts", ""))))
             return copy.deepcopy(items[:max(0, int(limit))])
 
-    def today_sessions(self, day: str | None = None) -> list[dict]:
+    def today_sessions(self, day: str | None = None, course: str = "music") -> list[dict]:
         target = _today_str(day)
+        cid = "literature" if course == "literature" else "music"
         with self._lock:
-            return copy.deepcopy([s for s in self._music()["sessions"] if s.get("date") == target])
+            return copy.deepcopy([s for s in self._course(cid)["sessions"] if s.get("date") == target])
 
-    def can_take_stage_exam(self, stage: int = 0) -> bool:
+    def can_take_stage_exam(self, stage: int = 0, course: str = "music") -> bool:
         st = max(0, min(4, int(stage)))
         req_unit = f"{st}.4"
+        cid = "literature" if course == "literature" else "music"
         with self._lock:
-            tracks = self._music()["tracks"]
-            for tname in ("theory", "performance"):
+            tracks = self._course(cid)["tracks"]
+            for tname in tracks:
                 best = tracks[tname]["unit_best_scores"].get(req_unit)
                 if not best or best.get("grade") not in ("pass", "excellent"):
                     return False
@@ -318,10 +522,11 @@ class CourseStore:
     def can_take_stage0_exam(self) -> bool:
         return self.can_take_stage_exam(0)
 
-    def build_daily_report(self, day: str | None = None) -> dict | None:
+    def build_daily_report(self, day: str | None = None, course: str = "music") -> dict | None:
         date_str = _today_str(day)
+        cid = "literature" if course == "literature" else "music"
         with self._lock:
-            sessions = [s for s in self._music()["sessions"] if s.get("date") == date_str]
+            sessions = [s for s in self._course(cid)["sessions"] if s.get("date") == date_str]
             if not sessions:
                 return None
             formal = [s for s in sessions if s.get("mode") != "fun"]
@@ -347,6 +552,40 @@ class CourseStore:
             else:
                 overall_grade = "pass"
             top_weakness = weaknesses[0] if weaknesses else "暂无明显短板"
+
+            if cid == "literature":
+                parts = []
+                bd_avg: dict[str, float] = {}
+                for d in LIT_RUBRIC_DIMS:
+                    vals = [float((s.get("breakdown") or {}).get(d, 0)) for s in eval_set if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]]
+                    if vals:
+                        bd_avg[d] = round(sum(vals) / len(vals), 1)
+                for s in sessions:
+                    meta = s.get("meta") or {}
+                    bname = f"《{meta['book_title']}》" if meta.get("book_title") else "自选书目"
+                    g_label = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(s.get("grade"), s.get("grade"))
+                    parts.append(f"{bname}({s.get('unit')}): {s.get('score')}分[{g_label}]")
+                rep = {
+                    "id": f"rep_{uuid.uuid4().hex[:10]}",
+                    "date": date_str,
+                    "ts": _now_iso(),
+                    "course": "literature",
+                    "session_ids": [s["id"] for s in sessions],
+                    "sessions": copy.deepcopy(sessions),
+                    "overall_score": avg_score,
+                    "overall_grade": overall_grade,
+                    "breakdown": bd_avg,
+                    "hard_gate_failed": gates,
+                    "highlights": highlights,
+                    "top_weakness": top_weakness,
+                    "summary_text": "；".join(parts),
+                    "persona": "",
+                    "inspection_reply": "",
+                    "inspection_at": "",
+                }
+                rep["ephemeral_context"] = build_literature_ephemeral_context(rep)
+                return rep
+
             track_labels = {"theory": "乐理与练耳", "performance": "演奏与视奏"}
             parts = []
             for s in sessions:
@@ -372,33 +611,80 @@ class CourseStore:
                 "inspection_at": "",
             }
 
-    def submit_daily_report(self, day: str | None = None, persona: str = "") -> dict | None:
-        report = self.build_daily_report(day=day)
+    def submit_daily_report(self, day: str | None = None, persona: str = "", course: str = "music") -> dict | None:
+        cid = "literature" if course == "literature" else "music"
+        report = self.build_daily_report(day=day, course=cid)
         if report is None:
             return None
         report["persona"] = str(persona or "")
+        stored = copy.deepcopy(report)
+        stored.pop("ephemeral_context", None)  # 原文不重复冗余存进报告列表，仅临时贴入上下文
         with self._lock:
-            mc = self._music()
-            mc["reports"].append(report)
-            if len(mc["reports"]) > MAX_REPORTS:
-                mc["reports"] = mc["reports"][-MAX_REPORTS:]
+            cobj = self._course(cid)
+            cobj["reports"].append(stored)
+            if len(cobj["reports"]) > MAX_REPORTS:
+                cobj["reports"] = cobj["reports"][-MAX_REPORTS:]
             self._save()
         return copy.deepcopy(report)
 
-    def attach_inspection_reply(self, report_id: str, reply_text: str, persona: str = "") -> bool:
+    def attach_inspection_reply(
+        self,
+        report_id: str,
+        reply_text: str,
+        persona: str = "",
+        course: str | None = None,
+    ) -> bool:
         text = str(reply_text or "").strip()
         if not text:
             return False
+        targets = ("literature",) if course == "literature" else (("music",) if course == "music" else ("music", "literature"))
         with self._lock:
-            for rep in reversed(self._music()["reports"]):
-                if rep.get("id") == report_id:
-                    rep["inspection_reply"] = text
-                    rep["inspection_at"] = _now_iso()
-                    if persona:
-                        rep["persona"] = str(persona)
-                    self._save()
-                    return True
+            for cid in targets:
+                for rep in reversed(self._course(cid)["reports"]):
+                    if rep.get("id") == report_id:
+                        rep["inspection_reply"] = text
+                        rep["inspection_at"] = _now_iso()
+                        if persona:
+                            rep["persona"] = str(persona)
+                        self._save()
+                        return True
         return False
+
+    def literature_snapshot(self, day: str | None = None) -> dict:
+        date_str = _today_str(day)
+        with self._lock:
+            lc = self._lit()
+            today_ses = [s for s in lc["sessions"] if s.get("date") == date_str]
+            latest_report = lc["reports"][-1] if lc["reports"] else None
+            latest_inspected = None
+            for rep in reversed(lc["reports"]):
+                if rep.get("inspection_reply"):
+                    latest_inspected = rep
+                    break
+            rubric_avg: dict[str, float] = {}
+            recent = lc["sessions"][-8:]
+            for d in LIT_RUBRIC_DIMS:
+                vals = [float((s.get("breakdown") or {}).get(d, 0)) for s in recent if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]]
+                rubric_avg[d] = round(sum(vals) / len(vals), 1) if vals else 0.0
+            return {
+                "stage": lc["stage"],
+                "preferred_genre": lc.get("preferred_genre") or "free",
+                "bookshelf": copy.deepcopy(lc.get("bookshelf") or []),
+                "active_book_id": lc.get("active_book_id") or "",
+                "tracks": copy.deepcopy(lc["tracks"]),
+                "can_exam": self.can_take_stage_exam(lc["stage"], course="literature"),
+                "can_exam_by_stage": {str(s): self.can_take_stage_exam(s, course="literature") for s in range(5)},
+                "today_sessions": copy.deepcopy(today_ses),
+                "today_report_submitted": any(r.get("date") == date_str for r in lc["reports"]),
+                "weak_items": copy.deepcopy(lc["weak_items"]),
+                "recent_sessions": copy.deepcopy(list(reversed(lc["sessions"][-20:]))),
+                "reports": copy.deepcopy(list(reversed(lc["reports"][-20:]))),
+                "latest_report": copy.deepcopy(latest_report),
+                "latest_inspected": copy.deepcopy(latest_inspected),
+                "recommendations": copy.deepcopy(lc.get("recommendations") or []),
+                "recommendations_source": lc.get("recommendations_source") or "",
+                "rubric_avg": rubric_avg,
+            }
 
     def snapshot(self, day: str | None = None) -> dict:
         date_str = _today_str(day)
@@ -424,6 +710,7 @@ class CourseStore:
                 "reports": copy.deepcopy(list(reversed(mc["reports"][-20:]))),
                 "latest_report": copy.deepcopy(latest_report),
                 "latest_inspected": copy.deepcopy(latest_inspected),
+                "literature": self.literature_snapshot(day=date_str),
             }
 
 

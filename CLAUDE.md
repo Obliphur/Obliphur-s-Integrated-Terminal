@@ -74,7 +74,7 @@ python release.py               # 发布（PyInstaller）
 | `_mcp_bridge_check.py` | OIT 本地 MCP HTTP/SSE Bridge、Bearer 鉴权、主动触发 SSE 与原子消费、子代理双路由（外部 API vs 宿主原生）、分条气泡送达与插话撤销、Hooks 注入、TypeScript MCP Server（stdio）与 `aux_pane` 单文件资源 | `mcp_bridge.py`、`antigravity_plugin/`、`comm/comm_rt.py`、`app/app_comm.py` |
 | `_comm_realism_check.py` | 拟真增强模板解析与运行时注入：角色慢变量生活线（CRC32 确定性推进）、跨周趋势洞察（share data 门控）、延迟回调（`[回访:YYYY-MM-DD]`）、工程层防复读与双端同步 | `comm/comm_rules.py`、`comm/comm_realism.py`、`comm/comm_interaction.py`、`personas/Claudia_templates.txt`、安卓 `CommRules.kt` / `CommRealism.kt` |
 | `_room_check.py` | 情景房间系统（PC）：内置/AI 生成字符画地图与热点解析、多角色加入/退出房间、平等实体的双手槽位与角色动作、角色间印象更新 / 按观察者隔离 / 持久化、严格定向听觉隔离、注意力与 NPC 自动对话调度、房间连接与门的内外侧、大声呼喊的隔墙传播与安静活动被打扰、个人跨房间连续日志 / 在场隔离、小屋聊天记录清空与状态保留、卧室衣柜与分层换装 / 遮盖校验、命名包裹 / 关系奖励 / 免手存放与拆封及未送赠衣实时记忆、`awareness_brief` 与 `room_awareness`、`RoomPage` 设施联动、WebView2 显隐 / 边界更新不触发同步整窗重绘、手机 `oit_room_action` | `comm/comm_room.py`、`comm/comm_wardrobe.py`、`comm/comm_packages.py`、`pages/room_page.py`、`pages/room_web.py`、`pages/webview2_host.py`、`pages/settings_page/settings_comm.py`、`defaults/comm_tools.json` |
-| `_course_check.py` | 长期课程（音乐素养 Stage 0–4）：`CourseStore` 独立持久化/多阶段解锁/娱乐模式隔离/短板队列/日报与检验回复、程序化无限视奏与动态乐理题库、内置 `.mscx` 真实名曲解析与 Stage 0–4 娱乐曲目、100 分制客观评分与硬门槛、`CoursePage` 生命周期与侧边栏顺序 | `course/`、`pages/course_page.py`、`pages/course_web.py`、`music_midi_input.py`、`app/app_sidebar.py`、`app/app_window.py` |
+| `_course_check.py` | 长期课程（音乐素养 Stage 0–4 & 文学素养 Stage 0–4）：`CourseStore` 独立持久化/多阶段解锁/娱乐模式隔离/短板队列/日报与检验回复/自由书架、程序化无限视奏与动态乐理题库、内置 `.mscx` 真实名曲解析、文学书目推荐与四维硬锚点评定及临时原文参考上下文、`CoursePage` 生命周期与侧边栏顺序 | `course/`、`pages/course_page.py`、`pages/course_web.py`、`music_midi_input.py`、`app/app_sidebar.py`、`app/app_window.py` |
 
 **规矩**：
 

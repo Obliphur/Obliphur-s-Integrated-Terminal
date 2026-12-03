@@ -7,29 +7,44 @@ import json
 import queue
 import threading
 import tkinter as tk
+import uuid
 from tkinter import ttk
 
+import ai_assist
 import config
 import music_midi_input
 from config import COLORS
 from course import (
     ALL_UNITS,
+    DIM_LABELS,
+    LIT_EXAMS,
+    LIT_GENRES,
+    LIT_RUBRIC_DIMS,
+    LIT_STAGES,
+    LIT_UNITS,
     MUSIC_STAGES,
     STAGE_EXAMS,
     format_inspection_prompt,
+    format_literature_inspection_prompt,
+    generate_literature_session,
     generate_music_performance_session,
     generate_music_theory_session,
     generate_sight_reading,
     generate_stage_exam,
     get_course_store,
+    get_lit_unit_meta,
     get_stage_for_unit,
     get_unit_meta,
+    grade_literature_local,
+    grade_literature_with_ai,
     grade_melody_playback,
     grade_performance_take,
     grade_rhythm_tap,
     grade_theory_session,
     list_stage_repertoire,
     load_repertoire_exercise,
+    recommend_books_local,
+    recommend_books_with_ai,
 )
 from i18n import tr
 from .course_web import _COURSE_HTML
@@ -39,11 +54,12 @@ from .webview2_host import LocalWebServer, WebView2Host, is_webview2_available
 class CoursePage(tk.Frame):
     """独立长期课程页面（音乐素养 Stage 0：乐理与练耳 + 演奏与视奏）。"""
 
-    def __init__(self, master, data_dir: str, comm=None, show_page=None):
+    def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None):
         super().__init__(master, bg=COLORS["bg"])
         self.data_dir = str(data_dir)
         self.comm = comm
         self.show_page = show_page
+        self.coread_getter = coread_getter
         self.store = get_course_store(self.data_dir)
 
         self._destroyed = False
@@ -68,6 +84,9 @@ class CoursePage(tk.Frame):
         self._pending_msg_len: int = 0
         self._reply_poll_job = None
         self._reply_poll_ticks: int = 0
+
+        self._lit_jobs_lock = threading.Lock()
+        self._lit_jobs: dict[str, dict] = {}
 
         self.bind("<Destroy>", self._destroy, add="+")
         if self._use_webview:
@@ -293,7 +312,10 @@ class CoursePage(tk.Frame):
 
     def show(self):
         self._visible = True
-        self._open_midi(self._midi_active_key)
+        if self.store.snapshot().get("active_course", "music") == "music":
+            self._open_midi(self._midi_active_key)
+        else:
+            self._close_midi()
         self._sync_inspection_from_comm()
         if self._use_webview:
             if self._wv_show_job is not None:
@@ -357,8 +379,42 @@ class CoursePage(tk.Frame):
 
     # ---- 状态与动作分发 ----
 
+    def _coread_service(self):
+        if not callable(self.coread_getter):
+            return None
+        try:
+            svc = self.coread_getter()
+            if svc is not None and svc.refresh() == "ready":
+                return svc
+        except Exception:
+            pass
+        return None
+
+    def _ai_profile(self) -> dict | None:
+        if self.comm is None:
+            return None
+        try:
+            prof = self.comm.profile(isolated=True) if hasattr(self.comm, "profile") else None
+            if not prof and hasattr(self.comm, "main_profile"):
+                prof = self.comm.main_profile()
+            if not isinstance(prof, dict):
+                return None
+            if ai_assist.is_cli_profile(prof):
+                return prof
+            if hasattr(ai_assist, "check_profile"):
+                err = ai_assist.check_profile(prof)
+                if err:
+                    return None
+            if prof.get("api_key") or prof.get("base_url"):
+                return prof
+        except Exception:
+            pass
+        return None
+
     def _build_web_state(self) -> dict:
         self._sync_inspection_from_comm()
+        snap = self.store.snapshot()
+        lit_snap = snap.get("literature") or self.store.literature_snapshot()
         return {
             "theme": {
                 "bg": COLORS.get("bg", "#0f131b"),
@@ -370,12 +426,24 @@ class CoursePage(tk.Frame):
                 "accent_fill": COLORS.get("accent_fill", "#2563eb"),
                 "on_accent_fill": COLORS.get("on_accent_fill", "#ffffff"),
             },
+            "active_course": snap.get("active_course", "music"),
             "stages": MUSIC_STAGES,
             "units": ALL_UNITS,
             "exams": STAGE_EXAMS,
             "exam": STAGE_EXAMS[0],
             "repertoire": list_stage_repertoire(),
-            "snapshot": self.store.snapshot(),
+            "snapshot": snap,
+            "lit_meta": {
+                "genres": LIT_GENRES,
+                "stages": LIT_STAGES,
+                "units": LIT_UNITS,
+                "exams": LIT_EXAMS,
+                "dims": LIT_RUBRIC_DIMS,
+                "dim_labels": DIM_LABELS,
+            },
+            "lit_snapshot": lit_snap,
+            "has_ai": self._ai_profile() is not None,
+            "coread_ready": self._coread_service() is not None,
             "midi": {
                 "connected": self._midi_input is not None,
                 "active_key": self._midi_active_key,
@@ -425,12 +493,21 @@ class CoursePage(tk.Frame):
     def _handle_web_action(self, body: dict) -> dict:
         atype = str(body.get("type") or "")
 
+        if atype == "set_active_course":
+            cid = self.store.set_active_course(str(body.get("course") or "music"))
+            if cid == "music":
+                self._open_midi(self._midi_active_key)
+            else:
+                self._close_midi()
+            return {"ok": True, "active_course": cid}
+
         if atype == "reconnect_midi":
             self._open_midi(str(body.get("device_key") or ""))
             return {"ok": True}
 
         if atype == "clear_weak_item":
-            self.store.clear_weak_item(str(body.get("id") or ""))
+            course = str(body.get("course") or "music")
+            self.store.clear_weak_item(str(body.get("id") or ""), course=course)
             return {"ok": True}
 
         if atype == "start_theory":
@@ -577,6 +654,204 @@ class CoursePage(tk.Frame):
                     self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
                     self._pending_report_id = rep["id"]
                     send_err = str(self.comm.send(format_inspection_prompt(rep)) or "")
+                    if not send_err:
+                        self._reply_poll_ticks = 0
+                        self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
+                except Exception as exc:
+                    send_err = str(exc)
+            return {"ok": True, "report": rep, "comm_error": send_err}
+
+        # ---- 文学素养接口 ----
+
+        if atype == "lit_add_book":
+            try:
+                book = self.store.add_book(
+                    title=str(body.get("title") or ""),
+                    author=str(body.get("author") or ""),
+                    genre=str(body.get("genre") or "free"),
+                    current_chapter=str(body.get("current_chapter") or ""),
+                    notes=str(body.get("notes") or ""),
+                    coread_book_id=body.get("coread_book_id"),
+                )
+                return {"ok": True, "book": book}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "lit_select_book":
+            ok = self.store.select_book(str(body.get("book_id") or ""))
+            return {"ok": ok}
+
+        if atype == "lit_remove_book":
+            ok = self.store.remove_book(str(body.get("book_id") or ""))
+            return {"ok": ok}
+
+        if atype == "lit_set_preferred_genre":
+            g = self.store.set_preferred_genre(str(body.get("genre") or "free"))
+            return {"ok": True, "preferred_genre": g}
+
+        if atype == "lit_list_coread_books":
+            svc = self._coread_service()
+            if svc is None:
+                return {"ok": False, "error": "coread_not_running"}
+            try:
+                return {"ok": True, "books": svc.books()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "lit_fetch_coread_page":
+            svc = self._coread_service()
+            if svc is None:
+                return {"ok": False, "error": "coread_not_running"}
+            try:
+                bid = int(body.get("book_id") or 0)
+                page = int(body.get("page") or 1)
+                return {"ok": True, "text": svc.read_book(bid, page=page)}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "lit_recommend_books":
+            lit_snap = self.store.literature_snapshot()
+            shelf = lit_snap.get("bookshelf") or []
+            stage = int(lit_snap.get("stage") or 0)
+            pref = str(body.get("preferred_genre") or lit_snap.get("preferred_genre") or "free")
+            exclude = list(body.get("exclude_titles") or [])
+            profile = self._ai_profile() if body.get("use_ai", True) else None
+            if profile is None:
+                items = recommend_books_local(shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4)
+                self.store.save_recommendations(items, source="local")
+                return {"ok": True, "status": "done", "items": items, "source": "local"}
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._lit_jobs_lock:
+                self._lit_jobs[job_id] = {"status": "running", "kind": "recommend"}
+
+            def _run_rec():
+                items, src = recommend_books_with_ai(
+                    profile, shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4
+                )
+                self.store.save_recommendations(items, source=src)
+                with self._lit_jobs_lock:
+                    self._lit_jobs[job_id] = {"status": "done", "kind": "recommend", "items": items, "source": src}
+                srv = self._web_server
+                if srv is not None and not self._destroyed:
+                    srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "recommend", "items": items, "source": src})
+                    srv.notify("update")
+
+            threading.Thread(target=_run_rec, daemon=True, name="OIT-lit-rec").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "lit_start_session":
+            unit_id = str(body.get("unit_id") or "0.1")
+            mode = str(body.get("mode") or "lesson")
+            lit_snap = self.store.literature_snapshot()
+            shelf = lit_snap.get("bookshelf") or []
+            book_id = str(body.get("book_id") or lit_snap.get("active_book_id") or "")
+            book = next((b for b in shelf if b.get("id") == book_id), None)
+            if book is None and shelf:
+                book = shelf[0]
+            if book is None and lit_snap.get("preferred_genre"):
+                book = {"title": "自选书目", "author": "", "genre": lit_snap["preferred_genre"], "current_chapter": ""}
+            weak = self.store.due_weak_items("reading", limit=4, course="literature")
+            sess = generate_literature_session(unit_id, book=book, mode=mode, weak_items=weak)
+            return {"ok": True, "session": sess}
+
+        if atype == "lit_submit_session":
+            payload = dict(body.get("payload") or body)
+            unit_id = str(payload.get("unit_id") or "0.1")
+            mode = str(payload.get("mode") or "lesson")
+            book = payload.get("book") or {}
+            unit_meta = get_lit_unit_meta(unit_id)
+            profile = self._ai_profile() if body.get("use_ai", True) else None
+
+            def _commit_lit_result(graded: dict) -> dict:
+                for wk in graded.get("weak_items") or []:
+                    self.store.record_weak_item(
+                        "reading", unit_id, wk.get("kind", "lit"), wk.get("prompt", ""), wk.get("target") or {},
+                        course="literature",
+                    )
+                return self.store.record_session(
+                    track="reading",
+                    unit=unit_id,
+                    score=graded["score"],
+                    grade=graded["grade"],
+                    mode=mode,
+                    hard_gate_failed=graded.get("hard_gate_failed"),
+                    breakdown=graded.get("breakdown"),
+                    highlights=graded.get("highlights"),
+                    weaknesses=graded.get("weaknesses"),
+                    skills=unit_meta.get("skills"),
+                    course="literature",
+                    meta={
+                        "book_id": book.get("id") or "",
+                        "book_title": book.get("title") or "",
+                        "book_author": book.get("author") or "",
+                        "genre": book.get("genre") or payload.get("genre") or "free",
+                        "chapter": payload.get("chapter") or book.get("current_chapter") or "",
+                        "excerpt": payload.get("excerpt") or "",
+                        "quotes": payload.get("quotes") or [],
+                        "review": payload.get("review") or "",
+                        "evaluator": graded.get("evaluator") or "local",
+                        "feedback": graded.get("feedback") or "",
+                    },
+                )
+
+            if profile is None:
+                res = grade_literature_local(payload)
+                ses = _commit_lit_result(res)
+                return {"ok": True, "status": "done", "result": res, "session": ses}
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._lit_jobs_lock:
+                self._lit_jobs[job_id] = {"status": "running", "kind": "grade"}
+
+            def _run_grade():
+                res = grade_literature_with_ai(profile, payload)
+                ses = _commit_lit_result(res)
+                with self._lit_jobs_lock:
+                    self._lit_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
+                srv = self._web_server
+                if srv is not None and not self._destroyed:
+                    srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "grade", "result": res, "session": ses})
+                    srv.notify("update")
+
+            threading.Thread(target=_run_grade, daemon=True, name="OIT-lit-grade").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "lit_job_status":
+            jid = str(body.get("job_id") or "")
+            with self._lit_jobs_lock:
+                job = self._lit_jobs.get(jid)
+            if not job:
+                return {"ok": False, "error": "job_not_found"}
+            return {"ok": True, **job}
+
+        if atype == "lit_preview_daily_report":
+            rep = self.store.build_daily_report(course="literature")
+            if rep is None:
+                return {"ok": False, "error": "no_sessions_today"}
+            return {
+                "ok": True,
+                "report": rep,
+                "prompt": format_literature_inspection_prompt(rep),
+                "ephemeral_context": rep.get("ephemeral_context") or "",
+            }
+
+        if atype == "lit_submit_daily_report":
+            persona = self._persona_name()
+            rep = self.store.submit_daily_report(persona=persona, course="literature")
+            if rep is None:
+                return {"ok": False, "error": "no_sessions_today"}
+            prompt_text = format_literature_inspection_prompt(rep)
+            ephemeral_ctx = str(rep.get("ephemeral_context") or "")
+            send_err = ""
+            if self.comm is not None and hasattr(self.comm, "send"):
+                try:
+                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
+                    self._pending_report_id = rep["id"]
+                    try:
+                        send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
+                    except TypeError:
+                        send_err = str(self.comm.send(prompt_text) or "")
                     if not send_err:
                         self._reply_poll_ticks = 0
                         self._reply_poll_job = self.after(1500, self._poll_inspection_reply)

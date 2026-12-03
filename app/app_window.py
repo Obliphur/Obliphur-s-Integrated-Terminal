@@ -408,7 +408,8 @@ class WindowMixin(SidebarMixin):
         self.pages.add_factory("knowledge", lambda: KnowledgePage(
             self.content, self.dm.data_dir, self.comm, self.show_page))
         self.pages.add_factory("course", lambda: CoursePage(
-            self.content, self.dm.data_dir, comm=self.comm, show_page=self.show_page))
+            self.content, self.dm.data_dir, comm=self.comm, show_page=self.show_page,
+            coread_getter=lambda: getattr(self, "coread_service", None)))
         if self._prescript_enabled():
             # 指令页整页盖在窗口上 (遮住侧边栏), 不放进 content 的 grid.
             self.pages.add_factory("prescript", lambda: PrescriptPage(

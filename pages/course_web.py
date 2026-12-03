@@ -137,6 +137,38 @@ _COURSE_HTML = r"""<!DOCTYPE html>
     margin: 0; white-space: pre-wrap; font-family: inherit; font-size: 12.5px; line-height: 1.55;
     background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
   }
+  .subj-switch {
+    display: inline-flex; background: var(--bg-sub); border: 1px solid var(--border);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .subj-btn {
+    border: none; background: transparent; color: var(--text-dim); padding: 4px 10px;
+    border-radius: 6px; font-size: 12px; cursor: pointer; font-family: inherit;
+  }
+  .subj-btn.active { background: var(--accent-fill); color: var(--on-accent-fill); font-weight: 600; }
+  .textarea {
+    width: 100%; background: var(--bg-sub); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 11px; font-family: inherit; font-size: 13px; line-height: 1.55;
+    resize: vertical; outline: none; user-select: text; -webkit-user-select: text;
+  }
+  .textarea:focus, .input:focus { border-color: var(--accent); }
+  .input, input, textarea { user-select: text; -webkit-user-select: text; }
+  .book-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-sub);
+    cursor: pointer; transition: border-color .12s;
+  }
+  .book-item:hover { border-color: var(--accent); }
+  .book-item.active { border-color: var(--accent); background: rgba(103,213,247,0.08); }
+  .rec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .rec-card {
+    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+  }
+  details.lit-details {
+    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  }
+  details.lit-details summary { cursor: pointer; font-size: 12.5px; color: var(--accent); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -144,6 +176,10 @@ _COURSE_HTML = r"""<!DOCTYPE html>
   <div class="topbar">
     <div class="brand">
       <div class="brand-title">🎓 长期课程</div>
+      <div class="subj-switch" id="subjSwitch">
+        <button class="subj-btn active" data-course="music">🎹 音乐素养</button>
+        <button class="subj-btn" data-course="literature">📚 文学素养</button>
+      </div>
       <span class="pill pill-accent" id="stageBadge">音乐素养 · Stage 0</span>
       <div class="tabs" id="navTabs">
         <button class="tab active" data-tab="today">今日</button>
@@ -151,11 +187,14 @@ _COURSE_HTML = r"""<!DOCTYPE html>
         <button class="tab" data-tab="archive">档案</button>
       </div>
     </div>
-    <div class="midi-bar">
+    <div class="midi-bar" id="midiBar">
       <span class="dot" id="midiDot"></span>
       <span id="midiStatusText">MIDI 未连接</span>
       <select class="select" id="midiSelect"></select>
       <button class="btn" id="btnMidiReconnect">重连</button>
+    </div>
+    <div class="midi-bar" id="litBookBar" style="display:none">
+      <span class="pill pill-accent" id="litActiveBookPill">📖 自由阅读</span>
     </div>
   </div>
 
@@ -169,6 +208,10 @@ _COURSE_HTML = r"""<!DOCTYPE html>
       <button class="btn" id="btnCloseModal">关闭</button>
     </div>
     <pre class="report-pre" id="handinPreviewText"></pre>
+    <details class="lit-details" id="handinEphemeralBox" style="display:none">
+      <summary id="handinEphemeralSummary">查看临时贴入的原文参考（仅本轮人设点评可见，不写入长期聊天记录）</summary>
+      <pre class="report-pre" id="handinEphemeralText" style="margin-top:8px;max-height:200px;overflow-y:auto"></pre>
+    </details>
     <div class="row">
       <span class="dim">提交后将由当前人设（如 Claudia）检验点评，评语会独立存档回课程档案。</span>
       <div class="spacer"></div>
@@ -267,6 +310,24 @@ function applyTheme(t) {
 
 function renderTopMidi() {
   if (!state) return;
+  const ac = state.active_course || 'music';
+  document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-course') === ac);
+  });
+  if ($('midiBar')) $('midiBar').style.display = (ac === 'music') ? 'flex' : 'none';
+  if ($('litBookBar')) $('litBookBar').style.display = (ac === 'literature') ? 'flex' : 'none';
+
+  if (ac === 'literature') {
+    const ls = state.lit_snapshot || {};
+    if ($('stageBadge')) $('stageBadge').textContent = '文学素养 · Stage ' + (ls.stage || 0);
+    const shelf = ls.bookshelf || [];
+    const ab = shelf.find(b => b.id === ls.active_book_id) || shelf[0];
+    if ($('litActiveBookPill')) {
+      $('litActiveBookPill').textContent = ab ? ('📖 《' + ab.title + '》') : '📖 自选阅读（未添加书目）';
+    }
+    return;
+  }
+
   const snap = state.snapshot || {};
   if ($('stageBadge')) $('stageBadge').textContent = '音乐素养 · Stage ' + (snap.stage || 0);
   const m = state.midi || {};
@@ -306,7 +367,15 @@ function renderMain() {
   const area = $('mainArea');
   if (workspace) {
     if (workspace.mode === 'theory') renderTheoryWorkspace(area);
+    else if (workspace.mode === 'literature') renderLitWorkspace(area);
     else renderPerfWorkspace(area);
+    return;
+  }
+  const ac = state.active_course || 'music';
+  if (ac === 'literature') {
+    if (currentTab === 'today') renderLitToday(area);
+    else if (currentTab === 'outline') renderLitOutline(area);
+    else renderLitArchive(area);
     return;
   }
   if (currentTab === 'today') renderToday(area);
@@ -558,16 +627,29 @@ async function clearWeak(id) {
   await fetchState();
 }
 
-async function openHandinPreview() {
-  const res = await postAction({type: 'preview_daily_report'});
+let handinCourse = 'music';
+
+async function openHandinPreview(course = 'music') {
+  handinCourse = course;
+  const res = await postAction({type: course === 'literature' ? 'lit_preview_daily_report' : 'preview_daily_report'});
   if (!res.ok) return;
   $('handinPreviewText').textContent = res.prompt || '';
+  const eBox = $('handinEphemeralBox');
+  if (course === 'literature' && res.ephemeral_context) {
+    eBox.style.display = 'block';
+    eBox.open = false;
+    $('handinEphemeralSummary').textContent = `查看临时贴入的原文参考（约 ${res.ephemeral_context.length} 字 · 仅本轮人设点评可见，不写入长期聊天记录）`;
+    $('handinEphemeralText').textContent = res.ephemeral_context;
+  } else {
+    eBox.style.display = 'none';
+    $('handinEphemeralText').textContent = '';
+  }
   $('handinModal').classList.add('open');
 }
 $('btnCloseModal').onclick = $('btnCancelHandin').onclick = () => $('handinModal').classList.remove('open');
 $('btnConfirmHandin').onclick = async () => {
   $('handinModal').classList.remove('open');
-  const res = await postAction({type: 'submit_daily_report'});
+  const res = await postAction({type: handinCourse === 'literature' ? 'lit_submit_daily_report' : 'submit_daily_report'});
   if (res && res.ok) await fetchState();
 };
 
@@ -1438,6 +1520,605 @@ function handlePerfMidi(midi, isOn) {
   updatePerfLiveUI();
 }
 
+// ---------------- 文学素养视图与交互 ----------------
+let litOutlineStage = null;
+let litAddOpen = false;
+let litRecLoading = false;
+let litCoreadBooks = null;
+let litJobCallbacks = new Map();
+
+function escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function litGenreLabel(gid) {
+  const genres = (state.lit_meta && state.lit_meta.genres) || [];
+  const hit = genres.find(g => g.id === gid);
+  return hit ? hit.label : '自由不限';
+}
+
+function litPollJob(jobId, onDone) {
+  litJobCallbacks.set(jobId, onDone);
+  const timer = setInterval(async () => {
+    if (!litJobCallbacks.has(jobId)) { clearInterval(timer); return; }
+    const res = await postAction({type: 'lit_job_status', job_id: jobId});
+    if (res && res.ok && res.status === 'done') {
+      clearInterval(timer);
+      const cb = litJobCallbacks.get(jobId);
+      litJobCallbacks.delete(jobId);
+      if (cb) cb(res);
+    }
+  }, 1200);
+}
+
+function renderLitToday(area) {
+  const ls = state.lit_snapshot || {};
+  const meta = state.lit_meta || {};
+  const genres = meta.genres || [];
+  const units = meta.units || [];
+  const stages = meta.stages || [];
+  const curStage = ls.stage || 0;
+  const stMeta = stages.find(s => s.stage === curStage) || stages[0] || {};
+  const shelf = ls.bookshelf || [];
+  const activeBook = shelf.find(b => b.id === ls.active_book_id) || shelf[0] || null;
+  const rTrack = (ls.tracks && ls.tracks.reading) || {unlocked_units: ['0.1'], unit_best_scores: {}};
+  const unlocked = new Set(rTrack.unlocked_units || ['0.1']);
+  const recs = ls.recommendations || [];
+  const rAvg = ls.rubric_avg || {};
+  const dimLabels = meta.dim_labels || {comprehension:'文本抓准度', evidence:'原文证据力', craft:'技法与结构眼力', reflection:'独立思辨与输出'};
+  const dims = meta.dims || ['comprehension', 'evidence', 'craft', 'reflection'];
+  const todaySes = ls.today_sessions || [];
+  const weakItems = ls.weak_items || [];
+  const latestInsp = ls.latest_inspected;
+
+  const genreOpts = genres.map(g =>
+    `<option value="${g.id}" ${g.id === (ls.preferred_genre || 'free') ? 'selected' : ''}>${escHtml(g.label)}</option>`
+  ).join('');
+
+  const unitOpts = stages.map(st => {
+    const grp = units.filter(u => u.stage === st.stage).map(u => {
+      const ok = unlocked.has(u.id);
+      const best = (rTrack.unit_best_scores || {})[u.id];
+      const tag = best ? ` [${best.score}分]` : (ok ? '' : ' [未解锁]');
+      return `<option value="${u.id}" ${ok ? '' : 'disabled'}>${u.id} ${escHtml(u.title)}${tag}</option>`;
+    }).join('');
+    return `<optgroup label="Stage ${st.stage}">${grp}</optgroup>`;
+  }).join('');
+
+  const shelfHtml = shelf.length ? shelf.map(b => {
+    const isAct = activeBook && b.id === activeBook.id;
+    return `
+      <div class="book-item ${isAct ? 'active' : ''}" data-select-book="${escHtml(b.id)}">
+        <div>
+          <div style="font-weight:600">《${escHtml(b.title)}》 <span class="dim">${escHtml(b.author || '')}</span></div>
+          <div class="hint-gray">${escHtml(litGenreLabel(b.genre))}${b.current_chapter ? ' · ' + escHtml(b.current_chapter) : ''} · 已练 ${b.sessions_count || 0} 次</div>
+        </div>
+        <div class="row">
+          ${isAct ? '<span class="badge badge-pass">在读</span>' : ''}
+          <button class="btn" data-remove-book="${escHtml(b.id)}" style="padding:3px 8px;font-size:11.5px">移除</button>
+        </div>
+      </div>`;
+  }).join('') : '<div class="dim">书架还是空的——加一本你正在读的书（纪实、非虚构、奇幻、小说都可以），或者先让系统按偏好给你推荐。</div>';
+
+  const addFormHtml = litAddOpen ? `
+    <div style="padding:10px;border:1px dashed var(--border);border-radius:8px;display:flex;flex-direction:column;gap:8px;background:var(--bg-sub)">
+      <div class="row">
+        <input class="input" id="litNewTitle" placeholder="书名（必填，如：江城 / 地海巫师 / 万历十五年）" style="flex:2;min-width:180px" />
+        <input class="input" id="litNewAuthor" placeholder="作者（选填）" style="flex:1;min-width:110px" />
+      </div>
+      <div class="row">
+        <select class="select" id="litNewGenre">${genres.map(g => `<option value="${g.id}" ${g.id === (ls.preferred_genre || 'free') ? 'selected' : ''}>${escHtml(g.label)}</option>`).join('')}</select>
+        <input class="input" id="litNewChapter" placeholder="当前章节/页码（选填）" style="flex:1" />
+        <button class="btn btn-primary" id="btnLitSaveBook">加入书架</button>
+        <button class="btn" id="btnLitCancelAdd">取消</button>
+      </div>
+    </div>` : '';
+
+  const recHtml = (litRecLoading || recs.length) ? `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">✨ 基于书架的系统推荐书目 ${ls.recommendations_source === 'ai' ? '<span class="badge badge-excellent">AI 策展</span>' : (recs.length ? '<span class="badge">本地策展</span>' : '')}</div>
+          <div class="hint-gray">结合你的在读书架、偏好方向与当前 Stage ${curStage} 阶段生成${curStage >= 3 ? '（含跨体裁对照位）' : ''}</div>
+        </div>
+        <button class="btn" id="btnLitRecRefresh" ${litRecLoading ? 'disabled' : ''}>${litRecLoading ? '推荐生成中…' : '换一批推荐'}</button>
+      </div>
+      ${litRecLoading ? '<div class="dim">正在分析你的书架与 Stage 阶段，挑选延伸书目…</div>' : `
+        <div class="rec-grid">
+          ${recs.map((r, idx) => `
+            <div class="rec-card">
+              <div class="row" style="justify-content:space-between">
+                <strong>《${escHtml(r.title)}》</strong>
+                <div class="row">
+                  <span class="pill">${escHtml(r.genre_label || litGenreLabel(r.genre))}</span>
+                  ${r.is_contrast ? '<span class="badge badge-excellent">跨体裁对照</span>' : ''}
+                </div>
+              </div>
+              <div class="hint-gray">${escHtml(r.author || '')}</div>
+              <div class="dim">${escHtml(r.reason || '')}</div>
+              <div class="hint-gray">契合点：${escHtml(r.why_fit || '')}</div>
+              <div class="hint-gray">观察提示：${escHtml(r.lens_tip || '')}</div>
+              <div class="row" style="margin-top:4px">
+                <button class="btn btn-primary" data-adopt-rec="${idx}" style="padding:4px 10px;font-size:12px">+ 加入书架并开读</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>`}
+    </div>` : '';
+
+  const canExam = !!ls.can_exam;
+  area.innerHTML = `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">📚 自由书架与题材方向</div>
+          <div class="dim">${escHtml(stMeta.freedom_policy || '')}</div>
+        </div>
+        <div class="row">
+          <span class="dim">偏好方向</span>
+          <select class="select" id="litPrefGenre">${genreOpts}</select>
+          <button class="btn" id="btnLitAddToggle">+ 添加书籍</button>
+          ${state.coread_ready ? '<button class="btn" id="btnLitImportCoread">从共读导入</button>' : ''}
+          <button class="btn btn-primary" id="btnLitRecommend" ${litRecLoading ? 'disabled' : ''}>✨ 根据书架推荐书目</button>
+        </div>
+      </div>
+      ${addFormHtml}
+      <div style="display:flex;flex-direction:column;gap:6px">${shelfHtml}</div>
+    </div>
+
+    ${recHtml}
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📖 今日细读练习（10–15 分钟）</div>
+          <span class="pill">Stage ${curStage}</span>
+        </div>
+        <div class="dim">${activeBook ? `当前在读：<strong>《${escHtml(activeBook.title)}》</strong>（${escHtml(litGenreLabel(activeBook.genre))}）` : '当前未选书目，将按「' + escHtml(litGenreLabel(ls.preferred_genre || 'free')) + '」方向提问'}</div>
+        <div class="row">
+          <select class="select" id="litUnitSelect" style="flex:1">${unitOpts}</select>
+          <button class="btn btn-primary" id="btnStartLitLesson">开始今日细读</button>
+        </div>
+        <div class="row">
+          <button class="btn ${canExam ? 'btn-ok' : ''}" id="btnStartLitExam" ${canExam ? '' : 'disabled'}>Stage ${curStage} 结业考核（${canExam ? '已解锁' : '需先通过 ' + curStage + '.4'}）</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🧭 四维能力画像（每维 25 分）</div>
+          <span class="pill">${state.has_ai ? 'AI + 硬锚点双层评定' : '本地硬锚点评定'}</span>
+        </div>
+        ${dims.map(d => {
+          const v = Number(rAvg[d] || 0);
+          return `
+            <div>
+              <div class="row" style="justify-content:space-between;font-size:12px">
+                <span>${escHtml(dimLabels[d] || d)}</span>
+                <span>${v} / 25</span>
+              </div>
+              <div class="bar-track" style="margin-top:4px"><div class="bar-fill" style="width:${Math.min(100, v * 4)}%"></div></div>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📬 今日交卷（附原文临时参考）</div>
+          <span class="pill">今日已完成 ${todaySes.length} 次</span>
+        </div>
+        <div class="dim">${todaySes.length ? todaySes.map(s => {
+          const bk = (s.meta && s.meta.book_title) ? `《${escHtml(s.meta.book_title)}》` : '自选书目';
+          return `${bk}（${s.unit}）：${s.score} 分 ${gradeBadge(s.grade)}`;
+        }).join('<br/>') : '今天还没有提交过文学细读。'}</div>
+        <div class="row">
+          <button class="btn btn-primary" id="btnLitHandin" ${todaySes.length ? '' : 'disabled'}>预览并交卷给当前人设</button>
+        </div>
+        ${latestInsp ? `
+          <div style="border-top:1px solid var(--border);padding-top:8px">
+            <div class="hint-gray">最近检验回复（${escHtml(latestInsp.persona || '人设')} · ${escHtml(latestInsp.date || '')}）</div>
+            <div style="margin-top:4px;line-height:1.55">${escHtml(latestInsp.inspection_reply || '')}</div>
+          </div>` : ''}
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📌 短板追踪（${weakItems.length}）</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          ${weakItems.length ? weakItems.slice(0, 5).map(w => `
+            <div class="row" style="justify-content:space-between;background:var(--bg-sub);padding:6px 9px;border-radius:7px;border:1px solid var(--border)">
+              <span class="dim" style="flex:1">${escHtml(w.prompt)}（${w.wrong_count || 1}次）</span>
+              <button class="btn" data-clear-lit-weak="${escHtml(w.id)}" style="padding:2px 8px;font-size:11.5px">已巩固</button>
+            </div>`).join('') : '<div class="dim">暂无待巩固短板，保持细读与原文引证。</div>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  // 绑定事件
+  const bestDefault = units.filter(u => unlocked.has(u.id)).slice(-1)[0];
+  if (bestDefault && $('litUnitSelect')) $('litUnitSelect').value = bestDefault.id;
+
+  $('litPrefGenre').onchange = async () => {
+    await postAction({type: 'lit_set_preferred_genre', genre: $('litPrefGenre').value});
+    await fetchState();
+  };
+  $('btnLitAddToggle').onclick = () => { litAddOpen = !litAddOpen; renderMain(); };
+  if ($('btnLitCancelAdd')) $('btnLitCancelAdd').onclick = () => { litAddOpen = false; renderMain(); };
+  if ($('btnLitSaveBook')) $('btnLitSaveBook').onclick = async () => {
+    const title = ($('litNewTitle').value || '').trim();
+    if (!title) return;
+    await postAction({
+      type: 'lit_add_book',
+      title,
+      author: ($('litNewAuthor').value || '').trim(),
+      genre: $('litNewGenre').value,
+      current_chapter: ($('litNewChapter').value || '').trim(),
+    });
+    litAddOpen = false;
+    await fetchState();
+  };
+  if ($('btnLitImportCoread')) $('btnLitImportCoread').onclick = async () => {
+    const res = await postAction({type: 'lit_list_coread_books'});
+    if (!res || !res.ok || !(res.books || []).length) return;
+    const first = res.books[0];
+    await postAction({
+      type: 'lit_add_book',
+      title: first.title,
+      author: '',
+      genre: ls.preferred_genre || 'free',
+      coread_book_id: first.id,
+    });
+    await fetchState();
+  };
+
+  area.querySelectorAll('[data-select-book]').forEach(el => {
+    el.onclick = async (ev) => {
+      if (ev.target && ev.target.hasAttribute('data-remove-book')) return;
+      await postAction({type: 'lit_select_book', book_id: el.getAttribute('data-select-book')});
+      await fetchState();
+    };
+  });
+  area.querySelectorAll('[data-remove-book]').forEach(btn => {
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      await postAction({type: 'lit_remove_book', book_id: btn.getAttribute('data-remove-book')});
+      await fetchState();
+    };
+  });
+
+  const triggerRecommend = async (exclude = []) => {
+    litRecLoading = true;
+    renderMain();
+    const res = await postAction({
+      type: 'lit_recommend_books',
+      preferred_genre: $('litPrefGenre') ? $('litPrefGenre').value : (ls.preferred_genre || 'free'),
+      exclude_titles: exclude,
+      use_ai: true,
+    });
+    if (res && res.ok && res.status === 'running' && res.job_id) {
+      litPollJob(res.job_id, async () => { litRecLoading = false; await fetchState(); });
+    } else {
+      litRecLoading = false;
+      await fetchState();
+    }
+  };
+  $('btnLitRecommend').onclick = () => triggerRecommend([]);
+  if ($('btnLitRecRefresh')) $('btnLitRecRefresh').onclick = () => triggerRecommend(recs.map(r => r.title));
+
+  area.querySelectorAll('[data-adopt-rec]').forEach(btn => {
+    btn.onclick = async () => {
+      const r = recs[Number(btn.getAttribute('data-adopt-rec'))];
+      if (!r) return;
+      await postAction({type: 'lit_add_book', title: r.title, author: r.author || '', genre: r.genre || 'free', notes: r.lens_tip || ''});
+      await fetchState();
+    };
+  });
+
+  $('btnStartLitLesson').onclick = () => startLitWorkspace($('litUnitSelect').value, 'lesson');
+  $('btnStartLitExam').onclick = () => startLitWorkspace(curStage + '.exam', 'exam');
+  $('btnLitHandin').onclick = () => openHandinPreview('literature');
+  area.querySelectorAll('[data-clear-lit-weak]').forEach(btn => {
+    btn.onclick = async () => {
+      await postAction({type: 'clear_weak_item', course: 'literature', id: btn.getAttribute('data-clear-lit-weak')});
+      await fetchState();
+    };
+  });
+}
+
+async function startLitWorkspace(unitId, mode) {
+  const res = await postAction({type: 'lit_start_session', unit_id: unitId, mode});
+  if (!res || !res.ok) return;
+  const sess = res.session;
+  workspace = {
+    mode: 'literature',
+    session: sess,
+    chapter: (sess.book && sess.book.current_chapter) || '',
+    excerpt: '',
+    quotesText: '',
+    answers: (sess.questions || []).map(q => ({id: q.id, prompt: q.prompt, dim: q.dim, answer: ''})),
+    review: '',
+    submitting: false,
+    result: null,
+  };
+  renderMain();
+}
+
+function renderLitWorkspace(area) {
+  const w = workspace;
+  const s = w.session;
+  const bk = s.book || {};
+  const dimLabels = (state.lit_meta && state.lit_meta.dim_labels) || {comprehension:'文本抓准度', evidence:'原文证据力', craft:'技法与结构眼力', reflection:'独立思辨与输出'};
+
+  if (w.result) {
+    const r = w.result;
+    const bd = r.breakdown || {};
+    const gates = r.hard_gate_failed || [];
+    area.innerHTML = `
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📊 文学细读评定结果 · ${escHtml(s.unit_id)} ${escHtml(s.title)}</div>
+          <div class="row">
+            <span class="pill">${r.evaluator === 'ai' ? 'AI 客观 Rubric' : '本地硬锚点评定'}</span>
+            ${gradeBadge(r.grade)}
+          </div>
+        </div>
+        <div class="row" style="gap:16px">
+          <div style="font-size:28px;font-weight:700;color:var(--accent)">${r.score} <span class="dim" style="font-size:14px">/ 100</span></div>
+          <div class="dim" style="flex:1">${escHtml(r.feedback || '')}</div>
+        </div>
+        ${gates.length ? `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--err);background:rgba(248,113,113,0.1);color:var(--err)">触发硬门槛：${gates.map(escHtml).join('；')}</div>` : ''}
+        <div class="grid-2">
+          ${['comprehension', 'evidence', 'craft', 'reflection'].map(d => {
+            const v = Number(bd[d] || 0);
+            return `
+              <div style="background:var(--bg-sub);padding:10px;border-radius:8px;border:1px solid var(--border)">
+                <div class="row" style="justify-content:space-between"><strong>${escHtml(dimLabels[d] || d)}</strong><span>${v} / 25</span></div>
+                <div class="bar-track" style="margin-top:6px"><div class="bar-fill" style="width:${Math.min(100, v * 4)}%"></div></div>
+              </div>`;
+          }).join('')}
+        </div>
+        <div class="grid-2">
+          <div><strong>亮点</strong><div class="dim">${(r.highlights || []).map(escHtml).join('<br/>') || '暂无'}</div></div>
+          <div><strong>待强化</strong><div class="dim">${(r.weaknesses || []).map(escHtml).join('<br/>') || '暂无'}</div></div>
+        </div>
+        <div class="row">
+          <button class="btn" id="btnLitBackToday">返回今日</button>
+          <button class="btn btn-primary" id="btnLitGoHandin">预览并交卷（附原文临时参考）</button>
+        </div>
+      </div>`;
+    $('btnLitBackToday').onclick = async () => { workspace = null; await fetchState(); };
+    $('btnLitGoHandin').onclick = async () => { workspace = null; await fetchState(); openHandinPreview('literature'); };
+    return;
+  }
+
+  area.innerHTML = `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">📖 ${escHtml(s.unit_id)} ${escHtml(s.title)} <span class="pill">${escHtml(s.lens)}</span></div>
+          <div class="dim">目标：${escHtml(s.objective)} · 方向：${escHtml(s.genre_label)}（${escHtml(s.genre_focus_hint || '')}）</div>
+        </div>
+        <button class="btn" id="btnLitExit">返回</button>
+      </div>
+      ${(s.weak_reminders || []).length ? `<div class="hint-gray">本次顺带留意短板：${s.weak_reminders.map(escHtml).join('；')}</div>` : ''}
+      <div class="row">
+        <span class="pill">在读：《${escHtml(bk.title || '自选书目')}》</span>
+        <input class="input" id="wsLitChapter" value="${escHtml(w.chapter)}" placeholder="章节/页码（如 第三章 p.42）" style="width:220px" />
+        ${(state.coread_ready && bk.coread_book_id) ? `
+          <input class="input" id="wsCoreadPage" type="number" min="1" value="1" style="width:76px" />
+          <button class="btn" id="btnFetchCoreadPage">拉取共读页原文</button>` : ''}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">1. 贴入本次原文节选</div>
+        <span class="hint-gray" id="wsExcerptCount">${w.excerpt.length} 字（至少 50 字；提交时仅作临时上下文给人设核对）</span>
+      </div>
+      <textarea class="textarea" id="wsLitExcerpt" rows="6" placeholder="把你刚读完的一段原文贴在这里（支持 100–2000 字片段）…">${escHtml(w.excerpt)}</textarea>
+      <div class="card-hdr" style="margin-top:4px">
+        <div class="card-title" style="font-size:13.5px">摘录 1–3 句原文关键句（每行一句，必须可在上方原文中找到）</div>
+      </div>
+      <textarea class="textarea" id="wsLitQuotes" rows="3" placeholder="每行摘一句你判断最关键的原话…">${escHtml(w.quotesText)}</textarea>
+    </div>
+
+    <div class="card">
+      <div class="card-title">2. 细读问答（结合方向切口）</div>
+      ${(s.questions || []).map((q, idx) => `
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <div><strong>Q${idx + 1}. ${escHtml(q.prompt)}</strong> <span class="hint-gray">（${escHtml(q.hint || '')}）</span></div>
+          <textarea class="textarea" data-lit-ans="${idx}" rows="3" placeholder="结合原文细节作答…">${escHtml((w.answers[idx] && w.answers[idx].answer) || '')}</textarea>
+        </div>`).join('')}
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">3. 微短评输出</div>
+        <span class="hint-gray" id="wsReviewCount">${w.review.length} / 建议不少于 ${s.min_review_chars || 80} 字</span>
+      </div>
+      <div class="dim">${escHtml(s.review_prompt || '')}</div>
+      <textarea class="textarea" id="wsLitReview" rows="4" placeholder="写下你的微短评…">${escHtml(w.review)}</textarea>
+      <div class="row">
+        <button class="btn btn-primary" id="btnLitSubmit" ${w.submitting ? 'disabled' : ''}>${w.submitting ? '正在评定（硬锚点 + Rubric）…' : '提交客观评定'}</button>
+      </div>
+    </div>
+  `;
+
+  $('btnLitExit').onclick = () => { workspace = null; renderMain(); };
+  $('wsLitChapter').oninput = () => { w.chapter = $('wsLitChapter').value; };
+  $('wsLitExcerpt').oninput = () => {
+    w.excerpt = $('wsLitExcerpt').value;
+    if ($('wsExcerptCount')) $('wsExcerptCount').textContent = `${w.excerpt.trim().length} 字（至少 50 字；提交时仅作临时上下文给人设核对）`;
+  };
+  $('wsLitQuotes').oninput = () => { w.quotesText = $('wsLitQuotes').value; };
+  area.querySelectorAll('[data-lit-ans]').forEach(ta => {
+    ta.oninput = () => {
+      const i = Number(ta.getAttribute('data-lit-ans'));
+      if (w.answers[i]) w.answers[i].answer = ta.value;
+    };
+  });
+  $('wsLitReview').oninput = () => {
+    w.review = $('wsLitReview').value;
+    if ($('wsReviewCount')) $('wsReviewCount').textContent = `${w.review.trim().length} / 建议不少于 ${s.min_review_chars || 80} 字`;
+  };
+  if ($('btnFetchCoreadPage')) $('btnFetchCoreadPage').onclick = async () => {
+    const pg = Number($('wsCoreadPage').value || 1);
+    const res = await postAction({type: 'lit_fetch_coread_page', book_id: bk.coread_book_id, page: pg});
+    if (res && res.ok && res.text) {
+      w.excerpt = res.text.slice(0, 3500);
+      renderMain();
+    }
+  };
+  $('btnLitSubmit').onclick = async () => {
+    if (w.submitting) return;
+    w.submitting = true;
+    renderMain();
+    const quotes = (w.quotesText || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    const payload = {
+      unit_id: s.unit_id,
+      mode: s.mode,
+      lens: s.lens,
+      genre: s.genre,
+      min_review_chars: s.min_review_chars,
+      book: s.book || {},
+      chapter: w.chapter,
+      excerpt: w.excerpt,
+      quotes,
+      answers: w.answers,
+      review: w.review,
+    };
+    const res = await postAction({type: 'lit_submit_session', payload, use_ai: true});
+    if (res && res.ok && res.status === 'running' && res.job_id) {
+      litPollJob(res.job_id, (done) => {
+        w.submitting = false;
+        w.result = done.result;
+        renderMain();
+      });
+    } else if (res && res.ok) {
+      w.submitting = false;
+      w.result = res.result;
+      renderMain();
+    } else {
+      w.submitting = false;
+      renderMain();
+    }
+  };
+}
+
+function renderLitOutline(area) {
+  const ls = state.lit_snapshot || {};
+  const meta = state.lit_meta || {};
+  const stages = meta.stages || [];
+  const units = meta.units || [];
+  const exams = meta.exams || [];
+  const rTrack = (ls.tracks && ls.tracks.reading) || {unlocked_units: ['0.1'], unit_best_scores: {}};
+  const unlocked = new Set(rTrack.unlocked_units || ['0.1']);
+  if (litOutlineStage === null) litOutlineStage = ls.stage || 0;
+  const st = stages.find(x => x.stage === litOutlineStage) || stages[0] || {};
+  const stUnits = units.filter(u => u.stage === litOutlineStage);
+  const stExam = exams.find(e => e.stage === litOutlineStage) || {};
+  const canExam = !!((ls.can_exam_by_stage || {})[String(litOutlineStage)]);
+
+  area.innerHTML = `
+    <div class="card">
+      <div class="row">
+        ${stages.map(s => `<button class="btn ${s.stage === litOutlineStage ? 'btn-primary' : ''}" data-lit-st="${s.stage}">Stage ${s.stage}</button>`).join('')}
+      </div>
+      <div style="margin-top:4px">
+        <div class="card-title">${escHtml(st.title || '')}</div>
+        <div class="dim">${escHtml(st.freedom_policy || '')}</div>
+        <div class="hint-gray">阶段目标：${escHtml(st.goal || '')}</div>
+      </div>
+    </div>
+    <div class="grid-2">
+      ${stUnits.map(u => {
+        const ok = unlocked.has(u.id);
+        const best = (rTrack.unit_best_scores || {})[u.id];
+        return `
+          <div class="card">
+            <div class="card-hdr">
+              <div class="card-title">${u.id} ${escHtml(u.title)}</div>
+              <span class="pill">${escHtml(u.lens)}</span>
+            </div>
+            <div class="dim">${escHtml(u.objective)}</div>
+            <div class="row" style="justify-content:space-between">
+              ${best ? gradeBadge(best.grade) + ` <span class="dim">${best.score} 分</span>` : `<span class="hint-gray">${ok ? '已解锁' : '未解锁'}</span>`}
+              <button class="btn btn-primary" data-lit-go="${u.id}" ${ok ? '' : 'disabled'}>开始练习</button>
+            </div>
+          </div>`;
+      }).join('')}
+    </div>
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">${escHtml(stExam.title || '')}</div>
+        <button class="btn ${canExam ? 'btn-ok' : ''}" id="btnLitOutlineExam" ${canExam ? '' : 'disabled'}>参加考核</button>
+      </div>
+      <div class="dim">${escHtml(stExam.goal || '')}</div>
+    </div>
+  `;
+  area.querySelectorAll('[data-lit-st]').forEach(b => {
+    b.onclick = () => { litOutlineStage = Number(b.getAttribute('data-lit-st')); renderMain(); };
+  });
+  area.querySelectorAll('[data-lit-go]').forEach(b => {
+    b.onclick = () => startLitWorkspace(b.getAttribute('data-lit-go'), 'lesson');
+  });
+  if ($('btnLitOutlineExam')) $('btnLitOutlineExam').onclick = () => startLitWorkspace(litOutlineStage + '.exam', 'exam');
+}
+
+function renderLitArchive(area) {
+  const ls = state.lit_snapshot || {};
+  const sessions = ls.recent_sessions || [];
+  const reports = ls.reports || [];
+  area.innerHTML = `
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">📝 最近文学细读记录（${sessions.length}）</div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${sessions.length ? sessions.map(s => {
+            const m = s.meta || {};
+            return `
+              <div style="background:var(--bg-sub);padding:9px 11px;border-radius:8px;border:1px solid var(--border)">
+                <div class="row" style="justify-content:space-between">
+                  <strong>${m.book_title ? '《' + escHtml(m.book_title) + '》' : '自选书目'} · ${escHtml(s.unit)}</strong>
+                  <span>${s.score} 分 ${gradeBadge(s.grade)}</span>
+                </div>
+                <div class="hint-gray">${escHtml(s.date)} · ${escHtml(litGenreLabel(m.genre || 'free'))} · ${m.evaluator === 'ai' ? 'AI评定' : '本地评定'}</div>
+                ${m.feedback ? `<div class="dim" style="margin-top:4px">${escHtml(m.feedback)}</div>` : ''}
+              </div>`;
+          }).join('') : '<div class="dim">还没有文学细读记录。</div>'}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">📬 每日交卷与人设检验档案（${reports.length}）</div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${reports.length ? reports.map(r => `
+            <div style="background:var(--bg-sub);padding:9px 11px;border-radius:8px;border:1px solid var(--border)">
+              <div class="row" style="justify-content:space-between">
+                <strong>${escHtml(r.date)} · ${r.overall_score} 分</strong>
+                ${gradeBadge(r.overall_grade)}
+              </div>
+              <div class="dim" style="margin-top:4px">${escHtml(r.summary_text || '')}</div>
+              ${r.inspection_reply ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border)"><strong>${escHtml(r.persona || '人设')}：</strong>${escHtml(r.inspection_reply)}</div>` : '<div class="hint-gray" style="margin-top:4px">等待人设点评</div>'}
+            </div>`).join('') : '<div class="dim">还没有文学交卷记录。</div>'}
+        </div>
+      </div>
+    </div>`;
+}
+
+document.querySelectorAll('#subjSwitch .subj-btn').forEach(btn => {
+  btn.onclick = async () => {
+    const cid = btn.getAttribute('data-course');
+    workspace = null;
+    stopPerfTimers();
+    await postAction({type: 'set_active_course', course: cid});
+    await fetchState();
+  };
+});
+
 document.querySelectorAll('#navTabs .tab').forEach(btn => {
   btn.onclick = () => {
     workspace = null;
@@ -1467,6 +2148,16 @@ function connectSSE() {
   if (es) { try { es.close(); } catch (_) {} }
   es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   es.addEventListener('update', () => fetchState());
+  es.addEventListener('lit_job', (ev) => {
+    try {
+      const d = JSON.parse(ev.data || '{}');
+      const cb = d.job_id && litJobCallbacks.get(d.job_id);
+      if (cb) {
+        litJobCallbacks.delete(d.job_id);
+        cb(d);
+      }
+    } catch (_) {}
+  });
   es.addEventListener('midi', (ev) => {
     try {
       const d = JSON.parse(ev.data || '{}');

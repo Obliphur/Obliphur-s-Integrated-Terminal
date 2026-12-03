@@ -507,7 +507,10 @@ class FlowMixin:
                     ))
                 rc = str(reading_context or "").strip()[:18000]
                 if rc:
-                    api_parts.append(oit_text("当前 OIT 共读阅读上下文 (来自本机书库的当前可见页; 仅用于本轮回答, 不要伪称读过全书):\n" + rc))
+                    if rc.startswith("[课程原文参考]"):
+                        api_parts.append(oit_text("当前长期课程交卷临时原文参考（仅用于本轮点评核对原文细节，不写入长期聊天记录，不要伪称读过全书）：\n" + rc))
+                    else:
+                        api_parts.append(oit_text("当前 OIT 共读阅读上下文 (来自本机书库的当前可见页; 仅用于本轮回答, 不要伪称读过全书):\n" + rc))
                 if bridge.push_user_message(self.pid, last_me, api_context="\n\n".join(api_parts), image_path=img_path):
                     self.error = ""
                 else:
@@ -530,7 +533,10 @@ class FlowMixin:
         msgs = api_messages(self.messages, include_latest_api=True)
         reading_context = str(reading_context or "").strip()[:18000]
         if reading_context:
-            context = oit_text("当前 OIT 共读阅读上下文 (来自本机书库的当前可见页; 仅用于本轮回答, 不要伪称读过全书):\n" + reading_context)
+            if reading_context.startswith("[课程原文参考]"):
+                context = oit_text("当前长期课程交卷临时原文参考（仅用于本轮点评核对原文细节，不写入长期聊天记录，不要伪称读过全书）：\n" + reading_context)
+            else:
+                context = oit_text("当前 OIT 共读阅读上下文 (来自本机书库的当前可见页; 仅用于本轮回答, 不要伪称读过全书):\n" + reading_context)
             if msgs and msgs[-1]["role"] == "user":
                 msgs[-1]["content"] += "\n\n" + context
             else:

@@ -1,7 +1,27 @@
 # -*- coding: utf-8 -*-
-"""长期课程模块（通用课程引擎 + 音乐素养 Stage 0–4）。"""
+"""长期课程模块（通用课程引擎 + 音乐素养 Stage 0–4 + 文学素养 Stage 0–4）。"""
 
 from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
+from .literature_grader import (
+    DIM_LABELS,
+    LIT_RUBRIC_DIMS,
+    build_literature_ephemeral_context,
+    check_hard_anchors,
+    format_literature_inspection_prompt,
+    grade_literature_local,
+    grade_literature_with_ai,
+)
+from .literature_recommend import CURATED_BOOK_POOL, recommend_books_local, recommend_books_with_ai
+from .literature_stages import (
+    LIT_EXAMS,
+    LIT_GENRES,
+    LIT_STAGES,
+    LIT_UNITS,
+    generate_literature_session,
+    genre_label,
+    get_lit_stage_for_unit,
+    get_lit_unit_meta,
+)
 from .music_grader import (
     EXCELLENCE_LINE,
     PASS_LINE,
@@ -69,4 +89,22 @@ __all__ = [
     "list_stage_repertoire",
     "load_repertoire_exercise",
     "midi_to_name",
+    "LIT_GENRES",
+    "LIT_STAGES",
+    "LIT_UNITS",
+    "LIT_EXAMS",
+    "LIT_RUBRIC_DIMS",
+    "DIM_LABELS",
+    "CURATED_BOOK_POOL",
+    "get_lit_unit_meta",
+    "get_lit_stage_for_unit",
+    "genre_label",
+    "generate_literature_session",
+    "recommend_books_local",
+    "recommend_books_with_ai",
+    "check_hard_anchors",
+    "grade_literature_local",
+    "grade_literature_with_ai",
+    "build_literature_ephemeral_context",
+    "format_literature_inspection_prompt",
 ]

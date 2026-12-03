@@ -15,13 +15,19 @@ from app.app_sidebar import DEFAULT_ORDER, normalize_order
 from course import (
     ALL_UNITS,
     CourseStore,
+    LIT_EXAMS,
+    LIT_GENRES,
+    LIT_STAGES,
+    LIT_UNITS,
     MUSIC_STAGES,
     STAGE0_EXAM,
     STAGE0_UNITS,
     STAGE_EXAMS,
     STAGE_REPERTOIRE,
     format_inspection_prompt,
+    format_literature_inspection_prompt,
     generate_dynamic_theory_session,
+    generate_literature_session,
     generate_music_performance_session,
     generate_music_theory_session,
     generate_performance_session,
@@ -29,12 +35,16 @@ from course import (
     generate_stage0_exam,
     generate_stage_exam,
     generate_theory_session,
+    grade_literature_local,
+    grade_literature_with_ai,
     grade_melody_playback,
     grade_performance_take,
     grade_rhythm_tap,
     grade_theory_session,
     list_stage_repertoire,
     load_repertoire_exercise,
+    recommend_books_local,
+    recommend_books_with_ai,
 )
 from pages.course_page import CoursePage
 from pages.course_web import _COURSE_HTML
@@ -192,13 +202,16 @@ def main():
             def __init__(self):
                 self.messages = []
                 self.sent = []
+                self.reading_contexts = []
 
             def persona_name(self):
                 return "Claudia"
 
-            def send(self, text):
+            def send(self, text, reading_context=""):
                 self.sent.append(text)
-                self.messages.append({"role": "ai", "text": "合格，下节课重点看左手换指。"})
+                self.reading_contexts.append(reading_context)
+                reply = "原文细节抓得不错，继续保持。" if reading_context else "合格，下节课重点看左手换指。"
+                self.messages.append({"role": "ai", "text": reply})
                 return ""
 
         root = tk.Tk()
@@ -235,6 +248,114 @@ def main():
             assert res_sub["ok"] and len(comm.sent) == 1
             page._sync_inspection_from_comm()
             assert page.store.snapshot()["latest_inspected"]["inspection_reply"] == "合格，下节课重点看左手换指。"
+
+            # 7. 文学素养（自由选材、书目推荐、硬锚点+四维评定、Stage 0–4 晋级与临时原文参考上下文）
+            assert len(LIT_GENRES) >= 7 and len(LIT_STAGES) == 5 and len(LIT_UNITS) == 20 and len(LIT_EXAMS) == 5
+            assert "文学素养" in _COURSE_HTML and "lit_recommend_books" in _COURSE_HTML
+            assert "lit_submit_session" in _COURSE_HTML and "handinEphemeralBox" in _COURSE_HTML
+
+            # 7a. 书架 CRUD 与学科切换
+            res_sw = page._handle_web_action({"type": "set_active_course", "course": "literature"})
+            assert res_sw["ok"] and res_sw["active_course"] == "literature"
+            bk_res = page._handle_web_action({
+                "type": "lit_add_book",
+                "title": "江城",
+                "author": "彼得·海斯勒",
+                "genre": "documentary",
+                "current_chapter": "第一章",
+            })
+            assert bk_res["ok"] and bk_res["book"]["title"] == "江城"
+            bk_id = bk_res["book"]["id"]
+
+            # 不同体裁生成不同切口问题
+            s_doc = generate_literature_session("0.1", book={"title": "江城", "genre": "documentary"})
+            s_fan = generate_literature_session("0.1", book={"title": "地海巫师", "genre": "fantasy"})
+            assert s_doc["questions"][0]["prompt"] != s_fan["questions"][0]["prompt"]
+
+            # 7b. 书目推荐（本地 + AI mock + 畸形 JSON 降级 + Stage 3 跨体裁对照）
+            recs_loc = recommend_books_local([bk_res["book"]], stage=3, preferred_genre="documentary", limit=4)
+            assert len(recs_loc) == 4 and all(r["title"] != "江城" for r in recs_loc)
+            assert any(r["is_contrast"] for r in recs_loc)
+
+            def _mock_rec_ai(_prof, _sys, _msgs, **_kw):
+                return '[{"title":"寻路中国","author":"彼得·海斯勒","genre":"documentary","reason":"三线纪实","why_fit":"延续江城视角","lens_tip":"看细节","is_contrast":false},{"title":"地海巫师","author":"厄休拉·勒奎恩","genre":"fantasy","reason":"奇幻经典","why_fit":"跨体裁对照","lens_tip":"看世界观","is_contrast":true}]'
+
+            recs_ai, rec_src = recommend_books_with_ai({"api_key": "k"}, [bk_res["book"]], stage=3, chat_fn=_mock_rec_ai)
+            assert rec_src == "ai" and len(recs_ai) == 2
+
+            recs_fb, fb_src = recommend_books_with_ai({"api_key": "k"}, [bk_res["book"]], stage=1, chat_fn=lambda *a, **k: "not-json")
+            assert fb_src == "local" and len(recs_fb) >= 2
+
+            # 7c. 硬锚点校验 & 本地/AI 四维评定
+            bad_lit = grade_literature_local({
+                "unit_id": "0.1",
+                "excerpt": "太短了",
+                "quotes": ["不在原文里的话"],
+                "answers": [{"prompt": "Q1", "answer": "嗯"}],
+                "review": "不错",
+                "min_review_chars": 80,
+            })
+            assert bad_lit["grade"] == "fail" and len(bad_lit["hard_gate_failed"]) >= 3
+
+            sample_excerpt = (
+                "长江边的清晨总是先被轮渡的汽笛唤醒。码头的石阶被江水舔得发亮，"
+                "挑着扁担的菜农蹲在石墩旁抽烟，并不急着吆喝。他只是抬头望了一眼雾气里的对岸，"
+                "把竹筐往肩上挪了半寸，仿佛这一天的重量早就称量过了。"
+            )
+            good_payload = {
+                "unit_id": "0.1",
+                "lens": "文本抓准",
+                "genre": "documentary",
+                "min_review_chars": 80,
+                "book": bk_res["book"],
+                "chapter": "第一章",
+                "excerpt": sample_excerpt,
+                "quotes": ["他只是抬头望了一眼雾气里的对岸，把竹筐往肩上挪了半寸"],
+                "answers": [
+                    {"prompt": "Q1", "answer": "这段通过码头清晨的汽笛、石阶和菜农抽烟等白描细节，写出了江边小城克制而沉稳的日常节奏。"},
+                    {"prompt": "Q2", "answer": "原文里「把竹筐往肩上挪了半寸」这个动作细节没有煽情，却让人感到人物对生活重量的默认与承接。"},
+                ],
+                "review": (
+                    "我喜欢作者在这里保持的克制叙述距离。文中没有用大段议论去同情菜农，"
+                    "而是借「望了一眼雾气里的对岸」和「挪了半寸」的白描动作让细节自己说话。"
+                    "这种留白反而比直接抒情更有力量，也让我思考纪实写作中观察与克制的边界。"
+                ),
+            }
+            good_loc = grade_literature_local(good_payload)
+            assert good_loc["grade"] in ("pass", "excellent") and good_loc["score"] >= 75.0
+
+            def _mock_grade_ai(_prof, _sys, _msgs, **_kw):
+                return '{"breakdown":{"comprehension":23,"evidence":22,"craft":22,"reflection":24},"hard_gate_failed":[],"highlights":["细节锚定准"],"weaknesses":[],"feedback":"扎实细读。"}'
+
+            good_ai = grade_literature_with_ai({"api_key": "k"}, good_payload, chat_fn=_mock_grade_ai)
+            assert good_ai["evaluator"] == "ai" and good_ai["grade"] == "excellent" and good_ai["score"] == 91.0
+
+            # AI 即使给高分，硬门槛缺失仍一票否决
+            ai_veto = grade_literature_with_ai({"api_key": "k"}, {**good_payload, "excerpt": "太短"}, chat_fn=_mock_grade_ai)
+            assert ai_veto["grade"] == "fail" and len(ai_veto["hard_gate_failed"]) >= 1
+
+            # 7d. CoursePage 文学提交与临时原文参考上下文透传
+            res_ls = page._handle_web_action({"type": "lit_start_session", "unit_id": "0.1", "book_id": bk_id})
+            assert res_ls["ok"] and res_ls["session"]["book"]["title"] == "江城"
+
+            res_lsub = page._handle_web_action({"type": "lit_submit_session", "payload": good_payload, "use_ai": False})
+            assert res_lsub["ok"] and res_lsub["status"] == "done" and res_lsub["result"]["grade"] in ("pass", "excellent")
+
+            res_lprev = page._handle_web_action({"type": "lit_preview_daily_report"})
+            assert res_lprev["ok"] and "[课程原文参考]" in res_lprev["ephemeral_context"]
+            assert "轮渡的汽笛唤醒" in res_lprev["ephemeral_context"]
+
+            res_lhandin = page._handle_web_action({"type": "lit_submit_daily_report"})
+            assert res_lhandin["ok"]
+            assert "[课程原文参考]" in comm.reading_contexts[-1]
+            assert "轮渡的汽笛唤醒" in comm.reading_contexts[-1]
+            assert "轮渡的汽笛唤醒" not in comm.sent[-1]
+            page._sync_inspection_from_comm()
+            assert page.store.literature_snapshot()["latest_inspected"]["inspection_reply"] == "原文细节抓得不错，继续保持。"
+
+            # 切回音乐素养确保不影响状态
+            page._handle_web_action({"type": "set_active_course", "course": "music"})
+            assert page.store.snapshot()["active_course"] == "music"
 
             page.hide()
             page.destroy()

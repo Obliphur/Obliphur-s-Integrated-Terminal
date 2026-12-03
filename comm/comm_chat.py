@@ -459,10 +459,15 @@ class ChatMixin:
             self._request("user", reading_context=reading_context)
             return
         if reading_context:
+            rc_str = str(reading_context)[:18000]
+            rc_head = (
+                "当前长期课程交卷临时原文参考（仅用于本轮点评核对原文细节，不写入长期聊天记录，不要伪称读过全书）：\n"
+                if rc_str.startswith("[课程原文参考]")
+                else "当前 OIT 共读阅读上下文:\n"
+            )
             for message in reversed(self.messages):
                 if message.get("role") == "me":
-                    message["api"] = str(message.get("api") or "") + "\n\n" + oit_text(
-                        "当前 OIT 共读阅读上下文:\n" + str(reading_context)[:18000])
+                    message["api"] = str(message.get("api") or "") + "\n\n" + oit_text(rc_head + rc_str)
                     self.save_chat()
                     break
         since = self._ms()                                           # 存着的起点: 对方最后一条回复之后, 用户的第一条消息 (发消息时 _sent 已经清过 retry, 所以不能看旧的 hold)
