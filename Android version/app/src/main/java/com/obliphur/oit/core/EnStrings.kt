@@ -1758,7 +1758,7 @@ object EnStrings {
         "⏰ = 闹钟跟随这个对象的起床时间; 响铃的设备手动选, 一次只能有一个对象." to "⏰ = the alarm follows this character's wake-up time; pick the ringing devices yourself; only one character at a time.",
         "请求对方平移日程起点, 允许范围由人设模板决定, 同意后明天起生效." to "Ask to shift the routine start within the range defined by the persona template. If accepted, it takes effect tomorrow.",
         "选一张图片, 把上面的文字读出来放进聊天框. OCR 不发送图片; 也可以用 📎 把图片发给聊天 AI." to "Pick an image and its text is read into the chat box. OCR does not send the image; use 📎 to send an image to the chat AI.",
-        "邀请对方一起做一次合约: 在合约页选词条, 输入开始时间; 对方回 [Yes] 就按约开始. Claudia 的剩余休息按她的日程接续和结转。" to "Invite the other side to do a contract together: pick terms on the contract page and enter a start time; if they reply [Yes] it starts as agreed. Claudia continues and carries over her remaining rest within her own routine.",
+        "邀请对方一起做一次合约: 在合约页选词条, 输入开始时间; 对方回 [Yes] 就按约开始. 有日程的人设会按自己的日程接续和结转剩余休息。" to "Invite the other side to do a contract together: pick terms on the contract page and enter a start time; if they reply [Yes] it starts as agreed. Personas with routines continue and carry over remaining rest within their own routine.",
         "特别提醒: 「无言为真」生效时无法使用「沟通」." to "Note: while \"Silence\" is in effect, Chat cannot be used.",
         "没有等你回复的 share data 邀请" to "There is no share-data invitation waiting for your reply",
         "剩余休息 " to "Rest left ",

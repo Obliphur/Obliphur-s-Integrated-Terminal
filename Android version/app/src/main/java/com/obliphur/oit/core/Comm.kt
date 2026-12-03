@@ -2062,7 +2062,7 @@ object CommText {
         "只要合约的时间没有与你的重要时间重叠(比如吃饭,睡觉),并且你现在可以正常回复消息,就发送[Yes]接受,否则[No].\n" +
         "合约期间,你与用户的专注/休息同步,并且合约结束后得到的休息时间你也同步得到,休息结束后你需要重新计算日程:\n" +
         "(得到的休息与你原来的'空闲'重叠则不影响;如果休息完落在'循环'的部分内,则'立即开始专注')\n" +
-        "Claudia例外:共同休息走完后接续自己的剩余休息，最多填到当前循环结束；其他奖励休息用于延长循环内第一次休息，不推迟首段专注。以OIT实时日程为准。\n" +
+        "有日程的人设:共同休息走完后接续自己的剩余休息，最多填到当前循环结束；日程内的奖励休息用于延长循环内第一次休息，不推迟首段专注。以OIT实时日程为准。\n" +
         "正常回复用户的信息,如果只有附件,就使用[refuse to reply]结尾.\n")
 
     fun prefixPrompt(split: Boolean = true): String = ToolProtocol.resource("comm_protocol.txt")
@@ -3398,7 +3398,7 @@ class Comm(
 
     private fun coreadOfferApply(quote: String, message: ChatMsg) {
         if (message.role != "ai" || readingMode || coreadOffer.optString("state") in listOf("queued", "invite") ||
-            !personaTitle(personaName()).equals("Claudia", true) || !coreadQuoteIsRecent(quote)) return
+            !coreadQuoteIsRecent(quote)) return
         coreadOffer = JSONObject().put("id", nowMs().toString()).put("pid", pid).put("state", "queued")
             .put("ts", nowMs()).put("message", message.uid)
         coreadDeliver(message)
@@ -5236,7 +5236,7 @@ class Comm(
     private fun rtSegs(a: LocalDateTime, b: LocalDateTime, spec: RoutineSpec? = rt, seed: String = pid, joint: Boolean = true): List<RtSeg> {
         val r = spec ?: return emptyList()
         val t = if (joint && r === rt) rtJointT() else null
-        if (listPersonas().any { pidOf(it) == seed && personaTitle(it).trim().equals("Claudia", true) }) {
+        if (listPersonas().any { pidOf(it) == seed }) {
             val records = if (seed == pid) rtStoreGet()?.joint.orEmpty().associateBy { it.optString("id") }.toMutableMap()
                           else mutableMapOf<String, JSONObject>()
             val j = this.joint?.takeIf { it.pid == seed }
@@ -6307,7 +6307,7 @@ class Comm(
         val n = now()
         val restS = maxOf(0L, rewardS.toLong())
         val name = listPersonas().firstOrNull { pidOf(it) == j.pid }.orEmpty()
-        val scheduled = personaTitle(name).trim().equals("Claudia", true) && Routine.parse(readRoutine(name)) != null
+        val scheduled = Routine.parse(readRoutine(name)) != null
         val until = if (scheduled) userBreakEnd(n) ?: n else userBreakEnd(n) ?: n.plusSeconds(restS)
         val settlement = j.copy(state = "rest", result = result, ended = n.iso(), restS = restS, restUntil = until.iso(),
             hp = emptyList(), scheduledReward = scheduled)
@@ -6998,7 +6998,7 @@ class Comm(
         if (coreadReq) {
             if (coreadAskPid == pid) return tr("⏳ 等待共读同意")
             shown.add(tr("📚 共读"))
-            parts.add(CommText.oitText("【接受/拒绝接口教程】这是一个需要明确同意的请求。请使用原生 oit_reply 接口处理：接受时调用 oit_reply(answer=\"yes\", text=\"...\")，拒绝时调用 oit_reply(answer=\"no\", text=\"...\")；只写普通文字，或在正文里写 yes/no，都不算接受或拒绝。answer 只能用于本次请求。\n\n这是用户发来的共同阅读请求。请按人设与实时状态决定是否接受：只有明确同意后才会打开共读室；用户还须在OIT接受你的主动申请才会打开。进入共读后围绕当前书籍、页码和批注交流，循环专注、重要活动和睡眠的累计重叠最多10分钟；Claudia可说明结束原因后调用oit_reading_end，结束说明显示后才结束会话。仅对此请求填写answer。"))
+            parts.add(CommText.oitText("【接受/拒绝接口教程】这是一个需要明确同意的请求。请使用原生 oit_reply 接口处理：接受时调用 oit_reply(answer=\"yes\", text=\"...\")，拒绝时调用 oit_reply(answer=\"no\", text=\"...\")；只写普通文字，或在正文里写 yes/no，都不算接受或拒绝。answer 只能用于本次请求。\n\n这是用户发来的共同阅读请求。请按人设与实时状态决定是否接受：只有明确同意后才会打开共读室；用户还须在OIT接受你的主动申请才会打开。进入共读后围绕当前书籍、页码和批注交流，循环专注、重要活动和睡眠的累计重叠最多10分钟；你可说明结束原因后调用oit_reading_end，结束说明显示后才结束会话。仅对此请求填写answer。"))
         }
         if (scenarioReq) {
             if (!scenarioUnlocked()) return ""
@@ -7594,13 +7594,13 @@ class Comm(
                         if (kind == "proactive") "" else args.optString("request_statement").trim()
                     }
                     val validStatement = coreadQuoteIsRecent(quote)
-                    val allowed = kind in CommText.OP_KINDS && personaTitle(personaName()).equals("Claudia", true) &&
+                    val allowed = kind in CommText.OP_KINDS &&
                         !readingMode && coreadOffer.optString("state") !in listOf("queued", "invite") && validStatement
                     if (allowed && coreadQuote.isEmpty()) {
                         coreadQuote = quote
                         result = JSONObject().put("ok", true).put("status", "queued_until_message_visible")
                             .put("next", "先提交自然的申请正文；用户在OIT沟通栏明确接受后阅读才会开始")
-                    } else result = JSONObject().put("ok", false).put("error", "仅Claudia可申请；必须引用用户近30分钟内的原话，且没有进行中的共读或申请")
+                    } else result = JSONObject().put("ok", false).put("error", "必须引用用户近30分钟内的原话，且没有进行中的共读或申请")
                 }
                 "oit_reading_end" -> {
                     if (kind in CommText.OP_KINDS && readingMode && coreadSessionId.isNotEmpty() && coreadEnd.isEmpty()) {

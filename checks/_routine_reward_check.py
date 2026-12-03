@@ -1,4 +1,4 @@
-"""Claudia 合约奖励的日程、共同休息接续、重启与跨设备去重；只使用临时数据。"""
+"""有日程人设的合约奖励排入日程、共同休息接续、重启与跨设备去重；只使用临时数据。"""
 import os
 import sys
 from datetime import datetime, timedelta
@@ -15,9 +15,9 @@ clock = [datetime(2026, 11, 20, 10)]
 root = tempstore.mkdtemp()
 personas = os.path.join(root, "personas")
 os.makedirs(personas)
-with open(os.path.join(personas, "Claudia.txt"), "w", encoding="utf-8") as f:
-    f.write("你是 Claudia。")
-with open(os.path.join(personas, "Claudia_templates.txt"), "w", encoding="utf-8") as f:
+with open(os.path.join(personas, "Reader.txt"), "w", encoding="utf-8") as f:
+    f.write("你是 Reader。")
+with open(os.path.join(personas, "Reader_templates.txt"), "w", encoding="utf-8") as f:
     f.write("初始起点:7:00\n[循环 300min][100min]\n60min:空闲\n[循环 300min][100min]\n30min:特殊空闲")
 
 
@@ -26,7 +26,7 @@ def make(name):
     path = os.path.join(root, name)
     os.makedirs(path, exist_ok=True)
     c = Comm(path, personas, now=lambda: clock[0], chat_fn=lambda *_a, **_k: "")
-    c.set_cfg(persona="Claudia.txt", split_send=False)
+    c.set_cfg(persona="Reader.txt", split_send=False)
     c._load_schedule()
     c.state_fn = lambda: "break"
     c.break_end_fn = lambda: clock[0].replace(hour=10, minute=30)

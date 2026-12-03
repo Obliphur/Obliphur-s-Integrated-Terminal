@@ -209,8 +209,6 @@ class ToolsMixin:
             elif name == "oit_reading_offer":
                 if kind not in OP_KINDS:
                     result = {"ok": False, "error": "此类请求不能发起共同阅读"}
-                elif not is_claudia(self.persona_name()):
-                    result = {"ok": False, "error": "只有 Claudia 可以发起共同阅读申请"}
                 elif getattr(self, "reading_mode", False) or self.coread_offer():
                     result = {"ok": False, "error": "已有共同阅读或待处理的申请"}
                 elif (kind == "proactive" and not self._coread_quote_is_recent(args.get("free_statement", ""))):

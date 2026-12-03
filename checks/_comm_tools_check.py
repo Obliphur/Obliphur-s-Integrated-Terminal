@@ -510,6 +510,19 @@ def request_attachment_checks():
     assert not c.busy and not c.error, c.error
     assert opened == ["opened"], "只有明确同意后才打开共读室"
 
+    proactive = comm.Comm(str(root / "proactive-data"), str(root / "proactive-personas"), chat_fn=fake)
+    proactive.set_cfg(persona="Assistant.txt", split_send=False)
+    quote = "我现在有空，想一起读。"
+    proactive._add("me", quote)
+    offer_call = call("oit_reading_offer", {"free_statement": quote})
+    reply = call("oit_reply", {"text": "要不要一起读？"})
+    op, _ = proactive._tool_rounds(lambda _history: reply, [], offer_call, "proactive", proactive._epoch)
+    assert op and op["type"] == "coread_offer"
+    offer_message = proactive._add("ai", "要不要一起读？")
+    assert proactive._coread_offer_apply(op, offer_message)
+    assert proactive.coread_offer().get("state") == "invite"
+    proactive.flush(); proactive.voice.close()
+
     c.on_share_open = lambda: opened.append("share")
     replies.append(call("oit_reply", {"text": "可以。", "answer": "yes"}))
     assert c.toggle_request_draft("share") == ""

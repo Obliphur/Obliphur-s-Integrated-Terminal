@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import config
 import routine
-from comm.comm_util import is_claudia, oit_text
+from comm.comm_util import oit_text
 from i18n import tr
 
 
@@ -74,7 +74,7 @@ class CoReadMixin:
     def _coread_offer_apply(self, _op, message=None):
         op = _op or {}
         quotes = (op.get("free_statement"), op.get("request_statement"))
-        if (not is_claudia(self.persona_name()) or not self.pid or self.reading_mode
+        if (not self.pid or self.reading_mode
                 or (self.cfg.get("coread_offer") or {}).get("state") in ("queued", "invite")
                 or not any(self._coread_quote_is_recent(quote) for quote in quotes)):
             return False

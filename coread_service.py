@@ -505,7 +505,7 @@ class OitChatBridge:
                                   and pending_end.get("session") == self.session_id
                                   and any(m.get("id") == pending_end.get("message") for m in messages))
                     if ending:
-                        item["result"] = {"active": False, "session_id": "", "end_reason": "Claudia 已结束这次共同阅读。",
+                        item["result"] = {"active": False, "session_id": "", "end_reason": f"{comm.share_ai_name()} 已结束这次共同阅读。",
                                            "persona": comm.persona_name(), "persona_pid": str(comm.pid), "name": comm.share_ai_name(),
                                            "busy": bool(comm.busy), "error": str(comm.error or ""), "messages": messages}
                         self.app._end_coread_session()

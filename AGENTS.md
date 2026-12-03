@@ -59,7 +59,7 @@ python release.py               # 发布（PyInstaller）
 | `_music_humanize_check.py` | 演奏 MIDI 起音/力度/松键微差、速度映射、重触保护、鼓与踏板保留、缓存签名及失败原子保护 | `music_humanize.py`、`music_tools.py` 的演奏导出、`config.py` 的 `MUSIC_HUMANIZE_*` |
 | `_midi_input_check.py` | 实时 MIDI 首音启动、松键与踏板、录制窗口取消及重试、输入上限、评判首音对齐 | `music_midi_input.py`、`pages/midi_input_dialog.py`、`music_compare_worker.py` |
 | `_joint_invite_check.py` | AI 发起联合行动的邀请模式 | `pages/contract_page.py` 邀请、`app_comm._joint_invite_watch` |
-| `_routine_reward_check.py` | Claudia 合约奖励排入日程、共同休息接续、失败结转、重启与跨设备去重 | `routine/`、`comm/comm_rt.py`、`comm/comm_joint.py`、安卓 `Routine.kt` / `Comm.kt` |
+| `_routine_reward_check.py` | 有日程人设的合约奖励排入日程、共同休息接续、失败结转、重启与跨设备去重 | `routine/`、`comm/comm_rt.py`、`comm/comm_joint.py`、安卓 `Routine.kt` / `Comm.kt` |
 | `_coread_check.py` | 共读桥接认证、人设与会话隔离、原话来源核验、跨天活动累计和结束恢复 | `coread_service.py`、`comm/comm_coread.py`、网页共读聊天、安卓 `Comm.kt` / `CommScreen.kt` |
 | `_joint_valence_check.py` | 联合行动完成的效价奖励、模板数值、失败不奖励、对象归属、跨天、重启与同步去重 | `comm/comm_rules.py`、`comm/comm_interaction.py`、`comm/comm_joint.py`、安卓 `CommRules.kt` / `Comm.kt` |
 | `_focus_check.py` | 焦点设备的全系统输入时间、只前进、取不到时不动；专注确认窗随焦点转移、确认同步及超时 | `app/app_sync.py` 的 `system_idle_ms` / `_note_input` / `adopt_timer`、`sync_local.py` 的 `status()`、`app/app_timer.py` 的 `_check_focus` |

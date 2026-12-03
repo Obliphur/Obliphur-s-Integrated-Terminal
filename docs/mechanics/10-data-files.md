@@ -1,6 +1,6 @@
 # 10. 数据文件
 
-Claudia 的休息结算沿用沟通配置的 `joint`：`scheduled_reward` 标记独立日程结算，`rest_s` 为奖励秒数，`rest_until` 为剩余共同休息结束时刻，`rest_history` 保留最近 120 笔结算（含 pid、id、began、end、result、scheduled_reward 秒数与 rest_until）。`routine_<编号>.json` 的 `joint` 同时保留事件用于重放，失败事件仅用于休息结转，不计入顺利完成的合约记录。自主合约的奖励由日期和人设确定性重建，不另建可被重复累加的余额（24.11）。
+人设的休息结算沿用沟通配置的 `joint`：有日程的人设用 `scheduled_reward` 标记独立日程结算，`rest_s` 为奖励秒数，`rest_until` 为剩余共同休息结束时刻，`rest_history` 保留最近 120 笔结算（含 pid、id、began、end、result、scheduled_reward 秒数与 rest_until）。`routine_<编号>.json` 的 `joint` 同时保留事件用于重放，失败事件仅用于休息结转，不计入顺利完成的合约记录。自主合约的奖励由日期和人设确定性重建，不另建可被重复累加的余额（24.11）。
 
 [← 返回目录](../../MECHANICS.md)
 

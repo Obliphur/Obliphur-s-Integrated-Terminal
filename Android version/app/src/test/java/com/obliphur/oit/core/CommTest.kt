@@ -132,7 +132,7 @@ class CommTest {
 
         // 程序只检查引文来源和时间；句子是否表示有空由模型结合上下文判断。
         val reading = comm(File(td, "coread-data").also { it.mkdirs() }, File(td, "coread-personas"))
-        reading.set(persona = "Claudia.txt", splitSend = false)
+        reading.set(persona = "Assistant.txt", splitSend = false)
         val quoteTime = nowForTest()
         reading.messages.add(ChatMsg(1, "me", "我现在没空，刚才只是转述‘我今天有空’。", "", uid = "quote", ts = quoteTime))
         assertTrue(reading.coreadQuoteIsRecent("我今天有空"))
@@ -142,11 +142,19 @@ class CommTest {
         reading.messages.clear()
         reading.messages.add(ChatMsg(3, "me", "我今天有空", "", uid = "old-quote", ts = quoteTime - 1_800_001L))
         assertFalse(reading.coreadQuoteIsRecent("我今天有空"))
+        reading.messages.clear()
+        reading.messages.add(ChatMsg(4, "me", "我今天有空", "", uid = "free", ts = quoteTime))
+        val offerMessage = ChatMsg(5, "ai", "要不要一起读？", "", uid = "offer-message", ts = quoteTime)
+        reading.messages.add(offerMessage)
+        Comm::class.java.getDeclaredMethod("coreadOfferApply", String::class.java, ChatMsg::class.java)
+            .also { it.isAccessible = true }.invoke(reading, "我今天有空", offerMessage)
+        clock = clock.plusNanos(1_000_000)
+        assertEquals("invite", (reading.syncDoc()["coread_offer"] as JSONObject).optString("state"))
         var ended = 0
         reading.onCoreadEnd = { ended++ }
         reading.readingMode = true
         reading.coreadSessionId = "new-session"
-        val endMessage = ChatMsg(4, "ai", "先读到这里", "", uid = "end-message")
+        val endMessage = ChatMsg(6, "ai", "先读到这里", "", uid = "end-message")
         assertFalse(reading.coreadEndApply("old-session", endMessage))
         assertTrue(reading.readingMode)
         assertEquals(0, ended)

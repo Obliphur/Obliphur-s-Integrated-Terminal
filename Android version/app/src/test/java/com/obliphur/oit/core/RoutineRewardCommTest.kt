@@ -8,28 +8,28 @@ import java.io.File
 import java.nio.file.Files
 import java.time.LocalDateTime
 
-/** Claudia 独立休息结算的重启、同步与共同休息接续。 */
+/** 有日程人设的独立休息结算的重启、同步与共同休息接续。 */
 class RoutineRewardCommTest {
     @Test
     fun jointRestSurvivesRestartAndSync() {
         val root = Files.createTempDirectory("oit_reward").toFile()
         try {
             val personas = File(root, "personas").also { it.mkdirs() }
-            File(personas, "Claudia.txt").writeText("你是 Claudia。")
-            File(personas, "Claudia_templates.txt").writeText(
+            File(personas, "Reader.txt").writeText("你是 Reader。")
+            File(personas, "Reader_templates.txt").writeText(
                 "初始起点:7:00\n[循环 300min][100min]\n60min:空闲\n[循环 300min][100min]\n30min:特殊空闲")
             var clock = LocalDateTime.of(2026, 11, 20, 10, 0)
             fun make(name: String): Comm {
                 val dir = File(root, name).also { it.mkdirs() }
                 return Comm(dir, personas, { clock }) { _, _, _ -> "" }.also {
-                    it.set(persona = "Claudia.txt", splitSend = false)
+                    it.set(persona = "Reader.txt", splitSend = false)
                     it.stateFn = { "break" }
                     it.breakEndFn = { clock.withHour(10).withMinute(30) }
                 }
             }
             fun begin(c: Comm, id: String) {
                 val ts = (c.syncDoc()["joint"] as? JSONObject)?.optLong("ts") ?: 0L
-                c.applyDoc(mapOf("joint" to JSONObject().put("id", id).put("cid", id).put("pid", Comm.pidOf("Claudia.txt"))
+                c.applyDoc(mapOf("joint" to JSONObject().put("id", id).put("cid", id).put("pid", Comm.pidOf("Reader.txt"))
                     .put("state", "run").put("terms", JSONArray(listOf("deep1"))).put("began", clock.minusHours(3).toString())
                     .put("start", clock.minusHours(3).toString()).put("until", clock.toString()).put("end", clock.toString())
                     .put("ts", ts + 1).apply {
@@ -63,7 +63,7 @@ class RoutineRewardCommTest {
             assertTrue(c.rtStoreForTest()!!.recentContracts(clock, 30).none { it.optString("id") == "failed" })
             val history = (c.syncDoc()["joint"] as JSONObject).getJSONArray("rest_history")
             assertEquals(2, history.length())
-            val next = JSONObject().put("id", "next").put("pid", Comm.pidOf("Claudia.txt")).put("state", "yes")
+            val next = JSONObject().put("id", "next").put("pid", Comm.pidOf("Reader.txt")).put("state", "yes")
                 .put("start", clock.plusHours(5).toString()).put("end", clock.plusHours(8).toString()).put("terms", JSONArray())
                 .put("rest_history", history).put("ts", (c.syncDoc()["joint"] as JSONObject).getLong("ts") + 1)
             c.applyDoc(mapOf("joint" to next))
