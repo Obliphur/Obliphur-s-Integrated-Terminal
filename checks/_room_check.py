@@ -1272,6 +1272,47 @@ def main():
         finally:
             root.destroy()
 
+        # 10. normalize_room 不可被衣柜配装预设名覆盖，且已损坏的内置房间名在加载/同步时自愈
+        import copy
+        with tempfile.TemporaryDirectory() as heal_dir:
+            heal_store = RoomStore(heal_dir)
+            heal_store.sync_personas([("Claudia.txt", "Claudia")])
+            claudia_rid = persona_room_id("Claudia.txt")
+            claudia_room = copy.deepcopy(heal_store.rooms[claudia_rid])
+            assert claudia_room["name"] == "Claudia 的房间", f"期望 Claudia 房间名保持不变，实际为 {claudia_room['name']!r}"
+            outfits_map = (claudia_room.get("wardrobe") or {}).get("outfits") or {}
+            assert any(e.get("name") == "暮色礼装" for e in outfits_map.get("Claudia.txt", []))
+            normalized = normalize_room(claudia_room)
+            assert normalized["name"] == "Claudia 的房间", f"normalize_room 被配装预设名覆盖: {normalized['name']!r}"
+
+            heal_store.save()
+            reloaded = RoomStore(heal_dir)
+            assert reloaded.rooms[claudia_rid]["name"] == "Claudia 的房间"
+
+            # 模拟旧版已被污染的存档：home_Claudia_txt 和 my_home 的 name 被写成了各自衣柜里的配装名
+            with open(reloaded.path, "r", encoding="utf-8") as f:
+                corrupted = json.load(f)
+            corrupted["rooms"][claudia_rid]["name"] = "暮色礼装"
+            corrupted["rooms"]["my_home"].setdefault("wardrobe", {})["outfits"] = {
+                "user": [{"id": "user_preset", "name": "深夜居家", "outfit": {}}]
+            }
+            corrupted["rooms"]["my_home"]["name"] = "深夜居家"
+            with open(reloaded.path, "w", encoding="utf-8") as f:
+                json.dump(corrupted, f, ensure_ascii=False, indent=2)
+
+            healed = RoomStore(heal_dir)
+            assert healed.rooms["my_home"]["name"] == "我的房间", (
+                f"my_home 未自愈: {healed.rooms['my_home']['name']!r}"
+            )
+            healed.sync_personas([("Claudia.txt", "Claudia")])
+            assert healed.rooms[claudia_rid]["name"] == "Claudia 的房间", (
+                f"home_Claudia_txt 未自愈: {healed.rooms[claudia_rid]['name']!r}"
+            )
+            with open(healed.path, "r", encoding="utf-8") as f:
+                persisted = json.load(f)
+            assert persisted["rooms"]["my_home"]["name"] == "我的房间"
+            assert persisted["rooms"][claudia_rid]["name"] == "Claudia 的房间"
+
     print("room check OK")
 
 

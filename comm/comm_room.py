@@ -507,7 +507,7 @@ def normalize_room(raw: dict) -> dict:
                 if not isinstance(entry, dict):
                     continue
                 preset_id = str(entry.get("id") or uuid.uuid4().hex[:12]).strip()[:40]
-                name = str(entry.get("name") or "未命名配装").strip()[:40] or "未命名配装"
+                preset_name = str(entry.get("name") or "未命名配装").strip()[:40] or "未命名配装"
                 outfit = entry.get("outfit") if isinstance(entry.get("outfit"), dict) else {}
                 clean_outfit = {}
                 for part, layers in outfit.items():
@@ -515,7 +515,7 @@ def normalize_room(raw: dict) -> dict:
                         continue
                     clean_outfit[part] = [copy.deepcopy(item) for item in layers[:80]
                                          if isinstance(item, dict) and str(item.get("id") or "").strip()]
-                clean_entries.append({"id": preset_id, "name": name, "outfit": clean_outfit})
+                clean_entries.append({"id": preset_id, "name": preset_name, "outfit": clean_outfit})
             if clean_entries:
                 outfits[actor_id] = clean_entries
     return {
@@ -537,6 +537,26 @@ def normalize_room(raw: dict) -> dict:
         "facilities": list(fac_by_token.values()),
         "wardrobe": {"enabled": has_wardrobe, "items": inventory, "outfits": outfits},
     }
+
+
+def _wardrobe_preset_names(room: dict) -> set[str]:
+    """提取房间衣柜中已保存配装预设的名称集合，用于识别被旧版变量覆盖污染的房间名。"""
+    wardrobe = room.get("wardrobe")
+    if not isinstance(wardrobe, dict):
+        return set()
+    outfits = wardrobe.get("outfits")
+    if not isinstance(outfits, dict):
+        return set()
+    names: set[str] = set()
+    for entries in outfits.values():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict):
+                preset_name = str(entry.get("name") or "").strip()
+                if preset_name:
+                    names.add(preset_name)
+    return names
 
 
 def _normalize_doors(raw) -> dict[str, dict]:
@@ -668,7 +688,8 @@ class RoomStore(PackageMixin):
             except Exception:
                 pass
 
-    def _ensure_builtins(self):
+    def _ensure_builtins(self) -> bool:
+        repaired = False
         self.rooms.pop("partner_home", None)
         for rid, raw in BUILTIN_ROOMS.items():
             if rid not in self.rooms:
@@ -685,11 +706,19 @@ class RoomStore(PackageMixin):
                     updated["locked_by"] = r.get("locked_by", "")
                     updated["locked_reason"] = r.get("locked_reason", "")
                     self.rooms[rid] = updated
+                    r = updated
+                    repaired = True
+                if (r.get("builtin") and not r.get("renovated")
+                        and r.get("name") != raw["name"]
+                        and r.get("name") in _wardrobe_preset_names(r)):
+                    r["name"] = raw["name"]
+                    repaired = True
         if "user" not in self.occupants or self.occupants["user"] not in self.rooms:
             self.occupants["user"] = "my_home"
         for aid, rid in list(self.occupants.items()):
             if rid not in self.rooms:
                 self.occupants.pop(aid, None)
+        return repaired
 
     def _bootstrap_links(self):
         """旧存档没有门的概念：先给每间房接一扇通向公共客厅的门，再补齐双向并砍掉走不到客厅的房间。"""
@@ -829,6 +858,12 @@ class RoomStore(PackageMixin):
                     updated["locked_reason"] = r.get("locked_reason", "")
                     self.rooms[rid] = updated
                     r = updated
+                    changed = True
+                canonical_name = make_persona_room(pid, title)["name"]
+                if (r.get("builtin") and not r.get("renovated")
+                        and r.get("name") != canonical_name
+                        and r.get("name") in _wardrobe_preset_names(r)):
+                    r["name"] = canonical_name
                     changed = True
                 if r.get("owner") != pid:
                     r["owner"] = pid
@@ -1154,10 +1189,12 @@ class RoomStore(PackageMixin):
                         self.logs = [x for x in logs[-MAX_ROOM_LOGS:] if isinstance(x, dict)]
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
-        self._ensure_builtins()
+        repaired = self._ensure_builtins()
         self._bootstrap_links()
         self.ensure_outfit("user")
         self._normalize_clothing_locations()
+        if repaired and os.path.isfile(self.path):
+            self.save()
         self.pending = {}
         for aid in ("user", *self.hands):
             self.reset_turn_hands(aid, save=False)
