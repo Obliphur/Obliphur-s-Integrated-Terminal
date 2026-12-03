@@ -335,6 +335,17 @@ class RtMixin:
                 ok = int(value) <= threshold
             return (number, desc, cur, f"≤ {threshold:g} {unit}", ok)
 
+        course_cur, course_ok = "记录不足，不能判定", False
+        if "courses" in enabled:
+            try:
+                from course.course_store import get_course_store
+                cres = get_course_store(self.dir).all_courses_completed()
+                parts = [f"{info['label']}{'已通过' if info['passed'] else '未通过'}" for info in cres["courses"].values()]
+                course_cur = f"{'、'.join(parts)}（已通过 {cres['passed_count']}/{cres['total_count']} 门）"
+                course_ok = bool(cres["passed"])
+            except Exception as e:      # noqa: BLE001
+                self.log(f"COND courses FAIL {type(e).__name__}: {e}")
+
         rows = [
             ("I", f"包括今天在内的前 {P['joint_days']} 天, 你与用户共同完成难度>={P['joint_lv']}的合约", f"{joint_n} 场", f"{P['joint_n']} 场", joint_n >= P["joint_n"]),
             ("II", f"用户在包括今天在内的前 {P['study_days']} 天, 专注时间>={P['study_h']:g}h 并且空闲时间<={P['idle_h']:g}h",
@@ -347,10 +358,12 @@ class RtMixin:
             objective_row("VII", "sleep_range", "近30天有效睡眠记录的每日总时长极差", "小时", P["sleep_range"]),
             objective_row("VIII", "short_focus", "近30天有效时长少于40分钟的专注次数", "次", P["short_focus"]),
             objective_row("IX", "idle_days", "近30天连续4小时及以上无计划/无记录闲置的天数", "天", P["idle_days"]),
+            ("X", "所有长期课程均全部通过", course_cur, "全部课程通过 Stage 4 考核", course_ok),
         ]
 
         keys = dict(joint="I", study="II", messages="III", today="IV", period="V",
-                    contract_breaks="VI", sleep_range="VII", short_focus="VIII", idle_days="IX")
+                    contract_breaks="VI", sleep_range="VII", short_focus="VIII", idle_days="IX",
+                    courses="X")
         return [row for row in rows if row[0] in {keys[k] for k in enabled}]
 
     def messages_text(self) -> str:

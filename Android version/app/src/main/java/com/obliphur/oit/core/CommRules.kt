@@ -203,6 +203,10 @@ object CommRules {
                 if (value != "special") return null
                 continue
             }
+            if (key == "courses") {
+                if (value != "all") return null
+                continue
+            }
             val names = fields[key] ?: return null
             if (names.size > 1 && !(value.startsWith("[") && value.endsWith("]"))) return null
             val values = value.trim('[', ']').replace('，', ',').split(',').map {

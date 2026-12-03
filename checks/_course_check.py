@@ -570,6 +570,52 @@ def main():
             page._handle_web_action({"type": "set_active_course", "course": "music"})
             assert page.store.snapshot()["active_course"] == "music"
 
+            # 9. Claudia 亲密关系条件：所有长期课程均全部通过（courses:all）
+            from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_ROUTINE
+            from comm.comm_rules import condition_rules
+            from comm.persona_codec import decode as decode_persona
+            from comm import Comm
+
+            cl_tmpl = decode_persona(BUILTIN_PERSONAS[DEFAULT_ROUTINE])
+            cond_norm = condition_rules(cl_tmpl, strict=False)
+            cond_strict = condition_rules(cl_tmpl, strict=True)
+            assert cond_norm and "courses" in cond_norm[1]
+            assert cond_strict and "courses" in cond_strict[1]
+            assert condition_rules("[condition]\ncourses:music\n[/condition]") is None
+
+            with tempfile.TemporaryDirectory() as ctd:
+                pdir = os.path.join(ctd, "personas")
+                ddir = os.path.join(ctd, "data")
+                os.makedirs(pdir, exist_ok=True)
+                os.makedirs(ddir, exist_ok=True)
+                from course import get_course_store
+                cs = get_course_store(ddir)
+                assert cs.all_courses_completed()["passed"] is False
+                assert cs.all_courses_completed()["passed_count"] == 0
+
+                # 仅通过音乐单轨（theory 过 4.exam，performance 未过）不算通过
+                cs.record_session("theory", "4.exam", 90.0, "excellent", mode="exam", course="music")
+                assert cs.all_courses_completed()["passed"] is False
+
+                # 通过音乐双轨 + 文学，但英语未过，仍不算全部通过
+                cs.record_session("performance", "4.exam", 88.0, "pass", mode="exam", course="music")
+                cs.record_session("reading", "4.exam", 85.0, "pass", mode="exam", course="literature")
+                assert cs.all_courses_completed()["passed_count"] == 2
+                assert cs.all_courses_completed()["passed"] is False
+
+                c_comm = Comm(ddir, pdir)
+                rows_before = {r[0]: r for r in c_comm.condition_state()}
+                assert "X" in rows_before and not rows_before["X"][4]
+                assert "音乐素养已通过" in rows_before["X"][2] and "英语素养未通过" in rows_before["X"][2]
+
+                # 补齐英语双轨 4.exam 后，全部通过
+                cs.record_session("drill", "4.exam", 92.0, "excellent", mode="exam", course="english")
+                cs.record_session("writing", "4.exam", 86.0, "pass", mode="exam", course="english")
+                assert cs.all_courses_completed()["passed_count"] == 3
+                assert cs.all_courses_completed()["passed"] is True
+                rows_after = {r[0]: r for r in c_comm.condition_state()}
+                assert rows_after["X"][4] is True and "已通过 3/3 门" in rows_after["X"][2]
+
             page.hide()
             page.destroy()
         finally:

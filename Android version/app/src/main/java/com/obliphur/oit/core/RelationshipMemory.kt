@@ -27,8 +27,8 @@ internal object RelationshipMemory {
         val assessed = rows(value)
         require(assessed.all { it.optString("id").isNotBlank() && it.optString("condition").isNotBlank() && it.optString("status") in listOf("pass", "fail", "unknown") })
         require(assessed.map { it.optString("id") }.distinct().size == assessed.size)
-        val declarations = if ("十项契合度" in personaRules) declared.findAll(rules(personaRules)).take(10).toList() else emptyList()
-        if (declarations.size == 10) {
+        val declarations = if (Regex("[一二三四五六七八九十]+项契合度").containsMatchIn(personaRules)) declared.findAll(rules(personaRules)).take(10).toList() else emptyList()
+        if (declarations.isNotEmpty()) {
             require(declarations.map { it.groupValues[1] }.toSet() == assessed.map { it.optString("id") }.toSet())
             val byId = declarations.associateBy { it.groupValues[1] }
             for (row in assessed) {
@@ -41,7 +41,7 @@ internal object RelationshipMemory {
         }
         val passed = assessed.count { it.optString("status") == "pass" }
         return JSONObject().put("conditions", JSONArray(assessed)).put("summary", value.optString("summary").take(2000))
-            .put("pass", value.getBoolean("pass") && passed >= (if (declarations.size == 10) 8 else 1) &&
+            .put("pass", value.getBoolean("pass") && passed >= (if (declarations.isNotEmpty()) (declarations.size * 4 + 4) / 5 else 1) &&
                 assessed.none { it.optBoolean("key") && it.optString("status") != "pass" })
     }
 

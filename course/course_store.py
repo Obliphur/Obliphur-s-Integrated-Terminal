@@ -22,6 +22,11 @@ MAX_WEAK_ITEMS = 60
 MAX_EXPRESSIONS = 80
 MAX_SESSIONS = 400
 MAX_REPORTS = 180
+COURSE_LABELS = {
+    "music": "音乐素养",
+    "literature": "文学素养",
+    "english": "英语素养",
+}
 
 _STORE_LOCK = threading.Lock()
 _STORES: dict[str, "CourseStore"] = {}
@@ -971,6 +976,34 @@ class CourseStore:
                 "latest_inspected": copy.deepcopy(latest_inspected),
                 "literature": self.literature_snapshot(day=date_str),
                 "english": self.english_snapshot(day=date_str),
+            }
+
+    def all_courses_completed(self) -> dict:
+        """判定全部长期课程（音乐/文学/英语）的所有轨道是否均已通过 Stage 4 阶段考核。"""
+        with self._lock:
+            detail: dict[str, dict] = {}
+            for cid, label in COURSE_LABELS.items():
+                cobj = self._state["courses"].get(cid) or {}
+                tracks = cobj.get("tracks") or {}
+                total_tracks = len(tracks)
+                passed_tracks = sum(
+                    1 for t in tracks.values()
+                    if 4 in [int(x) for x in (t.get("exams_passed") or []) if str(x).isdigit()]
+                )
+                ok = total_tracks > 0 and passed_tracks == total_tracks
+                detail[cid] = {
+                    "label": label,
+                    "passed": ok,
+                    "passed_tracks": passed_tracks,
+                    "total_tracks": total_tracks,
+                }
+            total_count = len(COURSE_LABELS)
+            passed_count = sum(1 for v in detail.values() if v["passed"])
+            return {
+                "passed": total_count > 0 and passed_count == total_count,
+                "passed_count": passed_count,
+                "total_count": total_count,
+                "courses": detail,
             }
 
 

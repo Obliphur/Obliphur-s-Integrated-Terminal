@@ -201,6 +201,10 @@ def condition_rules(text, strict=False):
             if value != "special":
                 return None
             continue
+        if key == "courses":
+            if value != "all":
+                return None
+            continue
         if key not in fields:
             return None
         # 多值字段必须使用与 routine 一致的方括号列表。

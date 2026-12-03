@@ -153,7 +153,7 @@ class RelationshipMixin:
                 if isinstance(data, dict) and type(data.get("pass")) is bool and isinstance(data.get("conditions"), list):
                     subject = relationship_part_norm(data)
                     declarations = list(SUBJECTIVE.finditer(selected_rules))
-                    if "十项契合度" in selected_rules and declarations:
+                    if re.search(r"[一二三四五六七八九十]+项契合度", selected_rules) and declarations:
                         declared = {item.group(1): item for item in declarations}
                         assessed = {row["id"]: row for row in subject["conditions"]}
                         valid_ids = set(declared) == set(assessed)
@@ -161,7 +161,8 @@ class RelationshipMixin:
                             for cid, item in declared.items():
                                 assessed[cid]["condition"] = item.group(3).strip()
                                 assessed[cid]["key"] = bool(item.group(2))
-                        subject["pass"] &= valid_ids and len(assessed) == 10 and sum(row["status"] == "pass" for row in assessed.values()) >= 8
+                        need = (len(declared) * 4 + 4) // 5     # 至少 80% 项确认 (十项 8、七项 6)
+                        subject["pass"] &= valid_ids and len(assessed) == len(declared) and sum(row["status"] == "pass" for row in assessed.values()) >= need
                     subject["pass"] &= bool(subject["conditions"]) and any(row["status"] == "pass" for row in subject["conditions"]) and not any(row.get("key") and row["status"] != "pass" for row in subject["conditions"])
             except Exception as error:
                 self.log(f"RELATION assessment FAIL {type(error).__name__}")
