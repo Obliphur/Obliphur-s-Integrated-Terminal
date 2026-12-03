@@ -605,7 +605,13 @@ class TimerMixin:
         if ok is not None:
             ok = min(max(0.0, float(ok)), seconds)
             seconds = ok + (seconds - ok) * float(config.FOCUS_CHECK_PENALTY)
-        data_seconds = seconds if data_seconds is None or not self._pause_total else max(0.0, data_seconds)
+        if data_seconds is None or not self._pause_total:
+            data_seconds = seconds
+        elif ok is not None:
+            # 暂停过的专注若超时未确认，计入数据也受限且按惩罚折算，不能直接记入未截断的整段墙钟时间
+            data_seconds = min(max(0.0, float(data_seconds)), seconds + max(0.0, float(self._pause_total)))
+        else:
+            data_seconds = max(0.0, float(data_seconds))
         end = start + timedelta(seconds=data_seconds)
         minutes = self.contract.focus_minutes(start, seconds)   # 阻滞: 只减慢合约内的那部分时间
         # 有设备离线的那段记为空闲, 不计入学习时长; 建议休息时长照常按计入前的时长算

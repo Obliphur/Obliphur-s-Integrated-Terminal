@@ -678,7 +678,8 @@ class SettingsManager:
             if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 24 * 60 - 1):
                 return False, tr("{label}: 请按 HH:MM 填写 (00:00 ~ 23:59).", label=label)
             return True, ""
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or value != value or value in (float("inf"), float("-inf"))):
             return False, tr("{label}: 请填写数字.", label=label)
         x = value / spec["scale"]
         lo, hi = spec["min"], spec["max"]
@@ -709,6 +710,8 @@ class SettingsManager:
         try:
             x = float(str(text).strip())
         except (TypeError, ValueError):
+            return str(text).strip()
+        if x != x or x in (float("inf"), float("-inf")):
             return str(text).strip()
         return self._coerce(key, x * spec["scale"])
 

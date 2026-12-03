@@ -521,9 +521,10 @@ class Updater:
         ext = ".apk" if platform == "android" else ".zip"
         os.makedirs(cache_dir, exist_ok=True)
         dest = os.path.join(cache_dir, f"OIT-{platform}-{v}{ext}")
-        for f in os.listdir(cache_dir):                 # 旧版本的包删掉
+        prefix = f"OIT-{platform}-"
+        for f in os.listdir(cache_dir):                 # 只清理同一平台的旧包，避免多平台中继互相删除
             p = os.path.join(cache_dir, f)
-            if p != dest and os.path.isfile(p):
+            if p != dest and f.startswith(prefix) and os.path.isfile(p):
                 try:
                     os.remove(p)
                 except OSError:

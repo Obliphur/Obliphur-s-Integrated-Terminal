@@ -185,6 +185,7 @@ class StatusMixin:
                     continue
                 self.state["status"].pop(did, None)
                 self.state["ledgers"].pop(did, None)
+                self._offline.pop(did, None)
                 gone[did] = max(int(gone.get(did, 0)), int(now))
                 changed = True
             return changed
@@ -193,7 +194,9 @@ class StatusMixin:
     def track_offline(self):
         """每秒调用一次: 记下每台设备离线的时间段 (从最后一次有它的消息算起, 到重新有消息为止)."""
         now = _now_ms()
-        for d in self.device_states():
+        states = self.device_states()
+        active_ids = {d["id"] for d in states}
+        for d in states:
             iv = self._offline.setdefault(d["id"], [])
             if not d["online"]:
                 if not iv or iv[-1][1] is not None:
@@ -202,7 +205,12 @@ class StatusMixin:
                 iv[-1][1] = max(iv[-1][0], d["seen"])
         floor = now - 26 * 3600_000
         for k in list(self._offline):
-            self._offline[k] = [v for v in self._offline[k] if v[1] is None or v[1] > floor]
+            if k not in active_ids:
+                self._offline[k] = [v for v in self._offline[k] if v[1] is not None and v[1] > floor]
+                if not self._offline[k]:
+                    self._offline.pop(k, None)
+            else:
+                self._offline[k] = [v for v in self._offline[k] if v[1] is None or v[1] > floor]
 
 
     def add_self_off(self, a_ms: int, b_ms: int):

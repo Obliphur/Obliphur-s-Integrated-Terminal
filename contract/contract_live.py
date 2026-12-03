@@ -301,9 +301,12 @@ class LiveMixin:
         离线从合约开始, 以及 floor (本机这次打开程序的时刻: 本机关着时的事由其他设备判定) 之后才算."""
         if not self.active or not self.start_at:
             return None
-        off = spans if spans is not None else [(since, now) for _n, since in devices]
-        hit = self._cum(now, [(max(a, floor), b) for a, b in off])
-        if hit is None or not hit[1]:
+        end = self.end_at
+        cap = min(now, end) if end is not None else now
+        off = spans if spans is not None else [(since, cap) for _n, since in devices]
+        clamped = [(max(a, floor), min(b, cap)) for a, b in off if min(b, cap) > max(a, floor)]
+        hit = self._cum(cap, clamped)
+        if hit is None or not hit[1] or (end is not None and hit[0] > end):
             return None
         return (devices[0][0] if devices else "?"), hit[0]
 

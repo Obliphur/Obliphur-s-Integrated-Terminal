@@ -88,6 +88,10 @@ class PairMixin:
     def _add_peer(self, peer_id, info, addr, port, k, mother):
         with self.lock:
             self.state["gone"].pop(peer_id, None)       # 解除过又重新绑定
+            (self.state.get("wipe_out") or {}).pop(peer_id, None)
+            (self.state.get("unbinds") or {}).pop(peer_id, None)
+            (self.state.get("evict_out") or {}).pop(peer_id, None)
+            self._offline.pop(peer_id, None)
             self.state["peers"][peer_id] = {
                 "name": str(info.get("name") or "?"), "platform": str(info.get("platform") or "?"),
                 "addr": addr, "port": int(port), "key": k.hex(), "mother": mother,
@@ -177,6 +181,9 @@ class PairMixin:
             p = self.state["peers"].pop(peer_id, None)
             self.state["ledgers"].pop(peer_id, None)
             self.state["status"].pop(peer_id, None)
+            (self.state.get("unbinds") or {}).pop(peer_id, None)
+            (self.state.get("wipe_out") or {}).pop(peer_id, None)
+            self._offline.pop(peer_id, None)
             self.state["gone"][peer_id] = _now_ms()
         self._save()
         self.local.changed()

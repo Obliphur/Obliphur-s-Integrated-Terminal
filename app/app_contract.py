@@ -159,8 +159,20 @@ class ContractMixin:
                     self.comm.joint_ended(c.last.get("id"), c.last.get("result"), c.last.get("reward") or 0)
             except Exception as e:      # noqa: BLE001
                 self._log_window(f"ERROR    joint sync {type(e).__name__}: {e}")
-            if was is not None and seen is None and c.last:
-                toast.info(tr("合约已结束: {r}", r=tr(contract_page_results().get(c.last.get("result"), ""))))
+            if was is not None and seen is None:
+                rec = next((r for r in reversed(c.history) if r.get("id") == was[0]), None) or c.last
+                if rec:
+                    rec_terms = set(rec.get("orig") or []) | set(rec.get("terms") or [])
+                    kinds = [k for t, k in contract_mod.RECORD.items() if t in rec_terms]
+                    for k in list(self._recorders):
+                        if k not in kinds:
+                            kinds.append(k)
+                    if kinds:
+                        try:
+                            self._after_contract(str(rec.get("id") or was[0]), str(rec.get("owner") or ""), kinds)
+                        except Exception as e:      # noqa: BLE001
+                            self._log_window(f"ERROR    after_contract sync {type(e).__name__}: {e}")
+                    toast.info(tr("合约已结束: {r}", r=tr(contract_page_results().get(rec.get("result"), ""))))
             elif seen is not None and was is not None:
                 toast.info(tr("合约开始."))
         try:

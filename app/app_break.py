@@ -167,13 +167,15 @@ class BreakMixin:
             self._break_pre, self._break_cid, self._contract_rest_over = float(carry), tag, True
         self._supply_warned = set()
         self.auto_rest = 0                       # 一起用进这次休息, 结束休息时照常折算 (6.8)
-        if carry > 0 or bonus:
-            self._set_break_carry(0)
         self.countdown_seconds = total
         self._break_warned = False
         self.state = ON_BREAK
         self.break_start_wall = datetime.now().replace(microsecond=0)
         self.break_end_wall = self.break_start_wall + timedelta(seconds=total)
+        if carry > 0 or bonus:
+            self._set_break_carry(0)
+        else:
+            self._save_timer_state()
         if bonus:
             toast.info(tr("这次休息可以随时暂停,剩余时间不打折."),
                        timeout=8000)

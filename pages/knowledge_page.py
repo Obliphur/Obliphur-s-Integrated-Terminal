@@ -1,5 +1,6 @@
 """Desktop knowledge browser, reviewed editing/import and reusable citation dialog."""
 import json
+import os
 import queue
 import threading
 import time

@@ -690,13 +690,14 @@ class ContractMediaMixin:
 
     def rec_stop(self, cid: str):
         """别的设备 (或本机) 终止了录制 (MECHANICS 18.8): 停掉本机正在录的各路, 这个合约不再自动重开 (违反随合约同步)."""
-        cur = str(self.contract.live.get("id") or "")
-        if cid and cur and cid != cur:
+        raw_id = self.contract.live.get("id")
+        cur = str(raw_id or "")
+        if cid and cur and str(cid) != cur:
             return
         for kind in recorder.KINDS:
             if kind in self._recorders:
                 self._stop_recorder(kind)
-            self._rec_skip[kind] = (cur, "stopped")
+            self._rec_skip[kind] = (raw_id, "stopped")
 
     def _record_lines(self, terms) -> list:
         kinds = [contract_mod.RECORD[t] for t in terms if t in contract_mod.RECORD]

@@ -229,9 +229,11 @@ class LinkMixin:
         with self.lock:
             out = dict(self.state.get("evict_out") or {})
         for pid, e in out.items():
-            if now - int(e.get("since") or now) > GONE_KEEP_MS:
+            with self.lock:
+                repaired = pid in (self.state.get("peers") or {})
+            if repaired or now - int(e.get("since") or now) > GONE_KEEP_MS:
                 with self.lock:
-                    self.state["evict_out"].pop(pid, None)
+                    (self.state.get("evict_out") or {}).pop(pid, None)
                 self._save()
                 continue
             if time.time() - tries.get(pid, 0) < EVICT_RETRY:
@@ -240,7 +242,7 @@ class LinkMixin:
 
             def go(pid=pid, e=e):
                 st = self._send_unpair_to(e, 4.0)
-                if st in (200, 401):           # 送到了 / 它已经不认识本机 (重置过, 或者自己解除了)
+                if st in (200, 401, 403):      # 送到了 / 对方不认识旧密钥（已重置、解除或重新配对）
                     with self.lock:
                         (self.state.get("evict_out") or {}).pop(pid, None)
                     self._save()

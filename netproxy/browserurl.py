@@ -194,8 +194,14 @@ class _Uia:
                 return False
             if _foreground_hwnd() != hwnd or not same_address(self.value(element), expected):
                 return False
-            if self._fn(pat, 3, ctypes.c_wchar_p)(pat, target) != 0:
+            bstr = self.oleaut32.SysAllocString(target)
+            if not bstr:
                 return False
+            try:
+                if self._fn(pat, 3, ctypes.c_void_p)(pat, bstr) != 0:
+                    return False
+            finally:
+                self.oleaut32.SysFreeString(bstr)
             if not active() or not same_address(self.value(element), target):
                 return False
             user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]

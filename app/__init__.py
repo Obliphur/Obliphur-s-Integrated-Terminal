@@ -351,7 +351,6 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
             self.refresh_display()
             self.update_log_badge()
             self.update_settings_badge()
-            self._behavior_tick(initial=True)
         finally:
             with frozen(root):
                 cover.close()
@@ -359,11 +358,6 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self._start_midnight_timer()
         self._schedule_hourly()
         self._schedule_apply_check()
-        try:
-            self.prescripts.tick()
-        except Exception as e:
-            self._log_window(f"ERROR    prescript tick {type(e).__name__}: {e}")
-        self.prescript_job = self.root.after(1000, self._prescript_tick)
         self._net_tick()
         self.window_job = self.root.after(5000, self._schedule_window_guard)
         self.prestart_job = self.root.after(1000, self._prestart_tick)
@@ -416,6 +410,13 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self._recover_break()
         self._recover_focus()
         self._recover_sleep()
+        # 恢复完上次的休息 / 专注 / 睡眠后再跑行为模式与指令 tick，防止凌晨 4 点发休息或外出结算提前覆盖 timer_state.json
+        self._behavior_tick(initial=True)
+        try:
+            self.prescripts.tick()
+        except Exception as e:
+            self._log_window(f"ERROR    prescript tick {type(e).__name__}: {e}")
+        self.prescript_job = self.root.after(1000, self._prescript_tick)
         if not self.dm.username:
             # 第一次打开 (或者还没填过用户名的旧版本升级上来): 先填用户名, 再显示介绍窗口
             self.root.after(600, self._ask_username)

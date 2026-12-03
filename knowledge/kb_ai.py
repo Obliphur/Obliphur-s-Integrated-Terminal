@@ -83,8 +83,8 @@ _FIELD_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s*)?(?:\*\*)?(" + "|".join(sorted(_CARD_KEYS, key=len, reverse=True)) + r")(?:\*\*)?\s*[:：]\s*(.*)$",
     re.I,
 )
-_BLOCK_START_RE = re.compile(r"^\s*(?:={3,}|-{3,})\s*(?:CARD|PROPOSAL)\s*(?:={3,}|-{3,})\s*$", re.I)
-_BLOCK_END_RE = re.compile(r"^\s*(?:={3,}|-{3,})\s*END\s*(?:={3,}|-{3,})\s*$", re.I)
+_BLOCK_START_RE = re.compile(r"^\s*(?:={3,}|-{3,})\s*(?:CARD|PROPOSAL)\s*(?:={3,}|-{3,})\s*$", re.I | re.M)
+_BLOCK_END_RE = re.compile(r"^\s*(?:={3,}|-{3,})\s*END\s*(?:={3,}|-{3,})\s*$", re.I | re.M)
 _NONE_MARKER_RE = re.compile(r"(?:^|\n)\s*(?:={3,}|-{3,})\s*NONE\s*(?:={3,}|-{3,})\s*(?:$|\n)", re.I)
 
 
