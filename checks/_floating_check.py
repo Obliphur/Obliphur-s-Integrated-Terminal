@@ -88,8 +88,10 @@ def main():
         assert picker._closed is True
 
         picker2 = FloatingToolPicker(root, demo_tools, on_select=lambda t: picked.append(t.id))
-        picker2.close()
-        assert picker2._closed is True and picked == ["b"]
+        picker2._on_focus_out()
+        picker2._on_click(0)
+        picker2._check_focus_out()
+        assert picker2._closed is True and picked == ["b", "a"], "左键点击即使先触发 FocusOut 也必须能打开"
 
         saved_sizes = []
         dlg = FloatingSizeDialog(root, 480, 680, on_save=lambda w, h: saved_sizes.append((w, h)))

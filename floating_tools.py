@@ -348,7 +348,7 @@ def _clamp_size(width: int, height: int) -> tuple[int, int]:
 # ────────────────────────── 选择面板 / 悬浮窗 / 尺寸校准 ──────────────────────────
 
 class FloatingToolPicker:
-    """全局快捷键呼出的网页工具选择面板：鼠标或方向键选择，Enter 打开。"""
+    """全局快捷键呼出的网页工具选择面板：鼠标左键或方向键选择，左键 / Enter 打开。"""
 
     def __init__(
         self,
@@ -363,6 +363,8 @@ class FloatingToolPicker:
         self._on_closed = on_closed
         self._idx = 0
         self._closed = False
+        self._activating = False
+        self._focus_out_job = None
         self._rows: list[tuple[tk.Frame, tk.Label, tk.Label]] = []
 
         self.win = tk.Toplevel(root)
@@ -381,7 +383,7 @@ class FloatingToolPicker:
             font=config.font("body", bold=True),
         ).pack(side="left")
         tk.Label(
-            hdr, text=tr("↑↓ 选择 · Enter 打开 · Esc 关闭"),
+            hdr, text=tr("↑↓ 选择 · 左键 / Enter 打开 · Esc 关闭"),
             bg=COLORS["bg_card"], fg=COLORS["text_dim"], font=config.font("small"),
         ).pack(side="right")
 
@@ -404,7 +406,7 @@ class FloatingToolPicker:
             lbl_sub.pack(fill="x", pady=(2, 0))
             for w in (row, lbl_name, lbl_sub):
                 w.bind("<Enter>", lambda _e, i=idx: self._select(i))
-                w.bind("<Button-1>", lambda _e, i=idx: self._activate(i))
+                w.bind("<Button-1>", lambda _e, i=idx: self._on_click(i))
             self._rows.append((row, lbl_name, lbl_sub))
 
         self._render_selection()
@@ -463,13 +465,42 @@ class FloatingToolPicker:
             self._activate(self._idx)
         return "break"
 
+    def _on_click(self, idx: int):
+        self._activating = True
+        self._select(idx)
+        self._activate(idx)
+        return "break"
+
     def _on_focus_out(self, _event=None):
-        if self._closed:
+        if self._closed or self._activating:
+            return
+        if self._focus_out_job is not None:
+            try:
+                self.win.after_cancel(self._focus_out_job)
+            except tk.TclError:
+                pass
+            self._focus_out_job = None
+        try:
+            self._focus_out_job = self.win.after(150, self._check_focus_out)
+        except tk.TclError:
+            pass
+
+    def _check_focus_out(self):
+        self._focus_out_job = None
+        if self._closed or self._activating:
             return
         try:
             focused = self.win.focus_get()
             if focused is not None and focused.winfo_toplevel() is self.win:
                 return
+            # 鼠标指针仍在面板内且左键按下时，等待 <Button-1> 激活完成，避免被失焦提前关闭
+            px, py = self.win.winfo_pointerxy()
+            wx, wy = self.win.winfo_rootx(), self.win.winfo_rooty()
+            ww, wh = self.win.winfo_width(), self.win.winfo_height()
+            if wx <= px <= wx + ww and wy <= py <= wy + wh:
+                if IS_WINDOWS and (ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000):
+                    self._focus_out_job = self.win.after(80, self._check_focus_out)
+                    return
         except tk.TclError:
             pass
         self.close()
@@ -477,6 +508,7 @@ class FloatingToolPicker:
     def _activate(self, idx: int):
         if self._closed or not (0 <= idx < len(self._tools)):
             return
+        self._activating = True
         tool = self._tools[idx]
         self.close()
         self._on_select(tool)
@@ -485,6 +517,12 @@ class FloatingToolPicker:
         if self._closed:
             return
         self._closed = True
+        if self._focus_out_job is not None:
+            try:
+                self.win.after_cancel(self._focus_out_job)
+            except tk.TclError:
+                pass
+            self._focus_out_job = None
         try:
             self.win.destroy()
         except tk.TclError:
