@@ -4,6 +4,7 @@
 检查 / 开始 / 结束在 app/app_contract.py.
 """
 
+import hashlib
 import os
 import threading
 import time
@@ -78,14 +79,31 @@ class ContractMediaMixin:
         threading.Thread(target=run, daemon=True, name=f"merge-{cid}-{kind}").start()
 
     def _distribute_merged(self, cid: str, kind: str, path: str):
-        """合约主人: 把合并好的最终录像自动同步给所有在线的绑定设备 (不问)."""
+        """合约主人: 把合并好的最终录像自动同步给尚未收到该版本的在线绑定设备 (不问)."""
+        try:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 16), b""):
+                    h.update(chunk)
+            digest = h.hexdigest()
+        except OSError:
+            return
+        dist = getattr(self, "_distributed_merged", None)
+        if dist is None:
+            dist = {}
+            self._distributed_merged = dist
+        key = (cid, kind, digest)
+        sent_peers = dist.setdefault(key, set())
         for s in self.sync.device_states():
-            if not s.get("online") or s["id"] == self.sync.my_id:
+            pid = s["id"]
+            if not s.get("online") or pid == self.sync.my_id or pid in sent_peers:
                 continue
             try:
-                self.sync.send_file(s["id"], path, cid=cid, kind=kind, final=True)
+                r = self.sync.send_file(pid, path, cid=cid, kind=kind, final=True)
+                if r == "sent":
+                    sent_peers.add(pid)
             except Exception as e:      # noqa: BLE001
-                self._log_notice(f"RECORD share {cid}/{kind} to {s['id']} failed: {e}")
+                self._log_notice(f"RECORD share {cid}/{kind} to {pid} failed: {e}")
 
     def _send_segments(self, cid: str, owner: str, kinds, recs=None):
         """不是合约主人的设备: 把本机录的片段 (各路) 自动发给主人合并 (MECHANICS 18.8).
@@ -171,7 +189,7 @@ class ContractMediaMixin:
         if not online or not str(p.get("platform", "")).lower().startswith("win"):
             return False
         done = True
-        sent_paths = []
+        removed = 0
         for kind in recorder.KINDS:
             segs = [s for s in recorder.files_of(self.dm.data_dir, kind, cid) if not s.get("partial")]
             ok = 0
@@ -180,7 +198,12 @@ class ContractMediaMixin:
                     r = self.sync.send_file(owner, s["path"], cid=cid, kind=kind)
                     if r == "sent":
                         ok += 1
-                        sent_paths.append(s["path"])
+                        recorder._remove(s["path"])
+                        removed += 1
+                    elif r == "size":
+                        # 超过单文件上限的异常片段跳过，避免无限重发死循环
+                        ok += 1
+                        self._log_notice(f"RECORD skip oversized {cid}/{kind} {s['name']}")
                     else:
                         self._log_notice(f"RECORD send {cid}/{kind} {s['name']}: {r}")
                 except Exception as e:      # noqa: BLE001
@@ -189,11 +212,8 @@ class ContractMediaMixin:
                 done = False
             if segs:
                 self._log_notice(f"RECORD sent {ok}/{len(segs)} {kind} segments for {cid} to {owner}")
-        if done and sent_paths:
-            # 全部发给主人了: 本机的片段不用再留着 (主人合并后会把最终录像同步回来), 否则它们永远占着地方 (MECHANICS 18.8)
-            for p in sent_paths:
-                recorder._remove(p)
-            self._log_notice(f"RECORD removed {len(sent_paths)} sent segment(s) of {cid}")
+        if removed:
+            self._log_notice(f"RECORD removed {removed} sent segment(s) of {cid}")
         return done
 
     def recording_offered(self, peer_id: str, who: str, o: dict) -> str:
@@ -204,18 +224,47 @@ class ContractMediaMixin:
         if not cid or kind not in recorder.KINDS:
             return "bad-request"
         final = bool(o.get("final"))
+        sha = str(o.get("sha256") or "").lower()
+        size = int(o.get("size") or 0)
         d = recorder.work_dir(self.dm.data_dir, "recv") if final else recorder.incoming_dir(self.dm.data_dir, cid, kind)
         try:
             os.makedirs(d, exist_ok=True)
         except OSError:
             return "busy"
         dest = os.path.join(d, devsync.safe_name(o["name"]))
+        if not final and os.path.exists(dest) and size > 0:
+            try:
+                if os.path.getsize(dest) == size:
+                    return "already"
+            except OSError:
+                pass
+        if final and sha:
+            recv_hashes = getattr(self, "_recv_merged_hashes", None)
+            if recv_hashes is None:
+                recv_hashes = {}
+                self._recv_merged_hashes = recv_hashes
+            if recv_hashes.get((cid, kind)) == sha:
+                return "already"
         n = 1
         # 片段的文件名 (开始时刻 + 合约 id) 是唯一的: 同名的就是同一段 (对方重发), 直接覆盖, 不能合并两次
         while final and os.path.exists(dest):
             stem, ext = os.path.splitext(os.path.basename(o["name"]))
             dest = os.path.join(d, devsync.safe_name(f"{stem}-{n}{ext}"))
             n += 1
+
+        def _schedule_merge():
+            timers = getattr(self, "_merge_timers", None)
+            if timers is None:
+                timers = {}
+                self._merge_timers = timers
+            key = (cid, kind)
+            old = timers.pop(key, None)
+            if old is not None:
+                try:
+                    self.root.after_cancel(old)
+                except Exception:
+                    pass
+            timers[key] = self.root.after(4000, lambda: (timers.pop(key, None), self._merge_and_share(cid, kind)))
 
         def pull():
             try:
@@ -225,12 +274,16 @@ class ContractMediaMixin:
                 return
             if final:
                 recorder.merged_file(self.dm.data_dir, cid, kind, dest)
+                if sha:
+                    recv_hashes = getattr(self, "_recv_merged_hashes", None)
+                    if recv_hashes is not None:
+                        recv_hashes[(cid, kind)] = sha
                 self._log_notice(f"RECORD got merged {cid}/{kind} from {who}")
                 self.root.after(0, lambda: self._refresh_if_visible("settings"))
             else:
                 self._log_notice(f"RECORD recv {cid}/{kind} segment from {who}")
-                # 主人: 收到后重新合并 (稍等一下, 让同一批的几段都到了再合)
-                self.root.after(4000, lambda: self._merge_and_share(cid, kind))
+                # 主人: 收到后去抖重新合并 (同一批多段到达时只合一次)
+                self.root.after(0, _schedule_merge)
         threading.Thread(target=pull, daemon=True, name=f"rec-recv-{cid}").start()
         return ""
 

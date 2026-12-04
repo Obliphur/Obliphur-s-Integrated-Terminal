@@ -210,6 +210,8 @@ class RecordManager(private val app: OitApp) {
         }.apply { isDaemon = true }.start()
     }
 
+    private val recvMergedHashes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** 这个合约的各路片段全部发给主人了吗 (还在写 / 封装的、主人不在线 / 不是电脑时返回 false, 等下次). */
     private fun sendAll(sync: com.obliphur.oit.sync.SyncService, cid: String, owner: String): Boolean {
         // 现在没在录: 缓存里留下的 mp4 (熄屏 / 被系统停掉时没封装的) 先封装起来, 不再当成"还在写"一直等
@@ -219,23 +221,28 @@ class RecordManager(private val app: OitApp) {
         val online = sync.deviceStates().any { it.id == owner && it.online }
         if (!online || !p.optString("platform").lowercase().startsWith("win")) return false   // 主人必须是在线的电脑
         var all = true
-        val sentFiles = mutableListOf<File>()
+        var removed = 0
         for (kind in RecCrypto.KINDS) {
             val segs = RecCrypto.filesOf(dataDir, kind, cid).filter { !it.partial }
             var ok = 0
             for (s in segs) {
                 val r = runCatching { sync.sendFile(owner, s.file, cid, kind) }
                     .onFailure { core.logRecord("send $cid/$kind failed: ${it.message}") }.getOrNull()
-                if (r == "sent") { ok++; sentFiles.add(s.file) } else if (r != null) core.logRecord("send $cid/$kind ${s.name}: $r")
+                if (r == "sent") {
+                    ok++
+                    // 逐片确认送达后立即删除本机片段，避免部分失败导致已发片段反复重发
+                    if (s.file.delete()) removed++
+                } else if (r == "size") {
+                    ok++
+                    core.logRecord("skip oversized $cid/$kind ${s.name}")
+                } else if (r != null) {
+                    core.logRecord("send $cid/$kind ${s.name}: $r")
+                }
             }
             if (ok < segs.size) all = false
             if (segs.isNotEmpty()) core.logRecord("sent $ok/${segs.size} $kind segments for $cid to $owner")
         }
-        if (all && sentFiles.isNotEmpty()) {
-            // 全部发给主人了: 本机的片段不用再留着 (主人合并后会把最终录像同步回来), 否则它们永远占着地方 (MECHANICS 18.8)
-            sentFiles.forEach { it.delete() }
-            core.logRecord("removed ${sentFiles.size} sent segment(s) of $cid")
-        }
+        if (removed > 0) core.logRecord("removed $removed sent segment(s) of $cid")
         return all
     }
 
@@ -246,9 +253,13 @@ class RecordManager(private val app: OitApp) {
         val kind = if (o.optString("kind") == "camera") "camera" else "screen"
         if (cid.isEmpty()) return "bad-request"
         val finalRec = o.optBoolean("final")
+        val sha = o.optString("sha256").lowercase()
+        val size = o.optLong("size", 0L)
         val d = (if (finalRec) File(app.cacheDir, "recv") else RecCrypto.incomingDir(dataDir, cid, kind))
         if (!d.exists() && !d.mkdirs()) return "busy"
         var dest = File(d, com.obliphur.oit.sync.SyncCrypto.safeName(o.optString("name")))
+        if (!finalRec && dest.exists() && size > 0 && dest.length() == size) return "already"
+        if (finalRec && sha.isNotEmpty() && recvMergedHashes["$cid/$kind"] == sha) return "already"
         var n = 1
         // 片段的文件名 (开始时刻 + 合约 id) 是唯一的: 同名的就是同一段 (对方重发), 直接覆盖, 不能合并两次
         while (finalRec && dest.exists()) {
@@ -261,8 +272,13 @@ class RecordManager(private val app: OitApp) {
             runCatching { sync.fetchFile(peerId, o, dest) }
                 .onFailure { core.logRecord("recv $cid/$kind failed: ${it.message}") }
                 .onSuccess {
-                    if (finalRec) { RecCrypto.storeMerged(dataDir, cid, kind, dest); core.logRecord("got merged $cid/$kind from $who") }
-                    else core.logRecord("recv $cid/$kind segment from $who (kept; merge on a PC)")
+                    if (finalRec) {
+                        RecCrypto.storeMerged(dataDir, cid, kind, dest)
+                        if (sha.isNotEmpty()) recvMergedHashes["$cid/$kind"] = sha
+                        core.logRecord("got merged $cid/$kind from $who")
+                    } else {
+                        core.logRecord("recv $cid/$kind segment from $who (kept; merge on a PC)")
+                    }
                     core.changed()
                 }
         }.apply { isDaemon = true }.start()

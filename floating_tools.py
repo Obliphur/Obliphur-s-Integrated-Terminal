@@ -10,6 +10,7 @@ import time
 import tkinter as tk
 from dataclasses import dataclass
 from typing import Callable
+from urllib.parse import urlsplit
 
 import config
 from config import COLORS
@@ -27,6 +28,7 @@ class FloatingTool:
     name: str
     url: str
     desc: str = ""
+    extra_domains: tuple[str, ...] = ()
 
 
 FLOATING_TOOLS: list[FloatingTool] = [
@@ -37,6 +39,20 @@ FLOATING_TOOLS: list[FloatingTool] = [
         desc="在线中文标点修正与错别字检查",
     ),
 ]
+
+
+def floating_tool_domains(tools: list[FloatingTool] | None = None) -> set[str]:
+    """提取悬浮窗工具列表中的所有域名（供网络代理白名单放行）。"""
+    domains: set[str] = set()
+    for tool in (FLOATING_TOOLS if tools is None else tools):
+        host = (urlsplit(str(tool.url or "")).hostname or "").strip().lower().strip(".")
+        if host:
+            domains.add(host)
+        for extra in getattr(tool, "extra_domains", ()) or ():
+            eh = str(extra or "").strip().lower().strip(".")
+            if eh:
+                domains.add(eh)
+    return domains
 
 
 # ────────────────────────── 快捷键解析与边沿检测 ──────────────────────────
@@ -279,8 +295,12 @@ class GlobalHotkeyWatcher:
 def _top_hwnd(win: tk.Misc) -> int:
     try:
         hwnd = int(win.winfo_id())
-        if IS_WINDOWS:
-            parent = ctypes.windll.user32.GetParent(hwnd)
+        if IS_WINDOWS and hwnd:
+            user32 = ctypes.windll.user32
+            root_hwnd = user32.GetAncestor(hwnd, 2)  # GA_ROOT = 2
+            if root_hwnd:
+                return int(root_hwnd)
+            parent = user32.GetParent(hwnd)
             if parent:
                 return int(parent)
         return hwnd
@@ -322,21 +342,52 @@ def style_close_only_resizable(win: tk.Toplevel):
 
 
 def bring_to_front(win: tk.Toplevel):
-    """将窗口提到最前并聚焦。"""
+    """将窗口提到最前并聚焦（绕过 Windows 前台窗口锁）。"""
     try:
         win.deiconify()
+        win.update_idletasks()
         win.attributes("-topmost", True)
         win.lift()
-        win.focus_force()
     except tk.TclError:
         return
     if IS_WINDOWS:
         try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
             hwnd = _top_hwnd(win)
             if hwnd:
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
+                SW_SHOW = 5
+                HWND_TOPMOST = -1
+                SWP_NOSIZE = 0x0001
+                SWP_NOMOVE = 0x0002
+                SWP_SHOWWINDOW = 0x0040
+                user32.ShowWindow(hwnd, SW_SHOW)
+                fg_hwnd = user32.GetForegroundWindow()
+                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+                cur_tid = kernel32.GetCurrentThreadId()
+                attached = False
+                if fg_tid and cur_tid and fg_tid != cur_tid:
+                    attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    ok = user32.SetForegroundWindow(hwnd)
+                    if not ok:
+                        user32.SetWindowPos(
+                            hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                        )
+                        user32.SetForegroundWindow(hwnd)
+                    user32.SetActiveWindow(hwnd)
+                    user32.SetFocus(hwnd)
+                finally:
+                    if attached:
+                        user32.AttachThreadInput(cur_tid, fg_tid, False)
         except Exception:
             pass
+    try:
+        win.focus_force()
+    except tk.TclError:
+        pass
 
 
 def _clamp_size(width: int, height: int) -> tuple[int, int]:
@@ -364,6 +415,7 @@ class FloatingToolPicker:
         self._idx = 0
         self._closed = False
         self._activating = False
+        self._opened_at = time.monotonic()
         self._focus_out_job = None
         self._rows: list[tuple[tk.Frame, tk.Label, tk.Label]] = []
 
@@ -429,6 +481,10 @@ class FloatingToolPicker:
         self.win.protocol("WM_DELETE_WINDOW", self.close)
 
         bring_to_front(self.win)
+        try:
+            self.win.after(25, lambda: (not self._closed) and self.win.winfo_exists() and self.win.focus_force())
+        except tk.TclError:
+            pass
 
     def _select(self, idx: int):
         if not self._tools:
@@ -473,6 +529,9 @@ class FloatingToolPicker:
 
     def _on_focus_out(self, _event=None):
         if self._closed or self._activating:
+            return
+        # 刚打开 180ms 内可能因 Win32 焦点切换产生瞬态 FocusOut，忽略以免闪退
+        if time.monotonic() - self._opened_at < 0.18:
             return
         if self._focus_out_job is not None:
             try:

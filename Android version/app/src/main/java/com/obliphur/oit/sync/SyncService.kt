@@ -616,7 +616,7 @@ class SyncService(
         val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val now = System.currentTimeMillis()
         fileOffers.entries.removeAll { it.value.expires < now }
-        fileOffers[token] = FileOffer(name, n, open, SyncCrypto.fileKey(k), nonce, now + OFFER_TTL_MS, voice.isNotEmpty())
+        fileOffers[token] = FileOffer(name, n, open, SyncCrypto.fileKey(k), nonce, now + OFFER_TTL_MS, voice.isNotEmpty() || cid.isNotEmpty())
         val send = JSONObject().put("name", name).put("size", n)
             .put("sha256", SyncCrypto.hex(md.digest())).put("token", token).put("nonce", SyncCrypto.hex(nonce))
         if (cid.isNotEmpty()) {
@@ -629,9 +629,19 @@ class SyncService(
         if (st == 404) return "old"
         if (st == 401) throw IllegalStateException("unpaired")
         if (st != 200) throw IllegalStateException(reply.optString("error", "HTTP $st"))
-        if (voice.isNotEmpty() && reply.optBoolean("ok")) {
-            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(35)
-            while (!dead && System.nanoTime() < end && fileOffers.containsKey(token) && peers().containsKey(peerId)) Thread.sleep(100)
+        if (!reply.optBoolean("ok") && reply.optString("why") == "already") {
+            fileOffers.remove(token)
+            return "sent"
+        }
+        if ((voice.isNotEmpty() || cid.isNotEmpty()) && reply.optBoolean("ok")) {
+            val waitSec = if (cid.isNotEmpty()) 90L else 35L
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(waitSec)
+            var got = false
+            while (!dead && System.nanoTime() < end && peers().containsKey(peerId)) {
+                if (!fileOffers.containsKey(token)) { got = true; break }
+                Thread.sleep(100)
+            }
+            if (cid.isNotEmpty() && !got) return "timeout"
         }
         return if (reply.optBoolean("ok")) "sent" else reply.optString("why", "declined")
     }

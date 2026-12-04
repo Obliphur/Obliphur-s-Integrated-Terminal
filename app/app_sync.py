@@ -163,6 +163,11 @@ class SyncMixin:
                 self.break_start_wall = None
                 self.reset_to_idle()
         except (KeyError, TypeError, ValueError):
+            if self.state == ON_BREAK and (self.break_end_wall is None or datetime.now() >= self.break_end_wall):
+                self.reset_to_idle()
+                self.refresh_display()
+            elif self.state in (RUNNING, ON_BREAK):
+                self.schedule_update()
             return
         self.timer_owner = owner
         self._save_timer_state()

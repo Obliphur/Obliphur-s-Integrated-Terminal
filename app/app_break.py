@@ -287,6 +287,8 @@ class BreakMixin:
                 self.contract_violation(tr("提前结束了休息"), tid)
             if night:
                 self._sleep_notice()
+            if getattr(self, "sync", None) is not None and self.sync.peers():
+                self.sync.sync_now()
 
     def _record_break_end(self):
         """一段休息结束 (自然结束 / 暂停 / 关闭程序): 记入专注计时统计."""

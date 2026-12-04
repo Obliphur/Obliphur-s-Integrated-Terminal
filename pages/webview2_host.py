@@ -586,11 +586,13 @@ class LocalWebServer:
         get_state: Callable[[], dict],
         handle_action: Callable[[dict], dict],
         thread_name: str = "oit-web",
+        extra_get: Callable[[str], tuple[int, bytes, str] | None] | None = None,
     ):
         self._html_provider = html_provider
         self._get_state = get_state
         self._handle_action = handle_action
         self._thread_name = thread_name
+        self._extra_get = extra_get
         self.token = secrets.token_urlsafe(16)
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -662,6 +664,15 @@ class LocalWebServer:
                 if path == "/api/events":
                     self._handle_sse()
                     return
+                if srv_ref._extra_get is not None:
+                    try:
+                        extra = srv_ref._extra_get(path)
+                        if extra is not None:
+                            code, data, ctype = extra
+                            self._send_bytes(code, data, ctype, cache="public, max-age=3600")
+                            return
+                    except Exception:
+                        pass
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
             def do_POST(self):

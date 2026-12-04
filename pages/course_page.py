@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import queue
 import threading
@@ -13,6 +14,7 @@ from tkinter import ttk
 import ai_assist
 import config
 import music_midi_input
+import music_piano_samples
 from config import COLORS
 from course import (
     ALL_UNITS,
@@ -160,12 +162,23 @@ class CoursePage(tk.Frame):
 
     # ---- WebView2 宿主 ----
 
+    def _serve_extra_get(self, path: str):
+        if path.startswith("/piano/") and path.endswith(".mp3"):
+            stem = path[len("/piano/"):-4]
+            if stem.isdigit():
+                sp = music_piano_samples.sample_path(int(stem))
+                if sp:
+                    with open(sp, "rb") as f:
+                        return 200, f.read(), "audio/mpeg"
+        return None
+
     def _build_webview(self):
         self._web_server = LocalWebServer(
             html_provider=lambda tok: _COURSE_HTML.replace("__TOKEN__", json.dumps(tok)),
             get_state=lambda: self._call_on_ui(self._build_web_state),
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-course-web",
+            extra_get=self._serve_extra_get,
         )
         self._schedule_ui_poll()
         self._wv_host = WebView2Host(
@@ -473,6 +486,7 @@ class CoursePage(tk.Frame):
             "eng_snapshot": eng_snap,
             "has_ai": self._ai_profile() is not None,
             "coread_ready": self._coread_service() is not None,
+            "piano_samples": music_piano_samples.piano_samples_status(),
             "midi": {
                 "connected": self._midi_input is not None,
                 "active_key": self._midi_active_key,
@@ -534,6 +548,16 @@ class CoursePage(tk.Frame):
             self._open_midi(str(body.get("device_key") or ""))
             return {"ok": True}
 
+        if atype == "piano_samples_status":
+            return {"ok": True, "status": music_piano_samples.piano_samples_status()}
+
+        if atype == "install_piano_samples":
+            def _on_dl_update(_st):
+                if self._web_server is not None and not self._destroyed:
+                    self._web_server.notify("update")
+            started = music_piano_samples.install_piano_samples(on_update=_on_dl_update)
+            return {"ok": True, "started": started, "status": music_piano_samples.piano_samples_status()}
+
         if atype == "clear_weak_item":
             course = str(body.get("course") or "music")
             self.store.clear_weak_item(str(body.get("id") or ""), course=course)
@@ -544,6 +568,14 @@ class CoursePage(tk.Frame):
             weak = self.store.due_weak_items("theory", limit=3)
             sess = generate_music_theory_session(unit_id, weak_items=weak)
             return {"ok": True, "session": sess}
+
+        if atype == "reroll_theory_phase":
+            unit_id = str(body.get("unit_id") or "0.1")
+            phase = str(body.get("phase") or "drills")
+            weak = self.store.due_weak_items("theory", limit=3) if phase == "drills" else []
+            sess = generate_music_theory_session(unit_id, weak_items=weak)
+            items = sess.get("quiz" if phase == "quiz" else "drills") or []
+            return {"ok": True, "items": items, "seed": sess.get("seed")}
 
         if atype == "grade_rhythm_tap":
             res = grade_rhythm_tap(
@@ -920,6 +952,23 @@ class CoursePage(tk.Frame):
 
         # ---- 英语素养动作 ----
 
+        if atype == "eng_speak":
+            from course.english_tts import synthesize_english_wav
+            text = str(body.get("text") or "").strip()
+            lang = str(body.get("lang") or "en-US")
+            rate = float(body.get("rate") or 1.0)
+            if not text:
+                return {"ok": False, "error": "empty text"}
+            try:
+                wav_bytes = synthesize_english_wav(text, lang=lang, rate=rate)
+                return {
+                    "ok": True,
+                    "audio_b64": base64.b64encode(wav_bytes).decode("ascii"),
+                    "mime": "audio/wav",
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         if atype == "eng_start_placement":
             return {"ok": True, "session": generate_placement_test()}
 
@@ -945,7 +994,10 @@ class CoursePage(tk.Frame):
             answers = dict(body.get("answers") or {})
             unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
             mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
+            do_record = body.get("record", True)
             res = grade_english_drill_session(session_obj, answers)
+            if not do_record:
+                return {"ok": True, "result": res, "session": None}
             for wk in res.get("weak_items") or []:
                 self.store.record_weak_item(
                     "drill", unit_id, wk.get("kind", "choice"), wk.get("prompt", ""), wk.get("target") or "",

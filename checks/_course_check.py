@@ -616,6 +616,29 @@ def main():
                 rows_after = {r[0]: r for r in c_comm.condition_state()}
                 assert rows_after["X"][4] is True and "已通过 3/3 门" in rows_after["X"][2]
 
+            # 英语 SAPI TTS、真钢琴采样状态、自动生成标记与前端乐理/循环/自动播放检查
+            from course.english_tts import synthesize_english_wav
+            wav_data = synthesize_english_wav("Practice makes perfect.", "en-US", 1.0)
+            assert wav_data[:4] == b"RIFF" and len(wav_data) > 1000, "英语 TTS 必须生成有效 WAV 音频"
+
+            import music_piano_samples
+            ps_st = music_piano_samples.piano_samples_status()
+            assert ps_st["total"] == len(music_piano_samples.SAMPLE_NOTES) and ps_st["total"] >= 20
+
+            th_dyn = generate_music_theory_session("0.1")
+            assert set(th_dyn.get("auto_generated_phases") or []) == {"drills", "quiz"}
+            perf_dyn = generate_music_performance_session("0.1")
+            assert any(ex.get("kind") == "sight_reading" and ex.get("auto_generated") for ex in perf_dyn["exercises"])
+            eng_dyn = generate_english_drill_session("0.1")
+            assert eng_dyn.get("auto_generated") is True
+
+            for marker in (
+                "itemMissed", "scheduleTheoryAutoPlay", "reroll_theory_phase",
+                "btnToggleTheoryLoop", "btnTogglePerfLoop", "btnEngDrillLoop",
+                "pianoNoteOn", "pianoNoteOff", "eng_speak",
+            ):
+                assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
+
             page.hide()
             page.destroy()
         finally:

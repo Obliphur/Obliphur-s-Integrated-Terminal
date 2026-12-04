@@ -248,7 +248,21 @@ class ContractMixin:
     def contract_block(self) -> str:
         """休息 / 联网 / 外出中不能开始合约: 返回提示 (没有限制时 "")."""
         if self.state == ON_BREAK:
-            return tr("请先结束休息再开始合约")
+            # 自愈: 若休息已过期或缺少结束时间，自动结束休息而非异常拦住合约开始
+            if self.break_end_wall is None or datetime.now() >= self.break_end_wall:
+                try:
+                    self._record_break_end()
+                except Exception:
+                    pass
+                self._bonus_break_active = False
+                self._contract_break_active = False
+                self._break_pre, self._break_cid = 0.0, None
+                self.reset_to_idle()
+                self.refresh_display()
+                if getattr(self, "sync", None) is not None and self.sync.peers():
+                    self.sync.sync_now()
+            else:
+                return tr("请先结束休息再开始合约")
         if getattr(self, "behavior", None) is not None and self.behavior.active() is not None:
             return tr("请先结束外出再开始合约")
         if getattr(self, "net", None) is not None and self.net.mode == "online":

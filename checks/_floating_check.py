@@ -26,8 +26,14 @@ from settings_manager import SETTINGS_PAGES, SettingsManager
 
 
 def main():
-    # 1. 工具注册表检查
+    # 1. 工具注册表检查与白名单域名提取
     assert any(t.url == "https://zh.punctuator.org/" for t in FLOATING_TOOLS), "zh.punctuator.org 未注册"
+    domains = floating_tools.floating_tool_domains()
+    assert "zh.punctuator.org" in domains, f"悬浮窗域名未提取: {domains}"
+    extra_domains = floating_tools.floating_tool_domains([
+        FloatingTool(id="t", name="T", url="https://App.Example.com/path", extra_domains=("cdn.example.com",)),
+    ])
+    assert extra_domains == {"app.example.com", "cdn.example.com"}
 
     # 2. 快捷键解析与规范化
     assert normalize_hotkey("ctrl+x+c") == "Ctrl+X+C"

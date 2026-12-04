@@ -380,12 +380,16 @@ class TimerMixin:
 
     def _resume_break(self, live: dict, end: datetime, left: int):
         """照着计时器状态 (同步来的 / 关闭前存下的) 进入休息, 还剩 left 秒."""
+        if left <= 0:
+            self.reset_to_idle()
+            return
+        break_start = datetime.fromisoformat(live["break_start"])
         # 从专注进休息: 提前启动的程序马上放出来, 选过的留给休息中直接开始专注时接着用 (MECHANICS 20)
         if self.prestart.active:
             self._stop_prestart(park=True)
         self.state = ON_BREAK
         self.start_wall = None
-        self.break_start_wall = datetime.fromisoformat(live["break_start"])
+        self.break_start_wall = break_start
         self.break_end_wall = end
         self.countdown_seconds = left
         self._bonus_break_active = bool(live.get("bonus"))
@@ -933,6 +937,8 @@ class TimerMixin:
                 toast.success(tr("休息结束,可以开始下一轮了!"))
                 self.reset_to_idle()
                 self._arm_idle_nudge()
+                if getattr(self, "sync", None) is not None and self.sync.peers():
+                    self.sync.sync_now()
         else:
             self.cancel_update()
 

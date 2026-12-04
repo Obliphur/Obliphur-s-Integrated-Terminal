@@ -150,7 +150,7 @@ class TransferMixin:
         now = time.time()
         with self.lock:
             self.offers = {t: v for t, v in self.offers.items() if v[1] > now}
-            self.offers[token] = (path, now + OFFER_TTL, (file_key(k), nonce), voice)
+            self.offers[token] = (path, now + OFFER_TTL, (file_key(k), nonce), bool(voice or cid))
         offer = {"name": os.path.basename(path), "size": size, "sha256": h.hexdigest(),
                  "token": token, "nonce": nonce.hex()}
         if cid:
@@ -168,15 +168,24 @@ class TransferMixin:
             raise RuntimeError("unpaired")
         if st != 200:
             raise RuntimeError(reply.get("error") or f"HTTP {st}")
-        if voice and reply.get("ok"):
-            end = time.monotonic() + 35
+        if not reply.get("ok") and reply.get("why") == "already":
+            with self.lock:
+                self.offers.pop(token, None)
+            return "sent"
+        if (voice or cid) and reply.get("ok"):
+            wait_sec = 90 if cid else 35
+            end = time.monotonic() + wait_sec
+            got = False
             while time.monotonic() < end:
                 with self.lock:
                     if token not in self.offers:
+                        got = True
                         break
                 if self.dead or peer_id not in self.peers():
                     break
                 time.sleep(.1)
+            if cid and not got:
+                return "timeout"
         return "sent" if reply.get("ok") else str(reply.get("why") or "declined")
 
 

@@ -763,6 +763,7 @@ class ContractPage(tk.Frame):
             cfg(self.lbl_block, text=why, fg=P["text"] if inv else P["dim"])
             show_pack(self.lbl_block, side="top", anchor="e", pady=(0, 2), before=btn)
         else:
+            cfg(self.lbl_block, text="")
             hide_pack(self.lbl_block)
         off = bool(why) and not self._joint_pick and not inv
         if getattr(self, "_start_off", None) != off:

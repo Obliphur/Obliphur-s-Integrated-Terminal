@@ -1714,7 +1714,9 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
 
     /** 休息 / 联网 / 外出中不能开始合约: 返回提示 (没有限制时 ""). */
     fun contractBlock(): String {
-        if (timer.state == TState.ON_BREAK) return tr("请先结束休息再开始合约")
+        if (timer.state == TState.ON_BREAK && !timer.clearExpiredBreakIfNeeded()) {
+            return tr("请先结束休息再开始合约")
+        }
         if (behavior.active() != null) return tr("请先结束外出再开始合约")
         if (net.mode == "online") return tr("请先结束联网再开始合约")
         return ""

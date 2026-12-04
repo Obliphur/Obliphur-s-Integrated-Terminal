@@ -6377,7 +6377,7 @@ class Comm(
         return when {
             j.state == "wait" -> head + " · " + tr("等 {name} 回复", "name" to aiName())
             j.state == "invite" -> head + " · " + tr("{name} 邀请你一起行动", "name" to aiName())
-            j.state == "yes" -> head + " · " + tr("{name} 已接受, 到点后在合约页开始行动", "name" to aiName())
+            j.state == "yes" -> if (contractFn()) "" else head + " · " + tr("{name} 已接受, 到点后在合约页开始行动", "name" to aiName())
             j.state == "no" || j.state == "missed" -> if (late) "" else head + " · " + if (j.state == "no") tr("{name} 拒绝了", "name" to aiName()) else tr("已错过")
             j.state == "run" -> head + " · " + tr("进行中")
             j.state == "rest" && jointRestLeft(j) > 0 -> {

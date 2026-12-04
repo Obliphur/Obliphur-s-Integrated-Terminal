@@ -1106,6 +1106,11 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
             }
             "break" -> {
                 val end = parseIso(l.optString("break_end")) ?: return
+                val bs = parseIso(l.optString("break_start")) ?: run {
+                    breakStartWall = null
+                    resetToIdle()
+                    return
+                }
                 val left = secondsBetween(now, end)
                 if (left <= 0) {
                     breakStartWall = null
@@ -1114,7 +1119,7 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
                     state = TState.ON_BREAK
                     breakWarnShown = false
                     startWall = null
-                    breakStartWall = parseIso(l.optString("break_start"))
+                    breakStartWall = bs
                     breakEndWall = end
                     breakEndMono = mono() + left
                     bonusBreakActive = l.optBoolean("bonus")
@@ -1132,6 +1137,18 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
         owner = newOwner
         saveState()
         core.changed()
+    }
+
+    /** 若处于 ON_BREAK 但休息已过期或缺少结束时间，则自愈回到 IDLE 并返回 true。 */
+    fun clearExpiredBreakIfNeeded(): Boolean {
+        if (state != TState.ON_BREAK) return false
+        val be = breakEndWall
+        if (be != null && LocalDateTime.now().isBefore(be)) return false
+        breakStartWall = null
+        resetToIdle()
+        saveState()
+        core.changed()
+        return true
     }
 
     /** 重置: 进行中的专注不记录. */

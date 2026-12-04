@@ -233,6 +233,7 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         self.net = NetGuard(self.dm.data_dir)
         self.net.on_tamper = self._on_net_tamper
         self.net.proxy.rules.preset_keys = self._preset_rule_keys
+        self.net.proxy.rules.floating_hosts = floating_tools.floating_tool_domains()
         self.net.quota_factor = self.behavior.quota_factor
         self.net.cooldown_factor = self.behavior.cooldown_factor
         # 设备同步 (MECHANICS 15): 其他设备的账并进额度和统计

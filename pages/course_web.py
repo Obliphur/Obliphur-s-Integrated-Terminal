@@ -193,6 +193,7 @@ _COURSE_HTML = r"""<!DOCTYPE html>
       <span id="midiStatusText">MIDI 未连接</span>
       <select class="select" id="midiSelect"></select>
       <button class="btn" id="btnMidiReconnect">重连</button>
+      <button class="btn" id="btnPianoSamples" title="下载真钢琴采样音源">🎹 钢琴音源</button>
     </div>
     <div class="midi-bar" id="litBookBar" style="display:none">
       <span class="pill pill-accent" id="litActiveBookPill">📖 自由阅读</span>
@@ -235,6 +236,9 @@ let workspace = null; // null | {mode:'theory'|'performance', ...}
 let activeMidiKeys = new Set();
 let flashKeys = new Map(); // midi -> 'ok'|'err'
 let audioCtx = null;
+const pianoSampleCache = new Map();    // midi -> AudioBuffer
+const pianoSampleLoading = new Map();  // midi -> Promise<AudioBuffer|null>
+const activeVoices = new Map();        // midi -> {stop: fn}
 
 const $ = (id) => document.getElementById(id);
 const WHITE_NOTES = [48,50,52,53,55,57,59, 60,62,64,65,67,69,71, 72,74,76,77,79];
@@ -251,19 +255,164 @@ function ensureAudio() {
   if (audioCtx.state === 'suspended') audioCtx.resume();
   return audioCtx;
 }
-function playTone(midi, durSec = 0.45, delaySec = 0) {
+
+function nearestSampleMidi(midi) {
+  const ps = state && state.piano_samples;
+  const avail = (ps && Array.isArray(ps.sample_midis) && ps.sample_midis.length) ? ps.sample_midis : [];
+  if (!avail.length) return null;
+  let best = avail[0];
+  let bestDiff = Math.abs(midi - best);
+  for (let i = 1; i < avail.length; i++) {
+    const d = Math.abs(midi - avail[i]);
+    if (d < bestDiff) { best = avail[i]; bestDiff = d; }
+  }
+  return best;
+}
+
+function loadPianoSample(sampleMidi) {
+  if (pianoSampleCache.has(sampleMidi)) return Promise.resolve(pianoSampleCache.get(sampleMidi));
+  if (pianoSampleLoading.has(sampleMidi)) return pianoSampleLoading.get(sampleMidi);
+  const p = fetch('/piano/' + sampleMidi + '.mp3?token=' + encodeURIComponent(TOKEN))
+    .then(r => { if (!r.ok) throw new Error('missing'); return r.arrayBuffer(); })
+    .then(buf => ensureAudio().decodeAudioData(buf))
+    .then(audioBuf => { pianoSampleCache.set(sampleMidi, audioBuf); return audioBuf; })
+    .catch(() => null)
+    .finally(() => pianoSampleLoading.delete(sampleMidi));
+  pianoSampleLoading.set(sampleMidi, p);
+  return p;
+}
+
+function preloadPianoSamples() {
+  const ps = state && state.piano_samples;
+  if (!ps || !ps.sample_midis || !ps.sample_midis.length) return;
+  ps.sample_midis.forEach(m => {
+    if (m >= 45 && m <= 84 && !pianoSampleCache.has(m)) loadPianoSample(m);
+  });
+}
+
+function _playSynthPiano(midi, startTime, durSec, vel) {
+  const ctx = ensureAudio();
+  const freq = 440 * Math.pow(2, (midi - 69) / 12);
+  const master = ctx.createGain();
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(Math.min(11000, freq * (4.5 + vel * 5.0)), startTime);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 1.8), startTime + Math.max(0.4, durSec || 1.2));
+  filter.Q.value = 0.8;
+
+  const amp = 0.28 * Math.max(0.18, Math.min(1.0, vel));
+  master.gain.setValueAtTime(0.0001, startTime);
+  master.gain.linearRampToValueAtTime(amp, startTime + 0.006);
+  const tail = durSec > 0 ? Math.max(0.22, durSec) : 2.6;
+  master.gain.exponentialRampToValueAtTime(0.0008, startTime + tail);
+
+  filter.connect(master);
+  master.connect(ctx.destination);
+
+  // 多泛音钢琴弦组 + 微失谐泛音，比单三角波更接近真实钢琴音色
+  const partials = [
+    {ratio: 1, type: 'triangle', gain: 1.0, detune: 0},
+    {ratio: 2, type: 'sine', gain: 0.45, detune: 1.2},
+    {ratio: 3, type: 'sine', gain: 0.22, detune: -1.5},
+    {ratio: 4, type: 'sine', gain: 0.11, detune: 2.0},
+    {ratio: 5, type: 'sine', gain: 0.05, detune: -2.0},
+  ];
+  const oscs = [];
+  partials.forEach(p => {
+    if (freq * p.ratio > 14000) return;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = p.type;
+    osc.frequency.setValueAtTime(freq * p.ratio, startTime);
+    osc.detune.setValueAtTime(p.detune, startTime);
+    g.gain.setValueAtTime(p.gain, startTime);
+    osc.connect(g);
+    g.connect(filter);
+    osc.start(startTime);
+    osc.stop(startTime + tail + 0.05);
+    oscs.push(osc);
+  });
+  return {
+    stop(releaseTime) {
+      try {
+        const t = Math.max(ctx.currentTime, releaseTime || ctx.currentTime);
+        master.gain.cancelScheduledValues(t);
+        master.gain.setValueAtTime(Math.max(0.0008, master.gain.value || amp * 0.4), t);
+        master.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+        oscs.forEach(o => { try { o.stop(t + 0.25); } catch (_) {} });
+      } catch (_) {}
+    }
+  };
+}
+
+function _playSamplePiano(midi, sampleBuf, sampleMidi, startTime, durSec, vel) {
+  const ctx = ensureAudio();
+  const src = ctx.createBufferSource();
+  src.buffer = sampleBuf;
+  src.playbackRate.setValueAtTime(Math.pow(2, (midi - sampleMidi) / 12), startTime);
+  const gain = ctx.createGain();
+  const amp = 0.85 * Math.max(0.18, Math.min(1.0, vel));
+  gain.gain.setValueAtTime(amp, startTime);
+  if (durSec > 0) {
+    gain.gain.setValueAtTime(amp, startTime + Math.max(0.08, durSec * 0.85));
+    gain.gain.exponentialRampToValueAtTime(0.0008, startTime + Math.max(0.18, durSec + 0.22));
+  }
+  src.connect(gain);
+  gain.connect(ctx.destination);
+  src.start(startTime);
+  if (durSec > 0) src.stop(startTime + Math.max(0.22, durSec + 0.26));
+  return {
+    stop(releaseTime) {
+      try {
+        const t = Math.max(ctx.currentTime, releaseTime || ctx.currentTime);
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setValueAtTime(Math.max(0.0008, gain.gain.value || amp), t);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+        src.stop(t + 0.25);
+      } catch (_) {}
+    }
+  };
+}
+
+function pianoNoteOn(midi, velocity = 0.8) {
+  try {
+    pianoNoteOff(midi);
+    const ctx = ensureAudio();
+    const t0 = ctx.currentTime;
+    const vel = Math.max(0.15, Math.min(1.0, velocity > 1 ? velocity / 127 : velocity));
+    const sm = nearestSampleMidi(midi);
+    if (sm !== null && pianoSampleCache.has(sm)) {
+      const voice = _playSamplePiano(midi, pianoSampleCache.get(sm), sm, t0, 0, vel);
+      activeVoices.set(midi, voice);
+      return;
+    }
+    if (sm !== null) loadPianoSample(sm);
+    const voice = _playSynthPiano(midi, t0, 0, vel);
+    activeVoices.set(midi, voice);
+  } catch (_) {}
+}
+
+function pianoNoteOff(midi) {
+  const voice = activeVoices.get(midi);
+  if (!voice) return;
+  activeVoices.delete(midi);
+  try { voice.stop(); } catch (_) {}
+}
+
+function playTone(midi, durSec = 0.45, delaySec = 0, velocity = 0.78) {
   try {
     const ctx = ensureAudio();
     const t0 = ctx.currentTime + delaySec;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(440 * Math.pow(2, (midi - 69) / 12), t0);
-    gain.gain.setValueAtTime(0.001, t0);
-    gain.gain.exponentialRampToValueAtTime(0.24, t0 + 0.018);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + Math.max(0.12, durSec));
-    osc.connect(gain); gain.connect(ctx.destination);
-    osc.start(t0); osc.stop(t0 + Math.max(0.15, durSec + 0.03));
+    const vel = Math.max(0.15, Math.min(1.0, velocity > 1 ? velocity / 127 : velocity));
+    const sm = nearestSampleMidi(midi);
+    if (sm !== null && pianoSampleCache.has(sm)) {
+      _playSamplePiano(midi, pianoSampleCache.get(sm), sm, t0, Math.max(0.12, durSec), vel);
+      return;
+    }
+    if (sm !== null) {
+      loadPianoSample(sm);
+    }
+    _playSynthPiano(midi, t0, Math.max(0.12, durSec), vel);
   } catch (_) {}
 }
 function playClick(accent = false, delaySec = 0) {
@@ -349,6 +498,24 @@ function renderTopMidi() {
 
   const snap = state.snapshot || {};
   if ($('stageBadge')) $('stageBadge').textContent = '音乐素养 · Stage ' + (snap.stage || 0);
+  const ps = state.piano_samples || {};
+  const psBtn = $('btnPianoSamples');
+  if (psBtn) {
+    if (ps.installed) {
+      psBtn.textContent = '🎹 真钢琴音源已就绪';
+      psBtn.classList.add('btn-ok');
+      psBtn.disabled = false;
+      preloadPianoSamples();
+    } else if (ps.downloading) {
+      psBtn.textContent = '⬇ 下载中 ' + (ps.progress || 0) + '%';
+      psBtn.classList.remove('btn-ok');
+      psBtn.disabled = true;
+    } else {
+      psBtn.textContent = ps.error ? '🎹 重试下载钢琴音源' : '🎹 下载真钢琴音源';
+      psBtn.classList.remove('btn-ok');
+      psBtn.disabled = false;
+    }
+  }
   const m = state.midi || {};
   $('midiDot').className = 'dot' + (m.connected ? ' on' : '');
   $('midiStatusText').textContent = m.connected ? ('MIDI 已连接: ' + (m.active_name || '')) : (m.error || 'MIDI 未连接（可用虚拟键盘）');
@@ -810,8 +977,10 @@ function bindVirtualPiano(onDown, onUp) {
   if (!el) return;
   el.querySelectorAll('[data-midi]').forEach(k => {
     const m = parseInt(k.getAttribute('data-midi'), 10);
-    k.onmousedown = () => { playTone(m, 0.35); onDown(m); };
-    k.onmouseup = () => onUp && onUp(m);
+    let down = false;
+    k.onmousedown = () => { down = true; pianoNoteOn(m, 0.82); onDown(m); };
+    k.onmouseup = () => { if (down) { down = false; pianoNoteOff(m); onUp && onUp(m); } };
+    k.onmouseleave = () => { if (down) { down = false; pianoNoteOff(m); onUp && onUp(m); } };
   });
 }
 
@@ -826,9 +995,18 @@ async function startTheory(unitId, mode) {
     concepts: sess.concept_cards || [],
     drills: sess.drills || [],
     quiz: sess.quiz || [],
+    autoPhases: new Set(sess.auto_generated_phases || ['drills', 'quiz']),
     idx: 0,
-    results: [],
+    drillResults: [],
+    lastDrillResults: null,
+    quizResults: [],
+    lastQuizResults: null,
+    loopPractice: false,
+    loopCount: 0,
     replays: 0,
+    itemMissed: false,
+    _advancing: false,
+    autoPlayTimer: null,
     itemStartedAt: performance.now(),
     chordHeld: new Set(),
     rhythmTaps: [],
@@ -837,6 +1015,56 @@ async function startTheory(unitId, mode) {
     summary: null,
   };
   renderMain();
+}
+
+function isTheoryEarItem(item) {
+  if (!item) return false;
+  return ['ear_direction', 'ear_step_skip', 'ear_interval', 'ear_choice', 'ear_rhythm_tap', 'ear_melody_playback'].includes(item.kind);
+}
+
+function clearTheoryAutoPlay() {
+  if (workspace && workspace.autoPlayTimer) {
+    clearTimeout(workspace.autoPlayTimer);
+    workspace.autoPlayTimer = null;
+  }
+}
+
+function playTheoryItemAudio(item, isManualReplay = false) {
+  if (!item || !workspace || workspace.mode !== 'theory') return;
+  if (isManualReplay) workspace.replays += 1;
+  if (['ear_direction', 'ear_step_skip', 'ear_interval', 'ear_choice'].includes(item.kind)) {
+    (item.target.play || []).forEach((stepItem, i) => {
+      if (Array.isArray(stepItem)) {
+        stepItem.forEach(m => playTone(m, 0.75, i * 0.75));
+      } else {
+        playTone(stepItem, 0.5, i * 0.55);
+      }
+    });
+  } else if (item.kind === 'ear_rhythm_tap') {
+    const step = 60 / (item.target.bpm || 66);
+    (item.target.beats || []).forEach(b => playClick(b === 0, b * step));
+  } else if (item.kind === 'ear_melody_playback') {
+    (item.target.play || []).forEach((m, i) => playTone(m, 0.45, i * 0.5));
+  }
+  if (isManualReplay) renderMain();
+}
+
+function scheduleTheoryAutoPlay() {
+  clearTheoryAutoPlay();
+  const w = workspace;
+  if (!w || w.mode !== 'theory' || (w.phase !== 'drills' && w.phase !== 'quiz')) return;
+  const item = currentTheoryItem();
+  if (!isTheoryEarItem(item)) return;
+  const expectPhase = w.phase;
+  const expectIdx = w.idx;
+  const expectId = item.id;
+  w.autoPlayTimer = setTimeout(() => {
+    if (!workspace || workspace.mode !== 'theory') return;
+    if (workspace.phase !== expectPhase || workspace.idx !== expectIdx) return;
+    const cur = currentTheoryItem();
+    if (!cur || cur.id !== expectId) return;
+    playTheoryItemAudio(cur, false);
+  }, 300);
 }
 
 function currentTheoryItem() {
@@ -848,6 +1076,7 @@ function currentTheoryItem() {
 function renderTheoryWorkspace(area) {
   const w = workspace;
   const item = currentTheoryItem();
+  const isAutoPhase = w.autoPhases && w.autoPhases.has(w.phase);
   const phaseStep = (p, label) => `<div class="phase-step ${w.phase===p?'active':''}">${label}</div>`;
   let body = '';
 
@@ -883,7 +1112,7 @@ function renderTheoryWorkspace(area) {
     body = `
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">${w.phase==='quiz'?'限时小测':'交互练习'} (${w.idx+1} / ${list.length})</div>
+          <div class="card-title">${w.phase==='quiz'?'限时小测':'交互练习'} (${w.idx+1} / ${list.length})${w.loopPractice && w.loopCount > 0 ? ` · 第 ${w.loopCount + 1} 轮` : ''}</div>
           <span class="pill">${item.hint || ''}</span>
         </div>
         <div style="font-size:16px;font-weight:600">${item.prompt}</div>
@@ -914,6 +1143,7 @@ function renderTheoryWorkspace(area) {
     `;
   }
 
+  const canAdvanceAfterLoop = isAutoPhase && w.loopPractice && w.loopCount >= 1;
   area.innerHTML = `
     <div class="row">
       <button class="btn" id="btnExitWs">← 退出练习</button>
@@ -924,64 +1154,82 @@ function renderTheoryWorkspace(area) {
         ${phaseStep('done', '4. 结算')}
       </div>
       <div class="spacer"></div>
+      ${isAutoPhase ? `<button class="btn ${w.loopPractice ? 'btn-ok' : ''}" id="btnToggleTheoryLoop">${w.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
+      ${canAdvanceAfterLoop ? `<button class="btn btn-primary" id="btnFinishTheoryLoop">${w.phase === 'drills' ? '进入下一阶段 →' : '结束循环并结算 →'}</button>` : ''}
       <button class="btn" id="btnRerollTheory">🎲 换一组新题</button>
     </div>
     ${body}
   `;
 
-  $('btnExitWs').onclick = () => { workspace = null; fetchState(); };
+  $('btnExitWs').onclick = () => { clearTheoryAutoPlay(); workspace = null; fetchState(); };
+  if ($('btnToggleTheoryLoop')) $('btnToggleTheoryLoop').onclick = () => {
+    w.loopPractice = !w.loopPractice;
+    renderMain();
+  };
+  if ($('btnFinishTheoryLoop')) $('btnFinishTheoryLoop').onclick = async () => {
+    clearTheoryAutoPlay();
+    if (w.phase === 'drills') {
+      w.phase = 'quiz'; w.idx = 0; w.loopCount = 0; w.replays = 0; w.itemMissed = false; w.feedback = '';
+      w.itemStartedAt = performance.now();
+      renderMain();
+      scheduleTheoryAutoPlay();
+    } else {
+      await finishTheoryWithLastResults();
+    }
+  };
   $('btnRerollTheory').onclick = async () => {
+    clearTheoryAutoPlay();
     await startTheory(w.unitId, 'lesson');
     if (workspace && workspace.mode === 'theory') {
       workspace.phase = 'drills'; workspace.idx = 0; workspace.itemStartedAt = performance.now();
       renderMain();
+      scheduleTheoryAutoPlay();
     }
   };
-  if ($('btnGoDrills')) $('btnGoDrills').onclick = () => { w.phase = 'drills'; w.idx = 0; w.itemStartedAt = performance.now(); renderMain(); };
-  if ($('btnBackToday')) $('btnBackToday').onclick = () => { workspace = null; fetchState(); };
-  if ($('btnPlayEar')) $('btnPlayEar').onclick = () => {
-    w.replays += 1;
-    (item.target.play || []).forEach((stepItem, i) => {
-      if (Array.isArray(stepItem)) {
-        stepItem.forEach(m => playTone(m, 0.75, i * 0.75));
-      } else {
-        playTone(stepItem, 0.5, i * 0.55);
-      }
-    });
+  if ($('btnGoDrills')) $('btnGoDrills').onclick = () => {
+    w.phase = 'drills'; w.idx = 0; w.loopCount = 0; w.replays = 0; w.itemMissed = false; w.feedback = '';
+    w.itemStartedAt = performance.now();
     renderMain();
+    scheduleTheoryAutoPlay();
   };
+  if ($('btnBackToday')) $('btnBackToday').onclick = () => { clearTheoryAutoPlay(); workspace = null; fetchState(); };
+  if ($('btnPlayEar')) $('btnPlayEar').onclick = () => playTheoryItemAudio(item, true);
   document.querySelectorAll('.ear-choice').forEach(btn => {
     btn.onclick = () => recordTheoryAnswer(btn.getAttribute('data-val') === item.target.answer);
   });
-  if ($('btnPlayRhythm')) $('btnPlayRhythm').onclick = () => {
-    w.replays += 1;
-    const step = 60 / (item.target.bpm || 66);
-    (item.target.beats || []).forEach(b => playClick(b === 0, b * step));
-    renderMain();
-  };
+  if ($('btnPlayRhythm')) $('btnPlayRhythm').onclick = () => playTheoryItemAudio(item, true);
   if ($('btnSubmitRhythm')) $('btnSubmitRhythm').onclick = async () => {
     const r = await postAction({type: 'grade_rhythm_tap', beats: item.target.beats, tapped_ms: w.rhythmTaps, bpm: item.target.bpm});
     recordTheoryAnswer(Boolean(r && r.passed));
   };
-  if ($('btnPlayMelody')) $('btnPlayMelody').onclick = () => {
-    w.replays += 1;
-    (item.target.play || []).forEach((m, i) => playTone(m, 0.45, i * 0.5));
-    renderMain();
-  };
+  if ($('btnPlayMelody')) $('btnPlayMelody').onclick = () => playTheoryItemAudio(item, true);
   if ($('btnClearMelody')) $('btnClearMelody').onclick = () => { w.melodyBuffer = []; renderMain(); };
   bindVirtualPiano((m) => handleTheoryMidi(m, true), (m) => handleTheoryMidi(m, false));
+}
+
+async function finishTheoryWithLastResults() {
+  const w = workspace;
+  if (!w || w.mode !== 'theory') return;
+  const finalResults = [
+    ...(w.lastDrillResults || w.drillResults || []),
+    ...(w.lastQuizResults || w.quizResults || []),
+  ];
+  const res = await postAction({type: 'finish_theory_session', unit_id: w.unitId, results: finalResults});
+  w.phase = 'done';
+  w.summary = res.result || null;
+  renderMain();
 }
 
 async function handleTheoryMidi(midi, isOn) {
   if (isOn) activeMidiKeys.add(midi); else activeMidiKeys.delete(midi);
   const item = currentTheoryItem();
-  if (!item || !isOn) { renderMain(); return; }
+  if (!item || !isOn || (workspace && workspace._advancing)) { renderMain(); return; }
 
   if (item.kind === 'note_name_to_key' || item.kind === 'staff_to_key') {
     const target = item.target.midis[0];
     const ok = midi === target;
     flashKeys.set(midi, ok ? 'ok' : 'err');
-    recordTheoryAnswer(ok, ok ? '✓ 正确' : `✗ 按成了 ${midiName(midi)}，正确是 ${midiName(target)}`);
+    recordTheoryAnswer(ok, ok ? '✓ 正确' : `✗ 按成了 ${midiName(midi)}，正确是 ${midiName(target)}，请重按`);
   } else if (item.kind === 'chord_to_keys') {
     workspace.chordHeld.add(midi);
     const need = item.target.midis;
@@ -990,7 +1238,7 @@ async function handleTheoryMidi(midi, isOn) {
       recordTheoryAnswer(true, '✓ 和弦按奏正确');
     } else if (!need.includes(midi)) {
       flashKeys.set(midi, 'err');
-      recordTheoryAnswer(false, `✗ 包含和弦外音 ${midiName(midi)}`);
+      recordTheoryAnswer(false, `✗ 包含和弦外音 ${midiName(midi)}，请重新按奏`);
     } else {
       renderMain();
     }
@@ -998,7 +1246,7 @@ async function handleTheoryMidi(midi, isOn) {
     workspace.rhythmTaps.push(performance.now());
     if (workspace.rhythmTaps.length >= item.target.beats.length) {
       const r = await postAction({type: 'grade_rhythm_tap', beats: item.target.beats, tapped_ms: workspace.rhythmTaps, bpm: item.target.bpm});
-      recordTheoryAnswer(Boolean(r && r.passed));
+      recordTheoryAnswer(Boolean(r && r.passed), (r && r.passed) ? '✓ 节奏准确' : '✗ 节奏偏差较大，请重敲一次');
     } else {
       renderMain();
     }
@@ -1006,7 +1254,7 @@ async function handleTheoryMidi(midi, isOn) {
     workspace.melodyBuffer.push(midi);
     if (workspace.melodyBuffer.length >= item.target.play.length) {
       const r = await postAction({type: 'grade_melody_playback', expected: item.target.play, played: workspace.melodyBuffer});
-      recordTheoryAnswer(Boolean(r && r.passed));
+      recordTheoryAnswer(Boolean(r && r.passed), (r && r.passed) ? '✓ 旋律模弹正确' : '✗ 音高顺序有误，请重弹一次');
     } else {
       renderMain();
     }
@@ -1017,19 +1265,39 @@ async function recordTheoryAnswer(correct, msg = '') {
   const w = workspace;
   const item = currentTheoryItem();
   if (!item || w._advancing) return;
+
+  // 按错不视为完成，停留在当前题等待修正；同时标记本题曾出错以保真实首答准确率
+  if (!correct) {
+    w.itemMissed = true;
+    w.feedback = msg || '✗ 按错了，再试一次';
+    w.chordHeld = new Set();
+    w.rhythmTaps = [];
+    w.melodyBuffer = [];
+    renderMain();
+    setTimeout(() => {
+      if (!workspace || workspace.mode !== 'theory' || workspace._advancing) return;
+      flashKeys.clear();
+      renderMain();
+    }, 600);
+    return;
+  }
+
   w._advancing = true;
-  w.results.push({
+  const phaseBuf = w.phase === 'quiz' ? w.quizResults : w.drillResults;
+  phaseBuf.push({
     id: item.id, kind: item.kind, prompt: item.prompt, target: item.target,
-    is_core_staff: Boolean(item.is_core_staff), correct: Boolean(correct),
+    is_core_staff: Boolean(item.is_core_staff), correct: !w.itemMissed,
     response_ms: performance.now() - w.itemStartedAt, replays: w.replays,
   });
-  w.feedback = msg || (correct ? '✓ 正确' : '✗ 再留意听辨一次');
+  w.feedback = w.itemMissed ? '✓ 修正通过' : (msg || '✓ 正确');
   renderMain();
   setTimeout(async () => {
+    if (!workspace || workspace.mode !== 'theory') return;
     flashKeys.clear();
     w._advancing = false;
     w.feedback = '';
     w.replays = 0;
+    w.itemMissed = false;
     w.chordHeld = new Set();
     w.rhythmTaps = [];
     w.melodyBuffer = [];
@@ -1037,17 +1305,43 @@ async function recordTheoryAnswer(correct, msg = '') {
     const list = w.phase === 'quiz' ? w.quiz : w.drills;
     if (w.idx >= list.length) {
       if (w.phase === 'drills') {
-        w.phase = 'quiz'; w.idx = 0; w.itemStartedAt = performance.now();
+        w.lastDrillResults = w.drillResults.slice();
       } else {
-        const res = await postAction({type: 'finish_theory_session', unit_id: w.unitId, results: w.results});
-        w.phase = 'done';
-        w.summary = res.result || null;
+        w.lastQuizResults = w.quizResults.slice();
+      }
+      if (w.loopPractice && w.autoPhases && w.autoPhases.has(w.phase)) {
+        // 开启循环练习：本轮不进入下一阶段，保留最后一次结果并从头重新生成本阶段
+        w.loopCount += 1;
+        const rr = await postAction({type: 'reroll_theory_phase', unit_id: w.unitId, phase: w.phase});
+        if (!workspace || workspace.mode !== 'theory') return;
+        if (rr && rr.ok && Array.isArray(rr.items) && rr.items.length) {
+          if (w.phase === 'quiz') w.quiz = rr.items;
+          else w.drills = rr.items;
+        }
+        if (w.phase === 'quiz') w.quizResults = [];
+        else w.drillResults = [];
+        w.idx = 0;
+        w.feedback = `✓ 第 ${w.loopCount} 轮完成，已重新开始（总分按最后一次判定）`;
+        w.itemStartedAt = performance.now();
+        renderMain();
+        scheduleTheoryAutoPlay();
+        return;
+      }
+      if (w.phase === 'drills') {
+        w.phase = 'quiz'; w.idx = 0; w.loopCount = 0; w.itemStartedAt = performance.now();
+        renderMain();
+        scheduleTheoryAutoPlay();
+        return;
+      } else {
+        await finishTheoryWithLastResults();
+        return;
       }
     } else {
       w.itemStartedAt = performance.now();
+      renderMain();
+      scheduleTheoryAutoPlay();
     }
-    renderMain();
-  }, 850);
+  }, 700);
 }
 
 // ---------------- 轨道 2：演奏与视奏工作台 ----------------
@@ -1272,6 +1566,8 @@ async function startFunPiece(pieceId, startMeasure = 1, keepPrefs = false) {
     follower: null,
     lastResult: null,
     takeResults: {},
+    loopPractice: false,
+    loopCount: 0,
   };
   initPerfFollower();
   renderMain();
@@ -1299,6 +1595,8 @@ async function startPerf(unitId, mode) {
     follower: null,
     lastResult: null,
     takeResults: {},
+    loopPractice: false,
+    loopCount: 0,
   };
   initPerfFollower();
   renderMain();
@@ -1326,12 +1624,13 @@ function renderPerfWorkspace(area) {
       <button class="btn" id="btnExitPerf">← 退出练琴</button>
       <div class="phase-bar">
         ${w.exercises.map((e, i) => `
-          <button class="phase-step ${i===w.exIdx?'active':''} ${w.takeResults[e.id] && w.takeResults[e.id].grade!=='fail'?'done':''}" onclick="switchPerfEx(${i})">
+          <button class="phase-step ${i===w.exIdx?'active':''} ${w.takeResults[i] && w.takeResults[i].grade!=='fail'?'done':''}" onclick="switchPerfEx(${i})">
             ${i+1}. ${e.title}
           </button>
         `).join('')}
       </div>
       <div class="spacer"></div>
+      ${ex.auto_generated ? `<button class="btn ${w.loopPractice?'btn-ok':''}" id="btnTogglePerfLoop">${w.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
       <button class="btn btn-primary" id="btnFinishPerf">完成本次演奏课</button>
     </div>
 
@@ -1400,6 +1699,10 @@ function renderPerfWorkspace(area) {
   `;
 
   $('btnExitPerf').onclick = () => { stopPerfTimers(); workspace = null; fetchState(); };
+  if ($('btnTogglePerfLoop')) $('btnTogglePerfLoop').onclick = () => {
+    w.loopPractice = !w.loopPractice;
+    renderMain();
+  };
   if ($('btnNewSR')) $('btnNewSR').onclick = async () => {
     stopPerfTimers();
     w.recording = false; w.prepLeft = 0; w.lastResult = null;
@@ -1456,7 +1759,7 @@ function switchPerfEx(i) {
   stopPerfTimers();
   workspace.exIdx = i;
   workspace.recording = false;
-  workspace.lastResult = workspace.takeResults[workspace.exercises[i].id] || null;
+  workspace.lastResult = workspace.takeResults[i] || null;
   initPerfFollower();
   renderMain();
 }
@@ -1519,7 +1822,15 @@ async function stopAndGradePerf() {
   });
   if (res && res.ok) {
     w.lastResult = res.result;
-    w.takeResults[ex.id] = res.result;
+    w.takeResults[w.exIdx] = res.result;
+    if (w.loopPractice && ex.auto_generated) {
+      w.loopCount = (w.loopCount || 0) + 1;
+      const rr = await postAction({type: 'new_sight_reading', unit_id: w.unitId});
+      if (workspace && workspace.mode === 'performance' && rr && rr.ok && rr.exercise) {
+        w.exercises[w.exIdx] = rr.exercise;
+        initPerfFollower();
+      }
+    }
   }
   renderMain();
 }
@@ -2261,18 +2572,60 @@ let engOutlineStage = null;
 let engAddExprOpen = false;
 let engSpeechAccent = 'en-US';
 let engSpeechRate = 1.0;
+let engAudioSrc = null;
 
-function speakEnglish(text, lang, rate) {
+function stopEnglishAudio() {
+  if (engAudioSrc) {
+    try { engAudioSrc.stop(); } catch (_) {}
+    try { engAudioSrc.disconnect(); } catch (_) {}
+    engAudioSrc = null;
+  }
   try {
-    if (!window.speechSynthesis) {
-      alert('当前浏览器环境暂不支持 Web Speech 朗读。');
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+  } catch (_) {}
+}
+
+async function speakEnglish(text, lang, rate) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  const targetLang = lang || engSpeechAccent || 'en-US';
+  const targetRate = Number(rate || engSpeechRate || 1.0);
+  stopEnglishAudio();
+  try {
+    const res = await postAction({type: 'eng_speak', text: clean, lang: targetLang, rate: targetRate});
+    if (res && res.ok && res.audio_b64) {
+      const ctx = ensureAudio();
+      if (ctx.state === 'suspended') {
+        try { await ctx.resume(); } catch (_) {}
+      }
+      const bin = atob(res.audio_b64);
+      const buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      const audioBuf = await ctx.decodeAudioData(buf.buffer);
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ctx.destination);
+      src.onended = () => { if (engAudioSrc === src) engAudioSrc = null; };
+      engAudioSrc = src;
+      src.start(0);
       return;
     }
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(String(text || ''));
-    u.lang = lang || engSpeechAccent || 'en-US';
-    u.rate = Number(rate || engSpeechRate || 1.0);
-    window.speechSynthesis.speak(u);
+  } catch (_) {}
+  // 后端 SAPI 不可用时的兜底：延迟避开 Chromium 同步 cancel()+speak() 取消 bug
+  try {
+    if (!window.speechSynthesis) return;
+    setTimeout(() => {
+      try {
+        const u = new SpeechSynthesisUtterance(clean);
+        u.lang = targetLang;
+        u.rate = targetRate;
+        const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+        const match = voices.find(v => (v.lang || '').toLowerCase() === targetLang.toLowerCase())
+          || voices.find(v => (v.lang || '').toLowerCase().startsWith('en'));
+        if (match) u.voice = match;
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }, 60);
   } catch (_) {}
 }
 
@@ -2302,10 +2655,21 @@ async function startEngPlacement() {
   renderMain();
 }
 
-async function startEngDrill(unitId, mode = 'lesson') {
+async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
   const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode});
   if (!res || !res.ok) return;
-  workspace = {mode: 'eng_drill', session: res.session, answers: {}, result: null, savedExprs: new Set()};
+  const prevLoop = keepLoop && workspace ? Boolean(workspace.loopPractice) : false;
+  const prevCount = keepLoop && workspace ? Number(workspace.loopCount || 0) : 0;
+  workspace = {
+    mode: 'eng_drill',
+    session: res.session,
+    answers: {},
+    result: null,
+    savedExprs: new Set(),
+    loopPractice: prevLoop,
+    loopCount: prevCount,
+    lastSubmission: null,
+  };
   renderMain();
 }
 
@@ -2548,6 +2912,7 @@ function renderEngDrillWorkspace(area) {
             <option value="1" ${engSpeechRate===1.0?'selected':''}>1.0x 正常</option>
             <option value="1.2" ${engSpeechRate===1.2?'selected':''}>1.2x 较快</option>
           </select>
+          ${s.auto_generated ? `<button class="btn ${workspace.loopPractice?'btn-ok':''}" id="btnEngDrillLoop">${workspace.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
           <button class="btn" id="btnEngDrillBack">返回</button>
         </div>
       </div>
@@ -2617,12 +2982,16 @@ function renderEngDrillWorkspace(area) {
 
       <div class="row" style="margin-top:10px">
         <div class="spacer"></div>
-        ${res ? `<button class="btn btn-primary" id="btnEngDrillDone">完成返回</button>` : `<button class="btn btn-primary" id="btnEngDrillSubmit">提交批改</button>`}
+        ${res ? (workspace.loopPractice ? `<button class="btn" id="btnEngDrillNextRound">🔁 再练一轮</button><button class="btn btn-primary" id="btnEngDrillDone">结束循环并记入最终成绩</button>` : `<button class="btn btn-primary" id="btnEngDrillDone">完成返回</button>`) : `<button class="btn btn-primary" id="btnEngDrillSubmit">提交批改</button>`}
       </div>
     </div>
   `;
 
   $('btnEngDrillBack').onclick = () => { workspace = null; renderMain(); };
+  if ($('btnEngDrillLoop')) $('btnEngDrillLoop').onclick = () => {
+    workspace.loopPractice = !workspace.loopPractice;
+    renderMain();
+  };
   $('engAccentSel').onchange = () => { engSpeechAccent = $('engAccentSel').value; };
   $('engRateSel').onchange = () => { engSpeechRate = Number($('engRateSel').value || 1.0); };
   document.querySelectorAll('[data-play-dict]').forEach(btn => {
@@ -2665,15 +3034,37 @@ function renderEngDrillWorkspace(area) {
   });
   if ($('btnEngDrillSubmit')) {
     $('btnEngDrillSubmit').onclick = async () => {
-      const out = await postAction({type: 'eng_submit_drill', session: s, answers: workspace.answers});
+      const recordNow = !(workspace.loopPractice && s.auto_generated);
+      const out = await postAction({type: 'eng_submit_drill', session: s, answers: workspace.answers, record: recordNow});
       if (out && out.ok) {
         workspace.result = out.result;
-        await fetchState();
+        workspace.lastSubmission = recordNow ? null : {session: s, answers: {...workspace.answers}};
+        if (recordNow) await fetchState();
         renderMain();
       }
     };
   }
-  if ($('btnEngDrillDone')) $('btnEngDrillDone').onclick = () => { workspace = null; renderMain(); };
+  if ($('btnEngDrillNextRound')) {
+    $('btnEngDrillNextRound').onclick = async () => {
+      workspace.loopCount = (workspace.loopCount || 0) + 1;
+      await startEngDrill(s.unit || '0.1', s.mode || 'lesson', true);
+    };
+  }
+  if ($('btnEngDrillDone')) {
+    $('btnEngDrillDone').onclick = async () => {
+      if (workspace.lastSubmission) {
+        await postAction({
+          type: 'eng_submit_drill',
+          session: workspace.lastSubmission.session,
+          answers: workspace.lastSubmission.answers,
+          record: true,
+        });
+        await fetchState();
+      }
+      workspace = null;
+      renderMain();
+    };
+  }
 }
 
 function renderEngWritingWorkspace(area) {
@@ -3057,6 +3448,14 @@ $('midiSelect').onchange = async () => {
   await postAction({type: 'reconnect_midi', device_key: $('midiSelect').value});
   await fetchState();
 };
+if ($('btnPianoSamples')) {
+  $('btnPianoSamples').onclick = async () => {
+    const ps = state && state.piano_samples;
+    if (ps && ps.installed) { preloadPianoSamples(); return; }
+    await postAction({type: 'install_piano_samples'});
+    await fetchState();
+  };
+}
 if ($('btnEngRetake')) {
   $('btnEngRetake').onclick = () => startEngPlacement();
 }
@@ -3099,7 +3498,8 @@ function connectSSE() {
       const isOn = (kind === 0x90 && d.value > 0);
       const isOff = (kind === 0x80 || (kind === 0x90 && d.value === 0));
       if (!isOn && !isOff) return;
-      if (isOn) playTone(d.key, 0.35);
+      if (isOn) pianoNoteOn(d.key, d.value || 96);
+      else pianoNoteOff(d.key);
       if (workspace && workspace.mode === 'theory') handleTheoryMidi(d.key, isOn);
       else if (workspace && workspace.mode === 'performance') handlePerfMidi(d.key, isOn);
     } catch (_) {}

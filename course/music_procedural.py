@@ -230,6 +230,7 @@ def generate_sight_reading(unit_id: str, seed: int | None = None) -> dict:
         "tips": tips,
         "notes": notes,
         "seed": used_seed,
+        "auto_generated": True,
     }
 
 
@@ -373,4 +374,5 @@ def generate_dynamic_theory_session(unit_id: str, weak_items: list[dict] | None 
         "drills": warmup + drills,
         "quiz": quiz,
         "seed": used_seed,
+        "auto_generated_phases": ["drills", "quiz"],
     }

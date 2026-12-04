@@ -188,6 +188,8 @@ class RuleStore:
         # AI 接口的域名 (当前服务商 Base URL 的主机): 名单 / 代理-全屏蔽都放行 (合约网络禁令仍然优先).
         # 由 app.py 每秒按 ai_config.json 更新.
         self.api_hosts = set()
+        # 悬浮窗工具箱域名 (floating_tools.FLOATING_TOOLS): 名单 / 代理-全屏蔽 / 断网时放行 (合约网络禁令仍然优先).
+        self.floating_hosts = set()
         # 接管宿主的程序 (例如 Antigravity 桌面端): 网络和应用名单都放行, 合约网络禁令仍然优先.
         # 由 app.py 随接管设置即时更新.
         self.trusted_exes = set()
@@ -529,6 +531,8 @@ class RuleStore:
             return True, "takeover"          # 桌面版接管宿主: 所有网络模式都放行 (合约禁令已在上面处理)
         if self.api_hosts and any(domain_match(host, h) for h in self.api_hosts):
             return True, "api"              # AI 接口: 名单 / 代理-全屏蔽都放行 (聊天 / 名单建议要用)
+        if self.floating_hosts and any(domain_match(host, h) for h in self.floating_hosts):
+            return True, "floating-tool"    # 悬浮窗工具箱网页: 默认放入白名单放行 (合约网络禁令仍在上面先拦)
         if any(domain_match(host, d) for d in CLAUDE_CODE_DOMAINS):
             return True, "claude-code"      # Claude Code: 名单 / 代理-全屏蔽都放行
         if online:
@@ -963,6 +967,12 @@ def _selftest():
     # bilibili.com 连带放行的域名不再作为组里的网站重复加
     g3.add(WHITE_DOMAINS, "bilibili.com")
     assert g3.add_group("bilibili.com", ["i0.hdslb.com", "api.bilibili.com", "cm.other.com"])["added"] == ["cm.other.com"]
+    # 悬浮窗工具域名白名单放行，且合约网络禁令仍优先拦截
+    g3.floating_hosts = {"zh.punctuator.org"}
+    assert g3.decide("zh.punctuator.org", "msedgewebview2.exe", False, MODE_WHITELIST) == (True, "floating-tool")
+    assert g3.decide("zh.punctuator.org", "msedgewebview2.exe", False, MODE_BLOCKALL) == (True, "floating-tool")
+    g3.banned_domains = {"zh.punctuator.org"}
+    assert g3.decide("zh.punctuator.org", "msedgewebview2.exe", True, MODE_WHITELIST) == (False, "ban")
     return "netproxy.rules selftest OK"
 
 

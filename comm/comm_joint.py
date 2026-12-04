@@ -226,6 +226,8 @@ class JointMixin:
         if st == "invite":
             return head + " · " + tr("{name} 邀请你一起行动", name=who)
         if st == "yes":
+            if getattr(self, "contract", None) is not None and self.contract.active:
+                return ""
             return head + " · " + tr("{name} 已接受, 到点后在合约页开始行动", name=who)
         if st in ("no", "missed"):
             return "" if late else head + " · " + (tr("{name} 拒绝了", name=who) if st == "no" else tr("已错过"))

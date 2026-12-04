@@ -1000,6 +1000,7 @@ def generate_english_drill_session(
         "title": meta["title"],
         "focus": meta.get("drill_focus") or meta.get("focus") or "",
         "questions": questions,
+        "auto_generated": True,
     }
 
 
