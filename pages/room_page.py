@@ -2400,7 +2400,11 @@ class RoomPage(tk.Frame):
         names = self._persona_names()
         occ_ids = self.store.occupants_in(room_id)
         visible = self.store.visible_logs_for(actor_id, room_id)
-        psys = persona_system(self.comm.personas, actor_id, False)
+        actor_rel = False
+        if self.comm and hasattr(self.comm, "_state_of"):
+            from comm.comm_persona import love_norm, pid_of
+            actor_rel = bool(love_norm(self.comm._state_of(pid_of(actor_id)).get("love")).get("rel"))
+        psys = persona_system(self.comm.personas, actor_id, False, related=actor_rel)
         if self.comm and hasattr(self.comm, "room_interaction_note"):
             from comm.comm_persona import pid_of
             psys += "\n" + self.comm.room_interaction_note(pid_of(actor_id))
@@ -2442,7 +2446,7 @@ class RoomPage(tk.Frame):
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
-                reply = fn(profile, system, msgs, max_tokens=1200, temperature=0.85, timeout=90.0)
+                reply = fn(profile, system, msgs, max_tokens=1200, temperature=0.85, timeout=90.0, cache=True)
                 parsed = parse_actor_reply(reply, set(occ_ids), set(self.store.rooms.keys()), default_target="user")
                 self.after(0, lambda: self._finish_actor_reply(
                     room_id, actor_id, parsed, "", summon=summon, generation=generation,

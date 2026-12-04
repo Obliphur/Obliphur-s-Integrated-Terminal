@@ -5,6 +5,7 @@ from comm.comm_builtin import BUILTIN_PERSONAS, ASSISTANT_TITLE
 from comm import comm_readme
 from datetime import datetime
 import os
+import re
 from comm.comm_prompt import prefix_prompt, native_persona_text
 import shutil
 import zlib
@@ -354,10 +355,10 @@ def other_profiles_text(folder: str, name: str) -> str:
             + "\n".join(items))
 
 
-def persona_system(personas: str, name: str, split: bool = True) -> str:
+def persona_system(personas: str, name: str, split: bool = True, related: bool = True) -> str:
     """发给模型的 system：公共工具协议、人设文件前的固定一句、排除模板文件并剥离机读块后的人设正文与其他人设的公开简介。"""
     head = system_head(name, split)
-    body = native_persona_text(read_persona_prompt(personas, name))
+    body = native_persona_text(read_persona_prompt(personas, name, related=related))
     others = other_profiles_text(personas, name)
     if others:
         body = (body + "\n\n" + others) if body else others
@@ -477,13 +478,60 @@ def is_template_companion(folder: str, base_name: str, companion_name: str) -> b
     return stem in (base_stem + ROUTINE_SUFFIX, base_stem + ROUTINE_OLD_SUFFIX)
 
 
-def read_persona_prompt(folder: str, name: str) -> str:
+_REL_BLOCK_RE = re.compile(r"(?ims)^\[relationship\][^\n]*\n.*?^\[/relationship\][^\n]*\n?")
+_SCENARIO_SEP_RE = re.compile(r"^={10,}\s*$")
+_INTIMATE_MARKERS = ("确立亲密关系", "亲密关系后", "【亲密关系】", "[relationship]")
+
+
+def is_example_companion(name: str) -> bool:
+    return os.path.splitext(str(name or ""))[0].casefold().endswith("_example")
+
+
+def strip_intimate_examples(text: str) -> str:
+    """未确立亲密关系前，剔除范例文件中关于亲密关系的情景块与 [relationship] 区块。"""
+    src = str(text or "")
+    if not src:
+        return ""
+    src = _REL_BLOCK_RE.sub("", src)
+    lines = src.splitlines()
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if _SCENARIO_SEP_RE.match(lines[i]):
+            header_end = -1
+            for j in range(i + 1, min(i + 12, n)):
+                if _SCENARIO_SEP_RE.match(lines[j]):
+                    header_end = j
+                    break
+            if header_end != -1:
+                body_end = n
+                for k in range(header_end + 1, n):
+                    if _SCENARIO_SEP_RE.match(lines[k]):
+                        body_end = k
+                        break
+                header_txt = "\n".join(lines[i + 1:header_end])
+                if any(m in header_txt for m in _INTIMATE_MARKERS):
+                    i = body_end
+                    continue
+        out.append(lines[i])
+        i += 1
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def read_persona_prompt(folder: str, name: str, related: bool = True) -> str:
     """发给模型的人设正文：主人设 + 非模板配套文件 + 从模板提取的纯日程表（剥离张力/效价等纯机读块）。"""
     if is_profile_name(name):
         return ""
     from comm.comm_memory import extract_schedule_template, strip_machine_template_blocks
     comps = [n for n in companions_of(folder, name) if not is_template_companion(folder, name, n)]
-    parts = [read_persona(folder, name)] + [read_persona(folder, n) for n in comps]
+    comp_texts = []
+    for n in comps:
+        txt = read_persona(folder, n)
+        if txt and not related and is_example_companion(n):
+            txt = strip_intimate_examples(txt)
+        comp_texts.append(txt)
+    parts = [read_persona(folder, name)] + comp_texts
     sched = extract_schedule_template(read_routine(folder, name))
     if sched:
         parts.append(sched)

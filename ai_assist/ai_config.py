@@ -163,7 +163,7 @@ class AIConfig:
         tasks = data.get("tasks")
         if isinstance(tasks, dict):
             self.task_assign = {role: cid for role, cid in tasks.items()
-                                if role in ("ocr", "review", "subject") and cid in self.profiles}
+                                if role in ("ocr", "review", "subject", "memory") and cid in self.profiles}
         self.model_help_seen = bool(data.get("model_help_seen"))
         self._ensure_managed_profiles()
         self._remove_unavailable_cli()
@@ -430,7 +430,7 @@ class AIConfig:
         return self.profile(cid)
 
     def assign_task(self, role: str, cid: str = "") -> bool:
-        if role not in ("ocr", "review", "subject") or (cid and cid not in self.profiles):
+        if role not in ("ocr", "review", "subject", "memory") or (cid and cid not in self.profiles):
             return False
         if cid:
             self.task_assign[role] = cid
@@ -506,15 +506,16 @@ def cache_plan(profile: dict) -> dict:
     """提示缓存的策略: 一家只走自己的一条路, 不把别家的机制混进来.
       claude   显式 cache_control (随第一次请求写好, 第二次调用不用等);
       chatgpt  OpenAI 自动前缀缓存, 带 prompt_cache_key 让同一前缀落到同一台机器, 第二次调用不用等;
-      gemini   隐式缓存: systemInstruction 必须逐字节相同, 所以动态内容 (记忆卡等) 不能放进 system,
-               要贴到最后一条用户消息里; 缓存由 Google 自己建, 第二次调用不用等;
+      gemini   隐式缓存;
       deepseek 自动前缀缓存, 磁盘缓存是异步落盘的, 第二次调用等几秒;
+      claude / chatgpt / gemini / deepseek 统一保持 system 纯静态 (static_system=True),
+               动态内容 (记忆卡 / 联合行动 / 首轮用户背景) 贴到最后一条用户消息里, 避免破坏 KV Cache 或抖动 prompt_cache_key;
       other    不假设有缓存 (中转 / 本地模型), 第二次调用照旧等几秒."""
     fam = family_of(profile)
     return {"family": fam,
             "explicit": fam == "claude",          # 只有 Anthropic 协议要标 cache_control
             "key": fam == "chatgpt",              # 只有 OpenAI 认 prompt_cache_key
-            "static_system": fam == "gemini",     # Gemini: system 不能掺任何动态内容
+            "static_system": fam in ("claude", "chatgpt", "gemini", "deepseek"),
             "delay": {"claude": 0.0, "chatgpt": 0.0, "gemini": 0.0,
                       "deepseek": 3.0, "other": 3.0}[fam]}
 

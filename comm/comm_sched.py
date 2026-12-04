@@ -82,7 +82,8 @@ class SchedMixin:
             return
         pid, st = ctx["pid"], ctx["st"]
         profile = self.profile(ctx["name"])
-        system = persona_system(self.personas, ctx["name"], self.split_on())
+        bg_rel = bool(love_norm(st.get("love")).get("rel"))
+        system = persona_system(self.personas, ctx["name"], self.split_on(), related=bg_rel)
         dynamic = self.memory_block_of(ctx["st"])
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(st["messages"]):             # 身份背景: 只在这段对话的第一轮发一次
@@ -122,7 +123,12 @@ class SchedMixin:
                 from ai_assist.ai_tools import unpack
 
                 def ask_bg(convo):
-                    extra_kw = {"room_action": same_room} if self.chat_fn is ai_assist.chat_messages else {}
+                    extra_kw = ({
+                        "room_action": same_room,
+                        "reading_tools": bool(getattr(self, "reading_mode", False)),
+                        "answer_image": bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False,
+                        "kb_tools": False,
+                    } if self.chat_fn is ai_assist.chat_messages else {})
                     return self.chat_fn(profile, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
                                         timeout=CHAT_TIMEOUT, cache=True,
                                         on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **extra_kw, **think_kw)

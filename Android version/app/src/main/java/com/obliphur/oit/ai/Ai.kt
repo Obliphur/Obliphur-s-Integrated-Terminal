@@ -187,7 +187,8 @@ object Ai {
 
     fun cachePlan(p: Profile): CachePlan {
         val fam = familyOf(p)
-        return CachePlan(fam, explicit = fam == "claude", key = fam == "chatgpt", staticSystem = fam == "gemini",
+        return CachePlan(fam, explicit = fam == "claude", key = fam == "chatgpt",
+            staticSystem = fam in setOf("claude", "chatgpt", "gemini", "deepseek"),
             delay = if (fam == "deepseek" || fam == "other") 3.0 else 0.0)
     }
 
@@ -217,8 +218,9 @@ object Ai {
     fun chatMessages(p: Profile, system: String, messages: List<Pair<String, String>>,
                      maxTokens: Int = MAX_TOKENS, temperature: Double = 0.2, timeoutMs: Int = 90_000,
                      cache: Boolean = false, onUsage: ((Long, Long) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
-                     tools: Boolean = false, onDelta: ((String) -> Unit)? = null): String {
-        if (tools) return ToolProtocol.chat(p, system, messages, maxTokens, temperature, timeoutMs, cache, onUsage, think, web, onDelta)
+                     tools: Boolean = false, onDelta: ((String) -> Unit)? = null,
+                     readingTools: Boolean = true, answerImage: Boolean = true): String {
+        if (tools) return ToolProtocol.chat(p, system, messages, maxTokens, temperature, timeoutMs, cache, onUsage, think, web, onDelta, readingTools, answerImage)
         // web = true: 这一次开着网络 (沟通 规则 XIV 的限时网络, 方式见 webMode); 服务商的接口不认搜索 (400 / 404 / 405 / 422) 时,
         // 不联网再答一次, 并在系统提示里说明没能联网 (同 ai_assist.chat_messages)
         var sys = system
@@ -1405,7 +1407,7 @@ class AiConfig(private val file: File) {
             while (keys.hasNext()) {
                 val role = keys.next()
                 val id = tasks.optString(role, "")
-                if (role in setOf("ocr", "review", "subject") && id in profiles) taskAssign[role] = id
+                if (role in setOf("ocr", "review", "subject", "memory") && id in profiles) taskAssign[role] = id
             }
         }
     }
@@ -1442,7 +1444,7 @@ class AiConfig(private val file: File) {
     fun taskProfile(role: String, fallback: String = provider): Profile = profile(taskAssign[role] ?: fallback)
 
     fun assignTask(role: String, id: String) {
-        if (role !in setOf("ocr", "review", "subject") || id.isNotEmpty() && id !in profiles) return
+        if (role !in setOf("ocr", "review", "subject", "memory") || id.isNotEmpty() && id !in profiles) return
         if (id.isEmpty()) taskAssign.remove(role) else taskAssign[role] = id
     }
 

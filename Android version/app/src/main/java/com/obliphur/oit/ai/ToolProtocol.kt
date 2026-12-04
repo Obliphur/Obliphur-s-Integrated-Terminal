@@ -57,13 +57,29 @@ object ToolProtocol {
         schema.optJSONArray("enum")?.let { choices -> require((0 until choices.length()).any { choices.get(it) == value }) { "参数不在可选范围" } }
     }
 
-    fun declarations(protocol: String, search: Boolean, roomAction: Boolean = false): JSONArray {
+    private val activeReadingTools = setOf(
+        "oit_reading_acquire",
+        "oit_reading_books",
+        "oit_reading_page",
+        "oit_reading_comment",
+        "oit_reading_end"
+    )
+
+    fun declarations(
+        protocol: String,
+        search: Boolean,
+        roomAction: Boolean = false,
+        readingTools: Boolean = true,
+        answerImage: Boolean = true
+    ): JSONArray {
         val list = JSONArray()
         for (i in 0 until specs.length()) {
             val spec = specs.getJSONObject(i)
             val name = spec.getString("name")
             if (!search && name == "oit_search") continue
             if (!roomAction && name == "oit_room_action") continue
+            if (!readingTools && name in activeReadingTools) continue
+            if (!answerImage && name == "oit_answer_image") continue
             if (name.startsWith("oit_kb_")) continue // The Obsidian knowledge vault is desktop-only.
             list.put(when (protocol) {
                 "anthropic" -> JSONObject().put("name", name).put("description", spec.getString("description")).put("input_schema", spec.getJSONObject("parameters"))
@@ -81,7 +97,15 @@ object ToolProtocol {
         else -> value
     }
 
-    fun applyBody(body: JSONObject, protocol: String, messages: List<Pair<String, String>>, search: Boolean, roomAction: Boolean = false): JSONObject {
+    fun applyBody(
+        body: JSONObject,
+        protocol: String,
+        messages: List<Pair<String, String>>,
+        search: Boolean,
+        roomAction: Boolean = false,
+        readingTools: Boolean = true,
+        answerImage: Boolean = true
+    ): JSONObject {
         val converted = JSONArray()
         var pending: JSONObject? = null
         val img = Ai.imageLocal.get()
@@ -139,7 +163,11 @@ object ToolProtocol {
             val blocks = last.getJSONArray("content")
             if (blocks.length() > 0) blocks.getJSONObject(blocks.length() - 1).put("cache_control", JSONObject().put("type", "ephemeral"))
         }
-        body.put("tools", declarations(protocol, search, roomAction))
+        val tools = declarations(protocol, search, roomAction, readingTools, answerImage)
+        if (protocol == "anthropic" && body.optJSONArray("system") != null && tools.length() > 0) {
+            tools.getJSONObject(tools.length() - 1).put("cache_control", JSONObject().put("type", "ephemeral"))
+        }
+        body.put("tools", tools)
         if (protocol == "openai") body.put("parallel_tool_calls", false)
         return body
     }
@@ -230,7 +258,8 @@ object ToolProtocol {
     }
 
     fun chat(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double, timeoutMs: Int,
-             cache: Boolean, onUsage: ((Long, Long) -> Unit)?, think: Boolean, web: Boolean, onDelta: ((String) -> Unit)? = null): String {
+             cache: Boolean, onUsage: ((Long, Long) -> Unit)?, think: Boolean, web: Boolean, onDelta: ((String) -> Unit)? = null,
+             readingTools: Boolean = true, answerImage: Boolean = true): String {
         var history = messages
         val ep = Ai.endpoint(p)
         for (round in 0..Ai.WEB_ROUNDS) {
@@ -248,7 +277,7 @@ object ToolProtocol {
                         onDelta(text)
                     }
                 } else onDelta
-                val body = applyBody(Ai.buildBody(p, system, history, maxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS)
+                val body = applyBody(Ai.buildBody(p, system, history, maxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS, readingTools = readingTools, answerImage = answerImage)
                 try {
                     response = if (useStream) Ai.sendStream(p, body, timeoutMs, deltaHook!!) else Ai.send(p, body, timeoutMs)
                     if (lastDropped == "stream") Ai.STREAM_REJECT.add(ep)

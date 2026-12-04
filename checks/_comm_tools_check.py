@@ -1068,6 +1068,17 @@ if __name__ == "__main__":
     assert conditional_protocol_note(user_text="早安") == ""
     assert "最多3分钟" in conditional_protocol_note(net_phase="on")
     assert not any(s["function"]["name"] == "oit_room_action" for s in tools.declarations("openai", room_action=False))
+    no_read = {s["function"]["name"] for s in tools.declarations("openai", reading_tools=False)}
+    assert not (no_read & {"oit_reading_acquire", "oit_reading_books", "oit_reading_page", "oit_reading_comment", "oit_reading_end"})
+    assert {"oit_reading_offer", "oit_reading_memory"} <= no_read
+    no_img = {s["function"]["name"] for s in tools.declarations("openai", answer_image=False)}
+    assert "oit_answer_image" not in no_img
+    no_kb = {s["function"]["name"] for s in tools.declarations("openai", kb_tools=False)}
+    assert not any(n.startswith("oit_kb_") for n in no_kb)
+    anth_body = {"system": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]}
+    tools.apply_body(anth_body, "anthropic", [{"role": "user", "content": "hi"}])
+    assert anth_body["tools"][-1].get("cache_control") == {"type": "ephemeral"}
+    assert "cache_control" not in tools.SPECS[-1]
     for prompt in ("用户在OIT沟通栏选择", "收到系统的联合行动邀请", "Claudia的合约奖励由OIT排入", "邀请分享数据用share_data=true"):
         assert prompt not in protocol, prompt
     legacy = "先输入[messages]查询；回复 [Yes]；结尾写 [waiting for reply]:[5]\n[condition]\nmessages:2\n[/condition]\n"

@@ -2406,13 +2406,13 @@ class CommTest {
     fun windowAndClip() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        assertEquals(200, Comm.HISTORY_SENT)
+        assertEquals(100, Comm.HISTORY_SENT)
         val many = (0 until 500).map { ChatMsg(it, if (it % 2 == 0) "me" else "ai", "m$it", "", "", "u$it", it.toLong()) }
-        assertEquals(200, c.apiMessages(many).size)
-        assertEquals(171, c.apiMessages(many.take(201)).size)
-        assertEquals(200, c.apiMessages(many.take(230)).size)
-        assertEquals(171, c.apiMessages(many.take(231)).size)
-        assertEquals(setOf("m30"), (201..230).map { c.apiMessages(many.take(it)).first().second }.toSet())
+        assertEquals(100, c.apiMessages(many).size)
+        assertEquals(71, c.apiMessages(many.take(101)).size)
+        assertEquals(100, c.apiMessages(many.take(130)).size)
+        assertEquals(71, c.apiMessages(many.take(131)).size)
+        assertEquals(setOf("m30"), (101..130).map { c.apiMessages(many.take(it)).first().second }.toSet())
         assertEquals(setOf("m60"), (231..260).map { c.apiMessages(many.take(it)).first().second }.toSet())
         val charLimited = (0 until 25).map { ChatMsg(it, if (it % 2 == 0) "me" else "ai", "x".repeat(5000), "", "", "c$it", it.toLong()) }
         assertEquals(15, c.apiMessages(charLimited).size)
@@ -3422,16 +3422,18 @@ class CommTest {
     @Test
     fun cachePlanByFamily() {
         val cl = Ai.cachePlan(Profile("claude", "https://api.anthropic.com", "anthropic", "m", "k"))
-        assertTrue(cl.explicit && !cl.key && !cl.staticSystem && cl.delay == 0.0)
+        assertTrue(cl.explicit && !cl.key && cl.staticSystem && cl.delay == 0.0)
         val gm = Ai.cachePlan(Profile("gemini", "https://generativelanguage.googleapis.com", "gemini", "gemini-3.5-flash", "k"))
         assertTrue(gm.staticSystem && !gm.explicit && gm.delay == 0.0)
         val oa = Ai.cachePlan(Profile("chatgpt", "https://api.openai.com/v1", "openai", "gpt-4o", "k"))
-        assertTrue(oa.key && !oa.staticSystem && !oa.explicit)
+        assertTrue(oa.key && oa.staticSystem && !oa.explicit)
         val ds = Ai.cachePlan(Profile("deepseek", "https://api.deepseek.com", "openai", "deepseek-chat", "k"))
+        assertTrue(ds.staticSystem)
         assertEquals(3.0, ds.delay, 0.0)
         // 自定义供应商: 明确选的 family 说了算, 不按模型名猜
         val cu = Profile("custom", "https://relay.example/v1", "openai", "gemini-3.5-flash", "k")
         assertEquals("other", Ai.familyOf(cu))
+        assertFalse(Ai.cachePlan(cu).staticSystem)
         assertEquals("gemini", Ai.familyOf(cu.copy(family = "gemini")))
         assertEquals("anthropic", Ai.FAMILY_PROTOCOL[Ai.familyOf(cu.copy(family = "claude"))])
         // Gemini 原生用量字段

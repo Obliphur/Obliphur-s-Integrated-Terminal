@@ -219,7 +219,8 @@ class FlowMixin:
         body = (f"当前时间: {stamp(self.now())}\n\n对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n{persona}\n\n现有记忆卡:\n" + memory + "\n\n最近一段对话 (每条前面是发送时间):\n" + "\n".join(lines))
         upto = int(batch[-1].get("ts") or 0)
         pid = self.pid
-        profile = self.profile(isolated=True)
+        mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
+        profile = self.ai.task_profile("memory", fallback=self.profile()["config_id"]) if mem_cid else self.profile(isolated=True)
         self._mem_busy = True
         started = time.monotonic()
         self.log(f"MEM start n={len(batch)}")
@@ -325,7 +326,8 @@ class FlowMixin:
         upto = max((int(m.get("ts") or 0) for m in recent), default=0)
         clear_snap = int(self.cfg.get("clear_ts") or 0)
         pid = self.pid
-        profile = self.profile(isolated=True)
+        mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
+        profile = self.ai.task_profile("memory", fallback=self.profile()["config_id"]) if mem_cid else self.profile(isolated=True)
         self._dream_busy = True
         started = time.monotonic()
         self.log(f"DREAM start day={today} msgs={len(recent)}")
@@ -600,7 +602,7 @@ class FlowMixin:
                                         if m.get("role") == "me" and int(m.get("ts") or 0) <= self._req_ts), default=0)
         batch = self._reply_begin()
         profile = self.profile()
-        system = persona_system(self.personas, self.persona_name(), self.split_on())
+        system = persona_system(self.personas, self.persona_name(), self.split_on(), related=self.related())
         dynamic = self.memory_block() + self.joint_system_note()
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(self.messages):              # 身份背景: 只在这段对话的第一轮发一次
@@ -676,6 +678,7 @@ class FlowMixin:
         self._answer_image_pending = None
         self._kb_citations_pending = []
         if image and msgs and msgs[-1]["role"] == "user":
+            image = ai_assist.shrink_image(image)
             mime = ai_assist.image_mime(image)
             if mime:
                 msgs[-1]["content"] = ai_assist.image_content(profile, image, mime, str(msgs[-1]["content"]))
@@ -730,6 +733,9 @@ class FlowMixin:
             if self.chat_fn is ai_assist.chat_messages:
                 kwargs["on_delta"] = stream_delta
                 kwargs["room_action"] = same_room
+                kwargs["reading_tools"] = bool(getattr(self, "reading_mode", False))
+                kwargs["answer_image"] = bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False
+                kwargs["kb_tools"] = False
             fn = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
             return fn(profile, system, m, **kwargs)
 

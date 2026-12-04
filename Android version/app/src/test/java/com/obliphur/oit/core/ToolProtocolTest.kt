@@ -170,6 +170,10 @@ class ToolProtocolTest {
         assertTrue((0 until declared.length()).any { declared.getJSONObject(it).getJSONObject("function").getString("name") == "oit_music_catalog" })
         assertTrue((0 until declared.length()).any { declared.getJSONObject(it).getJSONObject("function").getString("name") == "oit_music_select" })
         assertTrue((0 until declared.length()).any { declared.getJSONObject(it).getJSONObject("function").getString("name") == "oit_music_generate_midi" })
+        val noRead = ToolProtocol.declarations("openai", false, readingTools = false, answerImage = false)
+        val noReadNames = (0 until noRead.length()).map { noRead.getJSONObject(it).getJSONObject("function").getString("name") }.toSet()
+        assertFalse(noReadNames.any { it in setOf("oit_reading_acquire", "oit_reading_books", "oit_reading_page", "oit_reading_comment", "oit_reading_end", "oit_answer_image") })
+        assertTrue(setOf("oit_reading_offer", "oit_reading_memory").all { it in noReadNames })
     }
 
     @Test fun structuredTensionOnly() {

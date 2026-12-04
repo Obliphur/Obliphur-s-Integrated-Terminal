@@ -2604,7 +2604,8 @@ class Comm(
     private val chatFn: (Profile, String, List<Pair<String, String>>) -> String =
         { p, s, m -> Ai.chatMessages(p, s, m, Comm.CHAT_TOKENS, Comm.CHAT_TEMPERATURE, Comm.CHAT_TIMEOUT_MS, cache = true,
             onUsage = { i, c -> Comm.usageSink(i, c) }, think = Comm.thinkLocal.get() == true, web = Comm.webLocal.get() == true,
-            tools = Comm.toolsLocal.get() == true, onDelta = Comm.deltaLocal.get()) },
+            tools = Comm.toolsLocal.get() == true, onDelta = Comm.deltaLocal.get(),
+            readingTools = Comm.readingToolsLocal.get() == true, answerImage = false) },
 ) {
     private val musicLibrary by lazy { MusicLibrary(dir, com.obliphur.oit.OitApp.instance.assets) }
     private val musicReviewHistory = LinkedHashMap<String, MutableList<Pair<String, String>>>()
@@ -2705,6 +2706,7 @@ class Comm(
     }
     companion object {
         val toolsLocal = ThreadLocal<Boolean>()
+        val readingToolsLocal: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
         val deltaLocal = ThreadLocal<((String) -> Unit)?>()
         /** 每次请求的用量记录 (输入 token, 命中缓存的 token): 写进 comm.log. 由 Comm 的实例接上. */
         @Volatile var usageSink: (Long, Long) -> Unit = { _, _ -> }
@@ -2797,8 +2799,8 @@ class Comm(
         }.toDouble()
         const val RETRY_GAP = 10 * 60
         const val RETRY_MAX = 12
-        const val HISTORY_SENT = 200                    // 每次请求最多带多少条 (本地存 600 条, 带的取最近 200 条)
-        const val HISTORY_CHARS = 120000                // 带的聊天记录总共最多多少字 (超了从最老的开始不带)
+        const val HISTORY_SENT = 100                    // 每次请求最多带多少条 (本地存 600 条, 带的取最近 100 条)
+        const val HISTORY_CHARS = 50000                 // 带的聊天记录总共最多多少字 (超了从最老的开始不带)
         const val MAX_MSG_CHARS = 8000                  // 模型上下文中单条 AI / 系统消息的裁剪上限
         const val MEM_EVERY = 40                        // 每这么多条新消息, 让模型整理一次"记忆卡"
         const val MEM_GAP = 3 * 3600                    // 两次整理至少隔这么久 (秒)
@@ -4137,7 +4139,7 @@ class Comm(
         }
         val upto = batch.last().ts
         val owner = pid
-        val profile = profileFor()
+        val profile = aiConfig().taskProfile("memory", aiConfig().configFor(personaName()))
         memBusy = true
         val started = System.currentTimeMillis()
         log("MEM start n=${batch.size}")
@@ -4245,12 +4247,51 @@ class Comm(
         return stem == baseStem + ROUTINE_SUFFIX || stem == baseStem + "_routine"
     }
 
+    private fun isExampleCompanion(name: String): Boolean =
+        File(name).nameWithoutExtension.lowercase().endsWith("_example")
+
+    private fun stripIntimateExamples(text: String): String {
+        if (text.isEmpty()) return ""
+        val relRe = Regex("""(?ims)^\[relationship\][^\n]*\n.*?^\[/relationship\][^\n]*\n?""")
+        val sepRe = Regex("""^={10,}\s*$""")
+        val markers = listOf("确立亲密关系", "亲密关系后", "【亲密关系】", "[relationship]")
+        val lines = relRe.replace(text, "").lines()
+        val out = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            if (sepRe.matches(lines[i])) {
+                var headerEnd = -1
+                for (j in i + 1 until minOf(i + 12, lines.size)) {
+                    if (sepRe.matches(lines[j])) { headerEnd = j; break }
+                }
+                if (headerEnd != -1) {
+                    var bodyEnd = lines.size
+                    for (k in headerEnd + 1 until lines.size) {
+                        if (sepRe.matches(lines[k])) { bodyEnd = k; break }
+                    }
+                    val headerTxt = lines.subList(i + 1, headerEnd).joinToString("\n")
+                    if (markers.any { it in headerTxt }) {
+                        i = bodyEnd
+                        continue
+                    }
+                }
+            }
+            out.add(lines[i])
+            i++
+        }
+        return out.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
+    }
+
     /** 发给模型的人设正文：主人设 + 非模板配套文件（背景 / 范例等），排除 _templates/_routine 并剥离单文件机读块。 */
-    fun readPersonaPrompt(name: String): String {
+    fun readPersonaPrompt(name: String, related: Boolean = true): String {
         if (PersonaAuthor.isProfile(name)) return ""
         val comps = companionsOf(name).filterNot { isTemplateCompanion(name, it) }
         val parts = mutableListOf(readPersona(name))
-        parts.addAll(comps.map { readPersona(it) })
+        for (c in comps) {
+            var txt = readPersona(c)
+            if (txt.isNotEmpty() && !related && isExampleCompanion(c)) txt = stripIntimateExamples(txt)
+            parts.add(txt)
+        }
         val sched = extractScheduleTemplate(readRoutine(name))
         if (sched.isNotEmpty()) parts.add(sched)
         val merged = parts.filter { it.isNotEmpty() }.joinToString("\n\n")
@@ -4348,9 +4389,9 @@ class Comm(
     }
 
     /** 发给模型的system：公共工具协议、人设文件前固定说明、排除模板文件并剥离机读块后的人设正文与其他人设的公开简介。 */
-    private fun systemFor(name: String): String {
+    private fun systemFor(name: String, related: Boolean = true): String {
         val head = systemHead(name)
-        var body = CommText.nativePersonaText(readPersonaPrompt(name))
+        var body = CommText.nativePersonaText(readPersonaPrompt(name, related))
         val others = otherProfilesText(name)
         if (others.isNotEmpty()) body = if (body.isNotEmpty()) "$body\n\n$others" else others
         return (if (head.isEmpty()) "" else head + "\n") + CommText.PERSONA_HEAD + body
@@ -7798,7 +7839,7 @@ class Comm(
         val profile = profileFor()
         val image = pendingImage
         pendingImage = null
-        var system = systemFor(personaName())
+        var system = systemFor(personaName(), related = related())
         var dynamic = memoryBlock() + jointSystemNote()
         if (userProfile.isNotBlank() && firstTurn(messages))   // 身份背景: 只在这段对话的第一轮发一次
             dynamic += "\n\n以下是用户的身份背景(用户自己填写):\n" + userProfile.trim()
@@ -7895,6 +7936,7 @@ class Comm(
         if (web) log("NET $kind 带联网搜索 (还剩 ${maxOf(0L, net.until - nowMs()) / 1000} 秒)")
         Thread {
             toolsLocal.set(true)
+            readingToolsLocal.set(readingMode)
             Comm.thinkLocal.set(why.isNotEmpty())
             Comm.webLocal.set(web)
             Comm.deltaLocal.set { text -> replyEvents.add(batch to text); Unit }
@@ -8648,7 +8690,7 @@ class Comm(
     /** 为非正在聊天的对象发一次请求 (主动发 / 追问); 回复由 tick 收进它的聊天记录, 没有第二次调用, 也没有要资料的轮次. */
     private fun bgRequest(ctx: BgCtx, kind: String, body: String) {
         val profile = profileFor(ctx.name)
-        var system = systemFor(ctx.name)
+        var system = systemFor(ctx.name, related = loveNorm(ctx.st.love).rel > 0L)
         var dynamic = memoryBlock(ctx.st)
         if (userProfile.isNotBlank() && firstTurn(ctx.st.messages))   // 身份背景: 只在这段对话的第一轮发一次
             dynamic += "\n\n以下是用户的身份背景(用户自己填写):\n" + userProfile.trim()
@@ -8706,6 +8748,7 @@ class Comm(
         val think = thinkAuto && kind in CommText.THINK_KINDS
         Thread {
             toolsLocal.set(true)
+            readingToolsLocal.set(readingMode)
             Comm.thinkLocal.set(think)
             var reply = ""
             var err = ""

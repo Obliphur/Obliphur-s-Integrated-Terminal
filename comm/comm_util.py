@@ -10,8 +10,8 @@ from comm.comm_prompt import REFUSE, MSGS_TAG, native_control_text
 
 
 OIT_TAG = "[OIT_SYSTEM_MESSAGES]"      # OIT 直接发出的消息都带这个标记 (1.0.423)
-HISTORY_SENT = 200                    # 每次请求最多带多少条聊天记录 (本地存 600 条, 带的取最近 200 条): 原话全带上, 量由下面的字数兜底
-HISTORY_CHARS = 120000                # 带的聊天记录总共最多多少字 (超了从最老的开始不带)
+HISTORY_SENT = 100                    # 每次请求最多带多少条聊天记录 (本地存 600 条, 带的取最近 100 条): 原话全带上, 量由下面的字数兜底
+HISTORY_CHARS = 50000                 # 带的聊天记录总共最多多少字 (超了从最老的开始不带)
 HISTORY_STEP = 30                     # 超过条数上限后一次淘汰 30 条, 保持历史前缀稳定
 HISTORY_CHAR_STEP = 10                # 超字数上限时小步裁剪, 避免一次丢太多历史
 MAX_MSG_CHARS = 8000                  # 模型上下文中单条 AI / 系统消息的裁剪上限
@@ -92,8 +92,8 @@ def clip_message(text: str, limit: int = MAX_MSG_CHARS) -> str:
 
 
 def cache_layout(profile: dict, system: str, dynamic: str, msgs: list) -> tuple:
-    """system 和会变的内容怎么放. Gemini 的隐式缓存要求 systemInstruction 逐字节相同:
-    记忆卡 / 联合行动 / 身份背景都不能放进 system, 要贴到最后一条用户消息里; 别家照旧放 system."""
+    """system 和会变的内容怎么放. 所有走提示缓存的家族 (Claude / ChatGPT / Gemini / DeepSeek) 都保持 system 纯静态:
+    记忆卡 / 联合行动 / 首轮身份背景不放进 system, 贴到最后一条用户消息里; other 家族照旧放 system."""
     if ai_assist.cache_plan(profile)["static_system"]:
         if dynamic:
             if msgs and msgs[-1]["role"] == "user":

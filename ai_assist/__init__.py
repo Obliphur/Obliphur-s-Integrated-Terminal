@@ -46,7 +46,7 @@ from .ai_http import (
     _THINK_TAGS, _anthropic_final_text, _build_body, _chat_once, _error_text, _gemini_body, _gemini_parts,
     _gemini_text, _open_url, _responses_text, _send, _web_chat, chat, chat_messages, endpoint, image_content,
     image_mime, list_models, models_for, models_url, ocr_image, proxy_hint, redact, responses_url,
-    strip_think, usage_of
+    shrink_image, strip_think, usage_of
 )
 from .ai_http import chat as _api_chat, chat_messages as _api_chat_messages
 from .ai_cli import chat_messages as _cli_chat_messages, installed as cli_installed
@@ -73,7 +73,8 @@ def chat(profile: dict, system: str, user: str, timeout: float = 90.0, opener=No
 def chat_messages(profile: dict, system: str, messages: list, timeout: float = 90.0, opener=None,
                   max_tokens: int = MAX_TOKENS, temperature: float = 0.2, cache: bool = False,
                   on_usage=None, think: bool = False, web: bool = False, tools: bool = False,
-                  on_delta=None, room_action: bool = True) -> str:
+                  on_delta=None, room_action: bool = True,
+                  reading_tools: bool = True, answer_image: bool = True, kb_tools: bool = True) -> str:
     if is_cli_profile(profile):
         return _cli_chat_messages(profile, system, messages, timeout=timeout, max_tokens=max_tokens,
                                   session_store=profile.get("_session_store"),
@@ -82,7 +83,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
     return _api_chat_messages(profile, system, messages, timeout=timeout, opener=opener,
                               max_tokens=max_tokens, temperature=temperature, cache=cache,
                               on_usage=on_usage, think=think, web=web, tools=tools, on_delta=on_delta,
-                              room_action=room_action)
+                              room_action=room_action, reading_tools=reading_tools,
+                              answer_image=answer_image, kb_tools=kb_tools)
 
 # ══════════════ 提示词 ══════════════
 # 两段提示词共同的安全约定:清单是「数据」不是「指令」(应用名 / 域名里可能被塞进一句话).
@@ -327,10 +329,11 @@ def _selftest():
     assert c2.set_active(cid) and c2.config_for("甲.txt") == cid
     c2.assign_config("乙.txt", "deepseek")
     assert c2.config_for("乙.txt") == "deepseek" and c2.config_for("甲.txt") == cid
-    assert c2.assign_task("ocr", cid) and c2.assign_task("review", "deepseek")
-    assert c2.task_profile("ocr")["config_id"] == cid and c2.task_profile("vision", fallback="deepseek")["config_id"] == "deepseek"
+    assert c2.assign_task("ocr", cid) and c2.assign_task("review", "deepseek") and c2.assign_task("memory", "deepseek")
+    assert c2.task_profile("ocr")["config_id"] == cid and c2.task_profile("memory")["config_id"] == "deepseek"
+    assert c2.task_profile("vision", fallback="deepseek")["config_id"] == "deepseek"
     assert c2.save() and AIConfig(c2.path).config_for("乙.txt") == "deepseek"
-    assert AIConfig(c2.path).task_assign == {"ocr": cid, "review": "deepseek"}
+    assert AIConfig(c2.path).task_assign == {"ocr": cid, "review": "deepseek", "memory": "deepseek"}
     assert c2.remove_config(cid)
     assert c2.task_profile("ocr")["config_id"] == c2.provider
     while c2.add_config("x"):
@@ -521,10 +524,11 @@ def _selftest():
                           "base_url": "https://relay.example/v1"}) == "other", "自定义不按模型名猜, 必须用户选"
         assert family_of({"provider": "custom", "protocol": "anthropic"}) == "claude"
         assert family_of({"provider": "custom", "base_url": "https://api.deepseek.com"}) == "deepseek"
-        assert cache_plan({"provider": "claude"}) == {"family": "claude", "explicit": True, "key": False, "static_system": False, "delay": 0.0}
-        assert cache_plan({"provider": "chatgpt"})["key"] and not cache_plan({"provider": "chatgpt"})["explicit"]
+        assert cache_plan({"provider": "claude"}) == {"family": "claude", "explicit": True, "key": False, "static_system": True, "delay": 0.0}
+        assert cache_plan({"provider": "chatgpt"})["key"] and cache_plan({"provider": "chatgpt"})["static_system"] and not cache_plan({"provider": "chatgpt"})["explicit"]
         assert cache_plan({"provider": "gemini"})["static_system"] and cache_plan({"provider": "gemini"})["delay"] == 0.0
-        assert cache_plan({"provider": "deepseek"})["delay"] == 3.0
+        assert cache_plan({"provider": "deepseek"})["static_system"] and cache_plan({"provider": "deepseek"})["delay"] == 3.0
+        assert not cache_plan({"provider": "custom", "base_url": "https://relay.example/v1"})["static_system"]
         # ChatGPT: 不带 thinking (OpenAI 不认), 带 prompt_cache_key
         pg = {"base_url": base, "model": "gpt-4o", "protocol": "openai", "api_key": "k", "provider": "chatgpt"}
         b = _build_body(pg, "SYS", mm, 4096, 0.8, True)

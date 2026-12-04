@@ -3497,24 +3497,13 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         lock_s = "·已内部反锁" if r.get("locked_inside") else ""
         world_lines.append(f"- {r['name']}(id={r['id']}, {perm}{lock_s}, {'可进入' if ok else '不可进入'}): 在场 {', '.join(r_occ) or '空'}")
 
-    room_guide = (
-        "\n\n【当前场景：古早文字游戏房间世界】\n"
-        f"当前房间：{room['name']}(id={room['id']}，主题：{room['theme']}，门锁：{'已从内部反锁' if room.get('locked_inside') else '未反锁'})\n"
-        f"氛围：{room.get('ambience', '')}\n"
-        f"本房间在场成员与位置：{occ_desc}\n"
+    room_static_guide = (
+        "\n\n【当前场景：古早文字游戏房间世界规则】\n"
         "衣着观察规则：有修饰词的衣物代表相对平时状态发生了明确变化，必须特别留意并视为穿着不同；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n"
-        f"当前在场成员穿着中的衣物及 id（可用于调整衣物状态）：{worn_desc}\n"
-        f"你的身份：{actor_name}(id={actor_id})\n"
-        f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
-        f"房间字符画地图：\n{map_text}\n\n"
-        f"{wardrobe_desc}\n"
-        f"所有衣柜外摆放的衣物（你都能看到；只有同房间同位置才能拾取）：{placed_desc}\n"
-        f"所有可访问衣柜及库存（可跨房间取放）：\n{wardrobe_global_desc}\n"
         "在衣柜换装时，可选择当前房间库存衣物，也可主动转交自己当前穿着的衣物；不能直接拿走其他角色穿着的衣物。转交时衣物双方必须处于同一位置，成套衣物整体转交，并保留身体与下半身的 C 覆盖。\n\n"
         "只有和目标处于同一房间、同一室内位置时才可整理衣物。可用 clothing={\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为自己或目标穿上 / 脱下、拾取或放下衣物；脱下衣物留在当前位置，任何同位置实体都可拾取；每件衣物仅能处于穿着、携带、衣柜、掉落四种状态之一。替其他人脱衣只能选择当前可见衣物。\n"
         "任何实体都可以用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜所在房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制，store 不占用手。可用 package={\"action\":\"take|store|open|give|pack\",\"package_id\":\"包裹 id\",\"wardrobe_room_id\":\"衣柜房间 id\",\"target_id\":\"收件人 id\",\"name\":\"包裹名称\",\"item_ids\":[\"衣物 id\"]} 管理包裹；拆包仅能在衣柜进行且不占用手，赠送要求同房间同位置。\n"
-        "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n"
-        "【世界房间列表】\n" + "\n".join(world_lines) + "\n\n"
+        "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n\n"
         "【规则】\n"
         "1. 原来的沟通页面代表手机聊天（可以随时私发给任何人）；而这里是面对面的现实房间空间，无法随意屏蔽某人，只能通过音量控制：\n"
         "   - volume=\"normal\"（正常音量）：房间里所有人都能听见。\n"
@@ -3536,12 +3525,35 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         '"clothing": {"target_id": null, "item_id": null, "action": null, "wardrobe_room_id": null, "hand": null}, '
         '"package": null, "clothing_modifiers": [], "clothing_coverage": [], "actions": [], "impressions": {}, "position": null, "bind_hands": null, "bind_target": null, "hold_hand": null, "hold_target": null, "follow": null, "move_to": null, "bring_user": false, "lock_door": null, "give_key": null}'
     )
-    system = (persona_sys or f"你正在扮演 {actor_name}。") + (memory_block or "") + room_guide + store.package_brief(actor_id)
+    system = (persona_sys or f"你正在扮演 {actor_name}。") + room_static_guide
+
+    dynamic_parts = []
+    if str(memory_block or "").strip():
+        dynamic_parts.append(str(memory_block).strip())
+    room_dynamic_state = (
+        "【当前房间与世界状态】\n"
+        f"当前房间：{room['name']}(id={room['id']}，主题：{room['theme']}，门锁：{'已从内部反锁' if room.get('locked_inside') else '未反锁'})\n"
+        f"氛围：{room.get('ambience', '')}\n"
+        f"本房间在场成员与位置：{occ_desc}\n"
+        f"当前在场成员穿着中的衣物及 id（可用于调整衣物状态）：{worn_desc}\n"
+        f"你的身份：{actor_name}(id={actor_id})\n"
+        f"所有在场成员（包括你与用户）的双手状态（同一房间内公开可见）：{hand_desc}\n"
+        f"房间字符画地图：\n{map_text}\n\n"
+        f"{wardrobe_desc}\n"
+        f"所有衣柜外摆放的衣物（你都能看到；只有同房间同位置才能拾取）：{placed_desc}\n"
+        f"所有可访问衣柜及库存（可跨房间取放）：\n{wardrobe_global_desc}\n\n"
+        "【世界房间列表】\n" + "\n".join(world_lines)
+    )
+    pkg_brief = store.package_brief(actor_id).strip()
+    if pkg_brief:
+        room_dynamic_state += "\n\n" + pkg_brief
     existing = store.impression_brief(actor_id, all_names)
     if existing:
-        system += "\n\n【你对其他角色的既有印象（仅供你自己参考）】\n" + existing
+        room_dynamic_state += "\n\n【你对其他角色的既有印象（仅供你自己参考）】\n" + existing
     if str(awareness or "").strip():
-        system += "\n\n" + awareness.strip()
+        room_dynamic_state += "\n\n" + awareness.strip()
+    dynamic_parts.append(room_dynamic_state)
+    dynamic_block = "\n\n".join(dynamic_parts) + "\n\n"
 
     history_lines = []
     for e in visible_logs:
@@ -3572,6 +3584,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
     note_block = f"{extra_note.strip()}\n\n" if str(extra_note or "").strip() else ""
     if trigger_reason == "summon":
         prompt = (
+            f"{dynamic_block}"
             f"{note_block}"
             f"{phone_block}"
             f"【房间近期记录】\n{hist_block}\n\n"
@@ -3581,6 +3594,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         )
     elif trigger_reason == "auto":
         prompt = (
+            f"{dynamic_block}"
             f"{note_block}"
             f"{phone_block}"
             f"【房间近期记录】\n{hist_block}\n\n"
@@ -3588,6 +3602,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         )
     elif trigger_reason == "observe":
         prompt = (
+            f"{dynamic_block}"
             f"{note_block}"
             f"{phone_block}"
             f"【房间近期记录】\n{hist_block}\n\n"
@@ -3595,6 +3610,7 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         )
     else:
         prompt = (
+            f"{dynamic_block}"
             f"{note_block}"
             f"{phone_block}"
             f"【房间近期记录】\n{hist_block}\n\n"

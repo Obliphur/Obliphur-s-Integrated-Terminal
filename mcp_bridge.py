@@ -1134,7 +1134,8 @@ class OitMcpBridge:
         if name and hasattr(self.comm, "personas"):
             from comm.comm_persona import persona_system
             try:
-                return persona_system(self.comm.personas, name, False)
+                rel = bool(self.comm.related()) if hasattr(self.comm, "related") else False
+                return persona_system(self.comm.personas, name, False, related=rel)
             except Exception:
                 pass
         return ""

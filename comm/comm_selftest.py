@@ -55,11 +55,13 @@ def _selftest():
     assert "ln1.2" not in p and "勿主动透露日程" not in p and "每轮100分钟" not in p
     assert readme_text().startswith("如何编写人设prompt:") and p in readme_text()
 
-    # 缓存策略: Gemini 的 system 必须逐字节不变, 会变的内容贴到最后一条用户消息; 别家照旧放 system
+    # 缓存策略: 所有走缓存的家族保持 system 纯静态, 会变的内容贴到最后一条用户消息; other 照旧放 system
     sys1, gm1 = cache_layout({"provider": "gemini"}, "SYS", "\n\n记忆", [{"role": "user", "content": "hi"}])
     assert sys1 == "SYS" and gm1[-1]["content"] == "hi\n\n记忆"
     sys2, gm2 = cache_layout({"provider": "claude"}, "SYS", "\n\n记忆", [{"role": "user", "content": "hi"}])
-    assert sys2 == "SYS\n\n记忆" and gm2[-1]["content"] == "hi"
+    assert sys2 == "SYS" and gm2[-1]["content"] == "hi\n\n记忆"
+    sys3, gm3 = cache_layout({"provider": "custom", "base_url": "https://relay.example/v1"}, "SYS", "\n\n记忆", [{"role": "user", "content": "hi"}])
+    assert sys3 == "SYS\n\n记忆" and gm3[-1]["content"] == "hi"
     assert cache_layout({"provider": "gemini"}, "SYS", "", []) == ("SYS", [])
     assert all(follow_delay({"provider": p}) == 5 for p in ("claude", "chatgpt", "gemini", "deepseek"))
     assert follow_delay({"provider": "deepseek"}, 2.0) == 2.0 and follow_delay({"provider": "deepseek"}, 0.0) == 0.0
@@ -75,6 +77,20 @@ def _selftest():
     assert persona_labels(["小夏 (2).txt", "小夏.txt"]) == [("小夏 (2).txt", "小夏 (2)"), ("小夏.txt", "小夏")]
     assert persona_labels(["a.md", "a.txt", "b.txt"]) == [("a.md", "a.md"), ("a.txt", "a.txt"), ("b.txt", "b")]
     assert "大学生" in read_persona(folder, "小夏.txt") and read_persona(folder, "../x") == ""
+    repo_personas = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "personas")
+    if os.path.isdir(repo_personas):
+        cl_no_rel = read_persona_prompt(repo_personas, "Claudia.txt", related=False)
+        cl_rel = read_persona_prompt(repo_personas, "Claudia.txt", related=True)
+        assert "情景 1：晨间专注" in cl_no_rel and "情景 2：深夜自我苛责" in cl_no_rel
+        assert "吃醋审问、束缚留人与高位立规" not in cl_no_rel and "吃醋审问、束缚留人与高位立规" in cl_rel
+        assert "感官微醺与亲密缠绵" not in cl_no_rel and "感官微醺与亲密缠绵" in cl_rel
+        assert "【负面示例】" not in cl_rel
+        ch_no = read_persona_prompt(repo_personas, "Charlotte.txt", related=False)
+        ch_yes = read_persona_prompt(repo_personas, "Charlotte.txt", related=True)
+        assert "感官微醺与亲密缠绵" not in ch_no and "感官微醺与亲密缠绵" in ch_yes and "【负面示例】" not in ch_yes
+        ge_no = read_persona_prompt(repo_personas, "Gemina.txt", related=False)
+        ge_yes = read_persona_prompt(repo_personas, "Gemina.txt", related=True)
+        assert "四级边界示范" not in ge_no and "四级边界示范" in ge_yes and "【负面示例】" not in ge_yes
 
     # 合并 / 拒绝
     assert api_messages([{"role": "ai", "text": "a", "api": "old assistant prompt"},
@@ -451,7 +467,8 @@ def _selftest():
     script.append("好")
     mc.send("嗨")
     wait(mc)
-    assert calls[-1][0].endswith("以下是用户的身份背景(用户自己填写):\n我是大二的学生, 在准备考研.")
+    assert "以下是用户的身份背景(用户自己填写):\n我是大二的学生, 在准备考研." in calls[-1][1][-1]["content"]
+    assert "以下是用户的身份背景" not in calls[-1][0]
     # 身份背景只在第一轮发一次: 对方回复之后再发消息就不带了
     assert first_turn([]) and first_turn([{"role": "me"}]) and not first_turn([{"role": "ai"}])
     assert first_turn([{"role": "me"}, {"role": "ai"}]), "同一条消息触发的第二次调用 (规则 VIII) 也算第一轮"
@@ -459,7 +476,7 @@ def _selftest():
     script.append("在")
     mc.send("第二句")
     wait(mc)
-    assert "以下是用户的身份背景" not in calls[-1][0], "之后不再发身份背景"
+    assert "以下是用户的身份背景" not in calls[-1][0] and "以下是用户的身份背景" not in calls[-1][1][-1]["content"], "之后不再发身份背景"
     other = Comm(os.path.join(td, "prof"), folder, now=lambda: clock[0], chat_fn=fake) if os.makedirs(os.path.join(td, "prof")) is None else None
     other.apply_doc(mc.sync_doc())
     assert other.cfg["user_profile"] == "我是大二的学生, 在准备考研."
@@ -1509,18 +1526,18 @@ def _selftest():
     clock[0] = clock_before_sleep
     # ---- 缓存: 请求的开头要稳定 (api_messages 的起点一格一格挪), 带用量记录 ----
     big = [{"role": "me" if i % 2 == 0 else "ai", "text": f"m{i}"} for i in range(900)]
-    firsts = {api_messages(big[:n])[0]["content"] for n in range(201, 280)}
+    firsts = {api_messages(big[:n])[0]["content"] for n in range(101, 180)}
     assert all(len(api_messages(big[:n])) <= HISTORY_SENT for n in range(1, 900))
-    assert HISTORY_SENT == 200 and len(api_messages(big[:200])) == 200, "窗口最多 200 条"
-    assert len(api_messages(big[:201])) == 171 and len(api_messages(big[:230])) == 200
-    assert len(api_messages(big[:231])) == 171, "超过 200 条后每次淘汰最早的 30 条"
-    assert {api_messages(big[:n])[0]["content"] for n in range(201, 231)} == {"m30"}
-    assert {api_messages(big[:n])[0]["content"] for n in range(231, 261)} == {"m60"}
-    assert len(firsts) <= (280 - 201) // HISTORY_STEP + 2, "开头 (最老的一条) 每 %d 条才变一次" % HISTORY_STEP
+    assert HISTORY_SENT == 100 and len(api_messages(big[:100])) == 100, "窗口最多 100 条"
+    assert len(api_messages(big[:101])) == 71 and len(api_messages(big[:130])) == 100
+    assert len(api_messages(big[:131])) == 71, "超过 100 条后每次淘汰最早的 30 条"
+    assert {api_messages(big[:n])[0]["content"] for n in range(101, 131)} == {"m30"}
+    assert {api_messages(big[:n])[0]["content"] for n in range(131, 161)} == {"m60"}
+    assert len(firsts) <= (180 - 101) // HISTORY_STEP + 2, "开头 (最老的一条) 每 %d 条才变一次" % HISTORY_STEP
     a_old, a_new = api_messages(big[:495]), api_messages(big[:496])
     assert a_old[0]["content"] == a_new[0]["content"], "新增一条消息不改变请求的开头"
     char_limited = [{"role": "me" if i % 2 == 0 else "ai", "text": "x" * 5000} for i in range(25)]
-    assert len(api_messages(char_limited)) == 15, "字数上限仍每次只裁剪 10 条"
+    assert len(api_messages(char_limited)) == 5, "字数上限仍每次只裁剪 10 条"
     # 用户原文超过历史预算时，先淘汰旧消息，仍把最新消息和本轮提示完整交给模型。
     long_text = "开头" + "长文" * 65000 + "结尾"
     history = [{"role": "ai", "text": "旧回复"}, {"role": "me", "text": long_text}]
@@ -2160,8 +2177,9 @@ def _selftest():
     script.append("好")
     cm.send("在吗"); wait(cm)
     sys_text = calls[-1][0]
+    last_user_text = calls[-1][1][-1]["content"]
     assert custom_policy in sys_text and "勿言AI" not in sys_text
-    assert "以下是关于用户的长期记忆" in sys_text and "喜欢钢琴" in sys_text
+    assert "以下是关于用户的长期记忆" in last_user_text and "喜欢钢琴" in last_user_text and "以下是用户的长期记忆" not in sys_text
     for i in range(40):
         cm._add("me", f"n{i}")
     clock[0] += timedelta(hours=7)
@@ -2293,7 +2311,9 @@ def _selftest():
     cj.send("休息一下")
     wait(cj)
     system = calls[-1][0]
-    assert "[联合行动进行中]" in system and "用户现在休息, 你也休息" in system and system.index("[联合行动进行中]") > system.index(PERSONA_HEAD.strip())
+    last_user = calls[-1][1][-1]["content"]
+    assert PERSONA_HEAD.strip() in system and "[联合行动进行中]" not in system
+    assert "[联合行动进行中]" in last_user and "用户现在休息, 你也休息" in last_user
     assert cj.joint_system_note().startswith("NNN[联合行动进行中]".replace("NNN", chr(10) * 2))
     # 合约结束 (15:50, 给 21 分钟休息): 对方同步休息到 16:11, 然后重新计算日程
     clock[0] = day.replace(hour=15, minute=50)
@@ -3563,7 +3583,7 @@ def _selftest():
         assert cr.related() and cr.love()["by"] == "ai" and not cr.love_invite()
         mb = cr.memory_block()
         assert "【系统记录】已确立亲密关系" in mb and "你提出, 用户接受了" in mb and "标着【系统记录】的是 OIT 记下的事实" in mb, mb
-        assert "【系统记录】已确立亲密关系" in calls[-1][0], "每次请求的 system 里都有"
+        assert "【系统记录】已确立亲密关系" in calls[-1][1][-1]["content"] and "【系统记录】已确立亲密关系" not in calls[-1][0], "每次请求的动态块里都有"
         cr.cfg["pro_key"] = ""
         assert not cr._love_check(clock[0], sp2, []), "已确立亲密关系: 不再判定"
         # 同步: 后改的为准

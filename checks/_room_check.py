@@ -326,10 +326,10 @@ def main():
         assert not any(item["id"] == "user_tan_coat"
                        for entries in clothing_store.outfit_of("user").values() for item in entries)
         assert "user_tan_coat" in {item["id"] for item in clothing_store.dropped_clothes_at(clothing_cid)}
-        far_prompt, _ = build_actor_turn_prompt(
+        far_prompt, far_msgs = build_actor_turn_prompt(
             "你是 Gemina。", clothing_store, clothing_store.rooms[clothing_cid], "Gemina.txt", "Gemina",
             {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"}, [])
-        assert "user_tan_coat" in far_prompt
+        assert "user_tan_coat" in far_msgs[0]["content"] and "user_tan_coat" not in far_prompt
         far_note = phone_room_status_note(
             clothing_store, "Gemina.txt", "Gemina",
             {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
@@ -704,8 +704,17 @@ def main():
             memory_block="\n\n长期记忆：用户喜欢冰镇香蕉牛奶",
             phone_history="- [22:50] 用户: 刚刚在手机上聊过天",
         )
-        assert "冰镇香蕉牛奶" in sys_p and "刚刚在手机上聊过天" in turn_msgs[0]["content"]
+        assert "冰镇香蕉牛奶" in turn_msgs[0]["content"] and "冰镇香蕉牛奶" not in sys_p
+        assert "刚刚在手机上聊过天" in turn_msgs[0]["content"]
         assert "优先留意角色穿着与平时的不同" in sys_p
+        sys_p2, turn_msgs2 = build_actor_turn_prompt(
+            "你是 Claudia。", store, store.rooms[c_rid], "Claudia.txt", "Claudia",
+            {"user": "我", "Claudia.txt": "Claudia"}, store.visible_logs_for("Claudia.txt", c_rid),
+            memory_block="\n\n长期记忆：又新增了一条不同记忆",
+            awareness="位置变动提示",
+        )
+        assert sys_p == sys_p2, "房间静态 system 必须在不同动态状态下逐字节一致"
+        assert "又新增了一条不同记忆" in turn_msgs2[0]["content"] and "位置变动提示" in turn_msgs2[0]["content"]
 
         # 两个 NPC 在另一个位置轻语，用户听不清
         store.move_position("Claudia.txt", "椅子", "Claudia")
