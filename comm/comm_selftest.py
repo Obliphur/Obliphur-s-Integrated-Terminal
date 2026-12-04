@@ -2530,7 +2530,34 @@ def _selftest():
     assert "结束了休息" in [m for m in ch4.messages if m["role"] == "sys"][-1]["text"] and "16:11" in ch4.messages[-1]["text"]
     assert ch4.other_status_text() != "" and "联合行动" not in ch4.other_status_display()[0], ch4.other_status_display()
     assert ch4._joint_shift_info()["loop"][0]["start"] == 15 * 60 + 55, "休息结束的时刻起立即专注"
-    for x in (ch, ch2, ch3, ch4):
+    # 多端协同: sys 消息不改变 last_author(); 非主端触发联合行动开始/休息/结束不写重复系统记录也不发重复请求
+    clock[0] = day.replace(hour=14)
+    ch_slave = joint_comm("联合从端", JTXT)
+    ch_slave.device = lambda: "617e1111"
+    ch_slave.leader = lambda: True
+    ch_slave._add("me", "在吗", "在吗")
+    ch_slave.device = lambda: "06982222"
+    ch_slave._add("sys", "[系统·联合行动] 另一台设备记录", "[系统·联合行动] 另一台设备记录")
+    assert ch_slave.last_author() == "617e", "sys 消息不能劫持主端归属"
+    ch_slave.leader = lambda: False
+    ch_slave._joint_set({"id": "slave1", "pid": ch_slave.pid, "state": "yes", "terms": ["long1"],
+                         "start": day.replace(hour=14).isoformat(), "end": day.replace(hour=18).isoformat()}, replace=True)
+    n_calls_slave = len(calls)
+    n_sys_slave = len([m for m in ch_slave.messages if m["role"] == "sys"])
+    assert ch_slave.joint_started(["long1"], "cs1", day.replace(hour=18))
+    assert ch_slave._joint()["state"] == "yes"
+    assert len([m for m in ch_slave.messages if m["role"] == "sys"]) == n_sys_slave
+    ch_slave._joint_set({"id": "slave2", "pid": ch_slave.pid, "state": "run", "terms": [],
+                         "start": day.replace(hour=14).isoformat(), "end": day.replace(hour=18).isoformat(),
+                         "cid": "cs2", "began": day.replace(hour=14).isoformat(), "until": day.replace(hour=18).isoformat(),
+                         "hp": [[day.replace(hour=14, minute=10).isoformat(), "超时"]]}, replace=True)
+    assert not ch_slave.joint_break_started(300)
+    assert not ch_slave.joint_break_ended()
+    assert not ch_slave.joint_ended("cs2", "completed", 600)
+    assert ch_slave._joint()["state"] == "run" and len(ch_slave._joint().get("hp") or []) == 1
+    assert len([m for m in ch_slave.messages if m["role"] == "sys"]) == n_sys_slave
+    assert len(calls) == n_calls_slave
+    for x in (ch, ch2, ch3, ch4, ch_slave):
         x.flush()
 
     # 对方回 [No] / 只回 [Yes]: 聊天里写一行结果; 没回 / 拒绝回复 (不方便) 时消息留着, 稍后重试

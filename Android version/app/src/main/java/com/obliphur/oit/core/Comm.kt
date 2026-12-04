@@ -3578,12 +3578,13 @@ class Comm(
 
     // ---- 设备同步 (MECHANICS 24.6) ----
 
-    /** 最晚的一条消息是哪台设备写的 (设备 id 的前 4 位; 旧记录 / 没有记录 = ""): 这台设备是聊天的主端 —— 调用 AI, 主动发, 重试都由它做. */
+    /** 最晚的一条非系统消息是哪台设备写的 (设备 id 的前 4 位; 旧记录 / 没有记录 = ""): 这台设备是聊天的主端 —— 调用 AI, 主动发, 重试都由它做. */
     @Synchronized
     fun lastAuthor(): String {
-        val last = messages.maxWithOrNull(compareBy({ it.ts }, { it.uid })) ?: return ""
+        val pool = messages.filter { it.role != "sys" }
+        val last = pool.maxWithOrNull(compareBy({ it.ts }, { it.uid })) ?: return ""
         awayChatPrio?.let { (prefix, start, end) ->
-            if (last.ts <= end && messages.any { it.ts in start..end && it.uid.substringAfterLast('-') == prefix }) return prefix
+            if (last.ts <= end && pool.any { it.ts in start..end && it.uid.substringAfterLast('-') == prefix }) return prefix
         }
         return if ('-' in last.uid) last.uid.substringAfterLast('-') else ""
     }
@@ -6411,6 +6412,7 @@ class Comm(
     @Synchronized
     fun jointStarted(terms: List<String>, cid: String, end: LocalDateTime? = null): Boolean {
         if (!jointPending(terms)) return false
+        if (!leader()) return true
         rtSyncSafe()                                            // 联合行动开始之前的时间按原日程记下来
         val j = curJoint() ?: return false
         val (_, b) = jointSpan(j) ?: return false
@@ -6425,6 +6427,7 @@ class Comm(
      *  对方同步得到同样的休息, 休息结束后重新计算日程 (jointShiftInfo). */
     @Synchronized
     fun jointEnded(cid: String, result: String, rewardS: Double = 0.0): Boolean {
+        if (!leader()) return false
         val foreign = curJoint() == null && joint?.let { it.state == "run" && it.pid.isNotEmpty() && it.pid != pid } == true      // 联合行动属于另一个对象 (合约期间用户切到了别的聊天): 状态照样转成同步休息, 不往现在这个聊天里写记录
         val j = (if (foreign) joint else curJoint())?.takeIf { it.state == "run" && (cid.isEmpty() || it.cid.isEmpty() || cid == it.cid) } ?: return false
         val n = now()
@@ -6496,6 +6499,7 @@ class Comm(
     /** 联合行动进行中用户开始休息了 (Core 在休息开始时调用): 告诉对方这次休息的时间, 连同之前记下的生命值损失; 调用一次 API, 对方可以回应. */
     @Synchronized
     fun jointBreakStarted(totalS: Double): Boolean {
+        if (!leader()) return false
         val j = curJoint()?.takeIf { it.state == "run" } ?: return false
         val n = now()
         val secs = maxOf(0L, totalS.toLong())
@@ -6515,6 +6519,7 @@ class Comm(
      *  合约结束后的同步休息中: 对方的休息也跟着结束, 立即重新计算日程. */
     @Synchronized
     fun jointBreakEnded(): Boolean {
+        if (!leader()) return false
         val j0 = curJoint() ?: return false
         val n = now()
         if (j0.state == "run") {

@@ -264,6 +264,9 @@ class JointMixin:
         """用户按约开始了合约 (app 在合约开始时调用): 词条和约定的一样, 时间在约定开始的前 10 分钟 ~ 后 5 分钟里, 联合行动开始."""
         if not self.joint_pending(terms):
             return False
+        if not self.leader():
+            # 非主端启动或同步看到合约时仍返回 True（保留 c.stash 并打上联合行动标签），但不写重复系统消息或抢先改状态
+            return True
         self._rt_sync_safe()                                  # 联合行动开始之前的时间按原日程记下来
         j = self._joint()
         a, b = self._joint_span(j)
@@ -277,6 +280,8 @@ class JointMixin:
     def joint_ended(self, cid, result: str, reward_s: float = 0) -> bool:
         """联合行动里的合约结束了 (app 在合约结束时调用): result = completed / failed / idle / offline / abandoned; reward_s = 合约给的休息时间 (秒).
         对方同步得到同样的休息, 休息结束后重新计算日程 (_joint_shift). 合约期间损失生命值的记录在这时一起告诉对方 (有记录就再调用一次 API 让对方回应)."""
+        if not self.leader():
+            return False
         j = self._joint()
         foreign = False
         if not j:                                             # 联合行动属于另一个对象 (合约期间用户切到了别的聊天): 状态照样转成"合约结束后的同步休息", 只是不往现在这个聊天里写记录
@@ -351,6 +356,8 @@ class JointMixin:
 
     def joint_break_started(self, total_s: float) -> bool:
         """联合行动进行中用户开始休息了 (app 在休息开始时调用): 告诉对方这次休息的时间, 连同之前记下的生命值损失; 调用一次 API, 对方可以回应."""
+        if not self.leader():
+            return False
         j = self._joint()
         if j.get("state") != "run":
             return False
@@ -370,6 +377,8 @@ class JointMixin:
         """用户的休息结束了 (自然走完 / 提前结束; app 看到休息结束时调用).
         合约进行中: 对方的状态本来就实时跟着用户, 这里再记一条系统消息, 对方的聊天记录里才不会还停在"你在休息"上;
         合约结束后的同步休息中: 对方的休息也跟着结束, 立即重新计算日程."""
+        if not self.leader():
+            return False
         j = self._joint()
         now = self.now()
         if j.get("state") == "run":

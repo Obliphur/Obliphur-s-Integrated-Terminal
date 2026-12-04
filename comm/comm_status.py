@@ -178,20 +178,21 @@ class StatusMixin:
         return False
 
     def last_author(self) -> str:
-        """最晚的一条消息是哪台设备写的 (设备 id 的前 4 位; 旧记录 / 没有记录 = ""): 这台设备是聊天的主端 —— 调用 AI, 主动发, 重试都由它做,
+        """最晚的一条非系统消息是哪台设备写的 (设备 id 的前 4 位; 旧记录 / 没有记录 = ""): 这台设备是聊天的主端 —— 调用 AI, 主动发, 重试都由它做,
         别的设备从它同步. 谁最后发了消息 (用户在那台上发的, 或者那台上 AI 回复的), 谁就是主端."""
-        if not self.messages:
+        pool = [m for m in self.messages if m.get("role") != "sys"]
+        if not pool:
             return ""
         if self._away_chat_prio:
             prefix, start_ms, end_ms = self._away_chat_prio
-            normal = max(self.messages, key=lambda m: (int(m["ts"]), m["uid"]))
+            normal = max(pool, key=lambda m: (int(m["ts"]), m["uid"]))
             if int(normal.get("ts") or 0) <= end_ms:
-                own = [m for m in self.messages
+                own = [m for m in pool
                        if start_ms <= int(m.get("ts") or 0) <= end_ms
                        and m.get("uid", "").rpartition("-")[2] == prefix]
                 if own:
                     return prefix
-        last = max(self.messages, key=lambda m: (int(m["ts"]), m["uid"]))
+        last = max(pool, key=lambda m: (int(m["ts"]), m["uid"]))
         return last["uid"].rpartition("-")[2] if "-" in last["uid"] else ""
 
     def problem(self) -> str:

@@ -4359,6 +4359,54 @@ class CommTest {
             Comm.charDelayCjk = oldCjk
         }
     }
+
+    /** sys 消息不改变 lastAuthor；非主端在联合行动开始/休息/结束时不写重复系统记录也不发重复请求. */
+    @Test
+    fun jointNonLeaderDoesNotDuplicate() {
+        val td = Files.createTempDirectory("oit").toFile()
+        val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
+        c.importPersona("联合从端.txt", "你是测试人设.\n12:00-13:00:空闲\n".byteInputStream())
+        c.set(persona = "联合从端.txt", splitSend = false)
+        var devId = "0698aaaa"
+        var isLeader = true
+        c.device = { devId }
+        c.leader = { isLeader }
+
+        c.addForTest("me", "在吗")
+        assertEquals("0698", c.lastAuthor())
+        devId = "617ebbbb"
+        c.addForTest("sys", "[系统·联合行动] 非主端系统消息")
+        assertEquals("0698", c.lastAuthor())
+
+        isLeader = false
+        val day = LocalDateTime.of(2027, 5, 4, 14, 0)
+        clock = day
+        c.applyDoc(mapOf("joint" to JSONObject()
+            .put("id", "j1").put("pid", Comm.pidOf("联合从端.txt")).put("state", "yes")
+            .put("terms", org.json.JSONArray(listOf("long1")))
+            .put("start", day.toString()).put("end", day.plusHours(3).toString())
+            .put("ts", 1000L)))
+        val sysBefore = c.messages.count { it.role == "sys" }
+        val callsBefore = calls.size
+        assertTrue(c.jointStarted(listOf("long1"), "c1", day.plusHours(3)))
+        assertEquals("yes", c.jointState())
+        assertEquals(sysBefore, c.messages.count { it.role == "sys" })
+
+        c.applyDoc(mapOf("joint" to JSONObject()
+            .put("id", "j2").put("pid", Comm.pidOf("联合从端.txt")).put("state", "run")
+            .put("terms", org.json.JSONArray())
+            .put("start", day.toString()).put("end", day.plusHours(3).toString())
+            .put("cid", "c2").put("began", day.toString()).put("until", day.plusHours(3).toString())
+            .put("hp", org.json.JSONArray().put(org.json.JSONArray().put(day.plusMinutes(10).toString()).put("超时")))
+            .put("ts", 2000L)))
+        assertFalse(c.jointBreakStarted(300.0))
+        assertFalse(c.jointBreakEnded())
+        assertFalse(c.jointEnded("c2", "completed", 600.0))
+        assertEquals("run", c.jointState())
+        assertEquals(sysBefore, c.messages.count { it.role == "sys" })
+        assertEquals(callsBefore, calls.size)
+        c.flush()
+    }
 }
 
 /** 只给测试用: 一份带完整日程的老格式人设 (日程写在提示词里). */
