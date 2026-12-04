@@ -1807,7 +1807,10 @@ class OitMcpBridge:
                 values = {}
                 for module in modules:
                     try:
-                        if module == "condition":
+                        if module == "course":
+                            from course.course_store import get_course_store
+                            values[module] = {"type": "own_data", "data": get_course_store(self.comm.dir).outline_snapshot(), "available": True}
+                        elif module == "condition":
                             values[module] = {"type": "condition", "data": native_persona_text(self.comm.condition_text())}
                         elif module == "relationship":
                             text = self.comm.relationship_text()

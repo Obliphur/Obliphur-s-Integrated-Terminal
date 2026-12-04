@@ -90,7 +90,10 @@ class ToolsMixin:
                 values = {}
                 for module in args["modules"]:
                     try:
-                        if module == "condition":
+                        if module == "course":
+                            from course.course_store import get_course_store
+                            values[module] = {"type": "own_data", "data": get_course_store(self.dir).outline_snapshot(), "available": True}
+                        elif module == "condition":
                             values[module] = {"type": "condition", "data": native_persona_text(self.condition_text())}
                         elif module == "relationship":
                             text = self.relationship_text()

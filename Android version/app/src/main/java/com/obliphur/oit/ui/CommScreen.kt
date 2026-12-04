@@ -558,9 +558,11 @@ private fun BurstConsentDialog(
 ) {
     val o = LocalOit.current
     val l3Bg = if (o.dark) Color(0xFF1D2836) else Color(0xFFEAF2FC)
+    val l2Bg = if (o.dark) Color(0xFF1D3826) else Color(0xFFE8F5E9)
     val l4Bg = if (o.dark) Color(0xFF381E25) else Color(0xFFFCECEF)
     val l45Bg = if (o.dark) Color(0xFF301C3D) else Color(0xFFF5EBFC)
     val l3Badge = if (o.dark) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+    val l2Badge = if (o.dark) Color(0xFF86EFAC) else Color(0xFF15803D)
     val l4Badge = if (o.dark) Color(0xFFFDA4AF) else Color(0xFFBE123C)
     val l45Badge = if (o.dark) Color(0xFFD8B4FE) else Color(0xFF7E22CE)
     val states = remember(items, current) {
@@ -583,16 +585,22 @@ private fun BurstConsentDialog(
                     val rowBg = when {
                         rule.level >= 4.5 -> l45Bg
                         rule.level >= 4.0 -> l4Bg
+                        rule.level >= 3.0 -> l3Bg
+                        rule.level >= 2.0 -> l2Bg
                         else -> l3Bg
                     }
                     val badgeColor = when {
                         rule.level >= 4.5 -> l45Badge
                         rule.level >= 4.0 -> l4Badge
+                        rule.level >= 3.0 -> l3Badge
+                        rule.level >= 2.0 -> l2Badge
                         else -> l3Badge
                     }
                     val badgeText = when {
                         rule.level >= 4.5 -> "4.5级"
                         rule.level >= 4.0 -> "4级"
+                        rule.level >= 3.0 -> "3级"
+                        rule.level >= 2.0 -> "2级"
                         else -> "3级"
                     }
                     Row(

@@ -188,6 +188,7 @@ def silence_checks():
     c.set_cfg(persona="Assistant.txt")
     c.state_fn = lambda: "idle"
     c._away_kind = lambda: ""
+    c._dream_kick = lambda: False
     assert c.send("好的") == ""
     until = time.monotonic() + 5
     while c.busy and time.monotonic() < until:
@@ -347,6 +348,8 @@ def state_checks():
     c3.ai.set_profile("deepseek", api_key="local")
     c3.ai.provider = "deepseek"
     c3.set_cfg(persona="Assistant.txt", split_send=False)
+    c3.now = lambda: datetime(2026, 12, 5, 7, 0)
+    c3.state_fn = lambda: "idle"
     c3._away_kind = lambda: ""
     image_data = b"\x89PNG\r\n\x1a\n" + b"0" * 64
     assert c3.send("请看图", image=image_data) == ""
@@ -474,6 +477,7 @@ def request_attachment_checks():
     c.state_fn = lambda: "idle"
     c._away_kind = lambda: ""
     opened = []
+    c.now = lambda: datetime(2026, 12, 5, 7, 0)
     c.on_coread_open = lambda: opened.append("opened")
     replies.append(call("oit_reply", {"text": "好。", "answer": "no"}))
     assert c.toggle_request_draft("coread") == ""
@@ -1060,6 +1064,12 @@ if __name__ == "__main__":
         assert (root / "defaults" / name).read_text(encoding="utf-8") == (root / "Android version/app/src/main/resources" / name).read_text(encoding="utf-8")
     protocol = (root / "defaults/comm_protocol.txt").read_text(encoding="utf-8")
     specs = json.loads((root / "defaults/comm_tools.json").read_text(encoding="utf-8"))
+    query_spec = next(s for s in specs if s["name"] == "oit_query")
+    assert "course" in query_spec["parameters"]["properties"]["modules"]["items"]["enum"]
+    assert '"daily_discipline"' in (root / "comm/comm_interaction.py").read_text(encoding="utf-8")
+    plugin = (root / "antigravity_plugin/server/src/index.ts").read_text(encoding="utf-8")
+    assert '"course"' in plugin and "course 可只读查看当前课程纲要" in plugin
+    assert '获准查看课程时可查询course模块' in protocol
     assert {s["name"] for s in specs} >= {"oit_music_catalog", "oit_music_select", "oit_music_perform", "oit_memory_edit", "oit_reading_memory"}
     tool = next(s for s in specs if s["name"] == "oit_reply")
     assert "聊天只显示text" in protocol and "wait_minutes" in tool["description"] and "不会显示给用户" in tool["description"]

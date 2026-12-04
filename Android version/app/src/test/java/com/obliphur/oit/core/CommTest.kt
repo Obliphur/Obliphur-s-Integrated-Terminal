@@ -1597,6 +1597,15 @@ class CommTest {
         assertEquals(setOf("private_relief", "sensual_intimacy"), geminaItems.keys)
         assertTrue(geminaItems.values.all { it.level == 4.0 })
         assertEquals(3.0, CommRules.burstConsentItems("[consent]\nnew_item:默认三级\n[/consent]")["new_item"]?.level)
+        val disciplineItems = CommRules.burstConsentItems("[consent]\ndaily_discipline:[2] 日常管教与监督\n[/consent]")
+        assertEquals(2.0, disciplineItems["daily_discipline"]?.level)
+        assertEquals("日常管教与监督", disciplineItems["daily_discipline"]?.label)
+        val disciplinePrompt = CommInteraction(burstConsent = mapOf("daily_discipline" to true))
+            .note(0, false, consentItems = disciplineItems)
+        assertTrue(disciplinePrompt.contains("oit_query(modules=[\"course\"])") )
+        assertFalse(CommInteraction().note(0, false, consentItems = disciplineItems).contains("oit_query(modules=[\"course\"])") )
+        val courseCatalog = JSONObject(ToolProtocol.resource("course_outlines.json"))
+        assertTrue(courseCatalog.getJSONObject("music").getJSONObject("units").getJSONObject("0.1").getString("outline").isNotBlank())
         assertEquals(3.0, CommRules.burstConsentItems("[burst:consent]\nlegacy_item:默认三级\n[/burst:consent]")["legacy_item"]?.level)
         // Consent applies independently of tension stage, and leaving items unchecked does not gate BURST.
         val now = 1_700_000_000_000L

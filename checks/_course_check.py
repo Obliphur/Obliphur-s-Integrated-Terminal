@@ -91,6 +91,10 @@ def main():
         store = CourseStore(tmp)
         assert store.snapshot()["tracks"]["theory"]["unlocked_units"] == ["0.1"]
         assert not store.can_take_stage0_exam()
+        outline = store.outline_snapshot(day="2026-12-04")
+        assert outline["course"] == "music" and outline["stage"] == 0
+        assert outline["chapters"][0]["unit"] == "0.1" and outline["chapters"][0]["outline"]
+        assert outline["today"] == "2026-12-04" and not outline["today_report_submitted"]
 
         wk = store.record_weak_item("theory", "0.1", "note_name_to_key", "请按 F4", {"midis": [65]})
         assert wk["wrong_count"] == 1

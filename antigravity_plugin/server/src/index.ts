@@ -180,7 +180,7 @@ function buildTools(): ToolSpec[] {
     {
       name: "oit_query",
       description:
-        "查询人设自己的 OIT 数据或参考模板、关系条件进度、聊天记录数量。",
+        "查询人设自己的 OIT 数据或参考模板、关系条件进度、聊天记录数量；course 可只读查看当前课程纲要与日报状态。",
       annotations: READONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
@@ -203,6 +203,7 @@ function buildTools(): ToolSpec[] {
                 "condition",
                 "relationship",
                 "messages",
+                "course",
               ],
             },
             minItems: 1,

@@ -388,10 +388,10 @@ object CommRules {
 
     data class ConsentRule(val level: Double, val label: String)
 
-    /** 标准化同意声明区块 [consent]：每行 id:[3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项。 */
+    /** 标准化同意声明区块 [consent]：每行 id:[2|3|4|4.5] 说明文字（档位可省略，默认 3），最多 12 项。 */
     fun burstConsentItems(text: String): LinkedHashMap<String, ConsentRule> {
         val out = linkedMapOf<String, ConsentRule>()
-        val pattern = Regex("""([a-z_]{1,32})\s*[:：]\s*(?:\[(3|4(?:\.5)?)\]\s*)?(\S.*)""")
+        val pattern = Regex("""([a-z_]{1,32})\s*[:：]\s*(?:\[(2|3|4(?:\.5)?)\]\s*)?(\S.*)""")
         val consentLines = lines(text, "consent").let { parsed ->
             if (hasSection(text, "consent")) parsed else lines(text, "burst:consent")
         }

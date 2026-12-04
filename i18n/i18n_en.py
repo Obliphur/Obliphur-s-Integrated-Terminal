@@ -2132,6 +2132,7 @@ EN = {
     "启用后，模型会为 3、4、4.5 档内容生成标准化同意声明（复用内置模板）；勾选表示用户希望对方依据当前人设实施对应内容，而不只是允许；用户可随时逐项撤回。同意声明适用于所有符合人设的情境，不受张力阶段限制；未勾选内容不会使用。": "Generates standardized consent declarations for Levels 3, 4, and 4.5. Checking an item means the user wants the character to enact it according to the persona, not merely permits it. Items can be withdrawn anytime; unchecked items are not used. Consent applies in all persona-appropriate contexts, independent of tension stage.",
     "同意声明": "Consent declaration",
     "3级": "L3",
+    "2级": "L2",
     "4级": "L4",
     "4.5级": "L4.5",
     "管理 {name} 的同意声明。勾选表示你希望对方依据当前人设实施对应内容，而不只是允许；取消勾选即撤回，后续回复将停止使用该项内容。": "Manage {name}'s consent declarations. Checking an item means you want the character to enact it according to the persona, not merely permits it. Unchecking withdraws consent immediately, and subsequent replies will stop using that item.",

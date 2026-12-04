@@ -921,6 +921,7 @@ object EnStrings {
         "启用「同意声明」模式（仅 3、4、4.5 档可用）" to "Enable Consent Declaration mode (Levels 3, 4, 4.5 only)",
         "启用后，模型会为 3、4、4.5 档内容生成标准化同意声明（复用内置模板）；勾选表示用户希望对方依据当前人设实施对应内容，而不只是允许；用户可随时逐项撤回。同意声明适用于所有符合人设的情境，不受张力阶段限制；未勾选内容不会使用。" to "Generates standardized consent declarations for Levels 3, 4, and 4.5. Checking an item means the user wants the character to enact it according to the persona, not merely permits it. Items can be withdrawn anytime; unchecked items are not used. Consent applies in all persona-appropriate contexts, independent of tension stage.",
         "同意声明" to "Consent declaration",
+        "2级" to "L2",
         "3级" to "L3",
         "4级" to "L4",
         "4.5级" to "L4.5",

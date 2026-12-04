@@ -11,6 +11,10 @@ def _selftest():
     import tempfile
     import time
     from comm.comm_rules import tension_rules, valence_rules, condition_rules, shift_range, shift_allows, typing_delay_rules
+    from comm.comm_rules import consent_items
+    assert consent_items("[consent]\ndaily_discipline:[2] 日常管教与监督\n[/consent]") == {
+        "daily_discipline": (2, "日常管教与监督")
+    }
     from functools import partial
     builtin_rules = BUILTIN_PERSONAS[DEFAULT_ROUTINE]
     test_tension = "\n[tension]\n" + "\n".join(f"{k}:[{v[0] if v[0] is not None else 'X'}] {v[1]}" for k, v in tension_rules(builtin_rules).items()) + "\n[/tension]\n[tension:events]\njoint_hp_loss:[violation,15]\n[/tension:events]\n"
@@ -29,7 +33,7 @@ def _selftest():
     # 前置 prompt / README
     assert "聊天记录达到 400 条后" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
     assert "只禁止浪漫关系称呼" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
-    assert "90+ (临界 · 仅在特殊空闲激活)" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
+    assert "90+ (临界 · 仅在特殊空闲激活" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
     assert "不说'接住'" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
     from comm.comm_prompt import conditional_protocol_note
     p = prefix_prompt()

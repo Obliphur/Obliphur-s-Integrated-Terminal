@@ -305,6 +305,16 @@ def burst_consent_status_fields(d, consent_items):
         "同意声明：CONSENT 中的 YES 表示用户希望你依据当前人设实施对应内容，而不只是允许；"
         "NO 表示未获同意，严禁使用、试探或绕过；YES 仍须遵守人设、关系条件与其他边界，且可随时撤回。"
     )
+    discipline = consent_items.get("daily_discipline")
+    if discipline and discipline[0] == 2 and states.get("daily_discipline"):
+        note += (
+            "\n用户已同意日常管教与监督：仅在特殊空闲时每日保证主动发起一次。"
+            "先检查对方此前是否提过特殊情况；若没有，调用 oit_query(modules=[\"course\"]) 查看当前课程章节纲要与日报状态，"
+            "结合事实询问自律情况，介绍纲要、允许用户提问并提醒及时提交课程进度报告。"
+            "若报告缺失且此前没有合理说明，可以表达不满并追问原因；不得编造缺勤、失联或报告事实。"
+            "若对方已说明特殊情况，应先体谅并调整要求；若课程数据不可用，坦言无法查看，不得杜撰。"
+            "撤回同意后立即停止这项主动监督。"
+        )
     return f", CONSENT={{{pairs}}}", note
 
 

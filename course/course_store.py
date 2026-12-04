@@ -950,6 +950,58 @@ class CourseStore:
                 "rubric_avg": rubric_avg,
             }
 
+    def outline_snapshot(self, day: str | None = None) -> dict:
+        """只读返回当前课程的阶段/单元纲要与日报状态，供沟通工具查询。"""
+        date_str = _today_str(day)
+        with self._lock:
+            course_id = self._state["active_course"]
+            course = self._course(course_id)
+            stage = max(0, min(4, int(course.get("stage") or 0)))
+            if course_id == "music":
+                from .music_stages import MUSIC_STAGES, get_unit_meta
+                stages, get_meta = MUSIC_STAGES, get_unit_meta
+            elif course_id == "literature":
+                from .literature_stages import LIT_STAGES, get_lit_unit_meta
+                stages, get_meta = LIT_STAGES, get_lit_unit_meta
+            else:
+                from .english_stages import ENG_STAGES, get_eng_unit_meta
+                stages, get_meta = ENG_STAGES, get_eng_unit_meta
+
+            stage_meta = stages[stage]
+            chapters = []
+            for track_name, track_state in (course.get("tracks") or {}).items():
+                unlocked = track_state.get("unlocked_units") or [f"{stage}.1"]
+                unit_id = str(unlocked[-1])
+                unit = get_meta(unit_id)
+                outline = str(unit.get("summary") or unit.get("focus") or unit.get("goal") or unit.get("subtitle") or "").strip()
+                chapters.append({
+                    "track": track_name,
+                    "unit": unit_id,
+                    "title": str(unit.get("title") or ""),
+                    "outline": outline,
+                })
+
+            result = {
+                "course": course_id,
+                "course_name": COURSE_LABELS.get(course_id, course_id),
+                "stage": stage,
+                "stage_title": str(stage_meta.get("title") or ""),
+                "stage_outline": str(stage_meta.get("summary") or stage_meta.get("goal") or stage_meta.get("subtitle") or ""),
+                "chapters": chapters,
+                "today": date_str,
+                "today_report_submitted": any(r.get("date") == date_str for r in course.get("reports") or []),
+                "today_sessions": sum(1 for s in course.get("sessions") or [] if s.get("date") == date_str),
+            }
+            if course_id == "literature":
+                active_book_id = str(course.get("active_book_id") or "")
+                active_book = next((b for b in course.get("bookshelf") or [] if str(b.get("id") or "") == active_book_id), None)
+                if active_book:
+                    result["active_book"] = {
+                        "title": str(active_book.get("title") or ""),
+                        "current_chapter": str(active_book.get("current_chapter") or ""),
+                    }
+            return result
+
     def snapshot(self, day: str | None = None) -> dict:
         date_str = _today_str(day)
         with self._lock:

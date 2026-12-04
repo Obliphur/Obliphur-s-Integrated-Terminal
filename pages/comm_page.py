@@ -837,14 +837,18 @@ class CommPage(CommVoiceMixin, tk.Frame):
             wrap_label(lbl_tip)
             lbl_tip.pack(fill="x", pady=(0, 8))
             l3_bg = "#1d2836" if config.THEME_DARK else "#eaf2fc"
+            l2_bg = "#1d3826" if config.THEME_DARK else "#e8f5e9"
             l4_bg = "#381e25" if config.THEME_DARK else "#fcecef"
             l45_bg = "#301c3d" if config.THEME_DARK else "#f5ebfc"
             l3_badge_fg = "#93c5fd" if config.THEME_DARK else "#1d4ed8"
+            l2_badge_fg = "#86efac" if config.THEME_DARK else "#15803d"
             l4_badge_fg = "#fda4af" if config.THEME_DARK else "#be123c"
             l45_badge_fg = "#d8b4fe" if config.THEME_DARK else "#7e22ce"
             style = ttk.Style(dlg)
             style.configure("ConsentL3.TCheckbutton", background=l3_bg, foreground=COLORS["text"], font=config.font("body"))
             style.map("ConsentL3.TCheckbutton", background=[("active", l3_bg), ("selected", l3_bg)])
+            style.configure("ConsentL2.TCheckbutton", background=l2_bg, foreground=COLORS["text"], font=config.font("body"))
+            style.map("ConsentL2.TCheckbutton", background=[("active", l2_bg), ("selected", l2_bg)])
             style.configure("ConsentL4.TCheckbutton", background=l4_bg, foreground=COLORS["text"], font=config.font("body"))
             style.map("ConsentL4.TCheckbutton", background=[("active", l4_bg), ("selected", l4_bg)])
             style.configure("ConsentL45.TCheckbutton", background=l45_bg, foreground=COLORS["text"], font=config.font("body"))
@@ -859,6 +863,10 @@ class CommPage(CommVoiceMixin, tk.Frame):
                     row_bg, badge_fg, chk_style, badge_txt = l45_bg, l45_badge_fg, "ConsentL45.TCheckbutton", tr("4.5级")
                 elif level >= 4:
                     row_bg, badge_fg, chk_style, badge_txt = l4_bg, l4_badge_fg, "ConsentL4.TCheckbutton", tr("4级")
+                elif level >= 3:
+                    row_bg, badge_fg, chk_style, badge_txt = l3_bg, l3_badge_fg, "ConsentL3.TCheckbutton", tr("3级")
+                elif level >= 2:
+                    row_bg, badge_fg, chk_style, badge_txt = l2_bg, l2_badge_fg, "ConsentL2.TCheckbutton", tr("2级")
                 else:
                     row_bg, badge_fg, chk_style, badge_txt = l3_bg, l3_badge_fg, "ConsentL3.TCheckbutton", tr("3级")
                 row = tk.Frame(box, bg=row_bg, padx=10, pady=6)

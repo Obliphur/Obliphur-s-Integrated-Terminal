@@ -556,7 +556,8 @@ def main():
             st_awake = _http_json(port, bridge.token, f"/ui/state?cursor={cursor_before_sleep}")
             assert [m["text"] for m in st_awake["messages"][-2:]] == ["早安,睡醒了吗?", "昨晚休息得怎么样?"]
             assert all(m["at"].startswith("2026-11-25T06:30:") for m in st_awake["messages"][-2:])
-            assert st_awake["toolbar"]["burst_consent_available"] is True and len(st_awake["burst_consent_items"]) == 10
+            assert st_awake["toolbar"]["burst_consent_available"] is True and len(st_awake["burst_consent_items"]) == 11
+            assert sum(1 for it in st_awake["burst_consent_items"] if it.get("level") == 2) == 1
             assert sum(1 for it in st_awake["burst_consent_items"] if it.get("level") == 3) == 7
             assert sum(1 for it in st_awake["burst_consent_items"] if it.get("level") == 4) == 3
             c.set_cfg(persona="Charlotte.txt")
@@ -1236,7 +1237,8 @@ def main():
         claudia_consent = burst_consent_rules(claudia_tpl)
         claudia_items = burst_consent_items(claudia_tpl)
         assert (
-            len(claudia_consent) == 10
+            len(claudia_consent) == 11
+            and claudia_items["daily_discipline"][0] == 2
             and "intimate_shelter" in claudia_consent
             and "restraint_actions" in claudia_consent
             and "unequal_dynamics" in claudia_consent

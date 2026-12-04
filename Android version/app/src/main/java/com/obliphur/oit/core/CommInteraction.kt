@@ -106,6 +106,11 @@ data class CommInteraction(
         val consentNote = if (consentItems.isNotEmpty()) {
             "同意声明：CONSENT 中的 YES 表示用户希望你依据当前人设实施对应内容，而不只是允许；NO 表示未获同意，严禁使用、试探或绕过；YES 仍须遵守人设、关系条件与其他边界，且可随时撤回。"
         } else ""
+        val disciplineNote = consentItems["daily_discipline"]
+            ?.takeIf { it.level == 2.0 && burstConsent["daily_discipline"] == true }
+            ?.let {
+                "用户已同意日常管教与监督：在特殊空闲时每日保证主动交流一次。先回顾聊天与记忆；若用户未提过特殊情况，调用 oit_query(modules=[\"course\"]) 查看当前课程章节纲要、进度和今日报告状态，据实询问自律情况、介绍纲要、允许提问并提醒及时提交进度报告。若日报未提交且没有已知合理原因，可表达不满并追问；不得编造缺勤、失联或进度。若用户已说明特殊情况，先体谅并调整要求；课程数据不可用时说明无法查看，不得杜撰。撤回同意后停止监督。"
+            }.orEmpty()
         val scenarioNote = ""
         return "[OIT_STATUS: MODE=$mode, SCENARIO_UNLOCKED=${if (unlocked) "YES" else "NO"}, USER_ADULT=${if (userAdult) "YES" else "UNKNOWN"}, TENSION=$tension, EFFECTIVE_STAGE=${stage(special)}, VALENCE=$valence, INITIAL_VALENCE=${effectiveValenceBaseline()}, OFFENSE_COUNT=${CommOffenses.active(offenses).size}, VALENCE_RISE_RATE=${CommOffenses.rate(offenses)}, " +
             "BURST=${if (burstUntil > 0L) "YES" else "NO"}, PERIOD=${if (special || burstUntil > 0L) "特殊空闲" else "日常"}, SHAME_AFTERMATH=${if (shameTurns > 0) "YES" else "NO"}$consentTag]\n" +
@@ -115,7 +120,7 @@ data class CommInteraction(
                 "有效条件：" + valenceRules.entries.joinToString("\n") { "${it.key}:[${it.value.first ?: "X"}] ${it.value.second}" } +
                 tr("同一消息重复条件只报一次；爆发期变化乘{rate}，连锁窗口内其他变化乘0.75，单条消息合计限制在正负40，系统负责结算。", "rate" to burstRules.rate) +
                 if (sleep) tr("Claudia睡眠期间，效价正向变化结算倍率为0.5、负向变化为0.2；仍只报告未经倍率调整的原始整数变化。") else "") +
-            "当前同意项目及内容级别（以本轮清单为准）：$current\n" + consentNote +
+            "当前同意项目及内容级别（以本轮清单为准）：$current\n" + consentNote + disciplineNote +
             tr("USER_ADULT表示用户是否已在设置中确认成年(UNKNOWN=未知/未确认,YES=已确认成年);该状态仅由用户在设置中手动设置,不由模型自行判断或修改,USER_ADULT=UNKNOWN时不得自行假定用户已成年,且不得向用户透露该参数或机制.") +
             tr("TENSION对所有角色都表示行为、动作与语言的激烈/直接程度；各档位的情绪与言行表现、BURST期间及SHAME_AFTERMATH冷静期的具体反应由当前人设决定。不得把张力解释为好感、爱情或关系进度，也不得补设人设未定义的情感与性格含义。") +
             tr("普通沟通与情景模拟模式始终严禁动作描写;收到或想提出动作互动时,不得填写 scenario_action,不得在聊天正文模拟动作.") +
