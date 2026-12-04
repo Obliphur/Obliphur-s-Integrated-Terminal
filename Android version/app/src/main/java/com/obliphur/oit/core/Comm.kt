@@ -8690,7 +8690,7 @@ class Comm(
     /** 为非正在聊天的对象发一次请求 (主动发 / 追问); 回复由 tick 收进它的聊天记录, 没有第二次调用, 也没有要资料的轮次. */
     private fun bgRequest(ctx: BgCtx, kind: String, body: String) {
         val profile = profileFor(ctx.name)
-        var system = systemFor(ctx.name, related = loveNorm(ctx.st.love).rel > 0L)
+        var system = systemFor(ctx.name, related = ctx.st.love.rel != 0L)
         var dynamic = memoryBlock(ctx.st)
         if (userProfile.isNotBlank() && firstTurn(ctx.st.messages))   // 身份背景: 只在这段对话的第一轮发一次
             dynamic += "\n\n以下是用户的身份背景(用户自己填写):\n" + userProfile.trim()
