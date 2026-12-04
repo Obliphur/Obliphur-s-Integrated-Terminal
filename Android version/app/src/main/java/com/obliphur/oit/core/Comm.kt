@@ -7337,7 +7337,19 @@ class Comm(
 
     /** 单元测试用: 当作规则 I - IV 触发了一次主动发起 / 直接改联合行动的状态. */
     @Synchronized internal fun proactiveForTest(body: String) = trigger("proactive", body)
-    @Synchronized internal fun triggerForTest(kind: String, body: String) = trigger(kind, body)
+    @Synchronized internal fun triggerForTest(kind: String, body: String, relationshipRequest: Long = 0L) {
+        if (relationshipRequest > 0L) request(kind, Extra(body, compose(now(), CommText.oitText(body)), relationshipRequest = relationshipRequest))
+        else trigger(kind, body)
+    }
+    @Synchronized internal fun allowRelationshipAcceptForTest(): Long {
+        val ts = nowMs()
+        relationshipSet(
+            "user_ts" to ts,
+            "user_cool" to ts + 2 * RelationshipMemory.DAY,
+            "current" to JSONObject().put("trigger", "user").put("result", "全部通过")
+        )
+        return ts
+    }
     @Synchronized internal fun proFireForTest(key: String, due: LocalDateTime, t: LocalDateTime, p: Double, body: String) = proFire(key, due, t, p, body)
     @Synchronized internal fun loveInviteForTest() { loveSet(inv = nowMs()) }
     @Synchronized internal fun proactiveForTestSet(state: String) { curJoint()?.let { jointSet(it.copy(state = state)) } }

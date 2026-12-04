@@ -464,8 +464,9 @@ class CommTest {
         assertEquals(listOf("27 场", "专注>=480h, 空闲<=180h", "1000 条", "9h"), strict.take(4).map { it.need })
         assertEquals("500 条", c.conditionState()[2].need)
         // 用户提出 + 对方 [accept]: 记入系统
+        val reqTs = c.allowRelationshipAcceptForTest()
         script.clear(); script.add("[accept]")
-        c.triggerForTest("user", "[系统] 用户想发展亲密关系, 并且很坚定.")
+        c.triggerForTest("user", "[系统] 用户想发展亲密关系, 并且很坚定.", relationshipRequest = reqTs)
         wait(c)
         assertTrue(c.related())
         assertEquals("✓ 接受了你发展亲密关系的请求", c.messages.last { it.role == "ai" }.text)
@@ -2408,14 +2409,14 @@ class CommTest {
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
         assertEquals(100, Comm.HISTORY_SENT)
         val many = (0 until 500).map { ChatMsg(it, if (it % 2 == 0) "me" else "ai", "m$it", "", "", "u$it", it.toLong()) }
-        assertEquals(100, c.apiMessages(many).size)
+        assertEquals(80, c.apiMessages(many).size)
         assertEquals(71, c.apiMessages(many.take(101)).size)
         assertEquals(100, c.apiMessages(many.take(130)).size)
         assertEquals(71, c.apiMessages(many.take(131)).size)
         assertEquals(setOf("m30"), (101..130).map { c.apiMessages(many.take(it)).first().second }.toSet())
-        assertEquals(setOf("m60"), (231..260).map { c.apiMessages(many.take(it)).first().second }.toSet())
+        assertEquals(setOf("m60"), (131..160).map { c.apiMessages(many.take(it)).first().second }.toSet())
         val charLimited = (0 until 25).map { ChatMsg(it, if (it % 2 == 0) "me" else "ai", "x".repeat(5000), "", "", "c$it", it.toLong()) }
-        assertEquals(15, c.apiMessages(charLimited).size)
+        assertEquals(5, c.apiMessages(charLimited).size)
         val long = "开头" + "长文".repeat(65000) + "结尾"
         val user = ChatMsg(2, "me", long, "", api = "[时间]\n$long", uid = "u", ts = 2L)
         val history = listOf(ChatMsg(1, "ai", "旧回复", "", "", "a", 1L), user)

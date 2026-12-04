@@ -181,7 +181,8 @@ def main():
                 WinRtDriver.MidiInPort, WinRtDriver.DataReader)
 
     with patch.object(midi, "_winmm", return_value=NoDevices()), patch.object(
-            midi, "_winrt_modules", side_effect=winrt_modules):
+            midi, "_winrt_modules", side_effect=winrt_modules), patch.object(
+            midi, "monotonic", return_value=10.0):
         devices = midi.input_devices()
         assert devices == [midi.MidiDevice("winrt", "ble-id", "Bluetooth Piano")]
         recorder = midi.MidiInput("ble-id", backend="winrt")

@@ -812,6 +812,7 @@ object Ai {
         var useStream = onDelta != null && ep !in STREAM_REJECT
         var lastDropped = ""
         var upstreamRetried = false
+        var upstreamErr: AiError? = null
         var d: JSONObject
         while (true) {
             var emitted = false
@@ -830,16 +831,19 @@ object Ai {
             } catch (e: AiError) {
                 if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
                     upstreamRetried = true
+                    upstreamErr = e
                     useStream = false
                     Thread.sleep(minOf(1500L, maxOf(0L, timeoutMs.toLong() / 30L)))
                     continue
                 }
+                if (upstreamErr != null && e.kind == "format") throw upstreamErr
                 if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
                 if (useStream) { useStream = false; lastDropped = "stream" }
                 else if (useCache) { useCache = false; lastDropped = "cache" }
                 else throw e
             }
         }
+        if (d.has("error") && !d.isNull("error")) throw AiError("upstream", streamErrorDetail(d, p.apiKey))
         val out = if (p.protocol == "gemini") geminiText(d) else try {
             if (p.protocol == "anthropic") {
                 val arr = d.optJSONArray("content") ?: JSONArray()
