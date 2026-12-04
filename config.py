@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.908"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.909"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 KB_MIN_MATCH_THRESHOLD = 0.15
 KB_REVIEW_MIN_CHARS = 360
 KB_IMPORT_MAX_BYTES = 2 * 1024 * 1024
@@ -267,6 +267,9 @@ AI_VOICE_AUTO_COUNT = 10                  # 打开沟通时自动播放的未播
 AI_VOICE_CLAUDIA_ID = "claudia1999"       # Claudia 专用音色；voice_id 区分大小写
 UPDATE_CHECK = 1                              # 打开程序时检查更新
 FULLSCREEN_DEFAULT = 0                        # 打开程序时默认全屏 (设置 → 基本设置, 仅电脑, 不同步; F11 随时切换)
+FLOATING_HOTKEY = "Ctrl+X+C"                  # 悬浮窗网页工具面板全局快捷键
+FLOATING_WIDTH = 480                          # 悬浮窗默认宽度 (px)
+FLOATING_HEIGHT = 680                         # 悬浮窗默认高度 (px)
 UPDATE_AUTO = 1                               # 发现新版本时自动下载安装
 CLI_SUBSCRIPTION_ENABLED = 0                  # 是否允许 OIT 直接调用本机 CLI 消耗订阅额度
 AI_CHAT_TAKEOVER = ""                         # 聊天由哪个桌面版接管；单值枚举以保证互斥
@@ -562,6 +565,9 @@ DEFAULT_SETTINGS = {
     "FONT_SCALE": 0.9,
     "UPDATE_CHECK": UPDATE_CHECK,
     "FULLSCREEN_DEFAULT": FULLSCREEN_DEFAULT,
+    "FLOATING_HOTKEY": FLOATING_HOTKEY,
+    "FLOATING_WIDTH": FLOATING_WIDTH,
+    "FLOATING_HEIGHT": FLOATING_HEIGHT,
     "UPDATE_AUTO": UPDATE_AUTO,
     "CLI_SUBSCRIPTION_ENABLED": CLI_SUBSCRIPTION_ENABLED,
     "AI_CHAT_TAKEOVER": AI_CHAT_TAKEOVER,

@@ -24,6 +24,7 @@ import media_pause
 import prescript
 import comm as comm_mod
 import alarm as alarm_mod
+import floating_tools
 from sync_local import PcLocal
 from config import (
     COLORS, APP_NAME, IDLE, RUNNING, READY_BREAK, ON_BREAK,
@@ -185,6 +186,8 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
 
 
         self.settings = SettingsManager()
+        self.floating_tools = floating_tools.FloatingToolManager(self.root, self.settings)
+        self.floating_tools.start()
         # 第一次打开软件 (还没有设置文件): 开始 72 小时配置期, 界面建好后弹出介绍
         self._first_run = self.settings.fresh
         if self._first_run:

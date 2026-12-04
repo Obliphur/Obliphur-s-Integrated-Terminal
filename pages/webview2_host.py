@@ -88,6 +88,12 @@ def default_webview_profile_dir() -> str:
     return os.path.join(local_app, "OIT", "webview2_shared")
 
 
+def default_floating_webview_profile_dir() -> str:
+    """外网悬浮窗专用的 WebView2 用户目录（与本地页面隔离，允许使用系统代理）。"""
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    return os.path.join(local_app, "OIT", "webview2_floating")
+
+
 def find_webview2_dll() -> str | None:
     """查找系统 Edge WebView2 Runtime 的 EmbeddedBrowserWebView.dll。"""
     global _CACHED_DLL_PATH, _DLL_SEARCHED
@@ -169,9 +175,16 @@ class WebView2Host(tk.Frame):
         on_ready: Callable[[], None] | None = None,
         on_error: Callable[[str], None] | None = None,
         enable_devtools: bool = False,
+        use_system_proxy: bool = False,
     ):
         super().__init__(master, bg=bg, highlightthickness=0, bd=0)
-        self._user_data_dir = user_data_dir or default_webview_profile_dir()
+        self._use_system_proxy = bool(use_system_proxy)
+        if user_data_dir:
+            self._user_data_dir = user_data_dir
+        elif self._use_system_proxy:
+            self._user_data_dir = default_floating_webview_profile_dir()
+        else:
+            self._user_data_dir = default_webview_profile_dir()
         self._on_ready = on_ready
         self._on_error = on_error
         self._enable_devtools = enable_devtools
@@ -223,12 +236,19 @@ class WebView2Host(tk.Frame):
         try:
             self._host_hwnd = self.winfo_id()
             os.makedirs(self._user_data_dir, exist_ok=True)
-            # 绕过系统/断网代理访问 127.0.0.1，并避免管理员提权进程下 GPU 合成黑屏
-            extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
-            for flag in ("--no-proxy-server", "--disable-gpu-compositing"):
-                if flag not in extra:
-                    extra = (extra + " " + flag).strip()
-            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = extra
+            # 绕过系统/断网代理访问 127.0.0.1（外网悬浮窗使用系统代理），并避免管理员提权进程下 GPU 合成黑屏
+            prev_extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+            if self._use_system_proxy:
+                tokens = [t for t in (prev_extra or "").split() if t != "--no-proxy-server"]
+                if "--disable-gpu-compositing" not in tokens:
+                    tokens.append("--disable-gpu-compositing")
+                os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(tokens)
+            else:
+                extra = prev_extra or ""
+                for flag in ("--no-proxy-server", "--disable-gpu-compositing"):
+                    if flag not in extra:
+                        extra = (extra + " " + flag).strip()
+                os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = extra
 
             ctypes.windll.ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
             self._bind_toplevel_move()
@@ -237,28 +257,45 @@ class WebView2Host(tk.Frame):
             norm_dir = os.path.normcase(os.path.abspath(self._user_data_dir))
             entry = _SHARED_ENVS.get(norm_dir)
             if entry and entry.get("env"):
+                if self._use_system_proxy:
+                    if prev_extra is None:
+                        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+                    else:
+                        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra
                 self._attach_to_env(entry["env"])
                 return True
             if entry and entry.get("creating"):
+                if self._use_system_proxy:
+                    if prev_extra is None:
+                        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+                    else:
+                        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra
                 entry["waiters"].append(self)
                 return True
 
             entry = {"env": 0, "creating": True, "waiters": [self]}
             _SHARED_ENVS[norm_dir] = entry
 
-            self._dll = ctypes.WinDLL(dll_path)
-            create_env = self._dll.CreateWebViewEnvironmentWithOptionsInternal
-            create_env.argtypes = [
-                wintypes.BOOL,
-                ctypes.c_int,
-                wintypes.LPCWSTR,
-                ctypes.c_void_p,
-                ctypes.c_void_p,
-            ]
-            create_env.restype = ctypes.c_long
+            try:
+                self._dll = ctypes.WinDLL(dll_path)
+                create_env = self._dll.CreateWebViewEnvironmentWithOptionsInternal
+                create_env.argtypes = [
+                    wintypes.BOOL,
+                    ctypes.c_int,
+                    wintypes.LPCWSTR,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                ]
+                create_env.restype = ctypes.c_long
 
-            handler = self._make_com_handler(lambda hr, ptr, k=norm_dir: self._on_shared_env_created(k, hr, ptr))
-            hr = create_env(True, 0, self._user_data_dir, None, handler)
+                handler = self._make_com_handler(lambda hr, ptr, k=norm_dir: self._on_shared_env_created(k, hr, ptr))
+                hr = create_env(True, 0, self._user_data_dir, None, handler)
+            finally:
+                if self._use_system_proxy:
+                    if prev_extra is None:
+                        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+                    else:
+                        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra
             if hr != 0:
                 _SHARED_ENVS.pop(norm_dir, None)
                 self._started = False

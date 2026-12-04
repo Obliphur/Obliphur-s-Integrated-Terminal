@@ -19,9 +19,10 @@ from .settings_comm import CommSettingsMixin
 from .settings_record import RecordSettingsMixin
 from .settings_external import ExternalSettingsMixin
 from .settings_extra import ExtraSettingsMixin
+from .settings_floating import FloatingSettingsMixin
 
 
-class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin, ExternalSettingsMixin, ExtraSettingsMixin, tk.Frame):
+class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin, ExternalSettingsMixin, ExtraSettingsMixin, FloatingSettingsMixin, tk.Frame):
     def __init__(self, master, settings, on_changed=None, on_sound=None,
                  on_dev_mode=None, on_language=None, on_font_scale=None,
                  on_theme=None, on_end_setup=None, updater=None, on_update_check=None,
@@ -29,9 +30,12 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                  on_open_achievements=None, data_dir=None, recording=None, on_delete_record=None,
                  on_contract_theme=None, comm=None, on_open_rules=None,
                  alarm=None, ringer=None, co_alarm_fn=None, ring_busy=None,
-                 username_get=None, username_set=None):
+                 username_get=None, username_set=None,
+                 on_open_floating_picker=None, on_calibrate_floating_size=None):
         super().__init__(master, bg=COLORS["bg"])
         self.comm = comm
+        self.on_open_floating_picker = on_open_floating_picker
+        self.on_calibrate_floating_size = on_calibrate_floating_size
         self.username_get = username_get
         self.username_set = username_set
         self.on_open_rules = on_open_rules
@@ -176,6 +180,8 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                 self._build_models_page(self.areas[key].inner)
             if key == "extra":
                 self._build_extra_page(self.areas[key].inner)
+            if key == "floating":
+                self._build_floating_page(self.areas[key].inner)
             if key == "alarm" and self.alarm is not None:
                 from ..alarm_ui import AlarmSettings
                 self.alarm_ui = AlarmSettings(self, self.areas[key].inner)
@@ -233,12 +239,14 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
             self.refresh_records()
         if key == "alarm" and self.alarm_ui is not None:
             self.alarm_ui.refresh()
-        if key in ("comm", "models", "alarm", "extra"):
+        if key in ("comm", "models", "alarm", "extra", "floating"):
             if key == "comm":
                 self._refresh_comm()
             if key == "models":
                 self._refresh_models_page()
-            hide_pack(self.foot)                 # 沟通 / 额外功能 / 闹钟即时保存，无需提交本页。
+            if key == "floating":
+                self._refresh_floating_page()
+            hide_pack(self.foot)                 # 沟通 / 额外功能 / 悬浮窗 / 闹钟即时保存，无需提交本页。
         else:
             show_pack(self.foot, fill="x", padx=28, pady=(4, 10))
         for k, b in self._tab_btns.items():
@@ -265,6 +273,7 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
         self._refresh_update_card()
         self.refresh_records()
         self.refresh_achievements()
+        self._refresh_floating_page()
         # 文字翻译不用每次刷新都重设: 换语言时整个界面会重建.
         # 下面只改真正变了的属性 (cfg), 避免每次刷新把几十个控件全部重画一遍.
         if self.setup_card is not None:

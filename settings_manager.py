@@ -357,6 +357,29 @@ SETTINGS_SCHEMA = [
         "desc": "聊天交给 Antigravity 桌面版处理，可使用该桌面账户的订阅额度；通过桌面版原生 MCP 集成接入，不调用 CLI，不适用 CLI 订阅警告。",
         "page": "models",
     },
+    {
+        "key": "FLOATING_HOTKEY", "label": "悬浮窗面板快捷键",
+        "kind": "text", "apply": APPLY_INSTANT,
+        "fmt": lambda v: str(v or "Ctrl+X+C"),
+        "desc": "即时生效.呼出网页工具选择面板的全局快捷键.",
+        "page": "floating", "hidden": True,
+    },
+    {
+        "key": "FLOATING_WIDTH", "label": "悬浮窗默认宽度",
+        "kind": "num", "apply": APPLY_INSTANT,
+        "unit": "px", "scale": 1, "min": 260, "max": 2400, "integer": True,
+        "fmt": lambda v: f"{int(v)} px",
+        "desc": "即时生效.网页悬浮窗打开时的默认宽度.",
+        "page": "floating", "hidden": True,
+    },
+    {
+        "key": "FLOATING_HEIGHT", "label": "悬浮窗默认高度",
+        "kind": "num", "apply": APPLY_INSTANT,
+        "unit": "px", "scale": 1, "min": 260, "max": 1600, "integer": True,
+        "fmt": lambda v: f"{int(v)} px",
+        "desc": "即时生效.网页悬浮窗打开时的默认高度.",
+        "page": "floating", "hidden": True,
+    },
 
 ]
 
@@ -379,6 +402,7 @@ SETTINGS_PAGES = [
     ("log", "整点记录"),
     ("record", "录像"),
     ("window", "窗口"),
+    ("floating", "悬浮窗"),
     ("daily", "日常"),
     ("comm", "沟通"),
     ("models", "AI 模型"),
@@ -666,6 +690,12 @@ class SettingsManager:
     def validate(self, key: str, value):
         """数值项: 必须是数字且在允许范围内. 时间项: 必须是 0 ~ 1439 的分钟数. 其他项总是通过."""
         spec = SCHEMA_BY_KEY.get(key) or {}
+        if key == "FLOATING_HOTKEY":
+            import floating_tools
+            if floating_tools.parse_hotkey(str(value or "")) is None:
+                return False, tr("{label}: 至少包含一个修饰键(Ctrl/Alt/Shift/Win)和一个主键.",
+                                 label=tr(spec["label"]))
+            return True, ""
         if spec.get("windows"):
             if config.parse_windows(value) is None:
                 return False, tr("{label}: 请按 HH:MM-HH:MM 填写, 多段用逗号隔开.",

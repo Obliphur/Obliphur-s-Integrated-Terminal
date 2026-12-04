@@ -490,6 +490,8 @@ class WindowMixin(SidebarMixin):
                 ring_busy=lambda: self._alarm_win is not None,
                 username_get=lambda: self.dm.username,
                 username_set=self._set_username,
+                on_open_floating_picker=lambda: getattr(self, "floating_tools", None) and self.floating_tools.open_picker(),
+                on_calibrate_floating_size=lambda cb=None: getattr(self, "floating_tools", None) and self.floating_tools.open_size_calibrator(cb),
             )
         self.pages.add_factory("settings", lambda: WebPageAdapter(self.content, build_settings, tr("⚙  设置")))
         yield

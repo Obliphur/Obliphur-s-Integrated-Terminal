@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""悬浮窗工具箱检查：快捷键解析与边沿触发、设置持久化、选择面板与尺寸校准、SettingsPage 悬浮窗页。"""
+
+import os
+import sys
+import tempfile
+import tkinter as tk
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import config
+import floating_tools
+from floating_tools import (
+    FLOATING_TOOLS,
+    FloatingSizeDialog,
+    FloatingTool,
+    FloatingToolPicker,
+    HotkeyEdgeDetector,
+    normalize_hotkey,
+    parse_hotkey,
+)
+from pages.settings_page import SettingsPage
+from settings_manager import SETTINGS_PAGES, SettingsManager
+
+
+def main():
+    # 1. 工具注册表检查
+    assert any(t.url == "https://zh.punctuator.org/" for t in FLOATING_TOOLS), "zh.punctuator.org 未注册"
+
+    # 2. 快捷键解析与规范化
+    assert normalize_hotkey("ctrl+x+c") == "Ctrl+X+C"
+    assert normalize_hotkey("  shift + control + p ") == "Ctrl+Shift+P"
+    assert normalize_hotkey("alt+space") == "Alt+Space"
+    assert parse_hotkey("Ctrl+X+C") == (frozenset({"Ctrl"}), (ord("X"), ord("C")))
+    assert parse_hotkey("X") is None, "无修饰键必须拒绝"
+    assert parse_hotkey("Ctrl") is None, "无主键必须拒绝"
+    assert parse_hotkey("") is None
+
+    # 3. 边沿触发状态机：只在首次完整按下时触发，按住不重复，松开后可再次触发，额外修饰键不触发
+    det = HotkeyEdgeDetector(parse_hotkey("Ctrl+X+C"))
+    assert det.update({0x11}) is False
+    assert det.update({0x11, ord("X")}) is False
+    assert det.update({0x11, ord("X"), ord("C")}) is True
+    assert det.update({0x11, ord("X"), ord("C")}) is False, "按住期间不应重复触发"
+    assert det.update({0x11, ord("X")}) is False
+    assert det.update({0x11, ord("X"), ord("C")}) is True, "松开再按应再次触发"
+    det.update(set())
+    assert det.update({0x11, 0x10, ord("X"), ord("C")}) is False, "多按 Shift 时不应触发 Ctrl+X+C"
+
+    # 4. SettingsManager 默认值、校验与即时保存
+    tmp_dir = tempfile.mkdtemp()
+    sm = SettingsManager(os.path.join(tmp_dir, "settings.json"), delay_hours=48)
+    assert sm.value("FLOATING_HOTKEY") == "Ctrl+X+C"
+    assert sm.value("FLOATING_WIDTH") == 480
+    assert sm.value("FLOATING_HEIGHT") == 680
+    assert sm.stage("FLOATING_HOTKEY", "X")[0] == "invalid"
+    assert sm.stage("FLOATING_HOTKEY", "Alt+Q")[0] == "instant"
+    assert sm.stage("FLOATING_WIDTH", 520)[0] == "instant"
+    assert sm.stage("FLOATING_HEIGHT", 740)[0] == "instant"
+    sm2 = SettingsManager(os.path.join(tmp_dir, "settings.json"), delay_hours=48)
+    assert sm2.value("FLOATING_HOTKEY") == "Alt+Q"
+    assert sm2.value("FLOATING_WIDTH") == 520
+    assert sm2.value("FLOATING_HEIGHT") == 740
+    assert any(k == "floating" for k, _ in SETTINGS_PAGES)
+
+    # 5. UI 检查：选择面板方向键/回车/Esc、尺寸校准关闭保存、SettingsPage 悬浮窗页
+    root = tk.Tk()
+    root.geometry("400x300+-32000+-32000")
+    root.withdraw()
+    try:
+        picked = []
+        demo_tools = [
+            FloatingTool(id="a", name="工具A", url="https://a.example/"),
+            FloatingTool(id="b", name="工具B", url="https://b.example/"),
+        ]
+        picker = FloatingToolPicker(root, demo_tools, on_select=lambda t: picked.append(t.id))
+        picker.win.update_idletasks()
+        assert picker._idx == 0
+        picker._on_down()
+        assert picker._idx == 1
+        picker._on_up()
+        assert picker._idx == 0
+        picker._on_down()
+        picker._on_enter()
+        assert picked == ["b"]
+        assert picker._closed is True
+
+        picker2 = FloatingToolPicker(root, demo_tools, on_select=lambda t: picked.append(t.id))
+        picker2.close()
+        assert picker2._closed is True and picked == ["b"]
+
+        saved_sizes = []
+        dlg = FloatingSizeDialog(root, 480, 680, on_save=lambda w, h: saved_sizes.append((w, h)))
+        dlg.win.geometry("610x730+-32000+-32000")
+        dlg.win.update()
+        dlg.close()
+        assert len(saved_sizes) == 1
+        assert saved_sizes[0][0] >= 260 and saved_sizes[0][1] >= 260
+
+        page = SettingsPage(
+            root, sm2,
+            on_open_floating_picker=lambda: None,
+            on_calibrate_floating_size=lambda _cb=None: None,
+        )
+        page.show_tab("floating")
+        page.update_idletasks()
+        assert "floating" in page.areas
+        assert page.floating_hk_var.get() == "Alt+Q"
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    print("floating_check OK")
+
+
+if __name__ == "__main__":
+    main()

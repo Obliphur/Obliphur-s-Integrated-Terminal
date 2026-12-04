@@ -144,6 +144,11 @@ class SettingsMixin:
         self.net.shutdown()
         self.comm.voice.close()
         self.comm.music_player.stop()
+        if getattr(self, "floating_tools", None) is not None:
+            try:
+                self.floating_tools.stop()
+            except Exception:
+                pass
         self.root.destroy()
 
     def update_log_badge(self):
@@ -171,6 +176,8 @@ class SettingsMixin:
             self._sync_mcp_bridge()
             # 接管宿主同时进入过滤代理 / 应用名单的动态白名单, 设置切换后立即生效.
             self._sync_prestart_exempt()
+        if key in ("FLOATING_HOTKEY", None) and getattr(self, "floating_tools", None) is not None:
+            self.floating_tools.reload_hotkey()
         if status != "instant" and key is not None:
             return
         if key in ("FULLSCREEN_DEFAULT", None):
