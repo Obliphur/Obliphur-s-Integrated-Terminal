@@ -7839,41 +7839,40 @@ class Comm(
             val pendingParts = ArrayList<String>()
             var hasIrony = false
             var musicAttached = false
-            var hasImg = image != null
+            val hasImg = image != null
             for (m in messages.asReversed()) {
                 if (m.role == "ai" && !m.hold && m.pendingReply == null) break
                 if (m.role == "me") {
                     pendingParts.add(m.text)
                     if (CommText.IRONY_NOTE in m.api) hasIrony = true
                     if ("演奏复盘" in m.api || "原曲解析" in m.api) musicAttached = true
-                    if (m.img.isNotEmpty()) hasImg = true
                 }
             }
-            if (extra != null && extra.text.isNotEmpty()) pendingParts.add(extra.text)
+            if (extra != null && extra.body.isNotEmpty()) pendingParts.add(extra.body)
             val nearSleep = status != null && (status.first.kind == "sleep" || java.time.Duration.between(now(), status.second).seconds <= 3600L)
             CommText.conditionalProtocolNote(
                 userText = pendingParts.joinToString("\n"),
                 kind = kind,
-                isClaudiaPersona = isClaudia(personaName()),
+                isClaudiaPersona = personaTitle(personaName()).equals("Claudia", true),
                 hasSchedule = status != null,
                 nearSleep = nearSleep,
-                sleepDelayActive = sleepDelays().any { it.minutes > 0 },
+                sleepDelayActive = sleepDelays().any { it.m > 0 },
                 hasSermonRules = "sermon_resistance" in personaText || CommRules.tension(personaText).isNotEmpty(),
                 hasSermonMemory = "说教" in memLive || "未完成" in memLive,
                 hasImage = hasImg,
-                answerImagesOn = answerImagesOn(),
+                answerImagesOn = answerImages,
                 activeOffenses = CommOffenses.active(d.offenses).size,
                 valence = d.valence,
                 tension = d.tension,
                 burstActive = d.burstUntil > 0L,
-                musicPlaying = musicPlayer.isPlaying(),
+                musicPlaying = com.obliphur.oit.OitApp.isInitialized() && musicPlayback.playing,
                 musicAttached = musicAttached,
                 netPhase = netPhase(),
                 related = related(),
-                relationshipPending = relationshipPendingUser(),
+                relationshipPending = (extra?.relationshipRequest ?: 0L) > 0L,
                 readingMode = readingMode,
-                readingContext = readingContext,
-                coreadAsking = coreadAsk != null,
+                readingContext = "",
+                coreadAsking = coreadAsking(),
                 hasIrony = hasIrony
             )
         }
@@ -8680,17 +8679,17 @@ class Comm(
         val condNote = CommText.conditionalProtocolNote(
             userText = body,
             kind = kind,
-            isClaudiaPersona = isClaudia(ctxOwnerName),
+            isClaudiaPersona = personaTitle(ctxOwnerName).equals("Claudia", true),
             hasSchedule = status != null,
             nearSleep = status != null && (status.first.kind == "sleep" || java.time.Duration.between(now(), status.second).seconds <= 3600L),
-            sleepDelayActive = SleepDelay.norm(ctx.st.sleepDelay).any { it.minutes > 0 },
+            sleepDelayActive = SleepDelay.norm(ctx.st.sleepDelay).any { it.m > 0 },
             hasSermonRules = "sermon_resistance" in ctxPersonaText || CommRules.tension(ctxPersonaText).isNotEmpty(),
             hasSermonMemory = "说教" in ctx.st.memLive || "未完成" in ctx.st.memLive,
             activeOffenses = CommOffenses.active(d.offenses).size,
             valence = d.valence,
             tension = d.tension,
             burstActive = d.burstUntil > 0L,
-            musicPlaying = musicPlayer.isPlaying(),
+            musicPlaying = com.obliphur.oit.OitApp.isInitialized() && musicPlayback.playing,
             netPhase = netPhase(),
             related = ctx.st.love.rel != 0L
         )
