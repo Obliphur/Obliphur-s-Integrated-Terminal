@@ -333,7 +333,15 @@ def main():
         far_note = phone_room_status_note(
             clothing_store, "Gemina.txt", "Gemina",
             {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
-        assert "user_tan_coat" in far_note
+        if clothing_store.occupants.get("Gemina.txt") == clothing_store.current_room_id():
+            assert "user_tan_coat" in far_note
+        else:
+            assert far_note == ""
+            clothing_store.enter_room("Gemina.txt", clothing_cid, "Gemina", force=True)
+            same_note = phone_room_status_note(
+                clothing_store, "Gemina.txt", "Gemina",
+                {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
+            assert "user_tan_coat" in same_note
         assert clothing_store.change_clothing(
             clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "pickup", hand="left") != ""
         clothing_store.positions["Gemina.txt"] = "房间中央"
@@ -687,9 +695,7 @@ def main():
         store.enter_room("Gemina.txt", g_rid, "Gemina", force=True)
         g_far_phone_note = phone_room_status_note(
             store, "Gemina.txt", "Gemina", {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
-        assert "可见角色穿着" not in g_far_phone_note
-        assert "所有衣柜外摆放的衣物" in g_far_phone_note and "衣柜库存" in g_far_phone_note
-        assert "可用 wardrobe=" in g_far_phone_note
+        assert g_far_phone_note == "", "不同房间时不注入小屋状态或服装上下文"
         store.enter_room("Gemina.txt", c_rid, "Gemina", force=True)
         store.move_position("Gemina.txt", "椅子", "Gemina")
         sys_p, turn_msgs = build_actor_turn_prompt(
@@ -1058,8 +1064,21 @@ def main():
         assert "[系统赠衣:claudia_relationship]" not in c._state_of(clothing_memory_pid)["mem_live"]
         assert c.msg_total_for("Claudia.txt") >= 0
         assert int(c.cfg.get("room_npc_idle_min")) == 15
+        # 不同房间时不向人设发送小屋动作相关内容、不提供 oit_room_action 工具声明并拒绝执行
+        import ai_assist.ai_tools as _ai_tools
+        assert not any(t["function"]["name"] == "oit_room_action" for t in _ai_tools.declarations("openai", room_action=False))
+        assert any(t["function"]["name"] == "oit_room_action" for t in _ai_tools.declarations("openai", room_action=True))
+        c.persona_status_kind = lambda _pid: "idle"      # 避开当前时段专注自动回房，专心测动作链路
+        assert c.room_store.enter_room("user", "lounge", "我") == ""
+        cur = c.persona_name()
+        assert c.room_status_note() == ""
+        assert "oit_room_action" not in c.interaction_note()
+        # 切到同房间后恢复小屋状态与动作权限
+        assert c.room_store.enter_room(cur, "lounge", cur) == ""
         note = c.room_status_note()
         assert "[OIT 小屋状态（手机聊天联动）]" in note and "oit_room_action" in note
+        assert "oit_room_action" in c.interaction_note()
+        assert c.room_store.enter_room("user", "my_home", "我") == ""
         res_act = c.execute_phone_room_action({
             "move_to": "lounge",
             "position": "椅子",
@@ -1070,8 +1089,6 @@ def main():
         assert "hands" in res_act and "user_hands" in res_act, "手机工具结果应带回双方手部状态"
 
         # 手机聊天里也能对用户做与界面相同的手部动作 / 牵手（同房间同位置 + 熟络度达标）
-        cur = c.persona_name()
-        c.persona_status_kind = lambda _pid: "idle"      # 避开当前时段专注自动回房，专心测动作链路
         assert c.room_store.enter_room("user", "lounge", "我") == ""
         c.room_store.move_position("user", "椅子", "我")
         c.room_store.room_counts[cur] = 200

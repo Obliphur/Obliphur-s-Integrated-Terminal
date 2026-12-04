@@ -1063,7 +1063,11 @@ if __name__ == "__main__":
     assert {s["name"] for s in specs} >= {"oit_music_catalog", "oit_music_select", "oit_music_perform", "oit_memory_edit", "oit_reading_memory"}
     tool = next(s for s in specs if s["name"] == "oit_reply")
     assert "聊天只显示text" in protocol and "wait_minutes" in tool["description"] and "不会显示给用户" in tool["description"]
-    assert "network_now" in tool["parameters"]["properties"] and "最多3分钟" in protocol
+    assert "network_now" in tool["parameters"]["properties"] and "最多3分钟" not in protocol
+    from comm.comm_prompt import conditional_protocol_note
+    assert conditional_protocol_note(user_text="早安") == ""
+    assert "最多3分钟" in conditional_protocol_note(net_phase="on")
+    assert not any(s["function"]["name"] == "oit_room_action" for s in tools.declarations("openai", room_action=False))
     for prompt in ("用户在OIT沟通栏选择", "收到系统的联合行动邀请", "Claudia的合约奖励由OIT排入", "邀请分享数据用share_data=true"):
         assert prompt not in protocol, prompt
     legacy = "先输入[messages]查询；回复 [Yes]；结尾写 [waiting for reply]:[5]\n[condition]\nmessages:2\n[/condition]\n"

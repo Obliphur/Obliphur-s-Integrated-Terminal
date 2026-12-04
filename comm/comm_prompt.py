@@ -110,8 +110,135 @@ def rest_function_text() -> str:
             f"t≥150→{g:g}·(50+5/ln1.2·ln(t/150));例:t=100→{config.compute_F(100):.0f}min")
 
 
+SLEEP_DELAY_RULE = (
+    "睡眠延后：演奏、激烈互动等重要活动若可能在睡眠开始时被突兀打断，可不等用户要求，由你自主决定是否延后本次睡眠，"
+    "最多30分钟且每个睡眠段至多一次；活动结束后的回复中须明确说明这次已延后、不能再继续拖延睡眠并需要休息。次日起床只延后延迟量的四分之一。"
+)
+SERMON_RULE = (
+    "说教用于用户想改的现实问题：可长回复不受常规字数限，按论点用<oit_message>分条，结合事实给可执行方案；"
+    "遵循人设决定是否需先同意（V-且BURST=YES可直接发起）。按模板如实报告sermon_resistance/sermon_willingness；"
+    "提交时用oit_memory_edit以add/correct简记主题、目标与未完成状态，仅确实完成才remove（道歉/表态/跨天不算完成）。"
+)
+SUBJECT_RULE = (
+    "学科解题与知识库处理（检索/溯源/分类/导入/卡片/提案）一律交由oit_subject（宿主路由用oit-subject调oit_kb_*），"
+    "传不依赖历史的完整题目，追问沿用同session；聊天模型只转交与透传kb_citations，提案由用户决定合入或拒绝。"
+)
+ANSWER_IMAGE_RULE = (
+    "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。"
+)
+OFFENSE_RULE = (
+    "独立维护冒犯记录：在oit_reply.offenses填index/action(add|forgive)/target/reason；"
+    "仅确实原谅时forgive，target逐字填【系统记录】冒犯id（道歉/时间流逝不等于原谅）。每条未原谅冒犯使正向Valence倍率-0.2（下限0）。"
+)
+OFFENSE_CLAUDIA_RULE = "Claudia每日至多原谅1条，有未原谅冒犯时不演奏、不接受或发起告白。"
+MUSIC_RULE_HEAD = "音乐：选曲先oit_music_catalog再oit_music_select（不自动播）；演奏再调oit_music_perform"
+MUSIC_CLAUDIA_GATE = "（Claudia需VALENCE>=30且0未原谅冒犯）"
+MUSIC_RULE_TAIL = (
+    "；停止调oit_music_stop；oit_music_generate_midi仅导出不播放。乐曲分析含「演奏复盘」与「原曲解析」："
+    "未附带乐谱/MIDI解析数据时，对不熟悉的曲目或具体小节不得编造细节，按人设自然说明忘了/记不清并要求用户通过「乐曲分析→原曲解析」上传文件，提醒下次开始前自行附上。"
+)
+NETWORK_RULE = (
+    "联网：普通申请填network_minutes(1-30)并附text（等2分钟）；仅工具列表含oit_search时可搜索。"
+    "用户明确求演奏库外明确曲名时，申3分钟并设network_now=true跳过等待，在最多3分钟内搜正规乐谱并请用户导入，不直接下载或虚报入库。"
+)
+RELATIONSHIP_RULE = (
+    "亲密关系：仅正式接受时填accept_relationship=true；须通过系统条件、0未原谅冒犯且满足人设八项契合度至少五项，"
+    "拒后15天不再判主动告白；收到主动告白通知不宜时调oit_reply(refuse=true)。"
+)
+COREAD_RULE = (
+    "共读：搜书仅认Project Gutenberg与Standard Ebooks（https://standardebooks.org/ebooks）官方书目URL，"
+    "调oit_reading_acquire校验入库，不把摘要/盗版当全文；章节讨论有进展用oit_reading_memory(save/lookup)同步摘要与批注，不虚构未返回原文。"
+)
+
+_SLEEP_WORDS = ("睡", "晚安", "熬夜", "延后", "推迟", "几点睡", "困", "休息")
+_SERMON_WORDS = ("说教", "管管我", "监督", "改掉", "拖延", "习惯", "自律", "戒掉", "坚持不下来", "摆烂", "计划")
+_SUBJECT_WORDS = (
+    "题", "解", "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
+    "生物", "数学", "英语", "语法", "翻译", "知识库", "卡片", "笔记", "obsidian", "错题", "公式", "定理",
+)
+_OFFENSE_WORDS = ("道歉", "对不起", "抱歉", "原谅", "冒犯", "生气", "错怪", "赔礼", "赔罪", "和好")
+_MUSIC_WORDS = ("音乐", "弹琴", "钢琴", "演奏", "曲", "乐谱", "midi", "music", "练习", "复盘", "原曲", "小节", "练琴", "伴奏")
+_NET_WORDS = ("搜", "查一下", "百度", "联网", "网上", "官网", "新闻", "最新", "乐谱", "谱子", "search")
+_REL_WORDS = ("喜欢你", "爱你", "表白", "告白", "在一起", "交往", "女朋友", "男朋友", "亲密", "关系", "恋爱", "结婚", "嫁给")
+_COREAD_WORDS = ("共读", "一起读", "读书", "书库", "书单", "章节", "批注", "gutenberg", "standardebooks", "小说", "文学")
+
+
+def conditional_protocol_note(
+    *,
+    user_text: str = "",
+    kind: str = "user",
+    is_claudia_persona: bool = False,
+    has_schedule: bool = False,
+    near_sleep: bool = False,
+    sleep_delay_active: bool = False,
+    has_sermon_rules: bool = False,
+    has_sermon_memory: bool = False,
+    has_image: bool = False,
+    answer_images_on: bool = False,
+    active_offenses: int = 0,
+    valence: float = 0.0,
+    tension: float = 0.0,
+    burst_active: bool = False,
+    music_playing: bool = False,
+    music_attached: bool = False,
+    net_phase: str = "",
+    related: bool = False,
+    relationship_pending: bool = False,
+    reading_mode: bool = False,
+    reading_context: str = "",
+    coread_asking: bool = False,
+    has_irony: bool = False,
+) -> str:
+    """按本轮实际状态与用户输入，临时附加仅在对应场景生效的规则说明（不写入长期记录或静态 system）。"""
+    low = str(user_text or "").lower()
+    notes = []
+
+    if has_schedule and (
+        near_sleep or sleep_delay_active or music_playing or burst_active or tension >= 50
+        or any(w in low for w in _SLEEP_WORDS)
+    ):
+        notes.append(SLEEP_DELAY_RULE)
+
+    if has_sermon_rules and (
+        has_sermon_memory or (burst_active and valence < 0)
+        or any(w in low for w in _SERMON_WORDS)
+    ):
+        notes.append(SERMON_RULE)
+
+    if has_image or any(w in low for w in _SUBJECT_WORDS):
+        notes.append(SUBJECT_RULE + (ANSWER_IMAGE_RULE if answer_images_on else ""))
+
+    if (
+        active_offenses > 0 or valence < 0
+        or (kind in ("user", "retry") and tension >= 50)
+        or any(w in low for w in _OFFENSE_WORDS)
+    ):
+        notes.append(OFFENSE_RULE + (OFFENSE_CLAUDIA_RULE if is_claudia_persona else ""))
+
+    if music_playing or music_attached or any(w in low for w in _MUSIC_WORDS):
+        notes.append(MUSIC_RULE_HEAD + (MUSIC_CLAUDIA_GATE if is_claudia_persona else "") + MUSIC_RULE_TAIL)
+
+    if net_phase in ("wait", "on") or kind in ("net", "net_again") or any(w in low for w in _NET_WORDS):
+        notes.append(NETWORK_RULE)
+
+    if not related and (
+        relationship_pending
+        or (kind == "proactive" and any(w in low for w in ("告白", "关系", "喜欢")))
+        or any(w in low for w in _REL_WORDS)
+    ):
+        notes.append(RELATIONSHIP_RULE)
+
+    if reading_mode or bool(str(reading_context or "").strip()) or coread_asking or any(w in low for w in _COREAD_WORDS):
+        notes.append(COREAD_RULE)
+
+    if has_irony or "irony" in low or "反话" in low:
+        notes.append(IRONY_PROMPT)
+
+    return "\n".join(notes)
+
+
 def prefix_prompt(split: bool = True) -> str:
     """两端共用的原生工具协议；Assistant 同样接收前置说明。"""
     from pathlib import Path
     protocol = (Path(__file__).resolve().parent.parent / "defaults" / "comm_protocol.txt").read_text(encoding="utf-8")
-    return protocol.replace("{split_rule}", "") + "\n\n" + IRONY_PROMPT
+    return protocol.replace("{split_rule}", "")

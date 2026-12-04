@@ -91,13 +91,18 @@ class SchedMixin:
         msgs = api_messages(st["messages"])
         system, msgs = cache_layout(profile, system, dynamic, msgs)
         status = self.other_status(self.now(), ctx)
-        note = oit_text(self.state_text(ctx) + "\n" + self.interaction_note(status, pid))
+        same_room = self.same_room_with_user(ctx["name"]) if hasattr(self, "same_room_with_user") else False
+        note = oit_text(self.state_text(ctx) + "\n" + self.interaction_note(status, pid, same_room=same_room))
         r_note = self.realism_note(pid, commit=False) if hasattr(self, "realism_note") else ""
         bg_progress_day = self.now().date().isoformat() if "[OIT_DAILY_PROGRESS]" in r_note else ""
         if r_note:
             note += "\n" + r_note
         if ctx.get("rt") and not status.get("joint"):
             note += "\n" + self._rt_note(self.now(), ctx["rt"], pid)
+        if hasattr(self, "conditional_protocol_note"):
+            cond_note = self.conditional_protocol_note(kind=kind, status=status, pid=pid, extra_text=body)
+            if cond_note:
+                note += "\n" + cond_note
         outgoing = api + "\n\n" + note
         if msgs and msgs[-1]["role"] == "user":
             msgs[-1]["content"] += "\n\n" + outgoing
@@ -117,9 +122,10 @@ class SchedMixin:
                 from ai_assist.ai_tools import unpack
 
                 def ask_bg(convo):
+                    extra_kw = {"room_action": same_room} if self.chat_fn is ai_assist.chat_messages else {}
                     return self.chat_fn(profile, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
                                         timeout=CHAT_TIMEOUT, cache=True,
-                                        on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **think_kw)
+                                        on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **extra_kw, **think_kw)
 
                 def resolve_bg_tools(convo, cur_reply):
                     for _ in range(min(3, config.COMM_TOOL_ROUNDS)):

@@ -82,7 +82,10 @@ class ToolsMixin:
                     limit=int(args.get("limit") or 8),
                 )
             elif name == "oit_room_action":
-                result = self.execute_phone_room_action(args)
+                if hasattr(self, "same_room_with_user") and not self.same_room_with_user():
+                    result = {"ok": False, "error": "你与用户当前不在同一房间，无法执行小屋动作"}
+                else:
+                    result = self.execute_phone_room_action(args)
             elif name == "oit_query":
                 values = {}
                 for module in args["modules"]:

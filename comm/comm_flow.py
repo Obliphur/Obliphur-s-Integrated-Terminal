@@ -25,7 +25,7 @@ from comm.comm_const import *
 from comm.comm_schedule import PROACTIVE_P, seg_kind, seg_detail, schedule_entries, schedule_loops, loop_entries, schedule_segments, pro_pct, persona_probs
 from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEFAULT_MIN, NET_MAX_MIN, WAIT_MAX_MIN, _BRACKET_RE, _CUT_N_RE, _CUT_RE, _EMPTY_WRAP_RE, _NET_RE, _WAIT_RE, clean_reply, cut_minutes, net_minutes, to_halfwidth
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
-from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text
+from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text, conditional_protocol_note, IRONY_NOTE
 from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, import_persona
 from comm.comm_util import (OIT_TAG, COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
                        is_claudia, is_refusal, stamp, urlsplit_host, info_tags, joint_answer, _joint_time, clip_message,
@@ -396,6 +396,81 @@ class FlowMixin:
             return api_s
         return ""
 
+    def conditional_protocol_note(self, kind: str = "user", status=None, pid: str = "",
+                                  reading_context: str = "", has_image: bool = False,
+                                  extra_text: str = "") -> str:
+        """按本轮实时状态与输入，临时拼装仅在对应场景生效的规则提示。"""
+        from comm.comm_persona import read_persona_rules, list_personas, pid_of, sleep_delay_norm
+        from comm.comm_rules import tension_rules
+        from comm.comm_interaction import offenses_active
+        target_pid = pid or self.pid
+        owner_name = next((n for n in list_personas(self.personas) if pid_of(n) == target_pid), self.persona_name())
+        st = self._state_of(target_pid)
+        persona_text = read_persona_rules(self.personas, owner_name)
+        d = self._interaction_prepare(target_pid, status)
+        msgs = st.get("messages") if isinstance(st, dict) else self.messages
+        pending_parts = [str(extra_text or "")]
+        has_irony = False
+        music_attached = False
+        for m in reversed(msgs or []):
+            if m.get("role") == "ai" and not m.get("hold") and "pending_reply" not in m:
+                break
+            if m.get("role") == "me":
+                pending_parts.append(str(m.get("text") or ""))
+                api_txt = str(m.get("api") or "")
+                if IRONY_NOTE in api_txt:
+                    has_irony = True
+                if "演奏复盘" in api_txt or "原曲解析" in api_txt:
+                    music_attached = True
+                if m.get("img"):
+                    has_image = True
+        user_text = "\n".join(p for p in pending_parts if p).strip()
+        near_sleep = False
+        has_schedule = False
+        if status and status.get("kind"):
+            has_schedule = True
+            if status.get("kind") == "sleep":
+                near_sleep = True
+            elif status.get("end"):
+                try:
+                    near_sleep = (status["end"] - self.now()).total_seconds() <= 3600
+                except Exception:
+                    pass
+        else:
+            try:
+                has_schedule = bool(self.has_schedule(owner_name) if hasattr(self, "has_schedule") else False)
+            except Exception:
+                pass
+        mem_live = str(st.get("mem_live") or "") if isinstance(st, dict) else ""
+        has_sermon_mem = "说教" in mem_live or "未完成" in mem_live
+        has_sermon = ("sermon_resistance" in persona_text) or bool(tension_rules(persona_text))
+        rel_pending = bool(self._relationship_pending_user()) if hasattr(self, "_relationship_pending_user") and target_pid == self.pid else False
+        return conditional_protocol_note(
+            user_text=user_text,
+            kind=kind,
+            is_claudia_persona=is_claudia(owner_name),
+            has_schedule=has_schedule,
+            near_sleep=near_sleep,
+            sleep_delay_active=bool(sleep_delay_norm((st or {}).get("sleep_delay"))),
+            has_sermon_rules=has_sermon,
+            has_sermon_memory=has_sermon_mem,
+            has_image=has_image,
+            answer_images_on=bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False,
+            active_offenses=len(offenses_active(d)),
+            valence=float(d.get("valence") or 0.0),
+            tension=float(d.get("tension") or 0.0),
+            burst_active=bool(d.get("burst_until")),
+            music_playing=bool(getattr(getattr(self, "music_player", None), "is_playing", False)),
+            music_attached=music_attached,
+            net_phase=self.net_phase() if hasattr(self, "net_phase") else "",
+            related=bool(self.related()) if (target_pid == self.pid and hasattr(self, "related")) else bool((st or {}).get("love")),
+            relationship_pending=rel_pending,
+            reading_mode=bool(getattr(self, "reading_mode", False)) if target_pid == self.pid else False,
+            reading_context=reading_context,
+            coread_asking=bool(getattr(self, "coread_ask", None)) if target_pid == self.pid else False,
+            has_irony=has_irony,
+        )
+
     def _request(self, kind: str, extra=None, reading_context: str = ""):
         if self.busy:
             self._again = True
@@ -558,20 +633,17 @@ class FlowMixin:
         d = self._interaction_prepare()
         self._interaction_turn = (self._interaction_special(status),
                                   int(status["end"].timestamp() * 1000) if status.get("end") else 0, bool(d["shame_turns"]))
-        note = oit_text(self.state_text() + "\n" + self.interaction_note(status) + "\n" + self._interaction_judge_note(kind))
+        same_room = self.same_room_with_user() if hasattr(self, "same_room_with_user") else False
+        note = oit_text(self.state_text() + "\n" + self.interaction_note(status, same_room=same_room) + "\n" + self._interaction_judge_note(kind))
         r_note = self.realism_note(commit=False) if hasattr(self, "realism_note") else ""
         self._pending_life_progress_day = self.now().date().isoformat() if "[OIT_DAILY_PROGRESS]" in r_note else ""
         if r_note:
             note += "\n" + r_note
-        rm_note = self.room_status_note() if hasattr(self, "room_status_note") else ""
+        rm_note = self.room_status_note() if (same_room and hasattr(self, "room_status_note")) else ""
         if rm_note:
             note += "\n" + rm_note
         if self._rt:
             note += "\n" + self._rt_note(self.now())
-        if msgs and msgs[-1]["role"] == "user":
-            msgs[-1]["content"] += "\n\n" + note
-        else:
-            msgs.append({"role": "user", "content": note})
         image = self._request_image
         self._request_image = None
         self._request_image_path = ""
@@ -590,6 +662,16 @@ class FlowMixin:
                             pass
                     if image:
                         break
+        cond_note = self.conditional_protocol_note(
+            kind=kind, status=status, reading_context=reading_context,
+            has_image=bool(image), extra_text=str(extra[0] if extra else ""),
+        )
+        if cond_note:
+            note += "\n" + cond_note
+        if msgs and msgs[-1]["role"] == "user":
+            msgs[-1]["content"] += "\n\n" + note
+        else:
+            msgs.append({"role": "user", "content": note})
         self._active_image = image
         self._answer_image_pending = None
         self._kb_citations_pending = []
@@ -647,6 +729,7 @@ class FlowMixin:
                           cache=True, on_usage=used, tools=True, **think_kw)
             if self.chat_fn is ai_assist.chat_messages:
                 kwargs["on_delta"] = stream_delta
+                kwargs["room_action"] = same_room
             fn = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
             return fn(profile, system, m, **kwargs)
 

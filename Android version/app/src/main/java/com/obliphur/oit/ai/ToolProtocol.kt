@@ -57,14 +57,16 @@ object ToolProtocol {
         schema.optJSONArray("enum")?.let { choices -> require((0 until choices.length()).any { choices.get(it) == value }) { "参数不在可选范围" } }
     }
 
-    fun declarations(protocol: String, search: Boolean): JSONArray {
+    fun declarations(protocol: String, search: Boolean, roomAction: Boolean = false): JSONArray {
         val list = JSONArray()
         for (i in 0 until specs.length()) {
             val spec = specs.getJSONObject(i)
-            if (!search && spec.getString("name") == "oit_search") continue
-            if (spec.getString("name").startsWith("oit_kb_")) continue // The Obsidian knowledge vault is desktop-only.
+            val name = spec.getString("name")
+            if (!search && name == "oit_search") continue
+            if (!roomAction && name == "oit_room_action") continue
+            if (name.startsWith("oit_kb_")) continue // The Obsidian knowledge vault is desktop-only.
             list.put(when (protocol) {
-                "anthropic" -> JSONObject().put("name", spec.getString("name")).put("description", spec.getString("description")).put("input_schema", spec.getJSONObject("parameters"))
+                "anthropic" -> JSONObject().put("name", name).put("description", spec.getString("description")).put("input_schema", spec.getJSONObject("parameters"))
                 "gemini" -> subset(spec)
                 else -> JSONObject().put("type", "function").put("function", spec)
             })
@@ -79,7 +81,7 @@ object ToolProtocol {
         else -> value
     }
 
-    fun applyBody(body: JSONObject, protocol: String, messages: List<Pair<String, String>>, search: Boolean): JSONObject {
+    fun applyBody(body: JSONObject, protocol: String, messages: List<Pair<String, String>>, search: Boolean, roomAction: Boolean = false): JSONObject {
         val converted = JSONArray()
         var pending: JSONObject? = null
         val img = Ai.imageLocal.get()
@@ -137,7 +139,7 @@ object ToolProtocol {
             val blocks = last.getJSONArray("content")
             if (blocks.length() > 0) blocks.getJSONObject(blocks.length() - 1).put("cache_control", JSONObject().put("type", "ephemeral"))
         }
-        body.put("tools", declarations(protocol, search))
+        body.put("tools", declarations(protocol, search, roomAction))
         if (protocol == "openai") body.put("parallel_tool_calls", false)
         return body
     }

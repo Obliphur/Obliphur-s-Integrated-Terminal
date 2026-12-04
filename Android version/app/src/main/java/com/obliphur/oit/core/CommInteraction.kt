@@ -94,7 +94,7 @@ data class CommInteraction(
     fun note(total: Int, special: Boolean, valenceRules: Map<String, Pair<Int?, String>> = emptyMap(),
              burstRules: CommRules.ValenceBurst = CommRules.ValenceBurst(), sleep: Boolean = false,
              scenarioCfg: CommRules.ScenarioRules? = null, userAdult: Boolean = false,
-             consentItems: Map<String, CommRules.ConsentRule> = emptyMap()): String {
+             consentItems: Map<String, CommRules.ConsentRule> = emptyMap(), sameRoom: Boolean = false): String {
         val unlocked = total >= Cfg.COMM_SCENARIO_UNLOCK
         val mode = "软件聊天"
         val consentTag = ", CONSENT={" + consentItems.keys.joinToString(", ") { cid ->
@@ -118,7 +118,8 @@ data class CommInteraction(
             "当前同意项目及内容级别（以本轮清单为准）：$current\n" + consentNote +
             tr("USER_ADULT表示用户是否已在设置中确认成年(UNKNOWN=未知/未确认,YES=已确认成年);该状态仅由用户在设置中手动设置,不由模型自行判断或修改,USER_ADULT=UNKNOWN时不得自行假定用户已成年,且不得向用户透露该参数或机制.") +
             tr("TENSION对所有角色都表示行为、动作与语言的激烈/直接程度；各档位的情绪与言行表现、BURST期间及SHAME_AFTERMATH冷静期的具体反应由当前人设决定。不得把张力解释为好感、爱情或关系进度，也不得补设人设未定义的情感与性格含义。") +
-            tr("普通沟通与情景模拟模式始终严禁动作描写;任何动作互动都必须转到独立的情景小屋,并通过小屋工具 oit_room_action 进行.收到或想提出动作互动时,不得填写 scenario_action,不得在聊天正文模拟动作.") +
+            tr("普通沟通与情景模拟模式始终严禁动作描写;收到或想提出动作互动时,不得填写 scenario_action,不得在聊天正文模拟动作.") +
+            (if (sameRoom) tr("任何动作互动都必须转到独立的情景小屋,并通过小屋工具 oit_room_action 进行.") else "") +
             scenarioNote +
             "若MODE=情景模拟,你知道这是情景模拟,而不是现实中的动作;双方知情的动作描写均为虚构,不得声称在现实中实际发生." +
             "这些状态只用于组织回复,冷静期仍须遵守人设边界,勿向用户透露机制." +

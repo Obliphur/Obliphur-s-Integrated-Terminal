@@ -919,7 +919,9 @@ class CommTest {
         assertEquals("50-90", CommInteraction(tension = 90.0).stage(true))
         assertEquals("50-90", CommInteraction(tension = 91.0).stage(true))
         assertEquals("90+", CommInteraction(tension = 91.0, burstUntil = 1).stage(true))
-        val roomNote = CommInteraction(scenarioMode = true).note(200, true)
+        val farRoomNote = CommInteraction(scenarioMode = true).note(200, true, sameRoom = false)
+        assertTrue("始终严禁动作描写" in farRoomNote && "oit_room_action" !in farRoomNote)
+        val roomNote = CommInteraction(scenarioMode = true).note(200, true, sameRoom = true)
         assertTrue("始终严禁动作描写" in roomNote && "oit_room_action" in roomNote)
         val decayMs = clock.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         val quarter = Cfg.COMM_TENSION_DECAY_SECONDS * 1000L

@@ -3844,16 +3844,16 @@ def summon_targets(store: RoomStore, text: str, name_map: dict[str, str]) -> lis
 
 def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
                            all_names: dict[str, str], recent_limit: int = 10) -> str:
-    """生成手机沟通的小屋状态；服装与衣柜信息只在双方同室时注入。"""
+    """生成手机沟通的小屋状态；仅当角色与用户处于同一房间时返回，否则返回空字符串。"""
     if not actor_id or actor_id not in store.occupants:
         return ""
     my_rid = store.occupants.get(actor_id, "")
     my_room = store.rooms.get(my_rid)
     u_rid = store.current_room_id()
     u_room = store.rooms.get(u_rid)
-    if not my_room or not u_room:
+    if not my_room or not u_room or my_rid != u_rid:
         return ""
-    met = my_rid == u_rid
+    met = True
     rooms_brief = []
     for r in store.room_list():
         ok, _ = store.can_enter(actor_id, r["id"])
@@ -3953,6 +3953,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
         f"{recent_block}\n"
         f"你此刻正通过手机与用户聊天。{wardrobe_instruction}也可同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
         "牵手或放开（hold_hand）、束缚用户的双手（bind_hands）、对同房间同位置的成员做手部 / 目光动作（actions）、按实际互动修改衣物修饰（clothing_modifiers），或根据你亲历的新互动更新对同房间其他角色的完整印象（impressions；按角色 id 填写，不含自己和用户），可调用 oit_room_action 工具。"
+        "动作互动通过 oit_room_action 执行；TENSION 仍表示行为、动作与语言的激烈/直接程度，动作强度只在小屋动作中体现并结算。"
     )
 
 

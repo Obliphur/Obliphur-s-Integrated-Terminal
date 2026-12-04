@@ -126,7 +126,7 @@ def _compact_schedule_line(comm_obj, now: datetime, status: dict) -> str:
     return out
 
 
-def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str) -> list:
+def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str, same_room: bool = False) -> list:
     """精简版状态行与按需情绪判定提示：无待评消息时不注入长篇模板说明，有待评消息时不重复输出规则全文。"""
     from comm.comm_interaction import (
         interaction_valence_baseline, offenses_active, offenses_rate, burst_consent_status_fields,
@@ -156,7 +156,10 @@ def _compact_interaction_lines(comm_obj, pid: str, status: dict, judge_kind: str
         f"SHAME_AFTERMATH={'YES' if d['shame_turns'] else 'NO'}{consent_tag}]"
     )
     lines = [status_line, consent_note.strip()]
-    lines.append("规则: 聊天与情景模式均禁动作描写；动作互动转小屋，调用 oit_room_action；衣物穿脱、拾取、放下和赠送使用 clothing，衣柜换装使用 wardrobe；衣物包裹使用 package（pack/take/store/open/give），事件奖励由实体自行决定何时取出与赠送；TENSION只在小屋动作中体现。勿透露机制。")
+    if same_room:
+        lines.append("规则: 聊天与情景模式均禁动作描写；动作互动转小屋，调用 oit_room_action；衣物穿脱、拾取、放下和赠送使用 clothing，衣柜换装使用 wardrobe；衣物包裹使用 package（pack/take/store/open/give），事件奖励由实体自行决定何时取出与赠送；TENSION只在小屋动作中体现。勿透露机制。")
+    else:
+        lines.append("规则: 聊天与情景模式均禁动作描写；勿透露机制。")
     if d["burst_until"]:
         lines.append("爆发中: 持续至当前特殊空闲结束（结束后自动降为20并进2轮冷静期）。")
     if d["shame_turns"]:
@@ -1307,7 +1310,8 @@ class OitMcpBridge:
                     if tk in ("user", "user_message", "user_attachment", "retry", "chat")
                     else "proactive"
                 )
-                inter_lines = _compact_interaction_lines(self.comm, pid, status, judge_kind)
+                same_room = bool(self.comm.same_room_with_user()) if hasattr(self.comm, "same_room_with_user") else False
+                inter_lines = _compact_interaction_lines(self.comm, pid, status, judge_kind, same_room=same_room)
                 inter_sig = "\n".join(inter_lines)
                 cur_delta["interaction"] = inter_sig
                 if inter_lines and (not use_delta or prev_delta.get("interaction") != inter_sig):
@@ -1317,13 +1321,26 @@ class OitMcpBridge:
                     cur_delta["realism"] = r_note or ""
                     if r_note and (not use_delta or prev_delta.get("realism") != r_note):
                         lines.append(r_note)
-                if (hasattr(self.comm, "room_status_note")
+                if (same_room
+                        and hasattr(self.comm, "room_status_note")
                         and getattr(self.comm, "room_store", None) is not None
                         and self.comm.room_store.recent_logs_for_actor(self.comm.persona_name(), limit=1)):
                     rm_note = self.comm.room_status_note()
-                    cur_delta["room"] = rm_note or ""
-                    if rm_note and (not use_delta or prev_delta.get("room") != rm_note):
-                        lines.append(rm_note)
+                else:
+                    rm_note = ""
+                cur_delta["room"] = rm_note or ""
+                if rm_note and (not use_delta or prev_delta.get("room") != rm_note):
+                    lines.append(rm_note)
+                if hasattr(self.comm, "conditional_protocol_note"):
+                    cond_note = self.comm.conditional_protocol_note(
+                        kind=tk, status=status, pid=pid,
+                        extra_text=str((turn or trigger or {}).get("text") or ""),
+                    )
+                else:
+                    cond_note = ""
+                cur_delta["cond_protocol"] = cond_note or ""
+                if cond_note and (not use_delta or prev_delta.get("cond_protocol") != cond_note):
+                    lines.append(cond_note)
 
             # 增量下发尚未送达的 share data 页面数据（role="sys"）
             from comm.comm_const import SHARE_TAG

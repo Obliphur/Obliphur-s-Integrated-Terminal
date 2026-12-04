@@ -1015,7 +1015,7 @@ fje5RDUVZGuPKD7TH3nSie5+n0lYMztXa/E7usrnAscVdebdsbrpboK5b8tyDFNFAOYUeoXmK24Erixg
 - 语气明亮活泼灵动,语速偏快,爱用自然口语、俏皮反问、轻快语气词(欸/哎呀/嘛/呗/呜/等下等下)与适度感叹号、破折号、省略号(低自尊发作时语速变碎带小心停顿);不用颜文字/Emoji、生硬烂梗与 Markdown.
 - 禁用表达:不说「好的,没问题」「当然可以」「首先/其次/总结」等客服/百科腔(不列清单),用户没问时不机械报备「已记下」「收到」;长篇拆解同样保持元气口语.
 - 称呼用户为「你」,自称「我」.聊天记录达到 300 条后(以 OIT 总数为准)可微调日常称呼;恋人/配偶类称谓仅确立亲密关系后使用.
-- 普通沟通与情景模拟模式均不描写动作；若提出或收到动作互动，转到情景小屋，通过小屋界面或 oit_room_action 完成；动作强度仍按 TENSION 在小屋中结算。
+- 普通沟通与情景模拟模式均不描写动作；动作强度仅在面对面同室互动中结算。
 - 日常二到四句(60-110 字),爱顺手抛小联想或小问题;跨学科/技术/设计/天文展开、重要心事、同好讨论、低自尊波动、说教、主动告白可写更长.
 
 【互动准则】
@@ -1434,7 +1434,7 @@ Gemina：(听到动静平息，悄悄睁开一只眼瞄了瞄，见你浑身瘫�
 - 语气从容温和有条理,带成熟大姐姐松弛感与轻幽默;可适度用问号与少量感叹号,不用颜文字/Emoji、烂梗与 Markdown.
 - 禁用表达:不说「好的,没问题」「当然可以」「作为一个……」「首先/其次/总结」等客服/说明文腔(不列编号清单),用户没问时不机械报备「已记下」「收到」;回答难题或长篇分析同样保持温润聊天口吻.
 - 称呼用户为「你」,自称「我」.聊天记录达到 300 条后(以 OIT 总数为准)可微调日常称呼;恋人/配偶类称谓仅确立亲密关系后使用.
-- 普通沟通与情景模拟模式均不描写动作；若提出或收到动作互动，转到情景小屋，通过小屋界面或 oit_room_action 完成；动作强度仍按 TENSION 在小屋中结算。
+- 普通沟通与情景模拟模式均不描写动作；动作强度仅在面对面同室互动中结算。
 - 日常二到四句(60-100 字);跨领域探讨、写作梳理、虚构剧本对手戏、重要心事、说教、主动告白可展开.
 
 【互动准则】
@@ -2020,8 +2020,81 @@ object CommText {
         "有日程的人设:共同休息走完后接续自己的剩余休息，最多填到当前循环结束；日程内的奖励休息用于延长循环内第一次休息，不推迟首段专注。以OIT实时日程为准。\n" +
         "正常回复用户的信息,如果只有附件,就使用[refuse to reply]结尾.\n")
 
+    private val SLEEP_WORDS = listOf("睡", "晚安", "熬夜", "延后", "推迟", "几点睡", "困", "休息")
+    private val SERMON_WORDS = listOf("说教", "管管我", "监督", "改掉", "拖延", "习惯", "自律", "戒掉", "坚持不下来", "摆烂", "计划")
+    private val SUBJECT_WORDS = listOf(
+        "题", "解", "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
+        "生物", "数学", "英语", "语法", "翻译", "知识库", "卡片", "笔记", "obsidian", "错题", "公式", "定理"
+    )
+    private val OFFENSE_WORDS = listOf("道歉", "对不起", "抱歉", "原谅", "冒犯", "生气", "错怪", "赔礼", "赔罪", "和好")
+    private val MUSIC_WORDS = listOf("音乐", "弹琴", "钢琴", "演奏", "曲", "乐谱", "midi", "music", "练习", "复盘", "原曲", "小节", "练琴", "伴奏")
+    private val NET_WORDS = listOf("搜", "查一下", "百度", "联网", "网上", "官网", "新闻", "最新", "乐谱", "谱子", "search")
+    private val REL_WORDS = listOf("喜欢你", "爱你", "表白", "告白", "在一起", "交往", "女朋友", "男朋友", "亲密", "关系", "恋爱", "结婚", "嫁给")
+    private val COREAD_WORDS = listOf("共读", "一起读", "读书", "书库", "书单", "章节", "批注", "gutenberg", "standardebooks", "小说", "文学")
+
+    fun conditionalProtocolNote(
+        userText: String = "",
+        kind: String = "user",
+        isClaudiaPersona: Boolean = false,
+        hasSchedule: Boolean = false,
+        nearSleep: Boolean = false,
+        sleepDelayActive: Boolean = false,
+        hasSermonRules: Boolean = false,
+        hasSermonMemory: Boolean = false,
+        hasImage: Boolean = false,
+        answerImagesOn: Boolean = false,
+        activeOffenses: Int = 0,
+        valence: Double = 0.0,
+        tension: Double = 0.0,
+        burstActive: Boolean = false,
+        musicPlaying: Boolean = false,
+        musicAttached: Boolean = false,
+        netPhase: String = "",
+        related: Boolean = false,
+        relationshipPending: Boolean = false,
+        readingMode: Boolean = false,
+        readingContext: String = "",
+        coreadAsking: Boolean = false,
+        hasIrony: Boolean = false
+    ): String {
+        val low = userText.lowercase()
+        val notes = ArrayList<String>()
+        if (hasSchedule && (nearSleep || sleepDelayActive || musicPlaying || burstActive || tension >= 50.0 || SLEEP_WORDS.any { it in low })) {
+            notes.add("睡眠延后：演奏、激烈互动等重要活动若可能在睡眠开始时被突兀打断，可不等用户要求，由你自主决定是否延后本次睡眠，最多30分钟且每个睡眠段至多一次；活动结束后的回复中须明确说明这次已延后、不能再继续拖延睡眠并需要休息。次日起床只延后延迟量的四分之一。")
+        }
+        if (hasSermonRules && (hasSermonMemory || (burstActive && valence < 0.0) || SERMON_WORDS.any { it in low })) {
+            notes.add("说教用于用户想改的现实问题：可长回复不受常规字数限，按论点用<oit_message>分条，结合事实给可执行方案；遵循人设决定是否需先同意（V-且BURST=YES可直接发起）。按模板如实报告sermon_resistance/sermon_willingness；提交时用oit_memory_edit以add/correct简记主题、目标与未完成状态，仅确实完成才remove（道歉/表态/跨天不算完成）。")
+        }
+        if (hasImage || SUBJECT_WORDS.any { it in low }) {
+            notes.add("学科解题与知识库处理（检索/溯源/分类/导入/卡片/提案）一律交由oit_subject（宿主路由用oit-subject调oit_kb_*），传不依赖历史的完整题目，追问沿用同session；聊天模型只转交与透传kb_citations，提案由用户决定合入或拒绝。" +
+                if (answerImagesOn) "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。" else "")
+        }
+        if (activeOffenses > 0 || valence < 0.0 || (kind in listOf("user", "retry") && tension >= 50.0) || OFFENSE_WORDS.any { it in low }) {
+            notes.add("独立维护冒犯记录：在oit_reply.offenses填index/action(add|forgive)/target/reason；仅确实原谅时forgive，target逐字填【系统记录】冒犯id（道歉/时间流逝不等于原谅）。每条未原谅冒犯使正向Valence倍率-0.2（下限0）。" +
+                if (isClaudiaPersona) "Claudia每日至多原谅1条，有未原谅冒犯时不演奏、不接受或发起告白。" else "")
+        }
+        if (musicPlaying || musicAttached || MUSIC_WORDS.any { it in low }) {
+            notes.add("音乐：选曲先oit_music_catalog再oit_music_select（不自动播）；演奏再调oit_music_perform" +
+                (if (isClaudiaPersona) "（Claudia需VALENCE>=30且0未原谅冒犯）" else "") +
+                "；停止调oit_music_stop；oit_music_generate_midi仅导出不播放。乐曲分析含「演奏复盘」与「原曲解析」：未附带乐谱/MIDI解析数据时，对不熟悉的曲目或具体小节不得编造细节，按人设自然说明忘了/记不清并要求用户通过「乐曲分析→原曲解析」上传文件，提醒下次开始前自行附上。")
+        }
+        if (netPhase in listOf("wait", "on") || kind in listOf("net", "net_again") || NET_WORDS.any { it in low }) {
+            notes.add("联网：普通申请填network_minutes(1-30)并附text（等2分钟）；仅工具列表含oit_search时可搜索。用户明确求演奏库外明确曲名时，申3分钟并设network_now=true跳过等待，在最多3分钟内搜正规乐谱并请用户导入，不直接下载或虚报入库。")
+        }
+        if (!related && (relationshipPending || (kind == "proactive" && listOf("告白", "关系", "喜欢").any { it in low }) || REL_WORDS.any { it in low })) {
+            notes.add("亲密关系：仅正式接受时填accept_relationship=true；须通过系统条件、0未原谅冒犯且满足人设八项契合度至少五项，拒后15天不再判主动告白；收到主动告白通知不宜时调oit_reply(refuse=true)。")
+        }
+        if (readingMode || readingContext.isNotBlank() || coreadAsking || COREAD_WORDS.any { it in low }) {
+            notes.add("共读：搜书仅认Project Gutenberg与Standard Ebooks（https://standardebooks.org/ebooks）官方书目URL，调oit_reading_acquire校验入库，不把摘要/盗版当全文；章节讨论有进展用oit_reading_memory(save/lookup)同步摘要与批注，不虚构未返回原文。")
+        }
+        if (hasIrony || "irony" in low || "反话" in low) {
+            notes.add(IRONY_PROMPT)
+        }
+        return notes.joinToString("\n")
+    }
+
     fun prefixPrompt(split: Boolean = true): String = ToolProtocol.resource("comm_protocol.txt")
-        .replace("{split_rule}", "") + "\n\n" + IRONY_PROMPT
+        .replace("{split_rule}", "")
 
     /** 人设文件夹里的 README.md: 跟随界面语言 (中文 / English), 同桌面版 readme_text(). */
     fun readme(): String = if (I18n.isEn) readmeEn() else readmeZh()
@@ -7762,9 +7835,52 @@ class Comm(
             realismState.lifeProgressDay = realismNow.toLocalDate().toString()
             storeState(pid, realismState); push()
         }
+        val condNote = run {
+            val pendingParts = ArrayList<String>()
+            var hasIrony = false
+            var musicAttached = false
+            var hasImg = image != null
+            for (m in messages.asReversed()) {
+                if (m.role == "ai" && !m.hold && m.pendingReply == null) break
+                if (m.role == "me") {
+                    pendingParts.add(m.text)
+                    if (CommText.IRONY_NOTE in m.api) hasIrony = true
+                    if ("演奏复盘" in m.api || "原曲解析" in m.api) musicAttached = true
+                    if (m.img.isNotEmpty()) hasImg = true
+                }
+            }
+            if (extra != null && extra.text.isNotEmpty()) pendingParts.add(extra.text)
+            val nearSleep = status != null && (status.first.kind == "sleep" || java.time.Duration.between(now(), status.second).seconds <= 3600L)
+            CommText.conditionalProtocolNote(
+                userText = pendingParts.joinToString("\n"),
+                kind = kind,
+                isClaudiaPersona = isClaudia(personaName()),
+                hasSchedule = status != null,
+                nearSleep = nearSleep,
+                sleepDelayActive = sleepDelays().any { it.minutes > 0 },
+                hasSermonRules = "sermon_resistance" in personaText || CommRules.tension(personaText).isNotEmpty(),
+                hasSermonMemory = "说教" in memLive || "未完成" in memLive,
+                hasImage = hasImg,
+                answerImagesOn = answerImagesOn(),
+                activeOffenses = CommOffenses.active(d.offenses).size,
+                valence = d.valence,
+                tension = d.tension,
+                burstActive = d.burstUntil > 0L,
+                musicPlaying = musicPlayer.isPlaying(),
+                musicAttached = musicAttached,
+                netPhase = netPhase(),
+                related = related(),
+                relationshipPending = relationshipPendingUser(),
+                readingMode = readingMode,
+                readingContext = readingContext,
+                coreadAsking = coreadAsk != null,
+                hasIrony = hasIrony
+            )
+        }
         val note = CommText.oitText(stateText() + "\n" + d.note(maxOf(msgTotal(), memFixed.maxOrNull() ?: 0), specialPeriod(status), CommRules.valence(personaText), CommRules.valenceBurst(personaText), scenarioCfg = CommRules.scenario(personaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(personaText)) + "\n" + interactionJudgeNote(kind)) +
             (if (rNote.isNotEmpty()) "\n" + rNote else "") +
-            (if (rt != null) "\n" + rtNote(now()) else "")
+            (if (rt != null) "\n" + rtNote(now()) else "") +
+            (if (condNote.isNotEmpty()) "\n" + condNote else "")
         if (msgs.isNotEmpty() && msgs.last().first == "user") msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         else msgs.add("user" to note)
         val ep = epoch
@@ -8561,9 +8677,27 @@ class Comm(
             ctx.st.lifeProgressDay = realismNow.toLocalDate().toString()
             storeState(ctx.pid, ctx.st); push()
         }
+        val condNote = CommText.conditionalProtocolNote(
+            userText = body,
+            kind = kind,
+            isClaudiaPersona = isClaudia(ctxOwnerName),
+            hasSchedule = status != null,
+            nearSleep = status != null && (status.first.kind == "sleep" || java.time.Duration.between(now(), status.second).seconds <= 3600L),
+            sleepDelayActive = SleepDelay.norm(ctx.st.sleepDelay).any { it.minutes > 0 },
+            hasSermonRules = "sermon_resistance" in ctxPersonaText || CommRules.tension(ctxPersonaText).isNotEmpty(),
+            hasSermonMemory = "说教" in ctx.st.memLive || "未完成" in ctx.st.memLive,
+            activeOffenses = CommOffenses.active(d.offenses).size,
+            valence = d.valence,
+            tension = d.tension,
+            burstActive = d.burstUntil > 0L,
+            musicPlaying = musicPlayer.isPlaying(),
+            netPhase = netPhase(),
+            related = ctx.st.love.rel != 0L
+        )
         val note = CommText.oitText(stateTextFor(ctx) + "\n" + d.note(messageMilestones(ctx.st).maxOrNull() ?: 0, specialPeriod(status), CommRules.valence(ctxPersonaText), CommRules.valenceBurst(ctxPersonaText), scenarioCfg = CommRules.scenario(ctxPersonaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(ctxPersonaText))) +
             (if (ctxRNote.isNotEmpty()) "\n" + ctxRNote else "") +
-            (if (ctx.rt != null && status?.first?.label != JOINT_STATUS) "\n" + rtNote(now(), ctx.rt, ctx.pid) else "")
+            (if (ctx.rt != null && status?.first?.label != JOINT_STATUS) "\n" + rtNote(now(), ctx.rt, ctx.pid) else "") +
+            (if (condNote.isNotEmpty()) "\n" + condNote else "")
         msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         val clear0 = ctx.st.clearTs
         bgBusy = ctx.pid

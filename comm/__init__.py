@@ -2237,12 +2237,23 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             except Exception:
                 pass
 
-    def room_status_note(self, actor_id: str = "") -> str:
+    def same_room_with_user(self, actor_id: str = "") -> bool:
         cur = actor_id or self.persona_name()
         if not cur or not hasattr(self, "room_store"):
+            return False
+        try:
+            if cur not in self.room_store.occupants:
+                self._room_sync()
+            return bool(cur in self.room_store.occupants
+                        and self.room_store.occupants.get(cur) == self.room_store.current_room_id())
+        except Exception:
+            return False
+
+    def room_status_note(self, actor_id: str = "") -> str:
+        cur = actor_id or self.persona_name()
+        if not self.same_room_with_user(cur):
             return ""
         try:
-            self._room_sync()
             from .comm_room import phone_room_status_note
             return phone_room_status_note(self.room_store, cur, persona_title(cur), self._room_all_names())
         except Exception:

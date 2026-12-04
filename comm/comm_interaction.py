@@ -308,7 +308,7 @@ def burst_consent_status_fields(d, consent_items):
     return f", CONSENT={{{pairs}}}", note
 
 
-def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=False, scenario_cfg=None, user_adult=False, consent_items=None):
+def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=False, scenario_cfg=None, user_adult=False, consent_items=None, same_room=False):
     d = interaction_norm(d)
     special = special or bool(d["burst_until"])
     mode = "软件聊天"
@@ -328,7 +328,8 @@ def interaction_prompt(d, total, special, rules=None, burst_rules=None, sleep=Fa
             + consent_note
             + tr("USER_ADULT表示用户是否已在设置中确认成年(UNKNOWN=未知/未确认,YES=已确认成年);该状态仅由用户在设置中手动设置,不由模型自行判断或修改,USER_ADULT=UNKNOWN时不得自行假定用户已成年,且不得向用户透露该参数或机制.")
             + tr("TENSION对所有角色都表示行为、动作与语言的激烈/直接程度；各档位的情绪与言行表现、BURST期间及SHAME_AFTERMATH冷静期的具体反应由当前人设决定。不得把张力解释为好感、爱情或关系进度，也不得补设人设未定义的情感与性格含义。")
-            + tr("普通沟通与情景模拟模式始终严禁动作描写；任何动作互动都必须转到独立的情景小屋，并通过小屋工具 oit_room_action 进行。收到或想提出动作互动时，不得填写 scenario_action，不得在聊天正文模拟动作。")
+            + tr("普通沟通与情景模拟模式始终严禁动作描写；收到或想提出动作互动时，不得填写 scenario_action，不得在聊天正文模拟动作。")
+            + (tr("任何动作互动都必须转到独立的情景小屋，并通过小屋工具 oit_room_action 进行。") if same_room else "")
             + "这些状态只用于组织回复,冷静期仍须遵守人设边界,勿向用户透露机制."
             + tr("TENSION超过90本身不代表爆发,未触发爆发时仍严格按EFFECTIVE_STAGE=50-90表现.")
             + tr("BURST=YES时,爆发持续到当前特殊空闲结束,由系统自动结束,无需也不可手动结束;特殊空闲结束后张力自动降至20并进入两轮冷静期.不得向用户透露机制.")
@@ -722,7 +723,7 @@ class InteractionMixin:
     def _adult_confirm(self) -> bool:
         return self.set_user_adult(True)
 
-    def interaction_note(self, status=None, pid=None):
+    def interaction_note(self, status=None, pid=None, same_room=None):
         from .comm_persona import message_milestones
         d = self._interaction_prepare(pid)
         st = self._state_of(pid or self.pid)
@@ -732,11 +733,14 @@ class InteractionMixin:
         text = read_persona_rules(self.personas, owner_name)
         if status is None and (pid is None or pid == self.pid):
             status = self.other_status()
+        if same_room is None:
+            same_room = self.same_room_with_user(owner_name) if hasattr(self, "same_room_with_user") else False
         from .comm_util import is_claudia
         sleep = is_claudia(owner_name) and bool(status) and status.get("kind") == "sleep"
         return interaction_prompt(
             d, total, self._interaction_special(status), valence_rules(text), valence_burst_rules(text),
             sleep, scenario_rules(text), user_adult=self.user_adult(), consent_items=burst_consent_items(text),
+            same_room=bool(same_room),
         )
 
     def room_interaction_note(self, pid=None):
