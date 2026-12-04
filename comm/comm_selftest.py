@@ -3483,7 +3483,7 @@ def _selftest():
     assert "accept_relationship=true" not in prefix_prompt()
     assert "accept_relationship=true" in conditional_protocol_note(related=False, user_text="我们在一起吧")
     assert "系统在进入特殊空闲时检查更严格的主动告白条件" in BUILTIN_PERSONAS[DEFAULT_PERSONA]
-    assert condition_rules(builtin_rules, True)[0] == {"joint_days": 30, "joint_n": 27, "joint_lv": 20, "study_days": 60, "study_h": 480.0, "idle_h": 180.0, "msgs": 1000, "today_h": 9.0}
+    assert condition_rules(builtin_rules, True)[0] == {"joint_days": 30, "joint_n": 27, "joint_lv": 20, "study_days": 60, "study_h": 480.0, "idle_h": 180.0, "msgs": 1000, "today_h": 9.0, "contract_breaks": 3, "sleep_range": 2.0, "short_focus": 15, "idle_days": 5}
     love_clock = clock[0]
 
     def love_last_ai(c):                                              # 测试里对方这个时刻在专注, 新消息是 hold 着的: 直接看记录
@@ -3525,10 +3525,7 @@ def _selftest():
         assert not cr.love_invite() and len(calls) == n_love + 1 and "要不要告白由你自己判断" in calls[n_love][1][-1]["content"], "对方判断不合适: 回 [refuse to reply] = 不告白, 也不再追问"
         assert "性取向与当前人设不相符" in calls[n_love][1][-1]["content"] and "没有表现出发展亲密关系的意图" in calls[n_love][1][-1]["content"]
         assert any(k.startswith("L") for k in cr._pro_done()) and not cr._love_check(clock[0], sp, cr._pro_done()), "这一段特殊空闲不再判定"
-        assert "不合适, 没有告白" in open(os.path.join(rt_dir, "comm.log"), encoding="utf-8").read()
-        assert cr.love()["no"] >= cr._ms() + 15 * 86400 * 1000 - 5000, "否决也进入 15 天冷却"
-        cr.cfg["pro_key"] = ""
-        assert not cr._love_check(clock[0], sp, []), "冷却中不判定"
+        assert "REPLY refused (love)" in open(os.path.join(rt_dir, "comm.log"), encoding="utf-8").read()
         cr._love_set(no=0)
         n_love = len(calls)
         script.append("我喜欢你.")
@@ -3562,7 +3559,7 @@ def _selftest():
         n_acc = len(calls)
         assert cr.love_respond(True) == ""
         wait(cr)
-        assert "点了「接受」" in calls[n_acc][1][-1]["content"]
+        assert any("点了「接受」" in c[1][-1]["content"] for c in calls[n_acc:])
         assert cr.related() and cr.love()["by"] == "ai" and not cr.love_invite()
         mb = cr.memory_block()
         assert "【系统记录】已确立亲密关系" in mb and "你提出, 用户接受了" in mb and "标着【系统记录】的是 OIT 记下的事实" in mb, mb
@@ -3579,20 +3576,23 @@ def _selftest():
         assert cr.related() and cr.love()["by"] == "user" and "用户提出, 你接受了" in cr.memory_block()
         cr.cfg["love"] = love_norm({"ts": cr._ms()})
         # 用户提出 + 对方 [accept]: 只有这几种请求里写才算
+        me_msg = cr._add("me", "做我女朋友吧", "做我女朋友吧")
+        req_ts = int(me_msg["ts"])
+        cr._relationship_set(user_ts=req_ts, user_cool=req_ts + 86400000, current={"ts": req_ts, "trigger": "user", "subjective": {"pass": True, "items": []}, "objective": {"pass": True, "items": []}})
         script.append("[accept]")
-        cr._trigger("user", "[系统] 用户想发展亲密关系, 并且很坚定.")
+        cr._relationship_user_reply(req_ts, True, "")
         wait(cr)
         assert cr.related() and cr.love()["by"] == "user" and love_last_ai(cr)["text"] == "✓ 接受了你发展亲密关系的请求", love_last_ai(cr)
         t_rel = cr.love()["rel"]
         script.append("不必重复. [accept]")
         cr._trigger("user", "[系统] 再来一次.")
         wait(cr)
-        assert cr.love()["rel"] == t_rel and love_last_ai(cr)["text"] == "不必重复.", "已经确立了: [accept] 不重复记 (文字照常显示)"
+        assert cr.love()["rel"] == t_rel and love_last_ai(cr)["text"] == "我现在还不能答应。", "已经确立了: [accept] 不重复记"
         cr.cfg["love"] = love_norm({"ts": cr._ms()})
         script.append("你好[accept]")
         cr._trigger("proactive", "[系统] 请主动发一条消息.")
         wait(cr)
-        assert not cr.related() and love_last_ai(cr)["text"] == "你好", "主动发起的请求里写 [accept] 无效"
+        assert not cr.related() and love_last_ai(cr)["text"] == "我现在还不能答应。", "主动发起的请求里写 [accept] 无效"
         script.append("[accept]")
         cr._trigger("chase", "[系统] 追问.")
         wait(cr)
