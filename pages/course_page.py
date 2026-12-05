@@ -435,30 +435,90 @@ class CoursePage(tk.Frame):
             pass
         return None
 
-    def _ai_profile(self, role: str = "evaluator") -> dict | None:
-        # 优先使用课程内 OEP 风格统一模型配置
-        course_prof = self.ai_store.resolve_role_profile(role)
-        if course_prof:
-            return course_prof
-        if self.comm is None:
-            return None
+    def _oit_ai_config(self):
+        if self.comm is not None and getattr(self.comm, "ai", None) is not None:
+            return self.comm.ai
         try:
-            prof = self.comm.profile(isolated=True) if hasattr(self.comm, "profile") else None
-            if not prof and hasattr(self.comm, "main_profile"):
-                prof = self.comm.main_profile()
-            if not isinstance(prof, dict):
-                return None
-            if ai_assist.is_cli_profile(prof):
-                return prof
-            if hasattr(ai_assist, "check_profile"):
-                err = ai_assist.check_profile(prof)
-                if err:
-                    return None
-            if prof.get("api_key") or prof.get("base_url"):
-                return prof
+            return ai_assist.AIConfig(self.data_dir)
         except Exception:
-            pass
-        return None
+            return None
+
+    def _oit_public_model_config(self) -> dict:
+        """读取 OIT 全局 AIConfig 配置列表，叠加课程内角色分配（不再单独维护 API Key）。"""
+        cfg = self._oit_ai_config()
+        course_roles = (self.ai_store.public_model_config().get("roles") or {})
+        profiles = []
+        main_id = None
+        if cfg is not None:
+            try:
+                main_id = cfg._visible_default() if hasattr(cfg, "_visible_default") else cfg.provider
+                order = list(getattr(cfg, "order", None) or getattr(cfg, "profiles", {}).keys())
+                names = getattr(cfg, "names", {}) or {}
+                for cid in order:
+                    if hasattr(cfg, "_visible") and not cfg._visible(cid):
+                        continue
+                    prof = cfg.profile(cid)
+                    if not isinstance(prof, dict):
+                        continue
+                    profiles.append({
+                        "id": cid,
+                        "label": str(names.get(cid) or prof.get("model") or cid),
+                        "protocol": str(prof.get("kind") or prof.get("preset") or prof.get("provider") or "openai"),
+                        "base_url": str(prof.get("base_url") or ""),
+                        "model": str(prof.get("model") or ""),
+                        "has_key": bool(prof.get("api_key") or ai_assist.is_cli_profile(prof)),
+                    })
+            except Exception:
+                pass
+        return {
+            "source": "oit",
+            "profiles": profiles,
+            "main": main_id,
+            "roles": {r: course_roles.get(r) for r in ("teacher", "generator", "verifier", "evaluator", "compressor")},
+            "role_labels": {
+                "teacher": "授课教师",
+                "generator": "命题与知识索引",
+                "verifier": "独立验证",
+                "evaluator": "过程评估",
+                "compressor": "记忆压缩",
+            },
+        }
+
+    def _ai_profile(self, role: str = "evaluator") -> dict | None:
+        # 1. 优先按课程角色分配从 OIT 全局 AIConfig 读取对应配置
+        cfg = self._oit_ai_config()
+        if cfg is not None:
+            try:
+                assigned = (self.ai_store.public_model_config().get("roles") or {}).get(role)
+                if assigned and assigned in getattr(cfg, "profiles", {}):
+                    prof = cfg.profile(assigned)
+                    if isinstance(prof, dict) and (ai_assist.is_cli_profile(prof) or not ai_assist.check_profile(prof)):
+                        return prof
+            except Exception:
+                pass
+        # 2. 回退到 OIT 全局主配置 / 沟通配置
+        if self.comm is not None:
+            try:
+                prof = self.comm.profile(isolated=True) if hasattr(self.comm, "profile") else None
+                if not prof and hasattr(self.comm, "main_profile"):
+                    prof = self.comm.main_profile()
+                if isinstance(prof, dict):
+                    if ai_assist.is_cli_profile(prof):
+                        return prof
+                    if hasattr(ai_assist, "check_profile") and not ai_assist.check_profile(prof):
+                        return prof
+                    if prof.get("api_key") or prof.get("base_url"):
+                        return prof
+            except Exception:
+                pass
+        if cfg is not None:
+            try:
+                prof = cfg.profile()
+                if isinstance(prof, dict) and (ai_assist.is_cli_profile(prof) or not ai_assist.check_profile(prof)):
+                    return prof
+            except Exception:
+                pass
+        return self.ai_store.resolve_role_profile(role)
 
     def _build_web_state(self) -> dict:
         self._sync_inspection_from_comm()
@@ -485,7 +545,7 @@ class CoursePage(tk.Frame):
             "oep": oep_st,
             "physics": self.oep_math.snapshot("physics"),
             "physics": self.gaokao_physics.snapshot(),
-            "ai_models": self.ai_store.public_model_config(),
+            "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
             "triggers": self.store.list_triggers(),
@@ -1414,11 +1474,22 @@ class CoursePage(tk.Frame):
                 return {"ok": False, "error": str(exc)}
 
         if atype == "ai_assign_role":
-            try:
-                cfg = self.ai_store.assign_role(str(body.get("role") or ""), body.get("profile_id"))
-                return {"ok": True, "ai_models": cfg}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc)}
+            role = str(body.get("role") or "")
+            pid = str(body.get("profile_id") or "").strip() or None
+            if role not in ("teacher", "generator", "verifier", "evaluator", "compressor"):
+                return {"ok": False, "error": f"未知角色：{role}"}
+            with self.ai_store._lock:
+                self.ai_store._state["models"]["roles"][role] = pid
+                self.ai_store._save()
+            return {"ok": True, "ai_models": self._oit_public_model_config()}
+
+        if atype == "open_oit_ai_settings":
+            if callable(self.show_page):
+                try:
+                    self.show_page("settings")
+                except Exception:
+                    pass
+            return {"ok": True}
 
         if atype == "ai_discover_models":
             try:
@@ -1433,8 +1504,11 @@ class CoursePage(tk.Frame):
                 return {"ok": False, "error": str(exc)}
 
         if atype == "ai_save_teacher_style":
-            st = self.ai_store.save_teacher_style(str(body.get("custom") or ""))
-            return {"ok": True, "teacher_style": st}
+            st = self.ai_store.save_teacher_style(
+                str(body.get("custom") or ""),
+                course=str(body.get("course") or "").strip() or None,
+            )
+            return {"ok": True, "teacher_style": self.ai_store.get_teacher_style()}
 
         if atype == "ai_save_context_settings":
             try:

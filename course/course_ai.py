@@ -104,6 +104,22 @@ def list_provider_models(base_url: str, api_key: str, protocol: str = "openai") 
 
 
 def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, str]], *, json_output: bool = False) -> str:
+    # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议与 CLI 配置）
+    if isinstance(profile, dict) and ("config_id" in profile or "provider" in profile or "preset" in profile or "kind" in profile):
+        import ai_assist
+        raw = ai_assist.chat_messages(
+            profile,
+            system,
+            [{"role": "assistant" if m.get("role") == "assistant" else "user", "content": str(m.get("content") or "")} for m in messages],
+            max_tokens=2048,
+            temperature=0.3 if json_output else 0.7,
+            timeout=90.0,
+        )
+        text = str(raw or "").strip()
+        if not text:
+            raise RuntimeError("模型返回为空。")
+        return text
+
     proto = str(profile.get("protocol") or "openai")
     if proto not in AI_PROTOCOLS:
         proto = "openai"
@@ -212,6 +228,7 @@ def _default_ai_state() -> dict[str, Any]:
         },
         "teacher_style": {
             "custom": "",
+            "by_course": {},
             "updated_at": "",
         },
         "context": {
@@ -291,6 +308,13 @@ class CourseAIStore:
         ts = raw.get("teacher_style")
         if isinstance(ts, dict):
             st["teacher_style"]["custom"] = str(ts.get("custom") or "")[:2000]
+            bc = ts.get("by_course")
+            if isinstance(bc, dict):
+                st["teacher_style"]["by_course"] = {
+                    str(k): str(v or "")[:2000]
+                    for k, v in bc.items()
+                    if str(k).strip() and str(v or "").strip()
+                }
             st["teacher_style"]["updated_at"] = str(ts.get("updated_at") or "")
 
         ctx = raw.get("context")
@@ -493,24 +517,39 @@ class CourseAIStore:
                     key = prof.get("api_key") or ""
         return list_provider_models(base_url, key, protocol)
 
-    # ---- 授课教师风格 ----
+    # ---- 授课教师风格（支持按学科单独配置） ----
 
-    def get_teacher_style(self) -> dict[str, Any]:
+    def get_teacher_style(self, course: str | None = None) -> dict[str, Any]:
         with self._lock:
             ts = self._state["teacher_style"]
+            by_course = copy.deepcopy(ts.get("by_course") or {})
+            cid = str(course or "").strip()
+            course_custom = str(by_course.get(cid) or "").strip() if cid else ""
+            global_custom = str(ts.get("custom") or "").strip()
             return {
-                "custom": ts["custom"],
+                "custom": course_custom if cid else global_custom,
+                "by_course": by_course,
                 "default": DEFAULT_TEACHER_STYLE,
-                "effective": ts["custom"].strip() or DEFAULT_TEACHER_STYLE,
+                "effective": course_custom or global_custom or DEFAULT_TEACHER_STYLE,
                 "updated_at": ts["updated_at"],
             }
 
-    def save_teacher_style(self, custom: str) -> dict[str, Any]:
+    def save_teacher_style(self, custom: str, course: str | None = None) -> dict[str, Any]:
+        val = str(custom or "").strip()[:2000]
+        cid = str(course or "").strip()
         with self._lock:
-            self._state["teacher_style"]["custom"] = str(custom or "").strip()[:2000]
-            self._state["teacher_style"]["updated_at"] = _now_iso()
+            ts = self._state["teacher_style"]
+            if cid:
+                bc = ts.setdefault("by_course", {})
+                if val:
+                    bc[cid] = val
+                else:
+                    bc.pop(cid, None)
+            else:
+                ts["custom"] = val
+            ts["updated_at"] = _now_iso()
             self._save()
-            return self.get_teacher_style()
+            return self.get_teacher_style(cid or None)
 
     # ---- 跨学科统一上下文与实时记忆 ----
 
@@ -603,7 +642,9 @@ class CourseAIStore:
 
     def build_teacher_messages(self, *, course: str, course_label: str, unit_info: str = "", learner_summary: str = "") -> tuple[str, list[dict[str, str]]]:
         with self._lock:
-            style = self._state["teacher_style"]["custom"].strip() or DEFAULT_TEACHER_STYLE
+            ts = self._state["teacher_style"]
+            bc = ts.get("by_course") or {}
+            style = str(bc.get(course) or "").strip() or ts["custom"].strip() or DEFAULT_TEACHER_STYLE
             ctx = self._state["context"]
             summary = ctx["summary"].strip()
             live_mems = list(ctx["live_memories"])

@@ -670,6 +670,10 @@ def main():
             assert cfg2["roles"]["teacher"] == cfg["main"]
             st_style = ai_st.save_teacher_style("简洁克制，优先给轻提示。")
             assert st_style["custom"] == "简洁克制，优先给轻提示。"
+            phys_style = ai_st.save_teacher_style("先画受力图再列方程。", course="physics")
+            assert phys_style["custom"] == "先画受力图再列方程。"
+            assert ai_st.get_teacher_style("music")["effective"] == "简洁克制，优先给轻提示。"
+            assert ai_st.get_teacher_style("physics")["effective"] == "先画受力图再列方程。"
             mems = ai_st.upsert_live_memory("导数切线斜率容易忘检查定义域")
             assert len(mems) == 1
             ctx_cfg = ai_st.save_context_settings(auto_compress=True, compress_ratio_pct=75)

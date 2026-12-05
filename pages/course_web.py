@@ -3985,25 +3985,57 @@ function renderTeacherView(area, scopedCourse) {
   };
 }
 
+let styleCourseScope = ''; // '' 表示全局默认，或具体学科 id
+
 function renderStyleView(area) {
   const st = (state && state.teacher_style) || {};
+  const byCourse = st.by_course || {};
+  const catalog = (state && state.courses_catalog) || [];
+  if (styleCourseScope && !catalog.some(c => c.id === styleCourseScope)) styleCourseScope = '';
+  const curVal = styleCourseScope ? (byCourse[styleCourseScope] || '') : (st.custom || '');
+  const curObj = catalog.find(c => c.id === styleCourseScope);
+
   let html = '<div class="card">' +
-    '<div class="card-title">授课教师风格</div>' +
-    '<div class="dim">自定义授课教师在所有学科中的措辞、语气、组织方式与详略程度。留空则恢复默认风格。</div>' +
+    '<div class="card-title">授课教师风格（按学科单独配置）</div>' +
+    '<div class="dim">可为每门学科分别设定不同的讲课语气、详略与推导风格；某学科留空时自动沿用「通用默认风格」。</div>' +
+    '<div class="row" style="gap:6px">' +
+      '<button class="btn ' + (!styleCourseScope ? 'btn-primary' : '') + '" data-style-scope="">通用默认</button>' +
+      catalog.map(c =>
+        '<button class="btn ' + (styleCourseScope === c.id ? 'btn-primary' : '') + '" data-style-scope="' + esc(c.id) + '">' +
+        esc(c.name) + (byCourse[c.id] ? ' · 已定制' : '') + '</button>'
+      ).join('') +
+    '</div>' +
     (styleMsg ? '<div class="ok-banner">' + esc(styleMsg) + '</div>' : '') +
-    '<div class="dim"><strong>默认风格：</strong>' + esc(st.default || '') + '</div>' +
-    '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…">' + esc(st.custom || '') + '</textarea>' +
-    '<div class="row"><button class="btn btn-primary" id="btnSaveStyle">保存风格</button>' +
-    '<button class="btn" id="btnResetStyle">恢复默认</button></div>' +
+    '<div class="dim"><strong>当前编辑：</strong>' + esc(curObj ? curObj.name : '通用默认风格') + '</div>' +
+    '<div class="dim"><strong>系统基线：</strong>' + esc(st.default || '') + '</div>' +
+    '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…">' + esc(curVal) + '</textarea>' +
+    '<div class="row"><button class="btn btn-primary" id="btnSaveStyle">保存当前学科风格</button>' +
+    '<button class="btn" id="btnResetStyle">' + (styleCourseScope ? '清除本学科定制（沿用通用）' : '恢复系统默认') + '</button></div>' +
     '</div>';
   area.innerHTML = html;
+
+  document.querySelectorAll('[data-style-scope]').forEach(btn => {
+    btn.onclick = () => {
+      styleCourseScope = btn.getAttribute('data-style-scope') || '';
+      styleMsg = '';
+      renderMain();
+    };
+  });
   $('btnSaveStyle').onclick = async () => {
-    const r = await postAction({ type: 'ai_save_teacher_style', custom: $('teacherStyleInput').value || '' });
-    if (r && r.ok) { styleMsg = '教师风格已保存。'; await fetchState(); }
+    const r = await postAction({
+      type: 'ai_save_teacher_style',
+      course: styleCourseScope,
+      custom: $('teacherStyleInput').value || '',
+    });
+    if (r && r.ok) { styleMsg = (curObj ? ('「' + curObj.name + '」') : '通用默认') + '教师风格已保存。'; await fetchState(); }
   };
   $('btnResetStyle').onclick = async () => {
-    const r = await postAction({ type: 'ai_save_teacher_style', custom: '' });
-    if (r && r.ok) { styleMsg = '已恢复默认教师风格。'; await fetchState(); }
+    const r = await postAction({
+      type: 'ai_save_teacher_style',
+      course: styleCourseScope,
+      custom: '',
+    });
+    if (r && r.ok) { styleMsg = styleCourseScope ? '已清除本学科定制，将沿用通用风格。' : '已恢复系统默认教师风格。'; await fetchState(); }
   };
 }
 
@@ -4011,135 +4043,53 @@ function renderModelsView(area) {
   const cfg = (state && state.ai_models) || { profiles: [], main: null, roles: {}, role_labels: {} };
   const profiles = cfg.profiles || [];
   const mainProf = profiles.find(p => p.id === cfg.main);
-  const protoLabels = {
-    openai: 'OpenAI 兼容 · Chat Completions',
-    anthropic: 'Anthropic · Messages',
-    gemini: 'Gemini · GenerateContent',
-  };
+  const roleLabels = cfg.role_labels || { teacher: '授课教师', generator: '命题与知识索引', verifier: '独立验证', evaluator: '过程评估', compressor: '记忆压缩' };
 
   let html = '';
   if (modelErr) html += '<div class="err-banner">' + esc(modelErr) + '</div>';
   if (modelMsg) html += '<div class="ok-banner">' + esc(modelMsg) + '</div>';
 
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">已保存的模型配置</div>' +
-    '<button class="btn btn-primary" id="btnNewModelProfile">新建配置</button></div>';
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">模型配置（沿用 OIT 全局配置）</div>' +
+    '<div class="dim">API 密钥与模型档案统一在 OIT「设置 → 沟通」中维护，此处直接复用并按课程角色分配。</div></div>' +
+    '<button class="btn btn-primary" id="btnOpenOitSettings">前往 OIT 设置管理密钥</button></div>';
   if (!profiles.length) {
-    html += '<div class="dim">尚未创建课程专用模型配置（未配置时将自动回退到 OIT 全局 AI 配置）。</div>';
+    html += '<div class="dim">尚未在 OIT 全局设置中配置可用模型，请点击右上角前往「设置」添加。</div>';
   } else {
     profiles.forEach(p => {
-      const used = (p.id === cfg.main) || Object.values(cfg.roles || {}).includes(p.id);
-      html += '<div class="row" style="padding:8px 0;border-top:1px solid var(--border)">' +
-        '<div><strong>' + esc(p.label) + (p.id === cfg.main ? '（主配置）' : '') + '</strong>' +
-        '<div class="dim">' + esc(p.model) + ' · ' + esc(protoLabels[p.protocol] || p.protocol) + ' · ' + esc(p.base_url) + '</div></div>' +
+      html += '<div class="row" style="padding:7px 0;border-top:1px solid var(--border)">' +
+        '<div><strong>' + esc(p.label) + (p.id === cfg.main ? '（OIT 默认）' : '') + '</strong>' +
+        '<div class="dim">' + esc(p.model || '未填模型') + ' · ' + esc(p.protocol || '') + '</div></div>' +
         '<div class="spacer"></div>' +
-        '<button class="btn" data-edit-prof="' + esc(p.id) + '">编辑</button>' +
-        (!used ? '<button class="btn btn-err" data-del-prof="' + esc(p.id) + '">删除</button>' : '') +
+        '<span class="badge ' + (p.has_key ? 'badge-pass' : '') + '">' + (p.has_key ? '已就绪' : '未填密钥') + '</span>' +
       '</div>';
     });
   }
   html += '</div>';
 
-  if (modelEditor) {
-    const ed = modelEditor === 'new' ? { id: '', label: '', protocol: 'openai', base_url: 'https://api.openai.com/v1', model: '', has_key: false } : modelEditor;
-    html += '<div class="card"><div class="card-title">' + (modelEditor === 'new' ? '新建模型配置' : '编辑模型配置') + '</div>' +
-      '<div class="grid-2">' +
-        '<div><div class="dim">配置名称</div><input class="input" id="edProfLabel" style="width:100%" value="' + esc(ed.label || '') + '" placeholder="如 DeepSeek / Claude" /></div>' +
-        '<div><div class="dim">协议</div><select class="select" id="edProfProto" style="width:100%">' +
-          Object.keys(protoLabels).map(k => '<option value="' + k + '"' + (ed.protocol === k ? ' selected' : '') + '>' + esc(protoLabels[k]) + '</option>').join('') +
-        '</select></div>' +
-        '<div><div class="dim">服务地址 Base URL</div><input class="input" id="edProfUrl" style="width:100%" value="' + esc(ed.base_url || '') + '" /></div>' +
-        '<div><div class="dim">API Key' + (ed.has_key ? '（留空沿用同地址已保存密钥）' : '') + '</div><input class="input" id="edProfKey" type="password" style="width:100%" placeholder="sk-..." /></div>' +
-      '</div>' +
-      '<div class="row"><input class="input" id="edProfModel" style="flex:1;min-width:220px" value="' + esc(ed.model || '') + '" placeholder="模型名称，如 deepseek-chat / claude-sonnet-4-5" />' +
-      '<button class="btn" id="btnDiscoverModels">获取模型列表</button></div>' +
-      (modelDiscovered.length ? '<div class="row"><span class="dim">可选模型：</span><select class="select" id="selDiscoveredModel"><option value="">点击选择…</option>' +
-        modelDiscovered.map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('') + '</select></div>' : '') +
-      '<div class="row"><button class="btn btn-primary" id="btnSaveProf">保存配置</button>' +
-      '<button class="btn" id="btnCancelProf">取消</button></div></div>';
-  }
-
-  // 角色分配（与 OEP 完全一致）
-  const roleLabels = cfg.role_labels || { teacher: '授课教师', generator: '命题与知识索引', verifier: '独立验证', evaluator: '过程评估', compressor: '记忆压缩' };
-  const optsHtml = profiles.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
-  html += '<div class="card"><div class="card-title">模型角色分配</div>' +
-    '<div class="grid-2">' +
-      '<div><div class="dim">主配置</div><select class="select" id="assignMain" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
-      '<option value="">未设置主配置</option>' +
-      profiles.map(p => '<option value="' + esc(p.id) + '"' + (cfg.main === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') +
-      '</select></div>';
+  html += '<div class="card"><div class="card-title">课程角色模型分配</div>' +
+    '<div class="grid-2">';
   Object.keys(roleLabels).forEach(rk => {
     const cur = (cfg.roles || {})[rk] || '';
     html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
       '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
-      '<option value="">' + (mainProf ? ('跟随主配置（' + esc(mainProf.label) + '）') : '跟随主配置（待设置）') + '</option>' +
+      '<option value="">' + (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认') + '</option>' +
       profiles.map(p => '<option value="' + esc(p.id) + '"' + (cur === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') +
       '</select></div>';
   });
   html += '</div></div>';
   area.innerHTML = html;
 
-  $('btnNewModelProfile').onclick = () => { modelEditor = 'new'; modelDiscovered = []; modelErr = ''; modelMsg = ''; renderMain(); };
-  document.querySelectorAll('[data-edit-prof]').forEach(b => {
-    b.onclick = () => {
-      const pid = b.getAttribute('data-edit-prof');
-      modelEditor = profiles.find(x => x.id === pid) || null;
-      modelDiscovered = []; modelErr = ''; modelMsg = '';
-      renderMain();
-    };
-  });
-  document.querySelectorAll('[data-del-prof]').forEach(b => {
-    b.onclick = async () => {
-      const r = await postAction({ type: 'ai_delete_profile', profile_id: b.getAttribute('data-del-prof') });
-      if (r && r.ok) { modelMsg = '配置已删除。'; modelErr = ''; await fetchState(); }
-      else { modelErr = (r && r.error) || '删除失败'; renderMain(); }
-    };
-  });
-  if ($('btnCancelProf')) $('btnCancelProf').onclick = () => { modelEditor = null; renderMain(); };
-  if ($('btnDiscoverModels')) {
-    $('btnDiscoverModels').onclick = async () => {
-      modelErr = ''; modelMsg = '';
-      const r = await postAction({
-        type: 'ai_discover_models',
-        base_url: $('edProfUrl').value,
-        protocol: $('edProfProto').value,
-        api_key: $('edProfKey').value,
-        profile_id: (modelEditor && modelEditor !== 'new') ? modelEditor.id : '',
-      });
-      if (r && r.ok) { modelDiscovered = r.models || []; modelMsg = '获取到 ' + modelDiscovered.length + ' 个模型。'; renderMain(); }
-      else { modelErr = (r && r.error) || '获取模型列表失败'; renderMain(); }
-    };
-  }
-  if ($('selDiscoveredModel')) {
-    $('selDiscoveredModel').onchange = () => {
-      if ($('selDiscoveredModel').value) $('edProfModel').value = $('selDiscoveredModel').value;
-    };
-  }
-  if ($('btnSaveProf')) {
-    $('btnSaveProf').onclick = async () => {
-      modelErr = ''; modelMsg = '';
-      const r = await postAction({
-        type: 'ai_save_profile',
-        profile_id: (modelEditor && modelEditor !== 'new') ? modelEditor.id : null,
-        label: $('edProfLabel').value,
-        protocol: $('edProfProto').value,
-        base_url: $('edProfUrl').value,
-        model: $('edProfModel').value,
-        api_key: $('edProfKey').value,
-      });
-      if (r && r.ok) { modelEditor = null; modelMsg = '模型配置已保存。'; await fetchState(); }
-      else { modelErr = (r && r.error) || '保存失败'; renderMain(); }
-    };
-  }
-  if ($('assignMain')) {
-    $('assignMain').onchange = async () => {
-      const r = await postAction({ type: 'ai_assign_role', role: 'main', profile_id: $('assignMain').value || null });
-      if (r && r.ok) { modelMsg = '主配置已更新。'; await fetchState(); }
+  if ($('btnOpenOitSettings')) {
+    $('btnOpenOitSettings').onclick = async () => {
+      await postAction({ type: 'open_oit_ai_settings' });
     };
   }
   document.querySelectorAll('[data-assign-role]').forEach(sel => {
     sel.onchange = async () => {
       const r = await postAction({ type: 'ai_assign_role', role: sel.getAttribute('data-assign-role'), profile_id: sel.value || null });
       if (r && r.ok) { modelMsg = '角色分配已保存。'; await fetchState(); }
+      else { modelErr = (r && r.error) || '保存失败'; renderMain(); }
     };
   });
 }
