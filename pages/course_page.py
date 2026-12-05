@@ -26,6 +26,7 @@ from course import (
     ENG_RUBRIC_DIMS,
     ENG_STAGES,
     ENG_UNITS,
+    GaokaoPhysicsStore,
     LIT_EXAMS,
     LIT_GENRES,
     LIT_RUBRIC_DIMS,
@@ -89,6 +90,7 @@ class CoursePage(tk.Frame):
         self.registry = get_course_registry()
         self.ai_store = CourseAIStore(self.data_dir)
         self.oep_math = OEPMathStore(self.data_dir)
+        self.gaokao_physics = GaokaoPhysicsStore(self.data_dir)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -481,6 +483,7 @@ class CoursePage(tk.Frame):
             "active_course": snap.get("active_course", "music"),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
+            "physics": self.gaokao_physics.snapshot(),
             "ai_models": self.ai_store.public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
@@ -1326,6 +1329,54 @@ class CoursePage(tk.Frame):
             try:
                 ex = self.oep_math.dispute_exercise(mid)
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        # ---- 高考物理原生模块 ----
+
+        if atype == "phys_select_module":
+            st = self.gaokao_physics.set_module(str(body.get("module_id") or "P03"))
+            return {"ok": True, "physics": st}
+
+        if atype == "phys_toggle_memorized":
+            st = self.gaokao_physics.toggle_memorized(str(body.get("entry_id") or ""))
+            return {"ok": True, "physics": st}
+
+        if atype == "phys_generate_index":
+            mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
+            prof = self._ai_profile("generator") if body.get("use_ai", True) else None
+            idx = self.gaokao_physics.generate_index(mid, profile=prof)
+            return {"ok": True, "index": idx, "physics": self.gaokao_physics.snapshot()}
+
+        if atype == "phys_generate_exercise":
+            mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
+            prof = self._ai_profile("generator") if body.get("use_ai", False) else None
+            ex = self.gaokao_physics.generate_exercise(
+                mid,
+                profile=prof,
+                difficulty=body.get("difficulty"),
+                novelty=body.get("novelty"),
+            )
+            return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
+
+        if atype == "phys_submit_exercise":
+            mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
+            try:
+                ex = self.gaokao_physics.submit_exercise(
+                    mid,
+                    answer=str(body.get("answer") or ""),
+                    process=str(body.get("process") or ""),
+                    evaluator_profile=self._ai_profile("evaluator"),
+                )
+                return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "phys_dispute_exercise":
+            mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
+            try:
+                ex = self.gaokao_physics.dispute_exercise(mid)
+                return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

@@ -649,11 +649,11 @@ def main():
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
 
             # OEP 原生模块、课程注册表与统一 AI 配置 / 上下文检查
-            from course import CourseAIStore, CourseDescriptor, CourseRegistry, OEPMathStore
+            from course import CourseAIStore, CourseDescriptor, CourseRegistry, GaokaoPhysicsStore, OEPMathStore
             reg = CourseRegistry()
-            assert reg.has("music") and reg.has("oep")
-            reg.register(CourseDescriptor(id="physics", name="物理素养", short_label="PHY", category="custom"))
-            assert reg.has("physics") and reg.unregister("physics")
+            assert reg.has("music") and reg.has("oep") and reg.has("physics")
+            reg.register(CourseDescriptor(id="chem", name="高考化学", short_label="CHM", category="custom"))
+            assert reg.has("chem") and reg.unregister("chem")
 
             ai_st = CourseAIStore(tmp)
             cfg = ai_st.save_profile(
@@ -684,6 +684,16 @@ def main():
             sub_math = om.submit_exercise("M09", answer=ex_math["expected_answer"])
             assert sub_math["is_correct"] is True
             assert om.dispute_exercise("M09")["disputed"] is True
+
+            # 高考物理模块（P01-P16、必背二级结论打卡、可验算模型题）
+            gp = GaokaoPhysicsStore(tmp)
+            psnap = gp.snapshot()
+            assert len(psnap["modules"]) == 16
+            mem_entries = [e for e in psnap["current_index"]["entries"] if e["kind"] == "memory"]
+            assert len(mem_entries) >= 3
+            assert mem_entries[0]["id"] in gp.toggle_memorized(mem_entries[0]["id"])["memorized_ids"]
+            pex = gp.generate_exercise("P01", profile=None, difficulty=60, novelty=40)
+            assert pex["verified"] is True and gp.submit_exercise("P01", answer=pex["expected_answer"])["is_correct"] is True
 
             # 跨学科 Trigger 档案 + 英语表达库 SRS 回流 + 文学分体裁脚手架检查
             trg = store.add_trigger(course="music", cue="看到降号调号", strategy="先确认主音再定位半音阶")

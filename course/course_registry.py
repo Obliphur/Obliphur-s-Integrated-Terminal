@@ -90,6 +90,21 @@ _DEFAULT_COURSES: tuple[CourseDescriptor, ...] = (
         order=40,
         meta={"native": True},
     ),
+    CourseDescriptor(
+        id="physics",
+        name="高考物理",
+        short_label="PHY",
+        category="optional",
+        description="P01–P16 课标模块、必背二级结论与临界口诀清单、双轴练题、过程评估与统一授课教师。",
+        badge="可选学科",
+        optional=True,
+        default_enabled=False,
+        supports_ai_teacher=True,
+        supports_tracks=(),
+        tabs=("physics",),
+        order=50,
+        meta={"native": True},
+    ),
 )
 
 

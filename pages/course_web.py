@@ -667,7 +667,7 @@ function renderTopMidi() {
     $('activeCourseTitle').textContent = activeDesc.name;
   }
   if ($('navTabs')) {
-    $('navTabs').style.display = (ac === 'oep') ? 'none' : 'flex';
+    $('navTabs').style.display = (ac === 'oep' || ac === 'physics') ? 'none' : 'flex';
   }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-course') === ac);
@@ -679,6 +679,11 @@ function renderTopMidi() {
   if (ac === 'oep') {
     const oep = state.oep || {};
     if ($('stageBadge')) $('stageBadge').textContent = '高考数学 · ' + (oep.selected_module || 'M09');
+    return;
+  }
+  if (ac === 'physics') {
+    const phy = state.physics || {};
+    if ($('stageBadge')) $('stageBadge').textContent = '高考物理 · ' + (phy.selected_module || 'P03');
     return;
   }
 
@@ -778,6 +783,7 @@ function renderMain() {
   }
   const ac = state.active_course || 'music';
   if (ac === 'oep') { renderOEPModuleView(area); return; }
+  if (ac === 'physics') { renderPhysicsModuleView(area); return; }
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
@@ -4255,6 +4261,179 @@ function renderOEPModuleView(area) {
     $('btnOepDispute').onclick = async () => {
       const r = await postAction({ type: 'oep_dispute_exercise', module_id: sel });
       if (r && r.ok) { oepStatusMsg = '已标记题目异议并从统计中排除。'; await fetchState(); }
+    };
+  }
+}
+
+let physStatusMsg = '';
+function renderPhysicsModuleView(area) {
+  const phy = (state && state.physics) || {};
+  const modules = phy.modules || [];
+  const sel = phy.selected_module || 'P03';
+  const curMod = modules.find(m => m.id === sel) || { id: sel, name: '牛顿运动定律与典型模型', scope: '' };
+  const idx = phy.current_index;
+  const entries = (idx && idx.entries) || [];
+  const memEntries = entries.filter(e => e.kind === 'memory');
+  const ktEntries = entries.filter(e => e.kind !== 'memory');
+  const memSet = new Set(phy.memorized_ids || []);
+  const ex = phy.current_exercise;
+  const stats = phy.stats || {};
+
+  let html = '<div class="card">' +
+    '<div class="card-hdr">' +
+      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
+      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
+      '<div class="row">' +
+        '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+        '<button class="btn" id="btnPhysAskTeacher">进入授课教师对话</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="row" style="gap:4px">' +
+      modules.map(m =>
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-phys-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+      ).join('') +
+    '</div>' +
+    (physStatusMsg ? '<div class="ok-banner">' + esc(physStatusMsg) + '</div>' : '') +
+  '</div>';
+
+  // 必背二级结论 / 临界条件 / 口诀背诵清单（物理高频痛点）
+  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">必背二级结论与临界口诀（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
+    '<div class="dim">考场秒杀结论与易错边界，勾选标记已背熟，也可以一键让教师出反例或推导验证。</div></div>' +
+    '<div class="row">' +
+      '<button class="btn" id="btnPhysGenIdxLocal">重置教研基线</button>' +
+      '<button class="btn btn-primary" id="btnPhysGenIdxAI">AI 扩展本章索引与必背</button>' +
+    '</div></div>';
+  memEntries.forEach(e => {
+    const done = memSet.has(e.id);
+    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
+      '<input type="checkbox" data-phys-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
+      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
+      '<span style="flex:1;' + (done ? 'opacity:0.75' : '') + '">' + esc(e.name) + '</span>' +
+      '<button class="btn" style="padding:2px 8px;font-size:12px" data-phys-teach="' + esc(e.name) + '">推导/防坑</button>' +
+    '</div>';
+  });
+  html += '</div>';
+
+  // 基础概念与模型方法索引
+  html += '<details class="card lit-details" open>' +
+    '<summary>本章基础知识与模型方法（' + ktEntries.length + ' 条 · 来源：' + esc((idx && idx.source) || 'preset') + '）</summary>' +
+    '<div style="margin-top:8px">' +
+    ktEntries.map(e =>
+      '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
+        '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
+        '<span>' + esc(e.name) + '</span>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" style="padding:2px 8px;font-size:12px" data-phys-teach="' + esc(e.name) + '">请教师精讲</button>' +
+      '</div>'
+    ).join('') +
+    '</div></details>';
+
+  // 双轴自适应练习与过程评估
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴自适应练习（难度 / 创新度）</div>' +
+    '<div class="row">' +
+      '<span class="dim">难度</span><input class="input" id="physDiffInput" type="number" min="0" max="100" value="' + (phy.difficulty_target ?? 55) + '" style="width:68px" />' +
+      '<span class="dim">创新度</span><input class="input" id="physNovInput" type="number" min="0" max="100" value="' + (phy.novelty_target ?? 45) + '" style="width:68px" />' +
+      '<button class="btn" id="btnPhysGenExLocal">出可验算模型题</button>' +
+      '<button class="btn btn-primary" id="btnPhysGenExAI">AI 出题</button>' +
+    '</div></div>';
+
+  if (!ex) {
+    html += '<div class="dim">点击「出可验算模型题」或「AI 出题」开始本模块训练。</div>';
+  } else {
+    html += '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + esc(ex.stem || '') + '</div>';
+    html += '<div class="grid-2">' +
+      '<input class="input" id="physAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入最终答案…" />' +
+      '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx">提交答案</button>' +
+      '<button class="btn" id="btnPhysAskEx">带题问教师</button>' +
+      (!ex.disputed ? '<button class="btn btn-err" id="btnPhysDispute">标记题目异议</button>' : '') + '</div>' +
+    '</div>';
+    html += '<textarea class="textarea" id="physProcInput" rows="3" placeholder="选填：写下模型识别、受力/能量/动量方程与临界判断，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
+    if (ex.submitted) {
+      html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
+        (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + esc(ex.expected_answer || ''))) + '</div>';
+      if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
+      if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+    }
+  }
+  html += '</div>';
+  area.innerHTML = html;
+
+  document.querySelectorAll('[data-phys-mod]').forEach(btn => {
+    btn.onclick = async () => {
+      physStatusMsg = '';
+      await postAction({ type: 'phys_select_module', module_id: btn.getAttribute('data-phys-mod') });
+      await fetchState();
+    };
+  });
+  document.querySelectorAll('[data-phys-mem]').forEach(chk => {
+    chk.onchange = async () => {
+      await postAction({ type: 'phys_toggle_memorized', entry_id: chk.getAttribute('data-phys-mem') });
+      await fetchState();
+    };
+  });
+  $('btnPhysAskTeacher').onclick = () => {
+    askTeacherWithContext('physics', '我正在复习高考物理 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请帮我梳理核心物理模型、临界条件与高频易错点。');
+  };
+  $('btnPhysGenIdxLocal').onclick = async () => {
+    const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: false });
+    if (r && r.ok) { physStatusMsg = '已重置为教研预置基线。'; await fetchState(); }
+  };
+  $('btnPhysGenIdxAI').onclick = async () => {
+    physStatusMsg = '正在依据课标与教研要点扩展本章索引与必背清单…'; renderMain();
+    const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: true });
+    if (r && r.ok) { physStatusMsg = '本章物理索引与必背清单已更新。'; await fetchState(); }
+  };
+  document.querySelectorAll('[data-phys-teach]').forEach(btn => {
+    btn.onclick = () => {
+      const name = btn.getAttribute('data-phys-teach');
+      askTeacherWithContext('physics', '请针对高考物理 ' + curMod.id + ' 的这条内容「' + name + '」给出简洁推导、适用边界（什么情况下会失效）以及一道经典防坑例题。');
+    };
+  });
+  $('btnPhysGenExLocal').onclick = async () => {
+    await postAction({
+      type: 'phys_generate_exercise',
+      module_id: sel,
+      use_ai: false,
+      difficulty: Number($('physDiffInput').value || 55),
+      novelty: Number($('physNovInput').value || 45),
+    });
+    await fetchState();
+  };
+  $('btnPhysGenExAI').onclick = async () => {
+    physStatusMsg = '正在出题…'; renderMain();
+    await postAction({
+      type: 'phys_generate_exercise',
+      module_id: sel,
+      use_ai: true,
+      difficulty: Number($('physDiffInput').value || 55),
+      novelty: Number($('physNovInput').value || 45),
+    });
+    physStatusMsg = '';
+    await fetchState();
+  };
+  if ($('btnPhysSubmitEx')) {
+    $('btnPhysSubmitEx').onclick = async () => {
+      const r = await postAction({
+        type: 'phys_submit_exercise',
+        module_id: sel,
+        answer: $('physAnsInput').value || '',
+        process: $('physProcInput').value || '',
+      });
+      if (r && r.ok) await fetchState();
+      else { physStatusMsg = (r && r.error) || '提交失败'; renderMain(); }
+    };
+  }
+  if ($('btnPhysAskEx') && ex) {
+    $('btnPhysAskEx').onclick = () => {
+      askTeacherWithContext('physics', '我在做高考物理 ' + curMod.id + ' 这道题，请先帮我做模型识别并给轻提示：\n题干：' + (ex.stem || '') + '\n我的思路：' + ($('physProcInput').value || '（暂无）'));
+    };
+  }
+  if ($('btnPhysDispute')) {
+    $('btnPhysDispute').onclick = async () => {
+      const r = await postAction({ type: 'phys_dispute_exercise', module_id: sel });
+      if (r && r.ok) { physStatusMsg = '已标记题目异议并从统计中排除。'; await fetchState(); }
     };
   }
 }

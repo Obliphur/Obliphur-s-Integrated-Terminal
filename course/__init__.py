@@ -16,6 +16,7 @@ from .course_registry import (
     register_course,
 )
 from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
+from .gaokao_physics import GAOKAO_PHYSICS_MODULES, GaokaoPhysicsStore
 from .oep_math import GAOKAO_MATH_MODULES, OEPMathStore
 from .english_grader import (
     ENG_DIM_LABELS,
