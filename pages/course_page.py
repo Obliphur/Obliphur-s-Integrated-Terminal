@@ -542,6 +542,41 @@ class CoursePage(tk.Frame):
                 self._pending_report_id = None
                 return
 
+    def _build_learner_summary(self, course: str) -> str:
+        """汇总当前学科的阶段、薄弱短板与最近课次，自动注入授课教师上下文。"""
+        lines: list[str] = []
+        try:
+            if course == "literature":
+                snap = self.store.literature_snapshot()
+                lines.append(f"当前阶段：Stage {snap.get('stage', 0)}，偏好体裁：{snap.get('preferred_genre', 'free')}")
+                shelf = snap.get("bookshelf") or []
+                ab = next((b for b in shelf if b.get("id") == snap.get("active_book_id")), None) or (shelf[0] if shelf else None)
+                if ab:
+                    lines.append(f"当前在读：《{ab.get('title', '')}》 {ab.get('current_chapter', '')}")
+                weak = snap.get("weak_items") or []
+                recent = (snap.get("recent_sessions") or [])[:3]
+            elif course == "english":
+                snap = self.store.english_snapshot()
+                lines.append(f"当前阶段：Stage {snap.get('stage', 0)}")
+                weak = snap.get("weak_items") or []
+                recent = (snap.get("recent_sessions") or [])[:3]
+            elif course == "music":
+                snap = self.store.snapshot()
+                lines.append(f"当前阶段：Stage {snap.get('stage', 0)}")
+                weak = snap.get("weak_items") or []
+                recent = (snap.get("recent_sessions") or [])[:3]
+            else:
+                return ""
+            if weak:
+                w_str = "；".join(f"{w.get('prompt', '')}(错{w.get('wrong_count', 1)}次)" for w in weak[:5])
+                lines.append(f"近期薄弱项：{w_str}")
+            if recent:
+                r_str = "；".join(f"{s.get('date', '')} {s.get('unit', '')} {s.get('score', 0)}分({s.get('grade', '')})" for s in recent)
+                lines.append(f"最近课次：{r_str}")
+        except Exception:
+            pass
+        return "\n".join(lines)
+
     def _dispatch_daily_inspection(self, rep: dict, prompt_text: str, *, course: str, ephemeral_ctx: str = "") -> str:
         """优先投递给主聊天人设；若未连接 comm，则回退由课程统一授课教师模型生成点评并存档。"""
         if self.comm is not None and hasattr(self.comm, "send"):
@@ -1227,6 +1262,20 @@ class CoursePage(tk.Frame):
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
+        if atype == "oep_sync_push":
+            try:
+                res = self.oep_bridge.sync_from_oit(self.ai_store)
+                return {"ok": True, **res}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "oep_sync_pull":
+            try:
+                res = self.oep_bridge.pull_to_oit(self.ai_store)
+                return {"ok": True, **res, "teacher_style": self.ai_store.get_teacher_style(), "ai_context": self.ai_store.context_snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         if atype == "ai_save_profile":
             try:
                 cfg = self.ai_store.save_profile(
@@ -1314,6 +1363,8 @@ class CoursePage(tk.Frame):
             with self._teacher_jobs_lock:
                 self._teacher_jobs[job_id] = {"status": "running"}
 
+            learner_summary = self._build_learner_summary(course)
+
             def _run_teacher():
                 try:
                     res = self.ai_store.ask_teacher(
@@ -1322,6 +1373,7 @@ class CoursePage(tk.Frame):
                         prompt=prompt,
                         unit=unit,
                         unit_info=unit_info,
+                        learner_summary=learner_summary,
                         request_id=req_id,
                         fallback_profile=fallback,
                     )

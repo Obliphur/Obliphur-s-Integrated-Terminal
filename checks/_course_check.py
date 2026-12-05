@@ -642,7 +642,8 @@ def main():
                 "pianoNoteOn", "pianoNoteOff", "eng_speak",
                 "workspace-shell", "renderTeacherView", "renderModelsView",
                 "renderStyleView", "renderModulesView", "renderOEPModuleView",
-                "function esc(", "askTeacherWithContext",
+                "function esc(", "askTeacherWithContext", "renderSimpleMd",
+                "PC_PIANO_MAP", "pausedWorkspace", "oep_sync_push",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
 

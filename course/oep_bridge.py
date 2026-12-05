@@ -162,3 +162,86 @@ class OEPBridge:
                 creationflags=flags,
             )
         return self.status(probe=False)
+
+    def _active_url(self) -> str:
+        st = self.status(probe=True)
+        if not st.get("running"):
+            raise RuntimeError("未检测到运行中的 OEP 服务，请先启动本地 OEP。")
+        return str(st["base_url"]).rstrip("/")
+
+    @staticmethod
+    def _oep_json(url: str, payload: dict | None = None, method: str = "GET", timeout: float = 8.0) -> Any:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+
+    def sync_from_oit(self, ai_store) -> dict[str, Any]:
+        """将 OIT 课程的教师风格、实时记忆与模型配置同步到运行中的 OEP 服务。"""
+        base = self._active_url()
+        synced = {"style": False, "memories": 0, "profiles": 0}
+
+        style = ai_store.get_teacher_style()
+        self._oep_json(f"{base}/api/teacher-style", {"speaking_style": style.get("custom") or ""}, method="POST")
+        synced["style"] = True
+
+        try:
+            oep_mems = self._oep_json(f"{base}/api/teacher-memory", method="GET") or []
+            existing_bodies = {str(m.get("body") or "").strip() for m in oep_mems if isinstance(m, dict)}
+            for m in (ai_store.context_snapshot().get("live_memories") or []):
+                body = str(m.get("body") or "").strip()
+                if body and body not in existing_bodies:
+                    self._oep_json(f"{base}/api/teacher-memory", {"body": body, "active": True}, method="POST")
+                    existing_bodies.add(body)
+                    synced["memories"] += 1
+        except Exception:
+            pass
+
+        try:
+            oep_cfg = self._oep_json(f"{base}/api/model-configuration/profiles", method="GET") or {}
+            by_label = {str(p.get("label") or ""): p.get("id") for p in (oep_cfg.get("profiles") or []) if isinstance(p, dict)}
+            with ai_store._lock:
+                local_profiles = list(ai_store._state["models"]["profiles"])
+            for p in local_profiles:
+                if not p.get("api_key"):
+                    continue
+                payload = {
+                    "profile_id": by_label.get(p["label"]),
+                    "label": p["label"],
+                    "protocol": p["protocol"],
+                    "base_url": p["base_url"],
+                    "model": p["model"],
+                    "api_key": p["api_key"],
+                }
+                self._oep_json(f"{base}/api/model-configuration/profiles", payload, method="POST")
+                synced["profiles"] += 1
+        except Exception:
+            pass
+
+        return {"base_url": base, "synced": synced}
+
+    def pull_to_oit(self, ai_store) -> dict[str, Any]:
+        """从运行中的 OEP 服务拉取教师风格与实时记忆到 OIT 课程。"""
+        base = self._active_url()
+        pulled = {"style": False, "memories": 0}
+        try:
+            st = self._oep_json(f"{base}/api/teacher-style", method="GET") or {}
+            if isinstance(st, dict) and "speaking_style" in st:
+                ai_store.save_teacher_style(str(st.get("speaking_style") or ""))
+                pulled["style"] = True
+        except Exception:
+            pass
+        try:
+            oep_mems = self._oep_json(f"{base}/api/teacher-memory", method="GET") or []
+            cur_bodies = {str(m.get("body") or "").strip() for m in (ai_store.context_snapshot().get("live_memories") or [])}
+            for m in oep_mems:
+                body = str(m.get("body") or "").strip() if isinstance(m, dict) else ""
+                if body and body not in cur_bodies:
+                    ai_store.upsert_live_memory(body)
+                    cur_bodies.add(body)
+                    pulled["memories"] += 1
+        except Exception:
+            pass
+        return {"base_url": base, "pulled": pulled}

@@ -358,7 +358,19 @@ function esc(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 let teacherDraftPrompt = '';
+let pausedWorkspace = null; // 切去问教师时暂存当前练习/草稿，不丢进度
+function renderSimpleMd(text) {
+  let s = esc(text || '');
+  s = s.replace(/```([\s\S]*?)```/g, (_, code) => '<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>');
+  s = s.replace(/`([^`\n]+)`/g, '<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">$1</code>');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;margin:6px 0 2px">$1</div>');
+  s = s.replace(/^##\s+(.+)$/gm, '<div style="font-weight:750;font-size:1.05em;margin:8px 0 3px">$1</div>');
+  s = s.replace(/^[-*]\s+(.+)$/gm, '<div style="padding-left:12px">• $1</div>');
+  return s;
+}
 function askTeacherWithContext(courseId, draftText) {
+  if (workspace) pausedWorkspace = workspace;
   workspace = null;
   stopPerfTimers();
   currentView = 'course';
@@ -1308,7 +1320,10 @@ function renderTheoryWorkspace(area) {
       <div class="card">
         <div class="card-hdr">
           <div class="card-title">${w.phase==='quiz'?'限时小测':'交互练习'} (${w.idx+1} / ${list.length})${w.loopPractice && w.loopCount > 0 ? ` · 第 ${w.loopCount + 1} 轮` : ''}</div>
-          <span class="pill">${item.hint || ''}</span>
+          <div class="row">
+            <span class="pill">${item.hint || ''}</span>
+            <button class="btn" id="btnAskTheoryTeacher">带题问教师</button>
+          </div>
         </div>
         <div style="font-size:16px;font-weight:600">${item.prompt}</div>
         ${isStaff ? `<div class="staff-box">${renderStaffSVG([{midi:item.target.midis[0], beat:0, dur:1}], item.clef || 'treble')}</div>` : ''}
@@ -1381,6 +1396,11 @@ function renderTheoryWorkspace(area) {
       scheduleTheoryAutoPlay();
     }
   };
+  if ($('btnAskTheoryTeacher') && item) {
+    $('btnAskTheoryTeacher').onclick = () => {
+      askTeacherWithContext('music', '我在音乐乐理单元 ' + (w.unitId || '') + ' 做这道题时不太确定，请先给轻提示：\n题目：' + (item.prompt || '') + (item.hint ? ('\n提示：' + item.hint) : ''));
+    };
+  }
   if ($('btnGoDrills')) $('btnGoDrills').onclick = () => {
     w.phase = 'drills'; w.idx = 0; w.loopCount = 0; w.replays = 0; w.itemMissed = false; w.feedback = '';
     w.itemStartedAt = performance.now();
@@ -3661,6 +3681,10 @@ function renderTeacherView(area, scopedCourse) {
       '<span class="badge badge-excellent">估算 ' + (ctx.estimated_tokens || 0) + ' tokens</span></div>' +
       '<div class="dim">同一学习档案共用一位授课教师，跨音乐、文学、英语及后续新科目共享长期摘要与实时记忆。</div></div>';
   }
+  if (pausedWorkspace) {
+    html += '<div class="ok-banner row"><span>已为你暂存刚才的练习与草稿，问完教师可随时继续。</span><div class="spacer"></div>' +
+      '<button class="btn btn-primary" id="btnResumePausedWs">返回继续练习</button></div>';
+  }
   if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
   if (teacherStatus) html += '<div class="ok-banner">' + esc(teacherStatus) + '</div>';
 
@@ -3698,7 +3722,7 @@ function renderTeacherView(area, scopedCourse) {
         '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
         '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
         '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span></div>' +
-        '<div class="exchange-reply">' + esc(ex.reply || '') + '</div>' +
+        '<div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>' +
       '</div>';
     });
     html += '</div>';
@@ -3711,6 +3735,15 @@ function renderTeacherView(area, scopedCourse) {
 
   area.innerHTML = html;
 
+  if ($('btnResumePausedWs')) {
+    $('btnResumePausedWs').onclick = () => {
+      workspace = pausedWorkspace;
+      pausedWorkspace = null;
+      currentView = 'course';
+      renderTopMidi();
+      renderMain();
+    };
+  }
   $('btnSaveCtxCfg').onclick = async () => {
     teacherError = ''; teacherStatus = '';
     const r = await postAction({
@@ -3995,6 +4028,8 @@ function renderOEPModuleView(area) {
     '<div class="card-hdr"><div class="card-title">OEP · 高考数学（可选衍生模块）</div>' +
     '<div class="row">' +
       '<button class="btn" id="btnOepRefresh">检测连接</button>' +
+      '<button class="btn" id="btnOepPushSync">推送风格/配置到 OEP</button>' +
+      '<button class="btn" id="btnOepPullSync">从 OEP 拉取风格/记忆</button>' +
       '<button class="btn btn-primary" id="btnOepLaunch">启动本地 OEP</button>' +
       '<button class="btn" id="btnOepCfg">模块设置</button>' +
     '</div></div>' +
@@ -4023,6 +4058,29 @@ function renderOEPModuleView(area) {
     if (r && r.ok) { oepStatusMsg = '已触发本地 OEP 启动，稍等数秒后点击「检测连接」。'; renderMain(); }
     else { oepStatusMsg = (r && r.error) || '启动失败'; renderMain(); }
   };
+  if ($('btnOepPushSync')) {
+    $('btnOepPushSync').onclick = async () => {
+      const r = await postAction({ type: 'oep_sync_push' });
+      if (r && r.ok && r.synced) {
+        oepStatusMsg = '已同步到 OEP：风格已更新，新增记忆 ' + (r.synced.memories || 0) + ' 条，同步模型配置 ' + (r.synced.profiles || 0) + ' 个。';
+      } else {
+        oepStatusMsg = (r && r.error) || '同步到 OEP 失败';
+      }
+      renderMain();
+    };
+  }
+  if ($('btnOepPullSync')) {
+    $('btnOepPullSync').onclick = async () => {
+      const r = await postAction({ type: 'oep_sync_pull' });
+      if (r && r.ok && r.pulled) {
+        oepStatusMsg = '已从 OEP 拉取：' + (r.pulled.style ? '教师风格已更新，' : '') + '新增记忆 ' + (r.pulled.memories || 0) + ' 条。';
+        await fetchState();
+      } else {
+        oepStatusMsg = (r && r.error) || '从 OEP 拉取失败';
+        renderMain();
+      }
+    };
+  }
   $('btnOepCfg').onclick = () => { currentView = 'modules'; renderTopMidi(); renderMain(); };
 }
 
@@ -4080,10 +4138,49 @@ if ($('btnPianoSamples')) {
 if ($('btnEngRetake')) {
   $('btnEngRetake').onclick = () => startEngPlacement();
 }
+// 电脑键盘演奏映射（A-K 对应 C4-C5 白键，W/E/T/Y/U 对应黑键，支持和弦）与英语听写 Ctrl+R 重播
+const PC_PIANO_MAP = {
+  KeyA: 60, KeyW: 61, KeyS: 62, KeyE: 63, KeyD: 64, KeyF: 65, KeyT: 66,
+  KeyG: 67, KeyY: 68, KeyH: 69, KeyU: 70, KeyJ: 71, KeyK: 72, KeyO: 73, KeyL: 74,
+};
+const pcHeldKeys = new Set();
 document.addEventListener('keydown', (e) => {
+  const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+  const inInput = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT');
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R')) {
+    if (workspace && workspace.mode === 'eng_drill') {
+      e.preventDefault();
+      const actEl = document.activeElement;
+      const qid = (actEl && actEl.id && actEl.id.startsWith('dict_')) ? actEl.id.slice(5) : null;
+      const btn = qid ? document.querySelector('[data-play-dict="' + qid + '"]') : document.querySelector('[data-play-dict]');
+      if (btn) btn.click();
+      return;
+    }
+  }
+  if (inInput) return;
   if (e.code === 'Space' && workspace && workspace.mode === 'performance' && workspace.prepLeft > 0) {
     e.preventDefault();
     startActualRec();
+    return;
+  }
+  if (workspace && (workspace.mode === 'theory' || workspace.mode === 'performance')) {
+    const midi = PC_PIANO_MAP[e.code];
+    if (midi !== undefined && !pcHeldKeys.has(e.code)) {
+      pcHeldKeys.add(e.code);
+      pianoNoteOn(midi, 96);
+      if (workspace.mode === 'theory') handleTheoryMidi(midi, true);
+      else handlePerfMidi(midi, true);
+    }
+  }
+});
+document.addEventListener('keyup', (e) => {
+  if (!pcHeldKeys.has(e.code)) return;
+  pcHeldKeys.delete(e.code);
+  const midi = PC_PIANO_MAP[e.code];
+  if (midi !== undefined) {
+    pianoNoteOff(midi);
+    if (workspace && workspace.mode === 'theory') handleTheoryMidi(midi, false);
+    else if (workspace && workspace.mode === 'performance') handlePerfMidi(midi, false);
   }
 });
 
