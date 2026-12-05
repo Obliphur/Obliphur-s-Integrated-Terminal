@@ -747,12 +747,21 @@ def main():
             assert all("<svg" in s for s in (svg_xy, svg_fl, svg_ph, svg_bar, svg_gel, svg_ped))
 
             # 高考生物模块（B01-B08、电泳/柱状/光合曲线大题生成与提交）
+            from course import GaokaoEnglishStore
             gbio = GaokaoBiologyStore(tmp)
             assert len(gbio.snapshot()["modules"]) == 8
             ex_bio = gbio.generate_exercise(ai_st, "B04", difficulty="standard")
             assert "电泳" in ex_bio["stem"] and "<svg" in (ex_bio.get("diagram_svg") or "")
             sub_bio = gbio.submit_attempt(ai_st, "B04", ex_bio["id"], ex_bio["answer"])
             assert sub_bio["status"] in ("passed", "evaluated")
+
+            # 高考英语模块（E01-E05、语法填空/读后续写生成与提交）
+            gke = GaokaoEnglishStore(tmp)
+            assert len(gke.snapshot()["modules"]) == 5
+            ex_gke = gke.generate_exercise(ai_st, "E03", difficulty="standard")
+            assert "paper-cutting" in ex_gke["stem"]
+            sub_gke = gke.submit_attempt(ai_st, "E03", ex_gke["id"], ex_gke["answer"])
+            assert sub_gke["status"] in ("passed", "evaluated")
 
             # 外部题目、对话检索与档案导出（脱敏）检查
             ep = ai_st.add_external_problem(title="导数压轴", content="已知 f(x)=e^x-ax")

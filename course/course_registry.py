@@ -150,6 +150,21 @@ _DEFAULT_COURSES: tuple[CourseDescriptor, ...] = (
         order=80,
         meta={"native": True},
     ),
+    CourseDescriptor(
+        id="gaokao_english",
+        name="高考英语",
+        short_label="GKE",
+        category="optional",
+        description="E01–E05 新高考五大题型（阅读七选五、完形、语法填空、应用文、读后续写）、必背高级表达与五档评分阅卷。",
+        badge="可选学科",
+        optional=True,
+        default_enabled=False,
+        supports_ai_teacher=True,
+        supports_tracks=(),
+        tabs=("gaokao_english",),
+        order=90,
+        meta={"native": True},
+    ),
 )
 
 

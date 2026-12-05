@@ -18,6 +18,7 @@ from .course_registry import (
 from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
 from .gaokao_biology import GAOKAO_BIOLOGY_MODULES, GaokaoBiologyStore
 from .gaokao_chemistry import GAOKAO_CHEMISTRY_MODULES, GaokaoChemistryStore
+from .gaokao_english import GAOKAO_ENGLISH_MODULES, GaokaoEnglishStore
 from .gaokao_chinese import CLASSICAL_TEXTS, GAOKAO_CHINESE_MODULES, GaokaoChineseStore
 from .gaokao_physics import GAOKAO_PHYSICS_MODULES, GaokaoPhysicsStore
 from .oep_math import GAOKAO_MATH_MODULES, OEPMathStore

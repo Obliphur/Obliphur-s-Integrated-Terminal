@@ -897,6 +897,7 @@ function renderMain() {
   if (ac === 'chinese') { renderChineseModuleView(area); return; }
   if (ac === 'chemistry') { renderChemistryModuleView(area); return; }
   if (ac === 'biology') { renderBiologyModuleView(area); return; }
+  if (ac === 'gaokao_english') { renderGaokaoEnglishModuleView(area); return; }
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
@@ -4554,6 +4555,137 @@ function renderScienceModuleView(area, subjectKey) {
     oepStatusMsg = '';
     await fetchState();
   };
+}
+
+let gkeStatusMsg = '';
+function renderGaokaoEnglishModuleView(area) {
+  const gke = (state && state.gaokao_english) || {};
+  const modules = gke.modules || [];
+  const sel = gke.active_module_id || 'E03';
+  const curMod = gke.active_module || modules.find(m => m.id === sel) || { id: sel, name: '语法填空', scope: '' };
+  const items = gke.index_items || [];
+  const memEntries = items.filter(e => e.kind === 'memory');
+  const ktEntries = items.filter(e => e.kind !== 'memory');
+  const memSet = new Set(gke.memorized_ids || []);
+  const exercises = gke.exercises || [];
+  const ex = exercises[0] || null;
+  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
+
+  let html = '<div class="card">' +
+    '<div class="card-hdr">' +
+      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
+      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
+      '<div class="row">' +
+        '<button class="btn" id="btnGkeAskTeacher">进入授课教师对话</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="row" style="gap:4px">' +
+      modules.map(m =>
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-gke-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+      ).join('') +
+    '</div>' +
+    (gkeStatusMsg ? '<div class="ok-banner">' + esc(gkeStatusMsg) + '</div>' : '') +
+  '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">必背高频表达与避坑铁律（已掌握 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
+    '<div class="dim">勾选标记已掌握，随时可向授课教师追问同义替换与长难句拆解。</div></div>' +
+    '<div class="row"><button class="btn btn-primary" id="btnGkeGenIdx">AI 生成/刷新本题型技巧索引</button></div></div>';
+  memEntries.forEach(e => {
+    const done = memSet.has(e.id);
+    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
+      '<input type="checkbox" data-gke-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
+      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
+      '<div style="flex:1;line-height:1.55">' + renderSimpleMd(e.summary || '') + '</div>' +
+    '</div>';
+  });
+  if (ktEntries.length) {
+    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">';
+    ktEntries.forEach(e => {
+      html += '<div style="padding:5px 0"><strong>[' + (e.kind === 'technique' ? '技巧' : '考点') + '] ' + esc(e.title || '') + '</strong>：' + renderSimpleMd(e.summary || '') +
+        (e.pitfall ? '<div class="dim" style="font-size:12px">易错：' + renderSimpleMd(e.pitfall) + '</div>' : '') + '</div>';
+    });
+    html += '</div>';
+  }
+  html += '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">新高考英语专项训练</div>' +
+    '<div class="dim">覆盖阅读七选五、完形、语法填空、应用文（15分）与读后续写（25分），按新高考五档标准阅卷润色。</div></div>' +
+    '<div class="row">' +
+      '<button class="btn" id="btnGkeGenBasic">基础题</button>' +
+      '<button class="btn btn-primary" id="btnGkeGenStd">生成真题标准题</button>' +
+      '<button class="btn" id="btnGkeGenHard">高分冲刺题</button>' +
+    '</div></div>';
+
+  if (ex) {
+    html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      '<textarea id="gkeAnswerInput" class="lit-input" rows="5" placeholder="在此写下你的答案或英文作文...">' + esc(ex.user_answer || '') + '</textarea>' +
+      '<div class="row" style="margin-top:8px">' +
+        '<button class="btn btn-primary" id="btnGkeSubmit">提交五档阅卷</button>' +
+        '<button class="btn" id="btnGkeAskEx">带本题去问授课教师</button>' +
+      '</div>';
+    if (ex.process_feedback) {
+      html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷与润色反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+    }
+    if (ex.solution) {
+      html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析 / 高分范文</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
+    }
+  } else {
+    html += '<div class="dim" style="padding:10px 0">本题型还没有题目，点击右上角「生成真题标准题」开始练习。</div>';
+  }
+  html += '</div>';
+
+  area.innerHTML = html;
+
+  area.querySelectorAll('[data-gke-mod]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      gkeStatusMsg = '';
+      sendAction('gke_select_module', { module_id: btn.getAttribute('data-gke-mod') }).then(r => {
+        if (r && r.gaokao_english) { state.gaokao_english = r.gaokao_english; renderMain(); }
+      });
+    });
+  });
+  area.querySelectorAll('[data-gke-mem]').forEach(chk => {
+    chk.addEventListener('change', () => {
+      sendAction('gke_toggle_memorized', { item_id: chk.getAttribute('data-gke-mem') }).then(r => {
+        if (r && r.gaokao_english) { state.gaokao_english = r.gaokao_english; renderMain(); }
+      });
+    });
+  });
+  if ($('btnGkeAskTeacher')) $('btnGkeAskTeacher').addEventListener('click', () => askTeacherWithContext('gaokao_english', '当前学习高考英语题型：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
+  if ($('btnGkeGenIdx')) $('btnGkeGenIdx').addEventListener('click', () => {
+    gkeStatusMsg = '正在生成本题型考点与技巧索引...'; renderMain();
+    sendAction('gke_generate_index', { module_id: sel }).then(r => {
+      gkeStatusMsg = (r && r.ok) ? ('已更新索引（' + ((r.index && r.index.model) || 'local') + '）') : '索引生成失败';
+      if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
+      renderMain();
+    });
+  });
+  const genEx = (difficulty) => {
+    gkeStatusMsg = '正在命制新高考英语专项题...'; renderMain();
+    sendAction('gke_generate_exercise', { module_id: sel, difficulty }).then(r => {
+      gkeStatusMsg = (r && r.ok) ? ('已生成题目（' + ((r.exercise && r.exercise.model) || 'local') + '）') : '题目生成失败';
+      if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
+      renderMain();
+    });
+  };
+  if ($('btnGkeGenBasic')) $('btnGkeGenBasic').addEventListener('click', () => genEx('basic'));
+  if ($('btnGkeGenStd')) $('btnGkeGenStd').addEventListener('click', () => genEx('standard'));
+  if ($('btnGkeGenHard')) $('btnGkeGenHard').addEventListener('click', () => genEx('challenge'));
+  if ($('btnGkeSubmit') && ex) $('btnGkeSubmit').addEventListener('click', () => {
+    const ans = ($('gkeAnswerInput') && $('gkeAnswerInput').value) || '';
+    if (!ans.trim()) { gkeStatusMsg = '请先输入作答内容'; renderMain(); return; }
+    gkeStatusMsg = '正在按新高考五档标准阅卷...'; renderMain();
+    sendAction('gke_submit_attempt', { module_id: sel, exercise_id: ex.id, user_answer: ans }).then(r => {
+      gkeStatusMsg = (r && r.ok) ? '阅卷完成' : ((r && r.error) || '提交失败');
+      if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
+      renderMain();
+    });
+  });
+  if ($('btnGkeAskEx') && ex) $('btnGkeAskEx').addEventListener('click', () => {
+    askTeacherWithContext('gaokao_english', '正在讨论高考英语 ' + curMod.id + ' 题目：\n' + (ex.stem || ''));
+  });
 }
 
 let bioStatusMsg = '';

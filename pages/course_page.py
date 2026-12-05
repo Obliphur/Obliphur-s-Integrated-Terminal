@@ -29,6 +29,7 @@ from course import (
     GaokaoBiologyStore,
     GaokaoChemistryStore,
     GaokaoChineseStore,
+    GaokaoEnglishStore,
     GaokaoPhysicsStore,
     LIT_EXAMS,
     LIT_GENRES,
@@ -97,6 +98,7 @@ class CoursePage(tk.Frame):
         self.gaokao_chinese = GaokaoChineseStore(self.data_dir)
         self.gaokao_chemistry = GaokaoChemistryStore(self.data_dir)
         self.gaokao_biology = GaokaoBiologyStore(self.data_dir)
+        self.gaokao_english = GaokaoEnglishStore(self.data_dir)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -553,6 +555,7 @@ class CoursePage(tk.Frame):
             "chinese": self.gaokao_chinese.snapshot(),
             "chemistry": self.gaokao_chemistry.snapshot(),
             "biology": self.gaokao_biology.snapshot(),
+            "gaokao_english": self.gaokao_english.snapshot(),
             "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
@@ -1577,6 +1580,42 @@ class CoursePage(tk.Frame):
                     str(body.get("user_answer") or ""),
                 )
                 return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "gke_select_module":
+            self.gaokao_english.set_active_module(str(body.get("module_id") or "E03"))
+            return {"ok": True, "gaokao_english": self.gaokao_english.snapshot()}
+
+        if atype == "gke_toggle_memorized":
+            res = self.gaokao_english.toggle_memorized(str(body.get("item_id") or ""))
+            return {"ok": True, **res, "gaokao_english": self.gaokao_english.snapshot()}
+
+        if atype == "gke_generate_index":
+            mid = str(body.get("module_id") or self.gaokao_english.snapshot().get("active_module_id") or "E03")
+            idx = self.gaokao_english.generate_index(self.ai_store, mid)
+            return {"ok": True, "index": idx, "gaokao_english": self.gaokao_english.snapshot()}
+
+        if atype == "gke_generate_exercise":
+            mid = str(body.get("module_id") or self.gaokao_english.snapshot().get("active_module_id") or "E03")
+            ex = self.gaokao_english.generate_exercise(
+                self.ai_store,
+                mid,
+                difficulty=str(body.get("difficulty") or "standard"),
+                focus=str(body.get("focus") or ""),
+            )
+            return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
+
+        if atype == "gke_submit_attempt":
+            mid = str(body.get("module_id") or self.gaokao_english.snapshot().get("active_module_id") or "E03")
+            try:
+                ex = self.gaokao_english.submit_attempt(
+                    self.ai_store,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    str(body.get("user_answer") or ""),
+                )
+                return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
