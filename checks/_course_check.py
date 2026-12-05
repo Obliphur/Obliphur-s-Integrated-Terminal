@@ -640,8 +640,41 @@ def main():
                 "itemMissed", "scheduleTheoryAutoPlay", "reroll_theory_phase",
                 "btnToggleTheoryLoop", "btnTogglePerfLoop", "btnEngDrillLoop",
                 "pianoNoteOn", "pianoNoteOff", "eng_speak",
+                "workspace-shell", "renderTeacherView", "renderModelsView",
+                "renderStyleView", "renderModulesView", "renderOEPModuleView",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
+
+            # OEP 衍生模块、课程注册表与统一 AI 配置 / 上下文检查
+            from course import CourseAIStore, CourseDescriptor, CourseRegistry, OEPBridge
+            reg = CourseRegistry()
+            assert reg.has("music") and reg.has("oep")
+            reg.register(CourseDescriptor(id="physics", name="物理素养", short_label="PHY", category="custom"))
+            assert reg.has("physics") and reg.unregister("physics")
+
+            ai_st = CourseAIStore(tmp)
+            cfg = ai_st.save_profile(
+                label="TestProf",
+                protocol="openai",
+                base_url="https://api.openai.com/v1",
+                model="gpt-4o-mini",
+                api_key="sk-test-123",
+            )
+            assert len(cfg["profiles"]) == 1 and cfg["main"] == cfg["profiles"][0]["id"]
+            assert "api_key" not in cfg["profiles"][0] and cfg["profiles"][0]["has_key"] is True
+            cfg2 = ai_st.assign_role("teacher", cfg["main"])
+            assert cfg2["roles"]["teacher"] == cfg["main"]
+            st_style = ai_st.save_teacher_style("简洁克制，优先给轻提示。")
+            assert st_style["custom"] == "简洁克制，优先给轻提示。"
+            mems = ai_st.upsert_live_memory("导数切线斜率容易忘检查定义域")
+            assert len(mems) == 1
+            ctx_cfg = ai_st.save_context_settings(auto_compress=True, estimated_token_threshold=8000)
+            assert ctx_cfg["auto_compress"] is True and ctx_cfg["estimated_token_threshold"] == 8000
+
+            bridge = OEPBridge(tmp)
+            assert bridge.is_enabled() is False
+            ost = bridge.configure(enabled=True, root_path=r"E:\OEP", base_url="http://127.0.0.1:8000")
+            assert ost["enabled"] is True
 
             page.hide()
             page.destroy()

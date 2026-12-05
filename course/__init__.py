@@ -1,7 +1,21 @@
 # -*- coding: utf-8 -*-
 """长期课程模块（通用课程引擎 + 音乐素养 Stage 0–4 + 文学素养 Stage 0–4 + 英语素养 Stage 0–4）。"""
 
+from .course_ai import (
+    AI_PROTOCOLS,
+    AI_ROLE_LABELS,
+    AI_ROLES,
+    CourseAIStore,
+    DEFAULT_TEACHER_STYLE,
+)
+from .course_registry import (
+    CourseDescriptor,
+    CourseRegistry,
+    get_course_registry,
+    register_course,
+)
 from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
+from .oep_bridge import DEFAULT_OEP_ROOT, DEFAULT_OEP_URL, OEPBridge
 from .english_grader import (
     ENG_DIM_LABELS,
     ENG_RUBRIC_DIMS,

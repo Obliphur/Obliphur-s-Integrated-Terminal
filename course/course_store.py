@@ -117,8 +117,16 @@ def _default_state() -> dict:
 
 
 def _norm_course(course: str | None) -> str:
-    cid = str(course or "music")
-    return cid if cid in ("music", "literature", "english") else "music"
+    cid = str(course or "music").strip()
+    if cid in ("music", "literature", "english", "oep"):
+        return cid
+    try:
+        from .course_registry import get_course_registry
+        if get_course_registry().has(cid):
+            return cid
+    except Exception:
+        pass
+    return "music"
 
 
 def _norm_book_title(title: str) -> str:

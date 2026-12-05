@@ -9,202 +9,302 @@ _COURSE_HTML = r"""<!DOCTYPE html>
 <title>OIT 长期课程</title>
 <style>
   :root {
-    --bg: #0f131b;
-    --bg-card: #171c28;
-    --bg-sub: #121722;
-    --border: #2a3346;
-    --text: #e6edf7;
-    --text-dim: #8b97ad;
-    --accent: #67d5f7;
-    --accent-fill: #2563eb;
-    --on-accent-fill: #ffffff;
-    --ok: #34d399;
-    --warn: #fbbf24;
-    --err: #f87171;
+    /* OEP 统一视觉体系：暖纸底 + 深森绿主色 + 柔边卡片 */
+    --bg: #f5f4ed;
+    --bg-card: #fffef9;
+    --bg-sub: #f7f7f1;
+    --bg-hover: #e3eadc;
+    --border: #d8ded0;
+    --border-strong: #829384;
+    --text: #1f302b;
+    --text-dim: #526459;
+    --accent: #365344;
+    --accent-fill: #243d33;
+    --on-accent-fill: #fffdf3;
+    --ok: #294c34;
+    --ok-bg: #dcebdd;
+    --warn: #72531c;
+    --warn-bg: #f5ead2;
+    --err: #882d21;
+    --err-bg: #f8e4dc;
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
     overflow: hidden;
     background: var(--bg); color: var(--text);
-    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-    font-size: 13.5px;
+    font-family: "Inter", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
-  .app { display: flex; flex-direction: column; width: 100%; height: 100%; padding: 14px 20px; gap: 10px; }
-  .topbar {
+  .app { display: flex; flex-direction: column; width: 100%; height: 100%; padding: 0; gap: 0; }
+  /* OEP 顶栏 */
+  .site-header {
+    background: #243d33; color: #fffdf3;
+    padding: 0.85rem max(2.2vw, 1.25rem);
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-shrink: 0;
+  }
+  .site-header-brand { display: flex; align-items: center; gap: 6px; font-size: 14.5px; }
+  .site-header-brand strong { font-weight: 800; letter-spacing: .06em; }
+  .site-header .divider { margin: 0 .35rem; color: #b6ccae; }
+  .site-header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  /* OEP 双栏工作区：左侧固定导航 + 右侧内容区 */
+  .workspace-shell {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: minmax(12.5rem, 15.5rem) minmax(0, 1fr);
+    gap: 1.75rem;
+    width: min(100% - 2.2rem, 78rem);
+    margin: 1.15rem auto 0;
+    padding-bottom: 1.15rem;
+  }
+  .sidebar {
+    overflow-y: auto; padding-right: 4px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .sidebar h2 {
+    margin: 1rem 0 0.45rem; font-size: 0.92rem; font-weight: 700;
+    color: var(--text-dim); letter-spacing: 0.02em;
+  }
+  .sidebar h2:first-child { margin-top: 0; }
+  .nav-item {
+    width: 100%; background: transparent; border: 1px solid transparent; color: var(--text);
+    text-align: left; padding: 0.52rem 0.72rem; border-radius: 0.45rem;
+    cursor: pointer; font-family: inherit; font-size: 13.5px;
+    display: flex; align-items: center; gap: 0.55rem;
+    transition: background .12s;
+  }
+  .nav-item:hover { background: var(--bg-hover); }
+  .nav-item.active, .nav-item[aria-current="page"] {
+    background: var(--bg-hover); color: #243d33; font-weight: 650;
+  }
+  .nav-code { font-size: 0.76rem; color: #4d6254; font-weight: 700; min-width: 2.1rem; }
+  .nav-badge {
+    margin-left: auto; font-size: 0.72rem; padding: 1px 6px; border-radius: 999px;
+    background: #eff0e9; color: #526459;
+  }
+  .content-col {
+    min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
     border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-shrink: 0;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand-title { font-size: 18px; font-weight: 700; }
+  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand-title { font-size: 1.55rem; font-weight: 750; letter-spacing: -0.01em; color: var(--text); }
   .pill {
     font-size: 12px; padding: 3px 9px; border-radius: 999px;
-    background: var(--bg-card); border: 1px solid var(--border); color: var(--text-dim);
+    background: #e3eadc; border: 1px solid var(--border); color: #243d33;
   }
-  .pill-accent { color: var(--accent); border-color: var(--accent); }
-  .tabs { display: flex; gap: 6px; }
+  .pill-accent { color: #243d33; border-color: #c7d5c0; background: #e3eadc; font-weight: 600; }
+  .site-header .pill { background: rgba(255,253,243,0.14); border-color: rgba(255,253,243,0.28); color: #fffdf3; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   .tab {
-    background: transparent; border: 1px solid transparent; color: var(--text-dim);
-    padding: 6px 14px; border-radius: 8px; cursor: pointer; font-family: inherit; font-size: 13px;
+    background: var(--bg-card); border: 1px solid var(--border); color: var(--text);
+    padding: 0.42rem 0.82rem; border-radius: 0.45rem; cursor: pointer; font-family: inherit; font-size: 13px;
   }
-  .tab:hover { color: var(--text); background: rgba(127,127,127,0.08); }
-  .tab.active { background: var(--bg-card); border-color: var(--border); color: var(--accent); font-weight: 600; }
-  .midi-bar { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); display: inline-block; }
-  .dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .tab:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .tab.active { background: #365344; border-color: #365344; color: #fffdf3; font-weight: 600; }
+  .midi-bar { display: flex; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a398; display: inline-block; }
+  .dot.on { background: #2e7d4b; box-shadow: 0 0 6px rgba(46,125,75,0.55); }
   .select, .input {
-    background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 4px 8px; font-family: inherit; font-size: 12px; outline: none;
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 0.35rem; padding: 0.38rem 0.55rem; font-family: inherit; font-size: 12.5px; outline: none;
   }
   .btn {
-    appearance: none; border: 1px solid var(--border); background: var(--bg-card); color: var(--text);
-    padding: 6px 12px; border-radius: 7px; font-size: 12.5px; cursor: pointer; font-family: inherit;
+    appearance: none; border: 1px solid #365344; background: var(--bg-card); color: #365344;
+    padding: 0.44rem 0.82rem; border-radius: 0.45rem; font-size: 12.5px; cursor: pointer; font-family: inherit;
     transition: border-color .12s, background .12s;
   }
-  .btn:hover:not(:disabled) { border-color: var(--accent); background: rgba(127,127,127,0.12); }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .btn-primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent-fill); font-weight: 600; }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
-  .btn-ok { background: rgba(52,211,153,0.16); border-color: var(--ok); color: var(--ok); font-weight: 600; }
-  .btn-err { background: rgba(248,113,113,0.16); border-color: var(--err); color: var(--err); font-weight: 600; }
+  .btn:hover:not(:disabled) { background: var(--bg-hover); }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary { background: #365344; border-color: #365344; color: #fffdf3; font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: #243d33; border-color: #243d33; }
+  .btn-ok { background: var(--ok-bg); border-color: #9ec5a3; color: var(--ok); font-weight: 600; }
+  .btn-err { background: var(--err-bg); border-color: #e6baa8; color: var(--err); font-weight: 600; }
   .main { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 12px; }
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .card {
-    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
-    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.7rem;
+    padding: 1.1rem 1.2rem; display: flex; flex-direction: column; gap: 10px;
   }
-  .card-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .card-title { font-size: 15px; font-weight: 700; }
-  .dim { color: var(--text-dim); font-size: 12.5px; line-height: 1.5; }
-  .hint-gray { color: var(--text-dim); font-size: 11.5px; opacity: 0.85; }
+  .card-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .card-title { font-size: 1.05rem; font-weight: 700; color: var(--text); }
+  .dim { color: var(--text-dim); font-size: 13px; line-height: 1.6; }
+  .hint-gray { color: var(--text-dim); font-size: 12px; opacity: 0.9; }
   .badge {
     display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 600; border: 1px solid var(--border);
+    font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: #eff0e9; color: #526459;
   }
-  .badge-pass { color: var(--ok); border-color: var(--ok); background: rgba(52,211,153,0.1); }
-  .badge-excellent { color: var(--accent); border-color: var(--accent); background: rgba(103,213,247,0.12); }
-  .badge-fail { color: var(--err); border-color: var(--err); background: rgba(248,113,113,0.1); }
+  .badge-pass { color: var(--ok); border-color: #b7d3ba; background: var(--ok-bg); }
+  .badge-excellent { color: #243d33; border-color: #a9c4a6; background: #e3eadc; }
+  .badge-fail { color: var(--err); border-color: #e6baa8; background: var(--err-bg); }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .spacer { flex: 1; }
   .phase-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .phase-step {
-    padding: 4px 10px; border-radius: 6px; font-size: 12px;
+    padding: 4px 10px; border-radius: 0.35rem; font-size: 12px;
     background: var(--bg-sub); border: 1px solid var(--border); color: var(--text-dim);
   }
-  .phase-step.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  .phase-step.done { border-color: var(--ok); color: var(--ok); }
+  .phase-step.active { border-color: #365344; color: #243d33; background: #e3eadc; font-weight: 600; }
+  .phase-step.done { border-color: #9ec5a3; color: var(--ok); background: var(--ok-bg); }
   .staff-box {
-    background: #ffffff; color: #111827; border-radius: 8px; padding: 10px 14px;
+    background: #ffffff; color: #111827; border-radius: 0.5rem; padding: 10px 14px;
     border: 1px solid var(--border); overflow-x: auto;
   }
   .piano-wrap {
     position: relative; height: 116px; background: var(--bg-sub); border: 1px solid var(--border);
-    border-radius: 8px; padding: 6px; display: flex; overflow: hidden;
+    border-radius: 0.5rem; padding: 6px; display: flex; overflow: hidden;
   }
   .wk {
-    flex: 1; height: 100%; background: #f8fafc; border: 1px solid #94a3b8; border-radius: 0 0 4px 4px;
+    flex: 1; height: 100%; background: #fffef9; border: 1px solid #94a398; border-radius: 0 0 4px 4px;
     position: relative; cursor: pointer; display: flex; align-items: flex-end; justify-content: center;
-    padding-bottom: 4px; font-size: 10px; color: #475569; transition: background .08s;
+    padding-bottom: 4px; font-size: 10px; color: #47554d; transition: background .08s;
   }
-  .wk:hover { background: #e2e8f0; }
-  .wk.active { background: #67d5f7; color: #0f172a; font-weight: 700; }
-  .wk.ok { background: #34d399; color: #064e3b; }
-  .wk.err { background: #f87171; color: #450a0a; }
+  .wk:hover { background: #e3eadc; }
+  .wk.active { background: #b6ccae; color: #1f302b; font-weight: 700; }
+  .wk.ok { background: #86efac; color: #064e3b; }
+  .wk.err { background: #fca5a5; color: #7f1d1d; }
   .bk {
-    position: absolute; top: 6px; height: 62%; width: 2.3%; background: #1e293b;
-    border: 1px solid #0f172a; border-radius: 0 0 3px 3px; z-index: 3; cursor: pointer;
+    position: absolute; top: 6px; height: 62%; width: 2.3%; background: #243d33;
+    border: 1px solid #162620; border-radius: 0 0 3px 3px; z-index: 3; cursor: pointer;
     transform: translateX(-50%);
   }
-  .bk:hover { background: #334155; }
-  .bk.active { background: #38bdf8; }
+  .bk:hover { background: #365344; }
+  .bk.active { background: #5a826c; }
   .bk.ok { background: #10b981; }
-  .bk.err { background: #ef4444; }
+  .bk.err { background: #dc2626; }
   .bar-track { height: 8px; border-radius: 999px; background: var(--bg-sub); overflow: hidden; border: 1px solid var(--border); }
-  .bar-fill { height: 100%; background: var(--accent); transition: width .25s; }
+  .bar-fill { height: 100%; background: #365344; transition: width .25s; }
   .modal-bg {
-    position: fixed; inset: 0; background: rgba(0,0,0,0.62); display: none;
+    position: fixed; inset: 0; background: rgba(31,48,43,0.48); display: none;
     align-items: center; justify-content: center; z-index: 50; padding: 20px;
   }
   .modal-bg.open { display: flex; }
   .modal-card {
-    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.7rem;
     width: min(560px, 100%); max-height: 85vh; overflow-y: auto; padding: 18px;
     display: flex; flex-direction: column; gap: 12px;
   }
   pre.report-pre {
-    margin: 0; white-space: pre-wrap; font-family: inherit; font-size: 12.5px; line-height: 1.55;
-    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    margin: 0; white-space: pre-wrap; font-family: inherit; font-size: 13px; line-height: 1.65;
+    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 0.45rem; padding: 10px 12px;
   }
-  .subj-switch {
-    display: inline-flex; background: var(--bg-sub); border: 1px solid var(--border);
-    border-radius: 8px; padding: 2px; gap: 2px;
-  }
-  .subj-btn {
-    border: none; background: transparent; color: var(--text-dim); padding: 4px 10px;
-    border-radius: 6px; font-size: 12px; cursor: pointer; font-family: inherit;
-  }
-  .subj-btn.active { background: var(--accent-fill); color: var(--on-accent-fill); font-weight: 600; }
+  .subj-switch { display: none; }
   .textarea {
-    width: 100%; background: var(--bg-sub); color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 9px 11px; font-family: inherit; font-size: 13px; line-height: 1.55;
+    width: 100%; background: var(--bg-card); color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 0.35rem; padding: 9px 11px; font-family: inherit; font-size: 13.5px; line-height: 1.6;
     resize: vertical; outline: none; user-select: text; -webkit-user-select: text;
   }
-  .textarea:focus, .input:focus { border-color: var(--accent); }
+  .textarea:focus, .input:focus, .select:focus { border-color: #365344; outline: 2px solid rgba(176,110,45,0.35); }
   .input, input, textarea { user-select: text; -webkit-user-select: text; }
   .book-item {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-sub);
-    cursor: pointer; transition: border-color .12s;
+    padding: 8px 10px; border-radius: 0.45rem; border: 1px solid var(--border); background: var(--bg-sub);
+    cursor: pointer; transition: border-color .12s, background .12s;
   }
-  .book-item:hover { border-color: var(--accent); }
-  .book-item.active { border-color: var(--accent); background: rgba(103,213,247,0.08); }
+  .book-item:hover { border-color: #365344; background: var(--bg-hover); }
+  .book-item.active { border-color: #365344; background: var(--bg-hover); }
   .rec-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .rec-card {
-    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px;
+    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 0.45rem;
     padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
   }
   details.lit-details {
-    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    background: var(--bg-sub); border: 1px solid var(--border); border-radius: 0.45rem; padding: 8px 10px;
   }
-  details.lit-details summary { cursor: pointer; font-size: 12.5px; color: var(--accent); font-weight: 600; }
+  details.lit-details summary { cursor: pointer; font-size: 13px; color: #243d33; font-weight: 650; }
+  /* OEP 风格对话与配置组件 */
+  .exchange-box { display: flex; flex-direction: column; gap: 8px; }
+  .exchange-prompt {
+    background: #eff2e9; border-radius: 0.4rem; padding: 0.75rem 0.9rem;
+    white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; user-select: text;
+  }
+  .exchange-reply {
+    background: #f7f6ef; border: 1px solid var(--border); border-radius: 0.4rem; padding: 0.75rem 0.9rem;
+    white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; user-select: text;
+  }
+  .exchange-meta { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; display: flex; gap: 8px; }
+  .err-banner {
+    color: var(--err); background: #fff2e9; border: 1px solid #e6baa8;
+    border-radius: 0.45rem; padding: 0.65rem 0.85rem; font-size: 13px;
+  }
+  .ok-banner {
+    color: var(--ok); background: #e8f1e6; border: 1px solid #cbdcc9;
+    border-radius: 0.45rem; padding: 0.65rem 0.85rem; font-size: 13px;
+  }
+  .oep-frame {
+    width: 100%; height: 68vh; min-height: 460px; border: 1px solid var(--border);
+    border-radius: 0.55rem; background: #f5f4ed;
+  }
+  @media (max-width: 820px) {
+    .workspace-shell { grid-template-columns: 1fr; width: calc(100% - 1.5rem); gap: 1rem; }
+    .sidebar { max-height: 11rem; }
+    .grid-2, .rec-grid { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
 <div class="app">
-  <div class="topbar">
-    <div class="brand">
-      <div class="brand-title">🎓 长期课程</div>
-      <div class="subj-switch" id="subjSwitch">
-        <button class="subj-btn active" data-course="music">🎹 音乐素养</button>
-        <button class="subj-btn" data-course="literature">📚 文学素养</button>
-        <button class="subj-btn" data-course="english">🔤 英语素养</button>
+  <header class="site-header">
+    <div class="site-header-brand">
+      <strong>OIT</strong>
+      <span class="divider">/</span>
+      <span id="headerCourseLabel">长期课程</span>
+    </div>
+    <div class="site-header-right">
+      <span class="pill" id="stageBadge">音乐素养 · Stage 0</span>
+    </div>
+  </header>
+
+  <div class="workspace-shell">
+    <nav class="sidebar" aria-label="课程与工具导航">
+      <h2>学习与配置</h2>
+      <button class="nav-item" data-view="teacher" id="navViewTeacher"><span class="nav-code">AI</span>授课教师</button>
+      <button class="nav-item" data-view="style" id="navViewStyle"><span class="nav-code">STY</span>教师风格</button>
+      <button class="nav-item" data-view="models" id="navViewModels"><span class="nav-code">MDL</span>模型配置</button>
+      <button class="nav-item" data-view="modules" id="navViewModules"><span class="nav-code">EXT</span>课程与衍生模块</button>
+      <h2>课程目录</h2>
+      <div id="courseNavList"></div>
+    </nav>
+
+    <div class="content-col">
+      <div class="topbar" id="courseTopbar">
+        <div class="brand">
+          <div class="brand-title" id="activeCourseTitle">音乐素养</div>
+          <div class="subj-switch" id="subjSwitch">
+            <button class="subj-btn active" data-course="music">音乐素养</button>
+            <button class="subj-btn" data-course="literature">文学素养</button>
+            <button class="subj-btn" data-course="english">英语素养</button>
+          </div>
+          <div class="tabs" id="navTabs">
+            <button class="tab active" data-tab="today">今日</button>
+            <button class="tab" data-tab="teacher">教师对话</button>
+            <button class="tab" data-tab="outline">大纲</button>
+            <button class="tab" data-tab="archive">档案</button>
+          </div>
+        </div>
+        <div class="midi-bar" id="midiBar">
+          <span class="dot" id="midiDot"></span>
+          <span id="midiStatusText">MIDI 未连接</span>
+          <select class="select" id="midiSelect"></select>
+          <button class="btn" id="btnMidiReconnect">重连</button>
+          <button class="btn" id="btnPianoSamples" title="下载真钢琴采样音源">钢琴音源</button>
+        </div>
+        <div class="midi-bar" id="litBookBar" style="display:none">
+          <span class="pill pill-accent" id="litActiveBookPill">自由阅读</span>
+        </div>
+        <div class="midi-bar" id="engStatusBar" style="display:none">
+          <span class="pill pill-accent" id="engPlacementPill">尚未摸底</span>
+          <button class="btn" id="btnEngRetake">重新摸底</button>
+        </div>
       </div>
-      <span class="pill pill-accent" id="stageBadge">音乐素养 · Stage 0</span>
-      <div class="tabs" id="navTabs">
-        <button class="tab active" data-tab="today">今日</button>
-        <button class="tab" data-tab="outline">大纲</button>
-        <button class="tab" data-tab="archive">档案</button>
-      </div>
-    </div>
-    <div class="midi-bar" id="midiBar">
-      <span class="dot" id="midiDot"></span>
-      <span id="midiStatusText">MIDI 未连接</span>
-      <select class="select" id="midiSelect"></select>
-      <button class="btn" id="btnMidiReconnect">重连</button>
-      <button class="btn" id="btnPianoSamples" title="下载真钢琴采样音源">🎹 钢琴音源</button>
-    </div>
-    <div class="midi-bar" id="litBookBar" style="display:none">
-      <span class="pill pill-accent" id="litActiveBookPill">📖 自由阅读</span>
-    </div>
-    <div class="midi-bar" id="engStatusBar" style="display:none">
-      <span class="pill pill-accent" id="engPlacementPill">尚未摸底</span>
-      <button class="btn" id="btnEngRetake">重新摸底</button>
+
+      <div class="main" id="mainArea"></div>
     </div>
   </div>
-
-  <div class="main" id="mainArea"></div>
 </div>
 
 <div class="modal-bg" id="handinModal">
@@ -231,6 +331,17 @@ _COURSE_HTML = r"""<!DOCTYPE html>
 const TOKEN = __TOKEN__;
 let state = null;
 let currentTab = 'today';
+let currentView = 'course'; // 'course' | 'teacher' | 'style' | 'models' | 'modules'
+let teacherBusy = false;
+let teacherError = '';
+let teacherStatus = '';
+let modelEditor = null; // null | 'new' | profileObj
+let modelDiscovered = [];
+let modelMsg = '';
+let modelErr = '';
+let styleMsg = '';
+let oepStatusMsg = '';
+const teacherJobCallbacks = new Map();
 let outlineStage = null;
 let workspace = null; // null | {mode:'theory'|'performance', ...}
 let activeMidiKeys = new Set();
@@ -450,27 +561,79 @@ async function fetchState() {
     }
   } catch (_) {}
 }
-function applyTheme(t) {
-  const r = document.documentElement.style;
-  if (t.bg) r.setProperty('--bg', t.bg);
-  if (t.bg_card) r.setProperty('--bg-card', t.bg_card);
-  if (t.border) r.setProperty('--border', t.border);
-  if (t.text) r.setProperty('--text', t.text);
-  if (t.text_dim) r.setProperty('--text-dim', t.text_dim);
-  if (t.accent) r.setProperty('--accent', t.accent);
-  if (t.accent_fill) r.setProperty('--accent-fill', t.accent_fill);
-  if (t.on_accent_fill) r.setProperty('--on-accent-fill', t.on_accent_fill);
+function applyTheme(_t) {
+  // 长期课程页面统一采用 OEP 暖纸深森绿排版风格，不再被暗色主题覆盖
+}
+
+function renderSidebarNav() {
+  if (!state) return;
+  const ac = state.active_course || 'music';
+  document.querySelectorAll('.sidebar .nav-item[data-view]').forEach(btn => {
+    const v = btn.getAttribute('data-view');
+    const isAct = (currentView === v);
+    btn.classList.toggle('active', isAct);
+    if (isAct) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  const list = $('courseNavList');
+  if (!list) return;
+  const catalog = state.courses_catalog || [];
+  list.innerHTML = '';
+  catalog.forEach(item => {
+    if (item.optional && !item.enabled) return;
+    const btn = document.createElement('button');
+    btn.className = 'nav-item' + (currentView === 'course' && ac === item.id ? ' active' : '');
+    if (currentView === 'course' && ac === item.id) btn.setAttribute('aria-current', 'page');
+    btn.innerHTML =
+      '<span class="nav-code">' + esc(item.short_label || item.id.toUpperCase()) + '</span>' +
+      '<span>' + esc(item.name) + '</span>' +
+      (item.badge && item.optional ? '<span class="nav-badge">' + esc(item.badge) + '</span>' : '');
+    btn.onclick = async () => {
+      workspace = null;
+      stopPerfTimers();
+      currentView = 'course';
+      if (item.id !== ac) {
+        await postAction({type: 'set_active_course', course: item.id});
+      }
+      await fetchState();
+    };
+    list.appendChild(btn);
+  });
 }
 
 function renderTopMidi() {
   if (!state) return;
+  renderSidebarNav();
   const ac = state.active_course || 'music';
+  const catalog = state.courses_catalog || [];
+  const activeDesc = catalog.find(x => x.id === ac);
+  if ($('headerCourseLabel')) {
+    const viewLabels = { teacher: '授课教师', style: '教师风格', models: '模型配置', modules: '课程与衍生模块' };
+    $('headerCourseLabel').textContent = currentView === 'course'
+      ? (activeDesc ? activeDesc.name : '长期课程')
+      : (viewLabels[currentView] || '长期课程');
+  }
+  if ($('courseTopbar')) {
+    $('courseTopbar').style.display = (currentView === 'course') ? 'flex' : 'none';
+  }
+  if ($('activeCourseTitle') && activeDesc) {
+    $('activeCourseTitle').textContent = activeDesc.name;
+  }
+  if ($('navTabs')) {
+    $('navTabs').style.display = (ac === 'oep') ? 'none' : 'flex';
+  }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-course') === ac);
   });
-  if ($('midiBar')) $('midiBar').style.display = (ac === 'music') ? 'flex' : 'none';
-  if ($('litBookBar')) $('litBookBar').style.display = (ac === 'literature') ? 'flex' : 'none';
-  if ($('engStatusBar')) $('engStatusBar').style.display = (ac === 'english') ? 'flex' : 'none';
+  if ($('midiBar')) $('midiBar').style.display = (currentView === 'course' && ac === 'music') ? 'flex' : 'none';
+  if ($('litBookBar')) $('litBookBar').style.display = (currentView === 'course' && ac === 'literature') ? 'flex' : 'none';
+  if ($('engStatusBar')) $('engStatusBar').style.display = (currentView === 'course' && ac === 'english') ? 'flex' : 'none';
+
+  if (ac === 'oep') {
+    const oep = state.oep || {};
+    if ($('stageBadge')) $('stageBadge').textContent = 'OEP 衍生模块 · ' + (oep.running ? '已连接' : '待连接');
+    return;
+  }
 
   if (ac === 'literature') {
     const ls = state.lit_snapshot || {};
@@ -551,6 +714,10 @@ function daysSince(iso) {
 function renderMain() {
   if (!state) return;
   const area = $('mainArea');
+  if (currentView === 'teacher') { renderTeacherView(area, null); return; }
+  if (currentView === 'style') { renderStyleView(area); return; }
+  if (currentView === 'models') { renderModelsView(area); return; }
+  if (currentView === 'modules') { renderModulesView(area); return; }
   if (workspace) {
     if (workspace.mode === 'theory') renderTheoryWorkspace(area);
     else if (workspace.mode === 'literature') renderLitWorkspace(area);
@@ -561,6 +728,8 @@ function renderMain() {
     return;
   }
   const ac = state.active_course || 'music';
+  if (ac === 'oep') { renderOEPModuleView(area); return; }
+  if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
     else if (currentTab === 'outline') renderLitOutline(area);
@@ -571,6 +740,10 @@ function renderMain() {
     if (currentTab === 'today') renderEngToday(area);
     else if (currentTab === 'outline') renderEngOutline(area);
     else renderEngArchive(area);
+    return;
+  }
+  if (ac !== 'music') {
+    renderCustomCourseView(area, ac);
     return;
   }
   if (currentTab === 'today') renderToday(area);
@@ -3421,6 +3594,408 @@ function renderEngArchive(area) {
   });
 }
 
+// ---- OEP 风格统一授课教师、教师风格、模型配置、OEP 衍生模块与新科目视图 ----
+
+function _courseLabelById(cid) {
+  const cat = (state && state.courses_catalog) || [];
+  const hit = cat.find(x => x.id === cid);
+  return hit ? hit.name : cid;
+}
+
+function renderTeacherView(area, scopedCourse) {
+  const ctx = (state && state.ai_context) || {};
+  const allEx = ctx.exchanges || [];
+  const shown = scopedCourse ? allEx.filter(e => e.course === scopedCourse) : allEx;
+  const mems = ctx.live_memories || [];
+  const activeCourse = scopedCourse || (state && state.active_course) || 'music';
+
+  let html = '';
+  if (!scopedCourse) {
+    html += '<div class="card"><div class="card-hdr"><div class="card-title">统一授课教师（跨学科共享上下文）</div>' +
+      '<span class="badge badge-excellent">估算 ' + (ctx.estimated_tokens || 0) + ' tokens</span></div>' +
+      '<div class="dim">同一学习档案共用一位授课教师，跨音乐、文学、英语及后续新科目共享长期摘要与实时记忆。</div></div>';
+  }
+  if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
+  if (teacherStatus) html += '<div class="ok-banner">' + esc(teacherStatus) + '</div>';
+
+  // 上下文压缩与实时记忆折叠面板（OEP 风格）
+  html += '<details class="card lit-details">' +
+    '<summary>上下文压缩与实时记忆（估算 ' + (ctx.estimated_tokens || 0) + ' tokens · 实时记忆 ' + mems.length + ' 条）</summary>' +
+    '<div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">' +
+      '<div class="row">' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress ? 'checked' : '') + ' /> 自动压缩</label>' +
+        '<span class="dim">触发阈值（估算 token）：</span>' +
+        '<input class="input" id="ctxThreshold" type="number" min="500" max="2000000" value="' + (ctx.estimated_token_threshold || 12000) + '" style="width:120px" />' +
+        '<button class="btn" id="btnSaveCtxCfg">保存设置</button>' +
+        '<button class="btn btn-primary" id="btnManualCompress">手动压缩</button>' +
+      '</div>' +
+      (ctx.summary ? '<div class="dim"><strong>历史摘要：</strong><pre class="report-pre" style="margin-top:4px">' + esc(ctx.summary) + '</pre></div>' : '<div class="dim">尚无历史压缩摘要。</div>') +
+      '<div><div class="dim" style="margin-bottom:6px"><strong>实时记忆</strong>（未完成事项、薄弱触发点、原创猜想）</div>' +
+      (mems.length ? mems.map(m =>
+        '<div class="row" style="margin-bottom:4px"><span class="badge">#' + m.id + '</span><span>' + esc(m.body) + '</span>' +
+        '<div class="spacer"></div><button class="btn" data-del-mem="' + m.id + '">移除</button></div>'
+      ).join('') : '<div class="hint-gray">暂无实时记忆条目。</div>') +
+      '<div class="row" style="margin-top:6px"><input class="input" id="newLiveMemInput" placeholder="新增实时记忆…" style="flex:1;min-width:200px" />' +
+      '<button class="btn" id="btnAddLiveMem">添加记忆</button></div></div>' +
+    '</div></details>';
+
+  // 对话记录区
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">' +
+    (scopedCourse ? ('本学科对话 · ' + esc(_courseLabelById(scopedCourse))) : '全部学科对话记录') +
+    '</div><span class="dim">共 ' + shown.length + ' 轮</span></div>';
+  if (!shown.length) {
+    html += '<div class="dim">还没有对话记录。可以在下方直接向授课教师提问，要求讲解概念、拆解错题或给轻提示。</div>';
+  } else {
+    html += '<div class="exchange-box">';
+    shown.forEach(ex => {
+      html += '<div>' +
+        '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
+        '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
+        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span></div>' +
+        '<div class="exchange-reply">' + esc(ex.reply || '') + '</div>' +
+      '</div>';
+    });
+    html += '</div>';
+  }
+  html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
+    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路、卡点或希望教师精讲的知识点…"></textarea>' +
+    '<div class="row"><span class="hint-gray">按当前「模型配置 → 授课教师」与「教师风格」作答，并写入跨学科统一上下文。</span>' +
+    '<div class="spacer"></div><button class="btn btn-primary" id="btnSendTeacher" ' + (teacherBusy ? 'disabled' : '') + '>' +
+    (teacherBusy ? '教师思考中…' : '发送提问') + '</button></div></div></div>';
+
+  area.innerHTML = html;
+
+  $('btnSaveCtxCfg').onclick = async () => {
+    teacherError = ''; teacherStatus = '';
+    const r = await postAction({
+      type: 'ai_save_context_settings',
+      auto_compress: $('ctxAutoCompress').checked,
+      estimated_token_threshold: Number($('ctxThreshold').value || 12000),
+    });
+    if (r && r.ok) { teacherStatus = '上下文设置已保存。'; await fetchState(); }
+    else { teacherError = (r && r.error) || '保存失败'; renderMain(); }
+  };
+  $('btnManualCompress').onclick = async () => {
+    teacherError = ''; teacherStatus = '';
+    const r = await postAction({ type: 'ai_compress_context' });
+    if (r && r.ok) {
+      teacherStatus = r.compressed ? '历史摘要已更新，原始对话仍可查阅。' : '目前没有足够可压缩的历史对话。';
+      await fetchState();
+    } else { teacherError = (r && r.error) || '压缩失败'; renderMain(); }
+  };
+  $('btnAddLiveMem').onclick = async () => {
+    const val = ($('newLiveMemInput').value || '').trim();
+    if (!val) return;
+    const r = await postAction({ type: 'ai_edit_live_memory', body: val, active: true });
+    if (r && r.ok) await fetchState();
+    else { teacherError = (r && r.error) || '添加失败'; renderMain(); }
+  };
+  document.querySelectorAll('[data-del-mem]').forEach(btn => {
+    btn.onclick = async () => {
+      const r = await postAction({ type: 'ai_edit_live_memory', memory_id: Number(btn.getAttribute('data-del-mem')), active: false });
+      if (r && r.ok) await fetchState();
+    };
+  });
+  $('btnSendTeacher').onclick = async () => {
+    const prompt = ($('teacherPromptInput').value || '').trim();
+    if (!prompt || teacherBusy) return;
+    teacherBusy = true; teacherError = ''; teacherStatus = '';
+    renderMain();
+    const r = await postAction({ type: 'ai_teacher_ask', course: activeCourse, prompt });
+    if (!r || !r.ok) {
+      teacherBusy = false;
+      teacherError = (r && r.error) || '提问失败';
+      renderMain();
+      return;
+    }
+    const jid = r.job_id;
+    const finish = async (res) => {
+      teacherBusy = false;
+      if (res && res.status === 'error') teacherError = res.error || '模型调用失败';
+      await fetchState();
+    };
+    teacherJobCallbacks.set(jid, finish);
+    // 兜底轮询，防止 SSE 漏收
+    const poll = async () => {
+      if (!teacherJobCallbacks.has(jid)) return;
+      const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+      if (st && st.ok && st.status && st.status !== 'running') {
+        teacherJobCallbacks.delete(jid);
+        await finish(st);
+      } else {
+        setTimeout(poll, 1200);
+      }
+    };
+    setTimeout(poll, 1500);
+  };
+}
+
+function renderStyleView(area) {
+  const st = (state && state.teacher_style) || {};
+  let html = '<div class="card">' +
+    '<div class="card-title">授课教师风格</div>' +
+    '<div class="dim">自定义授课教师在所有学科中的措辞、语气、组织方式与详略程度。留空则恢复默认风格。</div>' +
+    (styleMsg ? '<div class="ok-banner">' + esc(styleMsg) + '</div>' : '') +
+    '<div class="dim"><strong>默认风格：</strong>' + esc(st.default || '') + '</div>' +
+    '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…">' + esc(st.custom || '') + '</textarea>' +
+    '<div class="row"><button class="btn btn-primary" id="btnSaveStyle">保存风格</button>' +
+    '<button class="btn" id="btnResetStyle">恢复默认</button></div>' +
+    '</div>';
+  area.innerHTML = html;
+  $('btnSaveStyle').onclick = async () => {
+    const r = await postAction({ type: 'ai_save_teacher_style', custom: $('teacherStyleInput').value || '' });
+    if (r && r.ok) { styleMsg = '教师风格已保存。'; await fetchState(); }
+  };
+  $('btnResetStyle').onclick = async () => {
+    const r = await postAction({ type: 'ai_save_teacher_style', custom: '' });
+    if (r && r.ok) { styleMsg = '已恢复默认教师风格。'; await fetchState(); }
+  };
+}
+
+function renderModelsView(area) {
+  const cfg = (state && state.ai_models) || { profiles: [], main: null, roles: {}, role_labels: {} };
+  const profiles = cfg.profiles || [];
+  const mainProf = profiles.find(p => p.id === cfg.main);
+  const protoLabels = {
+    openai: 'OpenAI 兼容 · Chat Completions',
+    anthropic: 'Anthropic · Messages',
+    gemini: 'Gemini · GenerateContent',
+  };
+
+  let html = '';
+  if (modelErr) html += '<div class="err-banner">' + esc(modelErr) + '</div>';
+  if (modelMsg) html += '<div class="ok-banner">' + esc(modelMsg) + '</div>';
+
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">已保存的模型配置</div>' +
+    '<button class="btn btn-primary" id="btnNewModelProfile">新建配置</button></div>';
+  if (!profiles.length) {
+    html += '<div class="dim">尚未创建课程专用模型配置（未配置时将自动回退到 OIT 全局 AI 配置）。</div>';
+  } else {
+    profiles.forEach(p => {
+      const used = (p.id === cfg.main) || Object.values(cfg.roles || {}).includes(p.id);
+      html += '<div class="row" style="padding:8px 0;border-top:1px solid var(--border)">' +
+        '<div><strong>' + esc(p.label) + (p.id === cfg.main ? '（主配置）' : '') + '</strong>' +
+        '<div class="dim">' + esc(p.model) + ' · ' + esc(protoLabels[p.protocol] || p.protocol) + ' · ' + esc(p.base_url) + '</div></div>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" data-edit-prof="' + esc(p.id) + '">编辑</button>' +
+        (!used ? '<button class="btn btn-err" data-del-prof="' + esc(p.id) + '">删除</button>' : '') +
+      '</div>';
+    });
+  }
+  html += '</div>';
+
+  if (modelEditor) {
+    const ed = modelEditor === 'new' ? { id: '', label: '', protocol: 'openai', base_url: 'https://api.openai.com/v1', model: '', has_key: false } : modelEditor;
+    html += '<div class="card"><div class="card-title">' + (modelEditor === 'new' ? '新建模型配置' : '编辑模型配置') + '</div>' +
+      '<div class="grid-2">' +
+        '<div><div class="dim">配置名称</div><input class="input" id="edProfLabel" style="width:100%" value="' + esc(ed.label || '') + '" placeholder="如 DeepSeek / Claude" /></div>' +
+        '<div><div class="dim">协议</div><select class="select" id="edProfProto" style="width:100%">' +
+          Object.keys(protoLabels).map(k => '<option value="' + k + '"' + (ed.protocol === k ? ' selected' : '') + '>' + esc(protoLabels[k]) + '</option>').join('') +
+        '</select></div>' +
+        '<div><div class="dim">服务地址 Base URL</div><input class="input" id="edProfUrl" style="width:100%" value="' + esc(ed.base_url || '') + '" /></div>' +
+        '<div><div class="dim">API Key' + (ed.has_key ? '（留空沿用同地址已保存密钥）' : '') + '</div><input class="input" id="edProfKey" type="password" style="width:100%" placeholder="sk-..." /></div>' +
+      '</div>' +
+      '<div class="row"><input class="input" id="edProfModel" style="flex:1;min-width:220px" value="' + esc(ed.model || '') + '" placeholder="模型名称，如 deepseek-chat / claude-sonnet-4-5" />' +
+      '<button class="btn" id="btnDiscoverModels">获取模型列表</button></div>' +
+      (modelDiscovered.length ? '<div class="row"><span class="dim">可选模型：</span><select class="select" id="selDiscoveredModel"><option value="">点击选择…</option>' +
+        modelDiscovered.map(m => '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('') + '</select></div>' : '') +
+      '<div class="row"><button class="btn btn-primary" id="btnSaveProf">保存配置</button>' +
+      '<button class="btn" id="btnCancelProf">取消</button></div></div>';
+  }
+
+  // 角色分配（与 OEP 完全一致）
+  const roleLabels = cfg.role_labels || { teacher: '授课教师', generator: '命题与知识索引', verifier: '独立验证', evaluator: '过程评估', compressor: '记忆压缩' };
+  const optsHtml = profiles.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
+  html += '<div class="card"><div class="card-title">模型角色分配</div>' +
+    '<div class="grid-2">' +
+      '<div><div class="dim">主配置</div><select class="select" id="assignMain" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
+      '<option value="">未设置主配置</option>' +
+      profiles.map(p => '<option value="' + esc(p.id) + '"' + (cfg.main === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') +
+      '</select></div>';
+  Object.keys(roleLabels).forEach(rk => {
+    const cur = (cfg.roles || {})[rk] || '';
+    html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
+      '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
+      '<option value="">' + (mainProf ? ('跟随主配置（' + esc(mainProf.label) + '）') : '跟随主配置（待设置）') + '</option>' +
+      profiles.map(p => '<option value="' + esc(p.id) + '"' + (cur === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') +
+      '</select></div>';
+  });
+  html += '</div></div>';
+  area.innerHTML = html;
+
+  $('btnNewModelProfile').onclick = () => { modelEditor = 'new'; modelDiscovered = []; modelErr = ''; modelMsg = ''; renderMain(); };
+  document.querySelectorAll('[data-edit-prof]').forEach(b => {
+    b.onclick = () => {
+      const pid = b.getAttribute('data-edit-prof');
+      modelEditor = profiles.find(x => x.id === pid) || null;
+      modelDiscovered = []; modelErr = ''; modelMsg = '';
+      renderMain();
+    };
+  });
+  document.querySelectorAll('[data-del-prof]').forEach(b => {
+    b.onclick = async () => {
+      const r = await postAction({ type: 'ai_delete_profile', profile_id: b.getAttribute('data-del-prof') });
+      if (r && r.ok) { modelMsg = '配置已删除。'; modelErr = ''; await fetchState(); }
+      else { modelErr = (r && r.error) || '删除失败'; renderMain(); }
+    };
+  });
+  if ($('btnCancelProf')) $('btnCancelProf').onclick = () => { modelEditor = null; renderMain(); };
+  if ($('btnDiscoverModels')) {
+    $('btnDiscoverModels').onclick = async () => {
+      modelErr = ''; modelMsg = '';
+      const r = await postAction({
+        type: 'ai_discover_models',
+        base_url: $('edProfUrl').value,
+        protocol: $('edProfProto').value,
+        api_key: $('edProfKey').value,
+        profile_id: (modelEditor && modelEditor !== 'new') ? modelEditor.id : '',
+      });
+      if (r && r.ok) { modelDiscovered = r.models || []; modelMsg = '获取到 ' + modelDiscovered.length + ' 个模型。'; renderMain(); }
+      else { modelErr = (r && r.error) || '获取模型列表失败'; renderMain(); }
+    };
+  }
+  if ($('selDiscoveredModel')) {
+    $('selDiscoveredModel').onchange = () => {
+      if ($('selDiscoveredModel').value) $('edProfModel').value = $('selDiscoveredModel').value;
+    };
+  }
+  if ($('btnSaveProf')) {
+    $('btnSaveProf').onclick = async () => {
+      modelErr = ''; modelMsg = '';
+      const r = await postAction({
+        type: 'ai_save_profile',
+        profile_id: (modelEditor && modelEditor !== 'new') ? modelEditor.id : null,
+        label: $('edProfLabel').value,
+        protocol: $('edProfProto').value,
+        base_url: $('edProfUrl').value,
+        model: $('edProfModel').value,
+        api_key: $('edProfKey').value,
+      });
+      if (r && r.ok) { modelEditor = null; modelMsg = '模型配置已保存。'; await fetchState(); }
+      else { modelErr = (r && r.error) || '保存失败'; renderMain(); }
+    };
+  }
+  if ($('assignMain')) {
+    $('assignMain').onchange = async () => {
+      const r = await postAction({ type: 'ai_assign_role', role: 'main', profile_id: $('assignMain').value || null });
+      if (r && r.ok) { modelMsg = '主配置已更新。'; await fetchState(); }
+    };
+  }
+  document.querySelectorAll('[data-assign-role]').forEach(sel => {
+    sel.onchange = async () => {
+      const r = await postAction({ type: 'ai_assign_role', role: sel.getAttribute('data-assign-role'), profile_id: sel.value || null });
+      if (r && r.ok) { modelMsg = '角色分配已保存。'; await fetchState(); }
+    };
+  });
+}
+
+function renderModulesView(area) {
+  const oep = (state && state.oep) || {};
+  const catalog = (state && state.courses_catalog) || [];
+  let html = '<div class="card">' +
+    '<div class="card-hdr"><div class="card-title">OEP 可选衍生模块（Obliphur\'s Educational Platform）</div>' +
+    '<span class="badge ' + (oep.enabled ? 'badge-pass' : '') + '">' + (oep.enabled ? '已启用' : '未启用') + '</span></div>' +
+    '<div class="dim">启用后，OEP（高考数学 M01–M18）将作为可选衍生模块出现在左侧「课程目录」中，可在 OIT 课程页直接连接或启动本地 OEP 服务。</div>' +
+    (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
+    '<div class="grid-2">' +
+      '<div><div class="dim">本地 OEP 目录</div><input class="input" id="oepRootInput" style="width:100%" value="' + esc(oep.root_path || 'E:\\OEP') + '" /></div>' +
+      '<div><div class="dim">OEP 服务地址</div><input class="input" id="oepUrlInput" style="width:100%" value="' + esc(oep.base_url || 'http://127.0.0.1:8000') + '" /></div>' +
+    '</div>' +
+    '<div class="row">' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="oepEnableChk" ' + (oep.enabled ? 'checked' : '') + ' /> 在课程目录中启用 OEP 衍生模块</label>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn" id="btnOepProbe">检测连接</button>' +
+      '<button class="btn btn-primary" id="btnOepSave">保存模块配置</button>' +
+    '</div>' +
+    '<div class="hint-gray">本地安装状态：' + (oep.installed ? ('已检测到启动器 ' + esc(oep.launcher_path || '')) : '未在指定目录检测到 Start OEP.cmd') + '</div>' +
+  '</div>';
+
+  html += '<div class="card"><div class="card-title">已注册课程与扩展槽位</div>' +
+    '<div class="dim">课程页通过 <code>course/course_registry.py</code> 的注册表动态渲染左侧目录与路由，未来新增科目只需注册 <code>CourseDescriptor</code> 即可自动接入统一排版与授课教师上下文。</div>';
+  catalog.forEach(c => {
+    html += '<div class="row" style="padding:8px 0;border-top:1px solid var(--border)">' +
+      '<span class="badge">' + esc(c.short_label || c.id) + '</span>' +
+      '<strong>' + esc(c.name) + '</strong>' +
+      '<span class="dim">' + esc(c.description || '') + '</span>' +
+      '<div class="spacer"></div>' +
+      '<span class="badge ' + (c.enabled ? 'badge-pass' : '') + '">' + (c.enabled ? '已挂载' : '可选未启用') + '</span>' +
+    '</div>';
+  });
+  html += '</div>';
+  area.innerHTML = html;
+
+  $('btnOepSave').onclick = async () => {
+    const r = await postAction({
+      type: 'oep_configure',
+      enabled: $('oepEnableChk').checked,
+      root_path: $('oepRootInput').value,
+      base_url: $('oepUrlInput').value,
+    });
+    if (r && r.ok) { oepStatusMsg = 'OEP 衍生模块配置已保存。'; await fetchState(); }
+  };
+  $('btnOepProbe').onclick = async () => {
+    const r = await postAction({ type: 'oep_status', probe: true });
+    if (r && r.ok && r.oep) {
+      oepStatusMsg = r.oep.running ? ('已连接到 OEP 服务：' + r.oep.base_url) : ('未检测到运行中的 OEP 服务（' + (r.oep.message || '请先启动') + '）');
+      state.oep = r.oep;
+      renderMain();
+    }
+  };
+}
+
+function renderOEPModuleView(area) {
+  const oep = (state && state.oep) || {};
+  let html = '<div class="card">' +
+    '<div class="card-hdr"><div class="card-title">OEP · 高考数学（可选衍生模块）</div>' +
+    '<div class="row">' +
+      '<button class="btn" id="btnOepRefresh">检测连接</button>' +
+      '<button class="btn btn-primary" id="btnOepLaunch">启动本地 OEP</button>' +
+      '<button class="btn" id="btnOepCfg">模块设置</button>' +
+    '</div></div>' +
+    '<div class="dim">服务地址：' + esc(oep.base_url || 'http://127.0.0.1:8000') + ' · 本地目录：' + esc(oep.root_path || 'E:\\OEP') + '</div>' +
+    (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
+  '</div>';
+
+  if (oep.running) {
+    html += '<iframe class="oep-frame" src="' + esc(oep.base_url) + '" title="OEP 衍生模块"></iframe>';
+  } else {
+    html += '<div class="card"><div class="card-title">等待连接 OEP 本地服务</div>' +
+      '<div class="dim">点击上方「启动本地 OEP」运行 <code>Start OEP.cmd</code>，或在本地启动 OEP 后点击「检测连接」，即可在此处直接内嵌使用。</div></div>';
+  }
+  area.innerHTML = html;
+
+  $('btnOepRefresh').onclick = async () => {
+    const r = await postAction({ type: 'oep_status', probe: true });
+    if (r && r.ok && r.oep) {
+      state.oep = r.oep;
+      oepStatusMsg = r.oep.running ? '已连接到 OEP 服务。' : (r.oep.message || '尚未检测到运行中的 OEP 服务。');
+      renderMain();
+    }
+  };
+  $('btnOepLaunch').onclick = async () => {
+    const r = await postAction({ type: 'oep_launch' });
+    if (r && r.ok) { oepStatusMsg = '已触发本地 OEP 启动，稍等数秒后点击「检测连接」。'; renderMain(); }
+    else { oepStatusMsg = (r && r.error) || '启动失败'; renderMain(); }
+  };
+  $('btnOepCfg').onclick = () => { currentView = 'modules'; renderTopMidi(); renderMain(); };
+}
+
+function renderCustomCourseView(area, cid) {
+  const desc = ((state && state.courses_catalog) || []).find(x => x.id === cid) || { name: cid, description: '' };
+  area.innerHTML = '<div class="card"><div class="card-title">' + esc(desc.name) + '</div>' +
+    '<div class="dim">' + esc(desc.description || '该科目通过课程注册表挂载，可直接切换至「教师对话」使用统一授课教师。') + '</div></div>';
+}
+
+document.querySelectorAll('.sidebar .nav-item[data-view]').forEach(btn => {
+  btn.onclick = () => {
+    workspace = null;
+    stopPerfTimers();
+    currentView = btn.getAttribute('data-view');
+    renderTopMidi();
+    renderMain();
+  };
+});
+
 document.querySelectorAll('#subjSwitch .subj-btn').forEach(btn => {
   btn.onclick = async () => {
     const cid = btn.getAttribute('data-course');
@@ -3487,6 +4062,16 @@ function connectSSE() {
       const cb = d.job_id && engJobCallbacks.get(d.job_id);
       if (cb) {
         engJobCallbacks.delete(d.job_id);
+        cb(d);
+      }
+    } catch (_) {}
+  });
+  es.addEventListener('teacher_job', (ev) => {
+    try {
+      const d = JSON.parse(ev.data || '{}');
+      const cb = d.job_id && teacherJobCallbacks.get(d.job_id);
+      if (cb) {
+        teacherJobCallbacks.delete(d.job_id);
         cb(d);
       }
     } catch (_) {}

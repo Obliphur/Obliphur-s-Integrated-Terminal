@@ -18,6 +18,8 @@ import music_piano_samples
 from config import COLORS
 from course import (
     ALL_UNITS,
+    CourseAIStore,
+    CourseDescriptor,
     DIM_LABELS,
     ENG_DIM_LABELS,
     ENG_EXAMS,
@@ -30,6 +32,7 @@ from course import (
     LIT_STAGES,
     LIT_UNITS,
     MUSIC_STAGES,
+    OEPBridge,
     STAGE_EXAMS,
     format_english_inspection_prompt,
     format_inspection_prompt,
@@ -46,6 +49,7 @@ from course import (
     generate_placement_test,
     generate_sight_reading,
     generate_stage_exam,
+    get_course_registry,
     get_course_store,
     get_eng_unit_meta,
     get_lit_unit_meta,
@@ -81,6 +85,11 @@ class CoursePage(tk.Frame):
         self.show_page = show_page
         self.coread_getter = coread_getter
         self.store = get_course_store(self.data_dir)
+        self.registry = get_course_registry()
+        self.ai_store = CourseAIStore(self.data_dir)
+        self.oep_bridge = OEPBridge(self.data_dir)
+        self._teacher_jobs_lock = threading.Lock()
+        self._teacher_jobs: dict[str, dict] = {}
 
         self._destroyed = False
         self._visible = False
@@ -423,7 +432,11 @@ class CoursePage(tk.Frame):
             pass
         return None
 
-    def _ai_profile(self) -> dict | None:
+    def _ai_profile(self, role: str = "evaluator") -> dict | None:
+        # 优先使用课程内 OEP 风格统一模型配置
+        course_prof = self.ai_store.resolve_role_profile(role)
+        if course_prof:
+            return course_prof
         if self.comm is None:
             return None
         try:
@@ -449,18 +462,25 @@ class CoursePage(tk.Frame):
         snap = self.store.snapshot()
         lit_snap = snap.get("literature") or self.store.literature_snapshot()
         eng_snap = snap.get("english") or self.store.english_snapshot()
+        oep_st = self.oep_bridge.status(probe=False)
+        enabled_opt = {"oep"} if oep_st.get("enabled") else set()
         return {
             "theme": {
-                "bg": COLORS.get("bg", "#0f131b"),
-                "bg_card": COLORS.get("bg_card", "#171c28"),
-                "border": COLORS.get("border", "#2a3346"),
-                "text": COLORS.get("text", "#e6edf7"),
-                "text_dim": COLORS.get("text_dim", "#8b97ad"),
-                "accent": COLORS.get("accent", "#67d5f7"),
-                "accent_fill": COLORS.get("accent_fill", "#2563eb"),
-                "on_accent_fill": COLORS.get("on_accent_fill", "#ffffff"),
+                "bg": COLORS.get("bg", "#f5f4ed"),
+                "bg_card": COLORS.get("bg_card", "#fffef9"),
+                "border": COLORS.get("border", "#d8ded0"),
+                "text": COLORS.get("text", "#1f302b"),
+                "text_dim": COLORS.get("text_dim", "#526459"),
+                "accent": COLORS.get("accent", "#365344"),
+                "accent_fill": COLORS.get("accent_fill", "#243d33"),
+                "on_accent_fill": COLORS.get("on_accent_fill", "#fffdf3"),
             },
             "active_course": snap.get("active_course", "music"),
+            "courses_catalog": self.registry.list_dicts(enabled_optional=enabled_opt),
+            "oep": oep_st,
+            "ai_models": self.ai_store.public_model_config(),
+            "teacher_style": self.ai_store.get_teacher_style(),
+            "ai_context": self.ai_store.context_snapshot(),
             "stages": MUSIC_STAGES,
             "units": ALL_UNITS,
             "exams": STAGE_EXAMS,
@@ -1168,5 +1188,146 @@ class CoursePage(tk.Frame):
                 except Exception as exc:
                     send_err = str(exc)
             return {"ok": True, "report": rep, "comm_error": send_err}
+
+        # ---- OEP 可选衍生模块 & 统一 AI 配置 / 授课教师 / 上下文 ----
+
+        if atype == "oep_status":
+            return {"ok": True, "oep": self.oep_bridge.status(probe=bool(body.get("probe", True)))}
+
+        if atype == "oep_configure":
+            st = self.oep_bridge.configure(
+                enabled=body.get("enabled") if "enabled" in body else None,
+                root_path=body.get("root_path") if "root_path" in body else None,
+                base_url=body.get("base_url") if "base_url" in body else None,
+            )
+            return {"ok": True, "oep": st}
+
+        if atype == "oep_launch":
+            try:
+                st = self.oep_bridge.launch_local()
+                return {"ok": True, "oep": st}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_save_profile":
+            try:
+                cfg = self.ai_store.save_profile(
+                    label=str(body.get("label") or ""),
+                    protocol=str(body.get("protocol") or "openai"),
+                    base_url=str(body.get("base_url") or ""),
+                    model=str(body.get("model") or ""),
+                    api_key=str(body.get("api_key") or ""),
+                    profile_id=body.get("profile_id"),
+                )
+                return {"ok": True, "ai_models": cfg}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_delete_profile":
+            try:
+                cfg = self.ai_store.delete_profile(str(body.get("profile_id") or ""))
+                return {"ok": True, "ai_models": cfg}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_assign_role":
+            try:
+                cfg = self.ai_store.assign_role(str(body.get("role") or ""), body.get("profile_id"))
+                return {"ok": True, "ai_models": cfg}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_discover_models":
+            try:
+                models = self.ai_store.discover_models(
+                    base_url=str(body.get("base_url") or ""),
+                    protocol=str(body.get("protocol") or "openai"),
+                    api_key=str(body.get("api_key") or ""),
+                    profile_id=str(body.get("profile_id") or ""),
+                )
+                return {"ok": True, "models": models}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_save_teacher_style":
+            st = self.ai_store.save_teacher_style(str(body.get("custom") or ""))
+            return {"ok": True, "teacher_style": st}
+
+        if atype == "ai_save_context_settings":
+            try:
+                ctx = self.ai_store.save_context_settings(
+                    auto_compress=bool(body.get("auto_compress", False)),
+                    estimated_token_threshold=body.get("estimated_token_threshold"),
+                )
+                return {"ok": True, "ai_context": ctx}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_edit_live_memory":
+            try:
+                mems = self.ai_store.upsert_live_memory(
+                    body=str(body.get("body") or ""),
+                    memory_id=body.get("memory_id"),
+                    active=bool(body.get("active", True)),
+                )
+                return {"ok": True, "live_memories": mems, "ai_context": self.ai_store.context_snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_compress_context":
+            try:
+                res = self.ai_store.compress_context(fallback_profile=self._ai_profile("compressor"))
+                return {"ok": True, **res}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_teacher_ask":
+            course = str(body.get("course") or self.store.snapshot().get("active_course") or "music")
+            desc = self.registry.get(course)
+            course_label = desc.name if desc else course
+            prompt = str(body.get("prompt") or "").strip()
+            unit = str(body.get("unit") or "")
+            unit_info = str(body.get("unit_info") or "")
+            req_id = str(body.get("request_id") or uuid.uuid4().hex)
+            if not prompt:
+                return {"ok": False, "error": "请输入提问内容。"}
+            fallback = self._ai_profile("teacher")
+            job_id = f"tjob_{uuid.uuid4().hex[:10]}"
+            with self._teacher_jobs_lock:
+                self._teacher_jobs[job_id] = {"status": "running"}
+
+            def _run_teacher():
+                try:
+                    res = self.ai_store.ask_teacher(
+                        course=course,
+                        course_label=course_label,
+                        prompt=prompt,
+                        unit=unit,
+                        unit_info=unit_info,
+                        request_id=req_id,
+                        fallback_profile=fallback,
+                    )
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "done", **res}
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "done", **res})
+                except Exception as exc:
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "error", "error": str(exc)}
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "error", "error": str(exc)})
+
+            threading.Thread(target=_run_teacher, daemon=True, name="OIT-course-teacher").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "ai_teacher_job_status":
+            jid = str(body.get("job_id") or "")
+            with self._teacher_jobs_lock:
+                job = self._teacher_jobs.get(jid)
+            if not job:
+                return {"ok": False, "error": "job_not_found"}
+            return {"ok": True, **job}
 
         return {"ok": False, "error": f"unknown_action:{atype}"}

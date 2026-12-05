@@ -1,0 +1,669 @@
+# -*- coding: utf-8 -*-
+"""OEP 风格统一课程 AI 配置、授课教师风格与跨学科统一上下文引擎。"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime
+from typing import Any
+
+
+AI_PROTOCOLS = ("openai", "anthropic", "gemini")
+AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
+AI_ROLE_LABELS = {
+    "teacher": "授课教师",
+    "generator": "命题与知识索引",
+    "verifier": "独立验证",
+    "evaluator": "过程评估",
+    "compressor": "记忆压缩",
+}
+
+DEFAULT_TEACHER_STYLE = (
+    "清晰、克制、重证据。优先指出关键概念与触发点，区分事实与推断，"
+    "在学生卡住时先给轻提示，再视需要展开完整讲解。"
+)
+
+RECENT_EXCHANGES = 8
+MAX_LIVE_MEMORIES = 15
+MAX_LIVE_MEMORY_CHARS = 2000
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _api_root(base_url: str, protocol: str) -> str:
+    raw = str(base_url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(raw)
+    path = parsed.path.rstrip("/")
+    if protocol == "gemini":
+        return raw if path.endswith(("/v1", "/v1beta")) else f"{raw}/v1beta"
+    if protocol == "anthropic":
+        return raw if path.endswith("/v1") else f"{raw}/v1"
+    if not path and parsed.hostname != "api.deepseek.com":
+        return f"{raw}/v1"
+    return raw
+
+
+def _request_headers(protocol: str, api_key: str) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if protocol == "anthropic":
+        headers["x-api-key"] = api_key
+        headers["anthropic-version"] = "2023-06-01"
+    elif protocol == "gemini":
+        headers["x-goog-api-key"] = api_key
+    else:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def _http_json(url: str, headers: dict[str, str], payload: dict | None = None, timeout: float = 60.0) -> dict:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+        except Exception:
+            pass
+        raise RuntimeError(f"模型服务返回 HTTP {exc.code}{('：' + detail) if detail else ''}") from None
+    except Exception as exc:
+        raise RuntimeError(f"模型请求失败：{exc}") from None
+
+
+def list_provider_models(base_url: str, api_key: str, protocol: str = "openai") -> list[str]:
+    proto = protocol if protocol in AI_PROTOCOLS else "openai"
+    if not str(base_url or "").strip() or not str(api_key or "").strip():
+        raise ValueError("请填写服务地址和 API Key。")
+    root = _api_root(base_url, proto)
+    headers = _request_headers(proto, api_key.strip())
+    data = _http_json(f"{root}/models", headers=headers, payload=None, timeout=18.0)
+    models: set[str] = set()
+    if proto == "gemini":
+        for row in data.get("models") or []:
+            if isinstance(row, dict) and row.get("name"):
+                methods = row.get("supportedGenerationMethods") or ["generateContent"]
+                if "generateContent" in methods:
+                    models.add(str(row["name"]).removeprefix("models/"))
+    else:
+        for row in data.get("data") or []:
+            if isinstance(row, dict) and row.get("id"):
+                models.add(str(row["id"]))
+    return sorted(m for m in models if m and m != api_key)
+
+
+def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, str]], *, json_output: bool = False) -> str:
+    proto = str(profile.get("protocol") or "openai")
+    if proto not in AI_PROTOCOLS:
+        proto = "openai"
+    base_url = str(profile.get("base_url") or "").strip()
+    api_key = str(profile.get("api_key") or "").strip()
+    model_name = str(profile.get("model") or "").strip()
+    if not base_url or not api_key or not model_name:
+        raise RuntimeError("模型配置不完整，请先在「模型配置」中设置服务地址、模型名与 API Key。")
+
+    root = _api_root(base_url, proto)
+    headers = _request_headers(proto, api_key)
+
+    if proto == "anthropic":
+        anth_msgs = [
+            {"role": "assistant" if m.get("role") == "assistant" else "user", "content": str(m.get("content") or "")}
+            for m in messages
+        ]
+        payload: dict[str, Any] = {
+            "model": model_name,
+            "max_tokens": 2048,
+            "system": system,
+            "messages": anth_msgs,
+        }
+        data = _http_json(f"{root}/messages", headers=headers, payload=payload)
+        parts = [
+            str(block.get("text") or "")
+            for block in (data.get("content") or [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        text = "\n".join(p for p in parts if p).strip()
+        if not text:
+            raise RuntimeError("Anthropic 模型未返回文本。")
+        return text
+
+    if proto == "gemini":
+        contents = [
+            {
+                "role": "model" if m.get("role") == "assistant" else "user",
+                "parts": [{"text": str(m.get("content") or "")}],
+            }
+            for m in messages
+        ]
+        payload = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": contents,
+        }
+        if json_output:
+            payload["generationConfig"] = {"responseMimeType": "application/json"}
+        url = f"{root}/models/{urllib.parse.quote(model_name, safe='')}:generateContent"
+        data = _http_json(url, headers=headers, payload=payload)
+        cands = data.get("candidates") or []
+        parts = []
+        if cands and isinstance(cands[0], dict):
+            content = cands[0].get("content") or {}
+            for p in content.get("parts") or []:
+                if isinstance(p, dict) and p.get("text"):
+                    parts.append(str(p["text"]))
+        text = "\n".join(parts).strip()
+        if not text:
+            raise RuntimeError("Gemini 模型未返回文本。")
+        return text
+
+    # OpenAI 兼容
+    oai_msgs = [{"role": "system", "content": system}]
+    for m in messages:
+        oai_msgs.append({
+            "role": "assistant" if m.get("role") == "assistant" else "user",
+            "content": str(m.get("content") or ""),
+        })
+    payload = {"model": model_name, "messages": oai_msgs}
+    if json_output:
+        payload["response_format"] = {"type": "json_object"}
+    data = _http_json(f"{root}/chat/completions", headers=headers, payload=payload)
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        raise RuntimeError("模型未返回有效回复。")
+    msg = choices[0].get("message") or {}
+    text = str(msg.get("content") or "").strip()
+    if not text:
+        raise RuntimeError("模型返回为空。")
+    return text
+
+
+def _default_ai_state() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "models": {
+            "profiles": [],
+            "main": None,
+            "roles": {r: None for r in AI_ROLES},
+        },
+        "teacher_style": {
+            "custom": "",
+            "updated_at": "",
+        },
+        "context": {
+            "auto_compress": False,
+            "estimated_token_threshold": 12000,
+            "summary": "",
+            "summary_through_id": 0,
+            "summary_updated_at": "",
+            "live_memories": [],
+            "next_exchange_id": 1,
+            "next_memory_id": 1,
+            "exchanges": [],
+        },
+    }
+
+
+def _estimate_tokens(text: str) -> int:
+    s = str(text or "")
+    if not s:
+        return 0
+    return max(1, int(len(s) / 2.2))
+
+
+class CourseAIStore:
+    """持久化 OEP 风格课程 AI 配置、授课教师风格与跨学科统一上下文。"""
+
+    def __init__(self, data_dir: str):
+        self.data_dir = str(data_dir)
+        self.course_dir = os.path.join(self.data_dir, "course")
+        self.path = os.path.join(self.course_dir, "course_ai_state.json")
+        self._lock = threading.RLock()
+        self._state = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        if not os.path.isfile(self.path):
+            return _default_ai_state()
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if not isinstance(raw, dict):
+                return _default_ai_state()
+            return self._normalize(raw)
+        except Exception:
+            return _default_ai_state()
+
+    @staticmethod
+    def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
+        st = _default_ai_state()
+        models = raw.get("models")
+        if isinstance(models, dict):
+            profiles = []
+            for p in models.get("profiles") or []:
+                if not isinstance(p, dict) or not p.get("id"):
+                    continue
+                proto = str(p.get("protocol") or "openai")
+                profiles.append({
+                    "id": str(p["id"]),
+                    "label": str(p.get("label") or "未命名配置")[:60],
+                    "protocol": proto if proto in AI_PROTOCOLS else "openai",
+                    "base_url": str(p.get("base_url") or "").strip(),
+                    "model": str(p.get("model") or "").strip(),
+                    "api_key": str(p.get("api_key") or "").strip(),
+                    "updated_at": str(p.get("updated_at") or ""),
+                })
+            valid_ids = {p["id"] for p in profiles}
+            st["models"]["profiles"] = profiles
+            main_id = models.get("main")
+            st["models"]["main"] = main_id if main_id in valid_ids else (profiles[0]["id"] if profiles else None)
+            roles_raw = models.get("roles") or {}
+            for r in AI_ROLES:
+                rid = roles_raw.get(r)
+                st["models"]["roles"][r] = rid if rid in valid_ids else None
+
+        ts = raw.get("teacher_style")
+        if isinstance(ts, dict):
+            st["teacher_style"]["custom"] = str(ts.get("custom") or "")[:2000]
+            st["teacher_style"]["updated_at"] = str(ts.get("updated_at") or "")
+
+        ctx = raw.get("context")
+        if isinstance(ctx, dict):
+            st["context"]["auto_compress"] = bool(ctx.get("auto_compress", False))
+            thr = ctx.get("estimated_token_threshold")
+            st["context"]["estimated_token_threshold"] = int(thr) if isinstance(thr, int) and thr > 0 else 12000
+            st["context"]["summary"] = str(ctx.get("summary") or "")
+            st["context"]["summary_through_id"] = int(ctx.get("summary_through_id") or 0)
+            st["context"]["summary_updated_at"] = str(ctx.get("summary_updated_at") or "")
+            mems = []
+            max_mid = 0
+            for m in ctx.get("live_memories") or []:
+                if isinstance(m, dict) and str(m.get("body") or "").strip():
+                    mid = int(m.get("id") or (max_mid + 1))
+                    max_mid = max(max_mid, mid)
+                    mems.append({"id": mid, "body": str(m["body"]).strip()[:360]})
+            st["context"]["live_memories"] = mems[:MAX_LIVE_MEMORIES]
+            st["context"]["next_memory_id"] = max(int(ctx.get("next_memory_id") or 1), max_mid + 1)
+
+            exs = []
+            max_eid = 0
+            for e in ctx.get("exchanges") or []:
+                if isinstance(e, dict) and str(e.get("prompt") or "").strip():
+                    eid = int(e.get("id") or (max_eid + 1))
+                    max_eid = max(max_eid, eid)
+                    exs.append({
+                        "id": eid,
+                        "request_id": str(e.get("request_id") or uuid.uuid4().hex),
+                        "course": str(e.get("course") or "music"),
+                        "unit": str(e.get("unit") or ""),
+                        "prompt": str(e.get("prompt") or ""),
+                        "reply": str(e.get("reply") or ""),
+                        "model": str(e.get("model") or ""),
+                        "created_at": str(e.get("created_at") or _now_iso()),
+                    })
+            st["context"]["exchanges"] = exs[-400:]
+            st["context"]["next_exchange_id"] = max(int(ctx.get("next_exchange_id") or 1), max_eid + 1)
+        return st
+
+    def _save(self):
+        os.makedirs(self.course_dir, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self._state, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    # ---- 模型配置（脱敏导出，密钥不泄露给前端） ----
+
+    def public_model_config(self) -> dict[str, Any]:
+        with self._lock:
+            models = self._state["models"]
+            pub_profiles = []
+            for p in models["profiles"]:
+                pub_profiles.append({
+                    "id": p["id"],
+                    "label": p["label"],
+                    "protocol": p["protocol"],
+                    "base_url": p["base_url"],
+                    "model": p["model"],
+                    "has_key": bool(p.get("api_key")),
+                    "updated_at": p.get("updated_at") or "",
+                })
+            return {
+                "profiles": pub_profiles,
+                "main": models["main"],
+                "roles": copy.deepcopy(models["roles"]),
+                "role_labels": dict(AI_ROLE_LABELS),
+            }
+
+    def save_profile(
+        self,
+        *,
+        label: str,
+        protocol: str,
+        base_url: str,
+        model: str,
+        api_key: str = "",
+        profile_id: str | None = None,
+    ) -> dict[str, Any]:
+        lbl = str(label or "").strip()
+        proto = str(protocol or "openai").strip()
+        url = str(base_url or "").strip()
+        mdl = str(model or "").strip()
+        key = str(api_key or "").strip()
+        if not lbl:
+            raise ValueError("请填写配置名称。")
+        if proto not in AI_PROTOCOLS:
+            raise ValueError("不支持的模型协议。")
+        if not url:
+            raise ValueError("请填写服务地址。")
+        if not mdl:
+            raise ValueError("请填写模型名。")
+
+        with self._lock:
+            profiles = self._state["models"]["profiles"]
+            existing = next((p for p in profiles if profile_id and p["id"] == profile_id), None)
+            if existing is not None:
+                same_ep = (
+                    existing["protocol"] == proto
+                    and existing["base_url"].rstrip("/") == url.rstrip("/")
+                )
+                final_key = key or (existing["api_key"] if same_ep else "")
+                if not final_key:
+                    raise ValueError("更换服务地址或协议时请重新填写 API Key。")
+                existing.update({
+                    "label": lbl[:60],
+                    "protocol": proto,
+                    "base_url": url,
+                    "model": mdl,
+                    "api_key": final_key,
+                    "updated_at": _now_iso(),
+                })
+            else:
+                if not key:
+                    raise ValueError("新建配置时请填写 API Key。")
+                pid = uuid.uuid4().hex[:10]
+                profiles.append({
+                    "id": pid,
+                    "label": lbl[:60],
+                    "protocol": proto,
+                    "base_url": url,
+                    "model": mdl,
+                    "api_key": key,
+                    "updated_at": _now_iso(),
+                })
+                if not self._state["models"]["main"]:
+                    self._state["models"]["main"] = pid
+            self._save()
+            return self.public_model_config()
+
+    def delete_profile(self, profile_id: str) -> dict[str, Any]:
+        pid = str(profile_id or "").strip()
+        with self._lock:
+            models = self._state["models"]
+            if models["main"] == pid or pid in models["roles"].values():
+                raise ValueError("该配置正在被主配置或角色使用，请先解除分配。")
+            before = len(models["profiles"])
+            models["profiles"] = [p for p in models["profiles"] if p["id"] != pid]
+            if len(models["profiles"]) == before:
+                raise ValueError("找不到要删除的配置。")
+            self._save()
+            return self.public_model_config()
+
+    def assign_role(self, role: str, profile_id: str | None) -> dict[str, Any]:
+        pid = str(profile_id or "").strip() or None
+        with self._lock:
+            models = self._state["models"]
+            valid_ids = {p["id"] for p in models["profiles"]}
+            if pid is not None and pid not in valid_ids:
+                raise ValueError("指定的模型配置不存在。")
+            if role == "main":
+                models["main"] = pid
+            elif role in AI_ROLES:
+                models["roles"][role] = pid
+            else:
+                raise ValueError(f"未知模型角色：{role}")
+            self._save()
+            return self.public_model_config()
+
+    def resolve_role_profile(self, role: str = "teacher", fallback: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            models = self._state["models"]
+            pid = models["roles"].get(role) or models["main"]
+            if pid:
+                for p in models["profiles"]:
+                    if p["id"] == pid and p.get("api_key"):
+                        return copy.deepcopy(p)
+        if isinstance(fallback, dict) and (fallback.get("api_key") or fallback.get("base_url")):
+            return copy.deepcopy(fallback)
+        return None
+
+    def discover_models(self, *, base_url: str, protocol: str, api_key: str = "", profile_id: str = "") -> list[str]:
+        key = str(api_key or "").strip()
+        if not key and profile_id:
+            with self._lock:
+                prof = next((p for p in self._state["models"]["profiles"] if p["id"] == profile_id), None)
+                if prof and prof["protocol"] == protocol and prof["base_url"].rstrip("/") == base_url.strip().rstrip("/"):
+                    key = prof.get("api_key") or ""
+        return list_provider_models(base_url, key, protocol)
+
+    # ---- 授课教师风格 ----
+
+    def get_teacher_style(self) -> dict[str, Any]:
+        with self._lock:
+            ts = self._state["teacher_style"]
+            return {
+                "custom": ts["custom"],
+                "default": DEFAULT_TEACHER_STYLE,
+                "effective": ts["custom"].strip() or DEFAULT_TEACHER_STYLE,
+                "updated_at": ts["updated_at"],
+            }
+
+    def save_teacher_style(self, custom: str) -> dict[str, Any]:
+        with self._lock:
+            self._state["teacher_style"]["custom"] = str(custom or "").strip()[:2000]
+            self._state["teacher_style"]["updated_at"] = _now_iso()
+            self._save()
+            return self.get_teacher_style()
+
+    # ---- 跨学科统一上下文与实时记忆 ----
+
+    def context_snapshot(self, course: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            ctx = self._state["context"]
+            all_ex = ctx["exchanges"]
+            filtered = [e for e in all_ex if not course or e.get("course") == course]
+            est_tokens = _estimate_tokens(ctx["summary"]) + sum(
+                _estimate_tokens(e.get("prompt", "")) + _estimate_tokens(e.get("reply", ""))
+                for e in all_ex
+                if e.get("id", 0) > ctx["summary_through_id"]
+            )
+            return {
+                "auto_compress": ctx["auto_compress"],
+                "estimated_token_threshold": ctx["estimated_token_threshold"],
+                "estimated_tokens": est_tokens,
+                "summary": ctx["summary"],
+                "summary_through_id": ctx["summary_through_id"],
+                "summary_updated_at": ctx["summary_updated_at"],
+                "live_memories": copy.deepcopy(ctx["live_memories"]),
+                "exchanges": copy.deepcopy(filtered[-80:]),
+                "total_exchanges": len(all_ex),
+            }
+
+    def save_context_settings(self, *, auto_compress: bool, estimated_token_threshold: int | None) -> dict[str, Any]:
+        thr = int(estimated_token_threshold) if estimated_token_threshold else 12000
+        if thr < 500 or thr > 2_000_000:
+            raise ValueError("压缩阈值应在 500 到 2000000 之间。")
+        with self._lock:
+            ctx = self._state["context"]
+            ctx["auto_compress"] = bool(auto_compress)
+            ctx["estimated_token_threshold"] = thr
+            self._save()
+            return self.context_snapshot()
+
+    def upsert_live_memory(self, body: str, memory_id: int | None = None, active: bool = True) -> list[dict[str, Any]]:
+        text = str(body or "").strip()[:360]
+        with self._lock:
+            ctx = self._state["context"]
+            mems = ctx["live_memories"]
+            if not active:
+                if memory_id is None:
+                    raise ValueError("删除记忆时需提供条目 ID。")
+                ctx["live_memories"] = [m for m in mems if m["id"] != int(memory_id)]
+                self._save()
+                return copy.deepcopy(ctx["live_memories"])
+            if not text:
+                raise ValueError("请输入实时记忆内容。")
+            other = [m for m in mems if memory_id is None or m["id"] != int(memory_id)]
+            if len(other) >= MAX_LIVE_MEMORIES or sum(len(m["body"]) for m in other) + len(text) > MAX_LIVE_MEMORY_CHARS:
+                raise ValueError("实时记忆已达到容量上限。")
+            if memory_id is not None:
+                found = False
+                for m in mems:
+                    if m["id"] == int(memory_id):
+                        m["body"] = text
+                        found = True
+                        break
+                if not found:
+                    raise ValueError("找不到该记忆条目。")
+            else:
+                if not any(m["body"] == text for m in mems):
+                    mid = int(ctx["next_memory_id"])
+                    ctx["next_memory_id"] = mid + 1
+                    mems.append({"id": mid, "body": text})
+            self._save()
+            return copy.deepcopy(ctx["live_memories"])
+
+    def build_teacher_messages(self, *, course: str, course_label: str, unit_info: str = "", learner_summary: str = "") -> tuple[str, list[dict[str, str]]]:
+        with self._lock:
+            style = self._state["teacher_style"]["custom"].strip() or DEFAULT_TEACHER_STYLE
+            ctx = self._state["context"]
+            summary = ctx["summary"].strip()
+            live_mems = list(ctx["live_memories"])
+            through_id = int(ctx["summary_through_id"] or 0)
+            recent = [e for e in ctx["exchanges"] if e.get("id", 0) > through_id and e.get("reply")][-RECENT_EXCHANGES:]
+
+        sys_parts = [
+            "你是 OIT 长期课程的统一授课教师，跨学科（音乐素养、文学素养、英语素养及扩展学科）共享同一学习者档案与教学上下文。",
+            f"当前学科：{course_label}（{course}）。",
+        ]
+        if unit_info:
+            sys_parts.append(f"当前单元与进度：{unit_info}")
+        if learner_summary:
+            sys_parts.append(f"学习者近期证据：\n{learner_summary}")
+        sys_parts.append(f"表达风格偏好：{style}")
+        if live_mems:
+            mem_lines = "\n".join(f"- [#{m['id']}] {m['body']}" for m in live_mems)
+            sys_parts.append(f"实时记忆（未完成事项 / 触发点 / 猜想）：\n{mem_lines}")
+        if summary:
+            sys_parts.append(f"历史教学摘要（跨学科统一上下文）：\n{summary}")
+
+        messages: list[dict[str, str]] = []
+        for ex in recent:
+            tag = f"[{ex.get('course', 'course')}] " if ex.get("course") != course else ""
+            messages.append({"role": "user", "content": f"{tag}{ex.get('prompt', '')}"})
+            messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
+        return "\n\n".join(sys_parts), messages
+
+    def ask_teacher(
+        self,
+        *,
+        course: str,
+        course_label: str,
+        prompt: str,
+        unit: str = "",
+        unit_info: str = "",
+        learner_summary: str = "",
+        request_id: str = "",
+        fallback_profile: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        q = str(prompt or "").strip()
+        if not q:
+            raise ValueError("请输入要向授课教师提问的内容。")
+        req_id = str(request_id or uuid.uuid4().hex)
+        prof = self.resolve_role_profile("teacher", fallback=fallback_profile)
+        if not prof:
+            raise RuntimeError("尚未配置授课教师模型，请先在左侧「模型配置」中添加配置。")
+
+        system, history_msgs = self.build_teacher_messages(
+            course=course,
+            course_label=course_label,
+            unit_info=unit_info,
+            learner_summary=learner_summary,
+        )
+        history_msgs.append({"role": "user", "content": q})
+        reply = call_model_text(prof, system, history_msgs)
+
+        with self._lock:
+            ctx = self._state["context"]
+            eid = int(ctx["next_exchange_id"])
+            ctx["next_exchange_id"] = eid + 1
+            entry = {
+                "id": eid,
+                "request_id": req_id,
+                "course": course,
+                "unit": str(unit or ""),
+                "prompt": q,
+                "reply": reply,
+                "model": str(prof.get("model") or ""),
+                "created_at": _now_iso(),
+            }
+            ctx["exchanges"].append(entry)
+            ctx["exchanges"] = ctx["exchanges"][-400:]
+            self._save()
+
+        # 若启用自动压缩且超过阈值，尝试后台压缩（失败不阻断当前答复）
+        snap = self.context_snapshot(course=course)
+        if snap["auto_compress"] and snap["estimated_tokens"] >= snap["estimated_token_threshold"]:
+            try:
+                self.compress_context(fallback_profile=fallback_profile)
+            except Exception:
+                pass
+            snap = self.context_snapshot(course=course)
+
+        return {"exchange": entry, "context": snap}
+
+    def compress_context(self, *, fallback_profile: dict[str, Any] | None = None) -> dict[str, Any]:
+        with self._lock:
+            ctx = self._state["context"]
+            through_id = int(ctx["summary_through_id"] or 0)
+            candidates = [e for e in ctx["exchanges"] if e.get("id", 0) > through_id and e.get("reply")]
+            if len(candidates) <= 2:
+                return {"compressed": False, "context": self.context_snapshot()}
+            to_fold = candidates[:-2]
+            prev_summary = ctx["summary"].strip()
+
+        lines = []
+        for e in to_fold:
+            lines.append(f"[#{e['id']} | {e.get('course', '')} | {e.get('created_at', '')}] 学生：{e['prompt'][:400]}\n教师：{e['reply'][:500]}")
+        transcript = "\n\n".join(lines)
+
+        prof = self.resolve_role_profile("compressor", fallback=fallback_profile)
+        if prof:
+            sys_prompt = (
+                "你是课程上下文压缩助手。请将旧摘要与新增跨学科教学对话合并为精炼摘要（不超过 600 字），"
+                "必须保留关键知识点、薄弱点、思维触发点、未完成问题与原文编号引用（如 #12）。"
+            )
+            user_prompt = f"旧摘要：\n{prev_summary or '（无）'}\n\n新增对话：\n{transcript}"
+            new_summary = call_model_text(prof, sys_prompt, [{"role": "user", "content": user_prompt}])
+        else:
+            # 无模型时做确定性本地摘要兜底
+            snippets = [f"#{e['id']}({e.get('course', '')}) {e['prompt'][:48]}" for e in to_fold[-8:]]
+            base = (prev_summary + "\n") if prev_summary else ""
+            new_summary = (base + "已归档对话：" + "；".join(snippets)).strip()[-1200:]
+
+        new_through = int(to_fold[-1]["id"])
+        with self._lock:
+            ctx = self._state["context"]
+            ctx["summary"] = new_summary
+            ctx["summary_through_id"] = new_through
+            ctx["summary_updated_at"] = _now_iso()
+            self._save()
+        return {"compressed": True, "context": self.context_snapshot()}
