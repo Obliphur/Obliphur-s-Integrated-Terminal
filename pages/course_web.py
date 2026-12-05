@@ -4617,6 +4617,9 @@ function renderChemistryModuleView(area) {
     '</div></div>';
 
   if (ex) {
+    if (ex.diagram_svg) {
+      html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+    }
     html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
       '<textarea id="chemAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +

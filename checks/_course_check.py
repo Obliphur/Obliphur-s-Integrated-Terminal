@@ -730,8 +730,8 @@ def main():
             assert len(ch_snap["modules"]) == 12
             ex_bal = gch.generate_exercise(ai_st, "H06", difficulty="standard")
             ex_org = gch.generate_exercise(ai_st, "H11", difficulty="standard")
-            assert "CO_2" in ex_bal["stem"] and "K_{p2}" in ex_bal["stem"]
-            assert "肉桂醛" in ex_org["stem"] and "同分异构体" in ex_org["stem"]
+            assert "CO_2" in ex_bal["stem"] and "K_{p2}" in ex_bal["stem"] and "<svg" in (ex_bal.get("diagram_svg") or "")
+            assert "肉桂醛" in ex_org["stem"] and "同分异构体" in ex_org["stem"] and "<svg" in (ex_org.get("diagram_svg") or "")
             sub_bal = gch.submit_attempt(ai_st, "H06", ex_bal["id"], ex_bal["answer"])
             assert sub_bal["status"] in ("passed", "evaluated")
 
