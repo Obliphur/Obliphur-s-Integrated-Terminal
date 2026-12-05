@@ -464,7 +464,9 @@ class CoursePage(tk.Frame):
         lit_snap = snap.get("literature") or self.store.literature_snapshot()
         eng_snap = snap.get("english") or self.store.english_snapshot()
         oep_st = self.oep_math.snapshot()
-        enabled_opt = {"oep"} if oep_st.get("enabled") else set()
+        enabled_set = set(self.store.enabled_courses())
+        if oep_st.get("enabled"):
+            enabled_set.add("oep")
         return {
             "theme": {
                 "bg": COLORS.get("bg", "#f5f4ed"),
@@ -477,7 +479,7 @@ class CoursePage(tk.Frame):
                 "on_accent_fill": COLORS.get("on_accent_fill", "#fffdf3"),
             },
             "active_course": snap.get("active_course", "music"),
-            "courses_catalog": self.registry.list_dicts(enabled_optional=enabled_opt),
+            "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
             "ai_models": self.ai_store.public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
@@ -1258,8 +1260,24 @@ class CoursePage(tk.Frame):
 
         # ---- OEP 原生高考数学模块 & 统一 AI 配置 / 授课教师 / 上下文 ----
 
+        if atype == "set_course_enabled":
+            cid = str(body.get("course") or "").strip()
+            en = bool(body.get("enabled", True))
+            try:
+                cur = self.store.set_course_enabled(cid, en)
+                if cid == "oep":
+                    self.oep_math.set_enabled(en)
+                return {"ok": True, "enabled_courses": cur}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         if atype == "oep_configure":
-            st = self.oep_math.set_enabled(bool(body.get("enabled", False)))
+            en = bool(body.get("enabled", False))
+            st = self.oep_math.set_enabled(en)
+            try:
+                self.store.set_course_enabled("oep", en)
+            except Exception:
+                pass
             return {"ok": True, "oep": st}
 
         if atype == "oep_select_module":

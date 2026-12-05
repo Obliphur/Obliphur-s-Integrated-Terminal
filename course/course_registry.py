@@ -125,12 +125,14 @@ class CourseRegistry:
     def list_all(self) -> list[CourseDescriptor]:
         return sorted(self._items.values(), key=lambda x: (x.order, x.id))
 
-    def list_dicts(self, enabled_optional: set[str] | None = None) -> list[dict[str, Any]]:
-        enabled_set = set(enabled_optional or ())
+    def list_dicts(self, enabled_courses: set[str] | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for desc in self.list_all():
             item = desc.to_dict()
-            item["enabled"] = (not desc.optional) or (desc.id in enabled_set)
+            if enabled_courses is None:
+                item["enabled"] = bool(desc.default_enabled)
+            else:
+                item["enabled"] = desc.id in enabled_courses
             out.append(item)
         return out
 

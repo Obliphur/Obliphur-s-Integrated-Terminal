@@ -453,6 +453,32 @@ class CourseStore:
             self._save()
             return copy.deepcopy(entry)
 
+    def enabled_courses(self) -> list[str]:
+        with self._lock:
+            raw = self._state.get("enabled_courses")
+            if isinstance(raw, list) and raw:
+                return [str(x) for x in raw if x]
+            return ["music", "literature", "english"]
+
+    def set_course_enabled(self, course_id: str, enabled: bool) -> list[str]:
+        cid = str(course_id or "").strip()
+        if not cid:
+            return self.enabled_courses()
+        with self._lock:
+            cur = self.enabled_courses()
+            if enabled:
+                if cid not in cur:
+                    cur.append(cid)
+            else:
+                if len(cur) <= 1 and cid in cur:
+                    raise ValueError("至少需要保留一门已启用的课程。")
+                cur = [x for x in cur if x != cid]
+            self._state["enabled_courses"] = cur
+            if self._state.get("active_course") not in cur and cur:
+                self._state["active_course"] = cur[0]
+            self._save()
+            return list(cur)
+
     def remove_trigger(self, trigger_id: str) -> bool:
         tid = str(trigger_id or "")
         with self._lock:

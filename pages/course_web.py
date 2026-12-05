@@ -621,14 +621,13 @@ function renderSidebarNav() {
   const catalog = state.courses_catalog || [];
   list.innerHTML = '';
   catalog.forEach(item => {
-    if (item.optional && !item.enabled) return;
+    if (!item.enabled) return;
     const btn = document.createElement('button');
     btn.className = 'nav-item' + (currentView === 'course' && ac === item.id ? ' active' : '');
     if (currentView === 'course' && ac === item.id) btn.setAttribute('aria-current', 'page');
     btn.innerHTML =
       '<span class="nav-code">' + esc(item.short_label || item.id.toUpperCase()) + '</span>' +
-      '<span>' + esc(item.name) + '</span>' +
-      (item.badge && item.optional ? '<span class="nav-badge">' + esc(item.badge) + '</span>' : '');
+      '<span>' + esc(item.name) + '</span>';
     btn.onclick = async () => {
       workspace = null;
       stopPerfTimers();
@@ -4077,41 +4076,38 @@ function renderModelsView(area) {
 }
 
 function renderModulesView(area) {
-  const oep = (state && state.oep) || {};
   const catalog = (state && state.courses_catalog) || [];
   let html = '<div class="card">' +
-    '<div class="card-hdr"><div class="card-title">高考数学（可选学科）</div>' +
-    '<span class="badge ' + (oep.enabled ? 'badge-pass' : '') + '">' + (oep.enabled ? '已启用' : '未启用') + '</span></div>' +
-    '<div class="dim">启用后可在左侧「课程目录」直接使用高考数学 M01–M18 知识索引、双轴难度/创新度练题、过程评估与统一授课教师。</div>' +
-    (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
-    '<div class="row">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="oepEnableChk" ' + (oep.enabled ? 'checked' : '') + ' /> 在课程目录中启用高考数学</label>' +
-      '<div class="spacer"></div>' +
-      '<button class="btn btn-primary" id="btnOepSave">保存配置</button>' +
-    '</div>' +
-  '</div>';
-
-  html += '<div class="card"><div class="card-title">已注册课程与扩展槽位</div>' +
-    '<div class="dim">课程页通过 <code>course/course_registry.py</code> 的注册表动态渲染左侧目录与路由，未来新增科目只需注册 <code>CourseDescriptor</code> 即可自动接入统一排版与授课教师上下文。</div>';
+    '<div class="card-title">课程管理</div>' +
+    '<div class="dim">统一管理左侧「课程目录」中显示的全部学科；所有学科共享同一授课教师、模型配置与跨学科上下文。</div>' +
+    (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '');
   catalog.forEach(c => {
-    html += '<div class="row" style="padding:8px 0;border-top:1px solid var(--border)">' +
+    html += '<div class="row" style="padding:10px 0;border-top:1px solid var(--border)">' +
       '<span class="badge">' + esc(c.short_label || c.id) + '</span>' +
-      '<strong>' + esc(c.name) + '</strong>' +
-      '<span class="dim">' + esc(c.description || '') + '</span>' +
-      '<div class="spacer"></div>' +
-      '<span class="badge ' + (c.enabled ? 'badge-pass' : '') + '">' + (c.enabled ? '已挂载' : '可选未启用') + '</span>' +
+      '<div style="flex:1;min-width:200px"><strong>' + esc(c.name) + '</strong>' +
+      '<div class="dim">' + esc(c.description || '') + '</div></div>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" data-toggle-course="' + esc(c.id) + '" ' + (c.enabled ? 'checked' : '') + ' />' +
+        '<span>' + (c.enabled ? '已启用' : '未启用') + '</span>' +
+      '</label>' +
     '</div>';
   });
   html += '</div>';
   area.innerHTML = html;
 
-  $('btnOepSave').onclick = async () => {
-    const r = await postAction({
-      type: 'oep_configure',
-      enabled: $('oepEnableChk').checked,
-    });
-    if (r && r.ok) { oepStatusMsg = '学科开关已保存。'; await fetchState(); }
-  };
+  document.querySelectorAll('[data-toggle-course]').forEach(chk => {
+    chk.onchange = async () => {
+      const cid = chk.getAttribute('data-toggle-course');
+      const r = await postAction({ type: 'set_course_enabled', course: cid, enabled: chk.checked });
+      if (r && r.ok) {
+        oepStatusMsg = '课程目录已更新。';
+        await fetchState();
+      } else {
+        oepStatusMsg = (r && r.error) || '更新失败';
+        await fetchState();
+      }
+    };
+  });
 }
 
 function renderOEPModuleView(area) {
