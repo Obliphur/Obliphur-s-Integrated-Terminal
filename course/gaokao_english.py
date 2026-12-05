@@ -75,6 +75,18 @@ GAOKAO_ENGLISH_MODULES: tuple[dict[str, Any], ...] = (
             "两段衔接铁律：第一段尾句必须为第二段段首句铺好场景/情绪台阶；结尾 1–2 句用简洁感悟点题，切忌生硬喊口号",
         ],
     },
+    {
+        "id": "E06",
+        "name": "概要写作（Summary · 60 词左右）",
+        "scope": "段落核心要点定位、删除例证细节、同义改写与句式重构（严禁照抄原句）、逻辑衔接与客观转述",
+        "prerequisites": ["E01", "E04"],
+        "teaching_focus": "新高考概要写作核心规则：提炼每段 1 个主旨要点（通常 3–4 个要点），全程用自己的话同义改写，字数严格控制在 60 词左右（±20 词内），保持客观中立不加个人主观评价。",
+        "must_memorize": [
+            "概要写作四不原则：不抄原文原句（连续抄袭会被降档）、不写具体例子/数据细节、不加入个人观点（切忌出现 I think / in my opinion）、不遗漏任何段落主旨",
+            "同义改写三板斧：词性转换（verb→noun / adj→adv）、句式重组（主动变被动、定语从句压缩为分词短语）、上下义概括（apples, bananas and pears → fruits）",
+            "高频逻辑衔接词：因果（consequently / owing to）、转折（nevertheless / whereas）、并列递进（furthermore / additionally）、措施目的（to address this issue / therefore）",
+        ],
+    },
 )
 
 
@@ -158,6 +170,35 @@ def _verified_local_exercise(module_id: str, difficulty: str) -> dict[str, Any]:
                 "That evening, Mia realized the sweetest harmony wasn't just in the music, but in the quiet kindness shared between strangers."
             ),
             "answer": "续写需紧扣两段首句，完成借琴登台→演出成功→致谢升华闭环",
+            "difficulty": difficulty,
+            "verified": True,
+        }
+    if module_id == "E06":
+        return {
+            "stem": (
+                "【新高考概要写作 · 60 词左右】\n"
+                "阅读下面短文，根据其内容写一篇 60 词左右的内容概要（严禁直接抄袭原文原句，不添加个人评论）：\n\n"
+                "Urban vertical farming—growing crops in stacked layers indoors—has gained worldwide attention as cities expand and farmland shrinks. "
+                "Unlike traditional agriculture, vertical farms rely on controlled environments where light, temperature, and humidity are precisely regulated.\n\n"
+                "This method brings notable environmental advantages. Because water is recycled in closed loops, vertical farms use up to 90 percent less water than open fields. "
+                "Moreover, crops are grown close to consumers, drastically cutting transportation emissions and food spoilage.\n\n"
+                "However, high energy consumption remains a major obstacle. Artificial LED lighting and climate control systems require substantial electricity, making operational costs far higher than those of conventional farms. "
+                "As a result, many vertical farms currently struggle to make a profit unless powered by affordable renewable energy.\n\n"
+                "Despite these hurdles, researchers believe technological breakthroughs in solar power and energy-efficient LEDs will gradually lower costs, allowing vertical farming to serve as a vital supplement to traditional agriculture."
+            ),
+            "solution": (
+                "**4 个核心采分要点：**\n"
+                "1. 垂直农业在室内可控环境中多层种植，因城市扩张和耕地减少而受关注；\n"
+                "2. 环保优势显著：大幅节水，且贴近消费者从而减少运输排放与损耗；\n"
+                "3. 主要瓶颈：人工照明和温控耗电量大、运营成本高导致盈利困难；\n"
+                "4. 未来前景：随着清洁能源与节能照明进步，有望成为传统农业的重要补充。\n\n"
+                "**参考范文（61 词）：**\n"
+                "Driven by urbanization and shrinking farmland, indoor vertical farming grows crops under precisely controlled conditions. "
+                "It offers remarkable eco-benefits by conserving water and minimizing transport emissions and waste. "
+                "Nevertheless, heavy electricity demands for lighting and climate control result in steep costs and profitability challenges. "
+                "Still, advances in renewable energy and efficient lighting are expected to make it a valuable complement to conventional farming."
+            ),
+            "answer": "覆盖定义背景+节水减排优势+高能耗成本瓶颈+技术降本前景，60词左右且同义改写",
             "difficulty": difficulty,
             "verified": True,
         }
@@ -419,7 +460,8 @@ class GaokaoEnglishStore:
                 role="evaluator",
                 system=(
                     "你是新高考英语资深阅卷老师。客观题逐题核对并点明语法/语篇依据；"
-                    "写作题（应用文 15 分 / 读后续写 25 分）按新高考五档标准给预估分，指出语法错误、中式表达并给出 2–3 句地道润色示范。"
+                    "写作题（应用文 15 分 / 读后续写 25 分 / 概要写作 25 分·60词左右）按新高考五档标准给预估分；"
+                    "概要写作重点核查要点覆盖率、是否照抄原句、字数控制与客观中立性，并给出 2–3 句地道润色示范。"
                     "开头标明 PASS 或 NEEDS_WORK。"
                 ),
                 messages=[{

@@ -755,11 +755,12 @@ def main():
             sub_bio = gbio.submit_attempt(ai_st, "B04", ex_bio["id"], ex_bio["answer"])
             assert sub_bio["status"] in ("passed", "evaluated")
 
-            # 高考英语模块（E01-E05、语法填空/读后续写生成与提交）
+            # 高考英语模块（E01-E06、语法填空/概要写作生成与提交）
             gke = GaokaoEnglishStore(tmp)
-            assert len(gke.snapshot()["modules"]) == 5
+            assert len(gke.snapshot()["modules"]) == 6
             ex_gke = gke.generate_exercise(ai_st, "E03", difficulty="standard")
-            assert "paper-cutting" in ex_gke["stem"]
+            ex_sum = gke.generate_exercise(ai_st, "E06", difficulty="standard")
+            assert "paper-cutting" in ex_gke["stem"] and "vertical farming" in ex_sum["stem"]
             sub_gke = gke.submit_attempt(ai_st, "E03", ex_gke["id"], ex_gke["answer"])
             assert sub_gke["status"] in ("passed", "evaluated")
 
