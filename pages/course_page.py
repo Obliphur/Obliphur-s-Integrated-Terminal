@@ -26,6 +26,7 @@ from course import (
     ENG_RUBRIC_DIMS,
     ENG_STAGES,
     ENG_UNITS,
+    GaokaoChemistryStore,
     GaokaoChineseStore,
     GaokaoPhysicsStore,
     LIT_EXAMS,
@@ -93,6 +94,7 @@ class CoursePage(tk.Frame):
         self.oep_math = OEPMathStore(self.data_dir)
         self.gaokao_physics = GaokaoPhysicsStore(self.data_dir)
         self.gaokao_chinese = GaokaoChineseStore(self.data_dir)
+        self.gaokao_chemistry = GaokaoChemistryStore(self.data_dir)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -547,6 +549,7 @@ class CoursePage(tk.Frame):
             "oep": oep_st,
             "physics": self.gaokao_physics.snapshot(),
             "chinese": self.gaokao_chinese.snapshot(),
+            "chemistry": self.gaokao_chemistry.snapshot(),
             "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
@@ -1499,6 +1502,42 @@ class CoursePage(tk.Frame):
             try:
                 ex = self.gaokao_chinese.dispute_exercise(mid)
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "chem_select_module":
+            self.gaokao_chemistry.set_active_module(str(body.get("module_id") or "H06"))
+            return {"ok": True, "chemistry": self.gaokao_chemistry.snapshot()}
+
+        if atype == "chem_toggle_memorized":
+            res = self.gaokao_chemistry.toggle_memorized(str(body.get("item_id") or ""))
+            return {"ok": True, **res, "chemistry": self.gaokao_chemistry.snapshot()}
+
+        if atype == "chem_generate_index":
+            mid = str(body.get("module_id") or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06")
+            idx = self.gaokao_chemistry.generate_index(self.ai_store, mid)
+            return {"ok": True, "index": idx, "chemistry": self.gaokao_chemistry.snapshot()}
+
+        if atype == "chem_generate_exercise":
+            mid = str(body.get("module_id") or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06")
+            ex = self.gaokao_chemistry.generate_exercise(
+                self.ai_store,
+                mid,
+                difficulty=str(body.get("difficulty") or "standard"),
+                focus=str(body.get("focus") or ""),
+            )
+            return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
+
+        if atype == "chem_submit_attempt":
+            mid = str(body.get("module_id") or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06")
+            try:
+                ex = self.gaokao_chemistry.submit_attempt(
+                    self.ai_store,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    str(body.get("user_answer") or ""),
+                )
+                return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

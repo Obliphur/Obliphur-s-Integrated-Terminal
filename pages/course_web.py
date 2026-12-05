@@ -453,6 +453,8 @@ function _prettyTex(tex) {
     [/\\sum\b/g, '∑'], [/\\prod\b/g, '∏'], [/\\int\b/g, '∫'],
     [/\\sin\b/g, 'sin'], [/\\cos\b/g, 'cos'], [/\\tan\b/g, 'tan'], [/\\cot\b/g, 'cot'],
     [/\\ln\b/g, 'ln'], [/\\lg\b/g, 'lg'], [/\\log\b/g, 'log'], [/\\lim\b/g, 'lim'], [/\\max\b/g, 'max'], [/\\min\b/g, 'min'],
+    [/\\rightleftharpoons\b|\\leftrightharpoons\b/g, ' ⇌ '],
+    [/\\xrightarrow\{([^{}]+)\}/g, ' —($1)→ '],
     [/\\to\b|\\rightarrow\b/g, ' → '], [/\\leftarrow\b/g, ' ← '], [/\\leftrightarrow\b/g, ' ↔ '],
     [/\\Rightarrow\b/g, ' ⇒ '], [/\\Leftarrow\b/g, ' ⇐ '], [/\\Leftrightarrow\b/g, ' ⇔ '],
     [/\\\{/g, '{'], [/\\\}/g, '}'], [/\\[,;:! ]/g, ' '], [/\\quad\b|\\qquad\b/g, '  '],
@@ -893,6 +895,7 @@ function renderMain() {
   if (ac === 'oep') { renderScienceModuleView(area, ac); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); return; }
   if (ac === 'chinese') { renderChineseModuleView(area); return; }
+  if (ac === 'chemistry') { renderChemistryModuleView(area); return; }
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
@@ -4550,6 +4553,139 @@ function renderScienceModuleView(area, subjectKey) {
     oepStatusMsg = '';
     await fetchState();
   };
+}
+
+let chemStatusMsg = '';
+function renderChemistryModuleView(area) {
+  const chem = (state && state.chemistry) || {};
+  const modules = chem.modules || [];
+  const sel = chem.active_module_id || 'H06';
+  const curMod = chem.active_module || modules.find(m => m.id === sel) || { id: sel, name: '化学反应速率与化学平衡', scope: '' };
+  const items = chem.index_items || [];
+  const memEntries = items.filter(e => e.kind === 'memory');
+  const ktEntries = items.filter(e => e.kind !== 'memory');
+  const memSet = new Set(chem.memorized_ids || []);
+  const exercises = chem.exercises || [];
+  const ex = exercises[0] || null;
+  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
+
+  let html = '<div class="card">' +
+    '<div class="card-hdr">' +
+      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
+      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
+      '<div class="row">' +
+        '<button class="btn" id="btnChemAskTeacher">进入授课教师对话</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="row" style="gap:4px">' +
+      modules.map(m =>
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chem-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+      ).join('') +
+    '</div>' +
+    (chemStatusMsg ? '<div class="ok-banner">' + esc(chemStatusMsg) + '</div>' : '') +
+  '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">必背核心规律与高频坑点（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
+    '<div class="dim">勾选标记已掌握，也可一键让授课教师举反例或深入拆解。</div></div>' +
+    '<div class="row"><button class="btn btn-primary" id="btnChemGenIdx">AI 生成/刷新本章知识索引</button></div></div>';
+  memEntries.forEach(e => {
+    const done = memSet.has(e.id);
+    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
+      '<input type="checkbox" data-chem-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
+      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
+      '<div style="flex:1;line-height:1.55">' + renderSimpleMd(e.summary || '') + '</div>' +
+    '</div>';
+  });
+  if (ktEntries.length) {
+    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">';
+    ktEntries.forEach(e => {
+      html += '<div style="padding:5px 0"><strong>[' + (e.kind === 'technique' ? '模型' : '知识') + '] ' + esc(e.title || '') + '</strong>：' + renderSimpleMd(e.summary || '') +
+        (e.pitfall ? '<div class="dim" style="font-size:12px">易错：' + renderSimpleMd(e.pitfall) + '</div>' : '') + '</div>';
+    });
+    html += '</div>';
+  }
+  html += '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">高考化学综合大题训练</div>' +
+    '<div class="dim">支持按 2026 新高考标准命制平衡综合大题、有机推断/逆合成大题并逐问阅卷。</div></div>' +
+    '<div class="row">' +
+      '<button class="btn" id="btnChemGenBasic">基础题</button>' +
+      '<button class="btn btn-primary" id="btnChemGenStd">生成标准大题</button>' +
+      '<button class="btn" id="btnChemGenHard">压轴综合题</button>' +
+    '</div></div>';
+
+  if (ex) {
+    html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      '<textarea id="chemAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
+      '<div class="row" style="margin-top:8px">' +
+        '<button class="btn btn-primary" id="btnChemSubmit">提交逐问阅卷</button>' +
+        '<button class="btn" id="btnChemAskEx">带本题去问授课教师</button>' +
+      '</div>';
+    if (ex.process_feedback) {
+      html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+    }
+    if (ex.solution) {
+      html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析与采分点</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
+    }
+  } else {
+    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成标准大题」开始练题。</div>';
+  }
+  html += '</div>';
+
+  area.innerHTML = html;
+
+  area.querySelectorAll('[data-chem-mod]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      chemStatusMsg = '';
+      sendAction('chem_select_module', { module_id: btn.getAttribute('data-chem-mod') }).then(r => {
+        if (r && r.chemistry) { state.chemistry = r.chemistry; renderMain(); }
+      });
+    });
+  });
+  area.querySelectorAll('[data-chem-mem]').forEach(chk => {
+    chk.addEventListener('change', () => {
+      sendAction('chem_toggle_memorized', { item_id: chk.getAttribute('data-chem-mem') }).then(r => {
+        if (r && r.chemistry) { state.chemistry = r.chemistry; renderMain(); }
+      });
+    });
+  });
+  const btnAsk = $('btnChemAskTeacher');
+  if (btnAsk) btnAsk.addEventListener('click', () => askTeacherWithContext('chemistry', '当前学习高考化学模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
+  const btnIdx = $('btnChemGenIdx');
+  if (btnIdx) btnIdx.addEventListener('click', () => {
+    chemStatusMsg = '正在生成本章知识与解题模型索引...'; renderMain();
+    sendAction('chem_generate_index', { module_id: sel }).then(r => {
+      chemStatusMsg = (r && r.ok) ? ('已更新索引（' + ((r.index && r.index.model) || 'local') + '）') : '索引生成失败';
+      if (r && r.chemistry) state.chemistry = r.chemistry;
+      renderMain();
+    });
+  });
+  const genEx = (difficulty) => {
+    chemStatusMsg = '正在命制高考化学大题...'; renderMain();
+    sendAction('chem_generate_exercise', { module_id: sel, difficulty }).then(r => {
+      chemStatusMsg = (r && r.ok) ? ('已生成大题（' + ((r.exercise && r.exercise.model) || 'local') + '）') : '大题生成失败';
+      if (r && r.chemistry) state.chemistry = r.chemistry;
+      renderMain();
+    });
+  };
+  if ($('btnChemGenBasic')) $('btnChemGenBasic').addEventListener('click', () => genEx('basic'));
+  if ($('btnChemGenStd')) $('btnChemGenStd').addEventListener('click', () => genEx('standard'));
+  if ($('btnChemGenHard')) $('btnChemGenHard').addEventListener('click', () => genEx('challenge'));
+  if ($('btnChemSubmit') && ex) $('btnChemSubmit').addEventListener('click', () => {
+    const ans = ($('chemAnswerInput') && $('chemAnswerInput').value) || '';
+    if (!ans.trim()) { chemStatusMsg = '请先输入作答内容'; renderMain(); return; }
+    chemStatusMsg = '正在逐问批改...'; renderMain();
+    sendAction('chem_submit_attempt', { module_id: sel, exercise_id: ex.id, user_answer: ans }).then(r => {
+      chemStatusMsg = (r && r.ok) ? '阅卷完成' : ((r && r.error) || '提交失败');
+      if (r && r.chemistry) state.chemistry = r.chemistry;
+      renderMain();
+    });
+  });
+  if ($('btnChemAskEx') && ex) $('btnChemAskEx').addEventListener('click', () => {
+    askTeacherWithContext('chemistry', '正在讨论高考化学 ' + curMod.id + ' 题目：\n' + (ex.stem || ''));
+  });
 }
 
 let physStatusMsg = '';

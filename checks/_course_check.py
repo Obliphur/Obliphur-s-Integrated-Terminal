@@ -716,13 +716,24 @@ def main():
             assert lit_s3.get("genre_scaffold") and lit_s3.get("contrast_prompt")
 
             # 高考语文模块（C01-C06、课内文言文精读与简易注释、练题）
-            from course import GaokaoChineseStore
+            from course import GaokaoChineseStore, GaokaoChemistryStore
             gc = GaokaoChineseStore(tmp)
             csnap = gc.snapshot()
             assert len(csnap["modules"]) == 6 and len(csnap["classical_list"]) >= 5
             assert csnap["current_classical"]["notes"]
             cex = gc.generate_exercise("C03", profile=None)
             assert gc.submit_exercise("C03", answer=cex["expected_answer"])["is_correct"] is True
+
+            # 高考化学模块（H01-H12、必背规律、平衡大题 H06 与有机大题 H11 生成与提交）
+            gch = GaokaoChemistryStore(tmp)
+            ch_snap = gch.snapshot()
+            assert len(ch_snap["modules"]) == 12
+            ex_bal = gch.generate_exercise(ai_st, "H06", difficulty="standard")
+            ex_org = gch.generate_exercise(ai_st, "H11", difficulty="standard")
+            assert "CO_2" in ex_bal["stem"] and "K_{p2}" in ex_bal["stem"]
+            assert "肉桂醛" in ex_org["stem"] and "同分异构体" in ex_org["stem"]
+            sub_bal = gch.submit_attempt(ai_st, "H06", ex_bal["id"], ex_bal["answer"])
+            assert sub_bal["status"] in ("passed", "evaluated")
 
             # 外部题目、对话检索与档案导出（脱敏）检查
             ep = ai_st.add_external_problem(title="导数压轴", content="已知 f(x)=e^x-ax")
