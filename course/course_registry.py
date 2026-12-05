@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""课程注册表与可扩展学科接口：统一管理内置学科、可选衍生模块（如 OEP）及未来新科目。"""
+"""课程注册表与可扩展学科接口：统一管理内置学科、可选学科模块及未来新科目。"""
 
 from __future__ import annotations
 
@@ -77,17 +77,17 @@ _DEFAULT_COURSES: tuple[CourseDescriptor, ...] = (
     ),
     CourseDescriptor(
         id="oep",
-        name="OEP · 高考数学",
-        short_label="OEP",
-        category="derivative",
-        description="OIT 内置 OEP 高考数学模块：M01–M18 知识索引、双轴难度/创新度练题、过程评估与统一授课教师。",
-        badge="可选模块",
+        name="高考数学",
+        short_label="MTH",
+        category="optional",
+        description="M01–M18 知识与技巧索引、双轴难度/创新度练题、过程评估与统一授课教师。",
+        badge="可选学科",
         optional=True,
         default_enabled=False,
         supports_ai_teacher=True,
         supports_tracks=(),
         tabs=("oep",),
-        order=90,
+        order=40,
         meta={"native": True},
     ),
 )

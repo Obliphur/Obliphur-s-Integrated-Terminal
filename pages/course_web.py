@@ -267,7 +267,7 @@ _COURSE_HTML = r"""<!DOCTYPE html>
       <button class="nav-item" data-view="teacher" id="navViewTeacher"><span class="nav-code">AI</span>授课教师</button>
       <button class="nav-item" data-view="style" id="navViewStyle"><span class="nav-code">STY</span>教师风格</button>
       <button class="nav-item" data-view="models" id="navViewModels"><span class="nav-code">MDL</span>模型配置</button>
-      <button class="nav-item" data-view="modules" id="navViewModules"><span class="nav-code">EXT</span>课程与衍生模块</button>
+      <button class="nav-item" data-view="modules" id="navViewModules"><span class="nav-code">EXT</span>课程管理</button>
       <h2>课程目录</h2>
       <div id="courseNavList"></div>
     </nav>
@@ -655,7 +655,7 @@ function renderTopMidi() {
       teacher: '授课教师',
       style: '教师风格',
       models: '模型配置',
-      modules: '课程与衍生模块',
+      modules: '课程管理',
     };
     $('headerCourseLabel').textContent = currentView === 'course'
       ? (activeDesc ? activeDesc.name : '长期课程')
@@ -679,7 +679,7 @@ function renderTopMidi() {
 
   if (ac === 'oep') {
     const oep = state.oep || {};
-    if ($('stageBadge')) $('stageBadge').textContent = 'OEP · 高考数学 · ' + (oep.selected_module || 'M09');
+    if ($('stageBadge')) $('stageBadge').textContent = '高考数学 · ' + (oep.selected_module || 'M09');
     return;
   }
 
@@ -4080,14 +4080,14 @@ function renderModulesView(area) {
   const oep = (state && state.oep) || {};
   const catalog = (state && state.courses_catalog) || [];
   let html = '<div class="card">' +
-    '<div class="card-hdr"><div class="card-title">OEP · 高考数学（OIT 内置可选模块）</div>' +
+    '<div class="card-hdr"><div class="card-title">高考数学（可选学科）</div>' +
     '<span class="badge ' + (oep.enabled ? 'badge-pass' : '') + '">' + (oep.enabled ? '已启用' : '未启用') + '</span></div>' +
-    '<div class="dim">OEP 已完全收编进 OIT 内部，无需启动任何外部服务或数据库；启用后直接在左侧「课程目录」使用 M01–M18 知识索引、双轴练题、过程评估与统一授课教师。</div>' +
+    '<div class="dim">启用后可在左侧「课程目录」直接使用高考数学 M01–M18 知识索引、双轴难度/创新度练题、过程评估与统一授课教师。</div>' +
     (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
     '<div class="row">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="oepEnableChk" ' + (oep.enabled ? 'checked' : '') + ' /> 在课程目录中启用 OEP · 高考数学</label>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="oepEnableChk" ' + (oep.enabled ? 'checked' : '') + ' /> 在课程目录中启用高考数学</label>' +
       '<div class="spacer"></div>' +
-      '<button class="btn btn-primary" id="btnOepSave">保存模块配置</button>' +
+      '<button class="btn btn-primary" id="btnOepSave">保存配置</button>' +
     '</div>' +
   '</div>';
 
@@ -4110,7 +4110,7 @@ function renderModulesView(area) {
       type: 'oep_configure',
       enabled: $('oepEnableChk').checked,
     });
-    if (r && r.ok) { oepStatusMsg = 'OEP 模块开关已保存。'; await fetchState(); }
+    if (r && r.ok) { oepStatusMsg = '学科开关已保存。'; await fetchState(); }
   };
 }
 
@@ -4285,9 +4285,9 @@ function renderOverviewView(area) {
       '<div class="rec-card"><strong>🔤 英语素养 · Stage ' + (eng.stage || 0) + '</strong>' +
         '<div class="dim">今日课次：' + (eng.today_sessions || []).length + ' · 到期 SRS 表达：' + dueExprs + '</div>' +
         '<button class="btn" data-jump-course="english">进入英语素养</button></div>' +
-      '<div class="rec-card"><strong>📐 OEP 衍生模块</strong>' +
-        '<div class="dim">状态：' + (oep.enabled ? (oep.running ? '已连接' : '已启用待启动') : '未启用') + '</div>' +
-        '<button class="btn" id="btnJumpOep">' + (oep.enabled ? '进入 OEP' : '去启用 OEP') + '</button></div>' +
+      '<div class="rec-card"><strong>📐 高考数学</strong>' +
+        '<div class="dim">当前模块：' + esc(oep.selected_module || 'M09') + ' · 状态：' + (oep.enabled ? '已启用' : '未启用') + '</div>' +
+        '<button class="btn" id="btnJumpOep">' + (oep.enabled ? '进入高考数学' : '去启用高考数学') + '</button></div>' +
     '</div>' +
     '<div class="row" style="margin-top:4px">' +
       '<span class="pill">统一教师对话：' + (ctx.total_exchanges || 0) + ' 轮</span>' +
