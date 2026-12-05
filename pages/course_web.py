@@ -262,6 +262,8 @@ _COURSE_HTML = r"""<!DOCTYPE html>
   <div class="workspace-shell">
     <nav class="sidebar" aria-label="课程与工具导航">
       <h2>学习与配置</h2>
+      <button class="nav-item" data-view="overview" id="navViewOverview"><span class="nav-code">ALL</span>学习总览</button>
+      <button class="nav-item" data-view="external" id="navViewExternal"><span class="nav-code">Q&A</span>外部题目</button>
       <button class="nav-item" data-view="teacher" id="navViewTeacher"><span class="nav-code">AI</span>授课教师</button>
       <button class="nav-item" data-view="style" id="navViewStyle"><span class="nav-code">STY</span>教师风格</button>
       <button class="nav-item" data-view="models" id="navViewModels"><span class="nav-code">MDL</span>模型配置</button>
@@ -340,6 +342,11 @@ let modelDiscovered = [];
 let modelMsg = '';
 let modelErr = '';
 let styleMsg = '';
+let teacherSearchQuery = '';
+let teacherSearchHits = null;
+let activeExtProblem = null;
+let extBusy = false;
+let extErr = '';
 let oepStatusMsg = '';
 const teacherJobCallbacks = new Map();
 let outlineStage = null;
@@ -642,7 +649,14 @@ function renderTopMidi() {
   const catalog = state.courses_catalog || [];
   const activeDesc = catalog.find(x => x.id === ac);
   if ($('headerCourseLabel')) {
-    const viewLabels = { teacher: '授课教师', style: '教师风格', models: '模型配置', modules: '课程与衍生模块' };
+    const viewLabels = {
+      overview: '跨学科学习总览',
+      external: '外部题目问答',
+      teacher: '授课教师',
+      style: '教师风格',
+      models: '模型配置',
+      modules: '课程与衍生模块',
+    };
     $('headerCourseLabel').textContent = currentView === 'course'
       ? (activeDesc ? activeDesc.name : '长期课程')
       : (viewLabels[currentView] || '长期课程');
@@ -748,6 +762,8 @@ function daysSince(iso) {
 function renderMain() {
   if (!state) return;
   const area = $('mainArea');
+  if (currentView === 'overview') { renderOverviewView(area); return; }
+  if (currentView === 'external') { renderExternalView(area); return; }
   if (currentView === 'teacher') { renderTeacherView(area, null); return; }
   if (currentView === 'style') { renderStyleView(area); return; }
   if (currentView === 'models') { renderModelsView(area); return; }
@@ -2483,7 +2499,7 @@ function renderLitWorkspace(area) {
           <div style="font-size:28px;font-weight:700;color:var(--accent)">${r.score} <span class="dim" style="font-size:14px">/ 100</span></div>
           <div class="dim" style="flex:1">${escHtml(r.feedback || '')}</div>
         </div>
-        ${gates.length ? `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--err);background:rgba(248,113,113,0.1);color:var(--err)">触发硬门槛：${gates.map(escHtml).join('；')}</div>` : ''}
+        ${gates.length ? `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--err);background:var(--err-bg);color:var(--err)">触发硬门槛：${gates.map(escHtml).join('；')}</div>` : ''}
         <div class="grid-2">
           ${['comprehension', 'evidence', 'craft', 'reflection'].map(d => {
             const v = Number(bd[d] || 0);
@@ -2565,7 +2581,7 @@ function renderLitWorkspace(area) {
     </details>` : '';
 
   const revBanner = w.prevResult ? `
-    <div class="card" style="border-color:var(--warn);background:rgba(251,191,36,0.08)">
+    <div class="card" style="border-color:var(--warn);background:var(--warn-bg)">
       <div class="card-hdr">
         <div class="card-title">✏️ 正在进行第 ${w.revisionCount} 次修正打磨（上轮 ${w.prevResult.score} 分）</div>
         <span class="pill">原稿已保留，可直接修改后重交</span>
@@ -3452,6 +3468,7 @@ function renderEngWritingWorkspace(area) {
       prompt_en: t.prompt_en || '',
       required_points: t.required_points || [],
       target_expressions: t.target_expressions || [],
+      srs_review_expressions: s.srs_review_expressions || [],
       keywords: t.keywords || [],
       task: t,
       draft: workspace.draft,
@@ -3743,19 +3760,27 @@ function renderTeacherView(area, scopedCourse) {
       '<div class="row"><div class="spacer"></div><button class="btn" id="btnAddTrigger">记录 Trigger</button></div>' +
     '</div></details>';
 
-  // 对话记录区
+  // 对话记录区（含跨学科搜索与一键存记忆/Trigger）
+  const displayList = teacherSearchHits !== null ? teacherSearchHits : shown;
   html += '<div class="card"><div class="card-hdr"><div class="card-title">' +
     (scopedCourse ? ('本学科对话 · ' + esc(_courseLabelById(scopedCourse))) : '全部学科对话记录') +
-    '</div><span class="dim">共 ' + shown.length + ' 轮</span></div>';
-  if (!shown.length) {
-    html += '<div class="dim">还没有对话记录。可以在下方直接向授课教师提问，要求讲解概念、拆解错题或给轻提示。</div>';
+    '</div><div class="row">' +
+    '<input class="input" id="teacherSearchInput" value="' + esc(teacherSearchQuery) + '" placeholder="搜索历史对话关键词…" style="width:180px" />' +
+    '<button class="btn" id="btnSearchExchanges">检索</button>' +
+    (teacherSearchHits !== null ? '<button class="btn" id="btnClearSearch">清除</button>' : '') +
+    '<span class="dim">共 ' + displayList.length + ' 轮</span></div></div>';
+  if (!displayList.length) {
+    html += '<div class="dim">' + (teacherSearchHits !== null ? '未找到匹配的历史对话。' : '还没有对话记录。可以在下方直接向授课教师提问，要求讲解概念、拆解错题或给轻提示。') + '</div>';
   } else {
     html += '<div class="exchange-box">';
-    shown.forEach(ex => {
+    displayList.forEach(ex => {
       html += '<div>' +
         '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
         '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
-        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span></div>' +
+        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-mem="' + ex.id + '">+ 存为实时记忆</button>' +
+        '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-trg="' + ex.id + '">+ 提炼为 Trigger</button></div>' +
         '<div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>' +
       '</div>';
     });
@@ -3822,6 +3847,40 @@ function renderTeacherView(area, scopedCourse) {
     btn.onclick = async () => {
       const r = await postAction({ type: 'remove_trigger', id: btn.getAttribute('data-del-trg') });
       if (r && r.ok) await fetchState();
+    };
+  });
+  if ($('btnSearchExchanges')) {
+    $('btnSearchExchanges').onclick = async () => {
+      teacherSearchQuery = ($('teacherSearchInput').value || '').trim();
+      const r = await postAction({ type: 'ai_search_exchanges', query: teacherSearchQuery, course: scopedCourse || '' });
+      if (r && r.ok) { teacherSearchHits = r.hits || []; renderMain(); }
+    };
+  }
+  if ($('btnClearSearch')) {
+    $('btnClearSearch').onclick = () => { teacherSearchQuery = ''; teacherSearchHits = null; renderMain(); };
+  }
+  document.querySelectorAll('[data-save-ex-mem]').forEach(btn => {
+    btn.onclick = async () => {
+      const eid = Number(btn.getAttribute('data-save-ex-mem'));
+      const hit = displayList.find(x => x.id === eid);
+      if (!hit) return;
+      const snippet = (hit.prompt || '').slice(0, 60) + ' → ' + (hit.reply || '').replace(/\s+/g, ' ').slice(0, 140);
+      const r = await postAction({ type: 'ai_edit_live_memory', body: snippet, active: true });
+      if (r && r.ok) { teacherStatus = '已存入实时记忆。'; await fetchState(); }
+    };
+  });
+  document.querySelectorAll('[data-save-ex-trg]').forEach(btn => {
+    btn.onclick = async () => {
+      const eid = Number(btn.getAttribute('data-save-ex-trg'));
+      const hit = displayList.find(x => x.id === eid);
+      if (!hit) return;
+      const r = await postAction({
+        type: 'add_trigger',
+        course: hit.course || activeCourse,
+        cue: (hit.prompt || '').slice(0, 120),
+        strategy: (hit.reply || '').replace(/\s+/g, ' ').slice(0, 220),
+      });
+      if (r && r.ok) { teacherStatus = '已提炼并存入 Trigger 档案。'; await fetchState(); }
     };
   });
   $('btnSendTeacher').onclick = async () => {
@@ -4131,6 +4190,174 @@ function renderOEPModuleView(area) {
     };
   }
   $('btnOepCfg').onclick = () => { currentView = 'modules'; renderTopMidi(); renderMain(); };
+}
+
+function renderOverviewView(area) {
+  const mus = (state && state.snapshot) || {};
+  const lit = (state && state.lit_snapshot) || {};
+  const eng = (state && state.eng_snapshot) || {};
+  const oep = (state && state.oep) || {};
+  const trgs = (state && state.triggers) || [];
+  const ctx = (state && state.ai_context) || {};
+  const dueExprs = (state && state.due_expressions_count) || 0;
+
+  let html = '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">跨学科学习总览</div><div class="dim">一屏查看全部学科进度、待复习表达、短板与思维触发点。</div></div>' +
+    '<button class="btn btn-primary" id="btnExportArchive">导出学习档案 (JSON)</button></div>' +
+    '<div class="grid-2">' +
+      '<div class="rec-card"><strong>🎹 音乐素养 · Stage ' + (mus.stage || 0) + '</strong>' +
+        '<div class="dim">今日课次：' + (mus.today_sessions || []).length + ' · 待巩固短板：' + (mus.weak_items || []).length + '</div>' +
+        '<button class="btn" data-jump-course="music">进入音乐素养</button></div>' +
+      '<div class="rec-card"><strong>📚 文学素养 · Stage ' + (lit.stage || 0) + '</strong>' +
+        '<div class="dim">今日课次：' + (lit.today_sessions || []).length + ' · 书架书目：' + (lit.bookshelf || []).length + '</div>' +
+        '<button class="btn" data-jump-course="literature">进入文学素养</button></div>' +
+      '<div class="rec-card"><strong>🔤 英语素养 · Stage ' + (eng.stage || 0) + '</strong>' +
+        '<div class="dim">今日课次：' + (eng.today_sessions || []).length + ' · 到期 SRS 表达：' + dueExprs + '</div>' +
+        '<button class="btn" data-jump-course="english">进入英语素养</button></div>' +
+      '<div class="rec-card"><strong>📐 OEP 衍生模块</strong>' +
+        '<div class="dim">状态：' + (oep.enabled ? (oep.running ? '已连接' : '已启用待启动') : '未启用') + '</div>' +
+        '<button class="btn" id="btnJumpOep">' + (oep.enabled ? '进入 OEP' : '去启用 OEP') + '</button></div>' +
+    '</div>' +
+    '<div class="row" style="margin-top:4px">' +
+      '<span class="pill">统一教师对话：' + (ctx.total_exchanges || 0) + ' 轮</span>' +
+      '<span class="pill">实时记忆：' + (ctx.live_memories || []).length + ' 条</span>' +
+      '<span class="pill">Trigger 档案：' + trgs.length + ' 条</span>' +
+    '</div></div>';
+  area.innerHTML = html;
+
+  document.querySelectorAll('[data-jump-course]').forEach(btn => {
+    btn.onclick = async () => {
+      currentView = 'course';
+      currentTab = 'today';
+      await postAction({ type: 'set_active_course', course: btn.getAttribute('data-jump-course') });
+      await fetchState();
+    };
+  });
+  $('btnJumpOep').onclick = async () => {
+    if (oep.enabled) {
+      currentView = 'course';
+      await postAction({ type: 'set_active_course', course: 'oep' });
+      await fetchState();
+    } else {
+      currentView = 'modules';
+      renderTopMidi(); renderMain();
+    }
+  };
+  $('btnExportArchive').onclick = async () => {
+    const r = await postAction({ type: 'export_course_archive' });
+    if (r && r.ok && r.archive) {
+      const blob = new Blob([JSON.stringify(r.archive, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'oit-course-archive-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  };
+}
+
+function renderExternalView(area) {
+  const list = (state && state.external_problems) || [];
+  let html = '';
+  if (extErr) html += '<div class="err-banner">' + esc(extErr) + '</div>';
+  html += '<div class="card"><div class="card-title">导入外部题目（跨学科连续问答）</div>' +
+    '<div class="dim">粘贴任意学科的题干文字或上传题目图片，由统一授课教师围绕原题连续解答与追问。</div>' +
+    '<div class="grid-2">' +
+      '<input class="input" id="extTitleInput" placeholder="题目标题（选填）" />' +
+      '<input class="input" id="extImageInput" type="file" accept="image/png,image/jpeg,image/webp" />' +
+    '</div>' +
+    '<textarea class="textarea" id="extContentInput" rows="3" placeholder="粘贴题目文字、条件或你的初步思路…"></textarea>' +
+    '<div class="row"><div class="spacer"></div><button class="btn btn-primary" id="btnAddExtProb" ' + (extBusy ? 'disabled' : '') + '>导入题目</button></div></div>';
+
+  if (list.length) {
+    html += '<div class="card"><div class="card-title">已导入题目（' + list.length + '）</div><div class="row">';
+    list.forEach(item => {
+      const isAct = activeExtProblem && activeExtProblem.id === item.id;
+      html += '<button class="btn ' + (isAct ? 'btn-primary' : '') + '" data-open-ext="' + esc(item.id) + '">' +
+        esc(item.title) + ' (' + (item.turns || 0) + ')</button>';
+    });
+    html += '</div></div>';
+  }
+
+  if (activeExtProblem) {
+    const p = activeExtProblem;
+    html += '<div class="card"><div class="card-hdr"><div class="card-title">' + esc(p.title) + '</div>' +
+      '<button class="btn btn-err" id="btnDelExtProb">删除题目</button></div>' +
+      (p.content ? '<div class="exchange-prompt">' + esc(p.content) + '</div>' : '') +
+      (p.image ? '<img src="' + esc(p.image) + '" style="max-width:100%;max-height:360px;object-fit:contain;border:1px solid var(--border);border-radius:6px" />' : '') +
+      '<div class="exchange-box">' +
+      (p.history || []).map(h =>
+        '<div><div class="exchange-meta"><strong>你</strong><span>' + esc(h.created_at || '') + '</span></div>' +
+        '<div class="exchange-prompt">' + esc(h.prompt || '') + '</div>' +
+        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(h.model || '') + '</span></div>' +
+        '<div class="exchange-reply">' + renderSimpleMd(h.reply || '') + '</div></div>'
+      ).join('') +
+      '</div>' +
+      '<textarea class="textarea" id="extAskInput" rows="3" placeholder="向授课教师提问（可要求轻提示、关键突破口或完整解析）…"></textarea>' +
+      '<div class="row"><div class="spacer"></div><button class="btn btn-primary" id="btnSendExtAsk" ' + (extBusy ? 'disabled' : '') + '>' +
+      (extBusy ? '教师思考中…' : '发送提问') + '</button></div></div>';
+  }
+  area.innerHTML = html;
+
+  $('btnAddExtProb').onclick = async () => {
+    extErr = '';
+    const title = ($('extTitleInput').value || '').trim();
+    const content = ($('extContentInput').value || '').trim();
+    const file = $('extImageInput').files && $('extImageInput').files[0];
+    let imageData = '';
+    if (file) {
+      if (file.size > 4 * 1024 * 1024) { extErr = '图片不能超过 4 MiB。'; renderMain(); return; }
+      imageData = await new Promise((resolve) => {
+        const rd = new FileReader();
+        rd.onload = () => resolve(String(rd.result || ''));
+        rd.onerror = () => resolve('');
+        rd.readAsDataURL(file);
+      });
+    }
+    const r = await postAction({ type: 'ext_add_problem', title, content, image: imageData });
+    if (r && r.ok) { activeExtProblem = r.problem; await fetchState(); }
+    else { extErr = (r && r.error) || '导入失败'; renderMain(); }
+  };
+  document.querySelectorAll('[data-open-ext]').forEach(btn => {
+    btn.onclick = async () => {
+      extErr = '';
+      const r = await postAction({ type: 'ext_get_problem', id: btn.getAttribute('data-open-ext') });
+      if (r && r.ok) { activeExtProblem = r.problem; renderMain(); }
+    };
+  });
+  if ($('btnDelExtProb') && activeExtProblem) {
+    $('btnDelExtProb').onclick = async () => {
+      const r = await postAction({ type: 'ext_remove_problem', id: activeExtProblem.id });
+      if (r && r.ok) { activeExtProblem = null; await fetchState(); }
+    };
+  }
+  if ($('btnSendExtAsk') && activeExtProblem) {
+    $('btnSendExtAsk').onclick = async () => {
+      const prompt = ($('extAskInput').value || '').trim();
+      if (!prompt || extBusy) return;
+      extBusy = true; extErr = ''; renderMain();
+      const r = await postAction({ type: 'ext_ask_problem', id: activeExtProblem.id, prompt });
+      if (!r || !r.ok) { extBusy = false; extErr = (r && r.error) || '提问失败'; renderMain(); return; }
+      const jid = r.job_id;
+      const finish = async (res) => {
+        extBusy = false;
+        if (res && res.status === 'error') extErr = res.error || '模型调用失败';
+        else if (res && res.problem) activeExtProblem = res.problem;
+        await fetchState();
+      };
+      teacherJobCallbacks.set(jid, finish);
+      const poll = async () => {
+        if (!teacherJobCallbacks.has(jid)) return;
+        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+        if (st && st.ok && st.status && st.status !== 'running') {
+          teacherJobCallbacks.delete(jid);
+          await finish(st);
+        } else setTimeout(poll, 1200);
+      };
+      setTimeout(poll, 1500);
+    };
+  }
 }
 
 function renderCustomCourseView(area, cid) {

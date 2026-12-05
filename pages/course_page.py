@@ -483,6 +483,8 @@ class CoursePage(tk.Frame):
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
             "triggers": self.store.list_triggers(),
+            "external_problems": self.ai_store.list_external_problems(),
+            "due_expressions_count": len(self.store.due_expressions(limit=20)),
             "stages": MUSIC_STAGES,
             "units": ALL_UNITS,
             "exams": STAGE_EXAMS,
@@ -1427,5 +1429,67 @@ class CoursePage(tk.Frame):
         if atype == "remove_trigger":
             ok = self.store.remove_trigger(str(body.get("id") or ""))
             return {"ok": ok, "triggers": self.store.list_triggers()}
+
+        if atype == "ai_search_exchanges":
+            hits = self.ai_store.search_exchanges(
+                query=str(body.get("query") or ""),
+                course=str(body.get("course") or ""),
+                limit=int(body.get("limit") or 20),
+            )
+            return {"ok": True, "hits": hits}
+
+        if atype == "ext_add_problem":
+            try:
+                prob = self.ai_store.add_external_problem(
+                    title=str(body.get("title") or ""),
+                    content=str(body.get("content") or ""),
+                    image=str(body.get("image") or ""),
+                    course=str(body.get("course") or "external"),
+                )
+                return {"ok": True, "problem": prob, "external_problems": self.ai_store.list_external_problems()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ext_get_problem":
+            prob = self.ai_store.get_external_problem(str(body.get("id") or ""))
+            if not prob:
+                return {"ok": False, "error": "找不到该外部题目。"}
+            return {"ok": True, "problem": prob}
+
+        if atype == "ext_remove_problem":
+            ok = self.ai_store.remove_external_problem(str(body.get("id") or ""))
+            return {"ok": ok, "external_problems": self.ai_store.list_external_problems()}
+
+        if atype == "ext_ask_problem":
+            pid = str(body.get("id") or "")
+            prompt = str(body.get("prompt") or "").strip()
+            if not pid or not prompt:
+                return {"ok": False, "error": "请选择题目并输入提问内容。"}
+            fallback = self._ai_profile("teacher")
+            job_id = f"ejob_{uuid.uuid4().hex[:10]}"
+            with self._teacher_jobs_lock:
+                self._teacher_jobs[job_id] = {"status": "running"}
+
+            def _run_ext():
+                try:
+                    prob = self.ai_store.ask_external_problem(problem_id=pid, prompt=prompt, fallback_profile=fallback)
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "done", "problem": prob}
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "done", "problem": prob})
+                except Exception as exc:
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "error", "error": str(exc)}
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "error", "error": str(exc)})
+
+            threading.Thread(target=_run_ext, daemon=True, name="OIT-ext-ask").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "export_course_archive":
+            data = self.ai_store.export_archive_data(self.store)
+            return {"ok": True, "archive": data}
 
         return {"ok": False, "error": f"unknown_action:{atype}"}

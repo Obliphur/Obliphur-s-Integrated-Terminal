@@ -644,6 +644,7 @@ def main():
                 "renderStyleView", "renderModulesView", "renderOEPModuleView",
                 "function esc(", "askTeacherWithContext", "renderSimpleMd",
                 "PC_PIANO_MAP", "pausedWorkspace", "oep_sync_push",
+                "renderOverviewView", "renderExternalView", "export_course_archive",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
 
@@ -692,6 +693,13 @@ def main():
 
             lit_s3 = generate_literature_session("3.1", book={"title": "测试", "genre": "poetry"})
             assert lit_s3.get("genre_scaffold") and lit_s3.get("contrast_prompt")
+
+            # 外部题目、对话检索与档案导出（脱敏）检查
+            ep = ai_st.add_external_problem(title="导数压轴", content="已知 f(x)=e^x-ax")
+            assert ep["title"] == "导数压轴" and len(ai_st.list_external_problems()) == 1
+            assert ai_st.remove_external_problem(ep["id"]) is True
+            arch = ai_st.export_archive_data(store)
+            assert "courses" in arch and "sk-test-123" not in str(arch)
 
             page.hide()
             page.destroy()

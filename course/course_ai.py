@@ -219,6 +219,7 @@ def _default_ai_state() -> dict[str, Any]:
             "next_memory_id": 1,
             "exchanges": [],
         },
+        "external_problems": [],
     }
 
 
@@ -320,6 +321,20 @@ class CourseAIStore:
                     })
             st["context"]["exchanges"] = exs[-400:]
             st["context"]["next_exchange_id"] = max(int(ctx.get("next_exchange_id") or 1), max_eid + 1)
+
+        ext_list = []
+        for p in raw.get("external_problems") or []:
+            if isinstance(p, dict) and p.get("id"):
+                ext_list.append({
+                    "id": str(p["id"]),
+                    "title": str(p.get("title") or "未命名题目")[:120],
+                    "course": str(p.get("course") or "external")[:32],
+                    "content": str(p.get("content") or "")[:24000],
+                    "image": str(p.get("image") or "") if p.get("image") else "",
+                    "history": list(p.get("history") or [])[-40:],
+                    "created_at": str(p.get("created_at") or _now_iso()),
+                })
+        st["external_problems"] = ext_list[:60]
         return st
 
     def _save(self):
@@ -676,3 +691,148 @@ class CourseAIStore:
             ctx["summary_updated_at"] = _now_iso()
             self._save()
         return {"compressed": True, "context": self.context_snapshot()}
+
+    # ---- 跨学科对话检索（对齐 OEP memory_search） ----
+
+    def search_exchanges(self, *, query: str = "", course: str = "", limit: int = 20) -> list[dict[str, Any]]:
+        q = str(query or "").strip().lower()
+        terms = [t for t in q.split() if t][:8]
+        with self._lock:
+            exs = list(self._state["context"]["exchanges"])
+        hits: list[dict[str, Any]] = []
+        for e in reversed(exs):
+            if course and e.get("course") != course:
+                continue
+            blob = f"{e.get('prompt', '')}\n{e.get('reply', '')}".lower()
+            if terms and not all(t in blob for t in terms):
+                continue
+            hits.append(copy.deepcopy(e))
+            if len(hits) >= max(1, min(50, int(limit))):
+                break
+        return hits
+
+    # ---- 外部题目导入与连续问答（对齐 OEP ExternalProblems） ----
+
+    def list_external_problems(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {
+                    "id": p["id"],
+                    "title": p["title"],
+                    "course": p.get("course") or "external",
+                    "has_image": bool(p.get("image")),
+                    "turns": len(p.get("history") or []),
+                    "created_at": p.get("created_at") or "",
+                }
+                for p in self._state.get("external_problems") or []
+            ]
+
+    def get_external_problem(self, problem_id: str) -> dict[str, Any] | None:
+        pid = str(problem_id or "")
+        with self._lock:
+            for p in self._state.get("external_problems") or []:
+                if p["id"] == pid:
+                    return copy.deepcopy(p)
+        return None
+
+    def add_external_problem(self, *, title: str = "", content: str = "", image: str = "", course: str = "external") -> dict[str, Any]:
+        clean_content = str(content or "").strip()[:24000]
+        clean_image = str(image or "").strip()
+        if not clean_content and not clean_image:
+            raise ValueError("请输入题目文字或上传题目图片。")
+        clean_title = str(title or "").strip()[:120] or (clean_content.splitlines()[0][:36] if clean_content else "图片题目")
+        entry = {
+            "id": f"ext_{uuid.uuid4().hex[:8]}",
+            "title": clean_title,
+            "course": str(course or "external")[:32],
+            "content": clean_content,
+            "image": clean_image,
+            "history": [],
+            "created_at": _now_iso(),
+        }
+        with self._lock:
+            lst = self._state.setdefault("external_problems", [])
+            lst.insert(0, entry)
+            self._state["external_problems"] = lst[:60]
+            self._save()
+            return copy.deepcopy(entry)
+
+    def remove_external_problem(self, problem_id: str) -> bool:
+        pid = str(problem_id or "")
+        with self._lock:
+            lst = list(self._state.get("external_problems") or [])
+            nxt = [p for p in lst if p["id"] != pid]
+            if len(nxt) == len(lst):
+                return False
+            self._state["external_problems"] = nxt
+            self._save()
+            return True
+
+    def ask_external_problem(
+        self,
+        *,
+        problem_id: str,
+        prompt: str,
+        fallback_profile: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        prob = self.get_external_problem(problem_id)
+        if not prob:
+            raise ValueError("找不到该外部题目。")
+        q = str(prompt or "").strip()
+        if not q:
+            raise ValueError("请输入提问内容。")
+        prof = self.resolve_role_profile("teacher", fallback=fallback_profile)
+        if not prof:
+            raise RuntimeError("尚未配置授课教师模型，请先在左侧「模型配置」中添加配置。")
+
+        system, _ = self.build_teacher_messages(
+            course=prob.get("course") or "external",
+            course_label=f"外部题目 · {prob['title']}",
+            unit_info="用户导入的外部题目（连续问答）",
+        )
+        msgs: list[dict[str, str]] = []
+        intro = f"【外部题目：{prob['title']}】\n{prob.get('content') or '（用户上传了题目图片，若无法查看请提示用户补充关键条件）'}"
+        msgs.append({"role": "user", "content": intro})
+        msgs.append({"role": "assistant", "content": "已收到题目，请告诉我你的思路、卡点或希望获得的提示层级。"})
+        for h in (prob.get("history") or [])[-8:]:
+            msgs.append({"role": "user", "content": str(h.get("prompt") or "")})
+            msgs.append({"role": "assistant", "content": str(h.get("reply") or "")})
+        msgs.append({"role": "user", "content": q})
+
+        reply = call_model_text(prof, system, msgs)
+        turn = {
+            "id": uuid.uuid4().hex[:8],
+            "prompt": q,
+            "reply": reply,
+            "model": str(prof.get("model") or ""),
+            "created_at": _now_iso(),
+        }
+        with self._lock:
+            for p in self._state.get("external_problems") or []:
+                if p["id"] == problem_id:
+                    p.setdefault("history", []).append(turn)
+                    p["history"] = p["history"][-40:]
+                    self._save()
+                    return copy.deepcopy(p)
+        return prob
+
+    def export_archive_data(self, course_store) -> dict[str, Any]:
+        """导出完整学习档案（严格排除 API Key）。"""
+        with self._lock:
+            ctx = copy.deepcopy(self._state["context"])
+            style = self.get_teacher_style()
+            ext_summary = self.list_external_problems()
+        return {
+            "exported_at": _now_iso(),
+            "teacher_style": style,
+            "context_summary": ctx.get("summary") or "",
+            "live_memories": ctx.get("live_memories") or [],
+            "exchanges_count": len(ctx.get("exchanges") or []),
+            "external_problems": ext_summary,
+            "triggers": course_store.list_triggers(limit=120),
+            "courses": {
+                "music": course_store.snapshot(),
+                "literature": course_store.literature_snapshot(),
+                "english": course_store.english_snapshot(),
+            },
+        }
