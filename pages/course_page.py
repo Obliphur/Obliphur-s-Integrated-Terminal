@@ -484,8 +484,8 @@ class CoursePage(tk.Frame):
             "main": main_id,
             "roles": {r: course_roles.get(r) for r in ("teacher", "generator", "verifier", "evaluator", "compressor")},
             "role_labels": {
-                "teacher": "授课教师",
-                "generator": "命题与知识索引",
+                "teacher": "授课教师（仅讲授与答疑，不负责出题）",
+                "generator": "出题模型（独立负责出题与知识索引）",
                 "verifier": "独立验证",
                 "evaluator": "过程评估",
                 "compressor": "记忆压缩",
@@ -1688,9 +1688,11 @@ class CoursePage(tk.Frame):
                 return {"ok": False, "error": str(exc)}
 
         if atype == "ai_save_teacher_style":
+            preset_val = body.get("preset")
             st = self.ai_store.save_teacher_style(
                 str(body.get("custom") or ""),
                 course=str(body.get("course") or "").strip() or None,
+                preset=str(preset_val).strip() if preset_val is not None else None,
             )
             return {"ok": True, "teacher_style": self.ai_store.get_teacher_style()}
 

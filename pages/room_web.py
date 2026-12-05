@@ -1036,6 +1036,178 @@ document.getElementById("modalMask").addEventListener("click", (e) => {
   if (e.target.id === "modalMask") closeModal();
 });
 
+function openCabinetModal(activeLayer = "top") {
+  const cab = (STATE && STATE.cabinet) || { enabled: false, layers: { top: [], middle: [], bottom: [] } };
+  if (!cab.enabled) {
+    showToast("当前房间没有可用的储物柜。", true);
+    return;
+  }
+  const layerMeta = [["top", "上层"], ["middle", "中层"], ["bottom", "下层"]];
+  let curLayer = activeLayer;
+  const root = document.createElement("div");
+  root.style.display = "flex";
+  root.style.flexDirection = "column";
+  root.style.gap = "10px";
+
+  const render = () => {
+    const curCab = (STATE && STATE.cabinet) || cab;
+    const layers = curCab.layers || { top: [], middle: [], bottom: [] };
+    const items = layers[curLayer] || [];
+    root.innerHTML = "";
+
+    const tabRow = document.createElement("div");
+    tabRow.style.display = "flex";
+    tabRow.style.gap = "6px";
+    for (const [k, lbl] of layerMeta) {
+      const b = document.createElement("button");
+      b.className = "btn" + (curLayer === k ? " btn-accent" : "");
+      b.textContent = `${lbl}（${(layers[k] || []).length}）`;
+      b.onclick = () => { curLayer = k; render(); };
+      tabRow.appendChild(b);
+    }
+    root.appendChild(tabRow);
+
+    const listBox = document.createElement("div");
+    listBox.style.display = "flex";
+    listBox.style.flexDirection = "column";
+    listBox.style.gap = "8px";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "hint";
+      empty.textContent = "这一层暂时空着。";
+      listBox.appendChild(empty);
+    } else {
+      for (const it of items) {
+        const card = document.createElement("div");
+        card.style.border = "1px solid var(--border)";
+        card.style.borderRadius = "8px";
+        card.style.padding = "8px 10px";
+        const hdr = document.createElement("div");
+        hdr.style.fontWeight = "600";
+        hdr.textContent = it.title + (it.sender ? ` · 来自 ${it.sender}` : "");
+        card.appendChild(hdr);
+        if (it.content) {
+          const bodyEl = document.createElement("div");
+          bodyEl.style.marginTop = "4px";
+          bodyEl.style.whiteSpace = "pre-wrap";
+          bodyEl.style.fontSize = "13px";
+          bodyEl.textContent = it.content;
+          card.appendChild(bodyEl);
+        }
+        const ops = document.createElement("div");
+        ops.style.display = "flex";
+        ops.style.gap = "6px";
+        ops.style.marginTop = "6px";
+        for (const [k, lbl] of layerMeta) {
+          if (k === curLayer) continue;
+          const mb = document.createElement("button");
+          mb.className = "btn";
+          mb.textContent = `移到${lbl}`;
+          mb.onclick = async () => {
+            const r = await doAction({ type: "cabinet_move", item_id: it.id, from_layer: curLayer, to_layer: k });
+            if (r && r.ok) render();
+          };
+          ops.appendChild(mb);
+        }
+        const del = document.createElement("button");
+        del.className = "btn";
+        del.textContent = "取出/移除";
+        del.onclick = async () => {
+          const r = await doAction({ type: "cabinet_remove", layer: curLayer, item_id: it.id });
+          if (r && r.ok) render();
+        };
+        ops.appendChild(del);
+        card.appendChild(ops);
+        listBox.appendChild(card);
+      }
+    }
+    root.appendChild(listBox);
+
+    const addBox = document.createElement("div");
+    addBox.style.display = "flex";
+    addBox.style.flexDirection = "column";
+    addBox.style.gap = "6px";
+    addBox.style.borderTop = "1px solid var(--border)";
+    addBox.style.paddingTop = "8px";
+    const tInput = document.createElement("input");
+    tInput.className = "inp";
+    tInput.placeholder = "放入新物品 / 便签标题";
+    const cInput = document.createElement("input");
+    cInput.className = "inp";
+    cInput.placeholder = "简短说明或正文（可选）";
+    const addBtn = document.createElement("button");
+    addBtn.className = "btn btn-accent";
+    addBtn.textContent = "存入当前层";
+    addBtn.onclick = async () => {
+      if (!tInput.value.trim()) { showToast("请填写物品名称", true); return; }
+      const r = await doAction({ type: "cabinet_add", layer: curLayer, title: tInput.value.trim(), content: cInput.value.trim() });
+      if (r && r.ok) render();
+    };
+    addBox.append(tInput, cInput, addBtn);
+    root.appendChild(addBox);
+  };
+
+  render();
+  openModal("三层储物柜", root, [{ label: "关闭", onClick: closeModal }]);
+}
+
+function openDeskItemsModal() {
+  const root = document.createElement("div");
+  root.style.display = "flex";
+  root.style.flexDirection = "column";
+  root.style.gap = "8px";
+  const layerMeta = [["top", "上层"], ["middle", "中层"], ["bottom", "下层"]];
+  const render = () => {
+    const items = (STATE && STATE.desk_items) || [];
+    root.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "hint";
+      empty.textContent = "书桌上现在空空如也。";
+      root.appendChild(empty);
+      return;
+    }
+    for (const it of items) {
+      const card = document.createElement("div");
+      card.style.border = "1px solid var(--border)";
+      card.style.borderRadius = "8px";
+      card.style.padding = "8px 10px";
+      const hdr = document.createElement("div");
+      hdr.style.fontWeight = "600";
+      hdr.textContent = it.title + (it.sender ? ` · 来自 ${it.sender}` : "");
+      card.appendChild(hdr);
+      if (it.content) {
+        const bodyEl = document.createElement("div");
+        bodyEl.style.marginTop = "4px";
+        bodyEl.style.whiteSpace = "pre-wrap";
+        bodyEl.style.fontSize = "13px";
+        bodyEl.textContent = it.content;
+        card.appendChild(bodyEl);
+      }
+      if (STATE && STATE.cabinet && STATE.cabinet.enabled) {
+        const ops = document.createElement("div");
+        ops.style.display = "flex";
+        ops.style.gap = "6px";
+        ops.style.marginTop = "6px";
+        for (const [k, lbl] of layerMeta) {
+          const btn = document.createElement("button");
+          btn.className = "btn";
+          btn.textContent = `收入储物柜${lbl}`;
+          btn.onclick = async () => {
+            const r = await doAction({ type: "desk_store_to_cabinet", item_id: it.id, layer: k });
+            if (r && r.ok) render();
+          };
+          ops.appendChild(btn);
+        }
+        card.appendChild(ops);
+      }
+      root.appendChild(card);
+    }
+  };
+  render();
+  openModal("书桌上的物件", root, [{ label: "关闭", onClick: closeModal }]);
+}
+
 function openWardrobeModal() {
   if (!STATE || !STATE.wardrobe || !(STATE.wardrobe.destinations || []).length) {
     showToast("当前没有可用衣柜。", true);
@@ -1529,6 +1701,8 @@ mapBox.addEventListener("click", (e) => {
   };
   if (act === "wardrobe") {
     openWardrobeModal();
+  } else if (act === "cabinet") {
+    openCabinetModal();
   } else if (act === "piano") {
     openMenu(e.clientX, e.clientY, [
       moveOpt,
@@ -1542,12 +1716,17 @@ mapBox.addEventListener("click", (e) => {
       { label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) },
     ]);
   } else if (act === "desk") {
-    openMenu(e.clientX, e.clientY, [
+    const deskItems = (STATE && STATE.desk_items) || [];
+    const deskMenu = [
       moveOpt,
       { label: "⏱ 打开专注计时器", onClick: () => doAction({ type: "open_page", page: "timer" }) },
       { label: "🤝 发起联合行动", onClick: () => doAction({ type: "open_joint" }) },
-      { label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) },
-    ]);
+    ];
+    if (deskItems.length) {
+      deskMenu.push({ label: `✉️ 查看书桌上的物件（${deskItems.length}）`, onClick: () => openDeskItemsModal() });
+    }
+    deskMenu.push({ label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) });
+    openMenu(e.clientX, e.clientY, deskMenu);
   } else if (act === "board") {
     openMenu(e.clientX, e.clientY, [
       moveOpt,

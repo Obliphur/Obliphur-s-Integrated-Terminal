@@ -18,8 +18,8 @@ from typing import Any
 AI_PROTOCOLS = ("openai", "anthropic", "gemini")
 AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
 AI_ROLE_LABELS = {
-    "teacher": "授课教师",
-    "generator": "命题与知识索引",
+    "teacher": "授课教师（仅讲授与答疑，不负责出题）",
+    "generator": "出题模型（独立负责出题与知识索引）",
     "verifier": "独立验证",
     "evaluator": "过程评估",
     "compressor": "记忆压缩",
@@ -29,6 +29,36 @@ DEFAULT_TEACHER_STYLE = (
     "清晰、克制、重证据。优先指出关键概念与触发点，区分事实与推断，"
     "在学生卡住时先给轻提示，再视需要展开完整讲解。"
 )
+
+# 通用授课教师风格预设：preset_id -> 元数据与固定基线提示词
+# 用户选择预设后，预设本身的风格基线固定生效，用户仅可附加微调建议；
+# 仅当 receives_persona_notes=True（如「家族家教」）时，教师才会接收来自 Claudia 的晚间捎话。
+TEACHER_STYLE_PRESETS: dict[str, dict[str, Any]] = {
+    "custom": {
+        "id": "custom",
+        "name": "自由定制",
+        "summary": "完全由你自行设定授课风格，不绑定固定身份，也不接收角色来信。",
+        "locked_style": "",
+        "receives_persona_notes": False,
+        "persona_sender": "",
+    },
+    "family_tutor": {
+        "id": "family_tutor",
+        "name": "家族家教",
+        "summary": "受聘于 Claudia 家族的私人家庭教师：端正严谨、重基本功与独立思辨，并会接收 Claudia 在夜间转来的简短近况叮嘱。",
+        "locked_style": (
+            "你是受聘于 Claudia 家族公馆的私人家庭教师，长期负责学生的系统培养。"
+            "语气端正从容、有礼克制，注重基本功、证据与独立思辨，不敷衍也不刻意迎合；"
+            "既严格把关标准，也在学生疲惫或自我苛责时保持沉稳分寸。"
+            "若系统附带了 Claudia 转来的近期简短嘱托，请自然记在心里并在讲完题或闲聊时顺带照应："
+            "标为可转述的可以自然提一嘴，标为保密的只体现在教学节奏与态度上，最多轻描淡写留一点蛛丝马迹，绝不生硬念稿。"
+        ),
+        "receives_persona_notes": True,
+        "persona_sender": "Claudia",
+    },
+}
+DEFAULT_TEACHER_PRESET = "custom"
+MAX_TEACHER_NOTES = 24
 
 RECENT_EXCHANGES = 8
 MAX_LIVE_MEMORIES = 15
@@ -227,10 +257,12 @@ def _default_ai_state() -> dict[str, Any]:
             "roles": {r: None for r in AI_ROLES},
         },
         "teacher_style": {
+            "preset": DEFAULT_TEACHER_PRESET,
             "custom": "",
             "by_course": {},
             "updated_at": "",
         },
+        "teacher_notes": [],
         "context": {
             "auto_compress": True,
             "compress_ratio_pct": 75,
@@ -307,6 +339,8 @@ class CourseAIStore:
 
         ts = raw.get("teacher_style")
         if isinstance(ts, dict):
+            preset = str(ts.get("preset") or DEFAULT_TEACHER_PRESET).strip()
+            st["teacher_style"]["preset"] = preset if preset in TEACHER_STYLE_PRESETS else DEFAULT_TEACHER_PRESET
             st["teacher_style"]["custom"] = str(ts.get("custom") or "")[:2000]
             bc = ts.get("by_course")
             if isinstance(bc, dict):
@@ -316,6 +350,29 @@ class CourseAIStore:
                     if str(k).strip() and str(v or "").strip()
                 }
             st["teacher_style"]["updated_at"] = str(ts.get("updated_at") or "")
+
+        raw_notes = raw.get("teacher_notes")
+        if isinstance(raw_notes, list):
+            notes = []
+            for row in raw_notes:
+                if not isinstance(row, dict):
+                    continue
+                msg = str(row.get("message") or "").strip()[:300]
+                if not msg:
+                    continue
+                vis = str(row.get("visibility") or "shareable").strip().lower()
+                if vis not in ("shareable", "confidential"):
+                    vis = "shareable"
+                notes.append({
+                    "id": str(row.get("id") or uuid.uuid4().hex[:10]),
+                    "sender": str(row.get("sender") or "Claudia")[:40],
+                    "course": str(row.get("course") or "").strip()[:40],
+                    "message": msg,
+                    "visibility": vis,
+                    "created_at": str(row.get("created_at") or _now_iso()),
+                    "mentioned_at": str(row.get("mentioned_at") or ""),
+                })
+            st["teacher_notes"] = notes[-MAX_TEACHER_NOTES:]
 
         ctx = raw.get("context")
         if isinstance(ctx, dict):
@@ -517,28 +574,57 @@ class CourseAIStore:
                     key = prof.get("api_key") or ""
         return list_provider_models(base_url, key, protocol)
 
-    # ---- 授课教师风格（支持按学科单独配置） ----
+    # ---- 授课教师风格（支持通用预设 + 按学科微调） ----
 
     def get_teacher_style(self, course: str | None = None) -> dict[str, Any]:
         with self._lock:
             ts = self._state["teacher_style"]
+            preset_id = str(ts.get("preset") or DEFAULT_TEACHER_PRESET).strip()
+            if preset_id not in TEACHER_STYLE_PRESETS:
+                preset_id = DEFAULT_TEACHER_PRESET
+            preset_meta = TEACHER_STYLE_PRESETS[preset_id]
             by_course = copy.deepcopy(ts.get("by_course") or {})
             cid = str(course or "").strip()
             course_custom = str(by_course.get(cid) or "").strip() if cid else ""
             global_custom = str(ts.get("custom") or "").strip()
+            user_note = course_custom or global_custom
+            locked = str(preset_meta.get("locked_style") or "").strip()
+            if locked:
+                effective = f"{locked}\n用户补充建议：{user_note}" if user_note else locked
+            else:
+                effective = user_note or DEFAULT_TEACHER_STYLE
+            presets_list = [
+                {
+                    "id": p["id"],
+                    "name": p["name"],
+                    "summary": p["summary"],
+                    "locked_style": p["locked_style"],
+                    "receives_persona_notes": bool(p.get("receives_persona_notes")),
+                    "persona_sender": str(p.get("persona_sender") or ""),
+                }
+                for p in TEACHER_STYLE_PRESETS.values()
+            ]
             return {
+                "preset": preset_id,
+                "preset_meta": copy.deepcopy(preset_meta),
+                "presets": presets_list,
+                "receives_persona_notes": bool(preset_meta.get("receives_persona_notes")),
                 "custom": course_custom if cid else global_custom,
                 "by_course": by_course,
-                "default": DEFAULT_TEACHER_STYLE,
-                "effective": course_custom or global_custom or DEFAULT_TEACHER_STYLE,
+                "default": locked or DEFAULT_TEACHER_STYLE,
+                "effective": effective,
                 "updated_at": ts["updated_at"],
             }
 
-    def save_teacher_style(self, custom: str, course: str | None = None) -> dict[str, Any]:
+    def save_teacher_style(self, custom: str, course: str | None = None, *, preset: str | None = None) -> dict[str, Any]:
         val = str(custom or "").strip()[:2000]
         cid = str(course or "").strip()
         with self._lock:
             ts = self._state["teacher_style"]
+            if preset is not None:
+                pid = str(preset or "").strip()
+                if pid in TEACHER_STYLE_PRESETS:
+                    ts["preset"] = pid
             if cid:
                 bc = ts.setdefault("by_course", {})
                 if val:
@@ -550,6 +636,86 @@ class CourseAIStore:
             ts["updated_at"] = _now_iso()
             self._save()
             return self.get_teacher_style(cid or None)
+
+    def accepts_persona_notes(self, sender: str = "") -> bool:
+        """当前教师风格预设是否允许接收指定人设（如 Claudia）的来信。"""
+        with self._lock:
+            pid = str(self._state["teacher_style"].get("preset") or DEFAULT_TEACHER_PRESET)
+            meta = TEACHER_STYLE_PRESETS.get(pid) or TEACHER_STYLE_PRESETS[DEFAULT_TEACHER_PRESET]
+            if not meta.get("receives_persona_notes"):
+                return False
+            want = str(meta.get("persona_sender") or "").strip().lower()
+            if want and sender and want not in str(sender).strip().lower():
+                return False
+            return True
+
+    def add_teacher_notes(self, notes: list[dict[str, Any]], *, sender: str = "Claudia") -> int:
+        """写入人设发给授课教师的晚间捎话；仅在当前预设允许接收时写入，返回写入条数。"""
+        if not isinstance(notes, list) or not notes:
+            return 0
+        if not self.accepts_persona_notes(sender):
+            return 0
+        added = 0
+        now_s = _now_iso()
+        with self._lock:
+            store = self._state.setdefault("teacher_notes", [])
+            for row in notes:
+                if not isinstance(row, dict):
+                    continue
+                msg = str(row.get("message") or "").strip()[:300]
+                if not msg:
+                    continue
+                course_id = str(row.get("course") or "").strip().lower()[:40]
+                vis = str(row.get("visibility") or "shareable").strip().lower()
+                if vis not in ("shareable", "confidential"):
+                    vis = "shareable"
+                if any(n.get("message") == msg and n.get("course") == course_id for n in store[-6:]):
+                    continue
+                store.append({
+                    "id": uuid.uuid4().hex[:10],
+                    "sender": str(row.get("sender") or sender or "Claudia")[:40],
+                    "course": course_id,
+                    "message": msg,
+                    "visibility": vis,
+                    "created_at": now_s,
+                    "mentioned_at": "",
+                })
+                added += 1
+            if added:
+                self._state["teacher_notes"] = store[-MAX_TEACHER_NOTES:]
+                self._save()
+        return added
+
+    def get_teacher_notes(self, course: str | None = None, *, pending_only: bool = False) -> list[dict[str, Any]]:
+        """读取教师收到的来信；若当前预设不接收来信则返回空列表。"""
+        if not self.accepts_persona_notes():
+            return []
+        cid = str(course or "").strip().lower()
+        with self._lock:
+            out = []
+            for n in self._state.get("teacher_notes") or []:
+                nc = str(n.get("course") or "").strip().lower()
+                if cid and nc and nc != cid:
+                    continue
+                if pending_only and n.get("mentioned_at"):
+                    continue
+                out.append(copy.deepcopy(n))
+            return out
+
+    def mark_teacher_notes_mentioned(self, note_ids: list[str]) -> int:
+        if not note_ids:
+            return 0
+        want = {str(x) for x in note_ids if x}
+        now_s = _now_iso()
+        cnt = 0
+        with self._lock:
+            for n in self._state.get("teacher_notes") or []:
+                if n.get("id") in want and not n.get("mentioned_at"):
+                    n["mentioned_at"] = now_s
+                    cnt += 1
+            if cnt:
+                self._save()
+        return cnt
 
     # ---- 跨学科统一上下文与实时记忆 ----
 
@@ -642,9 +808,9 @@ class CourseAIStore:
 
     def build_teacher_messages(self, *, course: str, course_label: str, unit_info: str = "", learner_summary: str = "") -> tuple[str, list[dict[str, str]]]:
         with self._lock:
-            ts = self._state["teacher_style"]
-            bc = ts.get("by_course") or {}
-            style = str(bc.get(course) or "").strip() or ts["custom"].strip() or DEFAULT_TEACHER_STYLE
+            style_info = self.get_teacher_style(course)
+            style = style_info["effective"]
+            pending_notes = self.get_teacher_notes(course, pending_only=True)[-4:]
             ctx = self._state["context"]
             summary = ctx["summary"].strip()
             live_mems = list(ctx["live_memories"])
@@ -660,6 +826,15 @@ class CourseAIStore:
         if learner_summary:
             sys_parts.append(f"学习者近期证据：\n{learner_summary}")
         sys_parts.append(f"表达风格偏好：{style}")
+        if pending_notes:
+            note_lines = []
+            for n in pending_notes:
+                vis_tag = "可自然转述" if n.get("visibility") == "shareable" else "保密（勿直接说是她交代的，仅体现在态度与节奏上）"
+                note_lines.append(f"- [{n.get('sender', 'Claudia')} · {vis_tag}] {n.get('message', '')}")
+            sys_parts.append(
+                "近期收到的家主/委托人简短来信（在聊天或讲完当前题目后，可视语境自然照应或轻描淡写提一嘴，不必每句都提）：\n"
+                + "\n".join(note_lines)
+            )
         if live_mems:
             mem_lines = "\n".join(f"- [#{m['id']}] {m['body']}" for m in live_mems)
             sys_parts.append(f"实时记忆（未完成事项 / 触发点 / 猜想）：\n{mem_lines}")
@@ -693,6 +868,7 @@ class CourseAIStore:
         if not prof:
             raise RuntimeError("尚未配置授课教师模型，请先在左侧「模型配置」中添加配置。")
 
+        pending_note_ids = [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
         system, history_msgs = self.build_teacher_messages(
             course=course,
             course_label=course_label,
@@ -701,6 +877,8 @@ class CourseAIStore:
         )
         history_msgs.append({"role": "user", "content": q})
         reply = call_model_text(prof, system, history_msgs)
+        if pending_note_ids:
+            self.mark_teacher_notes_mentioned(pending_note_ids)
 
         with self._lock:
             ctx = self._state["context"]

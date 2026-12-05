@@ -4030,14 +4030,34 @@ let styleCourseScope = ''; // '' 表示全局默认，或具体学科 id
 function renderStyleView(area) {
   const st = (state && state.teacher_style) || {};
   const byCourse = st.by_course || {};
+  const presets = st.presets || [];
+  const activePreset = st.preset || 'custom';
+  const presetMeta = presets.find(p => p.id === activePreset) || st.preset_meta || {};
+  const isLockedPreset = !!(presetMeta && presetMeta.locked_style);
   const catalog = (state && state.courses_catalog) || [];
   if (styleCourseScope && !catalog.some(c => c.id === styleCourseScope)) styleCourseScope = '';
   const curVal = styleCourseScope ? (byCourse[styleCourseScope] || '') : (st.custom || '');
   const curObj = catalog.find(c => c.id === styleCourseScope);
 
+  let presetHtml = '';
+  if (presets.length) {
+    presetHtml = '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      presets.map(p =>
+        '<button class="btn ' + (activePreset === p.id ? 'btn-primary' : '') + '" data-style-preset="' + esc(p.id) + '">' +
+        esc(p.name) + (p.receives_persona_notes ? ' · 接收来信' : '') + '</button>'
+      ).join('') +
+      '</div>' +
+      (presetMeta.summary ? '<div class="dim">' + esc(presetMeta.summary) + '</div>' : '');
+  }
+
   let html = '<div class="card">' +
-    '<div class="card-title">授课教师风格（按学科单独配置）</div>' +
-    '<div class="dim">可为每门学科分别设定不同的讲课语气、详略与推导风格；某学科留空时自动沿用「通用默认风格」。</div>' +
+    '<div class="card-title">授课教师风格预设</div>' +
+    '<div class="dim">选择通用授课预设（部分预设拥有固定身份与基线风格，并支持接收角色晚间来信）；下方的补充框可用于给出微调建议。</div>' +
+    presetHtml +
+    '<div class="card-title" style="margin-top:12px">' + (isLockedPreset ? '补充建议与微调（按学科可选）' : '授课教师风格（按学科单独配置）') + '</div>' +
+    '<div class="dim">' + (isLockedPreset
+      ? '当前预设的基础风格已固定，你可以在此写下对授课节奏、详略或关注点的补充建议；某学科留空时沿用通用补充建议。'
+      : '可为每门学科分别设定不同的讲课语气、详略与推导风格；某学科留空时自动沿用「通用默认风格」。') + '</div>' +
     '<div class="row" style="gap:6px">' +
       '<button class="btn ' + (!styleCourseScope ? 'btn-primary' : '') + '" data-style-scope="">通用默认</button>' +
       catalog.map(c =>
@@ -4046,14 +4066,32 @@ function renderStyleView(area) {
       ).join('') +
     '</div>' +
     (styleMsg ? '<div class="ok-banner">' + esc(styleMsg) + '</div>' : '') +
-    '<div class="dim"><strong>当前编辑：</strong>' + esc(curObj ? curObj.name : '通用默认风格') + '</div>' +
-    '<div class="dim"><strong>系统基线：</strong>' + esc(st.default || '') + '</div>' +
-    '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…">' + esc(curVal) + '</textarea>' +
-    '<div class="row"><button class="btn btn-primary" id="btnSaveStyle">保存当前学科风格</button>' +
-    '<button class="btn" id="btnResetStyle">' + (styleCourseScope ? '清除本学科定制（沿用通用）' : '恢复系统默认') + '</button></div>' +
+    '<div class="dim"><strong>当前编辑：</strong>' + esc(curObj ? curObj.name : (isLockedPreset ? '通用补充建议' : '通用默认风格')) + '</div>' +
+    '<div class="dim"><strong>' + (isLockedPreset ? '预设固定基线：' : '系统基线：') + '</strong>' + esc(st.default || '') + '</div>' +
+    '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="' + (isLockedPreset
+      ? '例如：讲完题后多留一点让我自己复述的时间，或者节奏放慢一些…'
+      : '例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…') + '">' + esc(curVal) + '</textarea>' +
+    '<div class="row"><button class="btn btn-primary" id="btnSaveStyle">' + (isLockedPreset ? '保存补充建议' : '保存当前学科风格') + '</button>' +
+    '<button class="btn" id="btnResetStyle">' + (styleCourseScope ? '清除本学科定制（沿用通用）' : (isLockedPreset ? '清空补充建议' : '恢复系统默认')) + '</button></div>' +
     '</div>';
   area.innerHTML = html;
 
+  document.querySelectorAll('[data-style-preset]').forEach(btn => {
+    btn.onclick = async () => {
+      const pid = btn.getAttribute('data-style-preset') || 'custom';
+      const r = await postAction({
+        type: 'ai_save_teacher_style',
+        preset: pid,
+        course: styleCourseScope,
+        custom: $('teacherStyleInput').value || '',
+      });
+      if (r && r.ok) {
+        const chosen = presets.find(p => p.id === pid);
+        styleMsg = '已切换教师预设为「' + (chosen ? chosen.name : pid) + '」。';
+        await fetchState();
+      }
+    };
+  });
   document.querySelectorAll('[data-style-scope]').forEach(btn => {
     btn.onclick = () => {
       styleCourseScope = btn.getAttribute('data-style-scope') || '';
@@ -4064,6 +4102,7 @@ function renderStyleView(area) {
   $('btnSaveStyle').onclick = async () => {
     const r = await postAction({
       type: 'ai_save_teacher_style',
+      preset: activePreset,
       course: styleCourseScope,
       custom: $('teacherStyleInput').value || '',
     });
@@ -4072,10 +4111,11 @@ function renderStyleView(area) {
   $('btnResetStyle').onclick = async () => {
     const r = await postAction({
       type: 'ai_save_teacher_style',
+      preset: activePreset,
       course: styleCourseScope,
       custom: '',
     });
-    if (r && r.ok) { styleMsg = styleCourseScope ? '已清除本学科定制，将沿用通用风格。' : '已恢复系统默认教师风格。'; await fetchState(); }
+    if (r && r.ok) { styleMsg = styleCourseScope ? '已清除本学科定制，将沿用通用风格。' : '已恢复默认设置。'; await fetchState(); }
   };
 }
 

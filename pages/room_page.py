@@ -470,6 +470,11 @@ class RoomPage(tk.Frame):
                 "ambience": room.get("ambience") or "",
                 "locked_inside": bool(room.get("locked_inside")),
             },
+            "cabinet": {
+                "enabled": bool((room.get("cabinet") or {}).get("enabled")),
+                "layers": (room.get("cabinet") or {}).get("layers") or {"top": [], "middle": [], "bottom": []},
+            },
+            "desk_items": list(room.get("desk_items") or []),
             "wardrobe": {
                 "enabled": bool((room.get("wardrobe") or {}).get("enabled")),
                 "items": self.store.clothing_items_at(rid, "user", self.store.position_of("user")),
@@ -607,6 +612,45 @@ class RoomPage(tk.Frame):
                     self._notify_room_action_change()
             self.refresh()
             return {"ok": not bool(err), "toast": tr(err) if err else tr("配装已更新。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype == "cabinet_add":
+            err = self.store.cabinet_add_item(
+                self.store.current_room_id(),
+                str(body.get("layer") or "top"),
+                str(body.get("title") or ""),
+                str(body.get("content") or ""),
+                kind=str(body.get("kind") or "item"),
+            )
+            self.refresh()
+            return {"ok": not bool(err), "toast": tr(err) if err else tr("已存入储物柜。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype == "cabinet_move":
+            err = self.store.cabinet_move_item(
+                self.store.current_room_id(),
+                str(body.get("item_id") or ""),
+                str(body.get("from_layer") or "top"),
+                str(body.get("to_layer") or "middle"),
+            )
+            self.refresh()
+            return {"ok": not bool(err), "toast": tr(err) if err else tr("已调整存放层。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype == "cabinet_remove":
+            err = self.store.cabinet_remove_item(
+                self.store.current_room_id(),
+                str(body.get("layer") or "top"),
+                str(body.get("item_id") or ""),
+            )
+            self.refresh()
+            return {"ok": not bool(err), "toast": tr(err) if err else tr("已移除物品。"),
+                    "warn": bool(err), "state": self._build_web_state()}
+        if atype == "desk_store_to_cabinet":
+            err = self.store.store_desk_item_to_cabinet(
+                self.store.current_room_id(),
+                str(body.get("item_id") or ""),
+                str(body.get("layer") or "top"),
+            )
+            self.refresh()
+            return {"ok": not bool(err), "toast": tr(err) if err else tr("已收入储物柜。"),
                     "warn": bool(err), "state": self._build_web_state()}
         if atype == "package_action":
             err = self.store.change_package(self.store.current_room_id(), "user", body)

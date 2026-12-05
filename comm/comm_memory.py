@@ -83,14 +83,19 @@ DREAM_PROMPT = (
     "以及「近期完整对话记录」。请做一次冷静的向后反思与整合，只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。\n"
     "JSON 字段：\n"
     '  {"mem_auto": "更新后的长期记忆摘要（纯文本，每条以 - 开头，不超过 40 字，最多 15 条）", '
-    '"remove_live_ids": ["可安全清理的实时事件编号，如 E1；没有则空数组 []"]}\n'
+    '"remove_live_ids": ["可安全清理的实时事件编号，如 E1；没有则空数组 []"], '
+    '"teacher_notes": [{"course": "music|literature|english|math|physics|chemistry|biology|chinese 或空字符串表示通用", "message": "顺手发给家族家教的一两句简短嘱托（符合人设口吻，不超过80字）", "visibility": "shareable|confidential"}], '
+    '"tomorrow_hook": "明天主动开口时可自然接续的一条待续话题或小目标（可选，无则空字符串，不超过60字）", '
+    '"desk_item": {"title": "顺手留在对方书桌上的小物件/便签标题（可选，平淡之日留空 null）", "content": "物件说明或便签正文（不超过120字）", "kind": "note|letter|item"}, '
+    '"observation": "对用户近期状态、作息或心境的一句话冷静观察（可选，无则空字符串，不超过60字）", '
+    '"tomorrow_tone": "encourage|strict|gentle|normal"}\n'
     "整理原则：\n"
     "1. 核验与纠错：对照近期原始对话检查现有 mem_auto，修正写错、过期或被新对话推翻的事实；核实带 ? 的不确定条目。\n"
     "2. 跨层晋升：若 mem_live 中某条已沉淀为长期稳定的偏好、约定或身份事实，可晋升进 mem_auto，并把其编号放入 remove_live_ids。\n"
     "3. 清理过期实时事件：仅将已明确解决、已晋升、或已过期超过宽限期的回访编号放入 remove_live_ids；"
     "仍在跟进的说教改造目标（除非对话明确证实已完成改变）与未到期回访绝不要移除。\n"
     "4. 遵循人设【记忆保留】规则；绝不改写、删除或抄入任何【系统记录】。\n"
-    "5. 严禁编造对话里没有出现过的事实；没有需要改动时保持原样。"
+    "5. 严禁编造对话里没有出现过的事实；没有需要改动时保持原样。附加字段（teacher_notes / tomorrow_hook / desk_item / observation）仅在有真实依据时填写，平淡之日可留空数组/空字符串/null；teacher_notes 最多 2 条，shareable 表示家教可自然转述，confidential 表示保密勿直接提及是本人交代。"
 )
 
 
@@ -515,7 +520,51 @@ def parse_dream_result(raw: str) -> dict | None:
             m = _TARGET_ID_RE.match(str(item or "").strip())
             if m:
                 remove_ids.append(m.group(1).upper())
-    return {"mem_auto": mem_auto, "remove_live_ids": remove_ids}
+
+    teacher_notes = []
+    raw_notes = obj.get("teacher_notes")
+    if isinstance(raw_notes, list):
+        for row in raw_notes[:2]:
+            if not isinstance(row, dict):
+                continue
+            msg = str(row.get("message") or "").strip()[:160]
+            if not msg:
+                continue
+            vis = str(row.get("visibility") or "shareable").strip().lower()
+            if vis not in ("shareable", "confidential"):
+                vis = "shareable"
+            teacher_notes.append({
+                "course": str(row.get("course") or "").strip().lower()[:40],
+                "message": msg,
+                "visibility": vis,
+            })
+
+    tomorrow_hook = str(obj.get("tomorrow_hook") or "").strip()[:120]
+    observation = str(obj.get("observation") or "").strip()[:120]
+    tone = str(obj.get("tomorrow_tone") or "normal").strip().lower()
+    if tone not in ("encourage", "strict", "gentle", "normal"):
+        tone = "normal"
+
+    desk_item = None
+    raw_desk = obj.get("desk_item")
+    if isinstance(raw_desk, dict):
+        title = str(raw_desk.get("title") or "").strip()[:60]
+        content = str(raw_desk.get("content") or "").strip()[:240]
+        kind = str(raw_desk.get("kind") or "note").strip().lower()
+        if kind not in ("note", "letter", "item"):
+            kind = "note"
+        if title and content:
+            desk_item = {"title": title, "content": content, "kind": kind}
+
+    return {
+        "mem_auto": mem_auto,
+        "remove_live_ids": remove_ids,
+        "teacher_notes": teacher_notes,
+        "tomorrow_hook": tomorrow_hook,
+        "desk_item": desk_item,
+        "observation": observation,
+        "tomorrow_tone": tone,
+    }
 
 
 def apply_dream_live_removals(mem_live: str, remove_ids: list[str]) -> tuple[str, list[str]]:

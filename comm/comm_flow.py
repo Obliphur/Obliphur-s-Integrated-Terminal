@@ -376,6 +376,8 @@ class FlowMixin:
                 self.cfg["mem_live_ts"] = max(now_ms, int(self.cfg.get("mem_live_ts") or 0) + 1)
                 self.log(f"DREAM cleaned live ids={removed}")
                 changed = True
+        # 夜间批处理扩展：家教捎话 / 明日开场钩子 / 观察笔记 / 明日基调 / 书桌留物
+        self._apply_dream_extras(parsed, today)
         self.cfg["dream_day"] = today
         if upto > int(self.cfg.get("mem_upto") or 0):
             self.cfg["mem_upto"] = upto
@@ -387,6 +389,48 @@ class FlowMixin:
         self._changed()
         if changed:
             self._push()
+
+    def _apply_dream_extras(self, parsed: dict, today: str):
+        """将 Dreaming 夜间批处理产出的家教捎话、明日钩子、观察笔记、明日基调与书桌留物落盘。"""
+        sender = str(self.persona_name() or "").replace(".txt", "").strip() or "Claudia"
+        # 1. 明日开场钩子、观察笔记与明日基调（写入聊天 cfg，供次日对话与主动开口参考）
+        hook = str(parsed.get("tomorrow_hook") or "").strip()
+        obs = str(parsed.get("observation") or "").strip()
+        tone = str(parsed.get("tomorrow_tone") or "normal").strip()
+        if hook or obs or tone != "normal":
+            self.cfg["dream_notes"] = {
+                "day": today,
+                "tomorrow_hook": hook,
+                "observation": obs,
+                "tomorrow_tone": tone,
+            }
+        # 2. 发给课程模块家族家教的简短嘱托（仅在课程模块选中接收来信的预设时生效）
+        notes = parsed.get("teacher_notes") or []
+        if notes:
+            try:
+                from course.course_ai import CourseAIStore
+                ai_store = CourseAIStore(self.dir)
+                added = ai_store.add_teacher_notes(notes, sender=sender)
+                if added:
+                    self.log(f"DREAM delivered {added} teacher note(s) from {sender}")
+            except Exception:
+                pass
+        # 3. 书桌留物（在用户房间的书桌上放一件小便签/信件/物件，可收入三层储物柜）
+        desk_item = parsed.get("desk_item")
+        if isinstance(desk_item, dict) and desk_item.get("title") and desk_item.get("content"):
+            try:
+                from comm.comm_room import RoomStore
+                rstore = RoomStore(self.dir)
+                rstore.place_desk_item(
+                    "my_home",
+                    title=str(desk_item["title"]),
+                    content=str(desk_item["content"]),
+                    sender=sender,
+                    kind=str(desk_item.get("kind") or "note"),
+                )
+                self.log(f"DREAM placed desk item '{desk_item['title']}' from {sender}")
+            except Exception:
+                pass
 
     @staticmethod
     def _extra_api_only(api_txt: str, plain_txt: str) -> str:

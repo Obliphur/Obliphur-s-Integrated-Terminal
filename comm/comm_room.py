@@ -75,7 +75,16 @@ FACILITY_ACTIONS = {
     "coread": "打开共读",
     "joint": "发起联合行动",
     "wardrobe": "打开衣柜换装",
+    "cabinet": "打开三层储物柜",
 }
+
+CABINET_LAYERS = (
+    ("top", "上层"),
+    ("middle", "中层"),
+    ("bottom", "下层"),
+)
+MAX_CABINET_ITEMS_PER_LAYER = 30
+MAX_DESK_ITEMS = 12
 
 # (part_id, display_label, min_messages)
 ACTION_CHANNEL_LABELS = {
@@ -278,16 +287,17 @@ def make_persona_room(persona_name: str, display_name: str) -> dict:
         "doors": {"lounge": {"label": "卧室门"}},
         "ascii_map": [
             "┌──────────────[窗台]──────────────┐",
-            "│                       [衣柜]     │",
+            "│  [储物柜]              [衣柜]    │",
             "│  [钢琴]                [书架]    │",
             "│  [椅子]                [墙边]    │",
-            "│                                  │",
+            "│  [床]                            │",
             "│  [茶几]                [书桌]    │",
             "│                                  │",
             "└───────────────[门]───────────────┘",
         ],
         "facilities": [
             {"token": "[窗台]", "label": "窗台", "action": "position", "desc": "走到窗台边吹风、看风景。"},
+            {"token": "[储物柜]", "label": "储物柜", "action": "cabinet", "desc": "三层储物柜，存放信件、便签与日常物件。"},
             {"token": "[衣柜]", "label": "衣柜", "action": "wardrobe", "desc": "在这里为当前房间的角色换装。"},
             {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开乐曲分析或曲库。"},
             {"token": "[书架]", "label": "书架", "action": "bookshelf", "desc": "抽出一本书开启共读。"},
@@ -316,16 +326,17 @@ BUILTIN_ROOMS = {
         "doors": {"lounge": {"label": "房门"}},
         "ascii_map": [
             "┌──────────────[窗户]──────────────┐",
-            "│                       [衣柜]     │",
+            "│  [储物柜]              [衣柜]    │",
             "│  [书桌]                [布告板]  │",
             "│  [椅子]                [墙边]    │",
-            "│                                  │",
+            "│  [床]                            │",
             "│  [钢琴]                [书架]    │",
             "│                                  │",
             "└───────────────[门]───────────────┘",
         ],
         "facilities": [
             {"token": "[窗户]", "label": "窗户", "action": "position", "desc": "走到窗边透透气，看看外面的天色。"},
+            {"token": "[储物柜]", "label": "储物柜", "action": "cabinet", "desc": "三层储物柜，存放信件、便签与日常物件。"},
             {"token": "[衣柜]", "label": "衣柜", "action": "wardrobe", "desc": "在这里为当前房间的角色换装。"},
             {"token": "[书桌]", "label": "书桌", "action": "desk", "desc": "打开专注计时器或发起联合行动。"},
             {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约词条或打开知识库。"},
@@ -378,6 +389,8 @@ _TOKEN_RE = re.compile(r"\[[^\[\]\n]{1,20}\]")
 
 def _infer_action(label: str) -> str:
     low = str(label or "").lower()
+    if any(k in low for k in ("储物柜", "柜子", "收纳柜", "cabinet", "storage")):
+        return "cabinet"
     if any(k in low for k in ("衣柜", "衣橱", "wardrobe", "closet")):
         return "wardrobe"
     if any(k in low for k in ("钢琴", "琴", "乐器", "留声机", "音乐", "piano")):
@@ -456,6 +469,16 @@ def normalize_room(raw: dict) -> dict:
     if is_bedroom:
         clean_lines = _ensure_bed_token(clean_lines)
         joined = '\n'.join(clean_lines)
+        if "[储物柜]" not in joined and "[收纳柜]" not in joined:
+            if len(clean_lines) > 2 and clean_lines[1].startswith("│"):
+                inner = clean_lines[1][1:-1] if clean_lines[1].endswith("│") else clean_lines[1][1:]
+                if "[衣柜]" in inner and not inner.lstrip().startswith("["):
+                    clean_lines[1] = "│  [储物柜]              [衣柜]    │"
+                else:
+                    clean_lines.insert(1, "│  [储物柜]                        │")
+            else:
+                clean_lines.insert(1, "│  [储物柜]                        │")
+            joined = "\n".join(clean_lines)
     clean_lines = align_room_map(clean_lines)
     joined = "\n".join(clean_lines)
 
@@ -518,6 +541,38 @@ def normalize_room(raw: dict) -> dict:
                 clean_entries.append({"id": preset_id, "name": preset_name, "outfit": clean_outfit})
             if clean_entries:
                 outfits[actor_id] = clean_entries
+    def _clean_stored_item(row: dict) -> dict | None:
+        if not isinstance(row, dict):
+            return None
+        title = str(row.get("title") or row.get("name") or "").strip()[:60]
+        if not title:
+            return None
+        kind = str(row.get("kind") or "item").strip().lower()
+        if kind not in ("note", "letter", "item"):
+            kind = "item"
+        return {
+            "id": str(row.get("id") or uuid.uuid4().hex[:10]),
+            "title": title,
+            "content": str(row.get("content") or "").strip()[:500],
+            "sender": str(row.get("sender") or "").strip()[:40],
+            "kind": kind,
+            "created_at": str(row.get("created_at") or ""),
+        }
+
+    cab_raw = raw.get("cabinet") if isinstance(raw.get("cabinet"), dict) else {}
+    has_cabinet = (is_bedroom or bool(cab_raw.get("enabled"))
+                   or "[储物柜]" in joined or "[收纳柜]" in joined
+                   or any(isinstance(item, dict) and item.get("action") == "cabinet" for item in fac_by_token.values()))
+    raw_layers = cab_raw.get("layers") if isinstance(cab_raw.get("layers"), dict) else {}
+    cab_layers: dict[str, list[dict]] = {}
+    for layer_key, _layer_label in CABINET_LAYERS:
+        items_in = raw_layers.get(layer_key) if isinstance(raw_layers.get(layer_key), list) else []
+        cleaned = [x for x in (_clean_stored_item(r) for r in items_in[:MAX_CABINET_ITEMS_PER_LAYER]) if x]
+        cab_layers[layer_key] = cleaned
+
+    raw_desk_items = raw.get("desk_items") if isinstance(raw.get("desk_items"), list) else []
+    desk_items = [x for x in (_clean_stored_item(r) for r in raw_desk_items[:MAX_DESK_ITEMS]) if x]
+
     return {
         "id": rid,
         "name": name,
@@ -536,6 +591,8 @@ def normalize_room(raw: dict) -> dict:
         "ascii_map": clean_lines,
         "facilities": list(fac_by_token.values()),
         "wardrobe": {"enabled": has_wardrobe, "items": inventory, "outfits": outfits},
+        "cabinet": {"enabled": has_cabinet, "layers": cab_layers},
+        "desk_items": desk_items,
     }
 
 
@@ -1898,6 +1955,125 @@ class RoomStore(PackageMixin):
         if len(kept) == len(entries):
             return "找不到这套配装"
         outfits[actor_id] = kept
+        self.save()
+        return ""
+
+    # ---- 三层储物柜与书桌留物 ----
+
+    def place_desk_item(self, room_id: str, *, title: str, content: str, sender: str = "", kind: str = "note") -> dict | None:
+        """在指定房间的书桌上放置一件小物件/便签/来信。"""
+        room = self.rooms.get(room_id)
+        if not isinstance(room, dict):
+            return None
+        clean_title = str(title or "").strip()[:60]
+        clean_content = str(content or "").strip()[:500]
+        if not clean_title:
+            return None
+        clean_kind = str(kind or "note").strip().lower()
+        if clean_kind not in ("note", "letter", "item"):
+            clean_kind = "note"
+        entry = {
+            "id": uuid.uuid4().hex[:10],
+            "title": clean_title,
+            "content": clean_content,
+            "sender": str(sender or "").strip()[:40],
+            "kind": clean_kind,
+            "created_at": time.strftime("%Y-%m-%d %H:%M"),
+        }
+        items = room.setdefault("desk_items", [])
+        items.append(entry)
+        room["desk_items"] = items[-MAX_DESK_ITEMS:]
+        self.save()
+        return copy.deepcopy(entry)
+
+    def store_desk_item_to_cabinet(self, room_id: str, item_id: str, layer: str = "top") -> str:
+        """将书桌上的物件收入当前房间三层储物柜的指定层。"""
+        room = self.rooms.get(room_id)
+        if not isinstance(room, dict):
+            return "找不到指定房间"
+        cab = room.get("cabinet") or {}
+        if not cab.get("enabled"):
+            return "当前房间没有可用的储物柜"
+        valid_layers = {k for k, _ in CABINET_LAYERS}
+        if layer not in valid_layers:
+            return "储物柜层数无效"
+        desk_items = room.get("desk_items") or []
+        idx = next((i for i, x in enumerate(desk_items) if x.get("id") == str(item_id or "")), -1)
+        if idx < 0:
+            return "书桌上找不到该物品"
+        target_layer = cab.setdefault("layers", {}).setdefault(layer, [])
+        if len(target_layer) >= MAX_CABINET_ITEMS_PER_LAYER:
+            return "该层储物柜已满"
+        entry = desk_items.pop(idx)
+        target_layer.append(entry)
+        self.save()
+        return ""
+
+    def cabinet_add_item(self, room_id: str, layer: str, title: str, content: str = "", *, sender: str = "", kind: str = "item") -> str:
+        room = self.rooms.get(room_id)
+        if not isinstance(room, dict):
+            return "找不到指定房间"
+        cab = room.get("cabinet") or {}
+        if not cab.get("enabled"):
+            return "当前房间没有可用的储物柜"
+        valid_layers = {k for k, _ in CABINET_LAYERS}
+        if layer not in valid_layers:
+            return "储物柜层数无效"
+        clean_title = str(title or "").strip()[:60]
+        if not clean_title:
+            return "请填写物品名称"
+        target_layer = cab.setdefault("layers", {}).setdefault(layer, [])
+        if len(target_layer) >= MAX_CABINET_ITEMS_PER_LAYER:
+            return "该层储物柜已满"
+        clean_kind = str(kind or "item").strip().lower()
+        if clean_kind not in ("note", "letter", "item"):
+            clean_kind = "item"
+        target_layer.append({
+            "id": uuid.uuid4().hex[:10],
+            "title": clean_title,
+            "content": str(content or "").strip()[:500],
+            "sender": str(sender or "").strip()[:40],
+            "kind": clean_kind,
+            "created_at": time.strftime("%Y-%m-%d %H:%M"),
+        })
+        self.save()
+        return ""
+
+    def cabinet_move_item(self, room_id: str, item_id: str, from_layer: str, to_layer: str) -> str:
+        room = self.rooms.get(room_id)
+        if not isinstance(room, dict):
+            return "找不到指定房间"
+        cab = room.get("cabinet") or {}
+        if not cab.get("enabled"):
+            return "当前房间没有可用的储物柜"
+        valid_layers = {k for k, _ in CABINET_LAYERS}
+        if from_layer not in valid_layers or to_layer not in valid_layers:
+            return "储物柜层数无效"
+        if from_layer == to_layer:
+            return ""
+        layers = cab.setdefault("layers", {})
+        src = layers.setdefault(from_layer, [])
+        dst = layers.setdefault(to_layer, [])
+        idx = next((i for i, x in enumerate(src) if x.get("id") == str(item_id or "")), -1)
+        if idx < 0:
+            return "找不到该物品"
+        if len(dst) >= MAX_CABINET_ITEMS_PER_LAYER:
+            return "目标层已满"
+        dst.append(src.pop(idx))
+        self.save()
+        return ""
+
+    def cabinet_remove_item(self, room_id: str, layer: str, item_id: str) -> str:
+        room = self.rooms.get(room_id)
+        if not isinstance(room, dict):
+            return "找不到指定房间"
+        cab = room.get("cabinet") or {}
+        layers = cab.get("layers") or {}
+        src = layers.get(layer) or []
+        kept = [x for x in src if x.get("id") != str(item_id or "")]
+        if len(kept) == len(src):
+            return "找不到该物品"
+        layers[layer] = kept
         self.save()
         return ""
 
