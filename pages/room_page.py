@@ -870,15 +870,25 @@ class RoomPage(tk.Frame):
         self._notify_room_action_change()
 
         def _worker():
+            t0 = time.time()
             try:
+                if hasattr(self.comm, "_log"):
+                    self.comm._log(
+                        f"SNAPSHOT start model={profile.get('model')} proto={profile.get('protocol')} "
+                        f"base={profile.get('base_url')} refs={len(refs)} aspect={aspect} size={size}"
+                    )
                 raw, mime = ai_assist.generate_image(
                     profile, prompt, reference_images=refs,
                     aspect_ratio=aspect, image_size=size,
                     timeout=300.0,
                 )
                 fname = save_room_snapshot(self.data_dir, raw, mime)
+                if hasattr(self.comm, "_log"):
+                    self.comm._log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
             except Exception as exc:
                 err_msg = str(exc)
+                if hasattr(self.comm, "_log"):
+                    self.comm._log(f"SNAPSHOT err {time.time() - t0:.1f}s: {err_msg}")
                 def _on_err():
                     self._snapshot_busy = False
                     self.store.append_log(rid, "sys", "系统", ["user"], "sys",
