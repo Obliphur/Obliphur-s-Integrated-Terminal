@@ -209,8 +209,10 @@ def _default_ai_state() -> dict[str, Any]:
             "updated_at": "",
         },
         "context": {
-            "auto_compress": False,
-            "estimated_token_threshold": 12000,
+            "auto_compress": True,
+            "compress_ratio_pct": 75,
+            "context_window_tokens": 32000,
+            "estimated_token_threshold": 24000,
             "summary": "",
             "summary_through_id": 0,
             "summary_updated_at": "",
@@ -287,9 +289,16 @@ class CourseAIStore:
 
         ctx = raw.get("context")
         if isinstance(ctx, dict):
-            st["context"]["auto_compress"] = bool(ctx.get("auto_compress", False))
+            st["context"]["auto_compress"] = bool(ctx.get("auto_compress", True))
+            pct = ctx.get("compress_ratio_pct")
+            st["context"]["compress_ratio_pct"] = max(20, min(95, int(pct))) if isinstance(pct, (int, float)) else 75
+            win = ctx.get("context_window_tokens")
+            st["context"]["context_window_tokens"] = max(4000, min(2_000_000, int(win))) if isinstance(win, int) else 32000
             thr = ctx.get("estimated_token_threshold")
-            st["context"]["estimated_token_threshold"] = int(thr) if isinstance(thr, int) and thr > 0 else 12000
+            st["context"]["estimated_token_threshold"] = (
+                int(thr) if isinstance(thr, int) and thr > 0
+                else int(st["context"]["context_window_tokens"] * st["context"]["compress_ratio_pct"] / 100)
+            )
             st["context"]["summary"] = str(ctx.get("summary") or "")
             st["context"]["summary_through_id"] = int(ctx.get("summary_through_id") or 0)
             st["context"]["summary_updated_at"] = str(ctx.get("summary_updated_at") or "")
@@ -509,8 +518,14 @@ class CourseAIStore:
                 for e in all_ex
                 if e.get("id", 0) > ctx["summary_through_id"]
             )
+            win = max(4000, int(ctx.get("context_window_tokens") or 32000))
+            pct = max(20, min(95, int(ctx.get("compress_ratio_pct") or 75)))
+            usage_pct = min(100, round(est_tokens * 100.0 / win, 1))
             return {
                 "auto_compress": ctx["auto_compress"],
+                "compress_ratio_pct": pct,
+                "context_window_tokens": win,
+                "usage_pct": usage_pct,
                 "estimated_token_threshold": ctx["estimated_token_threshold"],
                 "estimated_tokens": est_tokens,
                 "summary": ctx["summary"],
@@ -521,14 +536,29 @@ class CourseAIStore:
                 "total_exchanges": len(all_ex),
             }
 
-    def save_context_settings(self, *, auto_compress: bool, estimated_token_threshold: int | None) -> dict[str, Any]:
-        thr = int(estimated_token_threshold) if estimated_token_threshold else 12000
-        if thr < 500 or thr > 2_000_000:
-            raise ValueError("压缩阈值应在 500 到 2000000 之间。")
+    def save_context_settings(
+        self,
+        *,
+        auto_compress: bool,
+        compress_ratio_pct: int | None = None,
+        estimated_token_threshold: int | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             ctx = self._state["context"]
             ctx["auto_compress"] = bool(auto_compress)
-            ctx["estimated_token_threshold"] = thr
+            win = max(4000, int(ctx.get("context_window_tokens") or 32000))
+            if compress_ratio_pct is not None:
+                pct = int(compress_ratio_pct)
+                if pct < 20 or pct > 95:
+                    raise ValueError("压缩触发比例应在 20% 到 95% 之间。")
+                ctx["compress_ratio_pct"] = pct
+                ctx["estimated_token_threshold"] = int(win * pct / 100)
+            elif estimated_token_threshold is not None:
+                thr = int(estimated_token_threshold)
+                if thr < 500 or thr > 2_000_000:
+                    raise ValueError("压缩阈值应在 500 到 2000000 之间。")
+                ctx["estimated_token_threshold"] = thr
+                ctx["compress_ratio_pct"] = max(20, min(95, round(thr * 100 / win)))
             self._save()
             return self.context_snapshot()
 
@@ -643,9 +673,12 @@ class CourseAIStore:
             ctx["exchanges"] = ctx["exchanges"][-400:]
             self._save()
 
-        # 若启用自动压缩且超过阈值，尝试后台压缩（失败不阻断当前答复）
+        # 若启用自动压缩且达到触发比例，自动后台压缩（失败不阻断当前答复）
         snap = self.context_snapshot(course=course)
-        if snap["auto_compress"] and snap["estimated_tokens"] >= snap["estimated_token_threshold"]:
+        if snap["auto_compress"] and (
+            snap["usage_pct"] >= snap["compress_ratio_pct"]
+            or snap["estimated_tokens"] >= snap["estimated_token_threshold"]
+        ):
             try:
                 self.compress_context(fallback_profile=fallback_profile)
             except Exception:

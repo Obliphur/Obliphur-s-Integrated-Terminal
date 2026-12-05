@@ -582,6 +582,10 @@ class CoursePage(tk.Frame):
             if recent:
                 r_str = "；".join(f"{s.get('date', '')} {s.get('unit', '')} {s.get('score', 0)}分({s.get('grade', '')})" for s in recent)
                 lines.append(f"最近课次：{r_str}")
+            trgs = self.store.list_triggers(course=course, limit=8)
+            if trgs:
+                t_str = "；".join(f"线索「{t.get('cue', '')}」→ 策略「{t.get('strategy', '')}」" for t in trgs)
+                lines.append(f"教师维护的思维触发点（Trigger）：{t_str}")
         except Exception:
             pass
         return "\n".join(lines)
@@ -1435,7 +1439,8 @@ class CoursePage(tk.Frame):
         if atype == "ai_save_context_settings":
             try:
                 ctx = self.ai_store.save_context_settings(
-                    auto_compress=bool(body.get("auto_compress", False)),
+                    auto_compress=bool(body.get("auto_compress", True)),
+                    compress_ratio_pct=body.get("compress_ratio_pct"),
                     estimated_token_threshold=body.get("estimated_token_threshold"),
                 )
                 return {"ok": True, "ai_context": ctx}

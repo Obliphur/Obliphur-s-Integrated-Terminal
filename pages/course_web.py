@@ -411,7 +411,7 @@ function esc(s) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-let teacherDraftPrompt = '';
+let teacherAttachedContext = ''; // 隐式随提问传给教师的当前题面/知识点背景，不自动填充输入框
 let pausedWorkspace = null; // 切去问教师时暂存当前练习/草稿，不丢进度
 let immersiveMode = null; // null | { kind: 'teach'|'practice', subject: 'oep'|'physics', moduleId, title, refText, messages: [], busy: false, error: '' }
 
@@ -450,22 +450,18 @@ function renderSimpleMd(text) {
   s = s.replace(/\n/g, '<br/>');
   return s;
 }
-function askTeacherWithContext(courseId, draftText) {
+function askTeacherWithContext(courseId, contextNote) {
   if (workspace) pausedWorkspace = workspace;
   workspace = null;
   stopPerfTimers();
   currentView = 'course';
   currentTab = 'teacher';
-  teacherDraftPrompt = String(draftText || '').trim();
+  teacherAttachedContext = String(contextNote || '').trim();
   document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'teacher'));
   renderTopMidi();
   renderMain();
   const box = $('teacherPromptInput');
-  if (box && teacherDraftPrompt) {
-    box.value = teacherDraftPrompt;
-    box.focus();
-    teacherDraftPrompt = '';
-  }
+  if (box) box.focus();
 }
 const WHITE_NOTES = [48,50,52,53,55,57,59, 60,62,64,65,67,69,71, 72,74,76,77,79];
 const BLACK_NOTES = [
@@ -3792,55 +3788,40 @@ function renderTeacherView(area, scopedCourse) {
   let html = '';
   if (!scopedCourse) {
     html += '<div class="card"><div class="card-hdr"><div class="card-title">统一授课教师（跨学科共享上下文）</div>' +
-      '<span class="badge badge-excellent">估算 ' + (ctx.estimated_tokens || 0) + ' tokens</span></div>' +
-      '<div class="dim">同一学习档案共用一位授课教师，跨音乐、文学、英语及后续新科目共享长期摘要与实时记忆。</div></div>';
+      '<span class="badge badge-excellent">上下文占用 ' + (ctx.usage_pct || 0) + '%</span></div>' +
+      '<div class="dim">同一学习档案共用一位授课教师，跨学科共享长期摘要、实时记忆与思维触发点（Trigger 由教师在后台统一维护）。</div></div>';
   }
   if (pausedWorkspace) {
     html += '<div class="ok-banner row"><span>已为你暂存刚才的练习与草稿，问完教师可随时继续。</span><div class="spacer"></div>' +
       '<button class="btn btn-primary" id="btnResumePausedWs">返回继续练习</button></div>';
   }
+  if (teacherAttachedContext) {
+    html += '<div class="ok-banner row"><span>已自动关联当前题目/知识点上下文，直接输入你的问题即可（不会覆盖输入框）。</span><div class="spacer"></div>' +
+      '<button class="btn" id="btnClearAttachedCtx">清除关联</button></div>';
+  }
   if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
   if (teacherStatus) html += '<div class="ok-banner">' + esc(teacherStatus) + '</div>';
 
-  // 上下文压缩与实时记忆折叠面板（OEP 风格）
+  // 上下文压缩与实时记忆折叠面板（百分比触发，默认开启）
   html += '<details class="card lit-details">' +
-    '<summary>上下文压缩与实时记忆（估算 ' + (ctx.estimated_tokens || 0) + ' tokens · 实时记忆 ' + mems.length + ' 条）</summary>' +
+    '<summary>上下文压缩与实时记忆（当前占用 ' + (ctx.usage_pct || 0) + '% · 触发线 ' + (ctx.compress_ratio_pct || 75) + '% · 实时记忆 ' + mems.length + ' 条）</summary>' +
     '<div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">' +
       '<div class="row">' +
-        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress ? 'checked' : '') + ' /> 自动压缩</label>' +
-        '<span class="dim">触发阈值（估算 token）：</span>' +
-        '<input class="input" id="ctxThreshold" type="number" min="500" max="2000000" value="' + (ctx.estimated_token_threshold || 12000) + '" style="width:120px" />' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress !== false ? 'checked' : '') + ' /> 自动压缩</label>' +
+        '<span class="dim">触发比例：</span>' +
+        '<input class="input" id="ctxRatioPct" type="number" min="20" max="95" value="' + (ctx.compress_ratio_pct || 75) + '" style="width:76px" />' +
+        '<span class="dim">%</span>' +
         '<button class="btn" id="btnSaveCtxCfg">保存设置</button>' +
         '<button class="btn btn-primary" id="btnManualCompress">手动压缩</button>' +
       '</div>' +
       (ctx.summary ? '<div class="dim"><strong>历史摘要：</strong><pre class="report-pre" style="margin-top:4px">' + esc(ctx.summary) + '</pre></div>' : '<div class="dim">尚无历史压缩摘要。</div>') +
-      '<div><div class="dim" style="margin-bottom:6px"><strong>实时记忆</strong>（未完成事项、薄弱触发点、原创猜想）</div>' +
+      '<div><div class="dim" style="margin-bottom:6px"><strong>实时记忆</strong>（未完成事项、待巩固点）</div>' +
       (mems.length ? mems.map(m =>
         '<div class="row" style="margin-bottom:4px"><span class="badge">#' + m.id + '</span><span>' + esc(m.body) + '</span>' +
         '<div class="spacer"></div><button class="btn" data-del-mem="' + m.id + '">移除</button></div>'
       ).join('') : '<div class="hint-gray">暂无实时记忆条目。</div>') +
       '<div class="row" style="margin-top:6px"><input class="input" id="newLiveMemInput" placeholder="新增实时记忆…" style="flex:1;min-width:200px" />' +
       '<button class="btn" id="btnAddLiveMem">添加记忆</button></div></div>' +
-    '</div></details>';
-
-  // 跨学科思维触发点（Trigger）档案
-  const allTrgs = (state && state.triggers) || [];
-  const shownTrgs = scopedCourse ? allTrgs.filter(t => t.course === scopedCourse) : allTrgs;
-  html += '<details class="card lit-details">' +
-    '<summary>思维触发点档案（Trigger · ' + shownTrgs.length + ' 条）</summary>' +
-    '<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">' +
-      '<div class="dim">记录「看到什么线索 → 立刻想到什么策略」，把刷题经验沉淀成可复用的条件反射。</div>' +
-      (shownTrgs.length ? shownTrgs.slice(0, 12).map(t =>
-        '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
-        '<span class="badge">' + esc(_courseLabelById(t.course)) + '</span>' +
-        '<div><strong>线索：</strong>' + esc(t.cue) + ' <span class="dim">→ <strong>策略：</strong>' + esc(t.strategy) + '</span></div>' +
-        '<div class="spacer"></div><button class="btn" data-del-trg="' + esc(t.id) + '">移除</button></div>'
-      ).join('') : '<div class="hint-gray">暂无 Trigger 记录。</div>') +
-      '<div class="grid-2" style="margin-top:4px">' +
-        '<input class="input" id="newTrgCue" placeholder="触发线索（如：看到导数含参且端点异号…）" />' +
-        '<input class="input" id="newTrgStrategy" placeholder="应对策略（如：先查定义域再分离参数…）" />' +
-      '</div>' +
-      '<div class="row"><div class="spacer"></div><button class="btn" id="btnAddTrigger">记录 Trigger</button></div>' +
     '</div></details>';
 
   // 对话记录区（含跨学科搜索与一键存记忆/Trigger）
@@ -3862,15 +3843,14 @@ function renderTeacherView(area, scopedCourse) {
         '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
         '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span>' +
         '<div class="spacer"></div>' +
-        '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-mem="' + ex.id + '">+ 存为实时记忆</button>' +
-        '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-trg="' + ex.id + '">+ 提炼为 Trigger</button></div>' +
+        '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-mem="' + ex.id + '">+ 存为实时记忆</button></div>' +
         '<div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>' +
       '</div>';
     });
     html += '</div>';
   }
   html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
-    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路、卡点或希望教师精讲的知识点…">' + esc(teacherDraftPrompt || '') + '</textarea>' +
+    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路、卡点或希望教师精讲的知识点…"></textarea>' +
     '<div class="row"><span class="hint-gray">按当前「模型配置 → 授课教师」与「教师风格」作答，并写入跨学科统一上下文。</span>' +
     '<div class="spacer"></div><button class="btn btn-primary" id="btnSendTeacher" ' + (teacherBusy ? 'disabled' : '') + '>' +
     (teacherBusy ? '教师思考中…' : '发送提问') + '</button></div></div></div>';
@@ -3886,12 +3866,15 @@ function renderTeacherView(area, scopedCourse) {
       renderMain();
     };
   }
+  if ($('btnClearAttachedCtx')) {
+    $('btnClearAttachedCtx').onclick = () => { teacherAttachedContext = ''; renderMain(); };
+  }
   $('btnSaveCtxCfg').onclick = async () => {
     teacherError = ''; teacherStatus = '';
     const r = await postAction({
       type: 'ai_save_context_settings',
       auto_compress: $('ctxAutoCompress').checked,
-      estimated_token_threshold: Number($('ctxThreshold').value || 12000),
+      compress_ratio_pct: Number($('ctxRatioPct').value || 75),
     });
     if (r && r.ok) { teacherStatus = '上下文设置已保存。'; await fetchState(); }
     else { teacherError = (r && r.error) || '保存失败'; renderMain(); }
@@ -3970,8 +3953,10 @@ function renderTeacherView(area, scopedCourse) {
     const prompt = ($('teacherPromptInput').value || '').trim();
     if (!prompt || teacherBusy) return;
     teacherBusy = true; teacherError = ''; teacherStatus = '';
+    const attached = teacherAttachedContext;
+    teacherAttachedContext = '';
     renderMain();
-    const r = await postAction({ type: 'ai_teacher_ask', course: activeCourse, prompt });
+    const r = await postAction({ type: 'ai_teacher_ask', course: activeCourse, prompt, unit_info: attached });
     if (!r || !r.ok) {
       teacherBusy = false;
       teacherError = (r && r.error) || '提问失败';

@@ -672,8 +672,8 @@ def main():
             assert st_style["custom"] == "简洁克制，优先给轻提示。"
             mems = ai_st.upsert_live_memory("导数切线斜率容易忘检查定义域")
             assert len(mems) == 1
-            ctx_cfg = ai_st.save_context_settings(auto_compress=True, estimated_token_threshold=8000)
-            assert ctx_cfg["auto_compress"] is True and ctx_cfg["estimated_token_threshold"] == 8000
+            ctx_cfg = ai_st.save_context_settings(auto_compress=True, compress_ratio_pct=75)
+            assert ctx_cfg["auto_compress"] is True and ctx_cfg["compress_ratio_pct"] == 75
 
             om = OEPMathStore(tmp)
             assert om.is_enabled() is False
