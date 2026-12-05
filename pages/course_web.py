@@ -239,6 +239,53 @@ _COURSE_HTML = r"""<!DOCTYPE html>
     width: 100%; height: 68vh; min-height: 460px; border: 1px solid var(--border);
     border-radius: 0.55rem; background: #f5f4ed;
   }
+  /* 沉浸式覆盖工作区（覆盖 OIT 左侧边栏，左上角退出） */
+  .immersive-overlay {
+    position: fixed; inset: 0; z-index: 40;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column;
+  }
+  .immersive-header {
+    background: #243d33; color: #fffdf3;
+    padding: 0.65rem 1.1rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .immersive-header .btn { border-color: rgba(255,253,243,0.45); background: rgba(255,253,243,0.12); color: #fffdf3; }
+  .immersive-header .btn:hover:not(:disabled) { background: rgba(255,253,243,0.22); }
+  .immersive-header .btn-primary { background: #fffdf3; color: #243d33; border-color: #fffdf3; }
+  .immersive-split {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(18rem, 36%) minmax(0, 1fr);
+    gap: 14px; padding: 14px; overflow: hidden;
+  }
+  .immersive-stack {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px;
+    padding: 14px; max-width: 68rem; width: 100%; margin: 0 auto; overflow: hidden;
+  }
+  .im-chat-col {
+    min-height: 0; display: flex; flex-direction: column;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.7rem;
+    overflow: hidden;
+  }
+  .im-messages {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .im-bubble {
+    max-width: 86%; padding: 0.72rem 0.95rem; border-radius: 0.7rem;
+    line-height: 1.7; overflow-wrap: anywhere; user-select: text;
+  }
+  .im-bubble.user { align-self: flex-end; background: #243d33; color: #fffdf3; border-bottom-right-radius: 0.2rem; }
+  .im-bubble.ai { align-self: flex-start; background: #f7f6ef; border: 1px solid var(--border); color: var(--text); border-bottom-left-radius: 0.2rem; }
+  .im-input-bar {
+    border-top: 1px solid var(--border); padding: 10px 12px; background: var(--bg-sub);
+    display: flex; gap: 8px; align-items: flex-end; flex-shrink: 0;
+  }
+  .math-inline { font-family: "Cambria Math", "Times New Roman", serif; font-size: 1.04em; color: #1b362b; padding: 0 2px; }
+  .math-block {
+    font-family: "Cambria Math", "Times New Roman", serif; font-size: 1.08em; color: #1b362b;
+    background: #eff2e9; border-left: 3px solid #365344; padding: 8px 12px; margin: 6px 0; border-radius: 4px;
+    overflow-x: auto;
+  }
   @media (max-width: 820px) {
     .workspace-shell { grid-template-columns: 1fr; width: calc(100% - 1.5rem); gap: 1rem; }
     .sidebar { max-height: 11rem; }
@@ -366,14 +413,41 @@ function esc(s) {
 }
 let teacherDraftPrompt = '';
 let pausedWorkspace = null; // 切去问教师时暂存当前练习/草稿，不丢进度
+let immersiveMode = null; // null | { kind: 'teach'|'practice', subject: 'oep'|'physics', moduleId, title, refText, messages: [], busy: false, error: '' }
+
+function _prettyTex(tex) {
+  let t = String(tex || '').trim();
+  const rep = [
+    [/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)'],
+    [/\\sqrt\{([^{}]+)\}/g, '√($1)'],
+    [/\\vec\{([^{}]+)\}/g, '$1⃗'],
+    [/\\text\{([^{}]+)\}/g, '$1'],
+    [/\\mathbb\{Z\}/g, 'ℤ'], [/\\mathbb\{R\}/g, 'ℝ'], [/\\mathbb\{N\}/g, 'ℕ'],
+    [/\\le/g, '≤'], [/\\ge/g, '≥'], [/\\ne/g, '≠'], [/\\approx/g, '≈'],
+    [/\\in/g, '∈'], [/\\notin/g, '∉'], [/\\cap/g, '∩'], [/\\cup/g, '∪'], [/\\subset/g, '⊂'],
+    [/\\times/g, '×'], [/\\cdot/g, '·'], [/\\pm/g, '±'], [/\\infty/g, '∞'],
+    [/\\alpha/g, 'α'], [/\\beta/g, 'β'], [/\\theta/g, 'θ'], [/\\pi/g, 'π'],
+    [/\\Omega/g, 'Ω'], [/\\Delta/g, 'Δ'], [/\\lambda/g, 'λ'], [/\\mu/g, 'μ'],
+    [/\\to/g, '→'], [/\\Rightarrow/g, '⇒'], [/\\Leftrightarrow/g, '⇔'],
+    [/\\\{/g, '{'], [/\\\}/g, '}'], [/\\ /g, ' '],
+  ];
+  for (const [re, to] of rep) t = t.replace(re, to);
+  t = t.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>').replace(/\^([0-9a-zA-Z+-])/g, '<sup>$1</sup>');
+  t = t.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>').replace(/_([0-9a-zA-Z])/g, '<sub>$1</sub>');
+  return t;
+}
+
 function renderSimpleMd(text) {
   let s = esc(text || '');
   s = s.replace(/```([\s\S]*?)```/g, (_, code) => '<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>');
+  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
+  s = s.replace(/\$([^$\n]+)\$/g, (_, tex) => '<span class="math-inline">' + _prettyTex(tex) + '</span>');
   s = s.replace(/`([^`\n]+)`/g, '<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">$1</code>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;margin:6px 0 2px">$1</div>');
   s = s.replace(/^##\s+(.+)$/gm, '<div style="font-weight:750;font-size:1.05em;margin:8px 0 3px">$1</div>');
   s = s.replace(/^[-*]\s+(.+)$/gm, '<div style="padding-left:12px">• $1</div>');
+  s = s.replace(/\n/g, '<br/>');
   return s;
 }
 function askTeacherWithContext(courseId, draftText) {
@@ -676,9 +750,10 @@ function renderTopMidi() {
   if ($('litBookBar')) $('litBookBar').style.display = (currentView === 'course' && ac === 'literature') ? 'flex' : 'none';
   if ($('engStatusBar')) $('engStatusBar').style.display = (currentView === 'course' && ac === 'english') ? 'flex' : 'none';
 
-  if (ac === 'oep') {
-    const oep = state.oep || {};
-    if ($('stageBadge')) $('stageBadge').textContent = '高考数学 · ' + (oep.selected_module || 'M09');
+  if (ac === 'oep' || ac === 'physics') {
+    const sub = state[ac] || {};
+    const lbl = ac === 'physics' ? '高考物理' : '高考数学';
+    if ($('stageBadge')) $('stageBadge').textContent = lbl + ' · ' + (sub.selected_module || (ac === 'physics' ? 'P01' : 'M01'));
     return;
   }
   if (ac === 'physics') {
@@ -782,7 +857,10 @@ function renderMain() {
     return;
   }
   const ac = state.active_course || 'music';
-  if (ac === 'oep') { renderOEPModuleView(area); return; }
+  if (immersiveMode) { renderImmersiveOverlay(); return; }
+  const oldOv = document.getElementById('immersiveOverlayRoot');
+  if (oldOv) oldOv.remove();
+  if (ac === 'oep' || ac === 'physics') { renderScienceModuleView(area, ac); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); return; }
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
@@ -4116,14 +4194,246 @@ function renderModulesView(area) {
   });
 }
 
-function renderOEPModuleView(area) {
-  const oep = (state && state.oep) || {};
-  const modules = oep.modules || [];
-  const sel = oep.selected_module || 'M09';
-  const curMod = modules.find(m => m.id === sel) || { id: sel, name: '导数及其应用', scope: '' };
-  const idx = oep.current_index;
-  const ex = oep.current_exercise;
-  const stats = oep.stats || {};
+function _sendImmersiveMessage(promptText) {
+  if (!immersiveMode || immersiveMode.busy) return;
+  const q = String(promptText || '').trim();
+  if (!q) return;
+  immersiveMode.busy = true;
+  immersiveMode.error = '';
+  immersiveMode.messages.push({ role: 'user', text: q });
+  renderImmersiveOverlay();
+
+  const ctxPrefix = immersiveMode.kind === 'practice'
+    ? ('【当前题目】\n' + (immersiveMode.refText || '') + '\n\n【学生提问/作答】\n' + q)
+    : ('【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + q);
+
+  postAction({
+    type: 'ai_teacher_ask',
+    course: immersiveMode.subject,
+    unit: immersiveMode.moduleId,
+    prompt: ctxPrefix,
+  }).then(r => {
+    if (!r || !r.ok) {
+      if (immersiveMode) {
+        immersiveMode.busy = false;
+        immersiveMode.error = (r && r.error) || '发送失败，请先在「模型配置」中设置授课教师模型。';
+        renderImmersiveOverlay();
+      }
+      return;
+    }
+    const jid = r.job_id;
+    const finish = (res) => {
+      if (!immersiveMode) return;
+      immersiveMode.busy = false;
+      if (res && res.status === 'error') {
+        immersiveMode.error = res.error || '模型调用失败';
+      } else {
+        const reply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
+        immersiveMode.messages.push({ role: 'ai', text: reply });
+      }
+      renderImmersiveOverlay();
+    };
+    teacherJobCallbacks.set(jid, finish);
+    const poll = async () => {
+      if (!teacherJobCallbacks.has(jid)) return;
+      const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+      if (st && st.ok && st.status && st.status !== 'running') {
+        teacherJobCallbacks.delete(jid);
+        finish(st);
+      } else {
+        setTimeout(poll, 1200);
+      }
+    };
+    setTimeout(poll, 1500);
+  });
+}
+
+function renderImmersiveOverlay() {
+  if (!immersiveMode) return;
+  let root = document.getElementById('immersiveOverlayRoot');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'immersiveOverlayRoot';
+    root.className = 'immersive-overlay';
+    document.body.appendChild(root);
+  }
+  const m = immersiveMode;
+  const sub = (state && state[m.subject]) || {};
+  const ex = sub.current_exercise;
+  const isPractice = (m.kind === 'practice');
+
+  let headerRight = '';
+  if (isPractice) {
+    headerRight =
+      '<span style="font-size:12.5px">难度</span><input class="input" id="imDiffInput" type="number" min="0" max="100" value="' + (sub.difficulty_target ?? 55) + '" style="width:64px" />' +
+      '<span style="font-size:12.5px">创新度</span><input class="input" id="imNovInput" type="number" min="0" max="100" value="' + (sub.novelty_target ?? 45) + '" style="width:64px" />' +
+      '<button class="btn" id="btnImNextLocal">下一题（可验算）</button>' +
+      '<button class="btn btn-primary" id="btnImNextAI">AI 生成下一题</button>';
+  }
+
+  const msgHtml = (m.messages || []).map(msg =>
+    '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
+    (msg.role === 'user' ? esc(msg.text).replace(/\n/g, '<br/>') : renderSimpleMd(msg.text)) +
+    '</div>'
+  ).join('') + (m.busy ? '<div class="im-bubble ai">授课教师正在思考…</div>' : '');
+
+  let bodyHtml = '';
+  if (isPractice) {
+    // 刷题模式：上方题目卡片 + 下方 IM 聊天流
+    bodyHtml = '<div class="immersive-stack">' +
+      '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
+        '<div class="card-hdr">' +
+          '<div class="card-title">' + esc(m.title) + (ex ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）') : '') + '</div>' +
+          '<div class="row">' +
+            '<input class="input" id="imAnsInput" value="' + esc((ex && ex.user_answer) || '') + '" placeholder="输入最终答案核验…" style="width:180px" />' +
+            '<button class="btn btn-primary" id="btnImSubmitAns">核验答案</button>' +
+            (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
+        (ex && ex.submitted ? (
+          '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
+          (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + esc(ex.expected_answer || ''))) + '</div>' +
+          (ex.solution ? '<details class="lit-details"><summary>查看参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '')
+        ) : '') +
+      '</div>' +
+      (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
+      '<div class="im-chat-col" style="flex:1">' +
+        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">可以直接在下方发消息：要轻提示、问关键突破口、贴你的推导过程，或者让教师讲另一种解法。</div>') + '</div>' +
+        '<div class="im-input-bar">' +
+          '<textarea class="textarea" id="imChatInput" rows="2" placeholder="输入问题、思路或请求轻提示（Enter 发送，Shift+Enter 换行）…" style="flex:1;margin:0"></textarea>' +
+          '<button class="btn btn-primary" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>发送</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  } else {
+    // 知识精讲模式：左侧基础资料 + 右侧 IM 聊天框
+    bodyHtml = '<div class="immersive-split">' +
+      '<div class="card" style="overflow-y:auto">' +
+        '<div class="card-title">' + esc(m.title) + '</div>' +
+        '<div class="dim" style="line-height:1.75;user-select:text">' + renderSimpleMd(m.refText || '') + '</div>' +
+      '</div>' +
+      '<div class="im-chat-col">' +
+        (m.error ? '<div class="err-banner" style="margin:10px">' + esc(m.error) + '</div>' : '') +
+        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">正在准备本条目精讲，或直接在下方追问。</div>') + '</div>' +
+        '<div class="im-input-bar">' +
+          '<textarea class="textarea" id="imChatInput" rows="2" placeholder="围绕左侧基础资料继续追问（Enter 发送，Shift+Enter 换行）…" style="flex:1;margin:0"></textarea>' +
+          '<button class="btn btn-primary" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>发送</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  root.innerHTML =
+    '<div class="immersive-header">' +
+      '<button class="btn" id="btnImExit">← 退出</button>' +
+      '<strong style="font-size:15px">' + esc(m.title) + '</strong>' +
+      '<div class="spacer"></div>' + headerRight +
+    '</div>' + bodyHtml;
+
+  const box = document.getElementById('imMessagesBox');
+  if (box) box.scrollTop = box.scrollHeight;
+
+  document.getElementById('btnImExit').onclick = () => {
+    immersiveMode = null;
+    const ov = document.getElementById('immersiveOverlayRoot');
+    if (ov) ov.remove();
+    fetchState();
+  };
+  const sendNow = () => {
+    const inp = document.getElementById('imChatInput');
+    if (!inp) return;
+    const val = inp.value.trim();
+    if (!val) return;
+    inp.value = '';
+    _sendImmersiveMessage(val);
+  };
+  document.getElementById('btnImSend').onclick = sendNow;
+  document.getElementById('imChatInput').onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendNow(); }
+  };
+
+  if (isPractice) {
+    document.getElementById('btnImNextLocal').onclick = async () => {
+      const r = await postAction({
+        type: 'oep_generate_exercise',
+        subject: m.subject,
+        module_id: m.moduleId,
+        use_ai: false,
+        difficulty: Number(document.getElementById('imDiffInput').value || 55),
+        novelty: Number(document.getElementById('imNovInput').value || 45),
+      });
+      if (r && r.ok) {
+        if (r.oep) state.oep = r.oep;
+        if (r.physics) state.physics = r.physics;
+        m.refText = (r.exercise && r.exercise.stem) || '';
+        m.messages = [];
+        m.error = '';
+        renderImmersiveOverlay();
+      }
+    };
+    document.getElementById('btnImNextAI').onclick = async () => {
+      m.busy = true; m.error = ''; renderImmersiveOverlay();
+      const r = await postAction({
+        type: 'oep_generate_exercise',
+        subject: m.subject,
+        module_id: m.moduleId,
+        use_ai: true,
+        difficulty: Number(document.getElementById('imDiffInput').value || 55),
+        novelty: Number(document.getElementById('imNovInput').value || 45),
+      });
+      m.busy = false;
+      if (r && r.ok) {
+        if (r.oep) state.oep = r.oep;
+        if (r.physics) state.physics = r.physics;
+        m.refText = (r.exercise && r.exercise.stem) || '';
+        m.messages = [];
+      } else {
+        m.error = (r && r.error) || '生成失败';
+      }
+      renderImmersiveOverlay();
+    };
+    document.getElementById('btnImSubmitAns').onclick = async () => {
+      const r = await postAction({
+        type: 'oep_submit_exercise',
+        subject: m.subject,
+        module_id: m.moduleId,
+        answer: document.getElementById('imAnsInput').value || '',
+        process: (m.messages || []).filter(x => x.role === 'user').map(x => x.text).join('\n'),
+      });
+      if (r && r.ok) {
+        if (r.oep) state.oep = r.oep;
+        if (r.physics) state.physics = r.physics;
+        renderImmersiveOverlay();
+      } else {
+        m.error = (r && r.error) || '提交失败';
+        renderImmersiveOverlay();
+      }
+    };
+    const btnDisp = document.getElementById('btnImDispute');
+    if (btnDisp) {
+      btnDisp.onclick = async () => {
+        const r = await postAction({ type: 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId });
+        if (r && r.ok) {
+          if (r.oep) state.oep = r.oep;
+          if (r.physics) state.physics = r.physics;
+          renderImmersiveOverlay();
+        }
+      };
+    }
+  }
+}
+
+function renderScienceModuleView(area, subjectKey) {
+  const sub = (state && state[subjectKey]) || {};
+  const modules = sub.modules || [];
+  const defaultMod = subjectKey === 'physics' ? 'P01' : 'M01';
+  const sel = sub.selected_module || defaultMod;
+  const curMod = modules.find(m => m.id === sel) || modules[0] || { id: sel, name: '模块', scope: '' };
+  const idx = sub.current_index;
+  const ex = sub.current_exercise;
+  const stats = sub.stats || {};
+  const subjLabel = sub.label || (subjectKey === 'physics' ? '高考物理' : '高考数学');
 
   let html = '<div class="card">' +
     '<div class="card-hdr">' +
@@ -4131,7 +4441,7 @@ function renderOEPModuleView(area) {
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
-        '<button class="btn" id="btnOepAskTeacher">进入授课教师对话</button>' +
+        '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' +
       '</div>' +
     '</div>' +
     '<div class="row" style="gap:4px">' +
@@ -4153,74 +4463,103 @@ function renderOEPModuleView(area) {
   } else {
     html += '<div class="dim">版本：' + esc(idx.version || '') + ' · 来源：' + (idx.source === 'ai' ? 'AI' : '本地') + '</div>';
     (idx.entries || []).forEach(e => {
-      html += '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
+      html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
         '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
         '<span>' + esc(e.name) + '</span>' +
         '<div class="spacer"></div>' +
-        '<button class="btn" style="padding:2px 8px;font-size:12px" data-oep-teach="' + esc(e.name) + '">请教师精讲</button>' +
+        '<button class="btn" style="padding:3px 9px;font-size:12px" data-oep-teach="' + esc(e.name) + '">请教师精讲</button>' +
       '</div>';
     });
   }
   html += '</div>';
 
-  // 双轴练习与过程评估
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴自适应练习（难度 / 创新度）</div>' +
+  // 快速预览当前题目（点击可进入沉浸刷题）
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">当前题目预览</div>' +
     '<div class="row">' +
-      '<span class="dim">难度</span><input class="input" id="oepDiffInput" type="number" min="0" max="100" value="' + (oep.difficulty_target ?? 55) + '" style="width:68px" />' +
-      '<span class="dim">创新度</span><input class="input" id="oepNovInput" type="number" min="0" max="100" value="' + (oep.novelty_target ?? 45) + '" style="width:68px" />' +
+      '<span class="dim">难度</span><input class="input" id="oepDiffInput" type="number" min="0" max="100" value="' + (sub.difficulty_target ?? 55) + '" style="width:64px" />' +
+      '<span class="dim">创新度</span><input class="input" id="oepNovInput" type="number" min="0" max="100" value="' + (sub.novelty_target ?? 45) + '" style="width:64px" />' +
       '<button class="btn" id="btnOepGenExLocal">出可验算题</button>' +
       '<button class="btn btn-primary" id="btnOepGenExAI">AI 出题</button>' +
     '</div></div>';
-
   if (!ex) {
-    html += '<div class="dim">点击「出可验算题」或「AI 出题」开始本模块训练。</div>';
+    html += '<div class="dim">当前模块还没有题目，点击「进入沉浸刷题」或上方出题按钮立即开始。</div>';
   } else {
-    html += '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + esc(ex.stem || '') + '</div>';
-    html += '<div class="grid-2">' +
-      '<input class="input" id="oepAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的最终答案…" />' +
-      '<div class="row"><button class="btn btn-primary" id="btnOepSubmitEx">提交答案</button>' +
-      '<button class="btn" id="btnOepAskEx">带题问教师</button>' +
-      (!ex.disputed ? '<button class="btn btn-err" id="btnOepDispute">标记题目异议</button>' : '') + '</div>' +
-    '</div>';
-    html += '<textarea class="textarea" id="oepProcInput" rows="3" placeholder="选填：写下你的思路、Trigger、试错过程，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
-    if (ex.submitted) {
-      html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
-        (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + esc(ex.expected_answer || ''))) + '</div>';
-      if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
-      if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
-    }
+    html += '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      '<div class="row"><div class="spacer"></div><button class="btn btn-primary" id="btnOpenCurrentPractice">打开沉浸刷题界面</button></div>';
   }
   html += '</div>';
   area.innerHTML = html;
 
+  const openPractice = async (autoGen) => {
+    let curEx = (state && state[subjectKey] && state[subjectKey].current_exercise) || null;
+    if (!curEx && autoGen) {
+      const r = await postAction({
+        type: 'oep_generate_exercise',
+        subject: subjectKey,
+        module_id: sel,
+        use_ai: false,
+        difficulty: Number(($('oepDiffInput') && $('oepDiffInput').value) || 55),
+        novelty: Number(($('oepNovInput') && $('oepNovInput').value) || 45),
+      });
+      if (r && r.ok) {
+        if (r.oep) state.oep = r.oep;
+        if (r.physics) state.physics = r.physics;
+        curEx = r.exercise;
+      }
+    }
+    immersiveMode = {
+      kind: 'practice',
+      subject: subjectKey,
+      moduleId: sel,
+      title: subjLabel + ' · ' + curMod.id + ' ' + curMod.name + ' · 刷题',
+      refText: (curEx && curEx.stem) || '',
+      messages: [],
+      busy: false,
+      error: '',
+    };
+    renderImmersiveOverlay();
+  };
+
   document.querySelectorAll('[data-oep-mod]').forEach(btn => {
     btn.onclick = async () => {
       oepStatusMsg = '';
-      await postAction({ type: 'oep_select_module', module_id: btn.getAttribute('data-oep-mod') });
+      await postAction({ type: 'oep_select_module', subject: subjectKey, module_id: btn.getAttribute('data-oep-mod') });
       await fetchState();
     };
   });
-  $('btnOepAskTeacher').onclick = () => {
-    askTeacherWithContext('oep', '我正在学习高考数学 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请先帮我梳理核心框架。');
-  };
+  $('btnEnterPractice').onclick = () => openPractice(true);
+  if ($('btnOpenCurrentPractice')) $('btnOpenCurrentPractice').onclick = () => openPractice(false);
   $('btnOepGenIdxLocal').onclick = async () => {
-    const r = await postAction({ type: 'oep_generate_index', module_id: sel, use_ai: false });
+    const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: false });
     if (r && r.ok) { oepStatusMsg = '已生成本地章节索引。'; await fetchState(); }
   };
   $('btnOepGenIdxAI').onclick = async () => {
     oepStatusMsg = '正在生成本章索引…'; renderMain();
-    const r = await postAction({ type: 'oep_generate_index', module_id: sel, use_ai: true });
+    const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
     if (r && r.ok) { oepStatusMsg = '本章索引已更新。'; await fetchState(); }
   };
   document.querySelectorAll('[data-oep-teach]').forEach(btn => {
     btn.onclick = () => {
       const name = btn.getAttribute('data-oep-teach');
-      askTeacherWithContext('oep', '请详细讲解高考数学 ' + curMod.id + ' 中的「' + name + '」：核心概念、常见题型、思维触发点与易错点，并给一道典型例题。');
+      const entriesText = (idx && idx.entries ? idx.entries.map(x => '- [' + (x.kind === 'technique' ? '技巧' : '知识') + '] ' + x.name).join('\n') : '');
+      immersiveMode = {
+        kind: 'teach',
+        subject: subjectKey,
+        moduleId: sel,
+        title: subjLabel + ' · ' + curMod.id + ' · ' + name,
+        refText: '**所属模块**：' + curMod.id + ' ' + curMod.name + '\n\n**考查范围**：' + (curMod.scope || '') + '\n\n**本章知识与技巧脉络**：\n' + entriesText,
+        messages: [],
+        busy: false,
+        error: '',
+      };
+      renderImmersiveOverlay();
+      _sendImmersiveMessage('请系统讲解「' + name + '」的核心概念、常见题型、思维触发点与易错点，并给一道典型例题。');
     };
   });
   $('btnOepGenExLocal').onclick = async () => {
     await postAction({
       type: 'oep_generate_exercise',
+      subject: subjectKey,
       module_id: sel,
       use_ai: false,
       difficulty: Number($('oepDiffInput').value || 55),
@@ -4232,6 +4571,7 @@ function renderOEPModuleView(area) {
     oepStatusMsg = '正在出题…'; renderMain();
     await postAction({
       type: 'oep_generate_exercise',
+      subject: subjectKey,
       module_id: sel,
       use_ai: true,
       difficulty: Number($('oepDiffInput').value || 55),
@@ -4240,29 +4580,6 @@ function renderOEPModuleView(area) {
     oepStatusMsg = '';
     await fetchState();
   };
-  if ($('btnOepSubmitEx')) {
-    $('btnOepSubmitEx').onclick = async () => {
-      const r = await postAction({
-        type: 'oep_submit_exercise',
-        module_id: sel,
-        answer: $('oepAnsInput').value || '',
-        process: $('oepProcInput').value || '',
-      });
-      if (r && r.ok) await fetchState();
-      else { oepStatusMsg = (r && r.error) || '提交失败'; renderMain(); }
-    };
-  }
-  if ($('btnOepAskEx') && ex) {
-    $('btnOepAskEx').onclick = () => {
-      askTeacherWithContext('oep', '我在做高考数学 ' + curMod.id + ' 这道题，请先给轻提示：\n题干：' + (ex.stem || '') + '\n我的思路：' + ($('oepProcInput').value || '（暂无）'));
-    };
-  }
-  if ($('btnOepDispute')) {
-    $('btnOepDispute').onclick = async () => {
-      const r = await postAction({ type: 'oep_dispute_exercise', module_id: sel });
-      if (r && r.ok) { oepStatusMsg = '已标记题目异议并从统计中排除。'; await fetchState(); }
-    };
-  }
 }
 
 let physStatusMsg = '';

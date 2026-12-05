@@ -483,6 +483,7 @@ class CoursePage(tk.Frame):
             "active_course": snap.get("active_course", "music"),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
+            "physics": self.oep_math.snapshot("physics"),
             "physics": self.gaokao_physics.snapshot(),
             "ai_models": self.ai_store.public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
@@ -1284,24 +1285,29 @@ class CoursePage(tk.Frame):
             return {"ok": True, "oep": st}
 
         if atype == "oep_select_module":
-            st = self.oep_math.set_module(str(body.get("module_id") or "M09"))
-            return {"ok": True, "oep": st}
+            subj = str(body.get("subject") or ("physics" if str(body.get("module_id") or "").startswith("P") else "oep"))
+            st = self.oep_math.set_module(str(body.get("module_id") or ""), subject=subj)
+            return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics"), "subject_state": st}
 
         if atype == "oep_set_targets":
+            subj = str(body.get("subject") or "oep")
             st = self.oep_math.set_targets(
                 difficulty=body.get("difficulty"),
                 novelty=body.get("novelty"),
+                subject=subj,
             )
-            return {"ok": True, "oep": st}
+            return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics"), "subject_state": st}
 
         if atype == "oep_generate_index":
-            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
+            subj = str(body.get("subject") or "oep")
+            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or ("P01" if subj == "physics" else "M01"))
             prof = self._ai_profile("generator") if body.get("use_ai", True) else None
             idx = self.oep_math.generate_index(mid, profile=prof)
-            return {"ok": True, "index": idx, "oep": self.oep_math.snapshot()}
+            return {"ok": True, "index": idx, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
 
         if atype == "oep_generate_exercise":
-            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
+            subj = str(body.get("subject") or "oep")
+            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or ("P01" if subj == "physics" else "M01"))
             prof = self._ai_profile("generator") if body.get("use_ai", False) else None
             ex = self.oep_math.generate_exercise(
                 mid,
@@ -1309,10 +1315,11 @@ class CoursePage(tk.Frame):
                 difficulty=body.get("difficulty"),
                 novelty=body.get("novelty"),
             )
-            return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
+            return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
 
         if atype == "oep_submit_exercise":
-            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
+            subj = str(body.get("subject") or "oep")
+            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or ("P01" if subj == "physics" else "M01"))
             try:
                 ex = self.oep_math.submit_exercise(
                     mid,
@@ -1320,15 +1327,16 @@ class CoursePage(tk.Frame):
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                 )
-                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "oep_dispute_exercise":
-            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
+            subj = str(body.get("subject") or "oep")
+            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or ("P01" if subj == "physics" else "M01"))
             try:
                 ex = self.oep_math.dispute_exercise(mid)
-                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

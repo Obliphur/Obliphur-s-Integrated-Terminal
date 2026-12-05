@@ -641,7 +641,8 @@ def main():
                 "btnToggleTheoryLoop", "btnTogglePerfLoop", "btnEngDrillLoop",
                 "pianoNoteOn", "pianoNoteOff", "eng_speak",
                 "workspace-shell", "renderTeacherView", "renderModelsView",
-                "renderStyleView", "renderModulesView", "renderOEPModuleView",
+                "renderStyleView", "renderModulesView", "renderScienceModuleView",
+                "renderImmersiveOverlay", "_prettyTex",
                 "function esc(", "askTeacherWithContext", "renderSimpleMd",
                 "PC_PIANO_MAP", "pausedWorkspace", "oep_generate_exercise",
                 "renderOverviewView", "renderExternalView", "export_course_archive",
@@ -716,6 +717,11 @@ def main():
             assert ai_st.remove_external_problem(ep["id"]) is True
             arch = ai_st.export_archive_data(store)
             assert "courses" in arch and "sk-test-123" not in str(arch)
+
+            ex_m01 = om.generate_exercise("M01", profile=None, difficulty=50, novelty=40)
+            assert "集合" in ex_m01["stem"]
+            ex_p01 = om.generate_exercise("P01", profile=None, difficulty=50, novelty=40)
+            assert "匀加速" in ex_p01["stem"] and om.submit_exercise("P01", answer=ex_p01["expected_answer"])["is_correct"] is True
 
             page.hide()
             page.destroy()
