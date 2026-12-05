@@ -874,6 +874,7 @@ class RoomPage(tk.Frame):
                 raw, mime = ai_assist.generate_image(
                     profile, prompt, reference_images=refs,
                     aspect_ratio=aspect, image_size=size,
+                    timeout=300.0,
                 )
                 fname = save_room_snapshot(self.data_dir, raw, mime)
             except Exception as exc:
@@ -882,6 +883,7 @@ class RoomPage(tk.Frame):
                     self._snapshot_busy = False
                     self.store.append_log(rid, "sys", "系统", ["user"], "sys",
                                           tr("记录生成失败：{err}", err=err_msg))
+                    toast.warn(tr("记录生成失败：{err}", err=err_msg))
                     self.refresh()
                 self._call_on_ui(_on_err)
                 return
@@ -894,6 +896,7 @@ class RoomPage(tk.Frame):
                     entry["aspect_ratio"] = aspect
                     entry["image_size"] = size
                     self.store.save()
+                toast.ok(tr("记录已生成"))
                 self.refresh()
 
             self._call_on_ui(_on_ok)

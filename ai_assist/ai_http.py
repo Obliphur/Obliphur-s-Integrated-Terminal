@@ -868,7 +868,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
 
 def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[bytes, str]] = (),
                    aspect_ratio: str = "16:9", image_size: str = "1K",
-                   timeout: float = 120.0, opener=None) -> tuple[bytes, str]:
+                   timeout: float = 300.0, opener=None) -> tuple[bytes, str]:
     """调用生图模型返回 (image_bytes, mime)。支持原生 Gemini generateContent 与 OpenAI 兼容 /images/generations。"""
     check_profile(profile)
     prompt = str(prompt or "").strip()
