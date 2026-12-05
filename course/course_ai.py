@@ -188,9 +188,15 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
 
 
 def make_chat_fn(profile: dict[str, Any]):
-    """为旧课程评分器/推荐器构造兼容 chat_messages(profile, system, messages, ...) 的调用函数。"""
+    """为旧课程评分器/推荐器构造兼容 chat_messages 的调用函数（兼容位置参数与关键字参数）。"""
     if isinstance(profile, dict) and profile.get("protocol") in AI_PROTOCOLS:
-        def _oep_chat(prof, system, messages, **_kwargs):
+        def _oep_chat(prof, *args, **kwargs):
+            if "system" in kwargs:
+                system = str(kwargs["system"] or "")
+                messages = args[0] if args else []
+                return call_model_text(prof, system, messages), {}
+            system = str(args[0] if len(args) > 0 else "")
+            messages = args[1] if len(args) > 1 else []
             return call_model_text(prof, system, messages)
         return _oep_chat
     return None
