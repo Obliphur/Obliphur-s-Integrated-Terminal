@@ -912,32 +912,119 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                     return raw, mime
         raise AIError("format", "模型未返回图像数据，请确认所选 Gemini 模型支持生图（如 gemini-2.5-flash-image）")
 
-    # OpenAI 兼容 /v1/images/generations
+    # OpenAI 兼容 /v1/images/generations 与 gpt-image /v1/images/edits（支持多参考图）
     base = str(profile.get("base_url") or "").rstrip("/")
     if not base:
         raise AIError("config", "请先配置生图模型的 Base URL")
-    if base.endswith("/images/generations"):
-        url = base
-    elif base.endswith("/v1"):
-        url = f"{base}/images/generations"
+    model_name = str(profile.get("model") or "gpt-image-1").strip()
+    is_gpt_image = "gpt-image" in model_name.lower()
+
+    if is_gpt_image:
+        # gpt-image 系列仅支持 1024x1024 / 1536x1024 / 1024x1536 / auto，且不接受 response_format 字段
+        gpt_size_map = {
+            "1:1": "1024x1024",
+            "16:9": "1536x1024",
+            "4:3": "1536x1024",
+            "3:4": "1024x1536",
+            "9:16": "1024x1536",
+        }
+        size = gpt_size_map.get(aspect_ratio, "1024x1024")
+        quality = "high" if str(image_size).upper() == "2K" else "medium"
+        valid_refs: list[tuple[bytes, str, str]] = []
+        ref_notes: list[str] = []
+        for idx, (raw, label) in enumerate(reference_images or (), 1):
+            if not raw:
+                continue
+            shrunk = shrink_image(raw, max_side=1024)
+            mime = image_mime(shrunk)
+            if not mime:
+                continue
+            ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(mime, ".png")
+            valid_refs.append((shrunk, mime, f"ref_{idx}{ext}"))
+            if label:
+                ref_notes.append(f"Image {idx}: {label}")
+
+        full_prompt = prompt
+        if ref_notes:
+            full_prompt = "Reference images attached:\n" + "\n".join(ref_notes) + "\n\n" + prompt
+
+        if valid_refs:
+            # 带参考图时走 /v1/images/edits (multipart/form-data)
+            if base.endswith("/images/edits"):
+                url = base
+            elif base.endswith("/images/generations"):
+                url = base[:-len("/images/generations")] + "/images/edits"
+            elif base.endswith("/v1"):
+                url = f"{base}/images/edits"
+            else:
+                url = f"{base}/v1/images/edits"
+            boundary = f"----OITFormBoundary{random.randint(100000000, 999999999)}"
+            chunks: list[bytes] = []
+            for field, val in (("model", model_name), ("prompt", full_prompt), ("size", size),
+                               ("quality", quality), ("n", "1")):
+                chunks.append(
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{val}\r\n".encode("utf-8")
+                )
+            for raw, mime, fname in valid_refs:
+                chunks.append(
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"{fname}\"\r\n"
+                    f"Content-Type: {mime}\r\n\r\n".encode("utf-8") + raw + b"\r\n"
+                )
+            chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+            payload = b"".join(chunks)
+            headers = {
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Authorization": f"Bearer {profile['api_key']}",
+            }
+            req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+            try:
+                with _open_url(req, timeout, opener) as resp:
+                    raw_resp = resp.read(20_000_000)
+                data = json.loads(raw_resp.decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                detail = _error_text(e)
+                raise AIError("http", f"生图请求失败 ({e.code}): {redact(detail, profile.get('api_key', ''))}")
+            except Exception as e:
+                raise AIError("network", f"生图请求失败: {redact(str(e), profile.get('api_key', ''))}")
+        else:
+            if base.endswith("/images/generations"):
+                url = base
+            elif base.endswith("/v1"):
+                url = f"{base}/images/generations"
+            else:
+                url = f"{base}/v1/images/generations"
+            body = {
+                "model": model_name,
+                "prompt": full_prompt,
+                "size": size,
+                "quality": quality,
+                "n": 1,
+            }
+            data = _send(profile, body, timeout, opener, url=url)
     else:
-        url = f"{base}/v1/images/generations"
-    size_map = {
-        ("1:1", "1K"): "1024x1024",
-        ("16:9", "1K"): "1536x1024",
-        ("4:3", "1K"): "1344x1024",
-        ("3:4", "1K"): "1024x1344",
-        ("9:16", "1K"): "1024x1536",
-    }
-    size = size_map.get((aspect_ratio, image_size), "1024x1024")
-    body = {
-        "model": profile.get("model") or "gpt-image-1",
-        "prompt": prompt,
-        "size": size,
-        "n": 1,
-        "response_format": "b64_json",
-    }
-    data = _send(profile, body, timeout, opener, url=url)
+        if base.endswith("/images/generations"):
+            url = base
+        elif base.endswith("/v1"):
+            url = f"{base}/images/generations"
+        else:
+            url = f"{base}/v1/images/generations"
+        size_map = {
+            ("1:1", "1K"): "1024x1024",
+            ("16:9", "1K"): "1536x1024",
+            ("4:3", "1K"): "1344x1024",
+            ("3:4", "1K"): "1024x1344",
+            ("9:16", "1K"): "1024x1536",
+        }
+        size = size_map.get((aspect_ratio, image_size), "1024x1024")
+        body = {
+            "model": model_name,
+            "prompt": prompt,
+            "size": size,
+            "n": 1,
+            "response_format": "b64_json",
+        }
+        data = _send(profile, body, timeout, opener, url=url)
+
     items = data.get("data") or []
     if items and isinstance(items[0], dict):
         if items[0].get("b64_json"):
