@@ -480,6 +480,62 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     padding: 10px 16px; border-top: 1px solid var(--border);
     display: flex; justify-content: flex-end; gap: 8px;
   }
+  /* 纸条与来信专用质感卡片（书桌留物 & 储物柜阅读） */
+  .paper-card {
+    position: relative;
+    background: linear-gradient(180deg, #faf5e8 0%, #f3ead5 100%);
+    color: #2f261c;
+    border: 1px solid #d8c8a8;
+    border-radius: 6px;
+    padding: 14px 16px 12px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.65);
+    font-family: "Georgia", "Songti SC", "SimSun", serif;
+  }
+  .paper-card.paper-letter {
+    background: linear-gradient(180deg, #fbf7ee 0%, #efe4cc 100%);
+    border-color: #c5ae82;
+    border-left: 4px solid #8c2f39;
+    padding-left: 18px;
+  }
+  .paper-card.paper-item {
+    background: var(--bg-card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: inherit;
+    box-shadow: none;
+  }
+  .paper-hdr {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+    border-bottom: 1px dashed rgba(110,88,58,0.28);
+    padding-bottom: 6px; margin-bottom: 8px;
+  }
+  .paper-card.paper-item .paper-hdr { border-bottom-color: var(--border); }
+  .paper-title { font-size: 14.5px; font-weight: 700; letter-spacing: 0.3px; }
+  .paper-meta { font-size: 11.5px; opacity: 0.72; white-space: nowrap; }
+  .paper-body {
+    font-size: 13.5px; line-height: 1.72; white-space: pre-wrap;
+    letter-spacing: 0.2px;
+  }
+  .paper-sign {
+    margin-top: 8px; text-align: right; font-size: 12px; font-style: italic; opacity: 0.78;
+  }
+  .paper-ops {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;
+    padding-top: 8px; border-top: 1px dashed rgba(110,88,58,0.22);
+    font-family: inherit;
+  }
+  .paper-card.paper-item .paper-ops { border-top-color: var(--border); }
+  .paper-card:not(.paper-item) .btn {
+    background: rgba(255,252,244,0.85);
+    color: #3d3124;
+    border-color: #cbb996;
+    font-size: 12px;
+  }
+  .paper-card:not(.paper-item) .btn:hover {
+    background: #fffdf7;
+    border-color: #9e8455;
+  }
   .field-label { font-size: 12.5px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
   .input, .textarea {
     width: 100%; background: var(--bg-card); color: var(--text);
@@ -1078,26 +1134,33 @@ function openCabinetModal(activeLayer = "top") {
       listBox.appendChild(empty);
     } else {
       for (const it of items) {
+        const kind = it.kind || "item";
         const card = document.createElement("div");
-        card.style.border = "1px solid var(--border)";
-        card.style.borderRadius = "8px";
-        card.style.padding = "8px 10px";
+        card.className = "paper-card" + (kind === "letter" ? " paper-letter" : (kind === "item" ? " paper-item" : ""));
         const hdr = document.createElement("div");
-        hdr.style.fontWeight = "600";
-        hdr.textContent = it.title + (it.sender ? ` · 来自 ${it.sender}` : "");
+        hdr.className = "paper-hdr";
+        const titleEl = document.createElement("div");
+        titleEl.className = "paper-title";
+        titleEl.textContent = it.title;
+        const metaEl = document.createElement("div");
+        metaEl.className = "paper-meta";
+        metaEl.textContent = it.created_at || (kind === "letter" ? "信件" : (kind === "note" ? "便签" : "物件"));
+        hdr.append(titleEl, metaEl);
         card.appendChild(hdr);
         if (it.content) {
           const bodyEl = document.createElement("div");
-          bodyEl.style.marginTop = "4px";
-          bodyEl.style.whiteSpace = "pre-wrap";
-          bodyEl.style.fontSize = "13px";
+          bodyEl.className = "paper-body";
           bodyEl.textContent = it.content;
           card.appendChild(bodyEl);
         }
+        if (it.sender) {
+          const signEl = document.createElement("div");
+          signEl.className = "paper-sign";
+          signEl.textContent = `—— ${it.sender}`;
+          card.appendChild(signEl);
+        }
         const ops = document.createElement("div");
-        ops.style.display = "flex";
-        ops.style.gap = "6px";
-        ops.style.marginTop = "6px";
+        ops.className = "paper-ops";
         for (const [k, lbl] of layerMeta) {
           if (k === curLayer) continue;
           const mb = document.createElement("button");
@@ -1168,27 +1231,34 @@ function openDeskItemsModal() {
       return;
     }
     for (const it of items) {
+      const kind = it.kind || "note";
       const card = document.createElement("div");
-      card.style.border = "1px solid var(--border)";
-      card.style.borderRadius = "8px";
-      card.style.padding = "8px 10px";
+      card.className = "paper-card" + (kind === "letter" ? " paper-letter" : (kind === "item" ? " paper-item" : ""));
       const hdr = document.createElement("div");
-      hdr.style.fontWeight = "600";
-      hdr.textContent = it.title + (it.sender ? ` · 来自 ${it.sender}` : "");
+      hdr.className = "paper-hdr";
+      const titleEl = document.createElement("div");
+      titleEl.className = "paper-title";
+      titleEl.textContent = it.title;
+      const metaEl = document.createElement("div");
+      metaEl.className = "paper-meta";
+      metaEl.textContent = it.created_at || (kind === "letter" ? "信件" : (kind === "note" ? "纸条" : "物件"));
+      hdr.append(titleEl, metaEl);
       card.appendChild(hdr);
       if (it.content) {
         const bodyEl = document.createElement("div");
-        bodyEl.style.marginTop = "4px";
-        bodyEl.style.whiteSpace = "pre-wrap";
-        bodyEl.style.fontSize = "13px";
+        bodyEl.className = "paper-body";
         bodyEl.textContent = it.content;
         card.appendChild(bodyEl);
       }
+      if (it.sender) {
+        const signEl = document.createElement("div");
+        signEl.className = "paper-sign";
+        signEl.textContent = `—— ${it.sender}`;
+        card.appendChild(signEl);
+      }
       if (STATE && STATE.cabinet && STATE.cabinet.enabled) {
         const ops = document.createElement("div");
-        ops.style.display = "flex";
-        ops.style.gap = "6px";
-        ops.style.marginTop = "6px";
+        ops.className = "paper-ops";
         for (const [k, lbl] of layerMeta) {
           const btn = document.createElement("button");
           btn.className = "btn";
