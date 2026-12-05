@@ -746,6 +746,17 @@ def main():
             svg_ped = render_diagram({"type": "pedigree", "title": "系谱", "generations": [[{"id": "I-1", "sex": "M", "affected": False}, {"id": "I-2", "sex": "F", "affected": True}]]})
             assert all("<svg" in s for s in (svg_xy, svg_fl, svg_ph, svg_bar, svg_gel, svg_ped))
 
+            # 验证重启后（重新实例化 CourseStore）课程管理启用列表、当前选中课程与后台 triggers 不被重置
+            store.set_course_enabled("chemistry", True)
+            store.set_active_course("chemistry")
+            trg_persist = store.add_trigger(course="chemistry", cue="看到Kp", strategy="先写分压表达式")
+            store_reloaded = CourseStore(tmp)
+            assert "chemistry" in store_reloaded.enabled_courses()
+            assert store_reloaded.snapshot()["active_course"] == "chemistry"
+            assert any(t["id"] == trg_persist["id"] for t in store_reloaded.list_triggers("chemistry"))
+            store.remove_trigger(trg_persist["id"])
+            store.set_course_enabled("chemistry", False)
+
             # 双轴标尺与基础模式轮转覆盖检查
             from course.gaokao_rubric import format_axis_rubric, pick_next_basic_item
             rubric_txt = format_axis_rubric(75, 65)

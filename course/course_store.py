@@ -196,8 +196,18 @@ class CourseStore:
     @staticmethod
     def _normalize(raw: dict) -> dict:
         state = _default_state()
-        ac = str(raw.get("active_course") or "music")
-        state["active_course"] = ac if ac in ("music", "literature", "english") else "music"
+        raw_en = raw.get("enabled_courses")
+        if isinstance(raw_en, list) and raw_en:
+            cleaned = [str(x).strip() for x in raw_en if str(x or "").strip()]
+            if cleaned:
+                state["enabled_courses"] = list(dict.fromkeys(cleaned))
+        if isinstance(raw.get("triggers"), list):
+            state["triggers"] = copy.deepcopy(raw["triggers"][:120])
+        ac = _norm_course(raw.get("active_course"))
+        en_list = state.get("enabled_courses")
+        if isinstance(en_list, list) and en_list and ac not in en_list:
+            ac = en_list[0]
+        state["active_course"] = ac
         courses = raw.get("courses")
         if isinstance(courses, dict):
             for cid, cdata in courses.items():
