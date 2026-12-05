@@ -861,7 +861,7 @@ class RoomPage(tk.Frame):
         size = image_size if image_size in IMAGE_SIZES else str(self.comm.cfg.get("snapshot_size") or "1K")
         self.comm.set_cfg(snapshot_aspect=aspect, snapshot_size=size)
 
-        profile = self.comm.ai.profile_for_task("image")
+        profile = self.comm.ai.task_profile("image")
         names = self._persona_names()
         prompt, involved, caption = build_snapshot_prompt(self.store, names, extra_note=extra_note)
         refs = self.comm.snapshot_refs.match_references(involved) if hasattr(self.comm, "snapshot_refs") else []
