@@ -735,12 +735,24 @@ def main():
             sub_bal = gch.submit_attempt(ai_st, "H06", ex_bal["id"], ex_bal["answer"])
             assert sub_bal["status"] in ("passed", "evaluated")
 
-            # 通用结构化绘图引擎（xy_plot / flow_scheme / physics_scene）
+            # 通用结构化绘图引擎（xy_plot / flow_scheme / physics_scene / bar_chart / gel_electrophoresis / pedigree）
             from course.diagram_renderer import render_diagram
+            from course import GaokaoBiologyStore
             svg_xy = render_diagram({"type": "xy_plot", "title": "v-t", "x_label": "t", "y_label": "v", "series": [{"name": "A", "points": [[0, 10], [5, 0]]}]})
             svg_fl = render_diagram({"type": "flow_scheme", "title": "合成", "steps": [{"label": "A", "next_top": "Cl2"}, {"label": "B"}]})
             svg_ph = render_diagram({"type": "physics_scene", "title": "斜面磁场", "elements": [{"type": "ground", "y": 170}, {"type": "field_region", "x": 180, "y": 40, "w": 120, "h": 100, "dir": "in", "label": "B"}]})
-            assert "<svg" in svg_xy and "<svg" in svg_fl and "<svg" in svg_ph
+            svg_bar = render_diagram({"type": "bar_chart", "title": "对照", "bars": [{"label": "对照", "value": 10}, {"label": "处理", "value": 4}]})
+            svg_gel = render_diagram({"type": "gel_electrophoresis", "title": "PCR", "band_labels": ["A", "a"], "lanes": [{"name": "1", "bands": [0, 1]}]})
+            svg_ped = render_diagram({"type": "pedigree", "title": "系谱", "generations": [[{"id": "I-1", "sex": "M", "affected": False}, {"id": "I-2", "sex": "F", "affected": True}]]})
+            assert all("<svg" in s for s in (svg_xy, svg_fl, svg_ph, svg_bar, svg_gel, svg_ped))
+
+            # 高考生物模块（B01-B08、电泳/柱状/光合曲线大题生成与提交）
+            gbio = GaokaoBiologyStore(tmp)
+            assert len(gbio.snapshot()["modules"]) == 8
+            ex_bio = gbio.generate_exercise(ai_st, "B04", difficulty="standard")
+            assert "电泳" in ex_bio["stem"] and "<svg" in (ex_bio.get("diagram_svg") or "")
+            sub_bio = gbio.submit_attempt(ai_st, "B04", ex_bio["id"], ex_bio["answer"])
+            assert sub_bio["status"] in ("passed", "evaluated")
 
             # 外部题目、对话检索与档案导出（脱敏）检查
             ep = ai_st.add_external_problem(title="导数压轴", content="已知 f(x)=e^x-ax")

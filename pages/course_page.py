@@ -26,6 +26,7 @@ from course import (
     ENG_RUBRIC_DIMS,
     ENG_STAGES,
     ENG_UNITS,
+    GaokaoBiologyStore,
     GaokaoChemistryStore,
     GaokaoChineseStore,
     GaokaoPhysicsStore,
@@ -95,6 +96,7 @@ class CoursePage(tk.Frame):
         self.gaokao_physics = GaokaoPhysicsStore(self.data_dir)
         self.gaokao_chinese = GaokaoChineseStore(self.data_dir)
         self.gaokao_chemistry = GaokaoChemistryStore(self.data_dir)
+        self.gaokao_biology = GaokaoBiologyStore(self.data_dir)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -550,6 +552,7 @@ class CoursePage(tk.Frame):
             "physics": self.gaokao_physics.snapshot(),
             "chinese": self.gaokao_chinese.snapshot(),
             "chemistry": self.gaokao_chemistry.snapshot(),
+            "biology": self.gaokao_biology.snapshot(),
             "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
@@ -1538,6 +1541,42 @@ class CoursePage(tk.Frame):
                     str(body.get("user_answer") or ""),
                 )
                 return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "bio_select_module":
+            self.gaokao_biology.set_active_module(str(body.get("module_id") or "B04"))
+            return {"ok": True, "biology": self.gaokao_biology.snapshot()}
+
+        if atype == "bio_toggle_memorized":
+            res = self.gaokao_biology.toggle_memorized(str(body.get("item_id") or ""))
+            return {"ok": True, **res, "biology": self.gaokao_biology.snapshot()}
+
+        if atype == "bio_generate_index":
+            mid = str(body.get("module_id") or self.gaokao_biology.snapshot().get("active_module_id") or "B04")
+            idx = self.gaokao_biology.generate_index(self.ai_store, mid)
+            return {"ok": True, "index": idx, "biology": self.gaokao_biology.snapshot()}
+
+        if atype == "bio_generate_exercise":
+            mid = str(body.get("module_id") or self.gaokao_biology.snapshot().get("active_module_id") or "B04")
+            ex = self.gaokao_biology.generate_exercise(
+                self.ai_store,
+                mid,
+                difficulty=str(body.get("difficulty") or "standard"),
+                focus=str(body.get("focus") or ""),
+            )
+            return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
+
+        if atype == "bio_submit_attempt":
+            mid = str(body.get("module_id") or self.gaokao_biology.snapshot().get("active_module_id") or "B04")
+            try:
+                ex = self.gaokao_biology.submit_attempt(
+                    self.ai_store,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    str(body.get("user_answer") or ""),
+                )
+                return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

@@ -135,6 +135,21 @@ _DEFAULT_COURSES: tuple[CourseDescriptor, ...] = (
         order=70,
         meta={"native": True},
     ),
+    CourseDescriptor(
+        id="biology",
+        name="高考生物",
+        short_label="BIO",
+        category="optional",
+        description="B01–B08 课标模块、必背长句因果与概念边界、电泳/系谱/柱状/曲线结构化图表大题与因果链阅卷。",
+        badge="可选学科",
+        optional=True,
+        default_enabled=False,
+        supports_ai_teacher=True,
+        supports_tracks=(),
+        tabs=("biology",),
+        order=80,
+        meta={"native": True},
+    ),
 )
 
 

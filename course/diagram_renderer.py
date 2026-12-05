@@ -276,6 +276,123 @@ def _render_physics_scene(spec: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _render_bar_chart(spec: dict[str, Any]) -> str:
+    """渲染生物/化学对照实验柱状图（支持分组标签与数值标注）。"""
+    title = _e(spec.get("title") or "对照实验结果柱状图")
+    y_label = _e(spec.get("y_label") or "相对值")
+    bars = spec.get("bars") or []
+    if not bars:
+        return ""
+    vals = []
+    for b in bars:
+        try:
+            vals.append(float(b.get("value", 0)))
+        except Exception:
+            vals.append(0.0)
+    vmax = max(vals) if vals else 1.0
+    if vmax <= 0:
+        vmax = 1.0
+    ymax = vmax * 1.2
+    w, h = 520, 230
+    pl, pr, pt_pad, pb = 62, 30, 38, 48
+    pw, ph = w - pl - pr, h - pt_pad - pb
+    palette = ["#243d33", "#526459", "#882d21", "#72531c", "#355c7d"]
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+        'style="width:100%;max-width:520px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
+        f'<text x="{w / 2:.1f}" y="22" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>',
+        f'<line x1="{pl}" y1="{h - pb}" x2="{w - pr}" y2="{h - pb}" stroke="#1f302b" stroke-width="1.5"/>',
+        f'<line x1="{pl}" y1="{h - pb}" x2="{pl}" y2="{pt_pad - 6}" stroke="#1f302b" stroke-width="1.5"/>',
+        f'<text x="{pl - 6}" y="{pt_pad - 10}" text-anchor="end" font-size="11" fill="#1f302b">{y_label}</text>',
+    ]
+    n = len(bars)
+    slot = pw / max(1, n)
+    bw = min(56.0, slot * 0.56)
+    for i, b in enumerate(bars):
+        v = vals[i]
+        bh = (v / ymax) * ph
+        x = pl + i * slot + (slot - bw) / 2
+        y = h - pb - bh
+        color = _e(b.get("color") or palette[i % len(palette)])
+        parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="3" fill="{color}" opacity="0.86"/>')
+        parts.append(f'<text x="{x + bw / 2:.1f}" y="{y - 5:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1f302b">{v:g}</text>')
+        parts.append(f'<text x="{x + bw / 2:.1f}" y="{h - pb + 18}" text-anchor="middle" font-size="11" fill="#1f302b">{_e(b.get("label") or "")}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _render_gel_electrophoresis(spec: dict[str, Any]) -> str:
+    """渲染 DNA 电泳条带图（用于遗传基因定位、PCR 鉴定与系谱分子检测题）。"""
+    title = _e(spec.get("title") or "PCR 产物电泳条带图")
+    lanes = spec.get("lanes") or []
+    bands_ref = spec.get("band_labels") or ["条带1", "条带2", "条带3"]
+    if not lanes:
+        return ""
+    w, h = 520, 215
+    pl, pr, pt_pad, pb = 78, 24, 52, 24
+    pw, ph = w - pl - pr, h - pt_pad - pb
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+        'style="width:100%;max-width:520px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
+        f'<text x="{w / 2:.1f}" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>',
+        f'<rect x="{pl}" y="{pt_pad}" width="{pw}" height="{ph}" rx="4" fill="#eff2e9" stroke="#365344" stroke-width="1.3"/>',
+    ]
+    n_ref = max(1, len(bands_ref))
+    for r_i, bl in enumerate(bands_ref):
+        ry = pt_pad + (r_i + 0.5) * (ph / n_ref)
+        parts.append(f'<line x1="{pl}" y1="{ry:.1f}" x2="{w - pr}" y2="{ry:.1f}" stroke="#d8ded0" stroke-dasharray="3 3"/>')
+        parts.append(f'<text x="{pl - 8}" y="{ry + 4:.1f}" text-anchor="end" font-size="11" fill="#526459">{_e(bl)}</text>')
+    slot = pw / max(1, len(lanes))
+    for i, lane in enumerate(lanes):
+        cx = pl + (i + 0.5) * slot
+        parts.append(f'<text x="{cx:.1f}" y="{pt_pad - 10}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1f302b">{_e(lane.get("name") or "")}</text>')
+        for b_idx in (lane.get("bands") or []):
+            try:
+                bi = int(b_idx)
+            except Exception:
+                continue
+            if 0 <= bi < n_ref:
+                ry = pt_pad + (bi + 0.5) * (ph / n_ref)
+                parts.append(f'<rect x="{cx - 18:.1f}" y="{ry - 4:.1f}" width="36" height="8" rx="2" fill="#243d33"/>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _render_pedigree(spec: dict[str, Any]) -> str:
+    """渲染遗传系谱图（□ 正常男、■ 患病男、○ 正常女、● 患病女，按世代自动排布）。"""
+    title = _e(spec.get("title") or "遗传系谱图")
+    gens = spec.get("generations") or []
+    if not gens:
+        return ""
+    w = 540
+    row_h = 66
+    h = 56 + len(gens) * row_h
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+        'style="width:100%;max-width:540px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
+        f'<text x="{w / 2:.1f}" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>',
+        '<text x="524" y="20" text-anchor="end" font-size="10" fill="#526459">□正常男 ■患病男 ○正常女 ●患病女</text>',
+    ]
+    roman = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]
+    for g_idx, gen in enumerate(gens):
+        cy = 58 + g_idx * row_h
+        parts.append(f'<text x="26" y="{cy + 4}" font-size="12" font-weight="700" fill="#526459">{roman[g_idx] if g_idx < len(roman) else g_idx + 1}</text>')
+        n = max(1, len(gen))
+        span = (w - 90) / n
+        for i, p in enumerate(gen):
+            cx = 56 + (i + 0.5) * span
+            sex = str(p.get("sex") or "M").upper()
+            aff = bool(p.get("affected"))
+            fill = "#243d33" if aff else "#fffef9"
+            if sex == "M":
+                parts.append(f'<rect x="{cx - 11:.1f}" y="{cy - 11:.1f}" width="22" height="22" fill="{fill}" stroke="#1f302b" stroke-width="1.6"/>')
+            else:
+                parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="11" fill="{fill}" stroke="#1f302b" stroke-width="1.6"/>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy + 25:.1f}" text-anchor="middle" font-size="10.5" fill="#1f302b">{_e(p.get("id") or "")}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
     """优先将结构化 diagram_spec 渲染为标准 SVG；若未提供或不支持则安全降级到 diagram_svg。"""
     if isinstance(diagram_spec, dict):
@@ -287,6 +404,12 @@ def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
             rendered = _render_flow_scheme(diagram_spec)
         elif dtype == "physics_scene":
             rendered = _render_physics_scene(diagram_spec)
+        elif dtype == "bar_chart":
+            rendered = _render_bar_chart(diagram_spec)
+        elif dtype == "gel_electrophoresis":
+            rendered = _render_gel_electrophoresis(diagram_spec)
+        elif dtype == "pedigree":
+            rendered = _render_pedigree(diagram_spec)
         if rendered:
             return rendered
     return sanitize_svg(diagram_svg)

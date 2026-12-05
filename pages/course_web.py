@@ -896,6 +896,7 @@ function renderMain() {
   if (ac === 'physics') { renderPhysicsModuleView(area); return; }
   if (ac === 'chinese') { renderChineseModuleView(area); return; }
   if (ac === 'chemistry') { renderChemistryModuleView(area); return; }
+  if (ac === 'biology') { renderBiologyModuleView(area); return; }
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
@@ -4553,6 +4554,140 @@ function renderScienceModuleView(area, subjectKey) {
     oepStatusMsg = '';
     await fetchState();
   };
+}
+
+let bioStatusMsg = '';
+function renderBiologyModuleView(area) {
+  const bio = (state && state.biology) || {};
+  const modules = bio.modules || [];
+  const sel = bio.active_module_id || 'B04';
+  const curMod = bio.active_module || modules.find(m => m.id === sel) || { id: sel, name: '遗传规律与分子电泳定位', scope: '' };
+  const items = bio.index_items || [];
+  const memEntries = items.filter(e => e.kind === 'memory');
+  const ktEntries = items.filter(e => e.kind !== 'memory');
+  const memSet = new Set(bio.memorized_ids || []);
+  const exercises = bio.exercises || [];
+  const ex = exercises[0] || null;
+  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
+
+  let html = '<div class="card">' +
+    '<div class="card-hdr">' +
+      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
+      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
+      '<div class="row">' +
+        '<button class="btn" id="btnBioAskTeacher">进入授课教师对话</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="row" style="gap:4px">' +
+      modules.map(m =>
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-bio-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+      ).join('') +
+    '</div>' +
+    (bioStatusMsg ? '<div class="ok-banner">' + esc(bioStatusMsg) + '</div>' : '') +
+  '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">必背长句表述与概念边界（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
+    '<div class="dim">2026 新高考生物核心失分点：长句因果链与专业术语边界。</div></div>' +
+    '<div class="row"><button class="btn btn-primary" id="btnBioGenIdx">AI 生成/刷新本章知识索引</button></div></div>';
+  memEntries.forEach(e => {
+    const done = memSet.has(e.id);
+    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
+      '<input type="checkbox" data-bio-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
+      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
+      '<div style="flex:1;line-height:1.55">' + renderSimpleMd(e.summary || '') + '</div>' +
+    '</div>';
+  });
+  if (ktEntries.length) {
+    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">';
+    ktEntries.forEach(e => {
+      html += '<div style="padding:5px 0"><strong>[' + (e.kind === 'technique' ? '模型' : '概念') + '] ' + esc(e.title || '') + '</strong>：' + renderSimpleMd(e.summary || '') +
+        (e.pitfall ? '<div class="dim" style="font-size:12px">易错：' + renderSimpleMd(e.pitfall) + '</div>' : '') + '</div>';
+    });
+    html += '</div>';
+  }
+  html += '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">高考生物情境大题训练（电泳 / 系谱 / 对照柱状 / 光合曲线）</div>' +
+    '<div class="dim">配图统一走结构化高保真图表，聚焦实验探究与长句因果链阅卷。</div></div>' +
+    '<div class="row">' +
+      '<button class="btn" id="btnBioGenBasic">基础题</button>' +
+      '<button class="btn btn-primary" id="btnBioGenStd">生成标准大题</button>' +
+      '<button class="btn" id="btnBioGenHard">压轴探究题</button>' +
+    '</div></div>';
+
+  if (ex) {
+    if (ex.diagram_svg) {
+      html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+    }
+    html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      '<textarea id="bioAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的答案与长句因果推理...">' + esc(ex.user_answer || '') + '</textarea>' +
+      '<div class="row" style="margin-top:8px">' +
+        '<button class="btn btn-primary" id="btnBioSubmit">提交因果链阅卷</button>' +
+        '<button class="btn" id="btnBioAskEx">带本题去问授课教师</button>' +
+      '</div>';
+    if (ex.process_feedback) {
+      html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+    }
+    if (ex.solution) {
+      html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析与采分关键词</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
+    }
+  } else {
+    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成标准大题」开始练题。</div>';
+  }
+  html += '</div>';
+
+  area.innerHTML = html;
+
+  area.querySelectorAll('[data-bio-mod]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      bioStatusMsg = '';
+      sendAction('bio_select_module', { module_id: btn.getAttribute('data-bio-mod') }).then(r => {
+        if (r && r.biology) { state.biology = r.biology; renderMain(); }
+      });
+    });
+  });
+  area.querySelectorAll('[data-bio-mem]').forEach(chk => {
+    chk.addEventListener('change', () => {
+      sendAction('bio_toggle_memorized', { item_id: chk.getAttribute('data-bio-mem') }).then(r => {
+        if (r && r.biology) { state.biology = r.biology; renderMain(); }
+      });
+    });
+  });
+  if ($('btnBioAskTeacher')) $('btnBioAskTeacher').addEventListener('click', () => askTeacherWithContext('biology', '当前学习高考生物模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
+  if ($('btnBioGenIdx')) $('btnBioGenIdx').addEventListener('click', () => {
+    bioStatusMsg = '正在生成本章知识与长句表达索引...'; renderMain();
+    sendAction('bio_generate_index', { module_id: sel }).then(r => {
+      bioStatusMsg = (r && r.ok) ? ('已更新索引（' + ((r.index && r.index.model) || 'local') + '）') : '索引生成失败';
+      if (r && r.biology) state.biology = r.biology;
+      renderMain();
+    });
+  });
+  const genEx = (difficulty) => {
+    bioStatusMsg = '正在命制高考生物大题...'; renderMain();
+    sendAction('bio_generate_exercise', { module_id: sel, difficulty }).then(r => {
+      bioStatusMsg = (r && r.ok) ? ('已生成大题（' + ((r.exercise && r.exercise.model) || 'local') + '）') : '大题生成失败';
+      if (r && r.biology) state.biology = r.biology;
+      renderMain();
+    });
+  };
+  if ($('btnBioGenBasic')) $('btnBioGenBasic').addEventListener('click', () => genEx('basic'));
+  if ($('btnBioGenStd')) $('btnBioGenStd').addEventListener('click', () => genEx('standard'));
+  if ($('btnBioGenHard')) $('btnBioGenHard').addEventListener('click', () => genEx('challenge'));
+  if ($('btnBioSubmit') && ex) $('btnBioSubmit').addEventListener('click', () => {
+    const ans = ($('bioAnswerInput') && $('bioAnswerInput').value) || '';
+    if (!ans.trim()) { bioStatusMsg = '请先输入作答内容'; renderMain(); return; }
+    bioStatusMsg = '正在进行因果链阅卷...'; renderMain();
+    sendAction('bio_submit_attempt', { module_id: sel, exercise_id: ex.id, user_answer: ans }).then(r => {
+      bioStatusMsg = (r && r.ok) ? '阅卷完成' : ((r && r.error) || '提交失败');
+      if (r && r.biology) state.biology = r.biology;
+      renderMain();
+    });
+  });
+  if ($('btnBioAskEx') && ex) $('btnBioAskEx').addEventListener('click', () => {
+    askTeacherWithContext('biology', '正在讨论高考生物 ' + curMod.id + ' 题目：\n' + (ex.stem || ''));
+  });
 }
 
 let chemStatusMsg = '';
