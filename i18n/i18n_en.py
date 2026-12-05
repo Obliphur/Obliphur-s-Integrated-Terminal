@@ -2,6 +2,21 @@
 
 
 EN = {
+    "生图模型（小屋记录）": "Image Model (Room Snapshot)",
+    "📷  小屋记录 · 参考图库": "📷  Room Snapshot · Reference Images",
+    "＋ 添加参考图": "+ Add Reference Image",
+    "选择参考图": "Select Reference Image",
+    "标注参考图": "Tag Reference Image",
+    "标注对象（人设名或背景）": "Tag (Persona Name or Background)",
+    "备注（可选）": "Note (Optional)",
+    "请填写人设名或选择「背景」。": "Please enter a persona name or select Background.",
+    "只支持 PNG / JPG / WEBP / GIF 图片。": "Only PNG / JPG / WEBP / GIF images are supported.",
+    "已添加参考图：{tag}": "Reference image added: {tag}",
+    "尚未添加参考图": "No reference images added yet",
+    "正在生成记录图片，请稍候…": "Generating snapshot image, please wait…",
+    "请先配置生图模型": "Please configure an image generation model first",
+    "记录生成失败：{err}": "Snapshot generation failed: {err}",
+    "正在生成第一人称记录…": "Generating first-person snapshot…",
     "睡眠延迟最多 30 分钟": "Sleep can be delayed by at most 30 minutes",
     "睡眠延迟必须是整数分钟": "Sleep delay must be a whole number of minutes",
     "没有持续时间日程，不能修改睡眠时间": "There is no duration-based schedule, so sleep time cannot be changed",

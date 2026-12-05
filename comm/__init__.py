@@ -129,6 +129,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self.on_room_changed = None
         from .comm_room import RoomStore
         self.room_store = RoomStore(data_dir)
+        from .comm_snapshot import SnapshotRefStore
+        self.snapshot_refs = SnapshotRefStore(data_dir)
         self.room_store.on_map_changed = self._room_map_changed
         self.room_store.on_clothing_event = self._room_clothing_event
         self._room_sync_at = 0.0

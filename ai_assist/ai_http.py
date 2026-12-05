@@ -866,6 +866,91 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
     return text
 
 
+def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[bytes, str]] = (),
+                   aspect_ratio: str = "16:9", image_size: str = "1K",
+                   timeout: float = 120.0, opener=None) -> tuple[bytes, str]:
+    """调用生图模型返回 (image_bytes, mime)。支持原生 Gemini generateContent 与 OpenAI 兼容 /images/generations。"""
+    check_profile(profile)
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        raise AIError("format", "生图提示词为空")
+    protocol = str(profile.get("protocol") or "").lower()
+    if protocol == "cli":
+        raise AIError("config", "生图功能需要配置支持图像的 API 模型（例如 Gemini 图像模型或 OpenAI 兼容图像接口）")
+
+    if protocol == "gemini":
+        url = endpoint(profile)
+        parts: list[dict] = []
+        for raw, label in (reference_images or ()):
+            if not raw:
+                continue
+            shrunk = shrink_image(raw, max_side=1024)
+            mime = image_mime(shrunk)
+            if not mime:
+                continue
+            if label:
+                parts.append({"text": f"[Reference Image: {label}]"})
+            parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(shrunk).decode("ascii")}})
+        parts.append({"text": prompt})
+        img_cfg: dict = {}
+        if aspect_ratio:
+            img_cfg["aspectRatio"] = str(aspect_ratio)
+        if image_size:
+            img_cfg["imageSize"] = str(image_size)
+        gen_cfg: dict = {"responseModalities": ["IMAGE"]}
+        if img_cfg:
+            gen_cfg["imageConfig"] = img_cfg
+        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
+        data = _send(profile, body, timeout, opener, url=url)
+        for cand in (data.get("candidates") or []):
+            content = cand.get("content") or {}
+            for part in (content.get("parts") or []):
+                inline = part.get("inlineData") or part.get("inline_data")
+                if isinstance(inline, dict) and inline.get("data"):
+                    raw = base64.b64decode(inline["data"])
+                    mime = str(inline.get("mimeType") or inline.get("mime_type") or image_mime(raw) or "image/png")
+                    return raw, mime
+        raise AIError("format", "模型未返回图像数据，请确认所选 Gemini 模型支持生图（如 gemini-2.5-flash-image）")
+
+    # OpenAI 兼容 /v1/images/generations
+    base = str(profile.get("base_url") or "").rstrip("/")
+    if not base:
+        raise AIError("config", "请先配置生图模型的 Base URL")
+    if base.endswith("/images/generations"):
+        url = base
+    elif base.endswith("/v1"):
+        url = f"{base}/images/generations"
+    else:
+        url = f"{base}/v1/images/generations"
+    size_map = {
+        ("1:1", "1K"): "1024x1024",
+        ("16:9", "1K"): "1536x1024",
+        ("4:3", "1K"): "1344x1024",
+        ("3:4", "1K"): "1024x1344",
+        ("9:16", "1K"): "1024x1536",
+    }
+    size = size_map.get((aspect_ratio, image_size), "1024x1024")
+    body = {
+        "model": profile.get("model") or "gpt-image-1",
+        "prompt": prompt,
+        "size": size,
+        "n": 1,
+        "response_format": "b64_json",
+    }
+    data = _send(profile, body, timeout, opener, url=url)
+    items = data.get("data") or []
+    if items and isinstance(items[0], dict):
+        if items[0].get("b64_json"):
+            raw = base64.b64decode(items[0]["b64_json"])
+            return raw, image_mime(raw) or "image/png"
+        if items[0].get("url"):
+            req = urllib.request.Request(items[0]["url"], method="GET")
+            with _open_url(req, timeout, opener) as resp:
+                raw = resp.read()
+            return raw, image_mime(raw) or "image/png"
+    raise AIError("format", "生图接口未返回图像数据")
+
+
 def image_mime(data: bytes) -> str:
     """图片文件头 → MIME (模型接口只认 PNG / JPEG / WEBP / GIF); 认不出返回 ""."""
     d = bytes(data[:16])

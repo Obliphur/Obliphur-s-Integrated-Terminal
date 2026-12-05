@@ -88,6 +88,7 @@ class RoomPage(tk.Frame):
         self._active_actor_generation: int | None = None
         self._room_log_generation = 0
         self._generating_map = False
+        self._snapshot_busy = False
         self._hotspots: list[dict] = []
         self._var_volume = tk.StringVar(value="normal")
         self._room_ids: list[str] = []
@@ -166,6 +167,7 @@ class RoomPage(tk.Frame):
         self._web_server = RoomWebServer(
             get_state=lambda: self._call_on_ui(self._build_web_state),
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
+            snapshot_dir=os.path.join(self.data_dir, "room_snapshots"),
         )
         self._schedule_ui_poll()
 
@@ -443,8 +445,15 @@ class RoomPage(tk.Frame):
             vol_hint = tr("房间内所有人都能听见")
 
         busy_text = self._room_action_status(names)
+        snap_aspect = str((self.comm.cfg.get("snapshot_aspect") if self.comm else None) or "16:9")
+        snap_size = str((self.comm.cfg.get("snapshot_size") if self.comm else None) or "1K")
 
         return {
+            "snapshot": {
+                "busy": self._snapshot_busy,
+                "aspect_ratio": snap_aspect,
+                "image_size": snap_size,
+            },
             "colors": {
                 "bg": COLORS.get("bg", "#0f131b"),
                 "bg_card": COLORS.get("bg_card", "#171c28"),
@@ -823,7 +832,74 @@ class RoomPage(tk.Frame):
                 return {"ok": False, "toast": tr("请先输入装修要求"), "warn": True}
             self._renovate_room_async(self.store.current_room_id(), desc)
             return {"ok": True, "state": self._build_web_state()}
+        if atype == "save_snapshot_opts":
+            from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES
+            aspect = str(body.get("aspect_ratio") or "16:9")
+            size = str(body.get("image_size") or "1K")
+            if aspect not in ASPECT_RATIOS:
+                aspect = "16:9"
+            if size not in IMAGE_SIZES:
+                size = "1K"
+            if self.comm:
+                self.comm.set_cfg(snapshot_aspect=aspect, snapshot_size=size)
+            return {"ok": True, "state": self._build_web_state()}
+        if atype == "take_snapshot":
+            return self._start_room_snapshot(
+                aspect_ratio=str(body.get("aspect_ratio") or ""),
+                image_size=str(body.get("image_size") or ""),
+                extra_note=str(body.get("extra_note") or "").strip(),
+            )
         return {"ok": False, "error": f"unknown_action:{atype}"}
+
+    def _start_room_snapshot(self, aspect_ratio: str = "", image_size: str = "", extra_note: str = "") -> dict:
+        from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_prompt, save_room_snapshot
+        if self._snapshot_busy:
+            return {"ok": False, "toast": tr("正在生成记录图片，请稍候…"), "warn": True, "state": self._build_web_state()}
+        if not self.comm:
+            return {"ok": False, "toast": tr("请先配置生图模型"), "warn": True}
+        aspect = aspect_ratio if aspect_ratio in ASPECT_RATIOS else str(self.comm.cfg.get("snapshot_aspect") or "16:9")
+        size = image_size if image_size in IMAGE_SIZES else str(self.comm.cfg.get("snapshot_size") or "1K")
+        self.comm.set_cfg(snapshot_aspect=aspect, snapshot_size=size)
+
+        profile = self.comm.ai.profile_for_task("image")
+        names = self._persona_names()
+        prompt, involved, caption = build_snapshot_prompt(self.store, names, extra_note=extra_note)
+        refs = self.comm.snapshot_refs.match_references(involved) if hasattr(self.comm, "snapshot_refs") else []
+        rid = self.store.current_room_id()
+        self._snapshot_busy = True
+        self._notify_room_action_change()
+
+        def _worker():
+            try:
+                raw, mime = ai_assist.generate_image(
+                    profile, prompt, reference_images=refs,
+                    aspect_ratio=aspect, image_size=size,
+                )
+                fname = save_room_snapshot(self.data_dir, raw, mime)
+            except Exception as exc:
+                err_msg = str(exc)
+                def _on_err():
+                    self._snapshot_busy = False
+                    self.store.append_log(rid, "sys", "系统", ["user"], "sys",
+                                          tr("记录生成失败：{err}", err=err_msg))
+                    self.refresh()
+                self._call_on_ui(_on_err)
+                return
+
+            def _on_ok():
+                self._snapshot_busy = False
+                entry = self.store.append_log(rid, "user", self._actor_name("user"), ["user"], "snapshot", caption)
+                if isinstance(entry, dict):
+                    entry["image"] = fname
+                    entry["aspect_ratio"] = aspect
+                    entry["image_size"] = size
+                    self.store.save()
+                self.refresh()
+
+            self._call_on_ui(_on_ok)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "toast": tr("正在生成第一人称记录…"), "state": self._build_web_state()}
 
     # ══════════════ Tk 降级界面构建（无 WebView2 时使用） ══════════════
 

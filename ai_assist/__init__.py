@@ -44,7 +44,7 @@ from .ai_config import (
 from .ai_http import (
     MODEL_CACHE, _DIRECT, _Fresh, _NoRedirect, _OPENER, _THINK_BLOCK_RE, _THINK_CLOSE_RE, _THINK_OPEN_RE,
     _THINK_TAGS, _anthropic_final_text, _build_body, _chat_once, _error_text, _gemini_body, _gemini_parts,
-    _gemini_text, _open_url, _responses_text, _send, _web_chat, chat, chat_messages, endpoint, image_content,
+    _gemini_text, _open_url, _responses_text, _send, _web_chat, chat, chat_messages, endpoint, generate_image, image_content,
     image_mime, list_models, models_for, models_url, ocr_image, proxy_hint, redact, responses_url,
     shrink_image, strip_think, usage_of
 )

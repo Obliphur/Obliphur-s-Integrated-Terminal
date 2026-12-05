@@ -17,9 +17,11 @@ class RoomWebServer:
         self,
         get_state: Callable[[], dict],
         handle_action: Callable[[dict], dict],
+        snapshot_dir: str = "",
     ):
         self._get_state = get_state
         self._handle_action = handle_action
+        self._snapshot_dir = snapshot_dir
         self.token = secrets.token_urlsafe(16)
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -90,6 +92,23 @@ class RoomWebServer:
                     return
                 if path == "/api/events":
                     self._handle_sse()
+                    return
+                if path.startswith("/api/snapshot/") and srv_ref._snapshot_dir:
+                    import os as _os
+                    fname = _os.path.basename(urllib.parse.unquote(path[len("/api/snapshot/"):]))
+                    fpath = _os.path.join(srv_ref._snapshot_dir, fname) if fname else ""
+                    if fpath and _os.path.isfile(fpath):
+                        try:
+                            with open(fpath, "rb") as _f:
+                                raw = _f.read()
+                            ext = _os.path.splitext(fname)[1].lower()
+                            ctype = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                                     ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "application/octet-stream")
+                            self._send_bytes(200, raw, ctype)
+                            return
+                        except OSError:
+                            pass
+                    self._send_json(404, {"ok": False, "error": "snapshot_not_found"})
                     return
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -365,6 +384,19 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .log-who-npc { color: var(--npc); font-weight: 700; }
   .log-act { color: var(--warn); padding-left: 10px; font-size: 12.5px; }
   .log-speech { color: var(--text); padding-left: 10px; white-space: pre-wrap; word-break: break-word; }
+  .log-snap { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255,255,255,0.03); }
+  .log-snap-cap { font-size: 12px; color: var(--accent); margin-bottom: 6px; }
+  .log-snap-img { max-width: 100%; max-height: 360px; border-radius: 6px; display: block; cursor: pointer; }
+  .snap-panel {
+    display: none; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px;
+    background: rgba(103,213,247,0.07); font-size: 12px;
+  }
+  .snap-panel.open { display: flex; }
+  .snap-panel select, .snap-panel input {
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 5px; padding: 3px 7px; font-size: 12px; font-family: inherit;
+  }
 
   .hand-bar {
     display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -536,11 +568,33 @@ _ROOM_HTML = r"""<!DOCTYPE html>
       <div class="ambience" id="ambience"></div>
       <div class="map-box" id="mapBox"></div>
       <div class="hover-tip" id="hoverTip">点击地图中的 [设施] 打开对应功能；点击地图下方的人物进行互动或整理衣物。</div>
+      <div class="snap-panel" id="snapPanel">
+        <span style="color:var(--accent);font-weight:600;">📷 记录设置</span>
+        <label>画幅
+          <select id="snapAspect">
+            <option value="16:9">16:9</option>
+            <option value="4:3">4:3</option>
+            <option value="1:1">1:1</option>
+            <option value="3:4">3:4</option>
+            <option value="9:16">9:16</option>
+          </select>
+        </label>
+        <label>分辨率
+          <select id="snapSize">
+            <option value="1K">1K</option>
+            <option value="2K">2K</option>
+          </select>
+        </label>
+        <input id="snapNote" type="text" placeholder="可选构图补充…" style="flex:1;min-width:110px;" />
+        <button class="btn btn-accent" id="btnSnapShoot" type="button">拍下此刻</button>
+        <button class="btn" id="btnSnapCancel" type="button">取消</button>
+      </div>
     </div>
 
     <div class="occ-bar room-occupants">
       <span>当前在场：</span>
       <div id="occChips" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
+      <button class="btn" id="btnSnapshot" type="button" title="按当前目光与小屋状态生成第一人称记录图片">📷 记录</button>
     </div>
 
     <div class="panel">
@@ -693,6 +747,7 @@ function applyState(st) {
   renderMap(st.map_text, st.hotspots);
   renderOccupants(st.occupants);
   renderHands(st.hands, st.pending_actions);
+  if (typeof syncSnapshotUI === "function") syncSnapshotUI();
   renderLogs(st.room.id, st.logs);
   document.querySelector(".log-title").textContent = st.log_title || "📜 日志（即时）";
 
@@ -827,6 +882,23 @@ function renderHands(hands, pending) {
 
 function buildLogNode(e) {
   const kind = e.kind;
+  if (kind === "snapshot") {
+    const d = document.createElement("div");
+    d.className = "log-snap";
+    const cap = document.createElement("div");
+    cap.className = "log-snap-cap";
+    cap.textContent = "📷 " + (e.text || "第一人称记录");
+    d.appendChild(cap);
+    if (e.image) {
+      const img = document.createElement("img");
+      img.className = "log-snap-img";
+      img.src = apiUrl("/api/snapshot/" + encodeURIComponent(e.image));
+      img.alt = e.text || "snapshot";
+      img.addEventListener("click", () => window.open(img.src, "_blank"));
+      d.appendChild(img);
+    }
+    return d;
+  }
   if (kind === "sys" || kind === "move") {
     const d = document.createElement("div");
     d.className = "log-sys";
@@ -2196,6 +2268,64 @@ document.getElementById("roomSelect").addEventListener("change", (e) => {
 });
 document.getElementById("btnRenovate").addEventListener("click", openRenovateModal);
 document.getElementById("btnCreate").addEventListener("click", openCreateRoomModal);
+
+/* 左下角拍照记录设置面板：展开供调整画幅/分辨率，拍完自动收起，选项持久化保留 */
+let snapPanelOpen = false;
+function syncSnapshotUI() {
+  const snap = (STATE && STATE.snapshot) || {};
+  const btn = document.getElementById("btnSnapshot");
+  const shoot = document.getElementById("btnSnapShoot");
+  if (btn) {
+    btn.disabled = !!snap.busy;
+    btn.textContent = snap.busy ? "📷 显影中…" : "📷 记录";
+  }
+  if (shoot) shoot.disabled = !!snap.busy;
+  if (!snapPanelOpen) {
+    const aSel = document.getElementById("snapAspect");
+    const sSel = document.getElementById("snapSize");
+    if (aSel && snap.aspect_ratio) aSel.value = snap.aspect_ratio;
+    if (sSel && snap.image_size) sSel.value = snap.image_size;
+  }
+}
+function setSnapPanel(open) {
+  snapPanelOpen = !!open;
+  const panel = document.getElementById("snapPanel");
+  if (panel) panel.classList.toggle("open", snapPanelOpen);
+  if (snapPanelOpen && STATE && STATE.snapshot) {
+    const aSel = document.getElementById("snapAspect");
+    const sSel = document.getElementById("snapSize");
+    if (aSel && STATE.snapshot.aspect_ratio) aSel.value = STATE.snapshot.aspect_ratio;
+    if (sSel && STATE.snapshot.image_size) sSel.value = STATE.snapshot.image_size;
+  }
+}
+document.getElementById("btnSnapshot").addEventListener("click", () => {
+  if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+  setSnapPanel(!snapPanelOpen);
+});
+document.getElementById("btnSnapCancel").addEventListener("click", () => setSnapPanel(false));
+document.getElementById("snapAspect").addEventListener("change", () => {
+  doAction({
+    type: "save_snapshot_opts",
+    aspect_ratio: document.getElementById("snapAspect").value,
+    image_size: document.getElementById("snapSize").value,
+  });
+});
+document.getElementById("snapSize").addEventListener("change", () => {
+  doAction({
+    type: "save_snapshot_opts",
+    aspect_ratio: document.getElementById("snapAspect").value,
+    image_size: document.getElementById("snapSize").value,
+  });
+});
+document.getElementById("btnSnapShoot").addEventListener("click", async () => {
+  const aspect_ratio = document.getElementById("snapAspect").value;
+  const image_size = document.getElementById("snapSize").value;
+  const noteEl = document.getElementById("snapNote");
+  const extra_note = (noteEl.value || "").trim();
+  setSnapPanel(false);
+  noteEl.value = "";
+  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note });
+});
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && STATE.hands.left.state === "holding") {
     doAction({ type: "release_hand", side: "left" });

@@ -133,6 +133,8 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
             "room_awareness": True,                         # 旧配置兼容：房间状态说明始终开启
             "room_auto_enter": True,                        # 从沟通入口默认进入小屋
             "answer_images": True,                          # 学科子代理回答是否生成可滑动长图
+            "snapshot_aspect": "16:9",                      # 小屋记录默认画幅比例
+            "snapshot_size": "1K",                          # 小屋记录默认分辨率档位
             "mem_auto": "", "mem_live": "", "mem_fixed": [], "mem_upto": 0, "mem_ts": 0,  # 长期摘要、实时事件与系统固定记录
             "mem_auto_ts": 0, "mem_live_ts": 0, "dream_day": "",                          # 拆分双端记忆时间戳与每日 Dreaming 日期
             "shift": [],                                     # 起点平移记录 (跟着聊天对象走, 同步; 不改人设文件)

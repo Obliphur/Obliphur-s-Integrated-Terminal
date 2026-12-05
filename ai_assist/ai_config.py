@@ -163,7 +163,7 @@ class AIConfig:
         tasks = data.get("tasks")
         if isinstance(tasks, dict):
             self.task_assign = {role: cid for role, cid in tasks.items()
-                                if role in ("ocr", "review", "subject", "memory") and cid in self.profiles}
+                                if role in ("ocr", "review", "subject", "memory", "image") and cid in self.profiles}
         self.model_help_seen = bool(data.get("model_help_seen"))
         self._ensure_managed_profiles()
         self._remove_unavailable_cli()
@@ -430,7 +430,7 @@ class AIConfig:
         return self.profile(cid)
 
     def assign_task(self, role: str, cid: str = "") -> bool:
-        if role not in ("ocr", "review", "subject", "memory") or (cid and cid not in self.profiles):
+        if role not in ("ocr", "review", "subject", "memory", "image") or (cid and cid not in self.profiles):
             return False
         if cid:
             self.task_assign[role] = cid

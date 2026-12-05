@@ -31,7 +31,8 @@ class CommSettingsMixin:
         self.btn_main_model.pack(anchor="w", padx=12, pady=(0, 10))
 
         for role, title in (("ocr", "识字模型"), ("review", "评判模型"),
-                            ("subject", "解题模型"), ("memory", "记忆整理模型")):
+                            ("subject", "解题模型"), ("memory", "记忆整理模型"),
+                            ("image", "生图模型（小屋记录）")):
             fr, _head = self._card(body, title)
             label = tk.Label(fr, text="", bg=COLORS["bg_card"], fg=COLORS["text"],
                              font=config.font("small"), anchor="w")
@@ -59,7 +60,7 @@ class CommSettingsMixin:
             main = f"{model_cfg.config_name(main_id)} · {model_cfg.profile(main_id).get('model') or '—'}"
             self.btn_main_model.state(["!disabled"])
         cfg(self.lbl_main_model, text=main)
-        for role in ("ocr", "review", "subject", "memory"):
+        for role in ("ocr", "review", "subject", "memory", "image"):
             cid = model_cfg.task_assign.get(role, "")
             if cid and cid not in {item["id"] for item in model_cfg.configs()}:
                 cid = ""
@@ -209,6 +210,15 @@ class CommSettingsMixin:
         self._track(ttk.Button(idle_row, text=tr("确定"), style="Accent.TButton",
                                command=self._comm_room_npc_save), "确定").pack(side="left", padx=(16, 0))
 
+        fr_ref, _head = self._card(body, "📷  小屋记录 · 参考图库")
+        ref_ctrl = tk.Frame(fr_ref, bg=card)
+        ref_ctrl.pack(fill="x", padx=12, pady=(4, 6))
+        self._track(ttk.Button(ref_ctrl, text=tr("＋ 添加参考图"), style="Accent.TButton",
+                               command=self._comm_add_snapshot_ref), "＋ 添加参考图").pack(side="left")
+        self.snapshot_ref_box = tk.Frame(fr_ref, bg=card)
+        self.snapshot_ref_box.pack(fill="x", padx=12, pady=(0, 8))
+        self._refresh_snapshot_refs()
+
         fr, _head = self._card(body, "🖼  头像")
         v = tk.BooleanVar(value=bool(c.cfg.get("show_avatar")))
         self.comm_vars["show_avatar"] = v
@@ -333,6 +343,77 @@ class CommSettingsMixin:
         self.var_room_prob.set(str(prob))
         self.var_room_idle.set(str(idle_min))
         self.comm.set_cfg(room_npc_interval=interval, room_npc_prob=prob, room_npc_idle_min=idle_min)
+
+    def _comm_add_snapshot_ref(self):
+        if self.comm is None or not hasattr(self.comm, "snapshot_refs"):
+            return
+        path = filedialog.askopenfilename(
+            title=tr("选择参考图"), parent=self.winfo_toplevel(),
+            filetypes=[(tr("图片文件"), "*.png *.jpg *.jpeg *.webp *.gif"), (tr("所有文件"), "*.*")])
+        if not path:
+            return
+        from comm.comm_persona import room_personas, persona_title
+        from comm.comm_snapshot import BG_TAG
+        choices = [BG_TAG] + [persona_title(p) for p in room_personas(self.comm.personas, self.comm.cfg.get("mute_pro"))]
+        dlg = tk.Toplevel(self.winfo_toplevel())
+        dlg.title(tr("标注参考图"))
+        dlg.configure(bg=COLORS["bg"])
+        dlg.resizable(False, False)
+        dlg.transient(self.winfo_toplevel())
+        dlg.grab_set()
+        tk.Label(dlg, text=tr("标注对象（人设名或背景）"), bg=COLORS["bg"], fg=COLORS["text"],
+                 font=config.font("body")).pack(anchor="w", padx=16, pady=(14, 4))
+        var_tag = tk.StringVar(value=choices[0] if choices else BG_TAG)
+        cb = ttk.Combobox(dlg, textvariable=var_tag, values=choices, width=26)
+        cb.pack(fill="x", padx=16, pady=(0, 8))
+        tk.Label(dlg, text=tr("备注（可选）"), bg=COLORS["bg"], fg=COLORS["text"],
+                 font=config.font("body")).pack(anchor="w", padx=16, pady=(0, 4))
+        var_note = tk.StringVar()
+        ttk.Entry(dlg, textvariable=var_note, width=28).pack(fill="x", padx=16, pady=(0, 12))
+        btn_row = tk.Frame(dlg, bg=COLORS["bg"])
+        btn_row.pack(fill="x", padx=16, pady=(0, 14))
+
+        def _ok():
+            tag = var_tag.get().strip()
+            if not tag:
+                toast.warn(tr("请填写人设名或选择「背景」。"))
+                return
+            entry = self.comm.snapshot_refs.add_image(path, tag, var_note.get().strip())
+            if not entry:
+                toast.warn(tr("只支持 PNG / JPG / WEBP / GIF 图片。"))
+                return
+            dlg.destroy()
+            self._refresh_snapshot_refs()
+            toast.ok(tr("已添加参考图：{tag}", tag=tag))
+
+        ttk.Button(btn_row, text=tr("取消"), command=dlg.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(btn_row, text=tr("确定"), style="Accent.TButton", command=_ok).pack(side="right")
+
+    def _comm_remove_snapshot_ref(self, ref_id: str):
+        if self.comm is None or not hasattr(self.comm, "snapshot_refs"):
+            return
+        if self.comm.snapshot_refs.remove(ref_id):
+            self._refresh_snapshot_refs()
+
+    def _refresh_snapshot_refs(self):
+        if not hasattr(self, "snapshot_ref_box") or self.comm is None or not hasattr(self.comm, "snapshot_refs"):
+            return
+        for w in self.snapshot_ref_box.winfo_children():
+            w.destroy()
+        card = COLORS["bg_card"]
+        refs = self.comm.snapshot_refs.list_refs()
+        if not refs:
+            tk.Label(self.snapshot_ref_box, text=tr("尚未添加参考图"), bg=card, fg=COLORS["text_dim"],
+                     font=config.font("small"), anchor="w").pack(fill="x", pady=2)
+            return
+        for item in refs:
+            row = tk.Frame(self.snapshot_ref_box, bg=card)
+            row.pack(fill="x", pady=2)
+            label = f"[{item['tag']}] {item['file']}" + (f" · {item['note']}" if item.get("note") else "")
+            tk.Label(row, text=label, bg=card, fg=COLORS["text"], font=config.font("small"),
+                     anchor="w").pack(side="left", fill="x", expand=True)
+            ttk.Button(row, text=tr("移除"),
+                       command=lambda rid=item["id"]: self._comm_remove_snapshot_ref(rid)).pack(side="right")
 
     def _comm_pick_avatar(self, who):
         from ..avatar_dialog import pick_avatar
