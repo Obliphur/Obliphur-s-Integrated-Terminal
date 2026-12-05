@@ -286,6 +286,9 @@ _COURSE_HTML = r"""<!DOCTYPE html>
     background: #eff2e9; border-left: 3px solid #365344; padding: 8px 12px; margin: 6px 0; border-radius: 4px;
     overflow-x: auto;
   }
+  .math-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 2px; line-height: 1.15; font-size: 0.92em; }
+  .math-frac .math-num { border-bottom: 1px solid currentColor; padding: 0 3px 1px; }
+  .math-frac .math-den { padding: 1px 3px 0; }
   @media (max-width: 820px) {
     .workspace-shell { grid-template-columns: 1fr; width: calc(100% - 1.5rem); gap: 1rem; }
     .sidebar { max-height: 11rem; }
@@ -417,31 +420,57 @@ let immersiveMode = null; // null | { kind: 'teach'|'practice', subject: 'oep'|'
 
 function _prettyTex(tex) {
   let t = String(tex || '').trim();
+  // 循环处理嵌套 \frac / \sqrt / \text / \mathrm / \mathbf / \vec / \overline
+  for (let i = 0; i < 4; i++) {
+    const prev = t;
+    t = t.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, '<span class="math-frac"><span class="math-num">$1</span><span class="math-den">$2</span></span>');
+    t = t.replace(/\\sqrt\[([^\]]+)\]\{([^{}]+)\}/g, '<sup>$1</sup>√($2)');
+    t = t.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+    t = t.replace(/\\(?:text|mathrm|mathbf|operatorname)\{([^{}]+)\}/g, '$1');
+    t = t.replace(/\\vec\{([^{}]+)\}/g, '$1⃗');
+    t = t.replace(/\\overline\{([^{}]+)\}/g, '<span style="text-decoration:overline">$1</span>');
+    if (t === prev) break;
+  }
   const rep = [
-    [/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)'],
-    [/\\sqrt\{([^{}]+)\}/g, '√($1)'],
-    [/\\vec\{([^{}]+)\}/g, '$1⃗'],
-    [/\\text\{([^{}]+)\}/g, '$1'],
-    [/\\mathbb\{Z\}/g, 'ℤ'], [/\\mathbb\{R\}/g, 'ℝ'], [/\\mathbb\{N\}/g, 'ℕ'],
-    [/\\le/g, '≤'], [/\\ge/g, '≥'], [/\\ne/g, '≠'], [/\\approx/g, '≈'],
-    [/\\in/g, '∈'], [/\\notin/g, '∉'], [/\\cap/g, '∩'], [/\\cup/g, '∪'], [/\\subset/g, '⊂'],
-    [/\\times/g, '×'], [/\\cdot/g, '·'], [/\\pm/g, '±'], [/\\infty/g, '∞'],
-    [/\\alpha/g, 'α'], [/\\beta/g, 'β'], [/\\theta/g, 'θ'], [/\\pi/g, 'π'],
-    [/\\Omega/g, 'Ω'], [/\\Delta/g, 'Δ'], [/\\lambda/g, 'λ'], [/\\mu/g, 'μ'],
-    [/\\to/g, '→'], [/\\Rightarrow/g, '⇒'], [/\\Leftrightarrow/g, '⇔'],
-    [/\\\{/g, '{'], [/\\\}/g, '}'], [/\\ /g, ' '],
+    [/\\left\s*/g, ''], [/\\right\s*/g, ''], [/\\big[lrm]?\s*/gi, ''],
+    [/\\mathbb\{Z\}/g, 'ℤ'], [/\\mathbb\{R\}/g, 'ℝ'], [/\\mathbb\{N\}/g, 'ℕ'], [/\\mathbb\{Q\}/g, 'ℚ'], [/\\mathbb\{C\}/g, 'ℂ'],
+    [/\\mid\b/g, ' | '], [/\\parallel\b/g, ' ∥ '], [/\\perp\b/g, ' ⊥ '],
+    [/\\leqslant\b|\\leq\b|\\le\b/g, ' ≤ '], [/\\geqslant\b|\\geq\b|\\ge\b/g, ' ≥ '],
+    [/\\neq\b|\\ne\b/g, ' ≠ '], [/\\approx\b/g, ' ≈ '], [/\\equiv\b/g, ' ≡ '], [/\\sim\b/g, ' ∼ '],
+    [/\\notin\b/g, ' ∉ '], [/\\in\b/g, ' ∈ '], [/\\cap\b/g, ' ∩ '], [/\\cup\b/g, ' ∪ '],
+    [/\\subseteq\b/g, ' ⊆ '], [/\\supseteq\b/g, ' ⊇ '], [/\\subset\b/g, ' ⊂ '], [/\\supset\b/g, ' ⊃ '],
+    [/\\emptyset\b|\\varnothing\b/g, '∅'],
+    [/\\forall\b/g, '∀'], [/\\exists\b/g, '∃'], [/\\neg\b/g, '¬'], [/\\land\b/g, ' ∧ '], [/\\lor\b/g, ' ∨ '],
+    [/\\times\b/g, ' × '], [/\\div\b/g, ' ÷ '], [/\\cdot\b/g, '·'], [/\\pm\b/g, '±'], [/\\mp\b/g, '∓'],
+    [/\\infty\b/g, '∞'], [/\\partial\b/g, '∂'], [/\\nabla\b/g, '∇'], [/\\angle\b/g, '∠'], [/\\triangle\b/g, '△'],
+    [/\\circ\b/g, '°'], [/\\degree\b/g, '°'], [/\\propto\b/g, ' ∝ '],
+    [/\\ldots\b|\\cdots\b|\\dots\b/g, '…'],
+    [/\\alpha\b/g, 'α'], [/\\beta\b/g, 'β'], [/\\gamma\b/g, 'γ'], [/\\delta\b/g, 'δ'], [/\\Delta\b/g, 'Δ'],
+    [/\\epsilon\b|\\varepsilon\b/g, 'ε'], [/\\zeta\b/g, 'ζ'], [/\\eta\b/g, 'η'], [/\\theta\b/g, 'θ'],
+    [/\\lambda\b/g, 'λ'], [/\\mu\b/g, 'μ'], [/\\nu\b/g, 'ν'], [/\\xi\b/g, 'ξ'], [/\\pi\b/g, 'π'],
+    [/\\rho\b/g, 'ρ'], [/\\sigma\b/g, 'σ'], [/\\Sigma\b/g, 'Σ'], [/\\tau\b/g, 'τ'], [/\\phi\b|\\varphi\b/g, 'φ'],
+    [/\\Phi\b/g, 'Φ'], [/\\omega\b/g, 'ω'], [/\\Omega\b/g, 'Ω'],
+    [/\\sum\b/g, '∑'], [/\\prod\b/g, '∏'], [/\\int\b/g, '∫'],
+    [/\\sin\b/g, 'sin'], [/\\cos\b/g, 'cos'], [/\\tan\b/g, 'tan'], [/\\cot\b/g, 'cot'],
+    [/\\ln\b/g, 'ln'], [/\\lg\b/g, 'lg'], [/\\log\b/g, 'log'], [/\\lim\b/g, 'lim'], [/\\max\b/g, 'max'], [/\\min\b/g, 'min'],
+    [/\\to\b|\\rightarrow\b/g, ' → '], [/\\leftarrow\b/g, ' ← '], [/\\leftrightarrow\b/g, ' ↔ '],
+    [/\\Rightarrow\b/g, ' ⇒ '], [/\\Leftarrow\b/g, ' ⇐ '], [/\\Leftrightarrow\b/g, ' ⇔ '],
+    [/\\\{/g, '{'], [/\\\}/g, '}'], [/\\[,;:! ]/g, ' '], [/\\quad\b|\\qquad\b/g, '  '],
   ];
   for (const [re, to] of rep) t = t.replace(re, to);
   t = t.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>').replace(/\^([0-9a-zA-Z+-])/g, '<sup>$1</sup>');
   t = t.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>').replace(/_([0-9a-zA-Z])/g, '<sub>$1</sub>');
-  return t;
+  return t.replace(/\s{2,}/g, ' ').trim();
 }
 
 function renderSimpleMd(text) {
   let s = esc(text || '');
   s = s.replace(/```([\s\S]*?)```/g, (_, code) => '<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>');
+  // 同时支持 $$...$$、\[...\]、$...$、\(...\)
   s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
+  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
   s = s.replace(/\$([^$\n]+)\$/g, (_, tex) => '<span class="math-inline">' + _prettyTex(tex) + '</span>');
+  s = s.replace(/\\\(([^\n]+?)\\\)/g, (_, tex) => '<span class="math-inline">' + _prettyTex(tex) + '</span>');
   s = s.replace(/`([^`\n]+)`/g, '<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">$1</code>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;margin:6px 0 2px">$1</div>');
