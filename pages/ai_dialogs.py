@@ -217,13 +217,13 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
             effort_label.pack(fill="x", pady=(2, 0))
             effort_box.pack(fill="x", pady=(2, 8))
             current_model = prof.get("model") or tr("订阅模型")
-            cb_model.config(values=list(dict.fromkeys([current_model, tr("订阅模型")])))
+            cb_model.config(values=ai_assist.models_for(prof))
             cb_model.set(current_model)
             ent_key.config(state="disabled")
             ent_url.config(state="disabled")
-            btn_fetch.state(["disabled"])
+            btn_fetch.state(["!disabled"])
             cli_fields(True)
-            note.config(text=tr("使用本机 {name} 的订阅登录状态；请先安装并在终端完成登录。")
+            note.config(text=tr("使用本机 {name} 的订阅登录状态；可选择或拉取可用模型（留作「订阅模型」则沿用 CLI 默认）。")
                         .format(name=_provider_label(preset)))
         else:
             effort_label.pack_forget()
@@ -266,7 +266,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
             effort_label.pack_forget()
             effort_box.pack_forget()
         ent_key.config(state="disabled" if k in ai_assist.CLI_PROVIDERS else "normal")
-        btn_fetch.state(["disabled"] if k in ai_assist.CLI_PROVIDERS else ["!disabled"])
+        btn_fetch.state(["!disabled"])
         cli_fields(k in ai_assist.CLI_PROVIDERS)
 
     def on_family(_e=None):
@@ -277,16 +277,11 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         set_proto(ai_assist.FAMILY_PROTOCOL[state["family"]])
 
     def fetch():
-        """向服务商取模型列表 (后台线程), 填进型号下拉框."""
+        """向服务商或本机 CLI 取模型列表 (后台线程), 填进型号下拉框."""
         store()
         cid = state["cid"]
         prof = cfg.profile(cid)
         btn_fetch.config(state="disabled")
-
-        if ai_assist.is_cli_profile(prof):
-            btn_fetch.config(state="disabled")
-            toast.info(tr("{name} 使用订阅模型，不需要获取模型列表.").format(name=_provider_label(prof.get("provider"))))
-            return
 
         def work():
             try:
@@ -344,6 +339,9 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
     def model_snapshot():
         store()
         prof = cfg.profile(state["cid"])
+        if ai_assist.is_cli_profile(prof):
+            sig = (state["cid"], prof.get("provider"), prof.get("command"), "cli")
+            return sig, prof
         sig = (state["cid"], prof["base_url"], prof["api_key"], prof["protocol"])
         return sig, prof if prof["base_url"] and prof["api_key"] else None
     schedule_models = auto_models(dlg, model_snapshot, ai_assist.list_models,

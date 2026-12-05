@@ -139,6 +139,56 @@ def _is_codex(profile: dict) -> bool:
     return _label(profile) == "Codex"
 
 
+# 各 CLI 在没有专用列表子命令或查询失败时的常用公开模型兜底
+CLI_DEFAULT_MODELS: dict[str, list[str]] = {
+    "Antigravity": ["订阅模型"],
+    "Claude Code": ["订阅模型", "sonnet", "opus", "haiku"],
+    "Codex": ["订阅模型", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"],
+}
+
+
+def list_models(profile: dict, timeout: float = 15.0) -> list[str]:
+    """拉取本机 CLI 可用模型列表：Antigravity 调用 `agy models`，其他 CLI 返回内置常用别名与当前项。"""
+    path = command_path(profile)
+    if not path:
+        raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
+    label = _label(profile)
+    models: list[str] = ["订阅模型"]
+    if label == "Antigravity":
+        try:
+            proc = subprocess.run(
+                [path, "models"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(5.0, float(timeout)),
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except FileNotFoundError:
+            raise AIError("config", f"没有找到{label}，请先安装并登录.")
+        except subprocess.TimeoutExpired:
+            raise AIError("network", f"{label} 拉取模型列表超时.")
+        if proc.returncode:
+            raise _error(profile, proc.stderr or proc.stdout)
+        for line in (proc.stdout or "").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            mid = s.split("\t", 1)[0].split()[0].strip()
+            if mid and mid not in models:
+                models.append(mid)
+    else:
+        for mid in CLI_DEFAULT_MODELS.get(label, []):
+            if mid not in models:
+                models.append(mid)
+    cur = str(profile.get("model") or "").strip()
+    if cur and cur not in models:
+        models.insert(1, cur)
+    return models
+
+
 def _error(profile: dict, text: str) -> AIError:
     msg = (text or "").strip().replace("\x00", "")
     low = msg.lower()

@@ -1121,7 +1121,12 @@ def models_url(profile: dict) -> str:
 
 
 def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
-    """向服务商取可用的模型 id (GET /models, 各协议都有). 失败抛 AIError. 取到的记进 MODEL_CACHE."""
+    """向服务商取可用的模型 id (GET /models, 各协议都有；CLI 走本地 CLI 模型列表). 失败抛 AIError. 取到的记进 MODEL_CACHE."""
+    if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
+        from .ai_cli import list_models as cli_list_models
+        ids = cli_list_models(profile, timeout=timeout)
+        MODEL_CACHE[(profile.get("provider") or "", "cli")] = ids
+        return ids
     check_profile(dict(profile, model=profile.get("model") or "-"))
     key = (profile.get("api_key") or "").strip()
     headers = {"User-Agent": "OIT/1.0"}
@@ -1168,6 +1173,17 @@ def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
 def models_for(profile: dict) -> list:
     """下拉框里的模型: 取到过的 > 预设的; 当前用着的一定在里面."""
     prov = profile.get("provider") or ""
+    if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
+        cached = MODEL_CACHE.get((prov, "cli"))
+        if cached:
+            ids = list(cached)
+        else:
+            from .ai_cli import CLI_DEFAULT_MODELS, _label
+            ids = list(CLI_DEFAULT_MODELS.get(_label(profile), ["订阅模型"]))
+        cur = (profile.get("model") or "").strip()
+        if cur and cur not in ids:
+            ids.insert(0, cur)
+        return ids
     preset = PROVIDERS.get(prov, {}).get("models") or PROVIDERS.get(family_of(profile), {}).get("models") or []
     ids = list(MODEL_CACHE.get((prov, (profile.get("base_url") or "").strip())) or preset or [])
     cur = (profile.get("model") or "").strip()
