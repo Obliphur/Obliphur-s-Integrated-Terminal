@@ -4768,7 +4768,10 @@ function renderPhysicsModuleView(area) {
   if (!ex) {
     html += '<div class="dim">点击「出可验算模型题」或「AI 出题」开始本模块训练。</div>';
   } else {
-    html += '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + esc(ex.stem || '') + '</div>';
+    if (ex.diagram_svg) {
+      html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+    }
+    html += '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>';
     html += '<div class="grid-2">' +
       '<input class="input" id="physAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入最终答案…" />' +
       '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx">提交答案</button>' +

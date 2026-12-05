@@ -257,9 +257,99 @@ def _local_physics_index(module_id: str) -> list[dict[str, Any]]:
     return entries
 
 
+def _sanitize_svg(svg: str) -> str:
+    s = str(svg or "").strip()
+    if not s or "<svg" not in s.lower():
+        return ""
+    s = re.sub(r"<script[\s\S]*?</script>", "", s, flags=re.I)
+    s = re.sub(r"<foreignObject[\s\S]*?</foreignObject>", "", s, flags=re.I)
+    s = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
+    s = re.sub(r"javascript:", "", s, flags=re.I)
+    return s
+
+
+def _phys_svg_braking(v0: int, a: int, t_stop: int, t_ask: int) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 190" style="width:100%;max-width:460px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
+        '<defs><marker id="pArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1f302b"/></marker></defs>'
+        f'<text x="230" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">汽车刹车 v–t 示意图（v₀={v0} m/s，a={a} m/s²）</text>'
+        '<line x1="56" y1="154" x2="418" y2="154" stroke="#1f302b" stroke-width="1.5" marker-end="url(#pArr)"/>'
+        '<line x1="56" y1="154" x2="56" y2="34" stroke="#1f302b" stroke-width="1.5" marker-end="url(#pArr)"/>'
+        '<text x="424" y="158" font-size="11.5" fill="#1f302b">t/s</text>'
+        '<text x="50" y="42" text-anchor="end" font-size="11.5" fill="#1f302b">v</text>'
+        '<polygon points="56,56 260,154 56,154" fill="#dcebdd" opacity="0.65"/>'
+        '<line x1="56" y1="56" x2="260" y2="154" stroke="#243d33" stroke-width="2.4"/>'
+        '<line x1="260" y1="154" x2="355" y2="154" stroke="#882d21" stroke-width="2.4" stroke-dasharray="5 3"/>'
+        f'<text x="50" y="60" text-anchor="end" font-size="11" fill="#1f302b">{v0}</text>'
+        f'<text x="260" y="170" text-anchor="middle" font-size="11" fill="#243d33">t_停={t_stop}s</text>'
+        f'<text x="355" y="170" text-anchor="middle" font-size="11" fill="#882d21">t={t_ask}s</text>'
+        '<text x="135" y="128" font-size="11" fill="#243d33">阴影面积 = 实际位移 x</text>'
+        '</svg>'
+    )
+
+
+def _phys_svg_collision(m1: int, v1: int, m2: int) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 155" style="width:100%;max-width:480px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
+        '<defs><marker id="cArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/></marker></defs>'
+        '<text x="240" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">光滑水平面一维完全非弹性碰撞示意图</text>'
+        '<line x1="30" y1="120" x2="450" y2="120" stroke="#1f302b" stroke-width="1.8"/>'
+        '<rect x="78" y="76" width="64" height="44" rx="4" fill="#dcebdd" stroke="#243d33" stroke-width="1.6"/>'
+        f'<text x="110" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">m₁={m1}kg</text>'
+        '<line x1="146" y1="98" x2="212" y2="98" stroke="#243d33" stroke-width="2" marker-end="url(#cArr)"/>'
+        f'<text x="179" y="90" text-anchor="middle" font-size="11.5" fill="#243d33">v₁={v1} m/s</text>'
+        '<rect x="290" y="76" width="64" height="44" rx="4" fill="#eff2e9" stroke="#365344" stroke-width="1.6"/>'
+        f'<text x="322" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">m₂={m2}kg</text>'
+        '<text x="322" y="66" text-anchor="middle" font-size="11" fill="#526459">静止 (v₂=0)</text>'
+        '<text x="240" y="142" text-anchor="middle" font-size="11" fill="#526459">光滑水平面（动量守恒，碰后共速）</text>'
+        '</svg>'
+    )
+
+
+def _phys_svg_circuit(E: int, r: int) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 175" style="width:100%;max-width:420px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
+        '<text x="210" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">闭合电路最大输出功率示意图</text>'
+        '<rect x="95" y="46" width="230" height="96" fill="none" stroke="#1f302b" stroke-width="1.6"/>'
+        '<!-- 电源 -->'
+        '<rect x="86" y="76" width="18" height="36" fill="#fffef9"/>'
+        '<line x1="80" y1="86" x2="110" y2="86" stroke="#243d33" stroke-width="2.2"/>'
+        '<line x1="87" y1="100" x2="103" y2="100" stroke="#243d33" stroke-width="3.2"/>'
+        f'<text x="48" y="96" font-size="11.5" font-weight="700" fill="#243d33">E={E}V</text>'
+        f'<text x="48" y="112" font-size="11" fill="#526459">r={r}Ω</text>'
+        '<!-- 可变电阻 R -->'
+        '<rect x="295" y="74" width="60" height="36" fill="#fffef9"/>'
+        '<rect x="309" y="72" width="32" height="44" rx="2" fill="#eff2e9" stroke="#243d33" stroke-width="1.6"/>'
+        '<line x1="298" y1="112" x2="352" y2="74" stroke="#882d21" stroke-width="1.6"/>'
+        '<text x="360" y="98" font-size="12" font-weight="700" fill="#882d21">R (可变)</text>'
+        '<text x="210" y="160" text-anchor="middle" font-size="11" fill="#526459">外电阻 R 连续可调，求电源最大输出功率 P_m</text>'
+        '</svg>'
+    )
+
+
+def _phys_svg_projectile(h: int, v0: int) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 185" style="width:100%;max-width:460px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
+        '<defs><marker id="jArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/></marker></defs>'
+        '<text x="230" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">平抛运动轨迹示意图（g = 10 m/s²）</text>'
+        '<rect x="36" y="64" width="64" height="90" fill="#eff2e9" stroke="#365344" stroke-width="1.4"/>'
+        '<line x1="36" y1="154" x2="425" y2="154" stroke="#1f302b" stroke-width="1.8"/>'
+        '<circle cx="100" cy="58" r="6" fill="#243d33"/>'
+        '<line x1="106" y1="58" x2="174" y2="58" stroke="#243d33" stroke-width="2" marker-end="url(#jArr)"/>'
+        f'<text x="142" y="50" text-anchor="middle" font-size="11.5" font-weight="700" fill="#243d33">v₀={v0} m/s</text>'
+        '<path d="M 100 58 Q 250 62, 348 154" fill="none" stroke="#882d21" stroke-width="2.2" stroke-dasharray="5 3"/>'
+        '<circle cx="348" cy="154" r="4" fill="#882d21"/>'
+        f'<text x="68" y="112" text-anchor="middle" font-size="11.5" fill="#1f302b">h={h}m</text>'
+        '<line x1="100" y1="168" x2="348" y2="168" stroke="#526459" stroke-dasharray="3 2"/>'
+        '<text x="224" y="180" text-anchor="middle" font-size="11.5" fill="#882d21">水平射程 x = ?</text>'
+        '</svg>'
+    )
+
+
 def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty: int) -> dict[str, Any]:
-    """确定性可验算的高考物理经典模型数值题（g 取 10 m/s²）。"""
+    """确定性可验算的高考物理经典模型数值题（g 取 10 m/s²，附动态 SVG 模型图）。"""
     rng = random.Random()
+    diagram_svg = ""
     if module_id in ("P01", "P03"):
         # 刹车陷阱题：刻意让给定时间大于停止时间
         a = rng.choice([2, 4, 5])
@@ -267,6 +357,7 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
         v0 = a * t_stop
         t_ask = t_stop + rng.choice([1, 2, 3])
         ans = v0 * t_stop // 2
+        diagram_svg = _phys_svg_braking(v0, a, t_stop, t_ask)
         stem = f"一辆汽车以初速度 v0 = {v0} m/s 沿平直公路行驶，突然刹车做匀减速直线运动，加速度大小为 a = {a} m/s²。求刹车后 t = {t_ask} s 内汽车的位移大小（单位：m，只填数字）。"
         solution = (
             f"1. 先判刹车停止时间：t_停 = v0 / a = {v0} / {a} = {t_stop} s。\n"
@@ -282,6 +373,7 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
         while (m1 * m2 * v1 * v1) % (2 * (m1 + m2)) != 0:
             v1 += 2
         loss = (m1 * m2 * v1 * v1) // (2 * (m1 + m2))
+        diagram_svg = _phys_svg_collision(m1, v1, m2)
         stem = f"光滑水平面上，质量 m1 = {m1} kg 的物块以 v1 = {v1} m/s 撞向静止的质量 m2 = {m2} kg 的物块，碰后粘在一起共同运动。求碰撞过程中系统损失的机械能（单位：J，只填数字）。"
         solution = (
             f"1. 动量守恒：m1v1 = (m1+m2)v_共。\n"
@@ -294,6 +386,7 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
         k = rng.choice([2, 3, 4])
         E = 2 * r * k
         ans = (E * E) // (4 * r)
+        diagram_svg = _phys_svg_circuit(E, r)
         stem = f"一电源电动势 E = {E} V，内阻 r = {r} Ω，外接可变纯电阻 R。求该电源能获得的最大输出功率（单位：W，只填数字）。"
         solution = (
             f"1. 电源最大输出功率条件：当外电阻 R = r = {r} Ω 时输出功率最大。\n"
@@ -305,6 +398,7 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
         h = 5 * t * t
         v0 = rng.choice([6, 8, 10, 12, 15])
         ans = v0 * t
+        diagram_svg = _phys_svg_projectile(h, v0)
         stem = f"从距水平地面高度 h = {h} m 处以初速度 v0 = {v0} m/s 水平抛出一小球（不计空气阻力，取 g = 10 m/s²）。求小球落地点与抛出点的水平距离（单位：m，只填数字）。"
         solution = (
             f"1. 竖直方向自由落体：h = ½gt² ⇒ t = √(2×{h}/10) = {t} s。\n"
@@ -319,6 +413,7 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
         "verified": True,
         "source": "verified_local",
         "stem": stem,
+        "diagram_svg": diagram_svg,
         "expected_answer": str(ans),
         "solution": solution,
         "created_at": _now_iso(),
@@ -503,7 +598,7 @@ class GaokaoPhysicsStore:
             try:
                 sys_p = (
                     "你是高考物理命题专家。请严格输出 JSON："
-                    '{"stem":"题干（写明物理量与 g=10m/s² 等条件）","expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
+                    '{"stem":"题干（写明物理量与 g=10m/s² 等条件）","diagram_svg":"可选：若题目涉及受力/斜面/电路/磁场/运动图像，请输出干净的 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）","expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
                 )
                 usr_p = f"模块：{mid} {mod['name']}（{mod['scope']}），难度目标 {diff}/100，创新度目标 {nov}/100。"
                 raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
@@ -517,6 +612,7 @@ class GaokaoPhysicsStore:
                         "verified": True,
                         "source": "ai",
                         "stem": str(obj["stem"]).strip(),
+                        "diagram_svg": _sanitize_svg(str(obj.get("diagram_svg") or "")),
                         "expected_answer": str(obj["expected_answer"]).strip(),
                         "solution": str(obj.get("solution") or "").strip(),
                         "created_at": _now_iso(),
