@@ -80,15 +80,15 @@ _DEFAULT_COURSES: tuple[CourseDescriptor, ...] = (
         name="OEP · 高考数学",
         short_label="OEP",
         category="derivative",
-        description="Obliphur's Educational Platform 可选衍生模块：高考数学 M01–M18 知识图谱、独立验证命题与过程评估。",
-        badge="衍生模块",
+        description="OIT 内置 OEP 高考数学模块：M01–M18 知识索引、双轴难度/创新度练题、过程评估与统一授课教师。",
+        badge="可选模块",
         optional=True,
         default_enabled=False,
         supports_ai_teacher=True,
         supports_tracks=(),
         tabs=("oep",),
         order=90,
-        meta={"default_path": r"E:\OEP"},
+        meta={"native": True},
     ),
 )
 

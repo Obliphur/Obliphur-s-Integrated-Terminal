@@ -32,7 +32,7 @@ from course import (
     LIT_STAGES,
     LIT_UNITS,
     MUSIC_STAGES,
-    OEPBridge,
+    OEPMathStore,
     STAGE_EXAMS,
     format_english_inspection_prompt,
     format_inspection_prompt,
@@ -88,7 +88,7 @@ class CoursePage(tk.Frame):
         self.store = get_course_store(self.data_dir)
         self.registry = get_course_registry()
         self.ai_store = CourseAIStore(self.data_dir)
-        self.oep_bridge = OEPBridge(self.data_dir)
+        self.oep_math = OEPMathStore(self.data_dir)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -463,7 +463,7 @@ class CoursePage(tk.Frame):
         snap = self.store.snapshot()
         lit_snap = snap.get("literature") or self.store.literature_snapshot()
         eng_snap = snap.get("english") or self.store.english_snapshot()
-        oep_st = self.oep_bridge.status(probe=False)
+        oep_st = self.oep_math.snapshot()
         enabled_opt = {"oep"} if oep_st.get("enabled") else set()
         return {
             "theme": {
@@ -1256,37 +1256,58 @@ class CoursePage(tk.Frame):
             )
             return {"ok": True, "report": rep, "comm_error": send_err}
 
-        # ---- OEP 可选衍生模块 & 统一 AI 配置 / 授课教师 / 上下文 ----
-
-        if atype == "oep_status":
-            return {"ok": True, "oep": self.oep_bridge.status(probe=bool(body.get("probe", True)))}
+        # ---- OEP 原生高考数学模块 & 统一 AI 配置 / 授课教师 / 上下文 ----
 
         if atype == "oep_configure":
-            st = self.oep_bridge.configure(
-                enabled=body.get("enabled") if "enabled" in body else None,
-                root_path=body.get("root_path") if "root_path" in body else None,
-                base_url=body.get("base_url") if "base_url" in body else None,
+            st = self.oep_math.set_enabled(bool(body.get("enabled", False)))
+            return {"ok": True, "oep": st}
+
+        if atype == "oep_select_module":
+            st = self.oep_math.set_module(str(body.get("module_id") or "M09"))
+            return {"ok": True, "oep": st}
+
+        if atype == "oep_set_targets":
+            st = self.oep_math.set_targets(
+                difficulty=body.get("difficulty"),
+                novelty=body.get("novelty"),
             )
             return {"ok": True, "oep": st}
 
-        if atype == "oep_launch":
+        if atype == "oep_generate_index":
+            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
+            prof = self._ai_profile("generator") if body.get("use_ai", True) else None
+            idx = self.oep_math.generate_index(mid, profile=prof)
+            return {"ok": True, "index": idx, "oep": self.oep_math.snapshot()}
+
+        if atype == "oep_generate_exercise":
+            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
+            prof = self._ai_profile("generator") if body.get("use_ai", False) else None
+            ex = self.oep_math.generate_exercise(
+                mid,
+                profile=prof,
+                difficulty=body.get("difficulty"),
+                novelty=body.get("novelty"),
+            )
+            return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
+
+        if atype == "oep_submit_exercise":
+            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
             try:
-                st = self.oep_bridge.launch_local()
-                return {"ok": True, "oep": st}
+                ex = self.oep_math.submit_exercise(
+                    mid,
+                    answer=str(body.get("answer") or ""),
+                    process=str(body.get("process") or ""),
+                    evaluator_profile=self._ai_profile("evaluator"),
+                )
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
-        if atype == "oep_sync_push":
+        if atype == "oep_dispute_exercise":
+            mid = str(body.get("module_id") or self.oep_math.snapshot().get("selected_module") or "M09")
             try:
-                res = self.oep_bridge.sync_from_oit(self.ai_store)
-                return {"ok": True, **res}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc)}
-
-        if atype == "oep_sync_pull":
-            try:
-                res = self.oep_bridge.pull_to_oit(self.ai_store)
-                return {"ok": True, **res, "teacher_style": self.ai_store.get_teacher_style(), "ai_context": self.ai_store.context_snapshot()}
+                ex = self.oep_math.dispute_exercise(mid)
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

@@ -16,7 +16,7 @@ from .course_registry import (
     register_course,
 )
 from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
-from .oep_bridge import DEFAULT_OEP_ROOT, DEFAULT_OEP_URL, OEPBridge
+from .oep_math import GAOKAO_MATH_MODULES, OEPMathStore
 from .english_grader import (
     ENG_DIM_LABELS,
     ENG_RUBRIC_DIMS,

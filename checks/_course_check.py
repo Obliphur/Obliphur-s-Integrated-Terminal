@@ -643,13 +643,13 @@ def main():
                 "workspace-shell", "renderTeacherView", "renderModelsView",
                 "renderStyleView", "renderModulesView", "renderOEPModuleView",
                 "function esc(", "askTeacherWithContext", "renderSimpleMd",
-                "PC_PIANO_MAP", "pausedWorkspace", "oep_sync_push",
+                "PC_PIANO_MAP", "pausedWorkspace", "oep_generate_exercise",
                 "renderOverviewView", "renderExternalView", "export_course_archive",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
 
-            # OEP 衍生模块、课程注册表与统一 AI 配置 / 上下文检查
-            from course import CourseAIStore, CourseDescriptor, CourseRegistry, OEPBridge
+            # OEP 原生模块、课程注册表与统一 AI 配置 / 上下文检查
+            from course import CourseAIStore, CourseDescriptor, CourseRegistry, OEPMathStore
             reg = CourseRegistry()
             assert reg.has("music") and reg.has("oep")
             reg.register(CourseDescriptor(id="physics", name="物理素养", short_label="PHY", category="custom"))
@@ -674,10 +674,16 @@ def main():
             ctx_cfg = ai_st.save_context_settings(auto_compress=True, estimated_token_threshold=8000)
             assert ctx_cfg["auto_compress"] is True and ctx_cfg["estimated_token_threshold"] == 8000
 
-            bridge = OEPBridge(tmp)
-            assert bridge.is_enabled() is False
-            ost = bridge.configure(enabled=True, root_path=r"E:\OEP", base_url="http://127.0.0.1:5173")
-            assert ost["enabled"] is True
+            om = OEPMathStore(tmp)
+            assert om.is_enabled() is False
+            assert om.set_enabled(True)["enabled"] is True
+            idx = om.generate_index("M09", profile=None)
+            assert len(idx["entries"]) >= 4
+            ex_math = om.generate_exercise("M09", profile=None, difficulty=60, novelty=50)
+            assert ex_math["verified"] is True and ex_math["stem"]
+            sub_math = om.submit_exercise("M09", answer=ex_math["expected_answer"])
+            assert sub_math["is_correct"] is True
+            assert om.dispute_exercise("M09")["disputed"] is True
 
             # 跨学科 Trigger 档案 + 英语表达库 SRS 回流 + 文学分体裁脚手架检查
             trg = store.add_trigger(course="music", cue="看到降号调号", strategy="先确认主音再定位半音阶")

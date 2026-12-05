@@ -679,7 +679,7 @@ function renderTopMidi() {
 
   if (ac === 'oep') {
     const oep = state.oep || {};
-    if ($('stageBadge')) $('stageBadge').textContent = 'OEP 衍生模块 · ' + (oep.running ? '已连接' : '待连接');
+    if ($('stageBadge')) $('stageBadge').textContent = 'OEP · 高考数学 · ' + (oep.selected_module || 'M09');
     return;
   }
 
@@ -4080,21 +4080,15 @@ function renderModulesView(area) {
   const oep = (state && state.oep) || {};
   const catalog = (state && state.courses_catalog) || [];
   let html = '<div class="card">' +
-    '<div class="card-hdr"><div class="card-title">OEP 可选衍生模块（Obliphur\'s Educational Platform）</div>' +
+    '<div class="card-hdr"><div class="card-title">OEP · 高考数学（OIT 内置可选模块）</div>' +
     '<span class="badge ' + (oep.enabled ? 'badge-pass' : '') + '">' + (oep.enabled ? '已启用' : '未启用') + '</span></div>' +
-    '<div class="dim">启用后，OEP（高考数学 M01–M18）将作为可选衍生模块出现在左侧「课程目录」中，可在 OIT 课程页直接连接或启动本地 OEP 服务。</div>' +
+    '<div class="dim">OEP 已完全收编进 OIT 内部，无需启动任何外部服务或数据库；启用后直接在左侧「课程目录」使用 M01–M18 知识索引、双轴练题、过程评估与统一授课教师。</div>' +
     (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
-    '<div class="grid-2">' +
-      '<div><div class="dim">本地 OEP 目录</div><input class="input" id="oepRootInput" style="width:100%" value="' + esc(oep.root_path || 'E:\\OEP') + '" /></div>' +
-      '<div><div class="dim">OEP 服务地址</div><input class="input" id="oepUrlInput" style="width:100%" value="' + esc(oep.base_url || 'http://127.0.0.1:8000') + '" /></div>' +
-    '</div>' +
     '<div class="row">' +
-      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="oepEnableChk" ' + (oep.enabled ? 'checked' : '') + ' /> 在课程目录中启用 OEP 衍生模块</label>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="oepEnableChk" ' + (oep.enabled ? 'checked' : '') + ' /> 在课程目录中启用 OEP · 高考数学</label>' +
       '<div class="spacer"></div>' +
-      '<button class="btn" id="btnOepProbe">检测连接</button>' +
       '<button class="btn btn-primary" id="btnOepSave">保存模块配置</button>' +
     '</div>' +
-    '<div class="hint-gray">本地安装状态：' + (oep.installed ? ('已检测到启动器 ' + esc(oep.launcher_path || '')) : '未在指定目录检测到 Start OEP.cmd') + '</div>' +
   '</div>';
 
   html += '<div class="card"><div class="card-title">已注册课程与扩展槽位</div>' +
@@ -4115,81 +4109,158 @@ function renderModulesView(area) {
     const r = await postAction({
       type: 'oep_configure',
       enabled: $('oepEnableChk').checked,
-      root_path: $('oepRootInput').value,
-      base_url: $('oepUrlInput').value,
     });
-    if (r && r.ok) { oepStatusMsg = 'OEP 衍生模块配置已保存。'; await fetchState(); }
-  };
-  $('btnOepProbe').onclick = async () => {
-    const r = await postAction({ type: 'oep_status', probe: true });
-    if (r && r.ok && r.oep) {
-      oepStatusMsg = r.oep.running ? ('已连接到 OEP 服务：' + r.oep.base_url) : ('未检测到运行中的 OEP 服务（' + (r.oep.message || '请先启动') + '）');
-      state.oep = r.oep;
-      renderMain();
-    }
+    if (r && r.ok) { oepStatusMsg = 'OEP 模块开关已保存。'; await fetchState(); }
   };
 }
 
 function renderOEPModuleView(area) {
   const oep = (state && state.oep) || {};
+  const modules = oep.modules || [];
+  const sel = oep.selected_module || 'M09';
+  const curMod = modules.find(m => m.id === sel) || { id: sel, name: '导数及其应用', scope: '' };
+  const idx = oep.current_index;
+  const ex = oep.current_exercise;
+  const stats = oep.stats || {};
+
   let html = '<div class="card">' +
-    '<div class="card-hdr"><div class="card-title">OEP · 高考数学（可选衍生模块）</div>' +
-    '<div class="row">' +
-      '<button class="btn" id="btnOepRefresh">检测连接</button>' +
-      '<button class="btn" id="btnOepPushSync">推送风格/配置到 OEP</button>' +
-      '<button class="btn" id="btnOepPullSync">从 OEP 拉取风格/记忆</button>' +
-      '<button class="btn btn-primary" id="btnOepLaunch">启动本地 OEP</button>' +
-      '<button class="btn" id="btnOepCfg">模块设置</button>' +
-    '</div></div>' +
-    '<div class="dim">服务地址：' + esc(oep.base_url || 'http://127.0.0.1:8000') + ' · 本地目录：' + esc(oep.root_path || 'E:\\OEP') + '</div>' +
+    '<div class="card-hdr">' +
+      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
+      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
+      '<div class="row">' +
+        '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+        '<button class="btn" id="btnOepAskTeacher">进入授课教师对话</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="row" style="gap:4px">' +
+      modules.map(m =>
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-oep-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+      ).join('') +
+    '</div>' +
     (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
   '</div>';
 
-  if (oep.running) {
-    html += '<iframe class="oep-frame" src="' + esc(oep.base_url) + '" title="OEP 衍生模块"></iframe>';
+  // 按章知识与技巧索引
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">本章知识与技巧索引</div>' +
+    '<div class="row">' +
+      '<button class="btn" id="btnOepGenIdxLocal">本地生成索引</button>' +
+      '<button class="btn btn-primary" id="btnOepGenIdxAI">AI 生成本章索引</button>' +
+    '</div></div>';
+  if (!idx || !(idx.entries || []).length) {
+    html += '<div class="dim">尚未生成本章索引，可点击上方按钮按章生成。</div>';
   } else {
-    html += '<div class="card"><div class="card-title">等待连接 OEP 本地服务</div>' +
-      '<div class="dim">点击上方「启动本地 OEP」运行 <code>Start OEP.cmd</code>，或在本地启动 OEP 后点击「检测连接」，即可在此处直接内嵌使用。</div></div>';
+    html += '<div class="dim">版本：' + esc(idx.version || '') + ' · 来源：' + (idx.source === 'ai' ? 'AI' : '本地') + '</div>';
+    (idx.entries || []).forEach(e => {
+      html += '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
+        '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
+        '<span>' + esc(e.name) + '</span>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" style="padding:2px 8px;font-size:12px" data-oep-teach="' + esc(e.name) + '">请教师精讲</button>' +
+      '</div>';
+    });
   }
+  html += '</div>';
+
+  // 双轴练习与过程评估
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴自适应练习（难度 / 创新度）</div>' +
+    '<div class="row">' +
+      '<span class="dim">难度</span><input class="input" id="oepDiffInput" type="number" min="0" max="100" value="' + (oep.difficulty_target ?? 55) + '" style="width:68px" />' +
+      '<span class="dim">创新度</span><input class="input" id="oepNovInput" type="number" min="0" max="100" value="' + (oep.novelty_target ?? 45) + '" style="width:68px" />' +
+      '<button class="btn" id="btnOepGenExLocal">出可验算题</button>' +
+      '<button class="btn btn-primary" id="btnOepGenExAI">AI 出题</button>' +
+    '</div></div>';
+
+  if (!ex) {
+    html += '<div class="dim">点击「出可验算题」或「AI 出题」开始本模块训练。</div>';
+  } else {
+    html += '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + esc(ex.stem || '') + '</div>';
+    html += '<div class="grid-2">' +
+      '<input class="input" id="oepAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的最终答案…" />' +
+      '<div class="row"><button class="btn btn-primary" id="btnOepSubmitEx">提交答案</button>' +
+      '<button class="btn" id="btnOepAskEx">带题问教师</button>' +
+      (!ex.disputed ? '<button class="btn btn-err" id="btnOepDispute">标记题目异议</button>' : '') + '</div>' +
+    '</div>';
+    html += '<textarea class="textarea" id="oepProcInput" rows="3" placeholder="选填：写下你的思路、Trigger、试错过程，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
+    if (ex.submitted) {
+      html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
+        (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + esc(ex.expected_answer || ''))) + '</div>';
+      if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
+      if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+    }
+  }
+  html += '</div>';
   area.innerHTML = html;
 
-  $('btnOepRefresh').onclick = async () => {
-    const r = await postAction({ type: 'oep_status', probe: true });
-    if (r && r.ok && r.oep) {
-      state.oep = r.oep;
-      oepStatusMsg = r.oep.running ? '已连接到 OEP 服务。' : (r.oep.message || '尚未检测到运行中的 OEP 服务。');
-      renderMain();
-    }
+  document.querySelectorAll('[data-oep-mod]').forEach(btn => {
+    btn.onclick = async () => {
+      oepStatusMsg = '';
+      await postAction({ type: 'oep_select_module', module_id: btn.getAttribute('data-oep-mod') });
+      await fetchState();
+    };
+  });
+  $('btnOepAskTeacher').onclick = () => {
+    askTeacherWithContext('oep', '我正在学习高考数学 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请先帮我梳理核心框架。');
   };
-  $('btnOepLaunch').onclick = async () => {
-    const r = await postAction({ type: 'oep_launch' });
-    if (r && r.ok) { oepStatusMsg = '已触发本地 OEP 启动，稍等数秒后点击「检测连接」。'; renderMain(); }
-    else { oepStatusMsg = (r && r.error) || '启动失败'; renderMain(); }
+  $('btnOepGenIdxLocal').onclick = async () => {
+    const r = await postAction({ type: 'oep_generate_index', module_id: sel, use_ai: false });
+    if (r && r.ok) { oepStatusMsg = '已生成本地章节索引。'; await fetchState(); }
   };
-  if ($('btnOepPushSync')) {
-    $('btnOepPushSync').onclick = async () => {
-      const r = await postAction({ type: 'oep_sync_push' });
-      if (r && r.ok && r.synced) {
-        oepStatusMsg = '已同步到 OEP：风格已更新，新增记忆 ' + (r.synced.memories || 0) + ' 条，同步模型配置 ' + (r.synced.profiles || 0) + ' 个。';
-      } else {
-        oepStatusMsg = (r && r.error) || '同步到 OEP 失败';
-      }
-      renderMain();
+  $('btnOepGenIdxAI').onclick = async () => {
+    oepStatusMsg = '正在生成本章索引…'; renderMain();
+    const r = await postAction({ type: 'oep_generate_index', module_id: sel, use_ai: true });
+    if (r && r.ok) { oepStatusMsg = '本章索引已更新。'; await fetchState(); }
+  };
+  document.querySelectorAll('[data-oep-teach]').forEach(btn => {
+    btn.onclick = () => {
+      const name = btn.getAttribute('data-oep-teach');
+      askTeacherWithContext('oep', '请详细讲解高考数学 ' + curMod.id + ' 中的「' + name + '」：核心概念、常见题型、思维触发点与易错点，并给一道典型例题。');
+    };
+  });
+  $('btnOepGenExLocal').onclick = async () => {
+    await postAction({
+      type: 'oep_generate_exercise',
+      module_id: sel,
+      use_ai: false,
+      difficulty: Number($('oepDiffInput').value || 55),
+      novelty: Number($('oepNovInput').value || 45),
+    });
+    await fetchState();
+  };
+  $('btnOepGenExAI').onclick = async () => {
+    oepStatusMsg = '正在出题…'; renderMain();
+    await postAction({
+      type: 'oep_generate_exercise',
+      module_id: sel,
+      use_ai: true,
+      difficulty: Number($('oepDiffInput').value || 55),
+      novelty: Number($('oepNovInput').value || 45),
+    });
+    oepStatusMsg = '';
+    await fetchState();
+  };
+  if ($('btnOepSubmitEx')) {
+    $('btnOepSubmitEx').onclick = async () => {
+      const r = await postAction({
+        type: 'oep_submit_exercise',
+        module_id: sel,
+        answer: $('oepAnsInput').value || '',
+        process: $('oepProcInput').value || '',
+      });
+      if (r && r.ok) await fetchState();
+      else { oepStatusMsg = (r && r.error) || '提交失败'; renderMain(); }
     };
   }
-  if ($('btnOepPullSync')) {
-    $('btnOepPullSync').onclick = async () => {
-      const r = await postAction({ type: 'oep_sync_pull' });
-      if (r && r.ok && r.pulled) {
-        oepStatusMsg = '已从 OEP 拉取：' + (r.pulled.style ? '教师风格已更新，' : '') + '新增记忆 ' + (r.pulled.memories || 0) + ' 条。';
-        await fetchState();
-      } else {
-        oepStatusMsg = (r && r.error) || '从 OEP 拉取失败';
-        renderMain();
-      }
+  if ($('btnOepAskEx') && ex) {
+    $('btnOepAskEx').onclick = () => {
+      askTeacherWithContext('oep', '我在做高考数学 ' + curMod.id + ' 这道题，请先给轻提示：\n题干：' + (ex.stem || '') + '\n我的思路：' + ($('oepProcInput').value || '（暂无）'));
     };
   }
-  $('btnOepCfg').onclick = () => { currentView = 'modules'; renderTopMidi(); renderMain(); };
+  if ($('btnOepDispute')) {
+    $('btnOepDispute').onclick = async () => {
+      const r = await postAction({ type: 'oep_dispute_exercise', module_id: sel });
+      if (r && r.ok) { oepStatusMsg = '已标记题目异议并从统计中排除。'; await fetchState(); }
+    };
+  }
 }
 
 function renderOverviewView(area) {
