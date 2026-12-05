@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
+from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中英语课程标准（2017年版2020年修订）》及新高考全国卷五大核心题型
@@ -243,6 +244,7 @@ class GaokaoEnglishStore:
             "difficulty_target": 25,
             "novelty_target": 20,
             "basic_mode": False,
+            "basic_coverage": {},
             "index_items": {},
             "memorized_ids": [],
             "exercises": {},
@@ -346,6 +348,7 @@ class GaokaoEnglishStore:
                 "difficulty_target": int(self._state.get("difficulty_target", 25)),
                 "novelty_target": int(self._state.get("novelty_target", 20)),
                 "basic_mode": bool(self._state.get("basic_mode", False)),
+                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -410,13 +413,22 @@ class GaokaoEnglishStore:
             eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
             eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
         diff_label = "基础模式（紧扣高频基础表达与规则，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
+        basic_target_id = ""
         if basic_mode:
-            checklist = "；".join(mod.get("must_memorize") or [])
-            focus = (focus + "\n" if focus else "") + f"【基础模式强制约束】本题着重巩固本模块必背高频表达与核心语法规则，词汇难度平实：{checklist}"
+            with self._lock:
+                mod_items = list((self._state.get("index_items") or {}).get(mid) or [])
+                cov = dict(self._state.get("basic_coverage") or {})
+            basic_target_id, target_text, cov_done, cov_total = pick_next_basic_item(mod_items, cov)
+            if target_text:
+                focus = (focus + "\n" if focus else "") + (
+                    f"【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】"
+                    f"本题必须优先巩固以下尚未充分练习的基础表达/规则，词汇难度平实：{target_text}"
+                )
         prompt = (
             f"请为新高考英语模块 {mid}《{mod['name']}》命制 1 道「{diff_label}」专项题。\n"
             f"【考查范围】{mod['scope']}\n"
             f"【教研重点】{mod.get('teaching_focus', '')}\n"
+            f"{format_axis_rubric(eff_diff, eff_nov, basic_mode=basic_mode)}\n"
             + (f"【指定聚焦】{focus}\n" if focus else "")
             + "要求语言地道自然、贴近新高考全国卷真实语料难度。\n"
             "仅输出 JSON 对象，包含字段：stem（完整英文题干/材料与设问）、solution（逐题解析或高分范文与采分点）、answer（精简核对答案）。"
@@ -451,6 +463,7 @@ class GaokaoEnglishStore:
             "created_at": _now_iso(),
             "model": used_model,
             "status": "open",
+            "basic_target_id": basic_target_id,
             "user_answer": "",
             "process_feedback": "",
             **ex_data,
@@ -516,6 +529,10 @@ class GaokaoEnglishStore:
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
                     e["evaluated_at"] = _now_iso()
+                    tid = str(e.get("basic_target_id") or "").strip()
+                    if tid:
+                        cov = self._state.setdefault("basic_coverage", {})
+                        cov[tid] = int(cov.get(tid, 0) or 0) + 1
                     self._save()
                     return copy.deepcopy(e)
         raise ValueError(f"题目状态更新失败：{exercise_id}")

@@ -746,6 +746,13 @@ def main():
             svg_ped = render_diagram({"type": "pedigree", "title": "系谱", "generations": [[{"id": "I-1", "sex": "M", "affected": False}, {"id": "I-2", "sex": "F", "affected": True}]]})
             assert all("<svg" in s for s in (svg_xy, svg_fl, svg_ph, svg_bar, svg_gel, svg_ped))
 
+            # 双轴标尺与基础模式轮转覆盖检查
+            from course.gaokao_rubric import format_axis_rubric, pick_next_basic_item
+            rubric_txt = format_axis_rubric(75, 65)
+            assert "选填压轴" in rubric_txt and "新情境迁移" in rubric_txt
+            tid1, _, c1, tot1 = pick_next_basic_item([{"id": "a", "title": "A"}, {"id": "b", "title": "B"}], {"a": 1})
+            assert tid1 == "b" and c1 == 1 and tot1 == 2
+
             # 高考生物模块（B01-B08、电泳/柱状/光合曲线大题生成与提交）
             from course import GaokaoEnglishStore
             gbio = GaokaoBiologyStore(tmp)

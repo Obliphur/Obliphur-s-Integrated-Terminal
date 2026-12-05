@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
+from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考语文教考衔接命题趋势
@@ -274,6 +275,7 @@ class GaokaoChineseStore:
             "difficulty_target": 25,
             "novelty_target": 20,
             "basic_mode": False,
+            "basic_coverage": {},
             "indexes": {},
             "exercises": {},
             "history": [],
@@ -294,6 +296,8 @@ class GaokaoChineseStore:
                 st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
                 st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
                 st["basic_mode"] = bool(raw.get("basic_mode", False))
+                if isinstance(raw.get("basic_coverage"), dict):
+                    st["basic_coverage"] = dict(raw.get("basic_coverage"))
                 if isinstance(raw.get("indexes"), dict):
                     st["indexes"] = copy.deepcopy(raw["indexes"])
                 if isinstance(raw.get("exercises"), dict):
@@ -346,6 +350,7 @@ class GaokaoChineseStore:
                 "difficulty_target": self._state["difficulty_target"],
                 "novelty_target": self._state["novelty_target"],
                 "basic_mode": bool(self._state.get("basic_mode", False)),
+                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": [
                     {"id": m["id"], "name": m["name"], "scope": m["scope"], "prerequisites": m["prerequisites"]}
                     for m in GAOKAO_CHINESE_MODULES
@@ -419,6 +424,9 @@ class GaokaoChineseStore:
             basic_mode = bool(self._state.get("basic_mode", False))
             diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
             nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
+            cov = dict(self._state.get("basic_coverage") or {})
+        basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
         ex = None
         if profile:
@@ -429,7 +437,12 @@ class GaokaoChineseStore:
                     "请严格输出 JSON："
                     '{"stem":"题干（含简短文本材料与明确设问）","expected_answer":"简明核心答案要点","solution":"分点解析（说明文本依据与答题思维路径）"}。'
                 )
-                usr_p = f"模块：{mid} {mod['name']}（{mod['scope']}）\n教研焦点：{mod.get('teaching_focus', '')}\n目标：难度 {diff}/100，创新度 {nov}/100。"
+                usr_p = (
+                    f"模块：{mid} {mod['name']}（{mod['scope']}）\n"
+                    f"教研焦点：{mod.get('teaching_focus', '')}\n"
+                    f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
+                    + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
+                )
                 raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
                 obj = _extract_json(raw)
                 if obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip():
@@ -476,6 +489,7 @@ class GaokaoChineseStore:
                 "disputed": False,
             }
 
+        ex["basic_target_id"] = basic_target_id
         with self._lock:
             self._state["exercises"][mid] = ex
             self._save()
@@ -518,6 +532,10 @@ class GaokaoChineseStore:
                 else:
                     self._state["difficulty_target"] = max(15, cur_d - 4)
                     self._state["novelty_target"] = max(10, cur_n - 3)
+            tid = str(ex.get("basic_target_id") or "").strip()
+            if tid:
+                cov = self._state.setdefault("basic_coverage", {})
+                cov[tid] = int(cov.get(tid, 0) or 0) + 1
             self._state["exercises"][mid] = ex
             self._state["history"].append({
                 "id": ex["id"],

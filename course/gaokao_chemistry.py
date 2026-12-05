@@ -14,6 +14,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
+from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中化学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考化学命题趋势
@@ -404,6 +405,7 @@ class GaokaoChemistryStore:
             "difficulty_target": 25,
             "novelty_target": 20,
             "basic_mode": False,
+            "basic_coverage": {},
             "index_items": {},      # module_id -> list[item]
             "memorized_ids": [],    # 已背熟的必背条目 id
             "exercises": {},        # module_id -> list[exercise]
@@ -508,6 +510,7 @@ class GaokaoChemistryStore:
                 "difficulty_target": int(self._state.get("difficulty_target", 25)),
                 "novelty_target": int(self._state.get("novelty_target", 20)),
                 "basic_mode": bool(self._state.get("basic_mode", False)),
+                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -581,9 +584,17 @@ class GaokaoChemistryStore:
             eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
             eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
         diff_label = "基础模式（紧扣必背基础清单，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
+        basic_target_id = ""
         if basic_mode:
-            checklist = "；".join(mod.get("must_memorize") or [])
-            focus = (focus + "\n" if focus else "") + f"【基础模式强制约束】本题只考查本模块必背基础清单中的核心规律与直接应用，禁止偏难怪或复杂综合压轴：{checklist}"
+            with self._lock:
+                mod_items = list((self._state.get("index_items") or {}).get(mid) or [])
+                cov = dict(self._state.get("basic_coverage") or {})
+            basic_target_id, target_text, cov_done, cov_total = pick_next_basic_item(mod_items, cov)
+            if target_text:
+                focus = (focus + "\n" if focus else "") + (
+                    f"【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】"
+                    f"本题必须优先考查以下尚未充分练习的基础条目，禁止偏难怪或复杂压轴：{target_text}"
+                )
         extra_req = ""
         if mid == "H06":
             extra_req = (
@@ -600,6 +611,7 @@ class GaokaoChemistryStore:
             f"请为高考化学模块 {mid}《{mod['name']}》命制 1 道「{diff_label}」。\n"
             f"【课标范围】{mod['scope']}\n"
             f"【2026新高考教研重点】{mod.get('teaching_focus', '')}\n"
+            f"{format_axis_rubric(eff_diff, eff_nov, basic_mode=basic_mode)}\n"
             f"{extra_req}"
             + (f"【指定聚焦】{focus}\n" if focus else "")
             + "【规范要求】化学式、反应热、平衡常数、结构简式请规范使用 LaTeX（如 $CO_2$、$\\Delta H$、$K_p$、$\\rightleftharpoons$）；"
@@ -637,6 +649,7 @@ class GaokaoChemistryStore:
             "created_at": _now_iso(),
             "model": used_model,
             "status": "open",
+            "basic_target_id": basic_target_id,
             "user_answer": "",
             "process_feedback": "",
             **ex_data,
@@ -701,6 +714,10 @@ class GaokaoChemistryStore:
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
                     e["evaluated_at"] = _now_iso()
+                    tid = str(e.get("basic_target_id") or "").strip()
+                    if tid:
+                        cov = self._state.setdefault("basic_coverage", {})
+                        cov[tid] = int(cov.get(tid, 0) or 0) + 1
                     self._save()
                     return copy.deepcopy(e)
         raise ValueError(f"题目状态更新失败：{exercise_id}")

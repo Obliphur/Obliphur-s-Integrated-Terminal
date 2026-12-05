@@ -14,6 +14,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
+from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中生物学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考生物命题趋势
@@ -261,6 +262,7 @@ class GaokaoBiologyStore:
             "difficulty_target": 25,
             "novelty_target": 20,
             "basic_mode": False,
+            "basic_coverage": {},
             "index_items": {},
             "memorized_ids": [],
             "exercises": {},
@@ -364,6 +366,7 @@ class GaokaoBiologyStore:
                 "difficulty_target": int(self._state.get("difficulty_target", 25)),
                 "novelty_target": int(self._state.get("novelty_target", 20)),
                 "basic_mode": bool(self._state.get("basic_mode", False)),
+                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -435,13 +438,22 @@ class GaokaoBiologyStore:
             eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
             eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
         diff_label = "基础模式（紧扣必背长句与概念边界，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
+        basic_target_id = ""
         if basic_mode:
-            checklist = "；".join(mod.get("must_memorize") or [])
-            focus = (focus + "\n" if focus else "") + f"【基础模式强制约束】本题着重熟悉本模块必背基础清单中的核心概念与标准长句，禁止复杂压轴情境：{checklist}"
+            with self._lock:
+                mod_items = list((self._state.get("index_items") or {}).get(mid) or [])
+                cov = dict(self._state.get("basic_coverage") or {})
+            basic_target_id, target_text, cov_done, cov_total = pick_next_basic_item(mod_items, cov)
+            if target_text:
+                focus = (focus + "\n" if focus else "") + (
+                    f"【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】"
+                    f"本题必须优先考查以下尚未充分练习的基础条目，禁止复杂压轴情境：{target_text}"
+                )
         prompt = (
             f"请为高考生物模块 {mid}《{mod['name']}》命制 1 道「{diff_label}」。\n"
             f"【课标范围】{mod['scope']}\n"
             f"【2026新高考教研重点】{mod.get('teaching_focus', '')}\n"
+            f"{format_axis_rubric(eff_diff, eff_nov, basic_mode=basic_mode)}\n"
             + (f"【指定聚焦】{focus}\n" if focus else "")
             + "【配图规则（重要）】生物题严禁强行画写实细胞/解剖图；请将题干中的实验证据抽象为以下 5 种高保真结构化图表之一放在 diagram_spec 字段：\n"
             "1) `xy_plot`（光合/呼吸/种群/电位曲线）；\n"
@@ -483,6 +495,7 @@ class GaokaoBiologyStore:
             "created_at": _now_iso(),
             "model": used_model,
             "status": "open",
+            "basic_target_id": basic_target_id,
             "user_answer": "",
             "process_feedback": "",
             **ex_data,
@@ -547,6 +560,10 @@ class GaokaoBiologyStore:
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
                     e["evaluated_at"] = _now_iso()
+                    tid = str(e.get("basic_target_id") or "").strip()
+                    if tid:
+                        cov = self._state.setdefault("basic_coverage", {})
+                        cov[tid] = int(cov.get(tid, 0) or 0) + 1
                     self._save()
                     return copy.deepcopy(e)
         raise ValueError(f"题目状态更新失败：{exercise_id}")

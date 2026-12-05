@@ -15,6 +15,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
+from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中物理课程标准（2017年版2020年修订）》必修1-3 + 选择性必修1-3 + 高考教研高频实验与模型体系
@@ -449,6 +450,7 @@ class GaokaoPhysicsStore:
             "difficulty_target": 25,
             "novelty_target": 20,
             "basic_mode": False,
+            "basic_coverage": {},
             "indexes": {},
             "memorized_ids": [],
             "exercises": {},
@@ -468,6 +470,8 @@ class GaokaoPhysicsStore:
                 st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
                 st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
                 st["basic_mode"] = bool(raw.get("basic_mode", False))
+                if isinstance(raw.get("basic_coverage"), dict):
+                    st["basic_coverage"] = dict(raw.get("basic_coverage"))
                 if isinstance(raw.get("indexes"), dict):
                     st["indexes"] = copy.deepcopy(raw["indexes"])
                 if isinstance(raw.get("memorized_ids"), list):
@@ -526,6 +530,7 @@ class GaokaoPhysicsStore:
                 "difficulty_target": self._state["difficulty_target"],
                 "novelty_target": self._state["novelty_target"],
                 "basic_mode": bool(self._state.get("basic_mode", False)),
+                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": [
                     {"id": m["id"], "name": m["name"], "scope": m["scope"], "prerequisites": m["prerequisites"]}
                     for m in GAOKAO_PHYSICS_MODULES
@@ -600,6 +605,9 @@ class GaokaoPhysicsStore:
             basic_mode = bool(self._state.get("basic_mode", False))
             diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
             nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
+            cov = dict(self._state.get("basic_coverage") or {})
+        basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
         ex = None
         if profile:
@@ -613,7 +621,11 @@ class GaokaoPhysicsStore:
                     '"diagram_svg":"可选兜底：复杂电路/光路等可输出干净 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）",'
                     '"expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
                 )
-                usr_p = f"模块：{mid} {mod['name']}（{mod['scope']}），难度目标 {diff}/100，创新度目标 {nov}/100。"
+                usr_p = (
+                    f"模块：{mid} {mod['name']}（{mod['scope']}）。\n"
+                    f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
+                    + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础规律/结论：{basic_target_text}" if basic_target_text else "")
+                )
                 raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
                 obj = _extract_json(raw)
                 if obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip():
@@ -641,6 +653,7 @@ class GaokaoPhysicsStore:
 
         if ex is None:
             ex = _generate_verified_physics_exercise(mid, diff, nov)
+        ex["basic_target_id"] = basic_target_id
 
         with self._lock:
             self._state["exercises"][mid] = ex
@@ -683,6 +696,10 @@ class GaokaoPhysicsStore:
                 else:
                     self._state["difficulty_target"] = max(15, cur_d - 4)
                     self._state["novelty_target"] = max(10, cur_n - 3)
+            tid = str(ex.get("basic_target_id") or "").strip()
+            if tid:
+                cov = self._state.setdefault("basic_coverage", {})
+                cov[tid] = int(cov.get(tid, 0) or 0) + 1
             self._state["exercises"][mid] = ex
             self._state["history"].append({
                 "id": ex["id"],

@@ -1,0 +1,91 @@
+# -*- coding: utf-8 -*-
+"""高考双轴标尺（难度 / 创新度）：将 0–100 数值映射为新高考真题题位与情境创新标准，供 AI 命题严格对齐。"""
+
+from __future__ import annotations
+
+
+def difficulty_band(diff: int) -> tuple[str, str]:
+    """将难度值（0–100）映射为新高考真题题位与能力要求。"""
+    d = max(0, min(100, int(diff)))
+    if d <= 25:
+        return (
+            "课本基础 / 送分题位（0–25）",
+            "对标选择前 4 题、填空第 1 题或大题第 (1) 问；单知识点直接应用必背概念/公式/规律，条件直给、计算极简、无隐含陷阱。",
+        )
+    if d <= 45:
+        return (
+            "基础巩固 / 中低档题位（26–45）",
+            "对标选择第 5–6 题或常规大题前两问；2 个基础知识点串联，标准课内模型，计算量小，侧重熟悉通法。",
+        )
+    if d <= 65:
+        return (
+            "中档主力 / 标准大题位（46–65）",
+            "对标选择第 7 题、多选前 2 题或解答题中档主力题；需完整解题模型与规范步骤，包含 1 个高频易错点或边界条件。",
+        )
+    if d <= 80:
+        return (
+            "选填压轴 / 解答次压轴位（66–80）",
+            "对标单选第 8 题、多选/填空压轴或解答题倒数第 2 题；多模块综合、含隐含条件、临界状态或分类讨论，区分度明显。",
+        )
+    return (
+        "全卷压轴 / 高阶选拔位（81–100）",
+        "对标全卷最后 1 题压轴问（如导数/圆锥曲线/电磁复合场/多重平衡/科研探究压轴）；需高阶构造、深度建模或严密逻辑论证。",
+    )
+
+
+def novelty_band(nov: int) -> tuple[str, str]:
+    """将创新度（0–100）映射为“情境陌生度 + 信息加工量 + 设问反套路度”四档标准。"""
+    n = max(0, min(100, int(nov)))
+    if n <= 25:
+        return (
+            "经典母题 / 零包装（0–25）",
+            "教材原题变式或传统标准模型，条件直给、设问常规，几乎不需要额外信息转译。",
+        )
+    if n <= 50:
+        return (
+            "轻度情境 / 常规变式（26–50）",
+            "结合常见生活/实验/工业背景，或采用逆向设问（改变已知与未知方向），但核心课内模型一眼可辨。",
+        )
+    if n <= 75:
+        return (
+            "新情境迁移 / 反套路设问（51–75）",
+            "引入真实科研/前沿科技/社会热点/跨模块融合背景，给出陌生图表或信息反应，需先提取信息、剥离包装再建模求解。",
+        )
+    return (
+        "高阶新定义 / 开放探究（76–100）",
+        "引入新定义概念、开放性实验/路线设计或批判性评价（如误差/漏洞诊断），彻底反机械模板，考查迁移创新。",
+    )
+
+
+def format_axis_rubric(diff: int, nov: int, *, basic_mode: bool = False) -> str:
+    """生成可直接注入 AI 命题提示词的双轴标尺说明。"""
+    d = max(0, min(100, int(diff)))
+    n = max(0, min(100, int(nov)))
+    d_name, d_desc = difficulty_band(d)
+    n_name, n_desc = novelty_band(n)
+    mode_note = "（当前处于【基础模式】，严格禁止超纲、偏难或复杂压轴包装）" if basic_mode else ""
+    return (
+        f"【双轴命题标尺{mode_note}】\n"
+        f"- 目标难度：{d}/100 → {d_name}：{d_desc}\n"
+        f"- 目标创新度：{n}/100 → {n_name}：{n_desc}\n"
+        "请严格把控题目落在该难度题位与创新度档位内，不得擅自拔高或降档。"
+    )
+
+
+def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> tuple[str, str, int, int]:
+    """基础模式轮转选点：优先选覆盖次数最少（未练过优先）的基础知识/技巧条目，避免随机出题不均。"""
+    cov = coverage if isinstance(coverage, dict) else {}
+    valid = [it for it in (items or []) if isinstance(it, dict) and (it.get("id") or it.get("title"))]
+    if not valid:
+        return "", "", 0, 0
+    scored = []
+    for idx, it in enumerate(valid):
+        iid = str(it.get("id") or f"item_{idx}")
+        cnt = int(cov.get(iid, 0) or 0)
+        scored.append((cnt, idx, iid, it))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    _, _, best_id, best_it = scored[0]
+    text = str(best_it.get("summary") or best_it.get("title") or "").strip()
+    covered_cnt = sum(1 for _, _, iid, _ in scored if int(cov.get(iid, 0) or 0) > 0)
+    return best_id, text, covered_cnt, len(valid)
+
