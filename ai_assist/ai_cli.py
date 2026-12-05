@@ -139,16 +139,75 @@ def _is_codex(profile: dict) -> bool:
     return _label(profile) == "Codex"
 
 
-# 各 CLI 在没有专用列表子命令或查询失败时的常用公开模型兜底
+# 各 CLI 在没有专用列表子命令或本地缓存缺失时的常用公开别名兜底
 CLI_DEFAULT_MODELS: dict[str, list[str]] = {
     "Antigravity": ["订阅模型"],
     "Claude Code": ["订阅模型", "sonnet", "opus", "haiku"],
-    "Codex": ["订阅模型", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"],
+    "Codex": ["订阅模型"],
 }
 
 
+def _read_codex_cached_models() -> list[str]:
+    """从 Codex CLI 本地缓存 ~/.codex/models_cache.json 读取真实可用模型（仅取 visibility=list 或未隐藏项）。"""
+    codex_home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    path = os.path.join(codex_home, "models_cache.json")
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return []
+    rows = data.get("models") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    out: list[str] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("visibility") or "list").lower() == "hide":
+            continue
+        slug = str(row.get("slug") or row.get("id") or row.get("model") or "").strip()
+        if slug and slug not in out:
+            out.append(slug)
+    return out
+
+
+def _read_claude_cached_models() -> list[str]:
+    """从 Claude Code 本地缓存 ~/.claude/cache/model-catalog/*.json 读取最新一份可用模型列表。"""
+    claude_dir = os.path.join(os.path.expanduser("~"), ".claude", "cache", "model-catalog")
+    if not os.path.isdir(claude_dir):
+        return []
+    try:
+        candidates = [
+            os.path.join(claude_dir, name)
+            for name in os.listdir(claude_dir)
+            if name.endswith(".json")
+        ]
+        candidates.sort(key=os.path.getmtime, reverse=True)
+    except OSError:
+        return []
+    for path in candidates[:3]:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            continue
+        rows = (((data.get("catalog") or {}).get("config") or {}).get("models")) if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            continue
+        out: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            mid = str(row.get("id") or "").strip()
+            if mid and mid not in out:
+                out.append(mid)
+        if out:
+            return out
+    return []
+
+
 def list_models(profile: dict, timeout: float = 15.0) -> list[str]:
-    """拉取本机 CLI 可用模型列表：Antigravity 调用 `agy models`，其他 CLI 返回内置常用别名与当前项。"""
+    """拉取本机 CLI 可用模型列表：Antigravity 调用 `agy models`，Codex/Claude Code 优先读本机 CLI 真实缓存。"""
     path = command_path(profile)
     if not path:
         raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
@@ -178,6 +237,15 @@ def list_models(profile: dict, timeout: float = 15.0) -> list[str]:
                 continue
             mid = s.split("\t", 1)[0].split()[0].strip()
             if mid and mid not in models:
+                models.append(mid)
+    elif label == "Codex":
+        for mid in _read_codex_cached_models():
+            if mid not in models:
+                models.append(mid)
+    elif label == "Claude Code":
+        cached = _read_claude_cached_models()
+        for mid in (cached or CLI_DEFAULT_MODELS.get(label, [])):
+            if mid not in models:
                 models.append(mid)
     else:
         for mid in CLI_DEFAULT_MODELS.get(label, []):
