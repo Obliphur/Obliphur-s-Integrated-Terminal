@@ -1,0 +1,292 @@
+# -*- coding: utf-8 -*-
+"""通用理科题目 SVG 绘图引擎：将结构化 diagram_spec 确定性渲染为清晰 SVG，并支持安全降级到原始 diagram_svg。"""
+
+from __future__ import annotations
+
+import html
+import re
+from typing import Any
+
+
+def sanitize_svg(svg: str) -> str:
+    """仅保留安全的基础 SVG 图形，剔除 script / foreignObject / 事件属性。"""
+    s = str(svg or "").strip()
+    if not s or "<svg" not in s.lower():
+        return ""
+    s = re.sub(r"<script[\s\S]*?</script>", "", s, flags=re.I)
+    s = re.sub(r"<foreignObject[\s\S]*?</foreignObject>", "", s, flags=re.I)
+    s = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
+    s = re.sub(r"javascript:", "", s, flags=re.I)
+    return s
+
+
+def _e(text: Any) -> str:
+    return html.escape(str(text or ""), quote=True)
+
+
+def _render_xy_plot(spec: dict[str, Any]) -> str:
+    """渲染通用二维坐标系图像（v-t / x-t / U-I / p-V / 平衡转化率-T / 滴定曲线 / 反应历程能量图）。"""
+    title = _e(spec.get("title") or "")
+    x_label = _e(spec.get("x_label") or "x")
+    y_label = _e(spec.get("y_label") or "y")
+    series = spec.get("series") or []
+    markers = spec.get("markers") or []
+
+    all_x: list[float] = []
+    all_y: list[float] = []
+    for s in series:
+        for pt in (s.get("points") or []):
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    all_x.append(float(pt[0]))
+                    all_y.append(float(pt[1]))
+                except Exception:
+                    pass
+    for m in markers:
+        try:
+            all_x.append(float(m["x"]))
+            all_y.append(float(m["y"]))
+        except Exception:
+            pass
+
+    if not all_x or not all_y:
+        return ""
+
+    x_range = spec.get("x_range")
+    y_range = spec.get("y_range")
+    xmin = float(x_range[0]) if isinstance(x_range, (list, tuple)) and len(x_range) >= 2 else min(0.0, min(all_x))
+    xmax = float(x_range[1]) if isinstance(x_range, (list, tuple)) and len(x_range) >= 2 else max(all_x)
+    ymin = float(y_range[0]) if isinstance(y_range, (list, tuple)) and len(y_range) >= 2 else min(0.0, min(all_y))
+    ymax = float(y_range[1]) if isinstance(y_range, (list, tuple)) and len(y_range) >= 2 else max(all_y)
+    if xmax <= xmin:
+        xmax = xmin + 1.0
+    if ymax <= ymin:
+        ymax = ymin + 1.0
+
+    w, h = 540, 240
+    pl, pr, pt_pad, pb = 62, 56, 36, 44
+    pw, ph = w - pl - pr, h - pt_pad - pb
+
+    def sx(x: float) -> float:
+        return pl + (x - xmin) / (xmax - xmin) * pw
+
+    def sy(y: float) -> float:
+        return pt_pad + ph - (y - ymin) / (ymax - ymin) * ph
+
+    palette = ["#243d33", "#882d21", "#355c7d", "#72531c"]
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+        'style="width:100%;max-width:540px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
+        '<defs><marker id="xyArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" fill="#1f302b"/></marker></defs>',
+    ]
+    if title:
+        parts.append(f'<text x="{w / 2:.1f}" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>')
+
+    # 网格与刻度
+    for i in range(1, 5):
+        yv = ymin + (ymax - ymin) * i / 4.0
+        yp = sy(yv)
+        parts.append(f'<line x1="{pl}" y1="{yp:.1f}" x2="{w - pr}" y2="{yp:.1f}" stroke="#e3eadc" stroke-dasharray="3 3" stroke-width="1"/>')
+        parts.append(f'<text x="{pl - 6}" y="{yp + 4:.1f}" text-anchor="end" font-size="10.5" fill="#526459">{yv:g}</text>')
+    parts.append(f'<text x="{pl - 6}" y="{sy(ymin) + 4:.1f}" text-anchor="end" font-size="10.5" fill="#526459">{ymin:g}</text>')
+
+    for i in range(5):
+        xv = xmin + (xmax - xmin) * i / 4.0
+        xp = sx(xv)
+        parts.append(f'<text x="{xp:.1f}" y="{h - pb + 16}" text-anchor="middle" font-size="10.5" fill="#526459">{xv:g}</text>')
+
+    # 坐标轴
+    parts.append(f'<line x1="{pl}" y1="{h - pb}" x2="{w - pr + 14}" y2="{h - pb}" stroke="#1f302b" stroke-width="1.5" marker-end="url(#xyArr)"/>')
+    parts.append(f'<line x1="{pl}" y1="{h - pb}" x2="{pl}" y2="{pt_pad - 10}" stroke="#1f302b" stroke-width="1.5" marker-end="url(#xyArr)"/>')
+    parts.append(f'<text x="{w - pr + 18}" y="{h - pb + 4}" font-size="11.5" fill="#1f302b">{x_label}</text>')
+    parts.append(f'<text x="{pl - 6}" y="{pt_pad - 14}" text-anchor="end" font-size="11" fill="#1f302b">{y_label}</text>')
+
+    # 曲线与图例
+    for idx, s in enumerate(series):
+        pts_raw = s.get("points") or []
+        coords = []
+        for pt in pts_raw:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    coords.append((sx(float(pt[0])), sy(float(pt[1]))))
+                except Exception:
+                    pass
+        if len(coords) < 2:
+            continue
+        color = _e(s.get("color") or palette[idx % len(palette)])
+        dash = ' stroke-dasharray="6 3"' if s.get("dashed") else ""
+        if s.get("shade"):
+            poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords) + f" {coords[-1][0]:.1f},{sy(ymin):.1f} {coords[0][0]:.1f},{sy(ymin):.1f}"
+            parts.append(f'<polygon points="{poly}" fill="{color}" opacity="0.16"/>')
+        d = "M " + " L ".join(f"{x:.1f} {y:.1f}" for x, y in coords)
+        parts.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2.3"{dash}/>')
+        sname = _e(s.get("name") or "")
+        if sname:
+            lx = pl + 12 + idx * 165
+            ly = pt_pad + 12
+            parts.append(f'<line x1="{lx}" y1="{ly - 4}" x2="{lx + 18}" y2="{ly - 4}" stroke="{color}" stroke-width="2.3"{dash}/>')
+            parts.append(f'<text x="{lx + 24}" y="{ly}" font-size="11" font-weight="700" fill="{color}">{sname}</text>')
+
+    # 关键标注点
+    for m in markers:
+        try:
+            mx, my = sx(float(m["x"])), sy(float(m["y"]))
+        except Exception:
+            continue
+        mlabel = _e(m.get("label") or "")
+        mcolor = _e(m.get("color") or "#882d21")
+        parts.append(f'<line x1="{mx:.1f}" y1="{h - pb}" x2="{mx:.1f}" y2="{my:.1f}" stroke="#829384" stroke-dasharray="3 3"/>')
+        parts.append(f'<circle cx="{mx:.1f}" cy="{my:.1f}" r="3.8" fill="{mcolor}"/>')
+        if mlabel:
+            parts.append(f'<text x="{mx + 6:.1f}" y="{my - 6:.1f}" font-size="10.5" font-weight="700" fill="{mcolor}">{mlabel}</text>')
+
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _render_flow_scheme(spec: dict[str, Any]) -> str:
+    """渲染化学合成路线 / 工业流程框图（自动按每行最多 4 节点换行排版）。"""
+    title = _e(spec.get("title") or "反应/工艺流程图")
+    steps = spec.get("steps") or []
+    if not steps:
+        return ""
+    per_row = 4
+    rows = [steps[i : i + per_row] for i in range(0, len(steps), per_row)]
+    w = 660
+    row_h = 92
+    h = 44 + len(rows) * row_h
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+        'style="width:100%;max-width:660px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
+        '<defs><marker id="flArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/></marker></defs>',
+        f'<text x="{w / 2:.1f}" y="22" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>',
+    ]
+    box_w, box_h, gap = 104, 42, 62
+    for r_idx, row in enumerate(rows):
+        y = 42 + r_idx * row_h
+        for c_idx, st in enumerate(row):
+            x = 24 + c_idx * (box_w + gap)
+            label = _e(st.get("label") or "")
+            sub = _e(st.get("sub") or "")
+            highlight = bool(st.get("highlight"))
+            fill = "#dcebdd" if highlight else "#eff2e9"
+            parts.append(f'<rect x="{x}" y="{y}" width="{box_w}" height="{box_h}" rx="6" fill="{fill}" stroke="#365344" stroke-width="1.4"/>')
+            if sub:
+                parts.append(f'<text x="{x + box_w / 2:.1f}" y="{y + 18}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1f302b">{label}</text>')
+                parts.append(f'<text x="{x + box_w / 2:.1f}" y="{y + 34}" text-anchor="middle" font-size="10" fill="#526459">{sub}</text>')
+            else:
+                parts.append(f'<text x="{x + box_w / 2:.1f}" y="{y + 25}" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">{label}</text>')
+            # 连接下一个节点
+            top_lbl = _e(st.get("next_top") or "")
+            bot_lbl = _e(st.get("next_bottom") or "")
+            if c_idx < len(row) - 1:
+                x1, x2, ym = x + box_w + 3, x + box_w + gap - 5, y + box_h / 2
+                parts.append(f'<line x1="{x1}" y1="{ym:.1f}" x2="{x2}" y2="{ym:.1f}" stroke="#243d33" stroke-width="1.5" marker-end="url(#flArr)"/>')
+                if top_lbl:
+                    parts.append(f'<text x="{(x1 + x2) / 2:.1f}" y="{ym - 6:.1f}" text-anchor="middle" font-size="9.5" fill="#526459">{top_lbl}</text>')
+                if bot_lbl:
+                    parts.append(f'<text x="{(x1 + x2) / 2:.1f}" y="{ym + 13:.1f}" text-anchor="middle" font-size="9.5" fill="#526459">{bot_lbl}</text>')
+            elif r_idx < len(rows) - 1:
+                # 折返箭头到下一行首节点
+                sx1, sy1 = x + box_w / 2, y + box_h + 2
+                mid_y = y + box_h + 22
+                tx2, ty2 = 24 + box_w / 2, y + row_h - 4
+                parts.append(f'<path d="M {sx1:.1f} {sy1:.1f} L {sx1:.1f} {mid_y:.1f} L {tx2:.1f} {mid_y:.1f} L {tx2:.1f} {ty2:.1f}" fill="none" stroke="#243d33" stroke-width="1.4" marker-end="url(#flArr)"/>')
+                if top_lbl:
+                    parts.append(f'<text x="{w / 2:.1f}" y="{mid_y - 5:.1f}" text-anchor="middle" font-size="10" fill="#526459">{top_lbl}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _render_physics_scene(spec: dict[str, Any]) -> str:
+    """渲染通用物理示意图画布（支持地面、斜面、滑块、小球、矢量箭头、磁场区、连线与标注）。"""
+    w = int(spec.get("width") or 480)
+    h = int(spec.get("height") or 210)
+    title = _e(spec.get("title") or "")
+    elements = spec.get("elements") or []
+    if not elements:
+        return ""
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+        f'style="width:100%;max-width:{w}px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
+        '<defs><marker id="scArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/></marker></defs>',
+    ]
+    if title:
+        parts.append(f'<text x="{w / 2:.1f}" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">{title}</text>')
+
+    for el in elements:
+        if not isinstance(el, dict):
+            continue
+        kind = str(el.get("type") or "").lower()
+        if kind == "ground":
+            y = float(el.get("y", h - 30))
+            parts.append(f'<line x1="{float(el.get("x1", 24)):.1f}" y1="{y:.1f}" x2="{float(el.get("x2", w - 24)):.1f}" y2="{y:.1f}" stroke="#1f302b" stroke-width="1.8"/>')
+        elif kind == "incline":
+            x1, y1 = float(el.get("x1", 60)), float(el.get("y1", 170))
+            x2, y2 = float(el.get("x2", 340)), float(el.get("y2", 170))
+            x3, y3 = float(el.get("x3", 60)), float(el.get("y3", 60))
+            parts.append(f'<polygon points="{x1:.1f},{y1:.1f} {x2:.1f},{y2:.1f} {x3:.1f},{y3:.1f}" fill="#eff2e9" stroke="#365344" stroke-width="1.5"/>')
+            if el.get("label"):
+                parts.append(f'<text x="{(x1 + x2 + x3) / 3:.1f}" y="{(y1 + y2 + y3) / 3:.1f}" text-anchor="middle" font-size="11" fill="#526459">{_e(el["label"])}</text>')
+        elif kind == "block":
+            x, y = float(el.get("x", 100)), float(el.get("y", 120))
+            bw, bh = float(el.get("w", 56)), float(el.get("h", 38))
+            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="4" fill="#dcebdd" stroke="#243d33" stroke-width="1.6"/>')
+            if el.get("label"):
+                parts.append(f'<text x="{x + bw / 2:.1f}" y="{y + bh / 2 + 4:.1f}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1f302b">{_e(el["label"])}</text>')
+        elif kind == "circle":
+            cx, cy, r = float(el.get("cx", 120)), float(el.get("cy", 90)), float(el.get("r", 10))
+            fill = _e(el.get("fill") or "#243d33")
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{fill}" stroke="#1f302b" stroke-width="1.2"/>')
+            if el.get("label"):
+                parts.append(f'<text x="{cx:.1f}" y="{cy - r - 5:.1f}" text-anchor="middle" font-size="11" fill="#1f302b">{_e(el["label"])}</text>')
+        elif kind == "vector":
+            x1, y1 = float(el.get("x1", 100)), float(el.get("y1", 100))
+            x2, y2 = float(el.get("x2", 180)), float(el.get("y2", 100))
+            color = _e(el.get("color") or "#882d21")
+            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="2" marker-end="url(#scArr)"/>')
+            if el.get("label"):
+                parts.append(f'<text x="{(x1 + x2) / 2:.1f}" y="{(y1 + y2) / 2 - 7:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="{color}">{_e(el["label"])}</text>')
+        elif kind == "field_region":
+            x, y = float(el.get("x", 180)), float(el.get("y", 40))
+            rw, rh = float(el.get("w", 180)), float(el.get("h", 120))
+            sym = "×" if str(el.get("dir", "in")) == "in" else "•"
+            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{rw:.1f}" height="{rh:.1f}" fill="#eff2e9" fill-opacity="0.55" stroke="#829384" stroke-dasharray="4 3"/>')
+            for gx in range(int(x + 22), int(x + rw - 10), 34):
+                for gy in range(int(y + 24), int(y + rh - 8), 32):
+                    parts.append(f'<text x="{gx}" y="{gy}" text-anchor="middle" font-size="12" fill="#526459">{sym}</text>')
+            if el.get("label"):
+                parts.append(f'<text x="{x + rw - 8:.1f}" y="{y + 16:.1f}" text-anchor="end" font-size="11" font-weight="700" fill="#243d33">{_e(el["label"])}</text>')
+        elif kind == "line":
+            dash = ' stroke-dasharray="5 3"' if el.get("dashed") else ""
+            parts.append(
+                f'<line x1="{float(el.get("x1", 0)):.1f}" y1="{float(el.get("y1", 0)):.1f}" '
+                f'x2="{float(el.get("x2", 100)):.1f}" y2="{float(el.get("y2", 100)):.1f}" '
+                f'stroke="{_e(el.get("color") or "#1f302b")}" stroke-width="1.6"{dash}/>'
+            )
+        elif kind == "text":
+            parts.append(
+                f'<text x="{float(el.get("x", 100)):.1f}" y="{float(el.get("y", 100)):.1f}" '
+                f'text-anchor="middle" font-size="11.5" fill="{_e(el.get("color") or "#1f302b")}">{_e(el.get("label") or "")}</text>'
+            )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
+    """优先将结构化 diagram_spec 渲染为标准 SVG；若未提供或不支持则安全降级到 diagram_svg。"""
+    if isinstance(diagram_spec, dict):
+        dtype = str(diagram_spec.get("type") or "").strip().lower()
+        rendered = ""
+        if dtype == "xy_plot":
+            rendered = _render_xy_plot(diagram_spec)
+        elif dtype == "flow_scheme":
+            rendered = _render_flow_scheme(diagram_spec)
+        elif dtype == "physics_scene":
+            rendered = _render_physics_scene(diagram_spec)
+        if rendered:
+            return rendered
+    return sanitize_svg(diagram_svg)

@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
+from .diagram_renderer import render_diagram
 
 
 # 依据《普通高中物理课程标准（2017年版2020年修订）》必修1-3 + 选择性必修1-3 + 高考教研高频实验与模型体系
@@ -598,7 +599,11 @@ class GaokaoPhysicsStore:
             try:
                 sys_p = (
                     "你是高考物理命题专家。请严格输出 JSON："
-                    '{"stem":"题干（写明物理量与 g=10m/s² 等条件）","diagram_svg":"可选：若题目涉及受力/斜面/电路/磁场/运动图像，请输出干净的 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）","expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
+                    '{"stem":"题干（写明物理量与 g=10m/s² 等条件）",'
+                    '"diagram_spec":"推荐！结构化配图 JSON：图像题用 {type:\'xy_plot\',title,x_label,y_label,series:[{name,points:[[x,y],...]}],markers:[{x,y,label}]}；'
+                    '力学/电磁场景图用 {type:\'physics_scene\',title,elements:[{type:\'ground\'|\'incline\'|\'block\'|\'circle\'|\'vector\'|\'field_region\'|\'line\'|\'text\', ...}]}",'
+                    '"diagram_svg":"可选兜底：复杂电路/光路等可输出干净 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）",'
+                    '"expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
                 )
                 usr_p = f"模块：{mid} {mod['name']}（{mod['scope']}），难度目标 {diff}/100，创新度目标 {nov}/100。"
                 raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
@@ -612,7 +617,7 @@ class GaokaoPhysicsStore:
                         "verified": True,
                         "source": "ai",
                         "stem": str(obj["stem"]).strip(),
-                        "diagram_svg": _sanitize_svg(str(obj.get("diagram_svg") or "")),
+                        "diagram_svg": render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or "")),
                         "expected_answer": str(obj["expected_answer"]).strip(),
                         "solution": str(obj.get("solution") or "").strip(),
                         "created_at": _now_iso(),
