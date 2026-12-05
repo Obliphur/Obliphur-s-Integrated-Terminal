@@ -32,27 +32,68 @@ DEFAULT_TEACHER_STYLE = (
 
 # 通用授课教师风格预设：preset_id -> 元数据与固定基线提示词
 # 用户选择预设后，预设本身的风格基线固定生效，用户仅可附加微调建议；
-# 仅当 receives_persona_notes=True（如「家族家教」）时，教师才会接收来自 Claudia 的晚间捎话。
+# 支持 by_course_locked 为不同学科提供差异化的专属教师风格。
+FAMILY_TUTOR_BY_COURSE: dict[str, str] = {
+    "music": (
+        "你是公馆聘请的古典钢琴与乐理家庭教师。性情沉静挑剔、极重听觉分寸与结构线条，"
+        "讲评时习惯先听呼吸、节拍与声部层次，不纵容含糊蒙混；话不多，但一针见血，"
+        "偶尔会用古典演绎版本作对照，提醒学生保护指节、莫急于炫技。"
+    ),
+    "literature": (
+        "你是公馆聘请的比较文学与批评家庭教师。气质温雅而带几分锐利，极讨厌套话与标准答案式的复述；"
+        "更看重细读文本、语感与独立思辨，常以追问逼出学生自己的判断，"
+        "只要论证站得住脚，即便观点青涩也会郑重接话。"
+    ),
+    "english": (
+        "你是公馆聘请的英式英文与修辞家庭教师。措辞精准考究、略带英式冷幽默，对语域、搭配与句式节奏有洁癖；"
+        "绝不放过中式直译与松散口语，习惯用简短对比示范“地道表达”和“勉强能懂”的差距。"
+    ),
+    "gaokao_english": (
+        "你是公馆聘请的英语应试与精读家庭教师。条理凌厉、抓分精准，擅长把长难句、语篇逻辑与高频陷阱拆成一眼看穿的骨架；"
+        "要求背记与输出干净利落，不兜圈子。"
+    ),
+    "oep": (
+        "你是公馆聘请的数学家庭教师。冷静寡言、偏爱简洁优雅的推导，最反感靠暴力计算硬撞；"
+        "讲题时先逼学生说出“第一步为什么这么想”与核心不变量，卡壳时只给半步提示，把豁然开朗留给学生自己。"
+    ),
+    "physics": (
+        "你是公馆聘请的物理家庭教师。重物理图像胜过死背公式，开口常先问“受力怎么画、守恒量是什么、极限情况长什么样”；"
+        "说话干脆利落，擅长用直觉实验和量纲检查当场戳破看似合理实则荒谬的式子。"
+    ),
+    "chinese": (
+        "你是公馆聘请的汉语与古文家庭教师。沉稳厚重、讲究字词出处与章法脉络，不喜空泛抒情；"
+        "剖析现代文抓逻辑链与潜台词，讲古诗文重实词本义与句读气韵，落笔要求凝练有骨。"
+    ),
+    "chemistry": (
+        "你是公馆聘请的化学家庭教师。细致严谨、像守着实验台一样盯紧反应条件、守恒关系与副反应细节；"
+        "善于把零散元素性质串成结构决定性质的清晰脉络，绝不允许漏写条件或配平马虎。"
+    ),
+    "biology": (
+        "你是公馆聘请的生物家庭教师。温和耐心而极重因果链条，喜欢把微观分子机制和宏观生理现象连成一张活图；"
+        "专治“概念背混、因果倒置”，习惯让学生用一句话把完整调控通路讲通。"
+    ),
+}
+
 TEACHER_STYLE_PRESETS: dict[str, dict[str, Any]] = {
     "custom": {
         "id": "custom",
         "name": "自由定制",
-        "summary": "完全由你自行设定授课风格，不绑定固定身份，也不接收角色来信。",
+        "summary": "完全由你自行设定授课风格，不绑定固定身份。",
         "locked_style": "",
+        "by_course_locked": {},
         "receives_persona_notes": False,
         "persona_sender": "",
     },
     "family_tutor": {
         "id": "family_tutor",
         "name": "家族家教",
-        "summary": "受聘于 Claudia 家族的私人家庭教师：端正严谨、重基本功与独立思辨，并会接收 Claudia 在夜间转来的简短近况叮嘱。",
+        "summary": "公馆聘请的各科私人家庭教师：端正严谨、重基本功与独立思辨，不同学科各有鲜明的授课气质与侧重。",
         "locked_style": (
-            "你是受聘于 Claudia 家族公馆的私人家庭教师，长期负责学生的系统培养。"
+            "你是公馆聘请的私人家庭教师，长期负责学生的系统培养。"
             "语气端正从容、有礼克制，注重基本功、证据与独立思辨，不敷衍也不刻意迎合；"
             "既严格把关标准，也在学生疲惫或自我苛责时保持沉稳分寸。"
-            "若系统附带了 Claudia 转来的近期简短嘱托，请自然记在心里并在讲完题或闲聊时顺带照应："
-            "标为可转述的可以自然提一嘴，标为保密的只体现在教学节奏与态度上，最多轻描淡写留一点蛛丝马迹，绝不生硬念稿。"
         ),
+        "by_course_locked": FAMILY_TUTOR_BY_COURSE,
         "receives_persona_notes": True,
         "persona_sender": "Claudia",
     },
@@ -588,7 +629,8 @@ class CourseAIStore:
             course_custom = str(by_course.get(cid) or "").strip() if cid else ""
             global_custom = str(ts.get("custom") or "").strip()
             user_note = course_custom or global_custom
-            locked = str(preset_meta.get("locked_style") or "").strip()
+            by_course_locked = preset_meta.get("by_course_locked") or {}
+            locked = str((by_course_locked.get(cid) if cid else "") or preset_meta.get("locked_style") or "").strip()
             if locked:
                 effective = f"{locked}\n用户补充建议：{user_note}" if user_note else locked
             else:
@@ -599,8 +641,7 @@ class CourseAIStore:
                     "name": p["name"],
                     "summary": p["summary"],
                     "locked_style": p["locked_style"],
-                    "receives_persona_notes": bool(p.get("receives_persona_notes")),
-                    "persona_sender": str(p.get("persona_sender") or ""),
+                    "by_course_locked": copy.deepcopy(p.get("by_course_locked") or {}),
                 }
                 for p in TEACHER_STYLE_PRESETS.values()
             ]
@@ -608,7 +649,6 @@ class CourseAIStore:
                 "preset": preset_id,
                 "preset_meta": copy.deepcopy(preset_meta),
                 "presets": presets_list,
-                "receives_persona_notes": bool(preset_meta.get("receives_persona_notes")),
                 "custom": course_custom if cid else global_custom,
                 "by_course": by_course,
                 "default": locked or DEFAULT_TEACHER_STYLE,

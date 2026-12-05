@@ -4038,13 +4038,17 @@ function renderStyleView(area) {
   if (styleCourseScope && !catalog.some(c => c.id === styleCourseScope)) styleCourseScope = '';
   const curVal = styleCourseScope ? (byCourse[styleCourseScope] || '') : (st.custom || '');
   const curObj = catalog.find(c => c.id === styleCourseScope);
+  const byCourseLocked = (presetMeta && presetMeta.by_course_locked) || {};
+  const shownBaseline = (isLockedPreset && styleCourseScope && byCourseLocked[styleCourseScope])
+    ? byCourseLocked[styleCourseScope]
+    : (st.default || '');
 
   let presetHtml = '';
   if (presets.length) {
     presetHtml = '<div class="row" style="gap:6px;flex-wrap:wrap">' +
       presets.map(p =>
         '<button class="btn ' + (activePreset === p.id ? 'btn-primary' : '') + '" data-style-preset="' + esc(p.id) + '">' +
-        esc(p.name) + (p.receives_persona_notes ? ' · 接收来信' : '') + '</button>'
+        esc(p.name) + '</button>'
       ).join('') +
       '</div>' +
       (presetMeta.summary ? '<div class="dim">' + esc(presetMeta.summary) + '</div>' : '');
@@ -4052,7 +4056,7 @@ function renderStyleView(area) {
 
   let html = '<div class="card">' +
     '<div class="card-title">授课教师风格预设</div>' +
-    '<div class="dim">选择通用授课预设（部分预设拥有固定身份与基线风格，并支持接收角色晚间来信）；下方的补充框可用于给出微调建议。</div>' +
+    '<div class="dim">选择通用授课预设（部分预设为各科配备了固定的专属风格基线）；下方的补充框可用于给出微调建议。</div>' +
     presetHtml +
     '<div class="card-title" style="margin-top:12px">' + (isLockedPreset ? '补充建议与微调（按学科可选）' : '授课教师风格（按学科单独配置）') + '</div>' +
     '<div class="dim">' + (isLockedPreset
@@ -4067,7 +4071,7 @@ function renderStyleView(area) {
     '</div>' +
     (styleMsg ? '<div class="ok-banner">' + esc(styleMsg) + '</div>' : '') +
     '<div class="dim"><strong>当前编辑：</strong>' + esc(curObj ? curObj.name : (isLockedPreset ? '通用补充建议' : '通用默认风格')) + '</div>' +
-    '<div class="dim"><strong>' + (isLockedPreset ? '预设固定基线：' : '系统基线：') + '</strong>' + esc(st.default || '') + '</div>' +
+    '<div class="dim"><strong>' + (isLockedPreset ? '当前学科预设基线：' : '系统基线：') + '</strong>' + esc(shownBaseline) + '</div>' +
     '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="' + (isLockedPreset
       ? '例如：讲完题后多留一点让我自己复述的时间，或者节奏放慢一些…'
       : '例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…') + '">' + esc(curVal) + '</textarea>' +
