@@ -371,12 +371,17 @@ class CourseAIStore:
                 })
             valid_ids = {p["id"] for p in profiles}
             st["models"]["profiles"] = profiles
-            main_id = models.get("main")
-            st["models"]["main"] = main_id if main_id in valid_ids else (profiles[0]["id"] if profiles else None)
+            main_id = str(models.get("main") or "").strip() or None
+            if valid_ids:
+                st["models"]["main"] = main_id if main_id in valid_ids else profiles[0]["id"]
+            else:
+                st["models"]["main"] = main_id
             roles_raw = models.get("roles") or {}
             for r in AI_ROLES:
-                rid = roles_raw.get(r)
-                st["models"]["roles"][r] = rid if rid in valid_ids else None
+                rid = str(roles_raw.get(r) or "").strip() or None
+                # 课程模块现在复用 OIT 全局配置 ID（不一定在本地 profiles 列表中），
+                # 因此仅在 rid 为空时置 None，不再因为本地 profiles 为空而清空角色分配。
+                st["models"]["roles"][r] = rid
 
         ts = raw.get("teacher_style")
         if isinstance(ts, dict):
