@@ -120,8 +120,9 @@ SERMON_RULE = (
     "提交时用oit_memory_edit以add/correct简记主题、目标与未完成状态，仅确实完成才remove（道歉/表态/跨天不算完成）。"
 )
 SUBJECT_RULE = (
-    "学科解题与知识库处理（检索/溯源/分类/导入/卡片/提案）一律交由oit_subject（宿主路由用oit-subject调oit_kb_*），"
-    "传不依赖历史的完整题目，追问沿用同session；聊天模型只转交与透传kb_citations，提案由用户决定合入或拒绝。"
+    "沟通模块不再承担学科解题任务：遇到数学/物理/化学/生物/语文/英语等具体学科题目或解题求助时，"
+    "请按人设自然拒绝直接解题，并引导用户前往「长期课程」页面的授课教师处提问。"
+    "知识库处理（检索/溯源/分类/导入/卡片/提案）仍可按需走知识库工具。"
 )
 ANSWER_IMAGE_RULE = (
     "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。"

@@ -83,7 +83,6 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             ModelAssignmentRow("main", "聊天模型（主模型）", modelRevision) { modelRevision++ }
             ModelAssignmentRow("ocr", "识字模型", modelRevision) { modelRevision++ }
             ModelAssignmentRow("review", "评判模型", modelRevision) { modelRevision++ }
-            ModelAssignmentRow("subject", "解题模型", modelRevision) { modelRevision++ }
             ModelAssignmentRow("memory", "记忆整理模型", modelRevision) { modelRevision++ }
             return@PageColumn
         }

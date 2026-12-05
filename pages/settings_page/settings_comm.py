@@ -31,7 +31,7 @@ class CommSettingsMixin:
         self.btn_main_model.pack(anchor="w", padx=12, pady=(0, 10))
 
         for role, title in (("ocr", "识字模型"), ("review", "评判模型"),
-                            ("subject", "解题模型"), ("memory", "记忆整理模型"),
+                            ("memory", "记忆整理模型"),
                             ("image", "生图模型（小屋记录）")):
             fr, _head = self._card(body, title)
             label = tk.Label(fr, text="", bg=COLORS["bg_card"], fg=COLORS["text"],
@@ -60,7 +60,7 @@ class CommSettingsMixin:
             main = f"{model_cfg.config_name(main_id)} · {model_cfg.profile(main_id).get('model') or '—'}"
             self.btn_main_model.state(["!disabled"])
         cfg(self.lbl_main_model, text=main)
-        for role in ("ocr", "review", "subject", "memory", "image"):
+        for role in ("ocr", "review", "memory", "image"):
             cid = model_cfg.task_assign.get(role, "")
             if cid and cid not in {item["id"] for item in model_cfg.configs()}:
                 cid = ""

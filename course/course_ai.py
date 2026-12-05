@@ -818,7 +818,8 @@ class CourseAIStore:
             recent = [e for e in ctx["exchanges"] if e.get("id", 0) > through_id and e.get("reply")][-RECENT_EXCHANGES:]
 
         sys_parts = [
-            "你是 OIT 长期课程的统一授课教师，跨学科（音乐素养、文学素养、英语素养及扩展学科）共享同一学习者档案与教学上下文。",
+            "你是 OIT 长期课程的统一授课教师，跨学科（音乐素养、文学素养、英语素养及扩展学科）共享同一学习者档案与教学上下文。"
+            "你的职责是讲授、答疑、拆解思路与引导复盘；正式出题与题库生成由独立的「出题模型」负责，不要在对话里代替出题模型批量出卷。",
             f"当前学科：{course_label}（{course}）。",
         ]
         if unit_info:
