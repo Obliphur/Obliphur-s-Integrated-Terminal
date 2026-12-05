@@ -120,6 +120,21 @@ _DEFAULT_COURSES: tuple[CourseDescriptor, ...] = (
         order=50,
         meta={"native": True},
     ),
+    CourseDescriptor(
+        id="chinese",
+        name="高考语文",
+        short_label="CHN",
+        category="optional",
+        description="C01–C06 素养模块、课内文言文精读（左侧可点注释原文 + 右侧教师实时讨论）、双轴练题与过程评估。",
+        badge="可选学科",
+        optional=True,
+        default_enabled=False,
+        supports_ai_teacher=True,
+        supports_tracks=(),
+        tabs=("chinese",),
+        order=60,
+        meta={"native": True},
+    ),
 )
 
 

@@ -26,6 +26,7 @@ from course import (
     ENG_RUBRIC_DIMS,
     ENG_STAGES,
     ENG_UNITS,
+    GaokaoChineseStore,
     GaokaoPhysicsStore,
     LIT_EXAMS,
     LIT_GENRES,
@@ -91,6 +92,7 @@ class CoursePage(tk.Frame):
         self.ai_store = CourseAIStore(self.data_dir)
         self.oep_math = OEPMathStore(self.data_dir)
         self.gaokao_physics = GaokaoPhysicsStore(self.data_dir)
+        self.gaokao_chinese = GaokaoChineseStore(self.data_dir)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -543,8 +545,8 @@ class CoursePage(tk.Frame):
             "active_course": snap.get("active_course", "music"),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
-            "physics": self.oep_math.snapshot("physics"),
             "physics": self.gaokao_physics.snapshot(),
+            "chinese": self.gaokao_chinese.snapshot(),
             "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
@@ -1449,6 +1451,54 @@ class CoursePage(tk.Frame):
             try:
                 ex = self.gaokao_physics.dispute_exercise(mid)
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        # ---- 高考语文原生模块（含课内文言文精读） ----
+
+        if atype == "chn_select_module":
+            st = self.gaokao_chinese.set_module(str(body.get("module_id") or "C03"))
+            return {"ok": True, "chinese": st}
+
+        if atype == "chn_select_classical":
+            st = self.gaokao_chinese.set_classical(str(body.get("text_id") or "quanxue"))
+            return {"ok": True, "chinese": st}
+
+        if atype == "chn_generate_index":
+            mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
+            prof = self._ai_profile("generator") if body.get("use_ai", True) else None
+            idx = self.gaokao_chinese.generate_index(mid, profile=prof)
+            return {"ok": True, "index": idx, "chinese": self.gaokao_chinese.snapshot()}
+
+        if atype == "chn_generate_exercise":
+            mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
+            prof = self._ai_profile("generator") if body.get("use_ai", False) else None
+            ex = self.gaokao_chinese.generate_exercise(
+                mid,
+                profile=prof,
+                difficulty=body.get("difficulty"),
+                novelty=body.get("novelty"),
+            )
+            return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
+
+        if atype == "chn_submit_exercise":
+            mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
+            try:
+                ex = self.gaokao_chinese.submit_exercise(
+                    mid,
+                    answer=str(body.get("answer") or ""),
+                    process=str(body.get("process") or ""),
+                    evaluator_profile=self._ai_profile("evaluator"),
+                )
+                return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "chn_dispute_exercise":
+            mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
+            try:
+                ex = self.gaokao_chinese.dispute_exercise(mid)
+                return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

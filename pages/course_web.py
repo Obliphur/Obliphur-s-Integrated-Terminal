@@ -737,7 +737,7 @@ function renderTopMidi() {
     $('activeCourseTitle').textContent = activeDesc.name;
   }
   if ($('navTabs')) {
-    $('navTabs').style.display = (ac === 'oep' || ac === 'physics') ? 'none' : 'flex';
+    $('navTabs').style.display = (ac === 'oep' || ac === 'physics' || ac === 'chinese') ? 'none' : 'flex';
   }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-course') === ac);
@@ -755,6 +755,11 @@ function renderTopMidi() {
   if (ac === 'physics') {
     const phy = state.physics || {};
     if ($('stageBadge')) $('stageBadge').textContent = '高考物理 · ' + (phy.selected_module || 'P03');
+    return;
+  }
+  if (ac === 'chinese') {
+    const chn = state.chinese || {};
+    if ($('stageBadge')) $('stageBadge').textContent = '高考语文 · ' + (chn.selected_module || 'C03');
     return;
   }
 
@@ -856,8 +861,9 @@ function renderMain() {
   if (immersiveMode) { renderImmersiveOverlay(); return; }
   const oldOv = document.getElementById('immersiveOverlayRoot');
   if (oldOv) oldOv.remove();
-  if (ac === 'oep' || ac === 'physics') { renderScienceModuleView(area, ac); return; }
+  if (ac === 'oep') { renderScienceModuleView(area, ac); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); return; }
+  if (ac === 'chinese') { renderChineseModuleView(area); return; }
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
@@ -4688,6 +4694,206 @@ function renderPhysicsModuleView(area) {
       if (r && r.ok) { physStatusMsg = '已标记题目异议并从统计中排除。'; await fetchState(); }
     };
   }
+}
+
+let chnMode = 'classical'; // 'classical' (课内文言文精读左右分栏) | 'module' (C01-C06 模块与练题)
+let chnActiveNote = null;  // { term, meaning }
+let chnStatusMsg = '';
+let chnChatBusy = false;
+let chnChatErr = '';
+
+function _highlightClassicalParagraph(para, notes) {
+  const keys = Object.keys(notes || {}).sort((a, b) => b.length - a.length);
+  if (!keys.length) return esc(para);
+  let out = '';
+  let i = 0;
+  while (i < para.length) {
+    let matched = null;
+    for (let k = 0; k < keys.length; k++) {
+      const term = keys[k];
+      if (para.startsWith(term, i)) { matched = term; break; }
+    }
+    if (matched) {
+      out += '<span data-cls-term="' + esc(matched) + '" style="border-bottom:1.5px dashed #365344;background:#e3eadc;padding:0 2px;border-radius:3px;cursor:pointer;font-weight:600">' + esc(matched) + '</span>';
+      i += matched.length;
+    } else {
+      out += esc(para[i]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function renderChineseModuleView(area) {
+  const chn = (state && state.chinese) || {};
+  const modules = chn.modules || [];
+  const sel = chn.selected_module || 'C03';
+  const curMod = modules.find(m => m.id === sel) || { id: sel, name: '文言文阅读与教考衔接', scope: '' };
+  const clsList = chn.classical_list || [];
+  const curCls = chn.current_classical || { id: 'quanxue', title: '劝学（节选）', author: '荀子', paragraphs: [], notes: {} };
+  const ctx = (state && state.ai_context) || {};
+  const chnExchanges = (ctx.exchanges || []).filter(e => e.course === 'chinese').slice(-16);
+
+  let html = '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">高考语文 · ' + (chnMode === 'classical' ? '课内文言文精读' : esc(curMod.id + ' ' + curMod.name)) + '</div>' +
+    '<div class="dim">' + (chnMode === 'classical' ? '左侧点击高亮实词/虚词/句式查看简易注释，右侧与授课教师实时讨论概念与教考衔接。' : esc(curMod.scope || '')) + '</div></div>' +
+    '<div class="row">' +
+      '<button class="btn ' + (chnMode === 'classical' ? 'btn-primary' : '') + '" id="btnChnModeClassical">课内文言文精读</button>' +
+      '<button class="btn ' + (chnMode === 'module' ? 'btn-primary' : '') + '" id="btnChnModeModule">高考板块与练题</button>' +
+    '</div></div>' +
+    (chnStatusMsg ? '<div class="ok-banner">' + esc(chnStatusMsg) + '</div>' : '') +
+  '</div>';
+
+  if (chnMode === 'classical') {
+    // 左原文+可点注释，右教师聊天讨论
+    html += '<div class="grid-2" style="align-items:start">';
+
+    // 左栏：课内文言文原文 + 简易注释框
+    html += '<div class="card">' +
+      '<div class="row" style="gap:4px">' +
+        clsList.map(item =>
+          '<button class="btn ' + (item.id === curCls.id ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-cls-pick="' + esc(item.id) + '">' + esc(item.title) + '</button>'
+        ).join('') +
+      '</div>' +
+      '<div style="border-top:1px solid var(--border);padding-top:8px">' +
+        '<div style="font-size:16px;font-weight:700">' + esc(curCls.title) + ' <span class="dim" style="font-weight:400">· ' + esc(curCls.author || '') + '（' + esc(curCls.source || '') + '）</span></div>' +
+        '<div style="margin-top:10px;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:2.0;user-select:text">' +
+          (curCls.paragraphs || []).map(p => '<p style="margin:0;text-indent:2em">' + _highlightClassicalParagraph(p, curCls.notes || {}) + '</p>').join('') +
+        '</div>' +
+      '</div>' +
+      '<div style="margin-top:8px;padding:10px 12px;border-radius:0.45rem;background:var(--bg-sub);border:1px solid var(--border)">' +
+        (chnActiveNote
+          ? '<div><strong>【' + esc(chnActiveNote.term) + '】</strong> ' + esc(chnActiveNote.meaning) + '</div>'
+          : '<div class="dim">点击上方原文中带下划线高亮的字词，即可在此查看简易注释。</div>') +
+      '</div>' +
+    '</div>';
+
+    // 右栏：与授课教师实时讨论当前篇目与概念
+    html += '<div class="card">' +
+      '<div class="card-hdr"><div class="card-title">与授课教师讨论 · ' + esc(curCls.title) + '</div><span class="badge">共享上下文</span></div>' +
+      (chnChatErr ? '<div class="err-banner">' + esc(chnChatErr) + '</div>' : '') +
+      '<div class="exchange-box" style="max-height:46vh;overflow-y:auto;padding-right:4px">' +
+        (chnExchanges.length
+          ? chnExchanges.map(ex =>
+              '<div><div class="exchange-meta"><strong>你</strong><span>' + esc(ex.created_at || '') + '</span></div>' +
+              '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
+              '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong></div>' +
+              '<div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div></div>'
+            ).join('')
+          : '<div class="dim">可以直接向教师提问：比如某句的特殊句式、实词古今异义、作者论证逻辑或高考如何迁移考查。</div>') +
+      '</div>' +
+      '<textarea class="textarea" id="chnClassicChatInput" rows="3" placeholder="输入你想和教师讨论的字词、句式或思想概念…"></textarea>' +
+      '<div class="row"><span class="hint-gray">自动关联当前篇目《' + esc(curCls.title) + '》原文</span><div class="spacer"></div>' +
+      '<button class="btn btn-primary" id="btnChnClassicSend" ' + (chnChatBusy ? 'disabled' : '') + '>' + (chnChatBusy ? '教师思考中…' : '发送讨论') + '</button></div>' +
+    '</div>';
+
+    html += '</div>';
+    area.innerHTML = html;
+
+    $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };
+    $('btnChnModeModule').onclick = () => { chnMode = 'module'; renderMain(); };
+    document.querySelectorAll('[data-cls-pick]').forEach(btn => {
+      btn.onclick = async () => {
+        chnActiveNote = null;
+        await postAction({ type: 'chn_select_classical', text_id: btn.getAttribute('data-cls-pick') });
+        await fetchState();
+      };
+    });
+    document.querySelectorAll('[data-cls-term]').forEach(el => {
+      el.onclick = () => {
+        const term = el.getAttribute('data-cls-term');
+        chnActiveNote = { term, meaning: (curCls.notes || {})[term] || '' };
+        renderMain();
+      };
+    });
+    $('btnChnClassicSend').onclick = async () => {
+      const prompt = ($('chnClassicChatInput').value || '').trim();
+      if (!prompt || chnChatBusy) return;
+      chnChatBusy = true; chnChatErr = ''; renderMain();
+      const unitInfo = '正在精读课内文言文《' + curCls.title + '》（' + (curCls.author || '') + '）。原文：' + (curCls.paragraphs || []).join('');
+      const r = await postAction({ type: 'ai_teacher_ask', course: 'chinese', prompt, unit: curCls.id, unit_info: unitInfo });
+      if (!r || !r.ok) { chnChatBusy = false; chnChatErr = (r && r.error) || '提问失败'; renderMain(); return; }
+      const jid = r.job_id;
+      const finish = async (res) => {
+        chnChatBusy = false;
+        if (res && res.status === 'error') chnChatErr = res.error || '模型调用失败';
+        await fetchState();
+      };
+      teacherJobCallbacks.set(jid, finish);
+      const poll = async () => {
+        if (!teacherJobCallbacks.has(jid)) return;
+        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+        if (st && st.ok && st.status && st.status !== 'running') {
+          teacherJobCallbacks.delete(jid);
+          await finish(st);
+        } else setTimeout(poll, 1200);
+      };
+      setTimeout(poll, 1500);
+    };
+    return;
+  }
+
+  // 高考板块与练题模式（C01–C06）
+  const idx = chn.current_index;
+  const ex = chn.current_exercise;
+  const stats = chn.stats || {};
+  html += '<div class="card"><div class="row" style="gap:4px">' +
+    modules.map(m =>
+      '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chn-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+    ).join('') +
+    '<div class="spacer"></div><span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+  '</div></div>';
+
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">本章知识与素养技巧</div>' +
+    '<div class="row"><button class="btn" id="btnChnGenIdxLocal">重置教研基线</button>' +
+    '<button class="btn btn-primary" id="btnChnGenIdxAI">AI 生成本章索引</button></div></div>';
+  ((idx && idx.entries) || []).forEach(e => {
+    html += '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
+      '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
+      '<span>' + esc(e.name) + '</span><div class="spacer"></div>' +
+      '<button class="btn" style="padding:2px 8px;font-size:12px" data-chn-teach="' + esc(e.name) + '">请教师精讲</button></div>';
+  });
+  html += '</div>';
+
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴情境练题</div>' +
+    '<div class="row"><span class="dim">难度</span><input class="input" id="chnDiffInput" type="number" min="0" max="100" value="' + (chn.difficulty_target ?? 55) + '" style="width:68px" />' +
+    '<span class="dim">创新度</span><input class="input" id="chnNovInput" type="number" min="0" max="100" value="' + (chn.novelty_target ?? 45) + '" style="width:68px" />' +
+    '<button class="btn" id="btnChnGenExLocal">出基础核验题</button>' +
+    '<button class="btn btn-primary" id="btnChnGenExAI">AI 出情境题</button></div></div>';
+  if (!ex) {
+    html += '<div class="dim">点击上方按钮开始本模块练习。</div>';
+  } else {
+    html += '<div class="exchange-prompt"><strong>题干</strong>\n' + esc(ex.stem || '') + '</div>' +
+      '<div class="grid-2"><input class="input" id="chnAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的核心答案…" />' +
+      '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx">提交答案</button>' +
+      '<button class="btn" id="btnChnAskEx">带题问教师</button>' +
+      (!ex.disputed ? '<button class="btn btn-err" id="btnChnDispute">标记异议</button>' : '') + '</div></div>' +
+      '<textarea class="textarea" id="chnProcInput" rows="3" placeholder="选填：写下你的审题与文本依据分析，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
+    if (ex.submitted) {
+      html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
+        (ex.is_correct ? '要点命中！' : ('参考答案：' + esc(ex.expected_answer || ''))) + '</div>';
+      if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
+      if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+    }
+  }
+  html += '</div>';
+  area.innerHTML = html;
+
+  $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };
+  $('btnChnModeModule').onclick = () => { chnMode = 'module'; renderMain(); };
+  document.querySelectorAll('[data-chn-mod]').forEach(btn => {
+    btn.onclick = async () => { chnStatusMsg = ''; await postAction({ type: 'chn_select_module', module_id: btn.getAttribute('data-chn-mod') }); await fetchState(); };
+  });
+  $('btnChnGenIdxLocal').onclick = async () => { await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: false }); await fetchState(); };
+  $('btnChnGenIdxAI').onclick = async () => { chnStatusMsg = '正在生成本章索引…'; renderMain(); await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true }); chnStatusMsg = ''; await fetchState(); };
+  document.querySelectorAll('[data-chn-teach]').forEach(btn => {
+    btn.onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 知识点：' + btn.getAttribute('data-chn-teach'));
+  });
+  $('btnChnGenExLocal').onclick = async () => { await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: false, difficulty: Number($('chnDiffInput').value || 55), novelty: Number($('chnNovInput').value || 45) }); await fetchState(); };
+  $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true, difficulty: Number($('chnDiffInput').value || 55), novelty: Number($('chnNovInput').value || 45) }); chnStatusMsg = ''; await fetchState(); };
+  if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => { await postAction({ type: 'chn_submit_exercise', module_id: sel, answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '' }); await fetchState(); };
+  if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + (ex.stem || ''));
+  if ($('btnChnDispute')) $('btnChnDispute').onclick = async () => { await postAction({ type: 'chn_dispute_exercise', module_id: sel }); await fetchState(); };
 }
 
 function renderOverviewView(area) {

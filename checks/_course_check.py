@@ -715,6 +715,15 @@ def main():
             lit_s3 = generate_literature_session("3.1", book={"title": "测试", "genre": "poetry"})
             assert lit_s3.get("genre_scaffold") and lit_s3.get("contrast_prompt")
 
+            # 高考语文模块（C01-C06、课内文言文精读与简易注释、练题）
+            from course import GaokaoChineseStore
+            gc = GaokaoChineseStore(tmp)
+            csnap = gc.snapshot()
+            assert len(csnap["modules"]) == 6 and len(csnap["classical_list"]) >= 5
+            assert csnap["current_classical"]["notes"]
+            cex = gc.generate_exercise("C03", profile=None)
+            assert gc.submit_exercise("C03", answer=cex["expected_answer"])["is_correct"] is True
+
             # 外部题目、对话检索与档案导出（脱敏）检查
             ep = ai_st.add_external_problem(title="导数压轴", content="已知 f(x)=e^x-ax")
             assert ep["title"] == "导数压轴" and len(ai_st.list_external_problems()) == 1
