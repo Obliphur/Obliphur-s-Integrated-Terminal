@@ -7,6 +7,7 @@ from .course_ai import (
     AI_ROLES,
     CourseAIStore,
     DEFAULT_TEACHER_STYLE,
+    make_chat_fn,
 )
 from .course_registry import (
     CourseDescriptor,

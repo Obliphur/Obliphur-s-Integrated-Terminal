@@ -67,6 +67,7 @@ from course import (
     grade_theory_session,
     list_stage_repertoire,
     load_repertoire_exercise,
+    make_chat_fn,
     recommend_books_local,
     recommend_books_with_ai,
 )
@@ -541,6 +542,54 @@ class CoursePage(tk.Frame):
                 self._pending_report_id = None
                 return
 
+    def _dispatch_daily_inspection(self, rep: dict, prompt_text: str, *, course: str, ephemeral_ctx: str = "") -> str:
+        """优先投递给主聊天人设；若未连接 comm，则回退由课程统一授课教师模型生成点评并存档。"""
+        if self.comm is not None and hasattr(self.comm, "send"):
+            try:
+                self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
+                self._pending_report_id = rep["id"]
+                try:
+                    send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
+                except TypeError:
+                    send_err = str(self.comm.send(prompt_text) or "")
+                if not send_err:
+                    self._reply_poll_ticks = 0
+                    self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
+                    return ""
+            except Exception as exc:
+                send_err = str(exc)
+        else:
+            send_err = ""
+
+        # 回退到课程统一授课教师
+        prof = self._ai_profile("teacher")
+        if prof is None:
+            return send_err
+
+        desc = self.registry.get(course)
+        course_label = desc.name if desc else course
+        full_prompt = prompt_text + (f"\n\n【临时原文参考】\n{ephemeral_ctx}" if ephemeral_ctx else "")
+
+        def _run_teacher_inspect():
+            try:
+                res = self.ai_store.ask_teacher(
+                    course=course,
+                    course_label=course_label,
+                    prompt=full_prompt,
+                    fallback_profile=prof,
+                )
+                reply_text = str((res.get("exchange") or {}).get("reply") or "").strip()
+                if reply_text:
+                    self.store.attach_inspection_reply(rep["id"], reply_text, persona="授课教师")
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("update")
+            except Exception:
+                pass
+
+        threading.Thread(target=_run_teacher_inspect, daemon=True, name="OIT-course-inspect").start()
+        return ""
+
     def _poll_inspection_reply(self):
         self._reply_poll_job = None
         if self._destroyed or not self._pending_report_id:
@@ -729,17 +778,7 @@ class CoursePage(tk.Frame):
             rep = self.store.submit_daily_report(persona=persona)
             if rep is None:
                 return {"ok": False, "error": "no_sessions_today"}
-            send_err = ""
-            if self.comm is not None and hasattr(self.comm, "send"):
-                try:
-                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
-                    self._pending_report_id = rep["id"]
-                    send_err = str(self.comm.send(format_inspection_prompt(rep)) or "")
-                    if not send_err:
-                        self._reply_poll_ticks = 0
-                        self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
-                except Exception as exc:
-                    send_err = str(exc)
+            send_err = self._dispatch_daily_inspection(rep, format_inspection_prompt(rep), course="music")
             return {"ok": True, "report": rep, "comm_error": send_err}
 
         # ---- 文学素养接口 ----
@@ -796,7 +835,7 @@ class CoursePage(tk.Frame):
             stage = int(lit_snap.get("stage") or 0)
             pref = str(body.get("preferred_genre") or lit_snap.get("preferred_genre") or "free")
             exclude = list(body.get("exclude_titles") or [])
-            profile = self._ai_profile() if body.get("use_ai", True) else None
+            profile = self._ai_profile("generator") if body.get("use_ai", True) else None
             if profile is None:
                 items = recommend_books_local(shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4)
                 self.store.save_recommendations(items, source="local")
@@ -808,7 +847,8 @@ class CoursePage(tk.Frame):
 
             def _run_rec():
                 items, src = recommend_books_with_ai(
-                    profile, shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4
+                    profile, shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4,
+                    chat_fn=make_chat_fn(profile),
                 )
                 self.store.save_recommendations(items, source=src)
                 with self._lit_jobs_lock:
@@ -893,7 +933,7 @@ class CoursePage(tk.Frame):
                 self._lit_jobs[job_id] = {"status": "running", "kind": "grade"}
 
             def _run_grade():
-                res = grade_literature_with_ai(profile, payload)
+                res = grade_literature_with_ai(profile, payload, chat_fn=make_chat_fn(profile))
                 ses = _commit_lit_result(res)
                 with self._lit_jobs_lock:
                     self._lit_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
@@ -908,7 +948,7 @@ class CoursePage(tk.Frame):
         if atype == "lit_generate_exemplar":
             payload = dict(body.get("payload") or {})
             grade_result = dict(body.get("grade_result") or {})
-            profile = self._ai_profile() if body.get("use_ai", True) else None
+            profile = self._ai_profile("generator") if body.get("use_ai", True) else None
             if profile is None:
                 ex = generate_exemplar_local(payload, grade_result)
                 return {"ok": True, "status": "done", "exemplar": ex, "source": "local"}
@@ -918,7 +958,7 @@ class CoursePage(tk.Frame):
                 self._lit_jobs[job_id] = {"status": "running", "kind": "exemplar"}
 
             def _run_ex():
-                ex, src = generate_exemplar_with_ai(profile, payload, grade_result)
+                ex, src = generate_exemplar_with_ai(profile, payload, grade_result, chat_fn=make_chat_fn(profile))
                 with self._lit_jobs_lock:
                     self._lit_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
                 srv = self._web_server
@@ -954,20 +994,9 @@ class CoursePage(tk.Frame):
                 return {"ok": False, "error": "no_sessions_today"}
             prompt_text = format_literature_inspection_prompt(rep)
             ephemeral_ctx = str(rep.get("ephemeral_context") or "")
-            send_err = ""
-            if self.comm is not None and hasattr(self.comm, "send"):
-                try:
-                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
-                    self._pending_report_id = rep["id"]
-                    try:
-                        send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
-                    except TypeError:
-                        send_err = str(self.comm.send(prompt_text) or "")
-                    if not send_err:
-                        self._reply_poll_ticks = 0
-                        self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
-                except Exception as exc:
-                    send_err = str(exc)
+            send_err = self._dispatch_daily_inspection(
+                rep, prompt_text, course="literature", ephemeral_ctx=ephemeral_ctx
+            )
             return {"ok": True, "report": rep, "comm_error": send_err}
 
         # ---- 英语素养动作 ----
@@ -1095,7 +1124,7 @@ class CoursePage(tk.Frame):
                 self._eng_jobs[job_id] = {"status": "running", "kind": "grade"}
 
             def _run_eng_grade():
-                res = grade_english_writing_with_ai(profile, payload)
+                res = grade_english_writing_with_ai(profile, payload, chat_fn=make_chat_fn(profile))
                 ses = _commit_eng_result(res)
                 with self._eng_jobs_lock:
                     self._eng_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
@@ -1110,7 +1139,7 @@ class CoursePage(tk.Frame):
         if atype == "eng_generate_exemplar":
             payload = dict(body.get("payload") or {})
             grade_result = dict(body.get("grade_result") or {})
-            profile = self._ai_profile() if body.get("use_ai", True) else None
+            profile = self._ai_profile("generator") if body.get("use_ai", True) else None
             if profile is None:
                 ex = generate_english_exemplar_local(payload, grade_result)
                 return {"ok": True, "status": "done", "exemplar": ex, "source": "local"}
@@ -1120,7 +1149,7 @@ class CoursePage(tk.Frame):
                 self._eng_jobs[job_id] = {"status": "running", "kind": "exemplar"}
 
             def _run_eng_ex():
-                ex, src = generate_english_exemplar_with_ai(profile, payload, grade_result)
+                ex, src = generate_english_exemplar_with_ai(profile, payload, grade_result, chat_fn=make_chat_fn(profile))
                 with self._eng_jobs_lock:
                     self._eng_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
                 srv = self._web_server
@@ -1173,20 +1202,9 @@ class CoursePage(tk.Frame):
                 return {"ok": False, "error": "no_sessions_today"}
             prompt_text = format_english_inspection_prompt(rep)
             ephemeral_ctx = str(rep.get("ephemeral_context") or "")
-            send_err = ""
-            if self.comm is not None and hasattr(self.comm, "send"):
-                try:
-                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
-                    self._pending_report_id = rep["id"]
-                    try:
-                        send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
-                    except TypeError:
-                        send_err = str(self.comm.send(prompt_text) or "")
-                    if not send_err:
-                        self._reply_poll_ticks = 0
-                        self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
-                except Exception as exc:
-                    send_err = str(exc)
+            send_err = self._dispatch_daily_inspection(
+                rep, prompt_text, course="english", ephemeral_ctx=ephemeral_ctx
+            )
             return {"ok": True, "report": rep, "comm_error": send_err}
 
         # ---- OEP 可选衍生模块 & 统一 AI 配置 / 授课教师 / 上下文 ----

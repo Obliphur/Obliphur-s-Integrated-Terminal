@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import urllib.error
@@ -13,7 +14,7 @@ from typing import Any
 
 
 DEFAULT_OEP_ROOT = r"E:\OEP"
-DEFAULT_OEP_URL = "http://127.0.0.1:8000"
+DEFAULT_OEP_URL = "http://127.0.0.1:5173"
 
 
 def _default_oep_config() -> dict[str, Any]:
@@ -24,7 +25,34 @@ def _default_oep_config() -> dict[str, Any]:
     }
 
 
-def _http_probe(url: str, timeout: float = 1.5) -> tuple[bool, str]:
+def _discover_candidate_urls(root_path: str, configured_url: str) -> list[str]:
+    urls: list[str] = []
+    if configured_url:
+        urls.append(configured_url.strip().rstrip("/"))
+    # 从 E:\OEP\.local\web-<Port>.log 按修改时间倒序发现最近启动的端口
+    local_dir = os.path.join(root_path, ".local")
+    if os.path.isdir(local_dir):
+        try:
+            logs = []
+            for name in os.listdir(local_dir):
+                m = re.match(r"^web-(\d+)\.log$", name)
+                if m:
+                    full = os.path.join(local_dir, name)
+                    logs.append((os.path.getmtime(full), int(m.group(1))))
+            logs.sort(reverse=True)
+            for _, port in logs[:4]:
+                u = f"http://127.0.0.1:{port}"
+                if u not in urls:
+                    urls.append(u)
+        except Exception:
+            pass
+    for fallback in ("http://127.0.0.1:5173", "http://127.0.0.1:8000"):
+        if fallback not in urls:
+            urls.append(fallback)
+    return urls
+
+
+def _http_probe(url: str, timeout: float = 1.2) -> tuple[bool, str]:
     target = str(url or "").strip().rstrip("/")
     if not target:
         return False, "未配置地址"
@@ -98,12 +126,21 @@ class OEPBridge:
         installed = os.path.isdir(root) and (os.path.isfile(launcher_cmd) or os.path.isfile(start_ps1))
         running = False
         probe_msg = ""
+        active_url = cfg["base_url"]
         if probe and cfg["enabled"]:
-            running, probe_msg = _http_probe(cfg["base_url"])
+            for cand in _discover_candidate_urls(root, cfg["base_url"]):
+                ok, msg = _http_probe(cand)
+                if ok:
+                    running = True
+                    active_url = cand
+                    probe_msg = cand
+                    break
+            if not running:
+                probe_msg = "未检测到运行中的 OEP 服务"
         return {
             "enabled": cfg["enabled"],
             "root_path": root,
-            "base_url": cfg["base_url"],
+            "base_url": active_url,
             "installed": installed,
             "launcher_path": launcher_cmd if os.path.isfile(launcher_cmd) else (start_ps1 if os.path.isfile(start_ps1) else ""),
             "running": running,

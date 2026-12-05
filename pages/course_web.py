@@ -352,6 +352,28 @@ const pianoSampleLoading = new Map();  // midi -> Promise<AudioBuffer|null>
 const activeVoices = new Map();        // midi -> {stop: fn}
 
 const $ = (id) => document.getElementById(id);
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+let teacherDraftPrompt = '';
+function askTeacherWithContext(courseId, draftText) {
+  workspace = null;
+  stopPerfTimers();
+  currentView = 'course';
+  currentTab = 'teacher';
+  teacherDraftPrompt = String(draftText || '').trim();
+  document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'teacher'));
+  renderTopMidi();
+  renderMain();
+  const box = $('teacherPromptInput');
+  if (box && teacherDraftPrompt) {
+    box.value = teacherDraftPrompt;
+    box.focus();
+    teacherDraftPrompt = '';
+  }
+}
 const WHITE_NOTES = [48,50,52,53,55,57,59, 60,62,64,65,67,69,71, 72,74,76,77,79];
 const BLACK_NOTES = [
   {midi:49, afterIdx:0}, {midi:51, afterIdx:1}, {midi:54, afterIdx:3}, {midi:56, afterIdx:4}, {midi:58, afterIdx:5},
@@ -1794,6 +1816,7 @@ function renderPerfWorkspace(area) {
 
   area.innerHTML = `
     <div class="row">
+      <button class="btn" id="btnAskPerfTeacher">问授课教师</button>
       <button class="btn" id="btnExitPerf">← 退出练琴</button>
       <div class="phase-bar">
         ${w.exercises.map((e, i) => `
@@ -1871,6 +1894,12 @@ function renderPerfWorkspace(area) {
     ` : ''}
   `;
 
+  if ($('btnAskPerfTeacher')) {
+    $('btnAskPerfTeacher').onclick = () => {
+      const ex = (workspace && workspace.session && workspace.session.exercises && workspace.session.exercises[workspace.exIdx]) || {};
+      askTeacherWithContext('music', '我在音乐演奏单元 ' + (workspace.unitId || '') + ' 练习「' + (ex.title || '当前曲目') + '」时遇到卡点，请给我练琴拆解建议和轻提示。');
+    };
+  }
   $('btnExitPerf').onclick = () => { stopPerfTimers(); workspace = null; fetchState(); };
   if ($('btnTogglePerfLoop')) $('btnTogglePerfLoop').onclick = () => {
     w.loopPractice = !w.loopPractice;
@@ -2524,6 +2553,7 @@ function renderLitWorkspace(area) {
           <div class="card-title">📖 ${escHtml(s.unit_id)} ${escHtml(s.title)} <span class="pill">${escHtml(s.lens)}</span></div>
           <div class="dim">目标：${escHtml(s.objective)} · 方向：${escHtml(s.genre_label)}（${escHtml(s.genre_focus_hint || '')}）</div>
         </div>
+        <button class="btn" id="btnAskLitTeacher">带题问教师</button>
         <button class="btn" id="btnLitExit">返回</button>
       </div>
       ${(s.weak_reminders || []).length ? `<div class="hint-gray">本次顺带留意短板：${s.weak_reminders.map(escHtml).join('；')}</div>` : ''}
@@ -2572,6 +2602,13 @@ function renderLitWorkspace(area) {
     </div>
   `;
 
+  if ($('btnAskLitTeacher')) {
+    $('btnAskLitTeacher').onclick = () => {
+      const s = workspace.session || {};
+      const exc = (workspace.excerpt || '').slice(0, 260);
+      askTeacherWithContext('literature', '我在文学素养 ' + (s.unit_id || '') + '（' + (s.lens || '') + '）细读下面这段原文时拿不准分析切入点，请先给轻提示：\n' + (exc || '（尚未粘贴原文）'));
+    };
+  }
   $('btnLitExit').onclick = () => { workspace = null; renderMain(); };
   $('wsLitChapter').oninput = () => { w.chapter = $('wsLitChapter').value; };
   $('wsLitExcerpt').oninput = () => {
@@ -3255,13 +3292,14 @@ function renderEngWritingWorkspace(area) {
         <div class="card-title">✍️ ${escHtml(s.unit_title || s.unit)} · ${escHtml(t.title || '')}</div>
         <div class="row">
           ${workspace.revisionCount > 0 ? `<span class="pill pill-accent">修正第 ${workspace.revisionCount} 版</span>` : ''}
+          <button class="btn" id="btnAskEngTeacher">带题问教师</button>
           <button class="btn" id="btnEngWriteBack">返回</button>
         </div>
       </div>
 
       <div style="background:var(--bg-sub);padding:10px 12px;border-radius:8px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
         <div><strong>场景说明：</strong>${escHtml(t.scenario_zh || '')}</div>
-        ${t.source_excerpt ? `<div style="padding:7px 9px;border-left:3px solid var(--accent);background:rgba(103,213,247,0.06);font-size:12.5px">${escHtml(t.source_excerpt)}</div>` : ''}
+        ${t.source_excerpt ? `<div style="padding:7px 9px;border-left:3px solid var(--accent);background:#eff2e9;font-size:12.5px">${escHtml(t.source_excerpt)}</div>` : ''}
         <div><strong>英文任务：</strong>${escHtml(t.prompt_en || '')}</div>
         <div class="row">
           ${(t.required_points || []).map(p => `<span class="pill">要点：${escHtml(p)}</span>`).join('')}
@@ -3352,6 +3390,14 @@ function renderEngWritingWorkspace(area) {
     </div>
   `;
 
+  if ($('btnAskEngTeacher')) {
+    $('btnAskEngTeacher').onclick = () => {
+      const s = workspace.session || {};
+      const t = s.task || {};
+      const draft = (workspace.draft || '').slice(0, 320);
+      askTeacherWithContext('english', '我在英语写作 ' + (s.unit || '') + '（' + (t.title || '') + '）遇到表达卡点，请帮我指出翻译腔并先给修改提示：\n题目：' + (t.prompt_en || '') + '\n我的草稿：' + (draft || '（尚未起草）'));
+    };
+  }
   $('btnEngWriteBack').onclick = () => { workspace = null; renderMain(); };
   $('engDraftBox').oninput = () => {
     workspace.draft = $('engDraftBox').value;
@@ -3658,7 +3704,7 @@ function renderTeacherView(area, scopedCourse) {
     html += '</div>';
   }
   html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
-    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路、卡点或希望教师精讲的知识点…"></textarea>' +
+    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路、卡点或希望教师精讲的知识点…">' + esc(teacherDraftPrompt || '') + '</textarea>' +
     '<div class="row"><span class="hint-gray">按当前「模型配置 → 授课教师」与「教师风格」作答，并写入跨学科统一上下文。</span>' +
     '<div class="spacer"></div><button class="btn btn-primary" id="btnSendTeacher" ' + (teacherBusy ? 'disabled' : '') + '>' +
     (teacherBusy ? '教师思考中…' : '发送提问') + '</button></div></div></div>';
