@@ -401,6 +401,8 @@ class GaokaoChemistryStore:
     def _default_state(self) -> dict[str, Any]:
         return {
             "active_module_id": "H06",
+            "difficulty_target": 25,
+            "novelty_target": 20,
             "index_items": {},      # module_id -> list[item]
             "memorized_ids": [],    # 已背熟的必背条目 id
             "exercises": {},        # module_id -> list[exercise]
@@ -496,6 +498,8 @@ class GaokaoChemistryStore:
             return {
                 "active_module_id": active_id,
                 "active_module": self.get_module(active_id),
+                "difficulty_target": int(self._state.get("difficulty_target", 25)),
+                "novelty_target": int(self._state.get("novelty_target", 20)),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -667,6 +671,14 @@ class GaokaoChemistryStore:
             passed = bool(ref and (ref.lower() in ans.lower() or ans.lower() in ref.lower()))
             feedback = "已与参考答案完成本地比对，请对照下方参考解析逐问核对采分点（配置 AI 模型后可启用逐问过程阅卷）。"
         with self._lock:
+            cur_d = int(self._state.get("difficulty_target", 25))
+            cur_n = int(self._state.get("novelty_target", 20))
+            if passed:
+                self._state["difficulty_target"] = min(95, cur_d + 6)
+                self._state["novelty_target"] = min(90, cur_n + 5)
+            else:
+                self._state["difficulty_target"] = max(15, cur_d - 4)
+                self._state["novelty_target"] = max(10, cur_n - 3)
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     e["user_answer"] = ans

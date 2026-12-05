@@ -4240,8 +4240,7 @@ function renderImmersiveOverlay() {
   let headerRight = '';
   if (isPractice) {
     headerRight =
-      '<span style="font-size:12.5px">难度</span><input class="input" id="imDiffInput" type="number" min="0" max="100" value="' + (sub.difficulty_target ?? 55) + '" style="width:64px" />' +
-      '<span style="font-size:12.5px">创新度</span><input class="input" id="imNovInput" type="number" min="0" max="100" value="' + (sub.novelty_target ?? 45) + '" style="width:64px" />' +
+      '<span class="pill">难度 ' + (sub.difficulty_target ?? 25) + ' · 创新度 ' + (sub.novelty_target ?? 20) + '（AI 自动调节）</span>' +
       '<button class="btn" id="btnImNextLocal">下一题（可验算）</button>' +
       '<button class="btn btn-primary" id="btnImNextAI">AI 生成下一题</button>';
   }
@@ -4335,8 +4334,6 @@ function renderImmersiveOverlay() {
         subject: m.subject,
         module_id: m.moduleId,
         use_ai: false,
-        difficulty: Number(document.getElementById('imDiffInput').value || 55),
-        novelty: Number(document.getElementById('imNovInput').value || 45),
       });
       if (r && r.ok) {
         if (r.oep) state.oep = r.oep;
@@ -4354,8 +4351,6 @@ function renderImmersiveOverlay() {
         subject: m.subject,
         module_id: m.moduleId,
         use_ai: true,
-        difficulty: Number(document.getElementById('imDiffInput').value || 55),
-        novelty: Number(document.getElementById('imNovInput').value || 45),
       });
       m.busy = false;
       if (r && r.ok) {
@@ -4451,8 +4446,7 @@ function renderScienceModuleView(area, subjectKey) {
   // 快速预览当前题目（点击可进入沉浸刷题）
   html += '<div class="card"><div class="card-hdr"><div class="card-title">当前题目预览</div>' +
     '<div class="row">' +
-      '<span class="dim">难度</span><input class="input" id="oepDiffInput" type="number" min="0" max="100" value="' + (sub.difficulty_target ?? 55) + '" style="width:64px" />' +
-      '<span class="dim">创新度</span><input class="input" id="oepNovInput" type="number" min="0" max="100" value="' + (sub.novelty_target ?? 45) + '" style="width:64px" />' +
+      '<span class="pill">难度 ' + (sub.difficulty_target ?? 25) + ' · 创新度 ' + (sub.novelty_target ?? 20) + '（AI 自动调节）</span>' +
       '<button class="btn" id="btnOepGenExLocal">出可验算题</button>' +
       '<button class="btn btn-primary" id="btnOepGenExAI">AI 出题</button>' +
     '</div></div>';
@@ -4473,8 +4467,6 @@ function renderScienceModuleView(area, subjectKey) {
         subject: subjectKey,
         module_id: sel,
         use_ai: false,
-        difficulty: Number(($('oepDiffInput') && $('oepDiffInput').value) || 55),
-        novelty: Number(($('oepNovInput') && $('oepNovInput').value) || 45),
       });
       if (r && r.ok) {
         if (r.oep) state.oep = r.oep;
@@ -4537,8 +4529,6 @@ function renderScienceModuleView(area, subjectKey) {
       subject: subjectKey,
       module_id: sel,
       use_ai: false,
-      difficulty: Number($('oepDiffInput').value || 55),
-      novelty: Number($('oepNovInput').value || 45),
     });
     await fetchState();
   };
@@ -4549,8 +4539,6 @@ function renderScienceModuleView(area, subjectKey) {
       subject: subjectKey,
       module_id: sel,
       use_ai: true,
-      difficulty: Number($('oepDiffInput').value || 55),
-      novelty: Number($('oepNovInput').value || 45),
     });
     oepStatusMsg = '';
     await fetchState();
@@ -4613,9 +4601,8 @@ function renderGaokaoEnglishModuleView(area) {
     '<div><div class="card-title">新高考英语专项训练</div>' +
     '<div class="dim">覆盖阅读七选五、完形、语法填空、应用文（15分）与读后续写（25分），按新高考五档标准阅卷润色。</div></div>' +
     '<div class="row">' +
-      '<button class="btn" id="btnGkeGenBasic">基础题</button>' +
-      '<button class="btn btn-primary" id="btnGkeGenStd">生成真题标准题</button>' +
-      '<button class="btn" id="btnGkeGenHard">高分冲刺题</button>' +
+      '<span class="pill">难度 ' + (gke.difficulty_target ?? 25) + ' · 创新度 ' + (gke.novelty_target ?? 20) + '（AI 自动调节）</span>' +
+      '<button class="btn btn-primary" id="btnGkeGenStd">生成自适应题目</button>' +
     '</div></div>';
 
   if (ex) {
@@ -4744,9 +4731,8 @@ function renderBiologyModuleView(area) {
     '<div><div class="card-title">高考生物情境大题训练（电泳 / 系谱 / 对照柱状 / 光合曲线）</div>' +
     '<div class="dim">配图统一走结构化高保真图表，聚焦实验探究与长句因果链阅卷。</div></div>' +
     '<div class="row">' +
-      '<button class="btn" id="btnBioGenBasic">基础题</button>' +
-      '<button class="btn btn-primary" id="btnBioGenStd">生成标准大题</button>' +
-      '<button class="btn" id="btnBioGenHard">压轴探究题</button>' +
+      '<span class="pill">难度 ' + (bio.difficulty_target ?? 25) + ' · 创新度 ' + (bio.novelty_target ?? 20) + '（AI 自动调节）</span>' +
+      '<button class="btn btn-primary" id="btnBioGenStd">生成自适应大题</button>' +
     '</div></div>';
 
   if (ex) {
@@ -4878,9 +4864,8 @@ function renderChemistryModuleView(area) {
     '<div><div class="card-title">高考化学综合大题训练</div>' +
     '<div class="dim">支持按 2026 新高考标准命制平衡综合大题、有机推断/逆合成大题并逐问阅卷。</div></div>' +
     '<div class="row">' +
-      '<button class="btn" id="btnChemGenBasic">基础题</button>' +
-      '<button class="btn btn-primary" id="btnChemGenStd">生成标准大题</button>' +
-      '<button class="btn" id="btnChemGenHard">压轴综合题</button>' +
+      '<span class="pill">难度 ' + (chem.difficulty_target ?? 25) + ' · 创新度 ' + (chem.novelty_target ?? 20) + '（AI 自动调节）</span>' +
+      '<button class="btn btn-primary" id="btnChemGenStd">生成自适应大题</button>' +
     '</div></div>';
 
   if (ex) {
@@ -5026,8 +5011,7 @@ function renderPhysicsModuleView(area) {
   // 双轴自适应练习与过程评估
   html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴自适应练习（难度 / 创新度）</div>' +
     '<div class="row">' +
-      '<span class="dim">难度</span><input class="input" id="physDiffInput" type="number" min="0" max="100" value="' + (phy.difficulty_target ?? 55) + '" style="width:68px" />' +
-      '<span class="dim">创新度</span><input class="input" id="physNovInput" type="number" min="0" max="100" value="' + (phy.novelty_target ?? 45) + '" style="width:68px" />' +
+      '<span class="pill">难度 ' + (phy.difficulty_target ?? 25) + ' · 创新度 ' + (phy.novelty_target ?? 20) + '（AI 自动调节）</span>' +
       '<button class="btn" id="btnPhysGenExLocal">出可验算模型题</button>' +
       '<button class="btn btn-primary" id="btnPhysGenExAI">AI 出题</button>' +
     '</div></div>';
@@ -5092,8 +5076,6 @@ function renderPhysicsModuleView(area) {
       type: 'phys_generate_exercise',
       module_id: sel,
       use_ai: false,
-      difficulty: Number($('physDiffInput').value || 55),
-      novelty: Number($('physNovInput').value || 45),
     });
     await fetchState();
   };
@@ -5103,8 +5085,6 @@ function renderPhysicsModuleView(area) {
       type: 'phys_generate_exercise',
       module_id: sel,
       use_ai: true,
-      difficulty: Number($('physDiffInput').value || 55),
-      novelty: Number($('physNovInput').value || 45),
     });
     physStatusMsg = '';
     await fetchState();
@@ -5294,8 +5274,7 @@ function renderChineseModuleView(area) {
   html += '</div>';
 
   html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴情境练题</div>' +
-    '<div class="row"><span class="dim">难度</span><input class="input" id="chnDiffInput" type="number" min="0" max="100" value="' + (chn.difficulty_target ?? 55) + '" style="width:68px" />' +
-    '<span class="dim">创新度</span><input class="input" id="chnNovInput" type="number" min="0" max="100" value="' + (chn.novelty_target ?? 45) + '" style="width:68px" />' +
+    '<div class="row"><span class="pill">难度 ' + (chn.difficulty_target ?? 25) + ' · 创新度 ' + (chn.novelty_target ?? 20) + '（AI 自动调节）</span>' +
     '<button class="btn" id="btnChnGenExLocal">出基础核验题</button>' +
     '<button class="btn btn-primary" id="btnChnGenExAI">AI 出情境题</button></div></div>';
   if (!ex) {
@@ -5327,8 +5306,8 @@ function renderChineseModuleView(area) {
   document.querySelectorAll('[data-chn-teach]').forEach(btn => {
     btn.onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 知识点：' + btn.getAttribute('data-chn-teach'));
   });
-  $('btnChnGenExLocal').onclick = async () => { await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: false, difficulty: Number($('chnDiffInput').value || 55), novelty: Number($('chnNovInput').value || 45) }); await fetchState(); };
-  $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true, difficulty: Number($('chnDiffInput').value || 55), novelty: Number($('chnNovInput').value || 45) }); chnStatusMsg = ''; await fetchState(); };
+  $('btnChnGenExLocal').onclick = async () => { await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: false }); await fetchState(); };
+  $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = ''; await fetchState(); };
   if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => { await postAction({ type: 'chn_submit_exercise', module_id: sel, answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '' }); await fetchState(); };
   if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + (ex.stem || ''));
   if ($('btnChnDispute')) $('btnChnDispute').onclick = async () => { await postAction({ type: 'chn_dispute_exercise', module_id: sel }); await fetchState(); };

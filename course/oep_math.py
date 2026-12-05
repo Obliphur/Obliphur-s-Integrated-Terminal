@@ -265,8 +265,8 @@ class OEPMathStore:
             "version": 2,
             "enabled": False,
             "selected_modules": {"oep": "M01", "physics": "P01"},
-            "difficulty_target": 55,
-            "novelty_target": 45,
+            "difficulty_target": 25,
+            "novelty_target": 20,
             "indexes": {},
             "exercises": {},
             "history": [],
@@ -288,8 +288,8 @@ class OEPMathStore:
                         st["selected_modules"][k] = v if v in MODULE_MAP else cfg["default_module"]
                 elif raw.get("selected_module") in MODULE_MAP:
                     st["selected_modules"]["oep"] = str(raw["selected_module"])
-                st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 55))))
-                st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 45))))
+                st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
+                st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
                 if isinstance(raw.get("indexes"), dict):
                     st["indexes"] = copy.deepcopy(raw["indexes"])
                 if isinstance(raw.get("exercises"), dict):
@@ -421,8 +421,8 @@ class OEPMathStore:
         mid = module_id if module_id in MODULE_MAP else "M01"
         subj_label = "高考物理" if mid.startswith("P") else "高考数学"
         with self._lock:
-            diff = self._state["difficulty_target"] if difficulty is None else max(0, min(100, int(difficulty)))
-            nov = self._state["novelty_target"] if novelty is None else max(0, min(100, int(novelty)))
+            diff = int(self._state.get("difficulty_target", 25))
+            nov = int(self._state.get("novelty_target", 20))
 
         ex = None
         if profile:
@@ -514,6 +514,14 @@ class OEPMathStore:
         ex["is_correct"] = is_ok
         ex["process_feedback"] = feedback
         with self._lock:
+            cur_d = int(self._state.get("difficulty_target", 25))
+            cur_n = int(self._state.get("novelty_target", 20))
+            if is_ok:
+                self._state["difficulty_target"] = min(95, cur_d + 6)
+                self._state["novelty_target"] = min(90, cur_n + 5)
+            else:
+                self._state["difficulty_target"] = max(15, cur_d - 4)
+                self._state["novelty_target"] = max(10, cur_n - 3)
             self._state["exercises"][mid] = ex
             self._state["history"].append({
                 "id": ex["id"],

@@ -271,8 +271,8 @@ class GaokaoChineseStore:
             "version": 1,
             "selected_module": "C03",
             "selected_classical": "quanxue",
-            "difficulty_target": 55,
-            "novelty_target": 45,
+            "difficulty_target": 25,
+            "novelty_target": 20,
             "indexes": {},
             "exercises": {},
             "history": [],
@@ -290,8 +290,8 @@ class GaokaoChineseStore:
                 st["selected_module"] = sel if sel in CHINESE_MODULE_MAP else "C03"
                 cls = str(raw.get("selected_classical") or "quanxue")
                 st["selected_classical"] = cls if cls in CLASSICAL_MAP else "quanxue"
-                st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 55))))
-                st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 45))))
+                st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
+                st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
                 if isinstance(raw.get("indexes"), dict):
                     st["indexes"] = copy.deepcopy(raw["indexes"])
                 if isinstance(raw.get("exercises"), dict):
@@ -407,10 +407,8 @@ class GaokaoChineseStore:
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         with self._lock:
-            diff = self._state["difficulty_target"] if difficulty is None else max(0, min(100, int(difficulty)))
-            nov = self._state["novelty_target"] if novelty is None else max(0, min(100, int(novelty)))
-            self._state["difficulty_target"] = diff
-            self._state["novelty_target"] = nov
+            diff = int(self._state.get("difficulty_target", 25))
+            nov = int(self._state.get("novelty_target", 20))
 
         ex = None
         if profile:
@@ -501,6 +499,14 @@ class GaokaoChineseStore:
         ex["is_correct"] = is_ok
         ex["process_feedback"] = feedback
         with self._lock:
+            cur_d = int(self._state.get("difficulty_target", 25))
+            cur_n = int(self._state.get("novelty_target", 20))
+            if is_ok:
+                self._state["difficulty_target"] = min(95, cur_d + 6)
+                self._state["novelty_target"] = min(90, cur_n + 5)
+            else:
+                self._state["difficulty_target"] = max(15, cur_d - 4)
+                self._state["novelty_target"] = max(10, cur_n - 3)
             self._state["exercises"][mid] = ex
             self._state["history"].append({
                 "id": ex["id"],

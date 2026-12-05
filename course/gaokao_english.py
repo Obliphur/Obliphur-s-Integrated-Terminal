@@ -240,6 +240,8 @@ class GaokaoEnglishStore:
     def _default_state(self) -> dict[str, Any]:
         return {
             "active_module_id": "E03",
+            "difficulty_target": 25,
+            "novelty_target": 20,
             "index_items": {},
             "memorized_ids": [],
             "exercises": {},
@@ -334,6 +336,8 @@ class GaokaoEnglishStore:
             return {
                 "active_module_id": active_id,
                 "active_module": self.get_module(active_id),
+                "difficulty_target": int(self._state.get("difficulty_target", 25)),
+                "novelty_target": int(self._state.get("novelty_target", 20)),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -482,6 +486,14 @@ class GaokaoEnglishStore:
             passed = bool(ref and (ref.lower() in ans.lower() or ans.lower() in ref.lower()))
             feedback = "已与参考答案完成本地比对，请对照下方解析/范文核对得分点（配置 AI 模型后可启用新高考五档作文批改与地道润色）。"
         with self._lock:
+            cur_d = int(self._state.get("difficulty_target", 25))
+            cur_n = int(self._state.get("novelty_target", 20))
+            if passed:
+                self._state["difficulty_target"] = min(95, cur_d + 6)
+                self._state["novelty_target"] = min(90, cur_n + 5)
+            else:
+                self._state["difficulty_target"] = max(15, cur_d - 4)
+                self._state["novelty_target"] = max(10, cur_n - 3)
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     e["user_answer"] = ans
