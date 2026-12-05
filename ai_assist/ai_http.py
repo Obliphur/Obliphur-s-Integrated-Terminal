@@ -413,7 +413,7 @@ def _http_error(e, key: str):
     raise AIError("http", f"服务商返回 {e.code}:" + redact(_error_text(payload), key))
 
 
-def _send(profile: dict, body: dict, timeout: float, opener, url: str = None) -> dict:
+def _send(profile: dict, body: dict, timeout: float, opener, url: str = None, max_bytes: int = 2_000_000) -> dict:
     """把请求体 POST 给服务商 (url 默认是聊天接口), 返回解析好的 JSON. 失败抛 AIError."""
     check_profile(profile)
     key = (profile.get("api_key") or "").strip()
@@ -430,7 +430,7 @@ def _send(profile: dict, body: dict, timeout: float, opener, url: str = None) ->
                                  headers=headers, method="POST")
     try:
         with _open_url(req, timeout, opener) as resp:
-            raw = resp.read(2_000_000)
+            raw = resp.read(max_bytes)
     except urllib.error.HTTPError as e:
         _http_error(e, key)
     except (urllib.error.URLError, OSError, TimeoutError) as e:
@@ -875,8 +875,9 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
     if not prompt:
         raise AIError("format", "生图提示词为空")
     protocol = str(profile.get("protocol") or "").lower()
-    if protocol == "cli":
-        raise AIError("config", "生图功能需要配置支持图像的 API 模型（例如 Gemini 图像模型或 OpenAI 兼容图像接口）")
+    if protocol in ("cli", "anthropic"):
+        raise AIError("config", "当前「生图模型（小屋记录）」未配置为生图模型（当前为 "
+                                f"{profile.get('model') or protocol}），请先在「设置 → 模型」中选择 Gemini 图像模型或 gpt-image 模型")
 
     if protocol == "gemini":
         url = endpoint(profile)
@@ -901,7 +902,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
         if img_cfg:
             gen_cfg["imageConfig"] = img_cfg
         body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
-        data = _send(profile, body, timeout, opener, url=url)
+        data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
         for cand in (data.get("candidates") or []):
             content = cand.get("content") or {}
             for part in (content.get("parts") or []):
@@ -1000,7 +1001,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 "quality": quality,
                 "n": 1,
             }
-            data = _send(profile, body, timeout, opener, url=url)
+            data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
     else:
         if base.endswith("/images/generations"):
             url = base
@@ -1023,7 +1024,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             "n": 1,
             "response_format": "b64_json",
         }
-        data = _send(profile, body, timeout, opener, url=url)
+        data = _send(profile, body, timeout, opener, url=url, max_bytes=20_000_000)
 
     items = data.get("data") or []
     if items and isinstance(items[0], dict):
