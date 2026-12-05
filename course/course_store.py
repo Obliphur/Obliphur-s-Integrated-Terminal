@@ -375,6 +375,9 @@ class CourseStore:
                 "before": str(before or "").strip()[:200],
                 "after": str(after or "").strip()[:200],
                 "unit": str(unit or "").strip()[:20],
+                "srs_level": 0,
+                "review_count": 0,
+                "next_review_day": _today_str(),
                 "added_at": now_iso,
                 "updated_at": now_iso,
             }
@@ -382,6 +385,84 @@ class CourseStore:
             ec["expression_bank"] = ec["expression_bank"][:MAX_EXPRESSIONS]
             self._save()
             return copy.deepcopy(entry)
+
+    def due_expressions(self, *, day: str | None = None, limit: int = 3) -> list[dict]:
+        """按间隔复习（SRS）挑选今天到期需要回流复现的地道表达。"""
+        today = _today_str(day)
+        with self._lock:
+            ec = self._eng()
+            due = []
+            for item in ec.get("expression_bank") or []:
+                nxt = str(item.get("next_review_day") or "")
+                if not nxt or nxt <= today:
+                    due.append(copy.deepcopy(item))
+            due.sort(key=lambda x: (int(x.get("srs_level") or 0), str(x.get("next_review_day") or "")))
+            return due[:max(1, int(limit))]
+
+    def mark_expression_reviewed(self, expr_ids: list[str], *, hit: bool = True, day: str | None = None) -> int:
+        """更新表达库条目的 SRS 复习间隔（1 → 3 → 7 → 14 → 30 天）。"""
+        from datetime import timedelta
+        intervals = (1, 3, 7, 14, 30)
+        today_dt = datetime.strptime(_today_str(day), "%Y-%m-%d")
+        id_set = {str(i) for i in (expr_ids or []) if i}
+        if not id_set:
+            return 0
+        updated = 0
+        with self._lock:
+            ec = self._eng()
+            for item in ec.get("expression_bank") or []:
+                if item.get("id") in id_set:
+                    lvl = int(item.get("srs_level") or 0)
+                    lvl = min(len(intervals) - 1, lvl + 1) if hit else 0
+                    item["srs_level"] = lvl
+                    item["review_count"] = int(item.get("review_count") or 0) + 1
+                    item["next_review_day"] = (today_dt + timedelta(days=intervals[lvl])).strftime("%Y-%m-%d")
+                    item["updated_at"] = _now_iso()
+                    updated += 1
+            if updated:
+                self._save()
+        return updated
+
+    # ---- 跨学科思维触发点（Trigger）档案 ----
+
+    def list_triggers(self, course: str | None = None, limit: int = 40) -> list[dict]:
+        with self._lock:
+            items = list(self._state.get("triggers") or [])
+            if course:
+                items = [t for t in items if t.get("course") == course]
+            return copy.deepcopy(items[:limit])
+
+    def add_trigger(self, *, course: str, cue: str, strategy: str, unit: str = "", source: str = "learner") -> dict:
+        c_cue = str(cue or "").strip()[:240]
+        c_strat = str(strategy or "").strip()[:360]
+        if not c_cue or not c_strat:
+            raise ValueError("触发线索与应对策略均不能为空")
+        entry = {
+            "id": f"trg_{uuid.uuid4().hex[:8]}",
+            "course": _norm_course(course),
+            "unit": str(unit or "").strip()[:24],
+            "cue": c_cue,
+            "strategy": c_strat,
+            "source": str(source or "learner")[:24],
+            "created_at": _now_iso(),
+        }
+        with self._lock:
+            lst = self._state.setdefault("triggers", [])
+            lst.insert(0, entry)
+            self._state["triggers"] = lst[:120]
+            self._save()
+            return copy.deepcopy(entry)
+
+    def remove_trigger(self, trigger_id: str) -> bool:
+        tid = str(trigger_id or "")
+        with self._lock:
+            lst = list(self._state.get("triggers") or [])
+            nxt = [t for t in lst if t.get("id") != tid]
+            if len(nxt) == len(lst):
+                return False
+            self._state["triggers"] = nxt
+            self._save()
+            return True
 
     def remove_expression(self, expr_id: str) -> bool:
         eid = str(expr_id or "")

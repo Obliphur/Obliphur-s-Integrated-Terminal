@@ -1312,12 +1312,36 @@ ENG_WRITING_TASKS: dict[str, dict] = {
 }
 
 
-def generate_english_writing_session(unit_id: str, mode: str = "lesson") -> dict:
+_REWRITE_WARMUPS = (
+    {"bad": "I very like this movie because it is very interesting.", "hint": "very 不能修饰动词；interesting 可更具体", "ref": "I really enjoyed this film—its pacing kept me hooked."},
+    {"bad": "Although it rained heavily, but we still went out.", "hint": "although 与 but 不能同时出现", "ref": "Although it poured, we still headed out."},
+    {"bad": "According to my opinion, the price is very expensive.", "hint": "避免 according to my opinion；price 论高低", "ref": "In my view, the price is quite steep."},
+    {"bad": "We discussed about this problem and returned back early.", "hint": "discuss 与 return 均不加冗余介词/副词", "ref": "We discussed the issue and headed back early."},
+    {"bad": "There have many people who want to learn more knowledge.", "hint": "there be 存在句；避免 learn knowledge", "ref": "Many people are eager to deepen their understanding."},
+)
+
+
+def generate_english_writing_session(
+    unit_id: str,
+    mode: str = "lesson",
+    due_expressions: list[dict] | None = None,
+) -> dict:
     uid = str(unit_id or "0.1")
     meta = get_eng_unit_meta(uid)
     stage = int(meta.get("stage", get_eng_stage_for_unit(uid)))
     task = copy.deepcopy(ENG_WRITING_TASKS.get(uid) or ENG_WRITING_TASKS["0.1"])
     min_words = int(meta.get("min_words") or _STAGE_MIN_WORDS.get(stage, 35))
+
+    # 表达库 SRS 回流：把到期地道表达注入本轮目标表达
+    srs_items = [copy.deepcopy(x) for x in (due_expressions or [])[:3] if isinstance(x, dict) and x.get("phrase")]
+    if srs_items:
+        existing = list(task.get("target_expressions") or [])
+        for it in srs_items:
+            if it["phrase"] not in existing:
+                existing.append(it["phrase"])
+        task["target_expressions"] = existing
+
+    warmup = _REWRITE_WARMUPS[stage % len(_REWRITE_WARMUPS)]
     return {
         "course": "english",
         "track": "writing",
@@ -1328,5 +1352,7 @@ def generate_english_writing_session(unit_id: str, mode: str = "lesson") -> dict
         "focus": meta.get("writing_focus") or meta.get("focus") or "",
         "min_words": min_words,
         "task": task,
+        "srs_review_expressions": srs_items,
+        "rewrite_warmup": warmup,
         "stage_exemplar": get_eng_stage_exemplar(stage),
     }

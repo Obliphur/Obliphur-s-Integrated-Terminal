@@ -385,6 +385,22 @@ def grade_performance_take(
     if speed_ratio < 1.0 and grade == "pass":
         weaknesses.append(f"当前速度 {achieved_bpm} BPM（目标 {int(bpm_target)} BPM），可再提速冲刺优秀线")
 
+    # 3.5 演奏表现力分析（力度动态范围 + 连断控制，不影响原有硬门槛，提供高阶演奏反馈）
+    velocities = [int(notes_on[ri].get("vel") or notes_on[ri].get("velocity") or 0) for _, ri in matched_pairs]
+    valid_vels = [v for v in velocities if v > 0]
+    if len(valid_vels) >= 4:
+        vel_span = max(valid_vels) - min(valid_vels)
+        vel_std = statistics.pstdev(valid_vels)
+        dynamics_level = "丰富" if vel_span >= 28 and vel_std >= 8 else ("平稳" if vel_span >= 12 else "单一")
+    else:
+        vel_span = 0
+        dynamics_level = "未采集"
+
+    if dynamics_level == "丰富":
+        highlights.append(f"力度层次清晰（动态跨度 {vel_span}）")
+    elif dynamics_level == "单一" and len(valid_vels) >= 6:
+        weaknesses.append("力度起伏偏平，可尝试做乐句渐强渐弱（cresc./dim.）")
+
     return {
         "score": total_score,
         "grade": grade,
@@ -393,6 +409,10 @@ def grade_performance_take(
             "pitch": round(pitch_score, 1),
             "rhythm": round(rhythm_score, 1),
             "touch": round(touch_score, 1),
+        },
+        "expression": {
+            "dynamics_level": dynamics_level,
+            "velocity_span": vel_span,
         },
         "achieved_bpm": achieved_bpm,
         "speed_ratio": round(speed_ratio, 3),

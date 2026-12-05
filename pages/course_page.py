@@ -482,6 +482,7 @@ class CoursePage(tk.Frame):
             "ai_models": self.ai_store.public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(),
+            "triggers": self.store.list_triggers(),
             "stages": MUSIC_STAGES,
             "units": ALL_UNITS,
             "exams": STAGE_EXAMS,
@@ -1105,7 +1106,8 @@ class CoursePage(tk.Frame):
         if atype == "eng_start_writing":
             unit_id = str(body.get("unit_id") or "0.1")
             mode = str(body.get("mode") or "lesson")
-            sess = generate_english_writing_session(unit_id, mode=mode)
+            due_exprs = self.store.due_expressions(limit=3)
+            sess = generate_english_writing_session(unit_id, mode=mode, due_expressions=due_exprs)
             return {"ok": True, "session": sess}
 
         if atype == "eng_submit_writing":
@@ -1118,6 +1120,16 @@ class CoursePage(tk.Frame):
             profile = self._ai_profile() if body.get("use_ai", True) else None
 
             def _commit_eng_result(graded: dict) -> dict:
+                # 若本次写作中使用了到期 SRS 表达，推进其间隔复习等级
+                draft_lower = str(payload.get("draft") or "").lower()
+                srs_list = payload.get("srs_review_expressions") or []
+                hit_ids = [
+                    str(it.get("id"))
+                    for it in srs_list
+                    if isinstance(it, dict) and it.get("id") and str(it.get("phrase") or "").lower() in draft_lower
+                ]
+                if hit_ids:
+                    self.store.mark_expression_reviewed(hit_ids, hit=True)
                 rev_cnt = max(0, int(payload.get("revision_count") or 0))
                 init_score = payload.get("initial_score")
                 prev_score = payload.get("prev_score")
@@ -1399,5 +1411,21 @@ class CoursePage(tk.Frame):
             if not job:
                 return {"ok": False, "error": "job_not_found"}
             return {"ok": True, **job}
+
+        if atype == "add_trigger":
+            try:
+                item = self.store.add_trigger(
+                    course=str(body.get("course") or self.store.snapshot().get("active_course") or "music"),
+                    cue=str(body.get("cue") or ""),
+                    strategy=str(body.get("strategy") or ""),
+                    unit=str(body.get("unit") or ""),
+                )
+                return {"ok": True, "trigger": item, "triggers": self.store.list_triggers()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "remove_trigger":
+            ok = self.store.remove_trigger(str(body.get("id") or ""))
+            return {"ok": ok, "triggers": self.store.list_triggers()}
 
         return {"ok": False, "error": f"unknown_action:{atype}"}

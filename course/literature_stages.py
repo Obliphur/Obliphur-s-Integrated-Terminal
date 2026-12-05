@@ -689,16 +689,40 @@ def generate_literature_session(
     if g_id not in GENRE_MAP:
         g_id = "free"
 
+    # 分体裁细读脚手架
+    genre_scaffolds = {
+        "fiction": ["叙事视角与可靠度", "人物动作/潜台词与心理反差", "情节节奏与留白转折"],
+        "poetry": ["核心意象与感官通感", "音韵、断行与停顿节奏", "留白张力与情绪转向"],
+        "essay": ["观察切入点与语气克制度", "细节白描如何承载立场", "结构收束与余味"],
+        "nonfiction": ["核心论点与隐含前提", "论据类型与边界条件", "可质疑的反例或替代解释"],
+        "history": ["史料视角与叙述立场", "因果链条与时间切面", "个体细节与宏大结构张力"],
+        "scifi": ["核心设定（Novum）的推演规则", "设定如何制造伦理/人物冲突", "陌生化视角对现实的折射"],
+        "free": ["文本核心主张/冲突", "最关键的 2 处原文证据", "作者技法如何服务表达"],
+    }
+    stage_num = int(spec["stage"])
+    scaffold_steps = list(genre_scaffolds.get(g_id) or genre_scaffolds["free"])
+
     reminders = []
     for wk in (weak_items or [])[:3]:
         p = str(wk.get("prompt") or "").strip()
         if p:
             reminders.append(p)
 
+    # 短板靶向小关卡：若有历史短板，在动笔前提示针对性自检要求
+    weak_gate_prompt = (
+        f"本轮靶向补弱：上次在「{reminders[0]}」扣分，动笔前请先在摘句里标出直接支撑该点的原话。"
+        if reminders else ""
+    )
+    # Stage 3–4 开启跨文本对比阅读提示
+    contrast_prompt = (
+        "高阶跨文本对比：可在本段之外补充另一部作品/另一章节的对照片段，比较两者在视角、节奏或论证技法上的差异。"
+        if stage_num >= 3 else ""
+    )
+
     return {
         "course": "literature",
         "unit_id": spec["id"],
-        "stage": int(spec["stage"]),
+        "stage": stage_num,
         "mode": "exam" if is_exam else "lesson",
         "title": spec["title"],
         "lens": lens,
@@ -706,12 +730,15 @@ def generate_literature_session(
         "genre": g_id,
         "genre_label": genre_label(g_id),
         "genre_focus_hint": GENRE_MAP[g_id]["focus_hint"],
+        "genre_scaffold": scaffold_steps,
+        "weak_gate_prompt": weak_gate_prompt,
+        "contrast_prompt": contrast_prompt,
         "book": copy.deepcopy(book) if book else None,
         "min_review_chars": int(spec.get("min_review_chars") or 80),
-        "requires_contrast": bool(spec.get("requires_contrast", False)),
+        "requires_contrast": bool(spec.get("requires_contrast", False) or stage_num >= 3),
         "questions": questions,
         "review_prompt": spec.get("review_prompt") or "写下你的微短评。",
         "weak_reminders": reminders,
         "skills": list(spec.get("skills") or []),
-        "stage_exemplar": get_stage_exemplar(int(spec["stage"])),
+        "stage_exemplar": get_stage_exemplar(stage_num),
     }

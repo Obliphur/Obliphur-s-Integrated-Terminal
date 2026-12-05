@@ -1862,6 +1862,9 @@ function renderPerfWorkspace(area) {
           ` : ''}
           <label class="dim">速度 ${Math.round(w.bpmRatio*100)}% (${curBpm} BPM)</label>
           <input type="range" min="${w.sessMode==='fun'?50:60}" max="100" step="5" value="${Math.round(w.bpmRatio*100)}" id="bpmSlider"/>
+          <button class="btn" data-slow-step="0.6" title="慢练拆解 60%">60%</button>
+          <button class="btn" data-slow-step="0.8" title="提速巩固 80%">80%</button>
+          <button class="btn" data-slow-step="1.0" title="原速检验 100%">100%</button>
           <button class="btn" id="btnToggleMetro">${w.metronomeOn?'节拍器: 开':'节拍器: 关'}</button>
           <button class="btn ${w.autoPageTurn?'btn-ok':''}" id="btnAutoTurn">${w.autoPageTurn?'📖 自动翻页: 开':'📖 自动翻页: 关'}</button>
           <button class="btn" id="btnResetFollow">↺ 回到开头</button>
@@ -1937,6 +1940,12 @@ function renderPerfWorkspace(area) {
   };
   if ($('btnPrevSeg')) $('btnPrevSeg').onclick = () => startFunPiece(w.pieceId, Math.max(1, (w.startMeasure || 1) - 8), true);
   if ($('btnNextSeg')) $('btnNextSeg').onclick = () => startFunPiece(w.pieceId, (w.startMeasure || 1) + 8, true);
+  document.querySelectorAll('[data-slow-step]').forEach(btn => {
+    btn.onclick = () => {
+      w.bpmRatio = Number(btn.getAttribute('data-slow-step')) || 1.0;
+      renderMain();
+    };
+  });
   $('bpmSlider').oninput = (e) => { w.bpmRatio = parseInt(e.target.value, 10) / 100; renderMain(); };
   $('btnToggleMetro').onclick = () => { w.metronomeOn = !w.metronomeOn; renderMain(); };
   $('btnAutoTurn').onclick = () => { w.autoPageTurn = !w.autoPageTurn; saveAutoPageTurn(w.autoPageTurn); renderMain(); };
@@ -2572,6 +2581,9 @@ function renderLitWorkspace(area) {
         <div>
           <div class="card-title">📖 ${escHtml(s.unit_id)} ${escHtml(s.title)} <span class="pill">${escHtml(s.lens)}</span></div>
           <div class="dim">目标：${escHtml(s.objective)} · 方向：${escHtml(s.genre_label)}（${escHtml(s.genre_focus_hint || '')}）</div>
+      ${(s.genre_scaffold && s.genre_scaffold.length) ? `<div class="row" style="margin-top:4px"><span class="hint-gray">本类体裁观察脚手架：</span>${s.genre_scaffold.map(sc => `<span class="pill">${escHtml(sc)}</span>`).join('')}</div>` : ''}
+      ${s.weak_gate_prompt ? `<div class="err-banner" style="margin-top:6px">${escHtml(s.weak_gate_prompt)}</div>` : ''}
+      ${s.contrast_prompt ? `<div class="ok-banner" style="margin-top:6px">${escHtml(s.contrast_prompt)}</div>` : ''}
         </div>
         <button class="btn" id="btnAskLitTeacher">带题问教师</button>
         <button class="btn" id="btnLitExit">返回</button>
@@ -3321,6 +3333,8 @@ function renderEngWritingWorkspace(area) {
         <div><strong>场景说明：</strong>${escHtml(t.scenario_zh || '')}</div>
         ${t.source_excerpt ? `<div style="padding:7px 9px;border-left:3px solid var(--accent);background:#eff2e9;font-size:12.5px">${escHtml(t.source_excerpt)}</div>` : ''}
         <div><strong>英文任务：</strong>${escHtml(t.prompt_en || '')}</div>
+        ${(s.srs_review_expressions && s.srs_review_expressions.length) ? `<div class="ok-banner" style="margin-top:4px">🔁 表达库到期回流（用到自动升级复习间隔）：${s.srs_review_expressions.map(x => `<strong>${escHtml(x.phrase)}</strong>`).join(' · ')}</div>` : ''}
+        ${s.rewrite_warmup ? `<details class="lit-details" style="margin-top:4px"><summary>✍️ 写作前热身：去翻译腔一句改写</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:4px"><div style="color:var(--err)">原句（Chinglish）：${escHtml(s.rewrite_warmup.bad)}</div><div class="hint-gray">提示：${escHtml(s.rewrite_warmup.hint)}</div><div style="color:var(--ok)">参考改写：${escHtml(s.rewrite_warmup.ref)}</div></div></details>` : ''}
         <div class="row">
           ${(t.required_points || []).map(p => `<span class="pill">要点：${escHtml(p)}</span>`).join('')}
         </div>
@@ -3709,6 +3723,26 @@ function renderTeacherView(area, scopedCourse) {
       '<button class="btn" id="btnAddLiveMem">添加记忆</button></div></div>' +
     '</div></details>';
 
+  // 跨学科思维触发点（Trigger）档案
+  const allTrgs = (state && state.triggers) || [];
+  const shownTrgs = scopedCourse ? allTrgs.filter(t => t.course === scopedCourse) : allTrgs;
+  html += '<details class="card lit-details">' +
+    '<summary>思维触发点档案（Trigger · ' + shownTrgs.length + ' 条）</summary>' +
+    '<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">' +
+      '<div class="dim">记录「看到什么线索 → 立刻想到什么策略」，把刷题经验沉淀成可复用的条件反射。</div>' +
+      (shownTrgs.length ? shownTrgs.slice(0, 12).map(t =>
+        '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
+        '<span class="badge">' + esc(_courseLabelById(t.course)) + '</span>' +
+        '<div><strong>线索：</strong>' + esc(t.cue) + ' <span class="dim">→ <strong>策略：</strong>' + esc(t.strategy) + '</span></div>' +
+        '<div class="spacer"></div><button class="btn" data-del-trg="' + esc(t.id) + '">移除</button></div>'
+      ).join('') : '<div class="hint-gray">暂无 Trigger 记录。</div>') +
+      '<div class="grid-2" style="margin-top:4px">' +
+        '<input class="input" id="newTrgCue" placeholder="触发线索（如：看到导数含参且端点异号…）" />' +
+        '<input class="input" id="newTrgStrategy" placeholder="应对策略（如：先查定义域再分离参数…）" />' +
+      '</div>' +
+      '<div class="row"><div class="spacer"></div><button class="btn" id="btnAddTrigger">记录 Trigger</button></div>' +
+    '</div></details>';
+
   // 对话记录区
   html += '<div class="card"><div class="card-hdr"><div class="card-title">' +
     (scopedCourse ? ('本学科对话 · ' + esc(_courseLabelById(scopedCourse))) : '全部学科对话记录') +
@@ -3772,6 +3806,21 @@ function renderTeacherView(area, scopedCourse) {
   document.querySelectorAll('[data-del-mem]').forEach(btn => {
     btn.onclick = async () => {
       const r = await postAction({ type: 'ai_edit_live_memory', memory_id: Number(btn.getAttribute('data-del-mem')), active: false });
+      if (r && r.ok) await fetchState();
+    };
+  });
+  if ($('btnAddTrigger')) {
+    $('btnAddTrigger').onclick = async () => {
+      const cue = ($('newTrgCue').value || '').trim();
+      const strategy = ($('newTrgStrategy').value || '').trim();
+      if (!cue || !strategy) return;
+      const r = await postAction({ type: 'add_trigger', course: activeCourse, cue, strategy });
+      if (r && r.ok) await fetchState();
+    };
+  }
+  document.querySelectorAll('[data-del-trg]').forEach(btn => {
+    btn.onclick = async () => {
+      const r = await postAction({ type: 'remove_trigger', id: btn.getAttribute('data-del-trg') });
       if (r && r.ok) await fetchState();
     };
   });

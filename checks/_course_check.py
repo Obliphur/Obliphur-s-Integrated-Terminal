@@ -675,8 +675,23 @@ def main():
 
             bridge = OEPBridge(tmp)
             assert bridge.is_enabled() is False
-            ost = bridge.configure(enabled=True, root_path=r"E:\OEP", base_url="http://127.0.0.1:8000")
+            ost = bridge.configure(enabled=True, root_path=r"E:\OEP", base_url="http://127.0.0.1:5173")
             assert ost["enabled"] is True
+
+            # 跨学科 Trigger 档案 + 英语表达库 SRS 回流 + 文学分体裁脚手架检查
+            trg = store.add_trigger(course="music", cue="看到降号调号", strategy="先确认主音再定位半音阶")
+            assert trg["cue"] == "看到降号调号" and len(store.list_triggers("music")) == 1
+            assert store.remove_trigger(trg["id"]) is True
+
+            ex_item = store.add_expression("keep me hooked", note="让我着迷")
+            due_ex = store.due_expressions(limit=3)
+            assert any(e["id"] == ex_item["id"] for e in due_ex)
+            assert store.mark_expression_reviewed([ex_item["id"]], hit=True) == 1
+            eng_ws = generate_english_writing_session("0.1", due_expressions=due_ex)
+            assert eng_ws.get("rewrite_warmup") and eng_ws.get("srs_review_expressions")
+
+            lit_s3 = generate_literature_session("3.1", book={"title": "测试", "genre": "poetry"})
+            assert lit_s3.get("genre_scaffold") and lit_s3.get("contrast_prompt")
 
             page.hide()
             page.destroy()
