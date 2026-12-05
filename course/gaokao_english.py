@@ -242,6 +242,7 @@ class GaokaoEnglishStore:
             "active_module_id": "E03",
             "difficulty_target": 25,
             "novelty_target": 20,
+            "basic_mode": False,
             "index_items": {},
             "memorized_ids": [],
             "exercises": {},
@@ -298,6 +299,12 @@ class GaokaoEnglishStore:
             self._save()
             return mod
 
+    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self._state["basic_mode"] = bool(enabled)
+            self._save()
+        return self.snapshot()
+
     def toggle_memorized(self, item_id: str) -> dict[str, Any]:
         with self._lock:
             iid = str(item_id or "").strip()
@@ -338,6 +345,7 @@ class GaokaoEnglishStore:
                 "active_module": self.get_module(active_id),
                 "difficulty_target": int(self._state.get("difficulty_target", 25)),
                 "novelty_target": int(self._state.get("novelty_target", 20)),
+                "basic_mode": bool(self._state.get("basic_mode", False)),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -397,7 +405,14 @@ class GaokaoEnglishStore:
     def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "") -> dict[str, Any]:
         mod = self.get_module(module_id)
         mid = mod["id"]
-        diff_label = {"basic": "基础巩固", "standard": "新高考真题标准", "challenge": "高分冲刺"}.get(difficulty, "新高考真题标准")
+        with self._lock:
+            basic_mode = bool(self._state.get("basic_mode", False))
+            eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
+            eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+        diff_label = "基础模式（紧扣高频基础表达与规则，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
+        if basic_mode:
+            checklist = "；".join(mod.get("must_memorize") or [])
+            focus = (focus + "\n" if focus else "") + f"【基础模式强制约束】本题着重巩固本模块必背高频表达与核心语法规则，词汇难度平实：{checklist}"
         prompt = (
             f"请为新高考英语模块 {mid}《{mod['name']}》命制 1 道「{diff_label}」专项题。\n"
             f"【考查范围】{mod['scope']}\n"
@@ -486,14 +501,15 @@ class GaokaoEnglishStore:
             passed = bool(ref and (ref.lower() in ans.lower() or ans.lower() in ref.lower()))
             feedback = "已与参考答案完成本地比对，请对照下方解析/范文核对得分点（配置 AI 模型后可启用新高考五档作文批改与地道润色）。"
         with self._lock:
-            cur_d = int(self._state.get("difficulty_target", 25))
-            cur_n = int(self._state.get("novelty_target", 20))
-            if passed:
-                self._state["difficulty_target"] = min(95, cur_d + 6)
-                self._state["novelty_target"] = min(90, cur_n + 5)
-            else:
-                self._state["difficulty_target"] = max(15, cur_d - 4)
-                self._state["novelty_target"] = max(10, cur_n - 3)
+            if not self._state.get("basic_mode", False):
+                cur_d = int(self._state.get("difficulty_target", 25))
+                cur_n = int(self._state.get("novelty_target", 20))
+                if passed:
+                    self._state["difficulty_target"] = min(95, cur_d + 6)
+                    self._state["novelty_target"] = min(90, cur_n + 5)
+                else:
+                    self._state["difficulty_target"] = max(15, cur_d - 4)
+                    self._state["novelty_target"] = max(10, cur_n - 3)
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     e["user_answer"] = ans

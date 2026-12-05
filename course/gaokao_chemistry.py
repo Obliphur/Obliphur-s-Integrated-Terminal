@@ -403,6 +403,7 @@ class GaokaoChemistryStore:
             "active_module_id": "H06",
             "difficulty_target": 25,
             "novelty_target": 20,
+            "basic_mode": False,
             "index_items": {},      # module_id -> list[item]
             "memorized_ids": [],    # 已背熟的必背条目 id
             "exercises": {},        # module_id -> list[exercise]
@@ -460,6 +461,12 @@ class GaokaoChemistryStore:
             self._save()
             return mod
 
+    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self._state["basic_mode"] = bool(enabled)
+            self._save()
+        return self.snapshot()
+
     def toggle_memorized(self, item_id: str) -> dict[str, Any]:
         with self._lock:
             iid = str(item_id or "").strip()
@@ -500,6 +507,7 @@ class GaokaoChemistryStore:
                 "active_module": self.get_module(active_id),
                 "difficulty_target": int(self._state.get("difficulty_target", 25)),
                 "novelty_target": int(self._state.get("novelty_target", 20)),
+                "basic_mode": bool(self._state.get("basic_mode", False)),
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
@@ -568,7 +576,14 @@ class GaokaoChemistryStore:
     def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "") -> dict[str, Any]:
         mod = self.get_module(module_id)
         mid = mod["id"]
-        diff_label = {"basic": "基础巩固", "standard": "高考真题标准大题", "challenge": "新高考压轴综合大题"}.get(difficulty, "高考真题标准大题")
+        with self._lock:
+            basic_mode = bool(self._state.get("basic_mode", False))
+            eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
+            eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+        diff_label = "基础模式（紧扣必背基础清单，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
+        if basic_mode:
+            checklist = "；".join(mod.get("must_memorize") or [])
+            focus = (focus + "\n" if focus else "") + f"【基础模式强制约束】本题只考查本模块必背基础清单中的核心规律与直接应用，禁止偏难怪或复杂综合压轴：{checklist}"
         extra_req = ""
         if mid == "H06":
             extra_req = (
@@ -671,14 +686,15 @@ class GaokaoChemistryStore:
             passed = bool(ref and (ref.lower() in ans.lower() or ans.lower() in ref.lower()))
             feedback = "已与参考答案完成本地比对，请对照下方参考解析逐问核对采分点（配置 AI 模型后可启用逐问过程阅卷）。"
         with self._lock:
-            cur_d = int(self._state.get("difficulty_target", 25))
-            cur_n = int(self._state.get("novelty_target", 20))
-            if passed:
-                self._state["difficulty_target"] = min(95, cur_d + 6)
-                self._state["novelty_target"] = min(90, cur_n + 5)
-            else:
-                self._state["difficulty_target"] = max(15, cur_d - 4)
-                self._state["novelty_target"] = max(10, cur_n - 3)
+            if not self._state.get("basic_mode", False):
+                cur_d = int(self._state.get("difficulty_target", 25))
+                cur_n = int(self._state.get("novelty_target", 20))
+                if passed:
+                    self._state["difficulty_target"] = min(95, cur_d + 6)
+                    self._state["novelty_target"] = min(90, cur_n + 5)
+                else:
+                    self._state["difficulty_target"] = max(15, cur_d - 4)
+                    self._state["novelty_target"] = max(10, cur_n - 3)
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     e["user_answer"] = ans

@@ -1619,6 +1619,23 @@ class CoursePage(tk.Frame):
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
+        if atype == "set_basic_mode":
+            subj = str(body.get("subject") or "").strip().lower()
+            en = bool(body.get("enabled", False))
+            if subj == "oep":
+                return {"ok": True, "oep": self.oep_math.set_basic_mode(en)}
+            if subj == "physics":
+                return {"ok": True, "physics": self.gaokao_physics.set_basic_mode(en)}
+            if subj == "chinese":
+                return {"ok": True, "chinese": self.gaokao_chinese.set_basic_mode(en)}
+            if subj == "chemistry":
+                return {"ok": True, "chemistry": self.gaokao_chemistry.set_basic_mode(en)}
+            if subj == "biology":
+                return {"ok": True, "biology": self.gaokao_biology.set_basic_mode(en)}
+            if subj == "gaokao_english":
+                return {"ok": True, "gaokao_english": self.gaokao_english.set_basic_mode(en)}
+            return {"ok": False, "error": f"不支持的学科：{subj}"}
+
         if atype == "ai_save_profile":
             try:
                 cfg = self.ai_store.save_profile(

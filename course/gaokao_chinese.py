@@ -273,6 +273,7 @@ class GaokaoChineseStore:
             "selected_classical": "quanxue",
             "difficulty_target": 25,
             "novelty_target": 20,
+            "basic_mode": False,
             "indexes": {},
             "exercises": {},
             "history": [],
@@ -292,6 +293,7 @@ class GaokaoChineseStore:
                 st["selected_classical"] = cls if cls in CLASSICAL_MAP else "quanxue"
                 st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
                 st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
+                st["basic_mode"] = bool(raw.get("basic_mode", False))
                 if isinstance(raw.get("indexes"), dict):
                     st["indexes"] = copy.deepcopy(raw["indexes"])
                 if isinstance(raw.get("exercises"), dict):
@@ -343,6 +345,7 @@ class GaokaoChineseStore:
                 "selected_classical": cls,
                 "difficulty_target": self._state["difficulty_target"],
                 "novelty_target": self._state["novelty_target"],
+                "basic_mode": bool(self._state.get("basic_mode", False)),
                 "modules": [
                     {"id": m["id"], "name": m["name"], "scope": m["scope"], "prerequisites": m["prerequisites"]}
                     for m in GAOKAO_CHINESE_MODULES
@@ -404,11 +407,18 @@ class GaokaoChineseStore:
             self._save()
         return copy.deepcopy(idx_obj)
 
+    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self._state["basic_mode"] = bool(enabled)
+            self._save()
+        return self.snapshot()
+
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         with self._lock:
-            diff = int(self._state.get("difficulty_target", 25))
-            nov = int(self._state.get("novelty_target", 20))
+            basic_mode = bool(self._state.get("basic_mode", False))
+            diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
+            nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
 
         ex = None
         if profile:
@@ -499,14 +509,15 @@ class GaokaoChineseStore:
         ex["is_correct"] = is_ok
         ex["process_feedback"] = feedback
         with self._lock:
-            cur_d = int(self._state.get("difficulty_target", 25))
-            cur_n = int(self._state.get("novelty_target", 20))
-            if is_ok:
-                self._state["difficulty_target"] = min(95, cur_d + 6)
-                self._state["novelty_target"] = min(90, cur_n + 5)
-            else:
-                self._state["difficulty_target"] = max(15, cur_d - 4)
-                self._state["novelty_target"] = max(10, cur_n - 3)
+            if not self._state.get("basic_mode", False):
+                cur_d = int(self._state.get("difficulty_target", 25))
+                cur_n = int(self._state.get("novelty_target", 20))
+                if is_ok:
+                    self._state["difficulty_target"] = min(95, cur_d + 6)
+                    self._state["novelty_target"] = min(90, cur_n + 5)
+                else:
+                    self._state["difficulty_target"] = max(15, cur_d - 4)
+                    self._state["novelty_target"] = max(10, cur_n - 3)
             self._state["exercises"][mid] = ex
             self._state["history"].append({
                 "id": ex["id"],
