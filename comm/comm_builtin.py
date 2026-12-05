@@ -1669,6 +1669,7 @@ CHARLOTTE_FILES = (CHARLOTTE_PROFILE, CHARLOTTE_PERSONA, CHARLOTTE_BACKGROUND, C
 # 用于让老用户未手动修改过的旧版本自动升级到最新内置版本（避免跨版本升级后误报“与默认人设不同”）。
 CLAUDIA_LEGACY_CRCS = {
     DEFAULT_PERSONA: (
+        "a8f24c25",
         "b8b1d29f", "8bd4d4f4", "6ef89cdd", "c7b06288", "473ac3ff", "f2b41000", "98ede555",
         "96791c72", "9f73886f", "15c4af7a", "cd3c20d5", "c4bd6bfb", "c40fa8d9", "b11a9742",
         "e17701d4", "d63e8973", "99835977", "16e5436c", "6314da6a", "fc15d985", "e44d8a3a",

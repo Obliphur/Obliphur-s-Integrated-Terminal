@@ -141,6 +141,7 @@ object BuiltinPersonas {
     val CHARLOTTE_FILES = listOf(CHARLOTTE_PROFILE, CHARLOTTE, CHARLOTTE_BACKGROUND, CHARLOTTE_ROUTINE, CHARLOTTE_EXAMPLE)
     val CLAUDIA_LEGACY_CRCS: Map<String, Set<String>> = mapOf(
         DEFAULT to setOf(
+            "a8f24c25",
             "b8b1d29f", "8bd4d4f4", "6ef89cdd", "c7b06288", "473ac3ff", "f2b41000", "98ede555",
             "96791c72", "9f73886f", "15c4af7a", "cd3c20d5", "c4bd6bfb", "c40fa8d9", "b11a9742",
             "e17701d4", "d63e8973", "99835977", "16e5436c", "6314da6a", "fc15d985", "e44d8a3a",
