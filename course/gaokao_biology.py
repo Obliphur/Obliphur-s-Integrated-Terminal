@@ -330,6 +330,15 @@ class GaokaoBiologyStore:
             self._save()
         return self.snapshot()
 
+    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            mid = self.get_module(module_id or self._state.get("active_module") or "B01")["id"]
+            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
+            self._state["difficulty_target"] = d
+            self._state["novelty_target"] = n
+            self._save()
+        return self.snapshot()
+
     def toggle_memorized(self, item_id: str) -> dict[str, Any]:
         with self._lock:
             iid = str(item_id or "").strip()

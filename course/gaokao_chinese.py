@@ -410,6 +410,15 @@ class GaokaoChineseStore:
             self._save()
         return self.snapshot()
 
+    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            mid = module_id if (module_id in CHINESE_MODULE_MAP) else (self._state.get("selected_module") or "C03")
+            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
+            self._state["difficulty_target"] = d
+            self._state["novelty_target"] = n
+            self._save()
+        return self.snapshot()
+
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         if not profile:

@@ -224,7 +224,7 @@ class CoursePage(tk.Frame):
         bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_")
         is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
         t0 = time.monotonic()
-        if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_course_enabled", "add_trigger", "remove_trigger"):
+        if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_module_targets", "set_course_enabled", "add_trigger", "remove_trigger"):
             res = self._handle_web_action(body)
         else:
             res = self._call_on_ui(lambda: self._handle_web_action(body), timeout=15.0)
@@ -1724,6 +1724,27 @@ class CoursePage(tk.Frame):
                 return {"ok": True, "biology": self.gaokao_biology.set_basic_mode(en)}
             if subj == "gaokao_english":
                 return {"ok": True, "gaokao_english": self.gaokao_english.set_basic_mode(en)}
+            return {"ok": False, "error": f"不支持的学科：{subj}"}
+
+        if atype == "set_module_targets":
+            subj = str(body.get("subject") or "").strip().lower()
+            mid = body.get("module_id")
+            diff = body.get("difficulty")
+            nov = body.get("novelty")
+            diff_val = int(diff) if diff is not None and str(diff).strip() != "" else None
+            nov_val = int(nov) if nov is not None and str(nov).strip() != "" else None
+            if subj == "oep":
+                return {"ok": True, "oep": self.oep_math.set_targets(difficulty=diff_val, novelty=nov_val, subject="oep", module_id=mid)}
+            if subj == "physics":
+                return {"ok": True, "physics": self.gaokao_physics.set_targets(difficulty=diff_val, novelty=nov_val, module_id=mid)}
+            if subj == "chinese":
+                return {"ok": True, "chinese": self.gaokao_chinese.set_targets(difficulty=diff_val, novelty=nov_val, module_id=mid)}
+            if subj == "chemistry":
+                return {"ok": True, "chemistry": self.gaokao_chemistry.set_targets(difficulty=diff_val, novelty=nov_val, module_id=mid)}
+            if subj == "biology":
+                return {"ok": True, "biology": self.gaokao_biology.set_targets(difficulty=diff_val, novelty=nov_val, module_id=mid)}
+            if subj == "gaokao_english":
+                return {"ok": True, "gaokao_english": self.gaokao_english.set_targets(difficulty=diff_val, novelty=nov_val, module_id=mid)}
             return {"ok": False, "error": f"不支持的学科：{subj}"}
 
         if atype == "ai_save_profile":

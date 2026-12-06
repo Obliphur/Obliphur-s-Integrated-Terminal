@@ -773,6 +773,12 @@ def main():
                 assert ex_gke["source"] == "ai"
                 sub_gke = gke.submit_attempt(ai_st, "E03", ex_gke["id"], ex_gke["answer"])
                 assert sub_gke["status"] in ("passed", "evaluated")
+
+                # 六科手动调整难度与创新度目标（分模块独立落盘）
+                for st_obj, mid in ((om, "M09"), (gp, "P01"), (gc, "C03"), (gch, "H06"), (gbio, "B04"), (gke, "E03")):
+                    snap_t = st_obj.set_targets(difficulty=75, novelty=65, module_id=mid)
+                    mt_entry = snap_t["module_targets"][mid]
+                    assert mt_entry["difficulty_target"] == 75 and mt_entry["novelty_target"] == 65, (mid, mt_entry)
             finally:
                 (
                     _om_mod.call_model_text, _gp_mod.call_model_text, _gc_mod.call_model_text,

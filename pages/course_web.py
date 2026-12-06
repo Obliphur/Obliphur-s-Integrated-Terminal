@@ -4940,16 +4940,53 @@ function _basicModeCtrlHtml(subjKey, obj, modId) {
   const baseN = (mt && mt.novelty_target != null) ? mt.novelty_target : ((obj && obj.novelty_target) ?? 20);
   const d = on ? Math.min(35, baseD) : baseD;
   const n = on ? Math.min(25, baseN) : baseN;
+  const maxD = on ? 35 : 100;
+  const maxN = on ? 25 : 100;
   return '<label class="row" style="gap:4px;cursor:pointer;font-size:12.5px" title="开启后难度上限 35、创新度上限 25，着重巩固必背基础清单；关闭后恢复原有进度">' +
     '<input type="checkbox" data-basic-mode-subj="' + esc(subjKey) + '" ' + (on ? 'checked' : '') + ' />' +
     '<span>基础模式</span></label>' +
-    '<span class="pill">难度 ' + d + ' · 创新度 ' + n + (on ? '（基础上限）' : '（本模块独立调节）') + '</span>';
+    '<span class="pill" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">难度' +
+        '<input type="range" min="0" max="' + maxD + '" step="5" value="' + d + '" style="width:72px" ' +
+          'data-target-axis="difficulty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
+        '<span data-target-val="difficulty" style="min-width:22px;text-align:right">' + d + '</span>' +
+      '</label>' +
+      '<span style="opacity:.45">·</span>' +
+      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">创新度' +
+        '<input type="range" min="0" max="' + maxN + '" step="5" value="' + n + '" style="width:72px" ' +
+          'data-target-axis="novelty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
+        '<span data-target-val="novelty" style="min-width:22px;text-align:right">' + n + '</span>' +
+      '</label>' +
+      (on ? '<span style="font-size:11px;opacity:.75">（基础上限）</span>' : '') +
+    '</span>';
 }
 function _bindBasicModeToggles(rootEl) {
-  (rootEl || document).querySelectorAll('[data-basic-mode-subj]').forEach(chk => {
+  const root = rootEl || document;
+  root.querySelectorAll('[data-basic-mode-subj]').forEach(chk => {
     chk.addEventListener('change', async () => {
       const subj = chk.getAttribute('data-basic-mode-subj');
       const r = await postAction({ type: 'set_basic_mode', subject: subj, enabled: !!chk.checked });
+      if (r && r.ok) {
+        if (r[subj]) state[subj] = r[subj];
+        if (immersiveMode) renderImmersiveOverlay();
+        else renderMain();
+      }
+    });
+  });
+  root.querySelectorAll('[data-target-axis]').forEach(inp => {
+    const valSpan = inp.parentElement && inp.parentElement.querySelector('[data-target-val]');
+    inp.addEventListener('input', () => {
+      if (valSpan) valSpan.textContent = inp.value;
+    });
+    inp.addEventListener('change', async () => {
+      const subj = inp.getAttribute('data-target-subj');
+      const mid = inp.getAttribute('data-target-mod') || '';
+      const axis = inp.getAttribute('data-target-axis');
+      const val = parseInt(inp.value, 10);
+      if (Number.isNaN(val)) return;
+      const payload = { type: 'set_module_targets', subject: subj, module_id: mid };
+      payload[axis] = val;
+      const r = await postAction(payload);
       if (r && r.ok) {
         if (r[subj]) state[subj] = r[subj];
         if (immersiveMode) renderImmersiveOverlay();
