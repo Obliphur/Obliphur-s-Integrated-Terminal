@@ -467,7 +467,13 @@ function _prettyTex(tex) {
 
 function renderSimpleMd(text) {
   let s = esc(text || '');
-  s = s.replace(/```([\s\S]*?)```/g, (_, code) => '<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>');
+  // 先保护 fenced 代码块，避免内部符号被公式/行内代码/加粗/列表二次替换
+  const codeBlocks = [];
+  s = s.replace(/```([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push('<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>');
+    return '@@CODEBLOCK_' + idx + '@@';
+  });
   // 同时支持 $$...$$、\[...\]、$...$、\(...\)
   s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
   s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
@@ -479,6 +485,7 @@ function renderSimpleMd(text) {
   s = s.replace(/^##\s+(.+)$/gm, '<div style="font-weight:750;font-size:1.05em;margin:8px 0 3px">$1</div>');
   s = s.replace(/^[-*]\s+(.+)$/gm, '<div style="padding-left:12px">• $1</div>');
   s = s.replace(/\n/g, '<br/>');
+  s = s.replace(/@@CODEBLOCK_(\d+)@@/g, (_, i) => codeBlocks[Number(i)] || '');
   return s;
 }
 function askTeacherWithContext(courseId, contextNote) {
@@ -691,6 +698,9 @@ async function postAction(payload) {
   });
   return await res.json();
 }
+function sendAction(type, payload) {
+  return postAction(Object.assign({ type }, payload || {}));
+}
 async function fetchState() {
   try {
     const res = await fetch('/api/state?token=' + encodeURIComponent(TOKEN));
@@ -767,8 +777,9 @@ function renderTopMidi() {
   if ($('activeCourseTitle') && activeDesc) {
     $('activeCourseTitle').textContent = activeDesc.name;
   }
+  const GAOKAO_SUBJS = ['oep', 'physics', 'chinese', 'chemistry', 'biology', 'gaokao_english'];
   if ($('navTabs')) {
-    $('navTabs').style.display = (ac === 'oep' || ac === 'physics' || ac === 'chinese') ? 'none' : 'flex';
+    $('navTabs').style.display = GAOKAO_SUBJS.includes(ac) ? 'none' : 'flex';
   }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-course') === ac);
@@ -777,20 +788,18 @@ function renderTopMidi() {
   if ($('litBookBar')) $('litBookBar').style.display = (currentView === 'course' && ac === 'literature') ? 'flex' : 'none';
   if ($('engStatusBar')) $('engStatusBar').style.display = (currentView === 'course' && ac === 'english') ? 'flex' : 'none';
 
-  if (ac === 'oep' || ac === 'physics') {
+  const gaokaoMeta = {
+    oep: ['高考数学', 'M01'],
+    physics: ['高考物理', 'P03'],
+    chinese: ['高考语文', 'C03'],
+    chemistry: ['高考化学', 'H01'],
+    biology: ['高考生物', 'B01'],
+    gaokao_english: ['高考英语', 'E01'],
+  };
+  if (gaokaoMeta[ac]) {
     const sub = state[ac] || {};
-    const lbl = ac === 'physics' ? '高考物理' : '高考数学';
-    if ($('stageBadge')) $('stageBadge').textContent = lbl + ' · ' + (sub.selected_module || (ac === 'physics' ? 'P01' : 'M01'));
-    return;
-  }
-  if (ac === 'physics') {
-    const phy = state.physics || {};
-    if ($('stageBadge')) $('stageBadge').textContent = '高考物理 · ' + (phy.selected_module || 'P03');
-    return;
-  }
-  if (ac === 'chinese') {
-    const chn = state.chinese || {};
-    if ($('stageBadge')) $('stageBadge').textContent = '高考语文 · ' + (chn.selected_module || 'C03');
+    const [lbl, defMod] = gaokaoMeta[ac];
+    if ($('stageBadge')) $('stageBadge').textContent = lbl + ' · ' + (sub.selected_module || defMod);
     return;
   }
 
@@ -892,13 +901,13 @@ function renderMain() {
   if (immersiveMode) { renderImmersiveOverlay(); return; }
   const oldOv = document.getElementById('immersiveOverlayRoot');
   if (oldOv) oldOv.remove();
+  if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'oep') { renderScienceModuleView(area, ac); _bindBasicModeToggles(area); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chinese') { renderChineseModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chemistry') { renderChemistryModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'biology') { renderBiologyModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'gaokao_english') { renderGaokaoEnglishModuleView(area); _bindBasicModeToggles(area); return; }
-  if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
   if (ac === 'literature') {
     if (currentTab === 'today') renderLitToday(area);
     else if (currentTab === 'outline') renderLitOutline(area);
@@ -4013,13 +4022,24 @@ function renderTeacherView(area, scopedCourse) {
     // 兜底轮询，防止 SSE 漏收
     const poll = async () => {
       if (!teacherJobCallbacks.has(jid)) return;
-      const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
-      if (st && st.ok && st.status && st.status !== 'running') {
+      try {
+        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+        if (!st || !st.ok) {
+          teacherJobCallbacks.delete(jid);
+          await finish({ status: 'error', error: (st && st.error) || '轮询任务状态失败' });
+          return;
+        }
+        if (st.status && st.status !== 'running') {
+          teacherJobCallbacks.delete(jid);
+          await finish(st);
+          return;
+        }
+      } catch (e) {
         teacherJobCallbacks.delete(jid);
-        await finish(st);
-      } else {
-        setTimeout(poll, 1200);
+        await finish({ status: 'error', error: '网络异常：' + String((e && e.message) || e) });
+        return;
       }
+      setTimeout(poll, 1200);
     };
     setTimeout(poll, 1500);
   };
@@ -4432,23 +4452,45 @@ function renderImmersiveOverlay() {
       if (!Array.isArray(m.queue)) m.queue = [];
       const hadCurrent = !!(state && state[m.subject] && state[m.subject].current_exercise && state[m.subject].current_exercise.stem);
       const savedCurrent = hadCurrent ? state[m.subject].current_exercise : null;
+      const genActionMap = {
+        oep: 'oep_generate_exercise',
+        physics: 'phys_generate_exercise',
+        chinese: 'chn_generate_exercise',
+        chemistry: 'chem_generate_exercise',
+        biology: 'bio_generate_exercise',
+        gaokao_english: 'gke_generate_exercise',
+      };
+      const actType = genActionMap[m.subject] || 'oep_generate_exercise';
       m.genBusy = true; m.error = ''; renderImmersiveOverlay();
       let okCnt = 0;
+      let fallbackCnt = 0;
       for (let i = 0; i < cnt; i++) {
-        const r = await postAction({
-          type: 'oep_generate_exercise',
-          subject: m.subject,
-          module_id: m.moduleId,
-          use_ai: true,
-        });
-        if (r && r.ok && r.exercise) {
+        let r = null;
+        try {
+          r = await postAction({
+            type: actType,
+            subject: m.subject,
+            module_id: m.moduleId,
+            use_ai: true,
+          });
+        } catch (e) {
+          m.error = '生成请求失败：' + String((e && e.message) || e);
+          break;
+        }
+        const newEx = (r && r.exercise) || (r && r[m.subject] && r[m.subject].current_exercise) || null;
+        if (r && r.ok && newEx) {
           okCnt++;
+          if (newEx.source && newEx.source !== 'ai') fallbackCnt++;
           if (!hadCurrent && okCnt === 1) {
             if (r.oep) state.oep = r.oep;
             if (r.physics) state.physics = r.physics;
-            m.refText = r.exercise.stem || '';
+            if (r.chinese) state.chinese = r.chinese;
+            if (r.chemistry) state.chemistry = r.chemistry;
+            if (r.biology) state.biology = r.biology;
+            if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
+            m.refText = newEx.stem || '';
           } else {
-            m.queue.push(r.exercise);
+            m.queue.push(newEx);
           }
         } else {
           m.error = (r && r.error) || ('第 ' + (i + 1) + ' 题生成失败');
@@ -4463,8 +4505,12 @@ function renderImmersiveOverlay() {
       if (okCnt > 0 && hadCurrent) {
         m.messages.push({
           role: 'ai',
-          text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题），当前题目由授课教师确认完成后将自动进入下一题。',
+          text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题）' +
+            (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题因模型未返回有效 JSON 已自动降级为本地题库）' : '') +
+            '，当前题目由授课教师确认完成后将自动进入下一题。',
         });
+      } else if (fallbackCnt > 0 && !m.error) {
+        m.error = '提示：AI 模型未返回有效题目 JSON，已自动降级为本地题库（请检查「模型与上下文」中的出题模型配置）。';
       }
       renderImmersiveOverlay();
     };
@@ -5351,11 +5397,24 @@ function renderChineseModuleView(area) {
       teacherJobCallbacks.set(jid, finish);
       const poll = async () => {
         if (!teacherJobCallbacks.has(jid)) return;
-        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
-        if (st && st.ok && st.status && st.status !== 'running') {
+        try {
+          const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+          if (!st || !st.ok) {
+            teacherJobCallbacks.delete(jid);
+            await finish({ status: 'error', error: (st && st.error) || '轮询任务状态失败' });
+            return;
+          }
+          if (st.status && st.status !== 'running') {
+            teacherJobCallbacks.delete(jid);
+            await finish(st);
+            return;
+          }
+        } catch (e) {
           teacherJobCallbacks.delete(jid);
-          await finish(st);
-        } else setTimeout(poll, 1200);
+          await finish({ status: 'error', error: '网络异常：' + String((e && e.message) || e) });
+          return;
+        }
+        setTimeout(poll, 1200);
       };
       setTimeout(poll, 1500);
     };
@@ -5581,11 +5640,24 @@ function renderExternalView(area) {
       teacherJobCallbacks.set(jid, finish);
       const poll = async () => {
         if (!teacherJobCallbacks.has(jid)) return;
-        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
-        if (st && st.ok && st.status && st.status !== 'running') {
+        try {
+          const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+          if (!st || !st.ok) {
+            teacherJobCallbacks.delete(jid);
+            await finish({ status: 'error', error: (st && st.error) || '轮询任务状态失败' });
+            return;
+          }
+          if (st.status && st.status !== 'running') {
+            teacherJobCallbacks.delete(jid);
+            await finish(st);
+            return;
+          }
+        } catch (e) {
           teacherJobCallbacks.delete(jid);
-          await finish(st);
-        } else setTimeout(poll, 1200);
+          await finish({ status: 'error', error: '网络异常：' + String((e && e.message) || e) });
+          return;
+        }
+        setTimeout(poll, 1200);
       };
       setTimeout(poll, 1500);
     };

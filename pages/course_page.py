@@ -1529,7 +1529,7 @@ class CoursePage(tk.Frame):
 
         if atype == "chem_generate_index":
             mid = str(body.get("module_id") or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06")
-            idx = self.gaokao_chemistry.generate_index(self.ai_store, mid)
+            idx = self.gaokao_chemistry.generate_index(self.ai_store, mid, profile=self._ai_profile("generator"))
             return {"ok": True, "index": idx, "chemistry": self.gaokao_chemistry.snapshot()}
 
         if atype == "chem_generate_exercise":
@@ -1539,6 +1539,7 @@ class CoursePage(tk.Frame):
                 mid,
                 difficulty=str(body.get("difficulty") or "standard"),
                 focus=str(body.get("focus") or ""),
+                profile=self._ai_profile("generator"),
             )
             return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
 
@@ -1550,6 +1551,7 @@ class CoursePage(tk.Frame):
                     mid,
                     str(body.get("exercise_id") or ""),
                     str(body.get("user_answer") or ""),
+                    profile=self._ai_profile("evaluator"),
                 )
                 return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
             except Exception as exc:
@@ -1565,7 +1567,7 @@ class CoursePage(tk.Frame):
 
         if atype == "bio_generate_index":
             mid = str(body.get("module_id") or self.gaokao_biology.snapshot().get("active_module_id") or "B04")
-            idx = self.gaokao_biology.generate_index(self.ai_store, mid)
+            idx = self.gaokao_biology.generate_index(self.ai_store, mid, profile=self._ai_profile("generator"))
             return {"ok": True, "index": idx, "biology": self.gaokao_biology.snapshot()}
 
         if atype == "bio_generate_exercise":
@@ -1575,6 +1577,7 @@ class CoursePage(tk.Frame):
                 mid,
                 difficulty=str(body.get("difficulty") or "standard"),
                 focus=str(body.get("focus") or ""),
+                profile=self._ai_profile("generator"),
             )
             return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
 
@@ -1586,6 +1589,7 @@ class CoursePage(tk.Frame):
                     mid,
                     str(body.get("exercise_id") or ""),
                     str(body.get("user_answer") or ""),
+                    profile=self._ai_profile("evaluator"),
                 )
                 return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
             except Exception as exc:
@@ -1601,7 +1605,7 @@ class CoursePage(tk.Frame):
 
         if atype == "gke_generate_index":
             mid = str(body.get("module_id") or self.gaokao_english.snapshot().get("active_module_id") or "E03")
-            idx = self.gaokao_english.generate_index(self.ai_store, mid)
+            idx = self.gaokao_english.generate_index(self.ai_store, mid, profile=self._ai_profile("generator"))
             return {"ok": True, "index": idx, "gaokao_english": self.gaokao_english.snapshot()}
 
         if atype == "gke_generate_exercise":
@@ -1611,6 +1615,7 @@ class CoursePage(tk.Frame):
                 mid,
                 difficulty=str(body.get("difficulty") or "standard"),
                 focus=str(body.get("focus") or ""),
+                profile=self._ai_profile("generator"),
             )
             return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
 
@@ -1622,6 +1627,7 @@ class CoursePage(tk.Frame):
                     mid,
                     str(body.get("exercise_id") or ""),
                     str(body.get("user_answer") or ""),
+                    profile=self._ai_profile("evaluator"),
                 )
                 return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
             except Exception as exc:

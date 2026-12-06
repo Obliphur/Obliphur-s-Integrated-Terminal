@@ -794,6 +794,23 @@ def main():
             ex_p01 = om.generate_exercise("P01", profile=None, difficulty=50, novelty=40)
             assert "匀加速" in ex_p01["stem"] and om.submit_exercise("P01", answer=ex_p01["expected_answer"])["is_correct"] is True
 
+            # 回归检查：LaTeX JSON 修复、基础模式 name 轮转、物理判分、负值柱状图与 SVG 安全过滤、前端 sendAction
+            from course.gaokao_rubric import extract_json_object
+            from course.gaokao_physics import _norm_phys_answer
+            from course.diagram_renderer import render_diagram, sanitize_svg
+            parsed_tex = extract_json_object('{"stem":"求 \\frac{1}{2} + \\theta","expected_answer":"1","solution":"ok"}')
+            assert parsed_tex is not None and "frac" in parsed_tex["stem"]
+            tid_n, txt_n, _, _ = pick_next_basic_item([{"id": "k1", "name": "函数单调性"}], {})
+            assert tid_n == "k1" and txt_n == "函数单调性"
+            assert _norm_phys_answer("A") == "a" and _norm_phys_answer("ma") == "ma" and _norm_phys_answer("10m/s") == "10"
+            neg_svg = render_diagram({"type": "bar_chart", "title": "净光合", "bars": [{"label": "暗", "value": -2}, {"label": "光", "value": 5}]})
+            assert "<svg" in neg_svg and 'height="-' not in neg_svg
+            assert "<animate" not in sanitize_svg('<svg><animate onbegin="alert(1)"/></svg>').lower()
+            assert "function sendAction(" in _COURSE_HTML
+            store.set_active_course("oep")
+            out_oep = store.outline_snapshot()
+            assert out_oep["course"] == "oep" and out_oep["chapters"] == []
+
             page.hide()
             page.destroy()
         finally:

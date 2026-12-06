@@ -172,7 +172,7 @@ def _now_iso() -> str:
 
 def _atomic_write_json(path: str, payload: Any) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
@@ -183,18 +183,19 @@ def _extract_json(text: str) -> Any:
     m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
     if m:
         raw = m.group(1).strip()
-    try:
-        return json.loads(raw)
-    except Exception:
-        pass
-    for open_ch, close_ch in (("{", "}"), ("[", "]")):
-        i = raw.find(open_ch)
-        j = raw.rfind(close_ch)
-        if i != -1 and j > i:
-            try:
-                return json.loads(raw[i : j + 1])
-            except Exception:
-                pass
+    for candidate in (raw, re.sub(r'\\(?!["\\/u]|u[0-9a-fA-F]{4})', r'\\\\', raw)):
+        try:
+            return json.loads(candidate)
+        except Exception:
+            pass
+        for open_ch, close_ch in (("{", "}"), ("[", "]")):
+            i = candidate.find(open_ch)
+            j = candidate.rfind(close_ch)
+            if i != -1 and j > i:
+                try:
+                    return json.loads(candidate[i : j + 1])
+                except Exception:
+                    pass
     return None
 
 
@@ -518,7 +519,7 @@ class GaokaoChemistryStore:
                 "disputes": copy.deepcopy((self._state.get("disputes") or [])[-20:]),
             }
 
-    def generate_index(self, ai_store: Any, module_id: str) -> dict[str, Any]:
+    def generate_index(self, ai_store: Any, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
         mod = self.get_module(module_id)
         mid = mod["id"]
         prompt = (
@@ -530,28 +531,29 @@ class GaokaoChemistryStore:
         )
         items: list[dict[str, Any]] = []
         used_model = "local-fallback"
-        try:
-            res = call_model_text(
-                ai_store,
-                role="generator",
-                system="你是中国新高考化学特级教研员，严谨准确，仅输出合法 JSON 数组。",
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.35,
-            )
-            used_model = res.get("model") or used_model
-            parsed = _extract_json(res.get("text") or "")
-            if isinstance(parsed, list):
-                for idx, it in enumerate(parsed[:12]):
-                    if isinstance(it, dict) and it.get("title"):
-                        items.append({
-                            "id": f"idx_{mid}_{idx + 1}",
-                            "kind": "technique" if str(it.get("kind")) == "technique" else "knowledge",
-                            "title": str(it.get("title")).strip(),
-                            "summary": str(it.get("summary") or "").strip(),
-                            "pitfall": str(it.get("pitfall") or "").strip(),
-                        })
-        except Exception:
-            pass
+        prof = profile or (ai_store.resolve_role_profile("generator") if hasattr(ai_store, "resolve_role_profile") else None)
+        if prof:
+            try:
+                raw_text = call_model_text(
+                    prof,
+                    "你是中国新高考化学特级教研员，严谨准确，仅输出合法 JSON 数组。",
+                    [{"role": "user", "content": prompt}],
+                    json_output=True,
+                )
+                used_model = str(prof.get("model") or prof.get("label") or "ai")
+                parsed = _extract_json(raw_text)
+                if isinstance(parsed, list):
+                    for idx, it in enumerate(parsed[:12]):
+                        if isinstance(it, dict) and it.get("title"):
+                            items.append({
+                                "id": f"idx_{mid}_{idx + 1}",
+                                "kind": "technique" if str(it.get("kind")) == "technique" else "knowledge",
+                                "title": str(it.get("title")).strip(),
+                                "summary": str(it.get("summary") or "").strip(),
+                                "pitfall": str(it.get("pitfall") or "").strip(),
+                            })
+            except Exception:
+                pass
         with self._lock:
             existing = list((self._state.get("index_items") or {}).get(mid) or [])
             memory_cards = [it for it in existing if it.get("kind") == "memory"]
@@ -576,7 +578,7 @@ class GaokaoChemistryStore:
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "") -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None) -> dict[str, Any]:
         mod = self.get_module(module_id)
         mid = mod["id"]
         with self._lock:
@@ -620,27 +622,29 @@ class GaokaoChemistryStore:
         )
         ex_data: dict[str, Any] | None = None
         used_model = "local-fallback"
-        try:
-            res = call_model_text(
-                ai_store,
-                role="generator",
-                system="你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。",
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.4,
-            )
-            used_model = res.get("model") or used_model
-            parsed = _extract_json(res.get("text") or "")
-            if isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution"):
-                ex_data = {
-                    "stem": str(parsed.get("stem")).strip(),
-                    "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
-                    "solution": str(parsed.get("solution")).strip(),
-                    "answer": str(parsed.get("answer") or "").strip(),
-                    "difficulty": difficulty,
-                    "verified": False,
-                }
-        except Exception:
-            ex_data = None
+        prof = profile or (ai_store.resolve_role_profile("generator") if hasattr(ai_store, "resolve_role_profile") else None)
+        if prof:
+            try:
+                raw_text = call_model_text(
+                    prof,
+                    "你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。",
+                    [{"role": "user", "content": prompt}],
+                    json_output=True,
+                )
+                used_model = str(prof.get("model") or prof.get("label") or "ai")
+                parsed = _extract_json(raw_text)
+                if isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution"):
+                    ex_data = {
+                        "stem": str(parsed.get("stem")).strip(),
+                        "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
+                        "solution": str(parsed.get("solution")).strip(),
+                        "answer": str(parsed.get("answer") or "").strip(),
+                        "difficulty": difficulty,
+                        "verified": False,
+                        "source": "ai",
+                    }
+            except Exception:
+                ex_data = None
         if ex_data is None:
             ex_data = _verified_local_exercise(mid, difficulty)
         item = {
@@ -660,7 +664,7 @@ class GaokaoChemistryStore:
             self._save()
             return copy.deepcopy(item)
 
-    def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str) -> dict[str, Any]:
+    def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             exs = list((self._state.get("exercises") or {}).get(mid) or [])
@@ -672,31 +676,33 @@ class GaokaoChemistryStore:
             raise ValueError("作答内容不能为空")
         feedback = ""
         passed = False
-        try:
-            res = call_model_text(
-                ai_store,
-                role="evaluator",
-                system=(
-                    "你是严谨的高考化学阅卷老师，按新高考采分细则逐问批改学生作答："
-                    "严格核查化学用语规范（状态、条件、可逆号、ΔH 正负号、有机结构简式价键与氢原子数）、计算过程与原理表述。"
-                    "先给结论（PASS 或 NEEDS_WORK），再逐问列出得分点与失分修正。"
-                ),
-                messages=[{
-                    "role": "user",
-                    "content": (
-                        f"题目：{target.get('stem')}\n\n"
-                        f"参考答案：{target.get('answer')}\n"
-                        f"参考解析：{target.get('solution')}\n\n"
-                        f"学生作答：{ans}"
+        prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
+        if prof:
+            try:
+                feedback = call_model_text(
+                    prof,
+                    (
+                        "你是严谨的高考化学阅卷老师，按新高考采分细则逐问批改学生作答："
+                        "严格核查化学用语规范（状态、条件、可逆号、ΔH 正负号、有机结构简式价键与氢原子数）、计算过程与原理表述。"
+                        "先给结论（PASS 或 NEEDS_WORK），再逐问列出得分点与失分修正。"
                     ),
-                }],
-                temperature=0.2,
-            )
-            feedback = (res.get("text") or "").strip()
-            passed = "PASS" in feedback.upper() and "NEEDS_WORK" not in feedback.upper()
-        except Exception:
+                    [{
+                        "role": "user",
+                        "content": (
+                            f"题目：{target.get('stem')}\n\n"
+                            f"参考答案：{target.get('answer')}\n"
+                            f"参考解析：{target.get('solution')}\n\n"
+                            f"学生作答：{ans}"
+                        ),
+                    }],
+                ).strip()
+                passed = "PASS" in feedback.upper() and "NEEDS_WORK" not in feedback.upper()
+            except Exception:
+                feedback = ""
+        if not feedback:
             ref = str(target.get("answer") or "").strip()
-            passed = bool(ref and (ref.lower() in ans.lower() or ans.lower() in ref.lower()))
+            al, rl = ans.lower(), ref.lower()
+            passed = bool(rl and (al == rl or rl in al or (len(al) >= max(4, len(rl) // 2) and al in rl)))
             feedback = "已与参考答案完成本地比对，请对照下方参考解析逐问核对采分点（配置 AI 模型后可启用逐问过程阅卷）。"
         with self._lock:
             if not self._state.get("basic_mode", False):

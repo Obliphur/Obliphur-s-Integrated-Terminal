@@ -1080,6 +1080,18 @@ class CourseStore:
         date_str = _today_str(day)
         with self._lock:
             course_id = self._state["active_course"]
+            if course_id not in ("music", "literature", "english"):
+                from .course_registry import get_course_registry
+                desc = get_course_registry().get(course_id)
+                return {
+                    "course": course_id,
+                    "course_name": desc.name if desc else course_id,
+                    "stage": 0,
+                    "stage_title": desc.name if desc else course_id,
+                    "chapters": [],
+                    "today": date_str,
+                    "daily_done": False,
+                }
             course = self._course(course_id)
             stage = max(0, min(4, int(course.get("stage") or 0)))
             if course_id == "music":

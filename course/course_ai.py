@@ -369,13 +369,10 @@ class CourseAIStore:
                     "api_key": str(p.get("api_key") or "").strip(),
                     "updated_at": str(p.get("updated_at") or ""),
                 })
-            valid_ids = {p["id"] for p in profiles}
             st["models"]["profiles"] = profiles
             main_id = str(models.get("main") or "").strip() or None
-            if valid_ids:
-                st["models"]["main"] = main_id if main_id in valid_ids else profiles[0]["id"]
-            else:
-                st["models"]["main"] = main_id
+            # 复用 OIT 全局配置 ID 时，main_id 可能不在本地 profiles 列表中，保留原值不强制覆盖
+            st["models"]["main"] = main_id or (profiles[0]["id"] if profiles else None)
             roles_raw = models.get("roles") or {}
             for r in AI_ROLES:
                 rid = str(roles_raw.get(r) or "").strip() or None
@@ -481,7 +478,7 @@ class CourseAIStore:
 
     def _save(self):
         os.makedirs(self.course_dir, exist_ok=True)
-        tmp = self.path + ".tmp"
+        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(self._state, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
@@ -587,9 +584,6 @@ class CourseAIStore:
         pid = str(profile_id or "").strip() or None
         with self._lock:
             models = self._state["models"]
-            valid_ids = {p["id"] for p in models["profiles"]}
-            if pid is not None and pid not in valid_ids:
-                raise ValueError("指定的模型配置不存在。")
             if role == "main":
                 models["main"] = pid
             elif role in AI_ROLES:

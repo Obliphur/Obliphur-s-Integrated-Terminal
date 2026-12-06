@@ -75,7 +75,7 @@ def format_axis_rubric(diff: int, nov: int, *, basic_mode: bool = False) -> str:
 def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> tuple[str, str, int, int]:
     """基础模式轮转选点：优先选覆盖次数最少（未练过优先）的基础知识/技巧条目，避免随机出题不均。"""
     cov = coverage if isinstance(coverage, dict) else {}
-    valid = [it for it in (items or []) if isinstance(it, dict) and (it.get("id") or it.get("title"))]
+    valid = [it for it in (items or []) if isinstance(it, dict) and (it.get("id") or it.get("title") or it.get("name"))]
     if not valid:
         return "", "", 0, 0
     scored = []
@@ -85,7 +85,33 @@ def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> 
         scored.append((cnt, idx, iid, it))
     scored.sort(key=lambda x: (x[0], x[1]))
     _, _, best_id, best_it = scored[0]
-    text = str(best_it.get("summary") or best_it.get("title") or "").strip()
+    text = str(best_it.get("summary") or best_it.get("title") or best_it.get("name") or "").strip()
     covered_cnt = sum(1 for _, _, iid, _ in scored if int(cov.get(iid, 0) or 0) > 0)
     return best_id, text, covered_cnt, len(valid)
+
+
+def extract_json_object(text: str) -> dict | None:
+    """稳健提取模型返回的 JSON 对象，兼容 LaTeX 未转义反斜杠（如 \\frac、\\theta）。"""
+    import json
+    import re
+
+    s = str(text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    m = re.search(r"\{[\s\S]*\}", s)
+    if not m:
+        return None
+    raw = m.group(0)
+    # 优先对非标准 JSON 转义（或 LaTeX \frac/\theta/\beta/\right 等命令）做安全修复
+    repaired = re.sub(r'\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|[bfnrt](?![a-zA-Z]))', r'\\\\', raw)
+    for candidate in (repaired, raw):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return None
+
 

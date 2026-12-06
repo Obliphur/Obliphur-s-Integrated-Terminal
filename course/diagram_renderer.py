@@ -4,19 +4,41 @@
 from __future__ import annotations
 
 import html
+import math
 import re
 from typing import Any
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        v = float(val)
+        return v if math.isfinite(v) else default
+    except Exception:
+        return default
+
+
+def _safe_int(val: Any, default: int = 0, lo: int = -10000, hi: int = 10000) -> int:
+    try:
+        v = int(float(val))
+        return max(lo, min(hi, v))
+    except Exception:
+        return default
+
+
 def sanitize_svg(svg: str) -> str:
-    """仅保留安全的基础 SVG 图形，剔除 script / foreignObject / 事件属性。"""
+    """仅保留安全的基础 SVG 图形，剔除脚本、外链、动画注入与事件属性。"""
     s = str(svg or "").strip()
     if not s or "<svg" not in s.lower():
         return ""
-    s = re.sub(r"<script[\s\S]*?</script>", "", s, flags=re.I)
-    s = re.sub(r"<foreignObject[\s\S]*?</foreignObject>", "", s, flags=re.I)
+    for tag in ("script", "foreignObject", "iframe", "embed", "object", "animate", "animateTransform", "set"):
+        s = re.sub(rf"<{tag}\b[\s\S]*?</{tag}>", "", s, flags=re.I)
+        s = re.sub(rf"<{tag}\b[^>]*/>", "", s, flags=re.I)
+    s = re.sub(r"<use\b[^>]*>", "", s, flags=re.I)
     s = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
-    s = re.sub(r"javascript:", "", s, flags=re.I)
+    # 先解 HTML 实体检查危险协议，剔除 javascript:/data:text/html
+    s = re.sub(r"(?:javascript|vbscript)\s*:", "", s, flags=re.I)
+    s = re.sub(r"&#x?[0-9a-f]+;?", "", s, flags=re.I) if "javascript" in html.unescape(s).lower() else s
+    s = re.sub(r"data\s*:\s*text/html", "", s, flags=re.I)
     return s
 
 
@@ -38,14 +60,18 @@ def _render_xy_plot(spec: dict[str, Any]) -> str:
         for pt in (s.get("points") or []):
             if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 try:
-                    all_x.append(float(pt[0]))
-                    all_y.append(float(pt[1]))
+                    fx, fy = float(pt[0]), float(pt[1])
+                    if math.isfinite(fx) and math.isfinite(fy):
+                        all_x.append(fx)
+                        all_y.append(fy)
                 except Exception:
                     pass
     for m in markers:
         try:
-            all_x.append(float(m["x"]))
-            all_y.append(float(m["y"]))
+            fx, fy = float(m["x"]), float(m["y"])
+            if math.isfinite(fx) and math.isfinite(fy):
+                all_x.append(fx)
+                all_y.append(fy)
         except Exception:
             pass
 
@@ -54,13 +80,13 @@ def _render_xy_plot(spec: dict[str, Any]) -> str:
 
     x_range = spec.get("x_range")
     y_range = spec.get("y_range")
-    xmin = float(x_range[0]) if isinstance(x_range, (list, tuple)) and len(x_range) >= 2 else min(0.0, min(all_x))
-    xmax = float(x_range[1]) if isinstance(x_range, (list, tuple)) and len(x_range) >= 2 else max(all_x)
-    ymin = float(y_range[0]) if isinstance(y_range, (list, tuple)) and len(y_range) >= 2 else min(0.0, min(all_y))
-    ymax = float(y_range[1]) if isinstance(y_range, (list, tuple)) and len(y_range) >= 2 else max(all_y)
-    if xmax <= xmin:
+    xmin = _safe_float(x_range[0], min(0.0, min(all_x))) if isinstance(x_range, (list, tuple)) and len(x_range) >= 2 else min(0.0, min(all_x))
+    xmax = _safe_float(x_range[1], max(all_x)) if isinstance(x_range, (list, tuple)) and len(x_range) >= 2 else max(all_x)
+    ymin = _safe_float(y_range[0], min(0.0, min(all_y))) if isinstance(y_range, (list, tuple)) and len(y_range) >= 2 else min(0.0, min(all_y))
+    ymax = _safe_float(y_range[1], max(all_y)) if isinstance(y_range, (list, tuple)) and len(y_range) >= 2 else max(all_y)
+    if not (xmax > xmin):
         xmax = xmin + 1.0
-    if ymax <= ymin:
+    if not (ymax > ymin):
         ymax = ymin + 1.0
 
     w, h = 540, 240
@@ -202,8 +228,8 @@ def _render_flow_scheme(spec: dict[str, Any]) -> str:
 
 def _render_physics_scene(spec: dict[str, Any]) -> str:
     """渲染通用物理示意图画布（支持地面、斜面、滑块、小球、矢量箭头、磁场区、连线与标注）。"""
-    w = int(spec.get("width") or 480)
-    h = int(spec.get("height") or 210)
+    w = _safe_int(spec.get("width") or 480, 480, 120, 1200)
+    h = _safe_int(spec.get("height") or 210, 210, 80, 900)
     title = _e(spec.get("title") or "")
     elements = spec.get("elements") or []
     if not elements:
@@ -222,37 +248,37 @@ def _render_physics_scene(spec: dict[str, Any]) -> str:
             continue
         kind = str(el.get("type") or "").lower()
         if kind == "ground":
-            y = float(el.get("y", h - 30))
-            parts.append(f'<line x1="{float(el.get("x1", 24)):.1f}" y1="{y:.1f}" x2="{float(el.get("x2", w - 24)):.1f}" y2="{y:.1f}" stroke="#1f302b" stroke-width="1.8"/>')
+            y = _safe_float(el.get("y"), h - 30)
+            parts.append(f'<line x1="{_safe_float(el.get("x1"), 24):.1f}" y1="{y:.1f}" x2="{_safe_float(el.get("x2"), w - 24):.1f}" y2="{y:.1f}" stroke="#1f302b" stroke-width="1.8"/>')
         elif kind == "incline":
-            x1, y1 = float(el.get("x1", 60)), float(el.get("y1", 170))
-            x2, y2 = float(el.get("x2", 340)), float(el.get("y2", 170))
-            x3, y3 = float(el.get("x3", 60)), float(el.get("y3", 60))
+            x1, y1 = _safe_float(el.get("x1"), 60), _safe_float(el.get("y1"), 170)
+            x2, y2 = _safe_float(el.get("x2"), 340), _safe_float(el.get("y2"), 170)
+            x3, y3 = _safe_float(el.get("x3"), 60), _safe_float(el.get("y3"), 60)
             parts.append(f'<polygon points="{x1:.1f},{y1:.1f} {x2:.1f},{y2:.1f} {x3:.1f},{y3:.1f}" fill="#eff2e9" stroke="#365344" stroke-width="1.5"/>')
             if el.get("label"):
                 parts.append(f'<text x="{(x1 + x2 + x3) / 3:.1f}" y="{(y1 + y2 + y3) / 3:.1f}" text-anchor="middle" font-size="11" fill="#526459">{_e(el["label"])}</text>')
         elif kind == "block":
-            x, y = float(el.get("x", 100)), float(el.get("y", 120))
-            bw, bh = float(el.get("w", 56)), float(el.get("h", 38))
+            x, y = _safe_float(el.get("x"), 100), _safe_float(el.get("y"), 120)
+            bw, bh = max(1.0, _safe_float(el.get("w"), 56)), max(1.0, _safe_float(el.get("h"), 38))
             parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="4" fill="#dcebdd" stroke="#243d33" stroke-width="1.6"/>')
             if el.get("label"):
                 parts.append(f'<text x="{x + bw / 2:.1f}" y="{y + bh / 2 + 4:.1f}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1f302b">{_e(el["label"])}</text>')
         elif kind == "circle":
-            cx, cy, r = float(el.get("cx", 120)), float(el.get("cy", 90)), float(el.get("r", 10))
+            cx, cy, r = _safe_float(el.get("cx"), 120), _safe_float(el.get("cy"), 90), max(1.0, _safe_float(el.get("r"), 10))
             fill = _e(el.get("fill") or "#243d33")
             parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{fill}" stroke="#1f302b" stroke-width="1.2"/>')
             if el.get("label"):
                 parts.append(f'<text x="{cx:.1f}" y="{cy - r - 5:.1f}" text-anchor="middle" font-size="11" fill="#1f302b">{_e(el["label"])}</text>')
         elif kind == "vector":
-            x1, y1 = float(el.get("x1", 100)), float(el.get("y1", 100))
-            x2, y2 = float(el.get("x2", 180)), float(el.get("y2", 100))
+            x1, y1 = _safe_float(el.get("x1"), 100), _safe_float(el.get("y1"), 100)
+            x2, y2 = _safe_float(el.get("x2"), 180), _safe_float(el.get("y2"), 100)
             color = _e(el.get("color") or "#882d21")
             parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="2" marker-end="url(#scArr)"/>')
             if el.get("label"):
                 parts.append(f'<text x="{(x1 + x2) / 2:.1f}" y="{(y1 + y2) / 2 - 7:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="{color}">{_e(el["label"])}</text>')
         elif kind == "field_region":
-            x, y = float(el.get("x", 180)), float(el.get("y", 40))
-            rw, rh = float(el.get("w", 180)), float(el.get("h", 120))
+            x, y = _safe_float(el.get("x"), 180), _safe_float(el.get("y"), 40)
+            rw, rh = max(10.0, min(float(w), _safe_float(el.get("w"), 180))), max(10.0, min(float(h), _safe_float(el.get("h"), 120)))
             sym = "×" if str(el.get("dir", "in")) == "in" else "•"
             parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{rw:.1f}" height="{rh:.1f}" fill="#eff2e9" fill-opacity="0.55" stroke="#829384" stroke-dasharray="4 3"/>')
             for gx in range(int(x + 22), int(x + rw - 10), 34):
@@ -263,13 +289,13 @@ def _render_physics_scene(spec: dict[str, Any]) -> str:
         elif kind == "line":
             dash = ' stroke-dasharray="5 3"' if el.get("dashed") else ""
             parts.append(
-                f'<line x1="{float(el.get("x1", 0)):.1f}" y1="{float(el.get("y1", 0)):.1f}" '
-                f'x2="{float(el.get("x2", 100)):.1f}" y2="{float(el.get("y2", 100)):.1f}" '
+                f'<line x1="{_safe_float(el.get("x1"), 0):.1f}" y1="{_safe_float(el.get("y1"), 0):.1f}" '
+                f'x2="{_safe_float(el.get("x2"), 100):.1f}" y2="{_safe_float(el.get("y2"), 100):.1f}" '
                 f'stroke="{_e(el.get("color") or "#1f302b")}" stroke-width="1.6"{dash}/>'
             )
         elif kind == "text":
             parts.append(
-                f'<text x="{float(el.get("x", 100)):.1f}" y="{float(el.get("y", 100)):.1f}" '
+                f'<text x="{_safe_float(el.get("x"), 100):.1f}" y="{_safe_float(el.get("y"), 100):.1f}" '
                 f'text-anchor="middle" font-size="11.5" fill="{_e(el.get("color") or "#1f302b")}">{_e(el.get("label") or "")}</text>'
             )
     parts.append("</svg>")
@@ -292,16 +318,21 @@ def _render_bar_chart(spec: dict[str, Any]) -> str:
     vmax = max(vals) if vals else 1.0
     if vmax <= 0:
         vmax = 1.0
-    ymax = vmax * 1.2
+    vmin = min(0.0, min(vals))
+    vmax = max(0.0, max(vals))
+    if vmax <= vmin:
+        vmax = vmin + 1.0
+    span = (vmax - vmin) * 1.15
     w, h = 520, 230
     pl, pr, pt_pad, pb = 62, 30, 38, 48
     pw, ph = w - pl - pr, h - pt_pad - pb
+    zero_y = pt_pad + (vmax / span) * ph if vmin < 0 else (h - pb)
     palette = ["#243d33", "#526459", "#882d21", "#72531c", "#355c7d"]
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
         'style="width:100%;max-width:520px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
         f'<text x="{w / 2:.1f}" y="22" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>',
-        f'<line x1="{pl}" y1="{h - pb}" x2="{w - pr}" y2="{h - pb}" stroke="#1f302b" stroke-width="1.5"/>',
+        f'<line x1="{pl}" y1="{zero_y:.1f}" x2="{w - pr}" y2="{zero_y:.1f}" stroke="#1f302b" stroke-width="1.5"/>',
         f'<line x1="{pl}" y1="{h - pb}" x2="{pl}" y2="{pt_pad - 6}" stroke="#1f302b" stroke-width="1.5"/>',
         f'<text x="{pl - 6}" y="{pt_pad - 10}" text-anchor="end" font-size="11" fill="#1f302b">{y_label}</text>',
     ]
@@ -310,12 +341,13 @@ def _render_bar_chart(spec: dict[str, Any]) -> str:
     bw = min(56.0, slot * 0.56)
     for i, b in enumerate(bars):
         v = vals[i]
-        bh = (v / ymax) * ph
+        bh = abs(v) / span * ph
         x = pl + i * slot + (slot - bw) / 2
-        y = h - pb - bh
+        y = (zero_y - bh) if v >= 0 else zero_y
+        val_y = (y - 5) if v >= 0 else (y + bh + 12)
         color = _e(b.get("color") or palette[i % len(palette)])
         parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="3" fill="{color}" opacity="0.86"/>')
-        parts.append(f'<text x="{x + bw / 2:.1f}" y="{y - 5:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1f302b">{v:g}</text>')
+        parts.append(f'<text x="{x + bw / 2:.1f}" y="{val_y:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1f302b">{v:g}</text>')
         parts.append(f'<text x="{x + bw / 2:.1f}" y="{h - pb + 18}" text-anchor="middle" font-size="11" fill="#1f302b">{_e(b.get("label") or "")}</text>')
     parts.append("</svg>")
     return "".join(parts)

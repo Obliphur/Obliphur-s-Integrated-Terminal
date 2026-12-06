@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
-from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import extract_json_object, format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中数学课程标准（2017年版2020年修订）》及 2024–2026 新高考 19 题新结构教研趋势：
@@ -76,15 +76,7 @@ def _now_iso() -> str:
 
 
 def _extract_json(text: str) -> dict | None:
-    s = str(text or "").strip()
-    m = re.search(r"\{[\s\S]*\}", s)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+    return extract_json_object(text)
 
 
 def _fmt_poly(a: int, b: int, c: int, d: int) -> str:
@@ -308,7 +300,7 @@ class OEPMathStore:
 
     def _save(self):
         os.makedirs(self.course_dir, exist_ok=True)
-        tmp = self.path + ".tmp"
+        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(self._state, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
@@ -436,9 +428,13 @@ class OEPMathStore:
         subj_label = "高考物理" if mid.startswith("P") else "高考数学"
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
-            diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
-            nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            base_diff = int(difficulty) if difficulty is not None else int(self._state.get("difficulty_target", 25))
+            base_nov = int(novelty) if novelty is not None else int(self._state.get("novelty_target", 20))
+            diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
+            nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
+            if not idx_entries:
+                idx_entries = _local_chapter_index(mid)
             cov = dict(self._state.get("basic_coverage") or {})
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
@@ -467,7 +463,8 @@ class OEPMathStore:
                     usr_p = (
                         f"模块：{mid} {mod['name']}（{mod['scope']}）\n"
                         f"教研焦点：{mod.get('teaching_focus', '')}\n"
-                        f"目标：难度 {diff}/100，创新度 {nov}/100。"
+                        f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
+                        + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
                     )
                 raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
                 obj = _extract_json(raw)
@@ -496,6 +493,7 @@ class OEPMathStore:
 
         if ex is None:
             ex = _generate_verified_exercise(mid, diff, nov)
+        ex["basic_target_id"] = basic_target_id
 
         with self._lock:
             self._state["exercises"][mid] = ex

@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
-from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import extract_json_object, format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考语文教考衔接命题趋势
@@ -194,15 +194,7 @@ def _now_iso() -> str:
 
 
 def _extract_json(text: str) -> dict | None:
-    s = str(text or "").strip()
-    m = re.search(r"\{[\s\S]*\}", s)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+    return extract_json_object(text)
 
 
 def _local_chinese_index(module_id: str) -> list[dict[str, Any]]:
@@ -310,7 +302,7 @@ class GaokaoChineseStore:
 
     def _save(self):
         os.makedirs(self.course_dir, exist_ok=True)
-        tmp = self.path + ".tmp"
+        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(self._state, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
@@ -422,9 +414,13 @@ class GaokaoChineseStore:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
-            diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
-            nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            base_diff = int(difficulty) if difficulty is not None else int(self._state.get("difficulty_target", 25))
+            base_nov = int(novelty) if novelty is not None else int(self._state.get("novelty_target", 20))
+            diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
+            nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
+            if not idx_entries:
+                idx_entries = _local_chinese_index(mid)
             cov = dict(self._state.get("basic_coverage") or {})
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
@@ -507,7 +503,9 @@ class GaokaoChineseStore:
         if not ans_clean:
             raise ValueError("请输入答案。")
         exp_clean = str(ex.get("expected_answer") or "").strip()
-        is_ok = (exp_clean in ans_clean) or (ans_clean in exp_clean)
+        is_ok = (ans_clean == exp_clean) or (bool(exp_clean) and exp_clean in ans_clean) or (
+            len(ans_clean) >= max(4, len(exp_clean) // 2) and ans_clean in exp_clean
+        )
         feedback = ""
         if (process.strip() or len(ans_clean) > 8) and evaluator_profile:
             try:

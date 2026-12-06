@@ -15,7 +15,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
-from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import extract_json_object, format_axis_rubric, pick_next_basic_item
 
 
 # 依据《普通高中物理课程标准（2017年版2020年修订）》必修1-3 + 选择性必修1-3 + 高考教研高频实验与模型体系
@@ -217,15 +217,7 @@ def _now_iso() -> str:
 
 
 def _extract_json(text: str) -> dict | None:
-    s = str(text or "").strip()
-    m = re.search(r"\{[\s\S]*\}", s)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+    return extract_json_object(text)
 
 
 def _local_physics_index(module_id: str) -> list[dict[str, Any]]:
@@ -429,7 +421,12 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
 
 
 def _norm_phys_answer(s: str) -> str:
-    return re.sub(r"[\s，,。；;mMsSjJwWvVaAΩ]", "", str(s or "").strip()).lower()
+    """规范化物理答案：仅去除数值后的常见单位后缀与标点空格，不误删选择题选项或公式字母。"""
+    t = re.sub(r"[\s，,。；;]", "", str(s or "").strip())
+    # 仅当以数字开头时，剥离末尾常见单位（如 10m/s, 5N, 20J, 3A, 4V, 2Ω, 6W）
+    if re.match(r"^[+-]?\d+(?:\.\d+)?", t):
+        t = re.sub(r"(?:m/s\^?2|m/s|km/h|rad/s|[NnJjWwVvAaΩs]|kg|m)$", "", t)
+    return t.lower()
 
 
 class GaokaoPhysicsStore:
@@ -486,7 +483,7 @@ class GaokaoPhysicsStore:
 
     def _save(self):
         os.makedirs(self.course_dir, exist_ok=True)
-        tmp = self.path + ".tmp"
+        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(self._state, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
@@ -603,9 +600,13 @@ class GaokaoPhysicsStore:
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
-            diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
-            nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            base_diff = int(difficulty) if difficulty is not None else int(self._state.get("difficulty_target", 25))
+            base_nov = int(novelty) if novelty is not None else int(self._state.get("novelty_target", 20))
+            diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
+            nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
+            if not idx_entries:
+                idx_entries = _local_physics_index(mid)
             cov = dict(self._state.get("basic_coverage") or {})
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
