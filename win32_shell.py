@@ -317,11 +317,14 @@ class Win32WebViewWindow:
 
 
 if __name__ == "__main__":
-    win = Win32WebViewWindow(title="OIT Native Win32 Shell (Zero-Tk Preview)")
-    win.navigate_html(
-        "<!doctype html><html><body style='font-family:sans-serif;background:#f5f4ed;color:#243d33;padding:32px'>"
-        "<h2>OIT 原生 Win32 + 单 WebView2 外壳已就绪</h2>"
-        "<p>当前窗口完全脱离 Tkinter，使用原生 Win32 消息循环与单一 WebView2 实例运行。</p>"
-        "</body></html>"
+    from pages.unified_shell import UnifiedWebShellServer
+
+    shell_srv = UnifiedWebShellServer()
+    shell_srv.register_page("welcome", "🏠  首页", url="")
+    shell_url = shell_srv.start()
+    win = Win32WebViewWindow(
+        title="OIT Native Win32 Shell (Zero-Tk)",
+        on_close=shell_srv.stop,
     )
+    win.navigate(shell_url)
     win.run()

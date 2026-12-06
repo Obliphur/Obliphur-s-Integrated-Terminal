@@ -307,7 +307,8 @@ class TimerPage(tk.Frame):
             return
         self._drain_ui_queue()
         try:
-            self._ui_poll_job = self.after(30, self._schedule_ui_poll)
+            delay = 50 if getattr(self, "_visible", False) else 300
+            self._ui_poll_job = self.after(delay, self._schedule_ui_poll)
         except tk.TclError:
             self._ui_poll_job = None
 
