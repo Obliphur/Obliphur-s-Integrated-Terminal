@@ -4,7 +4,7 @@
 无状态纯函数模块，不依赖 UI、网络或 Comm 实例，供桌面端与 MCP Bridge 共用。
 """
 
-from datetime import datetime
+from datetime import date, datetime
 import json
 import os
 import re
@@ -80,10 +80,16 @@ _LECTURE_PROTECT_RE = re.compile(r"(说教|改变目标|未完成|改造|习惯�
 DREAM_PROMPT = (
     "你是 OIT 沟通模块的离线睡眠期记忆整理器（Dreaming）。\n"
     "给你「当前时间」「对方的人设（仅看记忆保留规则）」「现有长期记忆摘要（mem_auto）」「当前实时事件（mem_live，带 [#E*] 编号）」"
-    "以及「近期完整对话记录」。请做一次冷静的向后反思与整合，只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。\n"
+    "「近期完整对话记录」以及可选的「今日学习/专注简况」。请做一次冷静的向后反思与次日预热整合，只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。\n"
     "JSON 字段：\n"
     '  {"mem_auto": "更新后的长期记忆摘要（纯文本，每条以 - 开头，不超过 40 字，最多 15 条）", '
     '"remove_live_ids": ["可安全清理的实时事件编号，如 E1；没有则空数组 []"], '
+    '"today_brief": "明天大概率会用到的 3-5 条热记忆卡片（每条以 - 开头，总计不超过 160 字，用于白天省去整段冷记忆注入）", '
+    '"yesterday_recap": "今天尾声对话的极简收尾摘要（不超过 140 字，供明天冷启动衔接，避免回放流水账）", '
+    '"proactive_pool": [{"slot": "morning|afternoon|evening|any", "text": "符合人设口吻、结合明日钩子的自然主动开场白（不超过 120 字，最多 3 条）"}], '
+    '"life_plan": [{"slot": "morning|afternoon|evening", "activity": "角色明天该时段的生活线安排（不超过 60 字，最多 3 条）"}], '
+    '"study_warmup": "结合今日学习/课程/练琴记录提炼的明日 1-2 个复习薄弱点（无依据则空字符串，不超过 120 字）", '
+    '"focus_guard": "结合今日专注/作息情况提炼的一句明日防分心/作息注意点（无依据则空字符串，不超过 100 字）", '
     '"teacher_notes": [{"course": "music|literature|english|math|physics|chemistry|biology|chinese 或空字符串表示通用", "message": "顺手发给家族家教的一两句简短嘱托（符合人设口吻，不超过80字）", "visibility": "shareable|confidential"}], '
     '"tomorrow_hook": "明天主动开口时可自然接续的一条待续话题或小目标（可选，无则空字符串，不超过60字）", '
     '"desk_item": {"title": "顺手留在对方书桌上的小物件/便签标题（可选，平淡之日留空 null）", "content": "物件说明或便签正文（不超过120字）", "kind": "note|letter|item"}, '
@@ -95,7 +101,7 @@ DREAM_PROMPT = (
     "3. 清理过期实时事件：仅将已明确解决、已晋升、或已过期超过宽限期的回访编号放入 remove_live_ids；"
     "仍在跟进的说教改造目标（除非对话明确证实已完成改变）与未到期回访绝不要移除。\n"
     "4. 遵循人设【记忆保留】规则；绝不改写、删除或抄入任何【系统记录】。\n"
-    "5. 严禁编造对话里没有出现过的事实；没有需要改动时保持原样。附加字段（teacher_notes / tomorrow_hook / desk_item / observation）仅在有真实依据时填写，平淡之日可留空数组/空字符串/null；teacher_notes 最多 2 条，shareable 表示家教可自然转述，confidential 表示保密勿直接提及是本人交代。"
+    "5. 严禁编造对话里没有出现过的事实；没有需要改动时保持原样。次日预热字段（today_brief / yesterday_recap / proactive_pool / life_plan / study_warmup / focus_guard / teacher_notes / tomorrow_hook / desk_item / observation）仅在有真实依据时填写，平淡之日可留空数组/空字符串/null；teacher_notes 最多 2 条，proactive_pool 与 life_plan 各最多 3 条。"
 )
 
 
@@ -556,15 +562,148 @@ def parse_dream_result(raw: str) -> dict | None:
         if title and content:
             desk_item = {"title": title, "content": content, "kind": kind}
 
+    today_brief = str(obj.get("today_brief") or "").strip()[:240]
+    yesterday_recap = str(obj.get("yesterday_recap") or "").strip()[:200]
+    study_warmup = str(obj.get("study_warmup") or "").strip()[:180]
+    focus_guard = str(obj.get("focus_guard") or "").strip()[:160]
+
+    proactive_pool = []
+    raw_pool = obj.get("proactive_pool")
+    if isinstance(raw_pool, list):
+        for row in raw_pool[:3]:
+            if not isinstance(row, dict):
+                continue
+            txt = str(row.get("text") or "").strip()[:160]
+            if not txt:
+                continue
+            slot = str(row.get("slot") or "any").strip().lower()
+            if slot not in ("morning", "afternoon", "evening", "any"):
+                slot = "any"
+            proactive_pool.append({"slot": slot, "text": txt, "used": False})
+
+    life_plan = []
+    raw_plan = obj.get("life_plan")
+    if isinstance(raw_plan, list):
+        for row in raw_plan[:3]:
+            if not isinstance(row, dict):
+                continue
+            act = str(row.get("activity") or "").strip()[:100]
+            if not act:
+                continue
+            slot = str(row.get("slot") or "morning").strip().lower()
+            if slot not in ("morning", "afternoon", "evening"):
+                slot = "morning"
+            life_plan.append({"slot": slot, "activity": act})
+
     return {
         "mem_auto": mem_auto,
         "remove_live_ids": remove_ids,
+        "today_brief": today_brief,
+        "yesterday_recap": yesterday_recap,
+        "proactive_pool": proactive_pool,
+        "life_plan": life_plan,
+        "study_warmup": study_warmup,
+        "focus_guard": focus_guard,
         "teacher_notes": teacher_notes,
         "tomorrow_hook": tomorrow_hook,
         "desk_item": desk_item,
         "observation": observation,
         "tomorrow_tone": tone,
     }
+
+
+def dream_slot_for_hour(hour: int) -> str:
+    """将 0-23 小时映射到 Dreaming 时段标签。"""
+    h = int(hour) % 24
+    if 5 <= h < 12:
+        return "morning"
+    if 12 <= h < 18:
+        return "afternoon"
+    return "evening"
+
+
+def pop_dream_proactive(dream_notes: dict, today: str, hour: int) -> str:
+    """从次日预热主动开口池中取出一条匹配当前时段且未使用的候选文本，原地标记 used=True。"""
+    if not isinstance(dream_notes, dict):
+        return ""
+    # 仅对昨日或今日 Dreaming 产出的池子生效（跨天凌晨与次日白天均可命中）
+    note_day = str(dream_notes.get("day") or "")[:10]
+    if note_day and today:
+        try:
+            diff = (date.fromisoformat(today[:10]) - date.fromisoformat(note_day)).days
+            if diff < 0 or diff > 1:
+                return ""
+        except ValueError:
+            return ""
+    pool = dream_notes.get("proactive_pool")
+    if not isinstance(pool, list) or not pool:
+        return ""
+    want = dream_slot_for_hour(hour)
+    for target_slot in (want, "any"):
+        for item in pool:
+            if isinstance(item, dict) and not item.get("used") and str(item.get("slot") or "any") == target_slot:
+                txt = str(item.get("text") or "").strip()
+                if txt:
+                    item["used"] = True
+                    return txt
+    return ""
+
+
+def dream_life_plan_line(dream_notes: dict, today: str, hour: int) -> str:
+    """读取夜间预排的角色当日生活线，供白天拟真推进直接复用，省去临时编排。"""
+    if not isinstance(dream_notes, dict):
+        return ""
+    note_day = str(dream_notes.get("day") or "")[:10]
+    if note_day and today:
+        try:
+            diff = (date.fromisoformat(today[:10]) - date.fromisoformat(note_day)).days
+            if diff < 0 or diff > 1:
+                return ""
+        except ValueError:
+            return ""
+    plan = dream_notes.get("life_plan")
+    if not isinstance(plan, list) or not plan:
+        return ""
+    want = dream_slot_for_hour(hour)
+    cur = next((str(x.get("activity") or "").strip() for x in plan if isinstance(x, dict) and x.get("slot") == want and x.get("activity")), "")
+    summary = " / ".join(
+        f"{x.get('slot')}:{str(x.get('activity') or '').strip()}"
+        for x in plan if isinstance(x, dict) and x.get("activity")
+    )
+    if cur:
+        return f"【昨日预排生活线】当前时段({want})：{cur}（全天安排：{summary}）"
+    return f"【昨日预排生活线】{summary}" if summary else ""
+
+
+def format_dream_brief_block(dream_notes: dict, today: str) -> str:
+    """将 Dreaming 产出的次日热记忆、昨日收尾、学习预热与专注防线拼成紧凑 Prompt 块。"""
+    if not isinstance(dream_notes, dict):
+        return ""
+    note_day = str(dream_notes.get("day") or "")[:10]
+    if note_day and today:
+        try:
+            diff = (date.fromisoformat(today[:10]) - date.fromisoformat(note_day)).days
+            if diff < 0 or diff > 1:
+                return ""
+        except ValueError:
+            return ""
+    parts = []
+    if str(dream_notes.get("today_brief") or "").strip():
+        parts.append("【今日热记忆】\n" + str(dream_notes["today_brief"]).strip())
+    if str(dream_notes.get("yesterday_recap") or "").strip():
+        parts.append("【昨日收尾摘要】" + str(dream_notes["yesterday_recap"]).strip())
+    if str(dream_notes.get("study_warmup") or "").strip():
+        parts.append("【今日复习预热】" + str(dream_notes["study_warmup"]).strip())
+    if str(dream_notes.get("focus_guard") or "").strip():
+        parts.append("【今日专注防线】" + str(dream_notes["focus_guard"]).strip())
+    if str(dream_notes.get("tomorrow_hook") or "").strip():
+        parts.append("【待续话题钩子】" + str(dream_notes["tomorrow_hook"]).strip())
+    if str(dream_notes.get("observation") or "").strip():
+        parts.append("【近期观察】" + str(dream_notes["observation"]).strip())
+    tone = str(dream_notes.get("tomorrow_tone") or "normal").strip()
+    if tone and tone != "normal":
+        parts.append(f"【今日建议基调】{tone}")
+    return "\n".join(parts)
 
 
 def apply_dream_live_removals(mem_live: str, remove_ids: list[str]) -> tuple[str, list[str]]:

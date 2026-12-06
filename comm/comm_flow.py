@@ -160,10 +160,18 @@ class FlowMixin:
         self._request(kind, (body, api))
 
     def memory_block_of(self, st: dict, include_live=True, pid: str = "") -> str:
-        """长期记忆: 模型整理的摘要 (可能不精确), 附在 system 里."""
-        from comm.comm_memory import archive_summary_line
+        """长期记忆: 模型整理的摘要 (可能不精确), 附在 system 里。若有昨日/今日 Dreaming 产出的今日热记忆卡片，优先注入紧凑热卡片并提示冷记忆可按需检索。"""
+        from comm.comm_memory import archive_summary_line, format_dream_brief_block
         st = st or {}
-        auto = str(st.get("mem_auto") or "").strip()[:MEM_MAX]
+        today = self.now().date().isoformat()
+        dream_notes = st.get("dream_notes") if isinstance(st.get("dream_notes"), dict) else {}
+        dream_block = format_dream_brief_block(dream_notes, today) if include_live else ""
+        raw_auto = str(st.get("mem_auto") or "").strip()[:MEM_MAX]
+        # 有今日热记忆卡片时，省去整段冷 mem_auto 注入（仅保留极简提示），显著节省每轮 input token
+        if dream_block and str(dream_notes.get("today_brief") or "").strip():
+            auto = ""
+        else:
+            auto = raw_auto
         live = str(st.get("mem_live") or "").strip()[:MEM_MAX] if include_live else ""
         rel = love_line(st)                                  # 亲密关系由 OIT 记录, 总是写在最前面 (不管模型有没有整理过)
         from comm.comm_persona import sleep_delay_line
@@ -175,9 +183,9 @@ class FlowMixin:
                           for n in mem_fields(st)["mem_fixed"])
         target_pid = pid or (self.pid if st is self._active_state() or not pid else "")
         arch = archive_summary_line(self.dir, target_pid) if (include_live and target_pid) else ""
-        if not auto and not live and not rel and not shf and not sleep_delay and not fixed and not offenses and not arch:
+        if not auto and not dream_block and not live and not rel and not shf and not sleep_delay and not fixed and not offenses and not arch:
             return ""
-        return "\n\n以下是关于用户的长期记忆(自动整理摘要可能不精确；实时事件由你通过记忆工具维护，条目带 [#E*] 编号可直接按编号修改或移除；标着【系统记录】的是 OIT 记下的事实, 以它为准):\n" + "\n".join(x for x in (rel, shf, sleep_delay, fixed, offenses, auto, live, arch) if x)
+        return "\n\n以下是关于用户的长期记忆(自动整理摘要可能不精确；实时事件由你通过记忆工具维护，条目带 [#E*] 编号可直接按编号修改或移除；标着【系统记录】的是 OIT 记下的事实, 以它为准):\n" + "\n".join(x for x in (rel, shf, sleep_delay, fixed, offenses, dream_block, auto, live, arch) if x)
 
     def memory_block(self) -> str:
         return self.memory_block_of(self._active_state(), pid=self.pid)
@@ -316,12 +324,14 @@ class FlowMixin:
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 6000)
         auto = str(self.cfg.get("mem_auto") or "").strip() or "(空)"
         live = str(self.cfg.get("mem_live") or "").strip() or "(空)"
+        daily_hint = self._dream_daily_context(today)
         body = (
             f"当前时间: {stamp(self.now())}\n\n"
             f"对方的人设 (只看记忆保留规则，不要抄进摘要):\n{persona}\n\n"
             f"现有长期记忆摘要 (mem_auto):\n{auto}\n\n"
             f"当前实时事件 (mem_live):\n{live}\n\n"
-            f"近期对话记录:\n" + ("\n".join(lines) or "(无)")
+            + (f"今日学习/专注简况:\n{daily_hint}\n\n" if daily_hint else "")
+            + f"近期对话记录:\n" + ("\n".join(lines) or "(无)")
         )
         upto = max((int(m.get("ts") or 0) for m in recent), default=0)
         clear_snap = int(self.cfg.get("clear_ts") or 0)
@@ -376,8 +386,10 @@ class FlowMixin:
                 self.cfg["mem_live_ts"] = max(now_ms, int(self.cfg.get("mem_live_ts") or 0) + 1)
                 self.log(f"DREAM cleaned live ids={removed}")
                 changed = True
-        # 夜间批处理扩展：家教捎话 / 明日开场钩子 / 观察笔记 / 明日基调 / 书桌留物
+        # 夜间批处理扩展：次日预热卡片 / 主动开口池 / 生活线预排 / 家教捎话 / 书桌留物
         self._apply_dream_extras(parsed, today)
+        # 零 Token 夜间本地整理：顺手归档超出 KEEP 的旧消息并清理过期临时文件
+        self._dream_local_housekeeping()
         self.cfg["dream_day"] = today
         if upto > int(self.cfg.get("mem_upto") or 0):
             self.cfg["mem_upto"] = upto
@@ -390,16 +402,67 @@ class FlowMixin:
         if changed:
             self._push()
 
+    def _dream_daily_context(self, today: str) -> str:
+        """汇总今日专注/作息与课程简况，作为 Dreaming 夜间预热的轻量输入。"""
+        parts = []
+        try:
+            inter = self.cfg.get("interaction") or {}
+            cond = inter.get("cond_days") or {}
+            row = cond.get(today)
+            if isinstance(row, (list, tuple)) and len(row) == 2:
+                parts.append(f"- 今日专注 {row[0] / 3600.0:.1f}h，空闲 {row[1] / 3600.0:.1f}h")
+        except Exception:
+            pass
+        try:
+            st_txt = self.state_text() if hasattr(self, "state_text") else ""
+            if st_txt:
+                first_line = str(st_txt).strip().splitlines()[0][:120]
+                if first_line:
+                    parts.append(f"- 当前状态：{first_line}")
+        except Exception:
+            pass
+        return "\n".join(parts)
+
+    def _dream_local_housekeeping(self):
+        """睡眠期零 Token 本地维护：归档超长对话历史、清理 OIT 过期临时文件。"""
+        try:
+            if len(self.messages) > KEEP:
+                from comm.comm_memory import archive_append
+                cut = len(self.messages) - KEEP
+                archive_append(self.dir, self.pid, self.messages[:cut])
+                self.messages = self.messages[cut:]
+                self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + cut
+        except Exception:
+            pass
+        try:
+            import tempstore
+            if hasattr(tempstore, "cleanup_stale"):
+                tempstore.cleanup_stale()
+        except Exception:
+            pass
+
     def _apply_dream_extras(self, parsed: dict, today: str):
-        """将 Dreaming 夜间批处理产出的家教捎话、明日钩子、观察笔记、明日基调与书桌留物落盘。"""
+        """将 Dreaming 夜间批处理产出的次日热记忆、主动开口池、生活线、家教捎话与书桌留物落盘。"""
         sender = str(self.persona_name() or "").replace(".txt", "").strip() or "Claudia"
-        # 1. 明日开场钩子、观察笔记与明日基调（写入聊天 cfg，供次日对话与主动开口参考）
+        # 1. 次日预热全量卡片（写入聊天 cfg，供次日 Prompt 省 token、主动开口复用与生活线衔接）
         hook = str(parsed.get("tomorrow_hook") or "").strip()
         obs = str(parsed.get("observation") or "").strip()
         tone = str(parsed.get("tomorrow_tone") or "normal").strip()
-        if hook or obs or tone != "normal":
+        brief = str(parsed.get("today_brief") or "").strip()
+        recap = str(parsed.get("yesterday_recap") or "").strip()
+        study_warmup = str(parsed.get("study_warmup") or "").strip()
+        focus_guard = str(parsed.get("focus_guard") or "").strip()
+        proactive_pool = parsed.get("proactive_pool") or []
+        life_plan = parsed.get("life_plan") or []
+        if any((hook, obs, brief, recap, study_warmup, focus_guard, proactive_pool, life_plan)) or tone != "normal":
             self.cfg["dream_notes"] = {
                 "day": today,
+                "today_brief": brief,
+                "yesterday_recap": recap,
+                "proactive_pool": proactive_pool,
+                "life_plan": life_plan,
+                "study_warmup": study_warmup,
+                "focus_guard": focus_guard,
                 "tomorrow_hook": hook,
                 "observation": obs,
                 "tomorrow_tone": tone,
@@ -685,6 +748,11 @@ class FlowMixin:
         self._pending_life_progress_day = self.now().date().isoformat() if "[OIT_DAILY_PROGRESS]" in r_note else ""
         if r_note:
             note += "\n" + r_note
+        from comm.comm_memory import dream_life_plan_line
+        now_dt = self.now()
+        lp_note = dream_life_plan_line(self.cfg.get("dream_notes") or {}, now_dt.date().isoformat(), now_dt.hour)
+        if lp_note:
+            note += "\n" + lp_note
         rm_note = self.room_status_note() if (same_room and hasattr(self, "room_status_note")) else ""
         if rm_note:
             note += "\n" + rm_note

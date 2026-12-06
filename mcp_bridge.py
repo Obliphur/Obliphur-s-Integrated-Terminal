@@ -1911,7 +1911,23 @@ class OitMcpBridge:
                     )
                     if t_info and str((t_info.get("extra") or {}).get("mode") or "") == "dream":
                         now_dt = self.comm.now() if callable(getattr(self.comm, "now", None)) else datetime.now()
-                        self.comm.cfg["dream_day"] = now_dt.date().isoformat()
+                        today_str = now_dt.date().isoformat()
+                        self.comm.cfg["dream_day"] = today_str
+                        # 同步支持 Antigravity 接管路径回传的次日预热字段
+                        from comm.comm_memory import parse_dream_result
+                        dream_payload = {
+                            k: args.get(k) for k in (
+                                "today_brief", "yesterday_recap", "proactive_pool", "life_plan",
+                                "study_warmup", "focus_guard", "teacher_notes",
+                                "tomorrow_hook", "desk_item", "observation", "tomorrow_tone",
+                            ) if k in args
+                        }
+                        if dream_payload and hasattr(self.comm, "_apply_dream_extras"):
+                            parsed_extra = parse_dream_result(json.dumps(dream_payload, ensure_ascii=False))
+                            if parsed_extra:
+                                self.comm._apply_dream_extras(parsed_extra, today_str)
+                        if hasattr(self.comm, "_dream_local_housekeeping"):
+                            self.comm._dream_local_housekeeping()
                     latest_ts = max([int(m.get("ts") or 0) for m in self.comm.messages if m.get("role") in ("me", "ai")] or [0])
                     if latest_ts > int(self.comm.cfg.get("mem_upto") or 0):
                         self.comm.cfg["mem_upto"] = latest_ts

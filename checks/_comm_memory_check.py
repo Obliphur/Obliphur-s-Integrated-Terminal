@@ -177,15 +177,46 @@ def main():
         assert removed == ["E1", "E3"], f"说教未完成条目 E2 必须受硬保护不得移除: {removed}"
         assert "[#E2]" in new_live and "[#E1]" not in new_live and "[#E3]" not in new_live
 
-        # 通过 _dream_finish 走完整落盘与 dream_day 标记
+        # 通过 _dream_finish 走完整落盘与 dream_day 标记（含次日预热全套字段）
+        dream_full = {
+            "mem_auto": "- 确认养了一只橘猫\n- 喜欢喝燕麦拿铁",
+            "remove_live_ids": ["E1", "E2", "E3"],
+            "today_brief": "- 明天早上要早起复习微积分\n- 刚领养了一只橘猫",
+            "yesterday_recap": "昨晚聊了微积分错题并约定早起打卡。",
+            "proactive_pool": [
+                {"slot": "morning", "text": "早安，昨晚说的微积分错题今天先过一遍？"},
+                {"slot": "evening", "text": "今天过得怎么样，橘猫有没有捣乱？"},
+            ],
+            "life_plan": [
+                {"slot": "morning", "activity": "整理书房书架并听巴赫"},
+                {"slot": "afternoon", "activity": "去咖啡馆看文献"},
+            ],
+            "study_warmup": "微积分换元法与分部积分混合题型",
+            "focus_guard": "下午 15:00 后容易走神，建议切 25 分钟短番茄",
+            "tomorrow_hook": "问问早起打卡有没有成功",
+            "tomorrow_tone": "encourage",
+        }
         c1._dream_finish(
-            json.dumps({"mem_auto": "- 确认养了一只橘猫\n- 喜欢喝燕麦拿铁", "remove_live_ids": ["E1", "E2", "E3"]}, ensure_ascii=False),
+            json.dumps(dream_full, ensure_ascii=False),
             "", c1._ms(), int(c1.cfg.get("clear_ts") or 0), "2026-11-27", c1.pid,
         )
         assert c1.cfg["dream_day"] == "2026-11-27"
         assert "确认养了一只橘猫" in c1.cfg["mem_auto"]
         assert "[#E2]" in c1.cfg["mem_live"] and "[#E1]" not in c1.cfg["mem_live"]
         assert c1._dream_due() is False, "同一天已完成 Dreaming 后不得重复触发"
+
+        # 5b. 验证次日热记忆替换冷 mem_auto、生活线预排与主动开口池消费
+        from comm.comm_memory import dream_life_plan_line, pop_dream_proactive
+        mb_dream = c1.memory_block()
+        assert "【今日热记忆】" in mb_dream and "【昨日收尾摘要】" in mb_dream
+        assert "【今日复习预热】" in mb_dream and "【今日专注防线】" in mb_dream
+        assert "喜欢喝燕麦拿铁" not in mb_dream, "有今日热记忆时应省去整段冷 mem_auto 注入"
+        lp_line = dream_life_plan_line(c1.cfg.get("dream_notes"), "2026-11-28", 9)
+        assert "整理书房书架" in lp_line, lp_line
+        pro_1 = pop_dream_proactive(c1.cfg.get("dream_notes"), "2026-11-28", 9)
+        assert "微积分错题" in pro_1, pro_1
+        pro_2 = pop_dream_proactive(c1.cfg.get("dream_notes"), "2026-11-28", 9)
+        assert pro_2 == "", "同槽位候选消费后不得重复弹出"
 
         # 6. MCP Bridge 侧 oit_memory_search 与 Dreaming save_auto 验证
         bridge = OitMcpBridge(c1, tmp)

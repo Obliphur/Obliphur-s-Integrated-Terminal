@@ -246,6 +246,7 @@ def mem_fields(d) -> dict:
             "mem_auto_ts": auto_ts,
             "mem_live_ts": live_ts,
             "dream_day": str(d.get("dream_day") or "")[:10],
+            "dream_notes": dict(d.get("dream_notes") or {}) if isinstance(d.get("dream_notes"), dict) else {},
             "life_progress_day": str(d.get("life_progress_day") or "")[:10],
             "cut_until": int(d.get("cut_until") or 0),      # 对方切断谈话到什么时候 (毫秒时间戳; 0 = 没有)
             "love": love_norm(d.get("love")),               # 亲密关系 / 告白 (1.0.397)

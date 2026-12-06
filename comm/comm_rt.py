@@ -853,6 +853,32 @@ class RtMixin:
         recent = self._pro_recent(now, ctx)
         who = f" [{ctx['name']}]" if ctx else ""
         if force or (not late and hit and not recent):
+            # 优先复用 Dreaming 夜间预热的主动开口池（零额外 LLM 调用）；仅在当前活跃对话、未走外部接管且今日尚无新对话时命中
+            cached_pro = ""
+            if not ctx and not force:
+                from comm.comm_memory import pop_dream_proactive
+                today_s = now.date().isoformat()
+                last_chat_day = ""
+                for m in reversed(self.messages):
+                    if m.get("role") in ("me", "ai") and not m.get("hold"):
+                        last_chat_day = str(m.get("at") or "")[:10]
+                        break
+                if last_chat_day != today_s:
+                    cached_pro = pop_dream_proactive(self.cfg.get("dream_notes") or {}, today_s, now.hour)
+            if cached_pro:
+                self.log(f"PRO{who} {key} hit dream proactive_pool (0 token)")
+                self.messages.append(self._mk("sys", body))
+                msg = self._mk("ai", cached_pro)
+                self.messages.append(msg)
+                if not self.viewing:
+                    self.unread += 1
+                if self._ping():
+                    msg["pinged"] = True
+                self.save_chat()
+                self.save_cfg()
+                self._changed()
+                self._push()
+                return
             lang = self.pro_lang()
             if lang:
                 body += PRO_LANG_NOTE.replace("{lang}", lang)        # 只加在这一条触发消息里: 之后的对话 (用户说的话) 不受影响

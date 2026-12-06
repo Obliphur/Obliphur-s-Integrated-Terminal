@@ -153,7 +153,7 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
 # (claudia_base / routine_base / background_base) 判断, 以后改默认人设再按需往里放.
 CLAUDIA_LEGACIES = ()
 ROUTINE_LEGACIES = ()
-CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
+CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "dream_notes", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
 
 
 
