@@ -384,6 +384,14 @@ class WebView2Host(tk.Frame):
             except tk.TclError:
                 pass
             self._poll_job = None
+        for attr in ("_bounds_job", "_move_job"):
+            jid = getattr(self, attr, None)
+            if jid:
+                try:
+                    self.after_cancel(jid)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
         self._unbind_toplevel_move()
 
         ctrl = self._ctrl_ptr
@@ -563,12 +571,36 @@ class WebView2Host(tk.Frame):
                 pass
         self._top_bind_id = None
         self._top_widget = None
+        self._bounds_job = None
+        self._move_job = None
 
     def _on_configure(self, _event=None):
+        if not (self._ready and not self._closed):
+            return
+        if self._bounds_job is not None:
+            return
+        try:
+            self._bounds_job = self.after(16, self._flush_bounds)
+        except tk.TclError:
+            self.sync_bounds()
+
+    def _flush_bounds(self):
+        self._bounds_job = None
         if self._ready and not self._closed:
             self.sync_bounds()
 
     def _on_toplevel_configure(self, _event=None):
+        if not (self._ready and self._visible and not self._closed):
+            return
+        if self._move_job is not None:
+            return
+        try:
+            self._move_job = self.after(32, self._flush_parent_moved)
+        except tk.TclError:
+            self.notify_parent_moved()
+
+    def _flush_parent_moved(self):
+        self._move_job = None
         if self._ready and self._visible and not self._closed:
             self.notify_parent_moved()
 

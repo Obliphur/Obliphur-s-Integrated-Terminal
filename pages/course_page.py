@@ -155,11 +155,13 @@ class CoursePage(tk.Frame):
         self._ui_poll_job = None
         if self._destroyed:
             return
+        handled = 0
         while True:
             try:
                 fn, args, done, box = self._ui_queue.get_nowait()
             except queue.Empty:
                 break
+            handled += 1
             try:
                 box["value"] = fn(*args)
             except Exception as exc:
@@ -167,7 +169,9 @@ class CoursePage(tk.Frame):
             finally:
                 done.set()
         if not self._destroyed:
-            self._ui_poll_job = self.after(30, self._drain_ui_queue)
+            # 页面可见且活跃时保持 30ms 响应；隐藏在后台时降频到 250ms 减少 Tk 主线程空转
+            delay = 30 if (self._visible or handled) else 250
+            self._ui_poll_job = self.after(delay, self._drain_ui_queue)
 
     def _call_on_ui(self, fn, *args, timeout: float = 5.0):
         if self._destroyed:
@@ -231,7 +235,7 @@ class CoursePage(tk.Frame):
     def _build_webview(self):
         self._web_server = LocalWebServer(
             html_provider=lambda tok: _COURSE_HTML.replace("__TOKEN__", json.dumps(tok)),
-            get_state=lambda: self._call_on_ui(self._build_web_state, timeout=10.0),
+            get_state=self._build_web_state,
             handle_action=self._dispatch_web_action,
             thread_name="oit-course-web",
             extra_get=self._serve_extra_get,
