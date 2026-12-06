@@ -4443,7 +4443,7 @@ function renderImmersiveOverlay() {
     const qCnt = m.queue.length;
     const batchVal = Number(m.batchCount || 1);
     headerRight =
-      _basicModeCtrlHtml(m.subject, sub) +
+      _basicModeCtrlHtml(m.subject, sub, m.moduleId) +
       (m.teacherConfirmed && qCnt > 0
         ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
         : '') +
@@ -4932,14 +4932,18 @@ function renderScienceModuleView(area, subjectKey) {
   });
 }
 
-function _basicModeCtrlHtml(subjKey, obj) {
+function _basicModeCtrlHtml(subjKey, obj, modId) {
   const on = !!(obj && obj.basic_mode);
-  const d = on ? Math.min(35, (obj && obj.difficulty_target) ?? 25) : ((obj && obj.difficulty_target) ?? 25);
-  const n = on ? Math.min(25, (obj && obj.novelty_target) ?? 20) : ((obj && obj.novelty_target) ?? 20);
+  const mid = modId || (obj && (obj.selected_module || obj.active_module_id)) || '';
+  const mt = (obj && obj.module_targets && mid && obj.module_targets[mid]) ? obj.module_targets[mid] : null;
+  const baseD = (mt && mt.difficulty_target != null) ? mt.difficulty_target : ((obj && obj.difficulty_target) ?? 25);
+  const baseN = (mt && mt.novelty_target != null) ? mt.novelty_target : ((obj && obj.novelty_target) ?? 20);
+  const d = on ? Math.min(35, baseD) : baseD;
+  const n = on ? Math.min(25, baseN) : baseN;
   return '<label class="row" style="gap:4px;cursor:pointer;font-size:12.5px" title="开启后难度上限 35、创新度上限 25，着重巩固必背基础清单；关闭后恢复原有进度">' +
     '<input type="checkbox" data-basic-mode-subj="' + esc(subjKey) + '" ' + (on ? 'checked' : '') + ' />' +
     '<span>基础模式</span></label>' +
-    '<span class="pill">难度 ' + d + ' · 创新度 ' + n + (on ? '（基础上限）' : '（AI 自动调节）') + '</span>';
+    '<span class="pill">难度 ' + d + ' · 创新度 ' + n + (on ? '（基础上限）' : '（本模块独立调节）') + '</span>';
 }
 function _bindBasicModeToggles(rootEl) {
   (rootEl || document).querySelectorAll('[data-basic-mode-subj]').forEach(chk => {

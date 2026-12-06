@@ -14,7 +14,10 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
-from .gaokao_rubric import extract_json_object, format_axis_rubric, format_dedup_hint, pick_next_basic_item
+from .gaokao_rubric import (
+    extract_json_object, format_axis_rubric, format_dedup_hint,
+    module_targets, pick_next_basic_item, update_module_targets,
+)
 
 
 # 依据《普通高中数学课程标准（2017年版2020年修订）》及 2024–2026 新高考 19 题新结构教研趋势：
@@ -260,6 +263,7 @@ class OEPMathStore:
             "selected_modules": {"oep": "M01", "physics": "P01"},
             "difficulty_target": 25,
             "novelty_target": 20,
+            "module_targets": {},
             "basic_mode": False,
             "basic_coverage": {},
             "indexes": {},
@@ -285,6 +289,8 @@ class OEPMathStore:
                     st["selected_modules"]["oep"] = str(raw["selected_module"])
                 st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
                 st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
+                if isinstance(raw.get("module_targets"), dict):
+                    st["module_targets"] = copy.deepcopy(raw["module_targets"])
                 st["basic_mode"] = bool(raw.get("basic_mode", False))
                 if isinstance(raw.get("basic_coverage"), dict):
                     st["basic_coverage"] = dict(raw.get("basic_coverage"))
@@ -327,14 +333,16 @@ class OEPMathStore:
             self._save()
         return self.snapshot(subj)
 
-    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, subject: str = "oep") -> dict[str, Any]:
+    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, subject: str = "oep", module_id: str | None = None) -> dict[str, Any]:
+        subj = subject if subject in SUBJECT_CONFIG else "oep"
+        cfg = SUBJECT_CONFIG[subj]
         with self._lock:
-            if difficulty is not None:
-                self._state["difficulty_target"] = max(0, min(100, int(difficulty)))
-            if novelty is not None:
-                self._state["novelty_target"] = max(0, min(100, int(novelty)))
+            mid = module_id if (module_id in MODULE_MAP) else (self._state["selected_modules"].get(subj) or cfg["default_module"])
+            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
+            self._state["difficulty_target"] = d
+            self._state["novelty_target"] = n
             self._save()
-        return self.snapshot(subject)
+        return self.snapshot(subj)
 
     def snapshot(self, subject: str = "oep") -> dict[str, Any]:
         subj = subject if subject in SUBJECT_CONFIG else "oep"
@@ -345,13 +353,15 @@ class OEPMathStore:
             mod_hist = [h for h in hist if h.get("module_id") == sel]
             correct_cnt = sum(1 for h in mod_hist if h.get("is_correct") is True and not h.get("disputed"))
             total_cnt = sum(1 for h in mod_hist if not h.get("disputed"))
+            cur_d, cur_n = module_targets(self._state, sel)
             return {
                 "subject": subj,
                 "label": cfg["label"],
                 "enabled": self._state["enabled"],
                 "selected_module": sel,
-                "difficulty_target": self._state["difficulty_target"],
-                "novelty_target": self._state["novelty_target"],
+                "difficulty_target": cur_d,
+                "novelty_target": cur_n,
+                "module_targets": copy.deepcopy(self._state.get("module_targets") or {}),
                 "basic_mode": bool(self._state.get("basic_mode", False)),
                 "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": list(cfg["modules"]),
@@ -424,8 +434,9 @@ class OEPMathStore:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
-            base_diff = int(difficulty) if difficulty is not None else int(self._state.get("difficulty_target", 25))
-            base_nov = int(novelty) if novelty is not None else int(self._state.get("novelty_target", 20))
+            mod_d, mod_n = module_targets(self._state, mid)
+            base_diff = int(difficulty) if difficulty is not None else mod_d
+            base_nov = int(novelty) if novelty is not None else mod_n
             diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
@@ -532,14 +543,9 @@ class OEPMathStore:
         ex["process_feedback"] = feedback
         with self._lock:
             if not self._state.get("basic_mode", False):
-                cur_d = int(self._state.get("difficulty_target", 25))
-                cur_n = int(self._state.get("novelty_target", 20))
-                if is_ok:
-                    self._state["difficulty_target"] = min(95, cur_d + 6)
-                    self._state["novelty_target"] = min(90, cur_n + 5)
-                else:
-                    self._state["difficulty_target"] = max(15, cur_d - 4)
-                    self._state["novelty_target"] = max(10, cur_n - 3)
+                d, n = update_module_targets(self._state, mid, is_correct=bool(is_ok))
+                self._state["difficulty_target"] = d
+                self._state["novelty_target"] = n
             tid = str(ex.get("basic_target_id") or "").strip()
             if tid:
                 cov = self._state.setdefault("basic_coverage", {})

@@ -4,6 +4,51 @@
 from __future__ import annotations
 
 
+DEFAULT_DIFFICULTY_TARGET = 25
+DEFAULT_NOVELTY_TARGET = 20
+
+
+def module_targets(state: dict, module_id: str) -> tuple[int, int]:
+    """读取指定模块的独立 (difficulty_target, novelty_target)；未记录时按默认初始值初始化。"""
+    mt = state.get("module_targets")
+    if isinstance(mt, dict):
+        cur = mt.get(str(module_id))
+        if isinstance(cur, dict):
+            d = max(0, min(100, int(cur.get("difficulty_target", DEFAULT_DIFFICULTY_TARGET))))
+            n = max(0, min(100, int(cur.get("novelty_target", DEFAULT_NOVELTY_TARGET))))
+            return d, n
+    return DEFAULT_DIFFICULTY_TARGET, DEFAULT_NOVELTY_TARGET
+
+
+def update_module_targets(
+    state: dict,
+    module_id: str,
+    *,
+    is_correct: bool | None = None,
+    difficulty: int | None = None,
+    novelty: int | None = None,
+) -> tuple[int, int]:
+    """更新指定模块的独立难度/创新度目标，并返回更新后的 (difficulty_target, novelty_target)。"""
+    mid = str(module_id)
+    mt = state.setdefault("module_targets", {})
+    if not isinstance(mt, dict):
+        mt = {}
+        state["module_targets"] = mt
+    cur_d, cur_n = module_targets(state, mid)
+    if is_correct is True:
+        cur_d = min(95, cur_d + 6)
+        cur_n = min(90, cur_n + 5)
+    elif is_correct is False:
+        cur_d = max(15, cur_d - 4)
+        cur_n = max(10, cur_n - 3)
+    if difficulty is not None:
+        cur_d = max(0, min(100, int(difficulty)))
+    if novelty is not None:
+        cur_n = max(0, min(100, int(novelty)))
+    mt[mid] = {"difficulty_target": cur_d, "novelty_target": cur_n}
+    return cur_d, cur_n
+
+
 def difficulty_band(diff: int) -> tuple[str, str]:
     """将难度值（0–100）映射为新高考真题题位与能力要求。"""
     d = max(0, min(100, int(diff)))

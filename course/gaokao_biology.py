@@ -14,7 +14,10 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
-from .gaokao_rubric import format_axis_rubric, format_dedup_hint, pick_next_basic_item
+from .gaokao_rubric import (
+    format_axis_rubric, format_dedup_hint,
+    module_targets, pick_next_basic_item, update_module_targets,
+)
 
 
 # 依据《普通高中生物学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考生物命题趋势
@@ -262,6 +265,7 @@ class GaokaoBiologyStore:
             "active_module_id": "B04",
             "difficulty_target": 25,
             "novelty_target": 20,
+            "module_targets": {},
             "basic_mode": False,
             "basic_coverage": {},
             "index_items": {},
@@ -361,11 +365,13 @@ class GaokaoBiologyStore:
                     "memory_total": mem_total,
                     "memory_done": mem_done,
                 })
+            cur_d, cur_n = module_targets(self._state, active_id)
             return {
                 "active_module_id": active_id,
                 "active_module": self.get_module(active_id),
-                "difficulty_target": int(self._state.get("difficulty_target", 25)),
-                "novelty_target": int(self._state.get("novelty_target", 20)),
+                "difficulty_target": cur_d,
+                "novelty_target": cur_n,
+                "module_targets": copy.deepcopy(self._state.get("module_targets") or {}),
                 "basic_mode": bool(self._state.get("basic_mode", False)),
                 "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": modules,
@@ -437,8 +443,9 @@ class GaokaoBiologyStore:
         mid = mod["id"]
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
-            eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
-            eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            mod_d, mod_n = module_targets(self._state, mid)
+            eff_diff = min(35, mod_d) if basic_mode else mod_d
+            eff_nov = min(25, mod_n) if basic_mode else mod_n
         diff_label = "基础模式（紧扣必背长句与概念边界，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
         basic_target_id = ""
         if basic_mode:
@@ -550,14 +557,9 @@ class GaokaoBiologyStore:
             feedback = "已与参考答案完成本地比对，请对照下方参考解析核对长句采分关键词（配置 AI 模型后可启用因果链逐问阅卷）。"
         with self._lock:
             if not self._state.get("basic_mode", False):
-                cur_d = int(self._state.get("difficulty_target", 25))
-                cur_n = int(self._state.get("novelty_target", 20))
-                if passed:
-                    self._state["difficulty_target"] = min(95, cur_d + 6)
-                    self._state["novelty_target"] = min(90, cur_n + 5)
-                else:
-                    self._state["difficulty_target"] = max(15, cur_d - 4)
-                    self._state["novelty_target"] = max(10, cur_n - 3)
+                d, n = update_module_targets(self._state, mid, is_correct=bool(passed))
+                self._state["difficulty_target"] = d
+                self._state["novelty_target"] = n
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     e["user_answer"] = ans

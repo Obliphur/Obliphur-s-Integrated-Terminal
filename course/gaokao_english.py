@@ -13,7 +13,10 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
-from .gaokao_rubric import format_axis_rubric, format_dedup_hint, pick_next_basic_item
+from .gaokao_rubric import (
+    format_axis_rubric, format_dedup_hint,
+    module_targets, pick_next_basic_item, update_module_targets,
+)
 
 
 # 依据《普通高中英语课程标准（2017年版2020年修订）》及新高考全国卷五大核心题型
@@ -244,6 +247,7 @@ class GaokaoEnglishStore:
             "active_module_id": "E03",
             "difficulty_target": 25,
             "novelty_target": 20,
+            "module_targets": {},
             "basic_mode": False,
             "basic_coverage": {},
             "index_items": {},
@@ -343,11 +347,13 @@ class GaokaoEnglishStore:
                     "memory_total": mem_total,
                     "memory_done": mem_done,
                 })
+            cur_d, cur_n = module_targets(self._state, active_id)
             return {
                 "active_module_id": active_id,
                 "active_module": self.get_module(active_id),
-                "difficulty_target": int(self._state.get("difficulty_target", 25)),
-                "novelty_target": int(self._state.get("novelty_target", 20)),
+                "difficulty_target": cur_d,
+                "novelty_target": cur_n,
+                "module_targets": copy.deepcopy(self._state.get("module_targets") or {}),
                 "basic_mode": bool(self._state.get("basic_mode", False)),
                 "basic_coverage": dict(self._state.get("basic_coverage") or {}),
                 "modules": modules,
@@ -412,8 +418,9 @@ class GaokaoEnglishStore:
         mid = mod["id"]
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
-            eff_diff = min(35, int(self._state.get("difficulty_target", 25))) if basic_mode else int(self._state.get("difficulty_target", 25))
-            eff_nov = min(25, int(self._state.get("novelty_target", 20))) if basic_mode else int(self._state.get("novelty_target", 20))
+            mod_d, mod_n = module_targets(self._state, mid)
+            eff_diff = min(35, mod_d) if basic_mode else mod_d
+            eff_nov = min(25, mod_n) if basic_mode else mod_n
         diff_label = "基础模式（紧扣高频基础表达与规则，难度≤35、创新度≤25）" if basic_mode else f"自适应标准（难度 {eff_diff}/100，创新度 {eff_nov}/100）"
         basic_target_id = ""
         if basic_mode:
@@ -519,14 +526,9 @@ class GaokaoEnglishStore:
             feedback = "已与参考答案完成本地比对，请对照下方解析/范文核对得分点（配置 AI 模型后可启用新高考五档作文批改与地道润色）。"
         with self._lock:
             if not self._state.get("basic_mode", False):
-                cur_d = int(self._state.get("difficulty_target", 25))
-                cur_n = int(self._state.get("novelty_target", 20))
-                if passed:
-                    self._state["difficulty_target"] = min(95, cur_d + 6)
-                    self._state["novelty_target"] = min(90, cur_n + 5)
-                else:
-                    self._state["difficulty_target"] = max(15, cur_d - 4)
-                    self._state["novelty_target"] = max(10, cur_n - 3)
+                d, n = update_module_targets(self._state, mid, is_correct=bool(passed))
+                self._state["difficulty_target"] = d
+                self._state["novelty_target"] = n
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     e["user_answer"] = ans
