@@ -467,25 +467,31 @@ function _prettyTex(tex) {
 
 function renderSimpleMd(text) {
   let s = esc(text || '');
-  // 先保护 fenced 代码块，避免内部符号被公式/行内代码/加粗/列表二次替换
-  const codeBlocks = [];
-  s = s.replace(/```([\s\S]*?)```/g, (_, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push('<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>');
-    return '@@CODEBLOCK_' + idx + '@@';
-  });
+  // 先保护 fenced 代码块、行内代码与已包裹的公式，避免内部符号被二次替换
+  const protectedChunks = [];
+  const stash = (htmlStr) => {
+    const idx = protectedChunks.length;
+    protectedChunks.push(htmlStr);
+    return '@@PROTECTED_' + idx + '@@';
+  };
+  s = s.replace(/```([\s\S]*?)```/g, (_, code) => stash('<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>'));
   // 同时支持 $$...$$、\[...\]、$...$、\(...\)
-  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
-  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, tex) => '<div class="math-block">' + _prettyTex(tex) + '</div>');
-  s = s.replace(/\$([^$\n]+)\$/g, (_, tex) => '<span class="math-inline">' + _prettyTex(tex) + '</span>');
-  s = s.replace(/\\\(([^\n]+?)\\\)/g, (_, tex) => '<span class="math-inline">' + _prettyTex(tex) + '</span>');
-  s = s.replace(/`([^`\n]+)`/g, '<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">$1</code>');
+  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => stash('<div class="math-block">' + _prettyTex(tex) + '</div>'));
+  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, tex) => stash('<div class="math-block">' + _prettyTex(tex) + '</div>'));
+  s = s.replace(/\$([^$\n]+)\$/g, (_, tex) => stash('<span class="math-inline">' + _prettyTex(tex) + '</span>'));
+  s = s.replace(/\\\(([^\n]+?)\\\)/g, (_, tex) => stash('<span class="math-inline">' + _prettyTex(tex) + '</span>'));
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => stash('<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">' + code + '</code>'));
+  // 兜底渲染未加 $ 包裹的裸上下标（如 B_a、a_{n+1}、x^2），避开多字母下划线标识符
+  s = s.replace(/([A-Za-z0-9\)\]])\^\{([^{}]+)\}/g, '$1<sup>$2</sup>');
+  s = s.replace(/([A-Za-z0-9\)\]])\^([0-9a-zA-Z+-])(?![0-9a-zA-Z])/g, '$1<sup>$2</sup>');
+  s = s.replace(/([A-Za-z0-9\)\]])_\{([^{}]+)\}/g, '$1<sub>$2</sub>');
+  s = s.replace(/([A-Za-z0-9\)\]])_([0-9a-zA-Z])(?![0-9a-zA-Z_])/g, '$1<sub>$2</sub>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;margin:6px 0 2px">$1</div>');
   s = s.replace(/^##\s+(.+)$/gm, '<div style="font-weight:750;font-size:1.05em;margin:8px 0 3px">$1</div>');
   s = s.replace(/^[-*]\s+(.+)$/gm, '<div style="padding-left:12px">• $1</div>');
   s = s.replace(/\n/g, '<br/>');
-  s = s.replace(/@@CODEBLOCK_(\d+)@@/g, (_, i) => codeBlocks[Number(i)] || '');
+  s = s.replace(/@@PROTECTED_(\d+)@@/g, (_, i) => protectedChunks[Number(i)] || '');
   return s;
 }
 function askTeacherWithContext(courseId, contextNote) {
