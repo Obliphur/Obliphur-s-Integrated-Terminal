@@ -4295,20 +4295,14 @@ function _sendImmersiveMessage(promptText, imageData) {
         if (immersiveMode.kind === 'practice' && isConfirmed) {
           immersiveMode.teacherConfirmed = true;
           if (Array.isArray(immersiveMode.queue) && immersiveMode.queue.length > 0) {
-            const nextEx = immersiveMode.queue.shift();
-            if (state && state[immersiveMode.subject]) {
-              state[immersiveMode.subject].current_exercise = nextEx;
-            }
-            immersiveMode.refText = nextEx.stem || '';
-            immersiveMode.teacherConfirmed = false;
             immersiveMode.messages.push({
               role: 'ai',
-              text: '已确认本题完成，自动进入下一题（待练队列剩余 ' + immersiveMode.queue.length + ' 题）。',
+              text: '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + immersiveMode.queue.length + ' 题）。',
             });
           } else {
             immersiveMode.messages.push({
               role: 'ai',
-              text: '已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+              text: '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
             });
           }
         }
@@ -4450,6 +4444,9 @@ function renderImmersiveOverlay() {
     const batchVal = Number(m.batchCount || 1);
     headerRight =
       _basicModeCtrlHtml(m.subject, sub) +
+      (m.teacherConfirmed && qCnt > 0
+        ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
+        : '') +
       '<span style="font-size:12.5px">生成数量</span>' +
       '<input class="input" id="imBatchCount" type="number" min="1" max="10" value="' + batchVal + '" style="width:54px" />' +
       '<button class="btn btn-primary" id="btnImNextAI" ' + (m.genBusy ? 'disabled' : '') + '>' +
@@ -4712,6 +4709,23 @@ function renderImmersiveOverlay() {
 
   if (isPractice) {
     _bindBasicModeToggles(root);
+    const btnNextQ = document.getElementById('btnImNextQuestion');
+    if (btnNextQ) {
+      btnNextQ.onclick = () => {
+        if (!Array.isArray(m.queue) || !m.queue.length) return;
+        const nextEx = m.queue.shift();
+        if (state && state[m.subject]) {
+          state[m.subject].current_exercise = nextEx;
+        }
+        m.refText = nextEx.stem || '';
+        m.teacherConfirmed = false;
+        m.messages.push({
+          role: 'ai',
+          text: '已进入下一题（待练队列剩余 ' + m.queue.length + ' 题）。',
+        });
+        renderImmersiveOverlay();
+      };
+    }
     const cntInp = document.getElementById('imBatchCount');
     if (cntInp) {
       cntInp.onchange = () => {
@@ -4774,7 +4788,7 @@ function renderImmersiveOverlay() {
           break;
         }
       }
-      // 若原本已有正在做的题，保持当前题不被立刻顶掉，等教师确认完成后自动进入队列下一题
+      // 若原本已有正在做的题，保持当前题不被立刻顶掉，等教师确认后点击右上角「下一题」进入
       if (hadCurrent && savedCurrent && state && state[m.subject]) {
         state[m.subject].current_exercise = savedCurrent;
       }
@@ -4784,7 +4798,7 @@ function renderImmersiveOverlay() {
           role: 'ai',
           text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题）' +
             (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题已自动降级为本地题库' + (lastAiErr ? '：' + lastAiErr : '') + '）' : '') +
-            '，当前题目由授课教师确认完成后将自动进入下一题。',
+            '，当前题目由授课教师确认完成后可在右上角点击「下一题」进入。',
         });
       } else if (fallbackCnt > 0 && !m.error) {
         m.error = '提示：出题未能调用模型（' + (lastAiErr || '请检查「模型与上下文」中的出题模型配置') + '），已自动降级为本地题库。';
