@@ -4393,10 +4393,35 @@ function renderImmersiveOverlay() {
       '</div>' +
       (m.pendingImage
         ? '<div class="row" style="gap:8px;align-items:center;background:var(--bg-sub);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">' +
-            '<img src="' + m.pendingImage + '" style="max-height:64px;max-width:140px;border-radius:4px;border:1px solid var(--border)" />' +
-            '<span class="dim" style="font-size:12px">已附草稿/作答截图（随消息一起发给教师）</span>' +
+            '<img id="imPendingThumb" src="' + m.pendingImage + '" title="点击查看大图预览" style="max-height:72px;max-width:160px;border-radius:4px;border:1px solid var(--border);cursor:zoom-in" />' +
+            '<span class="dim" style="font-size:12px">已附草稿/作答照片（点击缩略图可放大预览，随消息一起发给教师）</span>' +
             '<div class="spacer"></div>' +
+            '<button class="btn" type="button" id="btnImPreviewImg" style="padding:2px 8px;font-size:12px">预览</button>' +
             '<button class="btn" type="button" id="btnImClearImg" style="padding:2px 8px;font-size:12px">移除</button>' +
+          '</div>'
+        : '') +
+      (m.cameraOpen
+        ? '<div style="background:var(--bg-sub);padding:8px 10px;border-radius:6px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">' +
+            '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+              '<span style="font-size:12px;font-weight:600">摄像头</span>' +
+              '<select class="select" id="imCameraSelect" style="flex:1;min-width:160px;padding:3px 6px;font-size:12px">' +
+                ((m.cameraDevices && m.cameraDevices.length)
+                  ? m.cameraDevices.map(d => '<option value="' + esc(d.id) + '" ' + (d.id === m.selectedCamera ? 'selected' : '') + '>' + esc(d.name) + '</option>').join('')
+                  : '<option value="">默认摄像头</option>') +
+              '</select>' +
+              '<button class="btn" type="button" id="btnImCamRefresh" style="padding:2px 8px;font-size:12px">刷新</button>' +
+              '<button class="btn btn-primary" type="button" id="btnImCamShot" ' + (m.cameraBusy ? 'disabled' : '') + ' style="padding:2px 10px;font-size:12px">' + (m.cameraBusy ? '拍照中…' : '立即拍照') + '</button>' +
+              '<button class="btn" type="button" id="btnImCamClose" style="padding:2px 8px;font-size:12px">收起</button>' +
+            '</div>' +
+            (m.cameraPreview
+              ? '<div class="row" style="gap:8px;align-items:center">' +
+                  '<img src="' + m.cameraPreview + '" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border)" />' +
+                  '<div style="display:flex;flex-direction:column;gap:5px">' +
+                    '<button class="btn btn-primary" type="button" id="btnImCamUse" style="padding:3px 10px;font-size:12px">使用这张照片</button>' +
+                    '<button class="btn" type="button" id="btnImCamRetake" style="padding:3px 10px;font-size:12px">重拍</button>' +
+                  '</div>' +
+                '</div>'
+              : '<div class="dim" style="font-size:12px">选择摄像头后点「立即拍照」，拍完可在此预览确认后再发送。</div>') +
           '</div>'
         : '') +
       '<div class="row" style="align-items:flex-end;gap:8px">' +
@@ -4408,6 +4433,7 @@ function renderImmersiveOverlay() {
           '<div class="row" style="gap:4px">' +
             '<input type="file" id="imImgFile" accept="image/*" style="display:none" />' +
             '<button class="btn" type="button" id="btnImPickImg" title="上传手写草稿/题目截图" style="padding:2px 7px;font-size:11.5px">贴图</button>' +
+            '<button class="btn" type="button" id="btnImCamera" title="选择摄像头并拍照" style="padding:2px 7px;font-size:11.5px">拍照</button>' +
             '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);cursor:pointer;white-space:nowrap" title="勾选后按 Enter 换行，Ctrl+Enter 发送">' +
               '<input type="checkbox" id="chkImCtrlEnter" ' + (sendOnCtrlEnter ? 'checked' : '') + ' />Ctrl+↵' +
             '</label>' +
@@ -4584,6 +4610,80 @@ function renderImmersiveOverlay() {
   const btnClearImg = document.getElementById('btnImClearImg');
   if (btnClearImg) {
     btnClearImg.onclick = () => { m.pendingImage = ''; renderImmersiveOverlay(); };
+  }
+  const openImgPreviewModal = (src) => {
+    if (!src) return;
+    let pv = document.getElementById('imImgLightbox');
+    if (pv) pv.remove();
+    pv = document.createElement('div');
+    pv.id = 'imImgLightbox';
+    pv.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,24,20,0.78);display:flex;align-items:center;justify-content:center;padding:24px;cursor:zoom-out';
+    pv.innerHTML = '<img src="' + src + '" style="max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.45);background:#fff" />';
+    pv.onclick = () => pv.remove();
+    document.body.appendChild(pv);
+  };
+  const btnPrevImg = document.getElementById('btnImPreviewImg');
+  if (btnPrevImg) btnPrevImg.onclick = () => openImgPreviewModal(m.pendingImage);
+  const thumbImg = document.getElementById('imPendingThumb');
+  if (thumbImg) thumbImg.onclick = () => openImgPreviewModal(m.pendingImage);
+
+  const loadCameraDevices = async () => {
+    try {
+      const r = await postAction({ type: 'camera_devices' });
+      if (r && r.ok && Array.isArray(r.devices)) {
+        m.cameraDevices = r.devices;
+        if (!m.selectedCamera && r.devices.length) m.selectedCamera = r.devices[0].id;
+      }
+    } catch (_) {}
+    renderImmersiveOverlay();
+  };
+  const btnCamera = document.getElementById('btnImCamera');
+  if (btnCamera) {
+    btnCamera.onclick = async () => {
+      m.cameraOpen = !m.cameraOpen;
+      if (m.cameraOpen && (!m.cameraDevices || !m.cameraDevices.length)) {
+        renderImmersiveOverlay();
+        await loadCameraDevices();
+      } else {
+        renderImmersiveOverlay();
+      }
+    };
+  }
+  const camSel = document.getElementById('imCameraSelect');
+  if (camSel) {
+    camSel.onchange = () => { m.selectedCamera = camSel.value; };
+  }
+  const btnCamRefresh = document.getElementById('btnImCamRefresh');
+  if (btnCamRefresh) btnCamRefresh.onclick = () => loadCameraDevices();
+  const btnCamClose = document.getElementById('btnImCamClose');
+  if (btnCamClose) btnCamClose.onclick = () => { m.cameraOpen = false; renderImmersiveOverlay(); };
+  const doCameraShot = async () => {
+    m.cameraBusy = true; m.error = ''; renderImmersiveOverlay();
+    try {
+      const r = await postAction({ type: 'camera_capture', camera: m.selectedCamera || '' });
+      if (r && r.ok && r.image) {
+        m.cameraPreview = r.image;
+      } else {
+        m.error = (r && r.error) || '拍照失败，请检查摄像头权限或切换设备。';
+      }
+    } catch (e) {
+      m.error = '拍照请求异常：' + String((e && e.message) || e);
+    }
+    m.cameraBusy = false;
+    renderImmersiveOverlay();
+  };
+  const btnCamShot = document.getElementById('btnImCamShot');
+  if (btnCamShot) btnCamShot.onclick = doCameraShot;
+  const btnCamRetake = document.getElementById('btnImCamRetake');
+  if (btnCamRetake) btnCamRetake.onclick = doCameraShot;
+  const btnCamUse = document.getElementById('btnImCamUse');
+  if (btnCamUse) {
+    btnCamUse.onclick = () => {
+      if (m.cameraPreview) m.pendingImage = m.cameraPreview;
+      m.cameraPreview = '';
+      m.cameraOpen = false;
+      renderImmersiveOverlay();
+    };
   }
   root.querySelectorAll('[data-im-quick]').forEach(btn => {
     btn.onclick = () => {

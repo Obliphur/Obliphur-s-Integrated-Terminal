@@ -214,7 +214,7 @@ class CoursePage(tk.Frame):
     def _dispatch_web_action(self, body: dict) -> dict:
         """纯数据/网络/模型类操作直接在 HTTP 工作线程执行，避免阻塞 Tkinter UI 线程导致 UI call timed out。"""
         atype = str((body or {}).get("type") or "")
-        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_")
+        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_")
         is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
         t0 = time.monotonic()
         if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_course_enabled", "add_trigger", "remove_trigger"):
@@ -1935,6 +1935,27 @@ class CoursePage(tk.Frame):
 
             threading.Thread(target=_run_ext, daemon=True, name="OIT-ext-ask").start()
             return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "camera_devices":
+            try:
+                from recorder import camera_devices
+                devs = camera_devices() or []
+                return {"ok": True, "devices": devs}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc), "devices": []}
+
+        if atype == "camera_capture":
+            try:
+                import base64
+                from camera_capture import capture
+                cam = str(body.get("camera") or "").strip()
+                raw = capture(camera=cam)
+                if not raw:
+                    return {"ok": False, "error": "没有找到可用的摄像头或拍照失败。"}
+                b64 = base64.b64encode(raw).decode("ascii")
+                return {"ok": True, "image": f"data:image/png;base64,{b64}"}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
         if atype == "export_course_archive":
             data = self.ai_store.export_archive_data(self.store)

@@ -12,7 +12,7 @@ from ctypes import byref, c_int, c_void_p, c_ulong
 import tempstore
 
 
-def _media_foundation_photo() -> bytes:
+def _media_foundation_photo(camera: str = "") -> bytes:
     """通过 OIT 已有的 Media Foundation 封装抓取一帧，不依赖外部相机包。"""
     if os.name != "nt":
         return b""
@@ -27,8 +27,9 @@ def _media_foundation_photo() -> bytes:
         arr, count = mf._camera_activates(lib)
         if not count:
             return b""
+        idx = mf._camera_index(arr, count, camera) if camera else 0
         source = c_void_p()
-        mf._com(arr[0], 33, ctypes.byref(mf.IID_IMFMediaSource), ctypes.byref(source),
+        mf._com(arr[idx], 33, ctypes.byref(mf.IID_IMFMediaSource), ctypes.byref(source),
                 argtypes=(ctypes.POINTER(mf.GUID), ctypes.POINTER(c_void_p)), what="ActivateObject")
         attrs = mf._attributes(lib, 1)
         mf._set_u32(attrs, mf.MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
@@ -129,8 +130,8 @@ def _opencv():
 
 
 def capture(camera: str = "") -> bytes:
-    """打开本机默认摄像头抓取一帧，返回 PNG 字节；不可用时返回空字节。"""
-    native = _media_foundation_photo()
+    """打开本机指定或默认摄像头抓取一帧，返回 PNG 字节；不可用时返回空字节。"""
+    native = _media_foundation_photo(camera)
     if native:
         return native
     cv2 = _opencv()
