@@ -8099,7 +8099,7 @@ class Comm(
             return
         }
         val upstreamRetry = r.kind in listOf("user", "retry") && retryUpstream
-        val upstreamError = r.kind in listOf("user", "retry") && r.errKind == "upstream"
+        val upstreamError = r.kind in listOf("user", "retry") && r.errKind in listOf("upstream", "network")
         val keepUpstreamRetry = upstreamRetry || upstreamError
         if (r.err.isEmpty() && r.kind in listOf("user", "retry", "proactive", "chase", "followup") && ToolProtocol.args(r.reply).optBoolean("silent")) {
             if (coreadWait) coreadAskEnd("{name} 没有明确同意, 共读室没有打开")

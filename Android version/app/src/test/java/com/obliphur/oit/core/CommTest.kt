@@ -3265,6 +3265,21 @@ class CommTest {
         assertEquals("", c.error)
         assertFalse(c.syncDoc().containsKey("retry:${c.pid}"))
         assertEquals("上游恢复了", c.visible().last().text)
+
+        script.add("ERR:连接失败:[SSL: UNEXPECTED_EOF_WHILE_READING]")
+        assertEquals("", c.send("网络断了"))
+        wait(c)
+        assertTrue(c.error.contains("UNEXPECTED_EOF_WHILE_READING"))
+        assertTrue((c.syncDoc()["retry:${c.pid}"] as JSONObject).optBoolean("upstream"))
+
+        script.add("网络恢复了")
+        clock = clock.plusSeconds(Cfg.COMM_UPSTREAM_RETRY_SECONDS.toLong())
+        c.tick()
+        assertTrue(c.busy)
+        wait(c)
+        assertEquals("", c.error)
+        assertFalse(c.syncDoc().containsKey("retry:${c.pid}"))
+        assertEquals("网络恢复了", c.visible().last().text)
         c.flush()
         td.deleteRecursively()
     }

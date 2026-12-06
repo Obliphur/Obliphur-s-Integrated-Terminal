@@ -1731,7 +1731,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             return
         coread_wait = kind in ("user", "retry") and epoch == self._epoch and self._coread_asking()
         upstream_retry = kind in ("user", "retry") and bool((self.cfg.get("retry") or {}).get("upstream"))
-        upstream_error = kind in ("user", "retry") and err_kind == "upstream"
+        upstream_error = kind in ("user", "retry") and err_kind in ("upstream", "network")
         keep_upstream_retry = upstream_retry or upstream_error
         if self.hard_block():                           # 等回复的时候"无言为真"生效了: 这条回复不要了
             if coread_wait:

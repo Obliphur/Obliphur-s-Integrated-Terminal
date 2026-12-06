@@ -198,6 +198,19 @@ def main():
         clock[0] += timedelta(seconds=5); c.tick()
         assert c.visible()[-1]["text"] == "上游恢复了"
 
+        # 网络异常（如代理 SSL EOF）同样每分钟自动重试，恢复后正常送达。
+        net_fail = task("", fail=True)
+        start(net_fail, "网络异常")
+        end(net_fail)
+        assert c.error and c.cfg["retry"].get("upstream")
+        net_ok = task("网络恢复了")
+        clock[0] += timedelta(seconds=60); c.tick()
+        assert net_ok["ready"].wait(3)
+        end(net_ok)
+        assert not c.error and not c.cfg["retry"].get("upstream")
+        clock[0] += timedelta(seconds=5); c.tick()
+        assert c.visible()[-1]["text"] == "网络恢复了"
+
         # 完整响应的待发正文可持久化，未验证片段重启后不复活。
         saved = task("持久化正文", ("持久化正文\n<oit_message>\n",))
         saved["text"] = "持久化正文\n<oit_message>\n"
