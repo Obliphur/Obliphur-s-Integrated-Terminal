@@ -192,11 +192,19 @@ class CoursePage(tk.Frame):
                         return 200, f.read(), "audio/mpeg"
         return None
 
+    def _dispatch_web_action(self, body: dict) -> dict:
+        """纯数据/网络/模型类操作直接在 HTTP 工作线程执行，避免阻塞 Tkinter UI 线程导致 UI call timed out。"""
+        atype = str((body or {}).get("type") or "")
+        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_")
+        if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_course_enabled", "add_trigger", "remove_trigger"):
+            return self._handle_web_action(body)
+        return self._call_on_ui(lambda: self._handle_web_action(body), timeout=15.0)
+
     def _build_webview(self):
         self._web_server = LocalWebServer(
             html_provider=lambda tok: _COURSE_HTML.replace("__TOKEN__", json.dumps(tok)),
-            get_state=lambda: self._call_on_ui(self._build_web_state),
-            handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
+            get_state=lambda: self._call_on_ui(self._build_web_state, timeout=10.0),
+            handle_action=self._dispatch_web_action,
             thread_name="oit-course-web",
             extra_get=self._serve_extra_get,
         )
