@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -321,6 +322,8 @@ def _default_ai_state() -> dict[str, Any]:
             "summary": "",
             "summary_through_id": 0,
             "summary_updated_at": "",
+            "by_course": {},
+            "shared_notes": [],
             "live_memories": [],
             "next_exchange_id": 1,
             "next_memory_id": 1,
@@ -441,6 +444,29 @@ class CourseAIStore:
             st["context"]["summary"] = str(ctx.get("summary") or "")
             st["context"]["summary_through_id"] = int(ctx.get("summary_through_id") or 0)
             st["context"]["summary_updated_at"] = str(ctx.get("summary_updated_at") or "")
+            by_c_raw = ctx.get("by_course")
+            by_c: dict[str, dict[str, Any]] = {}
+            if isinstance(by_c_raw, dict):
+                for ck, cv in by_c_raw.items():
+                    c_key = str(ck or "").strip()[:40]
+                    if not c_key or not isinstance(cv, dict):
+                        continue
+                    by_c[c_key] = {
+                        "summary": str(cv.get("summary") or ""),
+                        "summary_through_id": int(cv.get("summary_through_id") or 0),
+                        "summary_updated_at": str(cv.get("summary_updated_at") or ""),
+                    }
+            st["context"]["by_course"] = by_c
+            s_notes = []
+            for sn in ctx.get("shared_notes") or []:
+                if isinstance(sn, dict) and str(sn.get("body") or "").strip():
+                    s_notes.append({
+                        "id": str(sn.get("id") or uuid.uuid4().hex[:10]),
+                        "body": str(sn["body"]).strip()[:240],
+                        "source_course": str(sn.get("source_course") or "").strip()[:40],
+                        "created_at": str(sn.get("created_at") or _now_iso()),
+                    })
+            st["context"]["shared_notes"] = s_notes[-30:]
             mems = []
             max_mid = 0
             for m in ctx.get("live_memories") or []:
@@ -767,15 +793,70 @@ class CourseAIStore:
 
     # ---- 跨学科统一上下文与实时记忆 ----
 
+    def _course_ctx(self, course: str) -> dict[str, Any]:
+        """获取指定学科的独立上下文摘要槽位（不与其他学科混用）。"""
+        c_key = str(course or "music").strip() or "music"
+        by_c = self._state["context"].setdefault("by_course", {})
+        slot = by_c.get(c_key)
+        if not isinstance(slot, dict):
+            slot = {"summary": "", "summary_through_id": 0, "summary_updated_at": ""}
+            by_c[c_key] = slot
+        return slot
+
+    def _add_shared_note(self, body: str, *, source_course: str = "") -> bool:
+        """写入一条内部公共记忆（跨教师共享但不对外展示，自动去重并限量保留）。"""
+        text = re.sub(r"\s+", " ", str(body or "").strip())[:240]
+        if not text:
+            return False
+        with self._lock:
+            notes = self._state["context"].setdefault("shared_notes", [])
+            norm = text.lower()
+            for item in notes:
+                if str(item.get("body") or "").strip().lower() == norm:
+                    return False
+            notes.append({
+                "id": uuid.uuid4().hex[:10],
+                "body": text,
+                "source_course": str(source_course or "").strip()[:40],
+                "created_at": _now_iso(),
+            })
+            self._state["context"]["shared_notes"] = notes[-30:]
+            self._save()
+            return True
+
+    @staticmethod
+    def _extract_shared_notes(reply: str) -> tuple[str, list[str]]:
+        """从教师回复中提取并剥离内部 [[PUBLIC_MEMORY: ...]] 标记，确保不对外展示。"""
+        text = str(reply or "")
+        notes: list[str] = []
+        pattern = re.compile(r"\[\[\s*PUBLIC_MEMORY\s*[:：]\s*(.+?)\s*\]\]", re.IGNORECASE | re.DOTALL)
+        for m in pattern.finditer(text):
+            item = re.sub(r"\s+", " ", m.group(1).strip())
+            if item:
+                notes.append(item[:240])
+        cleaned = pattern.sub("", text).strip()
+        return cleaned, notes
+
     def context_snapshot(self, course: str | None = None) -> dict[str, Any]:
         with self._lock:
             ctx = self._state["context"]
             all_ex = ctx["exchanges"]
             filtered = [e for e in all_ex if not course or e.get("course") == course]
-            est_tokens = _estimate_tokens(ctx["summary"]) + sum(
+            if course:
+                slot = self._course_ctx(course)
+                summary_text = slot.get("summary") or ""
+                through_id = int(slot.get("summary_through_id") or 0)
+                summary_updated_at = slot.get("summary_updated_at") or ""
+                scoped_ex = filtered
+            else:
+                summary_text = ctx["summary"]
+                through_id = int(ctx["summary_through_id"] or 0)
+                summary_updated_at = ctx["summary_updated_at"]
+                scoped_ex = all_ex
+            est_tokens = _estimate_tokens(summary_text) + sum(
                 _estimate_tokens(e.get("prompt", "")) + _estimate_tokens(e.get("reply", ""))
-                for e in all_ex
-                if e.get("id", 0) > ctx["summary_through_id"]
+                for e in scoped_ex
+                if e.get("id", 0) > through_id
             )
             win = max(4000, int(ctx.get("context_window_tokens") or 32000))
             pct = max(20, min(95, int(ctx.get("compress_ratio_pct") or 75)))
@@ -787,12 +868,12 @@ class CourseAIStore:
                 "usage_pct": usage_pct,
                 "estimated_token_threshold": ctx["estimated_token_threshold"],
                 "estimated_tokens": est_tokens,
-                "summary": ctx["summary"],
-                "summary_through_id": ctx["summary_through_id"],
-                "summary_updated_at": ctx["summary_updated_at"],
+                "summary": summary_text,
+                "summary_through_id": through_id,
+                "summary_updated_at": summary_updated_at,
                 "live_memories": copy.deepcopy(ctx["live_memories"]),
                 "exchanges": copy.deepcopy(filtered[-80:]),
-                "total_exchanges": len(all_ex),
+                "total_exchanges": len(filtered if course else all_ex),
             }
 
     def save_context_settings(
@@ -860,15 +941,23 @@ class CourseAIStore:
             style = style_info["effective"]
             pending_notes = self.get_teacher_notes(course, pending_only=True)[-4:]
             ctx = self._state["context"]
-            summary = ctx["summary"].strip()
+            slot = self._course_ctx(course)
+            summary = str(slot.get("summary") or "").strip()
             live_mems = list(ctx["live_memories"])
-            through_id = int(ctx["summary_through_id"] or 0)
-            recent = [e for e in ctx["exchanges"] if e.get("id", 0) > through_id and e.get("reply")][-RECENT_EXCHANGES:]
+            shared_notes = list(ctx.get("shared_notes") or [])[-16:]
+            through_id = int(slot.get("summary_through_id") or 0)
+            # 各位学科教师的对话上下文严格独立，仅读取本学科的历史记录
+            recent = [
+                e for e in ctx["exchanges"]
+                if e.get("course") == course and e.get("id", 0) > through_id and e.get("reply")
+            ][-RECENT_EXCHANGES:]
 
         sys_parts = [
-            "你是公馆聘请的私人家庭教师，长期跨学科陪伴并指导学生（音乐素养、文学素养、英语素养及各高考学科），共享同一学习者档案与教学上下文。"
+            f"你是公馆聘请的「{course_label}」私人家庭教师，长期陪伴并指导该学科学习。你只拥有本学科的教学对话上下文，不与其他学科教师混用对话记录。"
             "你的职责是讲授、答疑、拆解思路与引导复盘；正式出题与题库生成由另外的题库/教研环节负责，不要在对话里代替出题批量出卷。",
             "【沉浸式角色扮演约定】请始终完全沉浸在真实家庭教师的身份中与学生面对面交流：严禁自称“AI”“人工智能”“语言模型”“助手”或提及“提示词”“系统设定”“模型配置”等元词；自然保持所选教师的语气、称呼与教学分寸。",
+            "【内部公共记忆栏约定（严禁向学生提及）】如果在本轮交流中你发现学生具有明显、跨学科也值得注意的长期特征（如思维习惯、易错倾向、精力/作息节奏、偏好讲解方式等），"
+            "可在回复最末尾另起一行附加 `[[PUBLIC_MEMORY: 简短客观的一句话特征]]`（仅在确实有明显新特征时才写，没有就不要写）。系统会自动静默收录进各位教师共享的内部公共记忆栏并在展示给学生前剥离，切勿在正文提及此机制或向学生复述公共记忆栏。",
             f"当前学科：{course_label}（{course}）。",
         ]
         if unit_info:
@@ -885,16 +974,18 @@ class CourseAIStore:
                 "近期收到的家主/委托人简短来信（在聊天或讲完当前题目后，可视语境自然照应或轻描淡写提一嘴，不必每句都提）：\n"
                 + "\n".join(note_lines)
             )
+        if shared_notes:
+            sn_lines = "\n".join(f"- {n['body']}" for n in shared_notes)
+            sys_parts.append(f"内部公共记忆栏（各学科教师共享，仅供内部参考，严禁向学生提及或直接复述）：\n{sn_lines}")
         if live_mems:
             mem_lines = "\n".join(f"- [#{m['id']}] {m['body']}" for m in live_mems)
             sys_parts.append(f"实时记忆（未完成事项 / 触发点 / 猜想）：\n{mem_lines}")
         if summary:
-            sys_parts.append(f"历史教学摘要（跨学科统一上下文）：\n{summary}")
+            sys_parts.append(f"本学科历史教学摘要：\n{summary}")
 
         messages: list[dict[str, str]] = []
         for ex in recent:
-            tag = f"[{ex.get('course', 'course')}] " if ex.get("course") != course else ""
-            messages.append({"role": "user", "content": f"{tag}{ex.get('prompt', '')}"})
+            messages.append({"role": "user", "content": str(ex.get("prompt") or "")})
             messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
         return "\n\n".join(sys_parts), messages
 
@@ -935,7 +1026,12 @@ class CourseAIStore:
         else:
             user_content = q
         history_msgs.append({"role": "user", "content": user_content})
-        reply = call_model_text(prof, system, history_msgs)
+        raw_reply = call_model_text(prof, system, history_msgs)
+        reply, extracted_notes = self._extract_shared_notes(raw_reply)
+        if not reply:
+            reply = raw_reply
+        for note in extracted_notes:
+            self._add_shared_note(note, source_course=course)
         if pending_note_ids:
             self.mark_teacher_notes_mentioned(pending_note_ids)
 
@@ -964,22 +1060,31 @@ class CourseAIStore:
             or snap["estimated_tokens"] >= snap["estimated_token_threshold"]
         ):
             try:
-                self.compress_context(fallback_profile=fallback_profile)
+                self.compress_context(course=course, fallback_profile=fallback_profile)
             except Exception:
                 pass
             snap = self.context_snapshot(course=course)
 
         return {"exchange": entry, "context": snap}
 
-    def compress_context(self, *, fallback_profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    def compress_context(self, *, course: str | None = None, fallback_profile: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._lock:
             ctx = self._state["context"]
-            through_id = int(ctx["summary_through_id"] or 0)
-            candidates = [e for e in ctx["exchanges"] if e.get("id", 0) > through_id and e.get("reply")]
+            if course:
+                slot = self._course_ctx(course)
+                through_id = int(slot.get("summary_through_id") or 0)
+                candidates = [
+                    e for e in ctx["exchanges"]
+                    if e.get("course") == course and e.get("id", 0) > through_id and e.get("reply")
+                ]
+                prev_summary = str(slot.get("summary") or "").strip()
+            else:
+                through_id = int(ctx["summary_through_id"] or 0)
+                candidates = [e for e in ctx["exchanges"] if e.get("id", 0) > through_id and e.get("reply")]
+                prev_summary = ctx["summary"].strip()
             if len(candidates) <= 2:
-                return {"compressed": False, "context": self.context_snapshot()}
+                return {"compressed": False, "context": self.context_snapshot(course=course)}
             to_fold = candidates[:-2]
-            prev_summary = ctx["summary"].strip()
 
         lines = []
         for e in to_fold:
@@ -988,8 +1093,9 @@ class CourseAIStore:
 
         prof = self.resolve_role_profile("compressor", fallback=fallback_profile)
         if prof:
+            scope_desc = f"「{course}」学科" if course else "课程"
             sys_prompt = (
-                "你是课程上下文压缩助手。请将旧摘要与新增跨学科教学对话合并为精炼摘要（不超过 600 字），"
+                f"你是课程上下文压缩助手。请将旧摘要与新增{scope_desc}教学对话合并为精炼摘要（不超过 600 字），"
                 "必须保留关键知识点、薄弱点、思维触发点、未完成问题与原文编号引用（如 #12）。"
             )
             user_prompt = f"旧摘要：\n{prev_summary or '（无）'}\n\n新增对话：\n{transcript}"
@@ -1003,11 +1109,17 @@ class CourseAIStore:
         new_through = int(to_fold[-1]["id"])
         with self._lock:
             ctx = self._state["context"]
-            ctx["summary"] = new_summary
-            ctx["summary_through_id"] = new_through
-            ctx["summary_updated_at"] = _now_iso()
+            if course:
+                slot = self._course_ctx(course)
+                slot["summary"] = new_summary
+                slot["summary_through_id"] = new_through
+                slot["summary_updated_at"] = _now_iso()
+            else:
+                ctx["summary"] = new_summary
+                ctx["summary_through_id"] = new_through
+                ctx["summary_updated_at"] = _now_iso()
             self._save()
-        return {"compressed": True, "context": self.context_snapshot()}
+        return {"compressed": True, "context": self.context_snapshot(course=course)}
 
     # ---- 跨学科对话检索（对齐 OEP memory_search） ----
 

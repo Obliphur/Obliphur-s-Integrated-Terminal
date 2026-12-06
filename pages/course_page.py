@@ -1806,7 +1806,8 @@ class CoursePage(tk.Frame):
 
         if atype == "ai_compress_context":
             try:
-                res = self.ai_store.compress_context(fallback_profile=self._ai_profile("compressor"))
+                course = str(body.get("course") or self.store.snapshot().get("active_course") or "").strip() or None
+                res = self.ai_store.compress_context(course=course, fallback_profile=self._ai_profile("compressor"))
                 return {"ok": True, **res}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
