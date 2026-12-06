@@ -259,11 +259,70 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var remotePhotoFile: java.io.File? = null
+    private val remotePhotoLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = remotePhotoFile
+        remotePhotoFile = null
+        val cb = pendingRemotePhotoCb
+        pendingRemotePhotoCb = null
+        try {
+            if (ok && file != null && file.isFile) {
+                cb?.invoke(file.readBytes(), "")
+            } else {
+                cb?.invoke(null, "已取消拍照")
+            }
+        } catch (e: Exception) {
+            cb?.invoke(null, e.message ?: "读取照片失败")
+        } finally {
+            file?.delete()
+        }
+    }
+
+    private fun launchRemoteCamera() {
+        try {
+            val dir = java.io.File(cacheDir, "comm_camera").apply { mkdirs() }
+            val file = java.io.File(dir, "remote-${java.util.UUID.randomUUID()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "${packageName}.files", file)
+            remotePhotoFile = file
+            remotePhotoLauncher.launch(uri)
+        } catch (e: Exception) {
+            remotePhotoFile = null
+            val cb = pendingRemotePhotoCb
+            pendingRemotePhotoCb = null
+            cb?.invoke(null, e.message ?: "无法打开系统相机")
+        }
+    }
+
     companion object {
         /** 这次启动已经问过电池优化了. */
         private var batteryAsked = false
         /** 此刻开着的界面 (别的设备请本机重新启动 OIT 时重新载入它, MECHANICS 15.3). */
         @Volatile var current: MainActivity? = null
+        @Volatile private var pendingRemotePhotoCb: ((ByteArray?, String) -> Unit)? = null
+
+        fun requestRemotePhoto(ctx: android.content.Context, who: String, cb: (ByteArray?, String) -> Unit): Boolean {
+            pendingRemotePhotoCb?.invoke(null, "被新的远程拍照请求覆盖")
+            pendingRemotePhotoCb = cb
+            val act = current
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                act.runOnUiThread {
+                    OitApp.instance.core.toast("来自 $who 的拍照请求", "info")
+                    act.launchRemoteCamera()
+                }
+                return true
+            }
+            return try {
+                val i = Intent(ctx, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("remote_photo", true)
+                }
+                ctx.startActivity(i)
+                true
+            } catch (_: Exception) {
+                pendingRemotePhotoCb = null
+                false
+            }
+        }
     }
 
     override fun onRestart() {
@@ -282,11 +341,19 @@ class MainActivity : ComponentActivity() {
         // 界面主题在打开界面时定下来, 改了要重启才生效 (MECHANICS 14.8)
         uiTheme = app.core.settings.str("THEME")
         setContent { Root(this, pageRequest) }
+        if (intent?.getBooleanExtra("remote_photo", false) == true && pendingRemotePhotoCb != null) {
+            intent.removeExtra("remote_photo")
+            window.decorView.post { launchRemoteCamera() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra("page")?.let { pageRequest.value = it }
+        if (intent.getBooleanExtra("remote_photo", false) && pendingRemotePhotoCb != null) {
+            intent.removeExtra("remote_photo")
+            launchRemoteCamera()
+        }
     }
 
     /** 有人在操作本机 (设备同步: 整点提示音只在最后操作的设备上响). */

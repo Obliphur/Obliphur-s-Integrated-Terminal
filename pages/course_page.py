@@ -84,12 +84,13 @@ from .webview2_host import LocalWebServer, WebView2Host, is_webview2_available
 class CoursePage(tk.Frame):
     """独立长期课程页面（音乐素养 Stage 0：乐理与练耳 + 演奏与视奏）。"""
 
-    def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None):
+    def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None, sync=None):
         super().__init__(master, bg=COLORS["bg"])
         self.data_dir = str(data_dir)
         self.comm = comm
         self.show_page = show_page
         self.coread_getter = coread_getter
+        self.sync = sync
         self.store = get_course_store(self.data_dir)
         self.registry = get_course_registry()
         self.ai_store = CourseAIStore(self.data_dir)
@@ -1937,19 +1938,42 @@ class CoursePage(tk.Frame):
             return {"ok": True, "status": "running", "job_id": job_id}
 
         if atype == "camera_devices":
+            devs = []
             try:
                 from recorder import camera_devices
-                devs = camera_devices() or []
-                return {"ok": True, "devices": devs}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc), "devices": []}
+                for d in (camera_devices() or []):
+                    devs.append({"id": f"pc|{d.get('id') or ''}", "name": f"本机 · {d.get('name') or '摄像头'}"})
+            except Exception:
+                pass
+            if self.sync is not None:
+                try:
+                    plat = self.sync.peers()
+                    for s in self.sync.device_states():
+                        if not s.get("online"):
+                            continue
+                        p = plat.get(s["id"]) or {}
+                        if str(p.get("platform", "")).lower().startswith("android"):
+                            pname = str(s.get("name") or p.get("name") or "手机")
+                            devs.append({"id": f"phone|{s['id']}", "name": f"手机相机 · {pname}"})
+                except Exception:
+                    pass
+            return {"ok": True, "devices": devs}
 
         if atype == "camera_capture":
             try:
                 import base64
-                from camera_capture import capture
                 cam = str(body.get("camera") or "").strip()
-                raw = capture(camera=cam)
+                if cam.startswith("phone|"):
+                    if self.sync is None:
+                        return {"ok": False, "error": "设备同步未就绪，无法调用手机相机。"}
+                    pid = cam[6:]
+                    raw = self.sync.request_phone_photo(pid)
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
+                    return {"ok": True, "image": f"data:{mime};base64,{b64}"}
+                from camera_capture import capture
+                local_cam = cam[3:] if cam.startswith("pc|") else cam
+                raw = capture(camera=local_cam)
                 if not raw:
                     return {"ok": False, "error": "没有找到可用的摄像头或拍照失败。"}
                 b64 = base64.b64encode(raw).decode("ascii")

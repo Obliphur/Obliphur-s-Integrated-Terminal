@@ -130,6 +130,20 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
     /** 录像 (MECHANICS 18.8): 别的设备终止了录制, 本机也停. */
     override fun recStop(cid: String) = app.recordManager.recStop(cid)
 
+    override fun takeRemotePhoto(who: String): Pair<ByteArray?, String> {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result: Pair<ByteArray?, String> = null to "等待手机拍照超时（请确保手机屏幕已点亮并打开 OIT）"
+        val cb: (ByteArray?, String) -> Unit = { bytes, err ->
+            result = bytes to err
+            latch.countDown()
+        }
+        if (!com.obliphur.oit.ui.MainActivity.requestRemotePhoto(app, who, cb)) {
+            return null to "无法唤起手机相机界面"
+        }
+        latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
+        return result
+    }
+
     // ---- 账 ----
 
     override fun ledger(): JSONObject {

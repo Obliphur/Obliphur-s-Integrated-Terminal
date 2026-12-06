@@ -74,6 +74,8 @@ interface SyncLocal {
     fun recDeleted(cid: String, kind: String) {}
     /** 录像 (MECHANICS 18.8): 别的设备终止了录制, 本机也停 (违反随合约同步). */
     fun recStop(cid: String) {}
+    /** 电脑端请求调用手机系统相机拍一张照片并回传；返回 Pair(图片字节?, 错误消息)。 */
+    fun takeRemotePhoto(who: String): Pair<ByteArray?, String> = null to "unsupported"
 }
 
 /** 在界面线程里执行, 等它做完 (同 devsync.MainRunner). post=null 时直接在当前线程执行 (测试用). */
@@ -519,6 +521,7 @@ class SyncService(
                     method == "POST" && path == "/oit/v1/got" -> onGot(body)
                     method == "POST" && path == "/oit/v1/recdel" -> onRecDel(body)
                     method == "POST" && path == "/oit/v1/recstop" -> onRecStop(body)
+                    method == "POST" && path == "/oit/v1/photo" -> onPhoto(body)
                     else -> 404 to JSONObject().put("error", "not found")
                 }
                 val data = out.toString().toByteArray(Charsets.UTF_8)
@@ -676,6 +679,24 @@ class SyncService(
         val cid = raw.optString("cid").filter { it.isLetterOrDigit() }.take(24)
         runCatching { runner.call { local.recStop(cid) } }
         return 200 to JSONObject().put("ok", true)
+    }
+
+    private fun onPhoto(env: JSONObject): Pair<Int, JSONObject> {
+        val id = env.optString("from")
+        val p = peers()[id] ?: return 401 to JSONObject().put("error", "unpaired")
+        val k = SyncCrypto.unhex(p.getString("key"))
+        try { SyncCrypto.unseal(k, env) } catch (_: Exception) {
+            return 400 to JSONObject().put("error", "bad-request")
+        }
+        val who = p.optString("name", id)
+        val (bytes, err) = try { local.takeRemotePhoto(who) } catch (e: Exception) { null to (e.message ?: "拍照失败") }
+        val payload = JSONObject()
+        if (bytes != null && bytes.isNotEmpty()) {
+            payload.put("image_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+        } else {
+            payload.put("error", err.ifEmpty { "拍照已取消或失败" })
+        }
+        return 200 to SyncCrypto.seal(k, myId, payload)
     }
 
     private fun onRecDel(env: JSONObject): Pair<Int, JSONObject> {

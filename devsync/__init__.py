@@ -242,6 +242,28 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
         finally:
             conn.close()
 
+    def request_phone_photo(self, peer_id: str, timeout: float = 8.0, read_timeout: float = 120.0) -> bytes:
+        """向已绑定的在线手机发送远程拍照请求，等待手机系统相机拍完后返回图片字节。"""
+        peer = self.peers().get(str(peer_id))
+        if not peer:
+            raise RuntimeError("该手机未绑定或已解绑")
+        env = seal(bytes.fromhex(peer["key"]), self.my_id, {"photo": True})
+        st, reply = self._http(peer["addr"], peer["port"], "POST", "/oit/v1/photo", env,
+                               timeout=timeout, read_timeout=read_timeout)
+        if st != 200:
+            raise RuntimeError(str(reply.get("error") or f"HTTP {st}"))
+        try:
+            body = unseal(bytes.fromhex(peer["key"]), reply)
+        except (KeyError, TypeError, ValueError, SealError) as exc:
+            raise RuntimeError("手机返回的照片数据校验失败") from exc
+        if body.get("error"):
+            raise RuntimeError(str(body.get("error")))
+        b64 = str(body.get("image_b64") or "").strip()
+        if not b64:
+            raise RuntimeError("手机未返回照片内容")
+        import base64
+        return base64.b64decode(b64)
+
     def request_ai(self, peer_id: str, body: dict, timeout: float = 8.0, read_timeout: float = 300.0) -> dict:
         """向绑定设备发送一次加密 AI 请求，返回目标设备的加密回复。"""
         peer = self.peers().get(str(peer_id))
