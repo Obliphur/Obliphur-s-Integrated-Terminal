@@ -4264,15 +4264,29 @@ function _sendImmersiveMessage(promptText) {
     teacherJobCallbacks.set(jid, finish);
     const poll = async () => {
       if (!teacherJobCallbacks.has(jid)) return;
-      const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
-      if (st && st.ok && st.status && st.status !== 'running') {
+      try {
+        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+        if (st && !st.ok) {
+          teacherJobCallbacks.delete(jid);
+          finish({ status: 'error', error: st.error || '查询教师任务状态失败' });
+        } else if (st && st.ok && st.status && st.status !== 'running') {
+          teacherJobCallbacks.delete(jid);
+          finish(st);
+        } else {
+          setTimeout(poll, 1200);
+        }
+      } catch (e) {
         teacherJobCallbacks.delete(jid);
-        finish(st);
-      } else {
-        setTimeout(poll, 1200);
+        finish({ status: 'error', error: '网络轮询异常：' + String(e) });
       }
     };
     setTimeout(poll, 1500);
+  }).catch(e => {
+    if (immersiveMode) {
+      immersiveMode.busy = false;
+      immersiveMode.error = '发送请求异常：' + String(e);
+      renderImmersiveOverlay();
+    }
   });
 }
 
@@ -4375,7 +4389,7 @@ function renderImmersiveOverlay() {
   };
 
   if (isPractice) {
-    _bindBasicModeToggles(ov);
+    _bindBasicModeToggles(root);
     document.getElementById('btnImNextLocal').onclick = async () => {
       const r = await postAction({
         type: 'oep_generate_exercise',
