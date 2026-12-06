@@ -247,3 +247,19 @@ class UnifiedWebShellServer:
 
     def notify(self):
         self._server.notify("update")
+
+
+def launch_native_shell(app_or_pages: dict[str, tuple[str, Callable[[], str]]], *, title: str = "OIT", order: list[str] | None = None):
+    """用原生 Win32WebViewWindow + 单 WebView2 SPA 外壳直接拉起页面集合（零 Tkinter）。"""
+    from win32_shell import Win32WebViewWindow
+
+    shell_srv = UnifiedWebShellServer(order=order)
+    for key, (label, provider) in app_or_pages.items():
+        if callable(provider):
+            shell_srv.register_page(key, label, url_provider=provider)
+        else:
+            shell_srv.register_page(key, label, url=str(provider or ""))
+    shell_url = shell_srv.start()
+    win = Win32WebViewWindow(title=title, on_close=shell_srv.stop)
+    win.navigate(shell_url)
+    win.run()

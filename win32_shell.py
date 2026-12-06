@@ -35,6 +35,7 @@ if IS_WINDOWS:
     _WM_SIZE = 0x0005
     _WM_MOVE = 0x0003
     _WM_CLOSE = 0x0010
+    _WM_TIMER = 0x0113
     _WM_APP_CALLBACK = 0x8001  # WM_APP + 1: 后台线程唤醒主线程执行回调
 
     _WNDPROC = ctypes.WINFUNCTYPE(
@@ -99,8 +100,40 @@ class Win32WebViewWindow:
         self._wv_ptr = 0
         self._com_refs: list = []
         self._cb_queue: queue.Queue[Callable[[], None]] = queue.Queue()
+        self._timers: dict[int, Callable[[], None]] = {}
+        self._next_timer_id = 100
         self._wndproc_ref = None
         self._class_name = f"OITWin32Shell_{id(self)}"
+
+    def after(self, delay_ms: int, fn: Callable[[], None]) -> int:
+        """原生 Win32 一次性定时器（直接替代 Tk root.after，零 Tk 依赖）。"""
+        if self._closed or not callable(fn):
+            return 0
+        tid = self._next_timer_id
+        self._next_timer_id += 1
+        self._timers[tid] = fn
+        if IS_WINDOWS and self.hwnd:
+            ctypes.windll.user32.SetTimer(self.hwnd, tid, max(1, int(delay_ms)), None)
+        return tid
+
+    def after_cancel(self, timer_id: int | None):
+        """取消通过 after() 注册的 Win32 定时器。"""
+        if not timer_id:
+            return
+        tid = int(timer_id)
+        self._timers.pop(tid, None)
+        if IS_WINDOWS and self.hwnd:
+            ctypes.windll.user32.KillTimer(self.hwnd, tid)
+
+    def _fire_timer(self, tid: int):
+        if IS_WINDOWS and self.hwnd:
+            ctypes.windll.user32.KillTimer(self.hwnd, tid)
+        fn = self._timers.pop(tid, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
 
     def post_callback(self, fn: Callable[[], None]):
         """线程安全地投递回调到 Win32 主线程（零轮询，通过 WM_APP+1 立即唤醒）。"""
@@ -268,6 +301,9 @@ class Win32WebViewWindow:
                 return 0
             if msg == _WM_APP_CALLBACK:
                 self._drain_callbacks()
+                return 0
+            if msg == _WM_TIMER:
+                self._fire_timer(int(wp))
                 return 0
             if msg == _WM_CLOSE:
                 self.close()
