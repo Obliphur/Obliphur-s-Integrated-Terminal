@@ -4772,7 +4772,8 @@ function renderScienceModuleView(area, subjectKey) {
   $('btnOepGenIdxAI').onclick = async () => {
     oepStatusMsg = '正在生成本章索引…'; renderMain();
     const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
-    if (r && r.ok) { oepStatusMsg = '本章索引已更新。'; await fetchState(); }
+    oepStatusMsg = (r && r.ok) ? '本章索引已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+    await fetchState();
   };
   document.querySelectorAll('[data-oep-teach]').forEach(btn => {
     btn.onclick = () => {
@@ -4794,13 +4795,13 @@ function renderScienceModuleView(area, subjectKey) {
   });
   $('btnOepGenExAI').onclick = async () => {
     oepStatusMsg = '正在出题…'; renderMain();
-    await postAction({
+    const r = await postAction({
       type: 'oep_generate_exercise',
       subject: subjectKey,
       module_id: sel,
       use_ai: true,
     });
-    oepStatusMsg = '';
+    oepStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
     await fetchState();
   };
 }
@@ -5338,9 +5339,10 @@ function renderPhysicsModuleView(area) {
     askTeacherWithContext('physics', '我正在复习高考物理 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请帮我梳理核心物理模型、临界条件与高频易错点。');
   };
   $('btnPhysGenIdxAI').onclick = async () => {
-    physStatusMsg = '正在依据课标与教研要点扩展本章索引与必背清单…'; renderMain();
+    physStatusMsg = '正在依据课标与教研要点生成本章索引与必背清单…'; renderMain();
     const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: true });
-    if (r && r.ok) { physStatusMsg = '本章物理索引与必背清单已更新。'; await fetchState(); }
+    physStatusMsg = (r && r.ok) ? '本章物理索引与必背清单已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+    await fetchState();
   };
   document.querySelectorAll('[data-phys-teach]').forEach(btn => {
     btn.onclick = () => {
@@ -5350,12 +5352,12 @@ function renderPhysicsModuleView(area) {
   });
   $('btnPhysGenExAI').onclick = async () => {
     physStatusMsg = '正在出题…'; renderMain();
-    await postAction({
+    const r = await postAction({
       type: 'phys_generate_exercise',
       module_id: sel,
       use_ai: true,
     });
-    physStatusMsg = '';
+    physStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
     await fetchState();
   };
   if ($('btnPhysSubmitEx')) {
@@ -5586,7 +5588,7 @@ function renderChineseModuleView(area) {
   document.querySelectorAll('[data-chn-teach]').forEach(btn => {
     btn.onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 知识点：' + btn.getAttribute('data-chn-teach'));
   });
-  $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = ''; await fetchState(); };
+  $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); const r = await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('出题失败：' + (r.error || '未知错误')) : ''; await fetchState(); };
   if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => { await postAction({ type: 'chn_submit_exercise', module_id: sel, answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '' }); await fetchState(); };
   if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + (ex.stem || ''));
   if ($('btnChnDispute')) $('btnChnDispute').onclick = async () => { await postAction({ type: 'chn_dispute_exercise', module_id: sel }); await fetchState(); };

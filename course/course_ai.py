@@ -192,7 +192,7 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             norm_msgs,
             max_tokens=2048,
             temperature=0.3 if json_output else 0.7,
-            timeout=90.0,
+            timeout=240.0 if ai_assist.is_cli_profile(profile) else 90.0,
         )
         text = str(raw or "").strip()
         if not text:
