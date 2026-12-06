@@ -508,8 +508,14 @@ class CoursePage(tk.Frame):
                 assigned = (self.ai_store.public_model_config().get("roles") or {}).get(role)
                 if assigned and assigned in getattr(cfg, "profiles", {}):
                     prof = cfg.profile(assigned)
-                    if isinstance(prof, dict) and (ai_assist.is_cli_profile(prof) or not ai_assist.check_profile(prof)):
-                        return prof
+                    if isinstance(prof, dict):
+                        if ai_assist.is_cli_profile(prof):
+                            return prof
+                        try:
+                            ai_assist.check_profile(prof)
+                            return prof
+                        except Exception:
+                            pass
             except Exception:
                 pass
         # 2. 回退到 OIT 全局主配置 / 沟通配置
@@ -521,17 +527,25 @@ class CoursePage(tk.Frame):
                 if isinstance(prof, dict):
                     if ai_assist.is_cli_profile(prof):
                         return prof
-                    if hasattr(ai_assist, "check_profile") and not ai_assist.check_profile(prof):
+                    try:
+                        ai_assist.check_profile(prof)
                         return prof
-                    if prof.get("api_key") or prof.get("base_url"):
-                        return prof
+                    except Exception:
+                        if prof.get("api_key") or prof.get("base_url"):
+                            return prof
             except Exception:
                 pass
         if cfg is not None:
             try:
                 prof = cfg.profile()
-                if isinstance(prof, dict) and (ai_assist.is_cli_profile(prof) or not ai_assist.check_profile(prof)):
-                    return prof
+                if isinstance(prof, dict):
+                    if ai_assist.is_cli_profile(prof):
+                        return prof
+                    try:
+                        ai_assist.check_profile(prof)
+                        return prof
+                    except Exception:
+                        pass
             except Exception:
                 pass
         return self.ai_store.resolve_role_profile(role)

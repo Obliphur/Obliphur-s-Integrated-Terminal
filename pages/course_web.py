@@ -4464,6 +4464,7 @@ function renderImmersiveOverlay() {
       m.genBusy = true; m.error = ''; renderImmersiveOverlay();
       let okCnt = 0;
       let fallbackCnt = 0;
+      let lastAiErr = '';
       for (let i = 0; i < cnt; i++) {
         let r = null;
         try {
@@ -4480,7 +4481,10 @@ function renderImmersiveOverlay() {
         const newEx = (r && r.exercise) || (r && r[m.subject] && r[m.subject].current_exercise) || null;
         if (r && r.ok && newEx) {
           okCnt++;
-          if (newEx.source && newEx.source !== 'ai') fallbackCnt++;
+          if (newEx.source && newEx.source !== 'ai') {
+            fallbackCnt++;
+            if (newEx.ai_error) lastAiErr = String(newEx.ai_error);
+          }
           if (!hadCurrent && okCnt === 1) {
             if (r.oep) state.oep = r.oep;
             if (r.physics) state.physics = r.physics;
@@ -4506,11 +4510,11 @@ function renderImmersiveOverlay() {
         m.messages.push({
           role: 'ai',
           text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题）' +
-            (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题因模型未返回有效 JSON 已自动降级为本地题库）' : '') +
+            (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题已自动降级为本地题库' + (lastAiErr ? '：' + lastAiErr : '') + '）' : '') +
             '，当前题目由授课教师确认完成后将自动进入下一题。',
         });
       } else if (fallbackCnt > 0 && !m.error) {
-        m.error = '提示：AI 模型未返回有效题目 JSON，已自动降级为本地题库（请检查「模型与上下文」中的出题模型配置）。';
+        m.error = '提示：出题未能调用模型（' + (lastAiErr || '请检查「模型与上下文」中的出题模型配置') + '），已自动降级为本地题库。';
       }
       renderImmersiveOverlay();
     };

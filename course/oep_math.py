@@ -439,6 +439,7 @@ class OEPMathStore:
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
         ex = None
+        ai_err = ""
         if profile:
             mod = MODULE_MAP[mid]
             try:
@@ -488,11 +489,18 @@ class OEPMathStore:
                         "process_feedback": "",
                         "disputed": False,
                     }
-            except Exception:
+                else:
+                    ai_err = "模型返回内容无法解析为合法题目 JSON"
+            except Exception as exc:
+                ai_err = str(exc) or exc.__class__.__name__
                 ex = None
+        else:
+            ai_err = "未检测到可用的出题模型配置"
 
         if ex is None:
             ex = _generate_verified_exercise(mid, diff, nov)
+            if ai_err:
+                ex["ai_error"] = ai_err
         ex["basic_target_id"] = basic_target_id
 
         with self._lock:
