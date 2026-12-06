@@ -4729,7 +4729,6 @@ function renderScienceModuleView(area, subjectKey) {
         use_ai: true,
       });
       oepStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
-      });
       if (r && r.ok) {
         if (r.oep) state.oep = r.oep;
         if (r.physics) state.physics = r.physics;
