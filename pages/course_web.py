@@ -4230,7 +4230,8 @@ function _sendImmersiveMessage(promptText) {
     const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
     ctxPrefix = '【当前题目】\n' + ((curEx && curEx.stem) || immersiveMode.refText || '') + ansRef + solRef +
       '\n\n【学生提问/作答】\n' + q +
-      '\n\n（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。）';
+      '\n\n（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。' +
+      '当且仅当你确认学生已经真正做对/掌握本题、可以进入下一题时，请在回复最末尾单独加上标记 [NEXT_READY]。）';
   } else {
     ctxPrefix = '【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + q;
   }
@@ -4256,8 +4257,30 @@ function _sendImmersiveMessage(promptText) {
       if (res && res.status === 'error') {
         immersiveMode.error = res.error || '模型调用失败';
       } else {
-        const reply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
+        let reply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
+        const isConfirmed = /\[NEXT_READY\]/i.test(reply);
+        reply = reply.replace(/\[NEXT_READY\]/gi, '').trim();
         immersiveMode.messages.push({ role: 'ai', text: reply });
+        if (immersiveMode.kind === 'practice' && isConfirmed) {
+          immersiveMode.teacherConfirmed = true;
+          if (Array.isArray(immersiveMode.queue) && immersiveMode.queue.length > 0) {
+            const nextEx = immersiveMode.queue.shift();
+            if (state && state[immersiveMode.subject]) {
+              state[immersiveMode.subject].current_exercise = nextEx;
+            }
+            immersiveMode.refText = nextEx.stem || '';
+            immersiveMode.teacherConfirmed = false;
+            immersiveMode.messages.push({
+              role: 'ai',
+              text: '已确认本题完成，自动进入下一题（待练队列剩余 ' + immersiveMode.queue.length + ' 题）。',
+            });
+          } else {
+            immersiveMode.messages.push({
+              role: 'ai',
+              text: '已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+            });
+          }
+        }
       }
       renderImmersiveOverlay();
     };
@@ -4306,10 +4329,16 @@ function renderImmersiveOverlay() {
 
   let headerRight = '';
   if (isPractice) {
+    if (!Array.isArray(m.queue)) m.queue = [];
+    const qCnt = m.queue.length;
+    const batchVal = Number(m.batchCount || 1);
     headerRight =
       _basicModeCtrlHtml(m.subject, sub) +
-      '<button class="btn" id="btnImNextLocal">下一题（可验算）</button>' +
-      '<button class="btn btn-primary" id="btnImNextAI">AI 生成下一题</button>';
+      '<span style="font-size:12.5px">生成数量</span>' +
+      '<input class="input" id="imBatchCount" type="number" min="1" max="10" value="' + batchVal + '" style="width:54px" />' +
+      '<button class="btn btn-primary" id="btnImNextAI" ' + (m.genBusy ? 'disabled' : '') + '>' +
+        (m.genBusy ? ('生成中…') : ('AI 生成题目' + (qCnt ? '（待练 ' + qCnt + '）' : ''))) +
+      '</button>';
   }
 
   const msgHtml = (m.messages || []).map(msg =>
@@ -4390,38 +4419,52 @@ function renderImmersiveOverlay() {
 
   if (isPractice) {
     _bindBasicModeToggles(root);
-    document.getElementById('btnImNextLocal').onclick = async () => {
-      const r = await postAction({
-        type: 'oep_generate_exercise',
-        subject: m.subject,
-        module_id: m.moduleId,
-        use_ai: false,
-      });
-      if (r && r.ok) {
-        if (r.oep) state.oep = r.oep;
-        if (r.physics) state.physics = r.physics;
-        m.refText = (r.exercise && r.exercise.stem) || '';
-        m.messages = [];
-        m.error = '';
-        renderImmersiveOverlay();
-      }
-    };
+    const cntInp = document.getElementById('imBatchCount');
+    if (cntInp) {
+      cntInp.onchange = () => {
+        m.batchCount = Math.max(1, Math.min(10, parseInt(cntInp.value || '1', 10) || 1));
+        cntInp.value = String(m.batchCount);
+      };
+    }
     document.getElementById('btnImNextAI').onclick = async () => {
-      m.busy = true; m.error = ''; renderImmersiveOverlay();
-      const r = await postAction({
-        type: 'oep_generate_exercise',
-        subject: m.subject,
-        module_id: m.moduleId,
-        use_ai: true,
-      });
-      m.busy = false;
-      if (r && r.ok) {
-        if (r.oep) state.oep = r.oep;
-        if (r.physics) state.physics = r.physics;
-        m.refText = (r.exercise && r.exercise.stem) || '';
-        m.messages = [];
-      } else {
-        m.error = (r && r.error) || '生成失败';
+      const cnt = Math.max(1, Math.min(10, parseInt((document.getElementById('imBatchCount') && document.getElementById('imBatchCount').value) || '1', 10) || 1));
+      m.batchCount = cnt;
+      if (!Array.isArray(m.queue)) m.queue = [];
+      const hadCurrent = !!(state && state[m.subject] && state[m.subject].current_exercise && state[m.subject].current_exercise.stem);
+      const savedCurrent = hadCurrent ? state[m.subject].current_exercise : null;
+      m.genBusy = true; m.error = ''; renderImmersiveOverlay();
+      let okCnt = 0;
+      for (let i = 0; i < cnt; i++) {
+        const r = await postAction({
+          type: 'oep_generate_exercise',
+          subject: m.subject,
+          module_id: m.moduleId,
+          use_ai: true,
+        });
+        if (r && r.ok && r.exercise) {
+          okCnt++;
+          if (!hadCurrent && okCnt === 1) {
+            if (r.oep) state.oep = r.oep;
+            if (r.physics) state.physics = r.physics;
+            m.refText = r.exercise.stem || '';
+          } else {
+            m.queue.push(r.exercise);
+          }
+        } else {
+          m.error = (r && r.error) || ('第 ' + (i + 1) + ' 题生成失败');
+          break;
+        }
+      }
+      // 若原本已有正在做的题，保持当前题不被立刻顶掉，等教师确认完成后自动进入队列下一题
+      if (hadCurrent && savedCurrent && state && state[m.subject]) {
+        state[m.subject].current_exercise = savedCurrent;
+      }
+      m.genBusy = false;
+      if (okCnt > 0 && hadCurrent) {
+        m.messages.push({
+          role: 'ai',
+          text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题），当前题目由授课教师确认完成后将自动进入下一题。',
+        });
       }
       renderImmersiveOverlay();
     };
