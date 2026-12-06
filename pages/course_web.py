@@ -472,7 +472,7 @@ function renderSimpleMd(text) {
   const stash = (htmlStr) => {
     const idx = protectedChunks.length;
     protectedChunks.push(htmlStr);
-    return '@@PROTECTED_' + idx + '@@';
+    return '\u0000PROTECTED' + idx + '\u0000';
   };
   s = s.replace(/```([\s\S]*?)```/g, (_, code) => stash('<pre class="report-pre" style="margin:6px 0"><code>' + code.trim() + '</code></pre>'));
   // 同时支持 $$...$$、\[...\]、$...$、\(...\)
@@ -491,7 +491,7 @@ function renderSimpleMd(text) {
   s = s.replace(/^##\s+(.+)$/gm, '<div style="font-weight:750;font-size:1.05em;margin:8px 0 3px">$1</div>');
   s = s.replace(/^[-*]\s+(.+)$/gm, '<div style="padding-left:12px">• $1</div>');
   s = s.replace(/\n/g, '<br/>');
-  s = s.replace(/@@PROTECTED_(\d+)@@/g, (_, i) => protectedChunks[Number(i)] || '');
+  s = s.replace(/\u0000PROTECTED(\d+)\u0000/g, (_, i) => protectedChunks[Number(i)] || '');
   return s;
 }
 function askTeacherWithContext(courseId, contextNote) {
@@ -4415,8 +4415,9 @@ function renderImmersiveOverlay() {
             '</div>' +
             (m.cameraPreview
               ? '<div class="row" style="gap:8px;align-items:center">' +
-                  '<img src="' + m.cameraPreview + '" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border)" />' +
+                  '<img id="imCamPreviewImg" src="' + m.cameraPreview + '" title="点击查看大图预览" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" />' +
                   '<div style="display:flex;flex-direction:column;gap:5px">' +
+                    '<button class="btn" type="button" id="btnImCamPreview" style="padding:3px 10px;font-size:12px">查看大图</button>' +
                     '<button class="btn btn-primary" type="button" id="btnImCamUse" style="padding:3px 10px;font-size:12px">使用这张照片</button>' +
                     '<button class="btn" type="button" id="btnImCamRetake" style="padding:3px 10px;font-size:12px">重拍</button>' +
                   '</div>' +
@@ -4676,6 +4677,10 @@ function renderImmersiveOverlay() {
   if (btnCamShot) btnCamShot.onclick = doCameraShot;
   const btnCamRetake = document.getElementById('btnImCamRetake');
   if (btnCamRetake) btnCamRetake.onclick = doCameraShot;
+  const camPreviewImg = document.getElementById('imCamPreviewImg');
+  if (camPreviewImg) camPreviewImg.onclick = () => openImgPreviewModal(m.cameraPreview);
+  const btnCamPreview = document.getElementById('btnImCamPreview');
+  if (btnCamPreview) btnCamPreview.onclick = () => openImgPreviewModal(m.cameraPreview);
   const btnCamUse = document.getElementById('btnImCamUse');
   if (btnCamUse) {
     btnCamUse.onclick = () => {
