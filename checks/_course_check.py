@@ -679,65 +679,108 @@ def main():
             ctx_cfg = ai_st.save_context_settings(auto_compress=True, compress_ratio_pct=75)
             assert ctx_cfg["auto_compress"] is True and ctx_cfg["compress_ratio_pct"] == 75
 
-            om = OEPMathStore(tmp)
-            assert om.is_enabled() is False
-            assert om.set_enabled(True)["enabled"] is True
-            idx = om.generate_index("M09", profile=None)
-            assert len(idx["entries"]) >= 4
-            ex_math = om.generate_exercise("M09", profile=None, difficulty=60, novelty=50)
-            assert ex_math["verified"] is True and ex_math["stem"]
-            sub_math = om.submit_exercise("M09", answer=ex_math["expected_answer"])
-            assert sub_math["is_correct"] is True
-            assert om.dispute_exercise("M09")["disputed"] is True
+            # 6 个高考科目均不再本地生成内容：无模型时报错，mock AI 时正常生成且带防重复提示
+            import course.oep_math as _om_mod
+            import course.gaokao_physics as _gp_mod
+            import course.gaokao_chinese as _gc_mod
+            import course.gaokao_chemistry as _gch_mod
+            import course.gaokao_biology as _gbio_mod
+            import course.gaokao_english as _gke_mod
+            from course import GaokaoChineseStore, GaokaoChemistryStore, GaokaoBiologyStore, GaokaoEnglishStore
 
-            # 高考物理模块（P01-P16、必背二级结论打卡、可验算模型题）
-            gp = GaokaoPhysicsStore(tmp)
-            psnap = gp.snapshot()
-            assert len(psnap["modules"]) == 16
-            mem_entries = [e for e in psnap["current_index"]["entries"] if e["kind"] == "memory"]
-            assert len(mem_entries) >= 3
-            assert mem_entries[0]["id"] in gp.toggle_memorized(mem_entries[0]["id"])["memorized_ids"]
-            pex = gp.generate_exercise("P01", profile=None, difficulty=60, novelty=40)
-            assert pex["verified"] is True and gp.submit_exercise("P01", answer=pex["expected_answer"])["is_correct"] is True
+            _mock_prof = {"protocol": "openai", "base_url": "https://example.com", "api_key": "k", "model": "mock-gen"}
+            _orig_calls = (
+                _om_mod.call_model_text, _gp_mod.call_model_text, _gc_mod.call_model_text,
+                _gch_mod.call_model_text, _gbio_mod.call_model_text, _gke_mod.call_model_text,
+            )
 
-            # 跨学科 Trigger 档案 + 英语表达库 SRS 回流 + 文学分体裁脚手架检查
-            trg = store.add_trigger(course="music", cue="看到降号调号", strategy="先确认主音再定位半音阶")
-            assert trg["cue"] == "看到降号调号" and len(store.list_triggers("music")) == 1
-            assert store.remove_trigger(trg["id"]) is True
+            def _mock_gen_call(_prof, _sys, msgs, *, json_output=False):
+                if "entries" in _sys:
+                    return '{"entries":[{"id":"K1","kind":"knowledge","name":"核心概念1"},{"id":"T1","kind":"technique","name":"核心技巧1"},{"id":"M1","kind":"memory","name":"必背结论1"}]}'
+                if "JSON 数组" in _sys:
+                    return '[{"kind":"knowledge","title":"要点1","summary":"摘要1","pitfall":"易错1"}]'
+                return '{"stem":"AI生成测试题干（含 $x^2+1$）","expected_answer":"42","answer":"42","solution":"完整解析步骤"}'
 
-            ex_item = store.add_expression("keep me hooked", note="让我着迷")
-            due_ex = store.due_expressions(limit=3)
-            assert any(e["id"] == ex_item["id"] for e in due_ex)
-            assert store.mark_expression_reviewed([ex_item["id"]], hit=True) == 1
-            eng_ws = generate_english_writing_session("0.1", due_expressions=due_ex)
-            assert eng_ws.get("rewrite_warmup") and eng_ws.get("srs_review_expressions")
+            try:
+                om = OEPMathStore(tmp)
+                assert om.is_enabled() is False
+                assert om.set_enabled(True)["enabled"] is True
+                try:
+                    om.generate_exercise("M09", profile=None)
+                    assert False, "无模型时不应本地生成题目"
+                except RuntimeError:
+                    pass
 
-            lit_s3 = generate_literature_session("3.1", book={"title": "测试", "genre": "poetry"})
-            assert lit_s3.get("genre_scaffold") and lit_s3.get("contrast_prompt")
+                for m in (_om_mod, _gp_mod, _gc_mod, _gch_mod, _gbio_mod, _gke_mod):
+                    m.call_model_text = _mock_gen_call
 
-            # 高考语文模块（C01-C06、课内文言文精读与简易注释、练题）
-            from course import GaokaoChineseStore, GaokaoChemistryStore
-            gc = GaokaoChineseStore(tmp)
-            csnap = gc.snapshot()
-            assert len(csnap["modules"]) == 6 and len(csnap["classical_list"]) >= 5
-            assert csnap["current_classical"]["notes"]
-            cex = gc.generate_exercise("C03", profile=None)
-            assert gc.submit_exercise("C03", answer=cex["expected_answer"])["is_correct"] is True
+                idx = om.generate_index("M09", profile=_mock_prof)
+                assert idx["source"] == "ai" and len(idx["entries"]) >= 2
+                ex_math = om.generate_exercise("M09", profile=_mock_prof, difficulty=60, novelty=50)
+                assert ex_math["source"] == "ai" and ex_math["stem"]
+                sub_math = om.submit_exercise("M09", answer=ex_math["expected_answer"])
+                assert sub_math["is_correct"] is True
+                assert om.dispute_exercise("M09")["disputed"] is True
 
-            # 高考化学模块（H01-H12、必背规律、平衡大题 H06 与有机大题 H11 生成与提交）
-            gch = GaokaoChemistryStore(tmp)
-            ch_snap = gch.snapshot()
-            assert len(ch_snap["modules"]) == 12
-            ex_bal = gch.generate_exercise(ai_st, "H06", difficulty="standard")
-            ex_org = gch.generate_exercise(ai_st, "H11", difficulty="standard")
-            assert "CO_2" in ex_bal["stem"] and "K_{p2}" in ex_bal["stem"] and "<svg" in (ex_bal.get("diagram_svg") or "")
-            assert "肉桂醛" in ex_org["stem"] and "同分异构体" in ex_org["stem"] and "<svg" in (ex_org.get("diagram_svg") or "")
-            sub_bal = gch.submit_attempt(ai_st, "H06", ex_bal["id"], ex_bal["answer"])
-            assert sub_bal["status"] in ("passed", "evaluated")
+                gp = GaokaoPhysicsStore(tmp)
+                psnap = gp.snapshot()
+                assert len(psnap["modules"]) == 16 and psnap["current_index"]["entries"] == []
+                pidx = gp.generate_index("P03", profile=_mock_prof)
+                assert pidx["source"] == "ai" and len(pidx["entries"]) >= 2
+                assert "M1" in gp.toggle_memorized("M1")["memorized_ids"]
+                pex = gp.generate_exercise("P01", profile=_mock_prof, difficulty=60, novelty=40)
+                assert pex["source"] == "ai" and gp.submit_exercise("P01", answer=pex["expected_answer"])["is_correct"] is True
+
+                # 跨学科 Trigger 档案 + 英语表达库 SRS 回流 + 文学分体裁脚手架检查
+                trg = store.add_trigger(course="music", cue="看到降号调号", strategy="先确认主音再定位半音阶")
+                assert trg["cue"] == "看到降号调号" and len(store.list_triggers("music")) == 1
+                assert store.remove_trigger(trg["id"]) is True
+
+                ex_item = store.add_expression("keep me hooked", note="让我着迷")
+                due_ex = store.due_expressions(limit=3)
+                assert any(e["id"] == ex_item["id"] for e in due_ex)
+                assert store.mark_expression_reviewed([ex_item["id"]], hit=True) == 1
+                eng_ws = generate_english_writing_session("0.1", due_expressions=due_ex)
+                assert eng_ws.get("rewrite_warmup") and eng_ws.get("srs_review_expressions")
+
+                lit_s3 = generate_literature_session("3.1", book={"title": "测试", "genre": "poetry"})
+                assert lit_s3.get("genre_scaffold") and lit_s3.get("contrast_prompt")
+
+                gc = GaokaoChineseStore(tmp)
+                csnap = gc.snapshot()
+                assert len(csnap["modules"]) == 6 and len(csnap["classical_list"]) >= 5
+                assert csnap["current_classical"]["notes"]
+                cex = gc.generate_exercise("C03", profile=_mock_prof)
+                assert cex["source"] == "ai" and gc.submit_exercise("C03", answer=cex["expected_answer"])["is_correct"] is True
+
+                gch = GaokaoChemistryStore(tmp)
+                assert len(gch.snapshot()["modules"]) == 12
+                ex_bal = gch.generate_exercise(ai_st, "H06", difficulty="standard", profile=_mock_prof)
+                assert ex_bal["source"] == "ai"
+                sub_bal = gch.submit_attempt(ai_st, "H06", ex_bal["id"], ex_bal["answer"])
+                assert sub_bal["status"] in ("passed", "evaluated")
+
+                gbio = GaokaoBiologyStore(tmp)
+                assert len(gbio.snapshot()["modules"]) == 8
+                ex_bio = gbio.generate_exercise(ai_st, "B04", difficulty="standard", profile=_mock_prof)
+                assert ex_bio["source"] == "ai"
+                sub_bio = gbio.submit_attempt(ai_st, "B04", ex_bio["id"], ex_bio["answer"])
+                assert sub_bio["status"] in ("passed", "evaluated")
+
+                gke = GaokaoEnglishStore(tmp)
+                assert len(gke.snapshot()["modules"]) == 6
+                ex_gke = gke.generate_exercise(ai_st, "E03", difficulty="standard", profile=_mock_prof)
+                assert ex_gke["source"] == "ai"
+                sub_gke = gke.submit_attempt(ai_st, "E03", ex_gke["id"], ex_gke["answer"])
+                assert sub_gke["status"] in ("passed", "evaluated")
+            finally:
+                (
+                    _om_mod.call_model_text, _gp_mod.call_model_text, _gc_mod.call_model_text,
+                    _gch_mod.call_model_text, _gbio_mod.call_model_text, _gke_mod.call_model_text,
+                ) = _orig_calls
 
             # 通用结构化绘图引擎（xy_plot / flow_scheme / physics_scene / bar_chart / gel_electrophoresis / pedigree）
             from course.diagram_renderer import render_diagram
-            from course import GaokaoBiologyStore
             svg_xy = render_diagram({"type": "xy_plot", "title": "v-t", "x_label": "t", "y_label": "v", "series": [{"name": "A", "points": [[0, 10], [5, 0]]}]})
             svg_fl = render_diagram({"type": "flow_scheme", "title": "合成", "steps": [{"label": "A", "next_top": "Cl2"}, {"label": "B"}]})
             svg_ph = render_diagram({"type": "physics_scene", "title": "斜面磁场", "elements": [{"type": "ground", "y": 170}, {"type": "field_region", "x": 180, "y": 40, "w": 120, "h": 100, "dir": "in", "label": "B"}]})
@@ -758,29 +801,12 @@ def main():
             store.set_course_enabled("chemistry", False)
 
             # 双轴标尺与基础模式轮转覆盖检查
-            from course.gaokao_rubric import format_axis_rubric, pick_next_basic_item
+            from course.gaokao_rubric import format_axis_rubric, format_dedup_hint, pick_next_basic_item
             rubric_txt = format_axis_rubric(75, 65)
             assert "选填压轴" in rubric_txt and "新情境迁移" in rubric_txt
+            assert "防重复约束" in format_dedup_hint(["题干A", "题干B"])
             tid1, _, c1, tot1 = pick_next_basic_item([{"id": "a", "title": "A"}, {"id": "b", "title": "B"}], {"a": 1})
             assert tid1 == "b" and c1 == 1 and tot1 == 2
-
-            # 高考生物模块（B01-B08、电泳/柱状/光合曲线大题生成与提交）
-            from course import GaokaoEnglishStore
-            gbio = GaokaoBiologyStore(tmp)
-            assert len(gbio.snapshot()["modules"]) == 8
-            ex_bio = gbio.generate_exercise(ai_st, "B04", difficulty="standard")
-            assert "电泳" in ex_bio["stem"] and "<svg" in (ex_bio.get("diagram_svg") or "")
-            sub_bio = gbio.submit_attempt(ai_st, "B04", ex_bio["id"], ex_bio["answer"])
-            assert sub_bio["status"] in ("passed", "evaluated")
-
-            # 高考英语模块（E01-E06、语法填空/概要写作生成与提交）
-            gke = GaokaoEnglishStore(tmp)
-            assert len(gke.snapshot()["modules"]) == 6
-            ex_gke = gke.generate_exercise(ai_st, "E03", difficulty="standard")
-            ex_sum = gke.generate_exercise(ai_st, "E06", difficulty="standard")
-            assert "paper-cutting" in ex_gke["stem"] and "vertical farming" in ex_sum["stem"]
-            sub_gke = gke.submit_attempt(ai_st, "E03", ex_gke["id"], ex_gke["answer"])
-            assert sub_gke["status"] in ("passed", "evaluated")
 
             # 外部题目、对话检索与档案导出（脱敏）检查
             ep = ai_st.add_external_problem(title="导数压轴", content="已知 f(x)=e^x-ax")
@@ -789,15 +815,10 @@ def main():
             arch = ai_st.export_archive_data(store)
             assert "courses" in arch and "sk-test-123" not in str(arch)
 
-            ex_m01 = om.generate_exercise("M01", profile=None, difficulty=50, novelty=40)
-            assert "集合" in ex_m01["stem"]
-            ex_p01 = om.generate_exercise("P01", profile=None, difficulty=50, novelty=40)
-            assert "匀加速" in ex_p01["stem"] and om.submit_exercise("P01", answer=ex_p01["expected_answer"])["is_correct"] is True
-
             # 回归检查：LaTeX JSON 修复、基础模式 name 轮转、物理判分、负值柱状图与 SVG 安全过滤、前端 sendAction
             from course.gaokao_rubric import extract_json_object
             from course.gaokao_physics import _norm_phys_answer
-            from course.diagram_renderer import render_diagram, sanitize_svg
+            from course.diagram_renderer import sanitize_svg
             parsed_tex = extract_json_object('{"stem":"求 \\frac{1}{2} + \\theta","expected_answer":"1","solution":"ok"}')
             assert parsed_tex is not None and "frac" in parsed_tex["stem"]
             tid_n, txt_n, _, _ = pick_next_basic_item([{"id": "k1", "name": "函数单调性"}], {})
@@ -807,6 +828,7 @@ def main():
             assert "<svg" in neg_svg and 'height="-' not in neg_svg
             assert "<animate" not in sanitize_svg('<svg><animate onbegin="alert(1)"/></svg>').lower()
             assert "function sendAction(" in _COURSE_HTML
+            assert "btnOepGenExLocal" not in _COURSE_HTML and "btnOepGenIdxLocal" not in _COURSE_HTML
             store.set_active_course("oep")
             out_oep = store.outline_snapshot()
             assert out_oep["course"] == "oep" and out_oep["chapters"] == []

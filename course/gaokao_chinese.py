@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
-from .gaokao_rubric import extract_json_object, format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import extract_json_object, format_axis_rubric, format_dedup_hint, pick_next_basic_item
 
 
 # 依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考语文教考衔接命题趋势
@@ -335,7 +335,7 @@ class GaokaoChineseStore:
             total_cnt = sum(1 for h in mod_hist if not h.get("disputed"))
             cur_idx = self._state["indexes"].get(sel)
             if cur_idx is None:
-                cur_idx = {"module_id": sel, "version": "preset", "source": "preset", "entries": _local_chinese_index(sel)}
+                cur_idx = {"module_id": sel, "version": "", "source": "none", "entries": []}
             return {
                 "selected_module": sel,
                 "selected_classical": cls,
@@ -364,41 +364,33 @@ class GaokaoChineseStore:
     def generate_index(self, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         mod = CHINESE_MODULE_MAP[mid]
-        entries = None
-        source = "local"
-        if profile:
-            try:
-                sys_p = (
-                    "你是资深新高考语文教研员。请依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考素养立意导向"
-                    "（情境任务、教考衔接、反机械答题模板、多文本整合与思辨），为指定模块输出 JSON："
-                    f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}]}}。'
-                    "要求：至少包含 4 条 knowledge 和 4 条 technique，聚焦真实语境分析与思维路径，不堆砌万能套话模板。"
-                )
-                usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}\n教研焦点：{mod.get('teaching_focus', '')}"
-                raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
-                obj = _extract_json(raw)
-                if obj and isinstance(obj.get("entries"), list) and len(obj["entries"]) >= 2:
-                    cleaned = []
-                    for i, e in enumerate(obj["entries"][:16], 1):
-                        if isinstance(e, dict) and str(e.get("name") or "").strip():
-                            k = "technique" if e.get("kind") == "technique" else "knowledge"
-                            cleaned.append({
-                                "id": str(e.get("id") or f"{mid}-{'T' if k == 'technique' else 'K'}-{i:02d}"),
-                                "module_id": mid,
-                                "kind": k,
-                                "name": str(e["name"]).strip()[:160],
-                                "prerequisites": list(e.get("prerequisites") or []),
-                            })
-                    if cleaned:
-                        entries = cleaned
-                        source = "ai"
-            except Exception:
-                entries = None
+        if not profile:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
+        sys_p = (
+            "你是资深新高考语文教研员。请依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考素养立意导向"
+            "（情境任务、教考衔接、反机械答题模板、多文本整合与思辨），为指定模块输出 JSON："
+            f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}]}}。'
+            "要求：至少包含 4 条 knowledge 和 4 条 technique，聚焦真实语境分析与思维路径，不堆砌万能套话模板。"
+        )
+        usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}\n教研焦点：{mod.get('teaching_focus', '')}"
+        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        obj = _extract_json(raw)
+        entries: list[dict[str, Any]] = []
+        if obj and isinstance(obj.get("entries"), list):
+            for i, e in enumerate(obj["entries"][:16], 1):
+                if isinstance(e, dict) and str(e.get("name") or "").strip():
+                    k = "technique" if e.get("kind") == "technique" else "knowledge"
+                    entries.append({
+                        "id": str(e.get("id") or f"{mid}-{'T' if k == 'technique' else 'K'}-{i:02d}"),
+                        "module_id": mid,
+                        "kind": k,
+                        "name": str(e["name"]).strip()[:160],
+                        "prerequisites": list(e.get("prerequisites") or []),
+                    })
         if not entries:
-            entries = _local_chinese_index(mid)
-            source = "local"
+            raise RuntimeError("模型返回内容无法解析为合法的语文索引 JSON，请重试。")
 
-        idx_obj = {"module_id": mid, "version": _now_iso(), "source": source, "entries": entries}
+        idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries}
         with self._lock:
             self._state["indexes"][mid] = idx_obj
             self._save()
@@ -412,6 +404,8 @@ class GaokaoChineseStore:
 
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
+        if not profile:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
             base_diff = int(difficulty) if difficulty is not None else int(self._state.get("difficulty_target", 25))
@@ -419,75 +413,56 @@ class GaokaoChineseStore:
             diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
-            if not idx_entries:
-                idx_entries = _local_chinese_index(mid)
             cov = dict(self._state.get("basic_coverage") or {})
+            recent_stems = list((self._state.get("recent_stems") or {}).get(mid) or [])
+            cur_ex = (self._state.get("exercises") or {}).get(mid)
+            if isinstance(cur_ex, dict) and cur_ex.get("stem"):
+                recent_stems.append(str(cur_ex["stem"]))
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
+        dedup_hint = format_dedup_hint(recent_stems)
 
-        ex = None
-        if profile:
-            mod = CHINESE_MODULE_MAP[mid]
-            try:
-                sys_p = (
-                    "你是新高考语文命题专家，坚持“无情境不成题、教考衔接、反模板化”。"
-                    "请严格输出 JSON："
-                    '{"stem":"题干（含简短文本材料与明确设问）","expected_answer":"简明核心答案要点","solution":"分点解析（说明文本依据与答题思维路径）"}。'
-                )
-                usr_p = (
-                    f"模块：{mid} {mod['name']}（{mod['scope']}）\n"
-                    f"教研焦点：{mod.get('teaching_focus', '')}\n"
-                    f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
-                    + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
-                )
-                raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
-                obj = _extract_json(raw)
-                if obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip():
-                    ex = {
-                        "id": f"cex_{uuid.uuid4().hex[:10]}",
-                        "module_id": mid,
-                        "difficulty": diff,
-                        "novelty": nov,
-                        "verified": True,
-                        "source": "ai",
-                        "stem": str(obj["stem"]).strip(),
-                        "expected_answer": str(obj["expected_answer"]).strip(),
-                        "solution": str(obj.get("solution") or "").strip(),
-                        "created_at": _now_iso(),
-                        "submitted": False,
-                        "user_answer": "",
-                        "user_process": "",
-                        "is_correct": None,
-                        "process_feedback": "",
-                        "disputed": False,
-                    }
-            except Exception:
-                ex = None
+        mod = CHINESE_MODULE_MAP[mid]
+        sys_p = (
+            "你是新高考语文命题专家，坚持“无情境不成题、教考衔接、反模板化”。"
+            "请严格输出 JSON："
+            '{"stem":"题干（含简短文本材料与明确设问）","expected_answer":"简明核心答案要点","solution":"分点解析（说明文本依据与答题思维路径）"}。'
+        )
+        usr_p = (
+            f"模块：{mid} {mod['name']}（{mod['scope']}）\n"
+            f"教研焦点：{mod.get('teaching_focus', '')}\n"
+            f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
+            + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
+            + dedup_hint
+        )
+        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        obj = _extract_json(raw)
+        if not (obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip()):
+            raise RuntimeError("模型返回内容无法解析为合法语文题目 JSON，请重试。")
+        ex = {
+            "id": f"cex_{uuid.uuid4().hex[:10]}",
+            "module_id": mid,
+            "difficulty": diff,
+            "novelty": nov,
+            "verified": True,
+            "source": "ai",
+            "stem": str(obj["stem"]).strip(),
+            "expected_answer": str(obj["expected_answer"]).strip(),
+            "solution": str(obj.get("solution") or "").strip(),
+            "created_at": _now_iso(),
+            "submitted": False,
+            "user_answer": "",
+            "user_process": "",
+            "is_correct": None,
+            "process_feedback": "",
+            "disputed": False,
+            "basic_target_id": basic_target_id,
+        }
 
-        if ex is None:
-            pool = [q for q in _LOCAL_CHINESE_QS if q["module_id"] == mid] or list(_LOCAL_CHINESE_QS)
-            picked = random.choice(pool)
-            ex = {
-                "id": f"cex_{uuid.uuid4().hex[:10]}",
-                "module_id": mid,
-                "difficulty": diff,
-                "novelty": nov,
-                "verified": True,
-                "source": "verified_local",
-                "stem": picked["stem"],
-                "expected_answer": picked["expected_answer"],
-                "solution": picked["solution"],
-                "created_at": _now_iso(),
-                "submitted": False,
-                "user_answer": "",
-                "user_process": "",
-                "is_correct": None,
-                "process_feedback": "",
-                "disputed": False,
-            }
-
-        ex["basic_target_id"] = basic_target_id
         with self._lock:
             self._state["exercises"][mid] = ex
+            rs = self._state.setdefault("recent_stems", {}).setdefault(mid, [])
+            rs.append(ex["stem"][:120])
+            self._state["recent_stems"][mid] = rs[-8:]
             self._save()
         return copy.deepcopy(ex)
 

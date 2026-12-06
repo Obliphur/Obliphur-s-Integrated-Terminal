@@ -14,7 +14,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
-from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import format_axis_rubric, format_dedup_hint, pick_next_basic_item
 
 
 # 依据《普通高中生物学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考生物命题趋势
@@ -466,33 +466,31 @@ class GaokaoBiologyStore:
             "同时必须包含至少 1 问长句因果表述或实验设计题。\n"
             "仅输出 JSON 对象，包含字段：stem、diagram_spec、solution（含长句采分关键词）、answer。"
         )
-        ex_data: dict[str, Any] | None = None
-        used_model = "local-fallback"
         prof = profile or (ai_store.resolve_role_profile("generator") if hasattr(ai_store, "resolve_role_profile") else None)
-        if prof:
-            try:
-                raw_text = call_model_text(
-                    prof,
-                    "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。",
-                    [{"role": "user", "content": prompt}],
-                    json_output=True,
-                )
-                used_model = str(prof.get("model") or prof.get("label") or "ai")
-                parsed = _extract_json(raw_text)
-                if isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution"):
-                    ex_data = {
-                        "stem": str(parsed.get("stem")).strip(),
-                        "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
-                        "solution": str(parsed.get("solution")).strip(),
-                        "answer": str(parsed.get("answer") or "").strip(),
-                        "difficulty": difficulty,
-                        "verified": False,
-                        "source": "ai",
-                    }
-            except Exception:
-                ex_data = None
-        if ex_data is None:
-            ex_data = _verified_local_exercise(mid, difficulty)
+        if not prof:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
+        with self._lock:
+            recent_stems = [str(e.get("stem") or "") for e in ((self._state.get("exercises") or {}).get(mid) or [])[:6]]
+        dedup_hint = format_dedup_hint(recent_stems)
+        raw_text = call_model_text(
+            prof,
+            "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。",
+            [{"role": "user", "content": prompt + dedup_hint}],
+            json_output=True,
+        )
+        used_model = str(prof.get("model") or prof.get("label") or "ai")
+        parsed = _extract_json(raw_text)
+        if not (isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution")):
+            raise RuntimeError("模型返回内容无法解析为合法的生物题目 JSON，请重试。")
+        ex_data = {
+            "stem": str(parsed.get("stem")).strip(),
+            "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
+            "solution": str(parsed.get("solution")).strip(),
+            "answer": str(parsed.get("answer") or "").strip(),
+            "difficulty": difficulty,
+            "verified": False,
+            "source": "ai",
+        }
         item = {
             "id": f"bio_ex_{uuid.uuid4().hex[:10]}",
             "module_id": mid,

@@ -15,7 +15,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
-from .gaokao_rubric import extract_json_object, format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import extract_json_object, format_axis_rubric, format_dedup_hint, pick_next_basic_item
 
 
 # 依据《普通高中物理课程标准（2017年版2020年修订）》必修1-3 + 选择性必修1-3 + 高考教研高频实验与模型体系
@@ -520,8 +520,7 @@ class GaokaoPhysicsStore:
             total_cnt = sum(1 for h in mod_hist if not h.get("disputed"))
             cur_idx = self._state["indexes"].get(sel)
             if cur_idx is None:
-                # 首次进入模块直接提供教研预置本地基线（含必背二级结论）
-                cur_idx = {"module_id": sel, "version": "preset", "source": "preset", "entries": _local_physics_index(sel)}
+                cur_idx = {"module_id": sel, "version": "", "source": "none", "entries": []}
             return {
                 "selected_module": sel,
                 "difficulty_target": self._state["difficulty_target"],
@@ -545,46 +544,37 @@ class GaokaoPhysicsStore:
     def generate_index(self, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         mod = PHYSICS_MODULE_MAP[mid]
-        entries = None
-        source = "local"
-        if profile:
-            try:
-                ref_mem = "\n".join(f"- {m}" for m in (mod.get("must_memorize") or []))
-                sys_p = (
-                    "你是资深高考物理教研员。请依据《普通高中物理课程标准（2017年版2020年修订）》为指定模块生成 JSON："
-                    '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}]}。'
-                    "要求：1) knowledge 至少 4 条（核心概念/公式与适用条件）；"
-                    "2) technique 至少 3 条（典型物理模型与分析方法）；"
-                    "3) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界）。"
-                )
-                usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}\n教研必背参考要点：\n{ref_mem}"
-                raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
-                obj = _extract_json(raw)
-                if obj and isinstance(obj.get("entries"), list) and len(obj["entries"]) >= 3:
-                    cleaned = []
-                    for i, e in enumerate(obj["entries"][:20], 1):
-                        if isinstance(e, dict) and str(e.get("name") or "").strip():
-                            k = str(e.get("kind") or "knowledge")
-                            if k not in ("knowledge", "technique", "memory"):
-                                k = "knowledge"
-                            pfx = {"knowledge": "K", "technique": "T", "memory": "M"}[k]
-                            cleaned.append({
-                                "id": str(e.get("id") or f"{mid}-{pfx}-{i:02d}"),
-                                "module_id": mid,
-                                "kind": k,
-                                "name": str(e["name"]).strip()[:200],
-                                "prerequisites": list(e.get("prerequisites") or []),
-                            })
-                    if cleaned:
-                        entries = cleaned
-                        source = "ai"
-            except Exception:
-                entries = None
+        if not profile:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
+        sys_p = (
+            "你是资深高考物理教研员。请依据《普通高中物理课程标准（2017年版2020年修订）》为指定模块生成 JSON："
+            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}]}。'
+            "要求：1) knowledge 至少 4 条（核心概念/公式与适用条件）；"
+            "2) technique 至少 3 条（典型物理模型与分析方法）；"
+            "3) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界）。"
+        )
+        usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}"
+        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        obj = _extract_json(raw)
+        entries: list[dict[str, Any]] = []
+        if obj and isinstance(obj.get("entries"), list):
+            for i, e in enumerate(obj["entries"][:20], 1):
+                if isinstance(e, dict) and str(e.get("name") or "").strip():
+                    k = str(e.get("kind") or "knowledge")
+                    if k not in ("knowledge", "technique", "memory"):
+                        k = "knowledge"
+                    pfx = {"knowledge": "K", "technique": "T", "memory": "M"}[k]
+                    entries.append({
+                        "id": str(e.get("id") or f"{mid}-{pfx}-{i:02d}"),
+                        "module_id": mid,
+                        "kind": k,
+                        "name": str(e["name"]).strip()[:200],
+                        "prerequisites": list(e.get("prerequisites") or []),
+                    })
         if not entries:
-            entries = _local_physics_index(mid)
-            source = "local"
+            raise RuntimeError("模型返回内容无法解析为合法的物理索引 JSON，请重试。")
 
-        idx_obj = {"module_id": mid, "version": _now_iso(), "source": source, "entries": entries}
+        idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries}
         with self._lock:
             self._state["indexes"][mid] = idx_obj
             self._save()
@@ -598,6 +588,8 @@ class GaokaoPhysicsStore:
 
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None) -> dict[str, Any]:
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
+        if not profile:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
             basic_mode = bool(self._state.get("basic_mode", False))
             base_diff = int(difficulty) if difficulty is not None else int(self._state.get("difficulty_target", 25))
@@ -605,59 +597,59 @@ class GaokaoPhysicsStore:
             diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
-            if not idx_entries:
-                idx_entries = _local_physics_index(mid)
             cov = dict(self._state.get("basic_coverage") or {})
+            recent_stems = list((self._state.get("recent_stems") or {}).get(mid) or [])
+            cur_ex = (self._state.get("exercises") or {}).get(mid)
+            if isinstance(cur_ex, dict) and cur_ex.get("stem"):
+                recent_stems.append(str(cur_ex["stem"]))
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
+        dedup_hint = format_dedup_hint(recent_stems)
 
-        ex = None
-        if profile:
-            mod = PHYSICS_MODULE_MAP[mid]
-            try:
-                sys_p = (
-                    "你是高考物理命题专家。请严格输出 JSON："
-                    '{"stem":"题干（写明物理量与 g=10m/s² 等条件）",'
-                    '"diagram_spec":"推荐！结构化配图 JSON：图像题用 {type:\'xy_plot\',title,x_label,y_label,series:[{name,points:[[x,y],...]}],markers:[{x,y,label}]}；'
-                    '力学/电磁场景图用 {type:\'physics_scene\',title,elements:[{type:\'ground\'|\'incline\'|\'block\'|\'circle\'|\'vector\'|\'field_region\'|\'line\'|\'text\', ...}]}",'
-                    '"diagram_svg":"可选兜底：复杂电路/光路等可输出干净 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）",'
-                    '"expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
-                )
-                usr_p = (
-                    f"模块：{mid} {mod['name']}（{mod['scope']}）。\n"
-                    f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
-                    + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础规律/结论：{basic_target_text}" if basic_target_text else "")
-                )
-                raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
-                obj = _extract_json(raw)
-                if obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip():
-                    ex = {
-                        "id": f"pex_{uuid.uuid4().hex[:10]}",
-                        "module_id": mid,
-                        "difficulty": diff,
-                        "novelty": nov,
-                        "verified": True,
-                        "source": "ai",
-                        "stem": str(obj["stem"]).strip(),
-                        "diagram_svg": render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or "")),
-                        "expected_answer": str(obj["expected_answer"]).strip(),
-                        "solution": str(obj.get("solution") or "").strip(),
-                        "created_at": _now_iso(),
-                        "submitted": False,
-                        "user_answer": "",
-                        "user_process": "",
-                        "is_correct": None,
-                        "process_feedback": "",
-                        "disputed": False,
-                    }
-            except Exception:
-                ex = None
-
-        if ex is None:
-            ex = _generate_verified_physics_exercise(mid, diff, nov)
-        ex["basic_target_id"] = basic_target_id
+        mod = PHYSICS_MODULE_MAP[mid]
+        sys_p = (
+            "你是高考物理命题专家。请严格输出 JSON："
+            '{"stem":"题干（写明物理量与 g=10m/s² 等条件）",'
+            '"diagram_spec":"推荐！结构化配图 JSON：图像题用 {type:\'xy_plot\',title,x_label,y_label,series:[{name,points:[[x,y],...]}],markers:[{x,y,label}]}；'
+            '力学/电磁场景图用 {type:\'physics_scene\',title,elements:[{type:\'ground\'|\'incline\'|\'block\'|\'circle\'|\'vector\'|\'field_region\'|\'line\'|\'text\', ...}]}",'
+            '"diagram_svg":"可选兜底：复杂电路/光路等可输出干净 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）",'
+            '"expected_answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
+        )
+        usr_p = (
+            f"模块：{mid} {mod['name']}（{mod['scope']}）。\n"
+            f"{format_axis_rubric(diff, nov, basic_mode=basic_mode)}"
+            + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础规律/结论：{basic_target_text}" if basic_target_text else "")
+            + dedup_hint
+        )
+        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        obj = _extract_json(raw)
+        if not (obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip()):
+            raise RuntimeError("模型返回内容无法解析为合法物理题目 JSON，请重试。")
+        ex = {
+            "id": f"pex_{uuid.uuid4().hex[:10]}",
+            "module_id": mid,
+            "difficulty": diff,
+            "novelty": nov,
+            "verified": True,
+            "source": "ai",
+            "stem": str(obj["stem"]).strip(),
+            "diagram_svg": render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or "")),
+            "expected_answer": str(obj["expected_answer"]).strip(),
+            "solution": str(obj.get("solution") or "").strip(),
+            "created_at": _now_iso(),
+            "submitted": False,
+            "user_answer": "",
+            "user_process": "",
+            "is_correct": None,
+            "process_feedback": "",
+            "disputed": False,
+            "basic_target_id": basic_target_id,
+        }
 
         with self._lock:
             self._state["exercises"][mid] = ex
+            rs = self._state.setdefault("recent_stems", {}).setdefault(mid, [])
+            rs.append(ex["stem"][:120])
+            self._state["recent_stems"][mid] = rs[-8:]
             self._save()
         return copy.deepcopy(ex)
 

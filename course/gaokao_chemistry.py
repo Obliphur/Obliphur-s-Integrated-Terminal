@@ -14,7 +14,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
-from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import format_axis_rubric, format_dedup_hint, pick_next_basic_item
 
 
 # 依据《普通高中化学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考化学命题趋势
@@ -620,33 +620,31 @@ class GaokaoChemistryStore:
             "所有定量数据必须自洽可精确求解。\n"
             "仅输出 JSON 对象，包含字段：stem（完整题干与小问）、diagram_spec（强烈推荐！用结构化 JSON 描述配图，支持 type='xy_plot'（含 title/x_label/y_label/series:[{name,points:[[x,y],...]}]/markers:[{x,y,label}]，用于平衡曲线/滴定曲线/反应历程能量图）或 type='flow_scheme'（含 title/steps:[{label,sub,next_top,next_bottom,highlight}]，用于有机合成路线/化工流程））、diagram_svg（可选兜底，若需特殊键线式可附干净 inline SVG）、solution（分小问详细采分点解析与计算步骤）、answer（精简核对答案）。"
         )
-        ex_data: dict[str, Any] | None = None
-        used_model = "local-fallback"
         prof = profile or (ai_store.resolve_role_profile("generator") if hasattr(ai_store, "resolve_role_profile") else None)
-        if prof:
-            try:
-                raw_text = call_model_text(
-                    prof,
-                    "你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。",
-                    [{"role": "user", "content": prompt}],
-                    json_output=True,
-                )
-                used_model = str(prof.get("model") or prof.get("label") or "ai")
-                parsed = _extract_json(raw_text)
-                if isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution"):
-                    ex_data = {
-                        "stem": str(parsed.get("stem")).strip(),
-                        "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
-                        "solution": str(parsed.get("solution")).strip(),
-                        "answer": str(parsed.get("answer") or "").strip(),
-                        "difficulty": difficulty,
-                        "verified": False,
-                        "source": "ai",
-                    }
-            except Exception:
-                ex_data = None
-        if ex_data is None:
-            ex_data = _verified_local_exercise(mid, difficulty)
+        if not prof:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
+        with self._lock:
+            recent_stems = [str(e.get("stem") or "") for e in ((self._state.get("exercises") or {}).get(mid) or [])[:6]]
+        dedup_hint = format_dedup_hint(recent_stems)
+        raw_text = call_model_text(
+            prof,
+            "你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。",
+            [{"role": "user", "content": prompt + dedup_hint}],
+            json_output=True,
+        )
+        used_model = str(prof.get("model") or prof.get("label") or "ai")
+        parsed = _extract_json(raw_text)
+        if not (isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution")):
+            raise RuntimeError("模型返回内容无法解析为合法的化学题目 JSON，请重试。")
+        ex_data = {
+            "stem": str(parsed.get("stem")).strip(),
+            "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
+            "solution": str(parsed.get("solution")).strip(),
+            "answer": str(parsed.get("answer") or "").strip(),
+            "difficulty": difficulty,
+            "verified": False,
+            "source": "ai",
+        }
         item = {
             "id": f"chem_ex_{uuid.uuid4().hex[:10]}",
             "module_id": mid,

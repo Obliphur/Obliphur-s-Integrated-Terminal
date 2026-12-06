@@ -90,6 +90,18 @@ def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> 
     return best_id, text, covered_cnt, len(valid)
 
 
+def format_dedup_hint(recent_stems: list[str] | None) -> str:
+    """将近期已出过的题干摘要注入命题提示词，避免连续生成重复或雷同题目。"""
+    cleaned = [str(s or "").strip().replace("\n", " ")[:90] for s in (recent_stems or []) if str(s or "").strip()]
+    if not cleaned:
+        return ""
+    lines = "\n".join(f"- {s}" for s in cleaned[-6:])
+    return (
+        "\n【防重复约束】以下为本模块近期已生成过的题目摘要，请更换题型、情境、数值或考查角度，严禁重复或仅微调数字：\n"
+        + lines
+    )
+
+
 def extract_json_object(text: str) -> dict | None:
     """稳健提取模型返回的 JSON 对象，兼容 LaTeX 未转义反斜杠（如 \\frac、\\theta）。"""
     import json

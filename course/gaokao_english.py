@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from .course_ai import call_model_text
-from .gaokao_rubric import format_axis_rubric, pick_next_basic_item
+from .gaokao_rubric import format_axis_rubric, format_dedup_hint, pick_next_basic_item
 
 
 # 依据《普通高中英语课程标准（2017年版2020年修订）》及新高考全国卷五大核心题型
@@ -435,32 +435,30 @@ class GaokaoEnglishStore:
             + "要求语言地道自然、贴近新高考全国卷真实语料难度。\n"
             "仅输出 JSON 对象，包含字段：stem（完整英文题干/材料与设问）、solution（逐题解析或高分范文与采分点）、answer（精简核对答案）。"
         )
-        ex_data: dict[str, Any] | None = None
-        used_model = "local-fallback"
         prof = profile or (ai_store.resolve_role_profile("generator") if hasattr(ai_store, "resolve_role_profile") else None)
-        if prof:
-            try:
-                raw_text = call_model_text(
-                    prof,
-                    "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
-                    [{"role": "user", "content": prompt}],
-                    json_output=True,
-                )
-                used_model = str(prof.get("model") or prof.get("label") or "ai")
-                parsed = _extract_json(raw_text)
-                if isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution"):
-                    ex_data = {
-                        "stem": str(parsed.get("stem")).strip(),
-                        "solution": str(parsed.get("solution")).strip(),
-                        "answer": str(parsed.get("answer") or "").strip(),
-                        "difficulty": difficulty,
-                        "verified": False,
-                        "source": "ai",
-                    }
-            except Exception:
-                ex_data = None
-        if ex_data is None:
-            ex_data = _verified_local_exercise(mid, difficulty)
+        if not prof:
+            raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
+        with self._lock:
+            recent_stems = [str(e.get("stem") or "") for e in ((self._state.get("exercises") or {}).get(mid) or [])[:6]]
+        dedup_hint = format_dedup_hint(recent_stems)
+        raw_text = call_model_text(
+            prof,
+            "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
+            [{"role": "user", "content": prompt + dedup_hint}],
+            json_output=True,
+        )
+        used_model = str(prof.get("model") or prof.get("label") or "ai")
+        parsed = _extract_json(raw_text)
+        if not (isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution")):
+            raise RuntimeError("模型返回内容无法解析为合法的英语题目 JSON，请重试。")
+        ex_data = {
+            "stem": str(parsed.get("stem")).strip(),
+            "solution": str(parsed.get("solution")).strip(),
+            "answer": str(parsed.get("answer") or "").strip(),
+            "difficulty": difficulty,
+            "verified": False,
+            "source": "ai",
+        }
         item = {
             "id": f"gke_ex_{uuid.uuid4().hex[:10]}",
             "module_id": mid,

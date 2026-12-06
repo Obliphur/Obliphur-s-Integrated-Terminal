@@ -4700,7 +4700,6 @@ function renderScienceModuleView(area, subjectKey) {
   // 按章知识与技巧索引
   html += '<div class="card"><div class="card-hdr"><div class="card-title">本章知识与技巧索引</div>' +
     '<div class="row">' +
-      '<button class="btn" id="btnOepGenIdxLocal">本地生成索引</button>' +
       '<button class="btn btn-primary" id="btnOepGenIdxAI">AI 生成本章索引</button>' +
     '</div></div>';
   if (!idx || !(idx.entries || []).length) {
@@ -4722,7 +4721,6 @@ function renderScienceModuleView(area, subjectKey) {
   html += '<div class="card"><div class="card-hdr"><div class="card-title">当前题目预览</div>' +
     '<div class="row">' +
       _basicModeCtrlHtml(subjectKey, sub) +
-      '<button class="btn" id="btnOepGenExLocal">出可验算题</button>' +
       '<button class="btn btn-primary" id="btnOepGenExAI">AI 出题</button>' +
     '</div></div>';
   if (!ex) {
@@ -4771,10 +4769,6 @@ function renderScienceModuleView(area, subjectKey) {
   });
   $('btnEnterPractice').onclick = () => openPractice(true);
   if ($('btnOpenCurrentPractice')) $('btnOpenCurrentPractice').onclick = () => openPractice(false);
-  $('btnOepGenIdxLocal').onclick = async () => {
-    const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: false });
-    if (r && r.ok) { oepStatusMsg = '已生成本地章节索引。'; await fetchState(); }
-  };
   $('btnOepGenIdxAI').onclick = async () => {
     oepStatusMsg = '正在生成本章索引…'; renderMain();
     const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
@@ -4798,15 +4792,6 @@ function renderScienceModuleView(area, subjectKey) {
       _sendImmersiveMessage('请系统讲解「' + name + '」的核心概念、常见题型、思维触发点与易错点，并给一道典型例题。');
     };
   });
-  $('btnOepGenExLocal').onclick = async () => {
-    await postAction({
-      type: 'oep_generate_exercise',
-      subject: subjectKey,
-      module_id: sel,
-      use_ai: false,
-    });
-    await fetchState();
-  };
   $('btnOepGenExAI').onclick = async () => {
     oepStatusMsg = '正在出题…'; renderMain();
     await postAction({
@@ -5278,8 +5263,7 @@ function renderPhysicsModuleView(area) {
     '<div><div class="card-title">必背二级结论与临界口诀（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
     '<div class="dim">考场秒杀结论与易错边界，勾选标记已背熟，也可以一键让教师出反例或推导验证。</div></div>' +
     '<div class="row">' +
-      '<button class="btn" id="btnPhysGenIdxLocal">重置教研基线</button>' +
-      '<button class="btn btn-primary" id="btnPhysGenIdxAI">AI 扩展本章索引与必背</button>' +
+      '<button class="btn btn-primary" id="btnPhysGenIdxAI">AI 生成本章索引与必背</button>' +
     '</div></div>';
   memEntries.forEach(e => {
     const done = memSet.has(e.id);
@@ -5310,12 +5294,11 @@ function renderPhysicsModuleView(area) {
   html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴自适应练习（难度 / 创新度）</div>' +
     '<div class="row">' +
       _basicModeCtrlHtml('physics', phy) +
-      '<button class="btn" id="btnPhysGenExLocal">出可验算模型题</button>' +
       '<button class="btn btn-primary" id="btnPhysGenExAI">AI 出题</button>' +
     '</div></div>';
 
   if (!ex) {
-    html += '<div class="dim">点击「出可验算模型题」或「AI 出题」开始本模块训练。</div>';
+    html += '<div class="dim">点击「AI 出题」开始本模块训练。</div>';
   } else {
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
@@ -5354,10 +5337,6 @@ function renderPhysicsModuleView(area) {
   $('btnPhysAskTeacher').onclick = () => {
     askTeacherWithContext('physics', '我正在复习高考物理 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请帮我梳理核心物理模型、临界条件与高频易错点。');
   };
-  $('btnPhysGenIdxLocal').onclick = async () => {
-    const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: false });
-    if (r && r.ok) { physStatusMsg = '已重置为教研预置基线。'; await fetchState(); }
-  };
   $('btnPhysGenIdxAI').onclick = async () => {
     physStatusMsg = '正在依据课标与教研要点扩展本章索引与必背清单…'; renderMain();
     const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: true });
@@ -5369,14 +5348,6 @@ function renderPhysicsModuleView(area) {
       askTeacherWithContext('physics', '请针对高考物理 ' + curMod.id + ' 的这条内容「' + name + '」给出简洁推导、适用边界（什么情况下会失效）以及一道经典防坑例题。');
     };
   });
-  $('btnPhysGenExLocal').onclick = async () => {
-    await postAction({
-      type: 'phys_generate_exercise',
-      module_id: sel,
-      use_ai: false,
-    });
-    await fetchState();
-  };
   $('btnPhysGenExAI').onclick = async () => {
     physStatusMsg = '正在出题…'; renderMain();
     await postAction({
@@ -5574,7 +5545,7 @@ function renderChineseModuleView(area) {
   '</div></div>';
 
   html += '<div class="card"><div class="card-hdr"><div class="card-title">本章知识与素养技巧</div>' +
-    '<div class="row"><button class="btn" id="btnChnGenIdxLocal">重置教研基线</button>' +
+    '<div class="row">' +
     '<button class="btn btn-primary" id="btnChnGenIdxAI">AI 生成本章索引</button></div></div>';
   ((idx && idx.entries) || []).forEach(e => {
     html += '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
@@ -5586,7 +5557,6 @@ function renderChineseModuleView(area) {
 
   html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴情境练题</div>' +
     '<div class="row">' + _basicModeCtrlHtml('chinese', chn) +
-    '<button class="btn" id="btnChnGenExLocal">出基础核验题</button>' +
     '<button class="btn btn-primary" id="btnChnGenExAI">AI 出情境题</button></div></div>';
   if (!ex) {
     html += '<div class="dim">点击上方按钮开始本模块练习。</div>';
@@ -5612,12 +5582,10 @@ function renderChineseModuleView(area) {
   document.querySelectorAll('[data-chn-mod]').forEach(btn => {
     btn.onclick = async () => { chnStatusMsg = ''; await postAction({ type: 'chn_select_module', module_id: btn.getAttribute('data-chn-mod') }); await fetchState(); };
   });
-  $('btnChnGenIdxLocal').onclick = async () => { await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: false }); await fetchState(); };
-  $('btnChnGenIdxAI').onclick = async () => { chnStatusMsg = '正在生成本章索引…'; renderMain(); await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true }); chnStatusMsg = ''; await fetchState(); };
+  $('btnChnGenIdxAI').onclick = async () => { chnStatusMsg = '正在生成本章索引…'; renderMain(); const r = await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : ''; await fetchState(); };
   document.querySelectorAll('[data-chn-teach]').forEach(btn => {
     btn.onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 知识点：' + btn.getAttribute('data-chn-teach'));
   });
-  $('btnChnGenExLocal').onclick = async () => { await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: false }); await fetchState(); };
   $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = ''; await fetchState(); };
   if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => { await postAction({ type: 'chn_submit_exercise', module_id: sel, answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '' }); await fetchState(); };
   if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + (ex.stem || ''));
