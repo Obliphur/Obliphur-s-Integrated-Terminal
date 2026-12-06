@@ -612,7 +612,7 @@ class CoursePage(tk.Frame):
             "gaokao_english": self.gaokao_english.snapshot(),
             "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
-            "ai_context": self.ai_store.context_snapshot(),
+            "ai_context": self.ai_store.context_snapshot(course=snap.get("active_course", "music")),
             "triggers": self.store.list_triggers(),
             "external_problems": self.ai_store.list_external_problems(),
             "due_expressions_count": len(self.store.due_expressions(limit=20)),
@@ -1804,7 +1804,8 @@ class CoursePage(tk.Frame):
                     memory_id=body.get("memory_id"),
                     active=bool(body.get("active", True)),
                 )
-                return {"ok": True, "live_memories": mems, "ai_context": self.ai_store.context_snapshot()}
+                active_cid = str(body.get("course") or self.store.snapshot().get("active_course") or "").strip() or None
+                return {"ok": True, "live_memories": mems, "ai_context": self.ai_store.context_snapshot(course=active_cid)}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

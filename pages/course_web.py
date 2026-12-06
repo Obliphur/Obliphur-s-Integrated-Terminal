@@ -3836,16 +3836,16 @@ function _courseLabelById(cid) {
 
 function renderTeacherView(area, scopedCourse) {
   const ctx = (state && state.ai_context) || {};
-  const allEx = ctx.exchanges || [];
-  const shown = scopedCourse ? allEx.filter(e => e.course === scopedCourse) : allEx;
-  const mems = ctx.live_memories || [];
   const activeCourse = scopedCourse || (state && state.active_course) || 'music';
+  const allEx = ctx.exchanges || [];
+  const shown = allEx.filter(e => !activeCourse || e.course === activeCourse);
+  const mems = ctx.live_memories || [];
 
   let html = '';
   if (!scopedCourse) {
-    html += '<div class="card"><div class="card-hdr"><div class="card-title">统一授课教师（跨学科共享上下文）</div>' +
-      '<span class="badge badge-excellent">上下文占用 ' + (ctx.usage_pct || 0) + '%</span></div>' +
-      '<div class="dim">同一学习档案共用一位授课教师，跨学科共享长期摘要、实时记忆与思维触发点（Trigger 由教师在后台统一维护）。</div></div>';
+    html += '<div class="card"><div class="card-hdr"><div class="card-title">授课教师 · ' + esc(_courseLabelById(activeCourse)) + '</div>' +
+      '<span class="badge badge-excellent">本学科上下文占用 ' + (ctx.usage_pct || 0) + '%</span></div>' +
+      '<div class="dim">当前展示「' + esc(_courseLabelById(activeCourse)) + '」学科教师的独立对话上下文与摘要；切到其他学科时会自动切换到对应学科教师上下文。</div></div>';
   }
   if (pausedWorkspace) {
     html += '<div class="ok-banner row"><span>已为你暂存刚才的练习与草稿，问完教师可随时继续。</span><div class="spacer"></div>' +
@@ -3880,10 +3880,10 @@ function renderTeacherView(area, scopedCourse) {
       '<button class="btn" id="btnAddLiveMem">添加记忆</button></div></div>' +
     '</div></details>';
 
-  // 对话记录区（含跨学科搜索与一键存记忆/Trigger）
+  // 对话记录区（按当前学科教师隔离）
   const displayList = teacherSearchHits !== null ? teacherSearchHits : shown;
   html += '<div class="card"><div class="card-hdr"><div class="card-title">' +
-    (scopedCourse ? ('本学科对话 · ' + esc(_courseLabelById(scopedCourse))) : '全部学科对话记录') +
+    '本学科对话 · ' + esc(_courseLabelById(activeCourse)) +
     '</div><div class="row">' +
     '<input class="input" id="teacherSearchInput" value="' + esc(teacherSearchQuery) + '" placeholder="搜索历史对话关键词…" style="width:180px" />' +
     '<button class="btn" id="btnSearchExchanges">检索</button>' +
@@ -3937,7 +3937,7 @@ function renderTeacherView(area, scopedCourse) {
   };
   $('btnManualCompress').onclick = async () => {
     teacherError = ''; teacherStatus = '';
-    const r = await postAction({ type: 'ai_compress_context' });
+    const r = await postAction({ type: 'ai_compress_context', course: activeCourse });
     if (r && r.ok) {
       teacherStatus = r.compressed ? '历史摘要已更新，原始对话仍可查阅。' : '目前没有足够可压缩的历史对话。';
       await fetchState();
@@ -3974,7 +3974,7 @@ function renderTeacherView(area, scopedCourse) {
   if ($('btnSearchExchanges')) {
     $('btnSearchExchanges').onclick = async () => {
       teacherSearchQuery = ($('teacherSearchInput').value || '').trim();
-      const r = await postAction({ type: 'ai_search_exchanges', query: teacherSearchQuery, course: scopedCourse || '' });
+      const r = await postAction({ type: 'ai_search_exchanges', query: teacherSearchQuery, course: activeCourse });
       if (r && r.ok) { teacherSearchHits = r.hits || []; renderMain(); }
     };
   }
