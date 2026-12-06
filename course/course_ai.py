@@ -465,8 +465,9 @@ class CourseAIStore:
                         "body": str(sn["body"]).strip()[:240],
                         "source_course": str(sn.get("source_course") or "").strip()[:40],
                         "created_at": str(sn.get("created_at") or _now_iso()),
+                        "updated_at": str(sn.get("updated_at") or sn.get("created_at") or _now_iso()),
                     })
-            st["context"]["shared_notes"] = s_notes[-30:]
+            st["context"]["shared_notes"] = s_notes[-10:]
             mems = []
             max_mid = 0
             for m in ctx.get("live_memories") or []:
@@ -803,37 +804,88 @@ class CourseAIStore:
             by_c[c_key] = slot
         return slot
 
-    def _add_shared_note(self, body: str, *, source_course: str = "") -> bool:
-        """写入一条内部公共记忆（跨教师共享但不对外展示，自动去重并限量保留）。"""
+    @staticmethod
+    def _shared_note_similarity(a: str, b: str) -> float:
+        """基于字符二元组 Jaccard 相似度判断两条公共记忆是否属于同一类特征。"""
+        def _ngrams(s: str) -> set[str]:
+            clean = re.sub(r"[\s，。、；：！？,.;:!?（）()【】\[\]\"'“”‘’\-_/]+", "", s.lower())
+            if not clean:
+                return set()
+            if len(clean) == 1:
+                return {clean}
+            return {clean[i:i + 2] for i in range(len(clean) - 1)}
+
+        ga, gb = _ngrams(a), _ngrams(b)
+        if not ga or not gb:
+            return 0.0
+        inter = len(ga & gb)
+        union = len(ga | gb)
+        return inter / union if union else 0.0
+
+    def _add_shared_note(self, body: str, *, source_course: str = "", target_id: str = "") -> bool:
+        """滑动窗口（最多 10 条）写入或原地更新内部公共记忆；类似内容优先修改并移至最新端。"""
         text = re.sub(r"\s+", " ", str(body or "").strip())[:240]
         if not text:
             return False
+        now = _now_iso()
+        src = str(source_course or "").strip()[:40]
+        tid = str(target_id or "").strip()
         with self._lock:
-            notes = self._state["context"].setdefault("shared_notes", [])
-            norm = text.lower()
-            for item in notes:
-                if str(item.get("body") or "").strip().lower() == norm:
-                    return False
-            notes.append({
-                "id": uuid.uuid4().hex[:10],
-                "body": text,
-                "source_course": str(source_course or "").strip()[:40],
-                "created_at": _now_iso(),
-            })
-            self._state["context"]["shared_notes"] = notes[-30:]
+            notes = list(self._state["context"].setdefault("shared_notes", []))
+            match_idx = -1
+            if tid:
+                for i, item in enumerate(notes):
+                    if str(item.get("id") or "") == tid:
+                        match_idx = i
+                        break
+            if match_idx < 0:
+                best_sim = 0.0
+                for i, item in enumerate(notes):
+                    old_body = str(item.get("body") or "").strip()
+                    if old_body.lower() == text.lower():
+                        match_idx = i
+                        best_sim = 1.0
+                        break
+                    sim = self._shared_note_similarity(old_body, text)
+                    if sim > best_sim:
+                        best_sim = sim
+                        if sim >= 0.35:
+                            match_idx = i
+
+            if match_idx >= 0:
+                item = notes.pop(match_idx)
+                item["body"] = text
+                if src:
+                    item["source_course"] = src
+                item["updated_at"] = now
+                notes.append(item)
+            else:
+                notes.append({
+                    "id": uuid.uuid4().hex[:10],
+                    "body": text,
+                    "source_course": src,
+                    "created_at": now,
+                    "updated_at": now,
+                })
+            # 滑动窗口最多保留最近活跃的 10 条
+            self._state["context"]["shared_notes"] = notes[-10:]
             self._save()
             return True
 
     @staticmethod
-    def _extract_shared_notes(reply: str) -> tuple[str, list[str]]:
-        """从教师回复中提取并剥离内部 [[PUBLIC_MEMORY: ...]] 标记，确保不对外展示。"""
+    def _extract_shared_notes(reply: str) -> tuple[str, list[tuple[str, str]]]:
+        """从教师回复中提取并剥离内部 [[PUBLIC_MEMORY: ...]] 或 [[PUBLIC_MEMORY#id: ...]] 标记。"""
         text = str(reply or "")
-        notes: list[str] = []
-        pattern = re.compile(r"\[\[\s*PUBLIC_MEMORY\s*[:：]\s*(.+?)\s*\]\]", re.IGNORECASE | re.DOTALL)
+        notes: list[tuple[str, str]] = []
+        pattern = re.compile(
+            r"\[\[\s*PUBLIC_MEMORY(?:\s*#\s*([A-Za-z0-9_-]+))?\s*[:：]\s*(.+?)\s*\]\]",
+            re.IGNORECASE | re.DOTALL,
+        )
         for m in pattern.finditer(text):
-            item = re.sub(r"\s+", " ", m.group(1).strip())
+            tid = str(m.group(1) or "").strip()
+            item = re.sub(r"\s+", " ", m.group(2).strip())
             if item:
-                notes.append(item[:240])
+                notes.append((tid, item[:240]))
         cleaned = pattern.sub("", text).strip()
         return cleaned, notes
 
@@ -944,7 +996,7 @@ class CourseAIStore:
             slot = self._course_ctx(course)
             summary = str(slot.get("summary") or "").strip()
             live_mems = list(ctx["live_memories"])
-            shared_notes = list(ctx.get("shared_notes") or [])[-16:]
+            shared_notes = list(ctx.get("shared_notes") or [])[-10:]
             through_id = int(slot.get("summary_through_id") or 0)
             # 各位学科教师的对话上下文严格独立，仅读取本学科的历史记录
             recent = [
@@ -956,8 +1008,10 @@ class CourseAIStore:
             f"你是公馆聘请的「{course_label}」私人家庭教师，长期陪伴并指导该学科学习。你只拥有本学科的教学对话上下文，不与其他学科教师混用对话记录。"
             "你的职责是讲授、答疑、拆解思路与引导复盘；正式出题与题库生成由另外的题库/教研环节负责，不要在对话里代替出题批量出卷。",
             "【沉浸式角色扮演约定】请始终完全沉浸在真实家庭教师的身份中与学生面对面交流：严禁自称“AI”“人工智能”“语言模型”“助手”或提及“提示词”“系统设定”“模型配置”等元词；自然保持所选教师的语气、称呼与教学分寸。",
-            "【内部公共记忆栏约定（严禁向学生提及）】如果在本轮交流中你发现学生具有明显、跨学科也值得注意的长期特征（如思维习惯、易错倾向、精力/作息节奏、偏好讲解方式等），"
-            "可在回复最末尾另起一行附加 `[[PUBLIC_MEMORY: 简短客观的一句话特征]]`（仅在确实有明显新特征时才写，没有就不要写）。系统会自动静默收录进各位教师共享的内部公共记忆栏并在展示给学生前剥离，切勿在正文提及此机制或向学生复述公共记忆栏。",
+            "【内部公共记忆栏约定（滑动窗口最多 10 条，严禁向学生提及）】如果在本轮交流中你发现学生具有明显、跨学科也值得注意的长期特征（如思维习惯、易错倾向、精力/作息节奏、偏好讲解方式等）：\n"
+            "- 若下方公共记忆栏里已有类似或相关条目，请优先修改更新该条目而不是新增：在回复最末尾另起一行附加 `[[PUBLIC_MEMORY#条目ID: 合并更新后的一句话特征]]`；\n"
+            "- 仅在确实出现全新类别的明显特征时，才新增一行 `[[PUBLIC_MEMORY: 简短客观的一句话特征]]`（没有明显新特征就不要写）。\n"
+            "系统会自动静默收录进最多 10 条的滑动窗口并在展示给学生前剥离，切勿在正文提及此机制或向学生复述公共记忆栏。",
             f"当前学科：{course_label}（{course}）。",
         ]
         if unit_info:
@@ -975,8 +1029,8 @@ class CourseAIStore:
                 + "\n".join(note_lines)
             )
         if shared_notes:
-            sn_lines = "\n".join(f"- {n['body']}" for n in shared_notes)
-            sys_parts.append(f"内部公共记忆栏（各学科教师共享，仅供内部参考，严禁向学生提及或直接复述）：\n{sn_lines}")
+            sn_lines = "\n".join(f"- [#{n['id']}] {n['body']}" for n in shared_notes)
+            sys_parts.append(f"内部公共记忆栏（滑动窗口最多 10 条，各学科教师共享，仅供内部参考，严禁向学生提及或直接复述）：\n{sn_lines}")
         if live_mems:
             mem_lines = "\n".join(f"- [#{m['id']}] {m['body']}" for m in live_mems)
             sys_parts.append(f"实时记忆（未完成事项 / 触发点 / 猜想）：\n{mem_lines}")
@@ -1030,8 +1084,8 @@ class CourseAIStore:
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
             reply = raw_reply
-        for note in extracted_notes:
-            self._add_shared_note(note, source_course=course)
+        for tid, note in extracted_notes:
+            self._add_shared_note(note, source_course=course, target_id=tid)
         if pending_note_ids:
             self.mark_teacher_notes_mentioned(pending_note_ids)
 
