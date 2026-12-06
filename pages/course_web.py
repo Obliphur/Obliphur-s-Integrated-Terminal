@@ -715,7 +715,8 @@ async function fetchState() {
       state = j.state;
       applyTheme(state.theme || {});
       renderTopMidi();
-      if (!workspace) renderMain();
+      // 沉浸模式下不要被后台 SSE update 反复整页重建 DOM，否则输入法/打字会频繁卡顿掉字
+      if (!workspace && !immersiveMode) renderMain();
     }
   } catch (_) {}
 }

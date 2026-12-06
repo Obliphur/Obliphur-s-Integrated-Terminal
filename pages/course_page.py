@@ -192,13 +192,38 @@ class CoursePage(tk.Frame):
                         return 200, f.read(), "audio/mpeg"
         return None
 
+    def _log_course_gen(self, atype: str, body: dict, res: dict, elapsed: float):
+        """记录每次课程题目/索引生成的耗时、模型与结果到 course_gen.log，方便排查失败原因。"""
+        try:
+            log_path = os.path.join(self.data_dir, "course_gen.log")
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            ok = bool((res or {}).get("ok"))
+            err = str((res or {}).get("error") or "")
+            mid = str((body or {}).get("module_id") or "")
+            subj = str((body or {}).get("subject") or "")
+            prof = self._ai_profile("generator") or {}
+            model = str(prof.get("model") or prof.get("config_id") or prof.get("provider") or "none")
+            line = f"[{ts}] {atype} subj={subj} mod={mid} model={model} elapsed={elapsed:.2f}s ok={ok}"
+            if err:
+                line += f" error={err}"
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except Exception:
+            pass
+
     def _dispatch_web_action(self, body: dict) -> dict:
         """纯数据/网络/模型类操作直接在 HTTP 工作线程执行，避免阻塞 Tkinter UI 线程导致 UI call timed out。"""
         atype = str((body or {}).get("type") or "")
         bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_")
+        is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
+        t0 = time.monotonic()
         if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_course_enabled", "add_trigger", "remove_trigger"):
-            return self._handle_web_action(body)
-        return self._call_on_ui(lambda: self._handle_web_action(body), timeout=15.0)
+            res = self._handle_web_action(body)
+        else:
+            res = self._call_on_ui(lambda: self._handle_web_action(body), timeout=15.0)
+        if is_gen:
+            self._log_course_gen(atype, body or {}, res, time.monotonic() - t0)
+        return res
 
     def _build_webview(self):
         self._web_server = LocalWebServer(
