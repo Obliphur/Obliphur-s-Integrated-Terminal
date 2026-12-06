@@ -4368,7 +4368,7 @@ function renderImmersiveOverlay() {
   const chapExprs = (sub.current_index && Array.isArray(sub.current_index.expressions) && sub.current_index.expressions.length)
     ? sub.current_index.expressions
     : null;
-  const syms = chapExprs || symMap[m.subject] || ['$\\\\frac{}{}$', '$\\\\sqrt{}$', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '→'];
+  const syms = chapExprs || symMap[m.subject] || ['√', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '⊆', '∪', '∩', '→'];
   const quickPrompts = isPractice
     ? ['给个轻提示', '检查我这一步', '思路卡住了', '讲讲更简解法']
     : ['举个例题', '这部分易错点是什么', '帮我画个记忆框架'];
@@ -4382,10 +4382,7 @@ function renderImmersiveOverlay() {
       '<div class="row" style="gap:4px;flex-wrap:wrap">' +
         quickPrompts.map(t => '<button class="btn" type="button" style="padding:2px 8px;font-size:11.5px" data-im-quick="' + esc(t) + '">' + esc(t) + '</button>').join('') +
         '<span style="width:1px;height:14px;background:var(--border);margin:0 2px"></span>' +
-        syms.map(s => '<button class="btn" type="button" style="padding:1px 6px;font-size:12px" data-im-sym="' + esc(s) + '">' + renderSimpleMd(s) + '</button>').join('') +
-      '</div>' +
-      '<div id="imLivePreview" style="display:' + ((m.draftText || '').trim() ? 'block' : 'none') + ';padding:6px 10px;border-radius:6px;background:var(--bg-sub);border:1px solid var(--border);font-size:13.5px;line-height:1.65;max-height:18vh;overflow-y:auto">' +
-        ((m.draftText || '').trim() ? renderSimpleMd(m.draftText) : '') +
+        syms.map(s => '<button class="btn" type="button" style="padding:1px 6px;font-size:12px" data-im-sym="' + esc(s) + '">' + esc(s) + '</button>').join('') +
       '</div>' +
       (m.pendingImage
         ? '<div class="row" style="gap:8px;align-items:center;background:var(--bg-sub);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">' +
@@ -4504,22 +4501,8 @@ function renderImmersiveOverlay() {
       window.addEventListener('mouseup', onUp);
     };
   }
-  const livePrev = document.getElementById('imLivePreview');
-  const updateLivePreview = () => {
-    if (!livePrev || !inpEl) return;
-    const txt = inpEl.value || '';
-    if (txt.trim()) {
-      livePrev.style.display = 'block';
-      livePrev.innerHTML = renderSimpleMd(txt);
-    } else {
-      livePrev.style.display = 'none';
-      livePrev.innerHTML = '';
-    }
-  };
   if (inpEl) {
     inpEl.value = m.draftText || '';
-    autoResize();
-    updateLivePreview();
     if (hadFocus) {
       inpEl.focus();
       if (prevSelStart !== null && prevSelEnd !== null) {
@@ -4528,8 +4511,6 @@ function renderImmersiveOverlay() {
     }
     inpEl.oninput = () => {
       m.draftText = inpEl.value;
-      autoResize();
-      updateLivePreview();
     };
     inpEl.onpaste = (e) => {
       const items = (e.clipboardData && e.clipboardData.items) || [];
@@ -4614,8 +4595,6 @@ function renderImmersiveOverlay() {
       const pos = s + sym.length;
       inpEl.focus();
       try { inpEl.setSelectionRange(pos, pos); } catch (_) {}
-      autoResize();
-      updateLivePreview();
     };
   });
 

@@ -372,18 +372,18 @@ class OEPMathStore:
         if mid.startswith("P"):
             sys_p = (
                 "你是资深高考物理教研员。请为指定模块输出 JSON："
-                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}],"expressions":["$F=ma$","$v^2-v_0^2=2ax$"]}}。'
-                "至少包含 4 条 knowledge、3 条 technique，以及 8–14 个本章节解题最常用的简短表达式/符号（expressions，供学生一键插入输入框）。"
+                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}],"expressions":["Δ","θ","μ","ω","π","√","±","≤","≥","→","∝","⊥"]}}。'
+                "至少包含 4 条 knowledge、3 条 technique，以及 8–14 个本章节解题最常用的纯符号（expressions）：仅输出单个纯符号（如 Δ、θ、μ、ω、√、≤、→），严禁带具体变量字母、数字或完整公式（如不要写 F=ma 或 ΔE_k）。"
             )
             usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}"
         else:
             sys_p = (
                 "你是资深新高考数学教研员。请依据《普通高中数学课程标准（2017年版2020年修订）》及新高考19题命题趋势"
                 "（重概念本源、多想少算、反机械套路、强化逻辑推理与边界核验），为指定模块输出 JSON："
-                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}],"expressions":["$f\'(x)$","$\\\\frac{{}}{{}}$","$\\\\le$"]}}。'
+                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}],"expressions":["∈","∉","⊆","∪","∩","∅","≤","≥","≠","∞"]}}。'
                 "要求：1) 至少包含 4 条 knowledge（紧扣定义、定理条件与几何/代数本质）；"
                 "2) 至少包含 4 条 technique（聚焦思维触发点 Trigger、结构转化与多想少算策略，写清适用条件与易错边界，不堆砌无条件限制的秒杀模板）；"
-                "3) expressions 提供 8–14 个本章节答题最常用的简短 LaTeX 表达式/符号（如导数章给 $f'(x)$、$e^x$、$\\ln x$、$\\ge$ 等），供学生作答时一键插入。"
+                "3) expressions 提供 8–14 个本章节答题最常用的纯数学符号：只输出纯符号本身（例如 ∈、⊆、∪、∩、∅、≤、≥、≠、±、√、∞、π、θ、⊥、∥、∠、∑、′），严禁带具体字母、数字或完整表达式（例如写 ∈ 而不是 x ∈ A，写 ′ 而不是 f'(x)）。"
             )
             usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}\n教研核心与易错焦点：{mod.get('teaching_focus', '')}"
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)

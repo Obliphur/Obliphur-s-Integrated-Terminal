@@ -548,11 +548,11 @@ class GaokaoPhysicsStore:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         sys_p = (
             "你是资深高考物理教研员。请依据《普通高中物理课程标准（2017年版2020年修订）》为指定模块生成 JSON："
-            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}],"expressions":["$F=ma$","$\\\\Delta E_k$"]}。'
+            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}],"expressions":["Δ","θ","μ","ω","π","√","±","≤","≥","→","∝","⊥"]}。'
             "要求：1) knowledge 至少 4 条（核心概念/公式与适用条件）；"
             "2) technique 至少 3 条（典型物理模型与分析方法）；"
             "3) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界）；"
-            "4) expressions 提供 8–14 个本章节解题最常用的简短 LaTeX 物理表达式/符号（供学生作答时一键插入）。"
+            "4) expressions 提供 8–14 个本章节解题最常用的纯符号（仅输出纯符号本身，如 Δ、θ、μ、ω、λ、Ω、√、±、≤、≥、→，严禁带具体变量字母或完整公式，如不要写 F=ma 或 ΔE_k）。"
         )
         usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}"
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
