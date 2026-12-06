@@ -229,9 +229,11 @@ import subprocess as _subprocess
 from ai_assist import ai_cli, ai_http
 cli_seen = []
 def fake_cli_run(args, **kwargs):
-    cli_seen.append(list(args))
+    cli_seen.append((list(args), kwargs))
     img_arg = args[args.index("-i") + 1]
     assert Path(img_arg).is_file() and Path(img_arg).read_bytes() == pasted_jpg.read_bytes()
+    assert args[-1] == "-" and "提取知识" in str(kwargs.get("input") or "")
+    assert kwargs.get("cwd") and Path(kwargs["cwd"]).is_dir()
     assert "base64," not in " ".join(args)
     return _subprocess.CompletedProcess(args, 0, '{"result":"ok","thread_id":"t1"}', "")
 
@@ -241,8 +243,9 @@ with patch.object(ai_cli, "command_path", return_value="C:/fake/codex.exe"), \
         patch.object(ai_cli, "capabilities", return_value={"effort": False, "model": False}), \
         patch.object(ai_cli.subprocess, "run", side_effect=fake_cli_run):
     assert ai_cli.chat_messages(cli_profile, "sys", [{"role": "user", "content": cli_content}]) == "ok"
-temp_img_arg = cli_seen[0][cli_seen[0].index("-i") + 1]
+temp_img_arg = cli_seen[0][0][cli_seen[0][0].index("-i") + 1]
 assert not Path(temp_img_arg).exists(), "临时图片目录应在 CLI 返回后清理"
+assert not Path(cli_seen[0][1]["cwd"]).exists(), "Codex 隔离空工作目录应在 CLI 返回后清理"
 
 # 6) Antigravity CLI 传图时应附带 --add-dir 与 --disable-slash-commands，且兼容 stdout 前置提示行
 agy_seen = []

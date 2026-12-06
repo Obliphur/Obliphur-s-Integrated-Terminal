@@ -286,6 +286,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     is_antigravity = (_label(profile) == "Antigravity")
     is_codex = _is_codex(profile)
     image_dir_holder, image_paths = [], []
+    cli_cwd = tempstore.mkdtemp("misc", prefix="cli-cwd-") if is_codex else None
     try:
         if sid:
             prompt = _flatten_content(messages[-1].get("content"), image_dir_holder, image_paths)
@@ -298,16 +299,20 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                     lines.append(f"{role}: {content}")
             prompt = "\n\n".join(lines)
             if (is_antigravity or is_codex) and system:
-                prompt = "【OIT 前置协议】\n" + str(system).strip() + "\n\n【OIT 对话】\n" + prompt
+                no_fs = "\n（本次为纯文本对话，禁止读取、搜索或修改任何本地文件或目录，也不要执行本地命令。）" if is_codex else ""
+                prompt = "【OIT 前置协议】" + no_fs + "\n" + str(system).strip() + "\n\n【OIT 对话】\n" + prompt
         if not prompt:
             raise AIError("format", "没有要发送的消息")
+        stdin_text = None
         if is_codex:
             args = [path, "exec"]
             if sid:
                 args += ["resume", sid]
             for img_path in image_paths:
                 args += ["-i", img_path]
-            args += ["--json", "--skip-git-repo-check", prompt]
+            # Windows 下 .cmd 包装脚本会在首个换行处截断命令行参数，改用 stdin ("-") 传入完整 prompt。
+            args += ["--json", "--skip-git-repo-check", "-"]
+            stdin_text = prompt
         else:
             args = [path, "-p", prompt, "--output-format", "json"]
         caps = capabilities(profile)
@@ -331,10 +336,22 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             args[1:1] = (["--conversation", sid] if is_antigravity else ["--resume", sid])
         if system and not sid and not is_antigravity and not is_codex:
             args[1:1] = ["--system-prompt", system]
+        run_kwargs = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": max(10.0, float(timeout)),
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        }
+        if stdin_text is not None:
+            run_kwargs["input"] = stdin_text
+        else:
+            run_kwargs["stdin"] = subprocess.DEVNULL
+        if cli_cwd:
+            run_kwargs["cwd"] = cli_cwd
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=max(10.0, float(timeout)),
-                                  stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            proc = subprocess.run(args, **run_kwargs)
         except FileNotFoundError:
             raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
         except subprocess.TimeoutExpired:
@@ -342,6 +359,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     finally:
         for directory in image_dir_holder:
             shutil.rmtree(directory, ignore_errors=True)
+        if cli_cwd:
+            shutil.rmtree(cli_cwd, ignore_errors=True)
     if proc.returncode:
         # CLI 失败后丢弃会话 id；下一轮由 OIT 回退或新建会话。
         store.pop(key, None)
