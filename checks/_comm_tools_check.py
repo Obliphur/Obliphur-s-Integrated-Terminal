@@ -1046,6 +1046,22 @@ def api_edge_case_checks():
         except ai_assist.AIError as exc:
             assert exc.kind == "upstream"
 
+    # 7. _open_url 遇 TLS UNEXPECTED_EOF_WHILE_READING 时静默重试，最多 2 次后成功
+    import ssl
+    import urllib.error
+    eof_calls = {"n": 0}
+
+    def flaky_opener(_req, timeout=None):
+        eof_calls["n"] += 1
+        if eof_calls["n"] < 3:
+            raise urllib.error.URLError(ssl.SSLEOFError(8, "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol"))
+        return _FakeResp(b'{"ok":true}')
+
+    with patch.object(ai_http.time, "sleep"):
+        with ai_http._open_url("http://example.test", 10, flaky_opener) as resp:
+            assert resp.read() == b'{"ok":true}'
+    assert eof_calls["n"] == 3, eof_calls
+
 
 if __name__ == "__main__":
     tempstore.session("comm-tools-check")

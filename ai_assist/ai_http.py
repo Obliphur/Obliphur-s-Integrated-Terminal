@@ -70,11 +70,28 @@ def redact(text: str, key: str) -> str:
     return text
 
 
+def _is_tls_eof(exc) -> bool:
+    """判断是否为代理/上游 TLS 握手或读取时的瞬时 EOF 断连."""
+    reason = getattr(exc, "reason", exc)
+    text = f"{type(reason).__name__}: {reason}"
+    return "UNEXPECTED_EOF_WHILE_READING" in text or "SSLEOFError" in text
+
+
 def _open_url(req, timeout, opener=None):
-    """通过当前系统代理发送请求；代理不可用时失败关闭，避免绕过 OIT 过滤规则."""
-    if opener is not None:
-        return opener(req, timeout=timeout)
-    return _OPENER.open(req, timeout=timeout)
+    """通过当前系统代理发送请求；代理不可用时失败关闭，避免绕过 OIT 过滤规则.
+
+    本地代理（如 127.0.0.1:7897）偶发在 TLS 握手阶段返回 UNEXPECTED_EOF_WHILE_READING，
+    静默重试 2 次（短暂退避），避免单次握手抖动直接把请求打成失败.
+    """
+    call = (lambda: opener(req, timeout=timeout)) if opener is not None else (lambda: _OPENER.open(req, timeout=timeout))
+    for attempt in range(3):
+        try:
+            return call()
+        except (urllib.error.URLError, OSError) as e:
+            if attempt < 2 and _is_tls_eof(e):
+                time.sleep(0.35 * (attempt + 1))
+                continue
+            raise
 
 
 def proxy_hint() -> str:
