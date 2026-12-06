@@ -4365,17 +4365,27 @@ function renderImmersiveOverlay() {
     chinese: ['“”', '《》', '——', '①', '②', '③'],
     gaokao_english: ['—', '“”', '①', '②', '③'],
   };
-  const syms = symMap[m.subject] || ['\\frac{}{}', '√', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '→'];
+  const chapExprs = (sub.current_index && Array.isArray(sub.current_index.expressions) && sub.current_index.expressions.length)
+    ? sub.current_index.expressions
+    : null;
+  const syms = chapExprs || symMap[m.subject] || ['$\\\\frac{}{}$', '$\\\\sqrt{}$', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '→'];
   const quickPrompts = isPractice
     ? ['给个轻提示', '检查我这一步', '思路卡住了', '讲讲更简解法']
     : ['举个例题', '这部分易错点是什么', '帮我画个记忆框架'];
 
+  const curInputH = Number(m.inputHeight || 0);
   const composerHtml =
-    '<div style="border-top:1px solid var(--border);background:var(--bg-card);padding:6px 10px 8px;display:flex;flex-direction:column;gap:6px">' +
+    '<div style="border-top:1px solid var(--border);background:var(--bg-card);padding:0 10px 8px;display:flex;flex-direction:column;gap:6px">' +
+      '<div id="imInputResizer" title="上下拖动调整输入框高度" style="height:10px;cursor:ns-resize;display:flex;align-items:center;justify-content:center;user-select:none">' +
+        '<div style="width:42px;height:3px;border-radius:99px;background:var(--border)"></div>' +
+      '</div>' +
       '<div class="row" style="gap:4px;flex-wrap:wrap">' +
         quickPrompts.map(t => '<button class="btn" type="button" style="padding:2px 8px;font-size:11.5px" data-im-quick="' + esc(t) + '">' + esc(t) + '</button>').join('') +
         '<span style="width:1px;height:14px;background:var(--border);margin:0 2px"></span>' +
-        syms.map(s => '<button class="btn" type="button" style="padding:1px 6px;font-size:12px;font-family:monospace" data-im-sym="' + esc(s) + '">' + esc(s) + '</button>').join('') +
+        syms.map(s => '<button class="btn" type="button" style="padding:1px 6px;font-size:12px" data-im-sym="' + esc(s) + '">' + renderSimpleMd(s) + '</button>').join('') +
+      '</div>' +
+      '<div id="imLivePreview" style="display:' + ((m.draftText || '').trim() ? 'block' : 'none') + ';padding:6px 10px;border-radius:6px;background:var(--bg-sub);border:1px solid var(--border);font-size:13.5px;line-height:1.65;max-height:18vh;overflow-y:auto">' +
+        ((m.draftText || '').trim() ? renderSimpleMd(m.draftText) : '') +
       '</div>' +
       (m.pendingImage
         ? '<div class="row" style="gap:8px;align-items:center;background:var(--bg-sub);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">' +
@@ -4388,7 +4398,7 @@ function renderImmersiveOverlay() {
       '<div class="row" style="align-items:flex-end;gap:8px">' +
         '<textarea class="textarea" id="imChatInput" rows="2" placeholder="' +
           (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
-          '" style="flex:1;margin:0;min-height:48px;max-height:32vh;resize:vertical;overflow-y:auto"></textarea>' +
+          '" style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
           '<button class="btn btn-primary" type="button" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>发送</button>' +
           '<div class="row" style="gap:4px">' +
@@ -4419,7 +4429,7 @@ function renderImmersiveOverlay() {
   const msgHtml = (m.messages || []).map(msg =>
     '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
     (msg.image ? '<div style="margin-bottom:6px"><img src="' + msg.image + '" style="max-width:260px;max-height:180px;border-radius:6px;border:1px solid var(--border)" /></div>' : '') +
-    (msg.role === 'user' ? esc(msg.text).replace(/\n/g, '<br/>') : renderSimpleMd(msg.text)) +
+    renderSimpleMd(msg.text) +
     '</div>'
   ).join('') + (m.busy ? '<div class="im-bubble ai">授课教师正在思考…</div>' : '');
 
@@ -4470,13 +4480,46 @@ function renderImmersiveOverlay() {
 
   const inpEl = document.getElementById('imChatInput');
   const autoResize = () => {
-    if (!inpEl) return;
+    if (!inpEl || m.inputHeight) return;
     inpEl.style.height = 'auto';
     inpEl.style.height = Math.min(Math.max(48, inpEl.scrollHeight), Math.round(window.innerHeight * 0.32)) + 'px';
+  };
+  const resizer = document.getElementById('imInputResizer');
+  if (resizer && inpEl) {
+    resizer.onmousedown = (ev) => {
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = inpEl.getBoundingClientRect().height;
+      const maxH = Math.round(window.innerHeight * 0.55);
+      const onMove = (me) => {
+        const nextH = Math.max(48, Math.min(maxH, Math.round(startH + (startY - me.clientY))));
+        m.inputHeight = nextH;
+        inpEl.style.height = nextH + 'px';
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+  }
+  const livePrev = document.getElementById('imLivePreview');
+  const updateLivePreview = () => {
+    if (!livePrev || !inpEl) return;
+    const txt = inpEl.value || '';
+    if (txt.trim()) {
+      livePrev.style.display = 'block';
+      livePrev.innerHTML = renderSimpleMd(txt);
+    } else {
+      livePrev.style.display = 'none';
+      livePrev.innerHTML = '';
+    }
   };
   if (inpEl) {
     inpEl.value = m.draftText || '';
     autoResize();
+    updateLivePreview();
     if (hadFocus) {
       inpEl.focus();
       if (prevSelStart !== null && prevSelEnd !== null) {
@@ -4486,6 +4529,7 @@ function renderImmersiveOverlay() {
     inpEl.oninput = () => {
       m.draftText = inpEl.value;
       autoResize();
+      updateLivePreview();
     };
     inpEl.onpaste = (e) => {
       const items = (e.clipboardData && e.clipboardData.items) || [];
@@ -4571,6 +4615,7 @@ function renderImmersiveOverlay() {
       inpEl.focus();
       try { inpEl.setSelectionRange(pos, pos); } catch (_) {}
       autoResize();
+      updateLivePreview();
     };
   });
 

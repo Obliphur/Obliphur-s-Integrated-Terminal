@@ -548,15 +548,17 @@ class GaokaoPhysicsStore:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         sys_p = (
             "你是资深高考物理教研员。请依据《普通高中物理课程标准（2017年版2020年修订）》为指定模块生成 JSON："
-            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}]}。'
+            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}],"expressions":["$F=ma$","$\\\\Delta E_k$"]}。'
             "要求：1) knowledge 至少 4 条（核心概念/公式与适用条件）；"
             "2) technique 至少 3 条（典型物理模型与分析方法）；"
-            "3) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界）。"
+            "3) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界）；"
+            "4) expressions 提供 8–14 个本章节解题最常用的简短 LaTeX 物理表达式/符号（供学生作答时一键插入）。"
         )
         usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}"
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         entries: list[dict[str, Any]] = []
+        expressions: list[str] = []
         if obj and isinstance(obj.get("entries"), list):
             for i, e in enumerate(obj["entries"][:20], 1):
                 if isinstance(e, dict) and str(e.get("name") or "").strip():
@@ -571,10 +573,12 @@ class GaokaoPhysicsStore:
                         "name": str(e["name"]).strip()[:200],
                         "prerequisites": list(e.get("prerequisites") or []),
                     })
+        if obj and isinstance(obj.get("expressions"), list):
+            expressions = [str(x).strip()[:40] for x in obj["expressions"][:16] if str(x or "").strip()]
         if not entries:
             raise RuntimeError("模型返回内容无法解析为合法的物理索引 JSON，请重试。")
 
-        idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries}
+        idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries, "expressions": expressions}
         with self._lock:
             self._state["indexes"][mid] = idx_obj
             self._save()

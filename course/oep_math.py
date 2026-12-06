@@ -372,22 +372,24 @@ class OEPMathStore:
         if mid.startswith("P"):
             sys_p = (
                 "你是资深高考物理教研员。请为指定模块输出 JSON："
-                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}]}}。'
-                "至少包含 4 条 knowledge 和 3 条 technique。"
+                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}],"expressions":["$F=ma$","$v^2-v_0^2=2ax$"]}}。'
+                "至少包含 4 条 knowledge、3 条 technique，以及 8–14 个本章节解题最常用的简短表达式/符号（expressions，供学生一键插入输入框）。"
             )
             usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}"
         else:
             sys_p = (
                 "你是资深新高考数学教研员。请依据《普通高中数学课程标准（2017年版2020年修订）》及新高考19题命题趋势"
                 "（重概念本源、多想少算、反机械套路、强化逻辑推理与边界核验），为指定模块输出 JSON："
-                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}]}}。'
+                f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}],"expressions":["$f\'(x)$","$\\\\frac{{}}{{}}$","$\\\\le$"]}}。'
                 "要求：1) 至少包含 4 条 knowledge（紧扣定义、定理条件与几何/代数本质）；"
-                "2) 至少包含 4 条 technique（聚焦思维触发点 Trigger、结构转化与多想少算策略，写清适用条件与易错边界，不堆砌无条件限制的秒杀模板）。"
+                "2) 至少包含 4 条 technique（聚焦思维触发点 Trigger、结构转化与多想少算策略，写清适用条件与易错边界，不堆砌无条件限制的秒杀模板）；"
+                "3) expressions 提供 8–14 个本章节答题最常用的简短 LaTeX 表达式/符号（如导数章给 $f'(x)$、$e^x$、$\\ln x$、$\\ge$ 等），供学生作答时一键插入。"
             )
             usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}\n教研核心与易错焦点：{mod.get('teaching_focus', '')}"
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         entries: list[dict[str, Any]] = []
+        expressions: list[str] = []
         if obj and isinstance(obj.get("entries"), list):
             for i, e in enumerate(obj["entries"][:16], 1):
                 if isinstance(e, dict) and str(e.get("name") or "").strip():
@@ -399,10 +401,12 @@ class OEPMathStore:
                         "name": str(e["name"]).strip()[:120],
                         "prerequisites": list(e.get("prerequisites") or []),
                     })
+        if obj and isinstance(obj.get("expressions"), list):
+            expressions = [str(x).strip()[:40] for x in obj["expressions"][:16] if str(x or "").strip()]
         if not entries:
             raise RuntimeError("模型返回内容无法解析为合法的章节索引 JSON，请重试。")
 
-        idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries}
+        idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries, "expressions": expressions}
         with self._lock:
             self._state["indexes"][mid] = idx_obj
             self._save()
