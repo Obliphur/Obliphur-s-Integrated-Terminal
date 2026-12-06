@@ -4222,9 +4222,18 @@ function _sendImmersiveMessage(promptText) {
   immersiveMode.messages.push({ role: 'user', text: q });
   renderImmersiveOverlay();
 
-  const ctxPrefix = immersiveMode.kind === 'practice'
-    ? ('【当前题目】\n' + (immersiveMode.refText || '') + '\n\n【学生提问/作答】\n' + q)
-    : ('【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + q);
+  let ctxPrefix = '';
+  if (immersiveMode.kind === 'practice') {
+    const subObj = (state && state[immersiveMode.subject]) || {};
+    const curEx = subObj.current_exercise || null;
+    const ansRef = curEx && curEx.expected_answer ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + curEx.expected_answer) : '';
+    const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
+    ctxPrefix = '【当前题目】\n' + ((curEx && curEx.stem) || immersiveMode.refText || '') + ansRef + solRef +
+      '\n\n【学生提问/作答】\n' + q +
+      '\n\n（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。）';
+  } else {
+    ctxPrefix = '【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + q;
+  }
 
   postAction({
     type: 'ai_teacher_ask',
@@ -4303,23 +4312,17 @@ function renderImmersiveOverlay() {
         '<div class="card-hdr">' +
           '<div class="card-title">' + esc(m.title) + (ex ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）') : '') + '</div>' +
           '<div class="row">' +
-            '<input class="input" id="imAnsInput" value="' + esc((ex && ex.user_answer) || '') + '" placeholder="输入最终答案核验…" style="width:180px" />' +
-            '<button class="btn btn-primary" id="btnImSubmitAns">核验答案</button>' +
+            (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
             (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
           '</div>' +
         '</div>' +
         '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
-        (ex && ex.submitted ? (
-          '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
-          (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + esc(ex.expected_answer || ''))) + '</div>' +
-          (ex.solution ? '<details class="lit-details"><summary>查看参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '')
-        ) : '') +
       '</div>' +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +
-        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">可以直接在下方发消息：要轻提示、问关键突破口、贴你的推导过程，或者让教师讲另一种解法。</div>') + '</div>' +
+        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或请求轻提示；授课教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
         '<div class="im-input-bar">' +
-          '<textarea class="textarea" id="imChatInput" rows="2" placeholder="输入问题、思路或请求轻提示（Enter 发送，Shift+Enter 换行）…" style="flex:1;margin:0"></textarea>' +
+          '<textarea class="textarea" id="imChatInput" rows="2" placeholder="输入你的答案、解题思路或提问（Enter 发送，Shift+Enter 换行）…" style="flex:1;margin:0"></textarea>' +
           '<button class="btn btn-primary" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>发送</button>' +
         '</div>' +
       '</div>' +
@@ -4407,23 +4410,6 @@ function renderImmersiveOverlay() {
         m.error = (r && r.error) || '生成失败';
       }
       renderImmersiveOverlay();
-    };
-    document.getElementById('btnImSubmitAns').onclick = async () => {
-      const r = await postAction({
-        type: 'oep_submit_exercise',
-        subject: m.subject,
-        module_id: m.moduleId,
-        answer: document.getElementById('imAnsInput').value || '',
-        process: (m.messages || []).filter(x => x.role === 'user').map(x => x.text).join('\n'),
-      });
-      if (r && r.ok) {
-        if (r.oep) state.oep = r.oep;
-        if (r.physics) state.physics = r.physics;
-        renderImmersiveOverlay();
-      } else {
-        m.error = (r && r.error) || '提交失败';
-        renderImmersiveOverlay();
-      }
     };
     const btnDisp = document.getElementById('btnImDispute');
     if (btnDisp) {
