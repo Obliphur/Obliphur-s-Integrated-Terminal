@@ -104,11 +104,13 @@ def upstream_proxy():
         from netproxy.sysproxy import SystemProxy, parse_proxy_server
         sp = SystemProxy(_backup_file())
         up = sp.original_upstream()
-        if up is None and not os.path.exists(_backup_file()):
-            cur = sp.backend.read()
-            # 不只看 ProxyEnable: 用 TUN 模式时系统代理是关的, 但 ProxyServer 仍是 Clash 的端口,
-            # 更新检查和 bypassguard 都要把它当上游, 否则会去封 Clash / 直连被 TUN 转给 Clash 后回 502.
-            up = parse_proxy_server(cur.get("ProxyServer"))
+        if up is None:
+            # 接管后 sysproxy_backup.json 存在，若接管前是 TUN 模式（ProxyEnable=0 但保留了 ProxyServer），
+            # sp.original_upstream() 会返回 None；也要从备份 orig 或当前注册表里兜底读取 ProxyServer，
+            # 否则更新检查和 bypassguard 都拿不到上游端口，会误封 Clash / 直连被 TUN 转发后失败。
+            bk = sp._load_backup()
+            src = (bk.get("orig") or {}) if bk else sp.backend.read()
+            up = parse_proxy_server(src.get("ProxyServer"))
     except Exception:
         return None
     if not up or (up[0] in ("127.0.0.1", "localhost") and up[1] in OIT_PORTS):
