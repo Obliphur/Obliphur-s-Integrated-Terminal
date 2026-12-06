@@ -4716,30 +4716,19 @@ function renderScienceModuleView(area, subjectKey) {
     });
   }
   html += '</div>';
-
-  // 快速预览当前题目（点击可进入沉浸刷题）
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">当前题目预览</div>' +
-    '<div class="row">' +
-      _basicModeCtrlHtml(subjectKey, sub) +
-      '<button class="btn btn-primary" id="btnOepGenExAI">AI 出题</button>' +
-    '</div></div>';
-  if (!ex) {
-    html += '<div class="dim">当前模块还没有题目，点击「进入沉浸刷题」或上方出题按钮立即开始。</div>';
-  } else {
-    html += '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
-      '<div class="row"><div class="spacer"></div><button class="btn btn-primary" id="btnOpenCurrentPractice">打开沉浸刷题界面</button></div>';
-  }
-  html += '</div>';
   area.innerHTML = html;
 
   const openPractice = async (autoGen) => {
     let curEx = (state && state[subjectKey] && state[subjectKey].current_exercise) || null;
     if (!curEx && autoGen) {
+      oepStatusMsg = '正在生成首道题目…'; renderMain();
       const r = await postAction({
         type: 'oep_generate_exercise',
         subject: subjectKey,
         module_id: sel,
-        use_ai: false,
+        use_ai: true,
+      });
+      oepStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
       });
       if (r && r.ok) {
         if (r.oep) state.oep = r.oep;
@@ -4768,7 +4757,6 @@ function renderScienceModuleView(area, subjectKey) {
     };
   });
   $('btnEnterPractice').onclick = () => openPractice(true);
-  if ($('btnOpenCurrentPractice')) $('btnOpenCurrentPractice').onclick = () => openPractice(false);
   $('btnOepGenIdxAI').onclick = async () => {
     oepStatusMsg = '正在生成本章索引…'; renderMain();
     const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
@@ -4793,17 +4781,6 @@ function renderScienceModuleView(area, subjectKey) {
       _sendImmersiveMessage('请系统讲解「' + name + '」的核心概念、常见题型、思维触发点与易错点，并给一道典型例题。');
     };
   });
-  $('btnOepGenExAI').onclick = async () => {
-    oepStatusMsg = '正在出题…'; renderMain();
-    const r = await postAction({
-      type: 'oep_generate_exercise',
-      subject: subjectKey,
-      module_id: sel,
-      use_ai: true,
-    });
-    oepStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
-    await fetchState();
-  };
 }
 
 function _basicModeCtrlHtml(subjKey, obj) {
