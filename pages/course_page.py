@@ -1758,11 +1758,12 @@ class CoursePage(tk.Frame):
             desc = self.registry.get(course)
             course_label = desc.name if desc else course
             prompt = str(body.get("prompt") or "").strip()
+            image_data = str(body.get("image") or "").strip()
             unit = str(body.get("unit") or "")
             unit_info = str(body.get("unit_info") or "")
             req_id = str(body.get("request_id") or uuid.uuid4().hex)
-            if not prompt:
-                return {"ok": False, "error": "请输入提问内容。"}
+            if not prompt and not image_data:
+                return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
             fallback = self._ai_profile("teacher")
             job_id = f"tjob_{uuid.uuid4().hex[:10]}"
             with self._teacher_jobs_lock:
@@ -1780,6 +1781,7 @@ class CoursePage(tk.Frame):
                         unit_info=unit_info,
                         learner_summary=learner_summary,
                         request_id=req_id,
+                        image_data=image_data,
                         fallback_profile=fallback,
                     )
                     with self._teacher_jobs_lock:

@@ -174,14 +174,22 @@ def list_provider_models(base_url: str, api_key: str, protocol: str = "openai") 
     return sorted(m for m in models if m and m != api_key)
 
 
-def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, str]], *, json_output: bool = False) -> str:
-    # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议与 CLI 配置）
+def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False) -> str:
+    # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议、多模态图片与 CLI 配置）
     if isinstance(profile, dict) and ("config_id" in profile or "provider" in profile or "preset" in profile or "kind" in profile):
         import ai_assist
+        norm_msgs = []
+        for m in messages:
+            role = "assistant" if m.get("role") == "assistant" else "user"
+            content = m.get("content")
+            if isinstance(content, list):
+                norm_msgs.append({"role": role, "content": content})
+            else:
+                norm_msgs.append({"role": role, "content": str(content or "")})
         raw = ai_assist.chat_messages(
             profile,
             system,
-            [{"role": "assistant" if m.get("role") == "assistant" else "user", "content": str(m.get("content") or "")} for m in messages],
+            norm_msgs,
             max_tokens=2048,
             temperature=0.3 if json_output else 0.7,
             timeout=90.0,
@@ -899,11 +907,13 @@ class CourseAIStore:
         unit_info: str = "",
         learner_summary: str = "",
         request_id: str = "",
+        image_data: str = "",
         fallback_profile: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         q = str(prompt or "").strip()
-        if not q:
-            raise ValueError("请输入要向授课教师提问的内容。")
+        img = str(image_data or "").strip()
+        if not q and not img:
+            raise ValueError("请输入要向授课教师提问的内容或粘贴作答截图。")
         req_id = str(request_id or uuid.uuid4().hex)
         prof = self.resolve_role_profile("teacher", fallback=fallback_profile)
         if not prof:
@@ -916,7 +926,14 @@ class CourseAIStore:
             unit_info=unit_info,
             learner_summary=learner_summary,
         )
-        history_msgs.append({"role": "user", "content": q})
+        if img and img.startswith("data:image/"):
+            user_content: Any = [
+                {"type": "text", "text": q or "请看我附上的作答/草稿图片并点评。"},
+                {"type": "image_url", "image_url": {"url": img}},
+            ]
+        else:
+            user_content = q
+        history_msgs.append({"role": "user", "content": user_content})
         reply = call_model_text(prof, system, history_msgs)
         if pending_note_ids:
             self.mark_teacher_notes_mentioned(pending_note_ids)
