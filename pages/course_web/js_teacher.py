@@ -1,0 +1,418 @@
+# -*- coding: utf-8 -*-
+"""长期课程统一授课教师、教师风格、模型配置与课程模块管理视图。"""
+
+JS_TEACHER = r"""// ---- OEP 风格统一授课教师、教师风格、模型配置、OEP 衍生模块与新科目视图 ----
+
+function _courseLabelById(cid) {
+  const cat = (state && state.courses_catalog) || [];
+  const hit = cat.find(x => x.id === cid);
+  return hit ? hit.name : cid;
+}
+
+function renderTeacherView(area, scopedCourse) {
+  const ctx = (state && state.ai_context) || {};
+  const activeCourse = scopedCourse || (state && state.active_course) || 'music';
+  const allEx = ctx.exchanges || [];
+  const shown = allEx.filter(e => !activeCourse || e.course === activeCourse);
+  const mems = ctx.live_memories || [];
+
+  let html = '';
+  if (!scopedCourse) {
+    html += '<div class="card"><div class="card-hdr"><div class="card-title">授课教师 · ' + esc(_courseLabelById(activeCourse)) + '</div>' +
+      '<span class="badge badge-excellent">本学科上下文占用 ' + (ctx.usage_pct || 0) + '%</span></div>' +
+      '<div class="dim">当前展示「' + esc(_courseLabelById(activeCourse)) + '」学科教师的独立对话上下文与摘要；切到其他学科时会自动切换到对应学科教师上下文。</div></div>';
+  }
+  if (pausedWorkspace) {
+    html += '<div class="ok-banner row"><span>已为你暂存刚才的练习与草稿，问完教师可随时继续。</span><div class="spacer"></div>' +
+      '<button class="btn btn-primary" id="btnResumePausedWs">返回继续练习</button></div>';
+  }
+  if (teacherAttachedContext) {
+    html += '<div class="ok-banner row"><span>已自动关联当前题目/知识点上下文，直接输入你的问题即可（不会覆盖输入框）。</span><div class="spacer"></div>' +
+      '<button class="btn" id="btnClearAttachedCtx">清除关联</button></div>';
+  }
+  if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
+  if (teacherStatus) html += '<div class="ok-banner">' + esc(teacherStatus) + '</div>';
+
+  // 上下文压缩与实时记忆折叠面板（百分比触发，默认开启）
+  html += '<details class="card lit-details">' +
+    '<summary>上下文压缩与实时记忆（当前占用 ' + (ctx.usage_pct || 0) + '% · 触发线 ' + (ctx.compress_ratio_pct || 75) + '% · 实时记忆 ' + mems.length + ' 条）</summary>' +
+    '<div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">' +
+      '<div class="row">' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress !== false ? 'checked' : '') + ' /> 自动压缩</label>' +
+        '<span class="dim">触发比例：</span>' +
+        '<input class="input" id="ctxRatioPct" type="number" min="20" max="95" value="' + (ctx.compress_ratio_pct || 75) + '" style="width:76px" />' +
+        '<span class="dim">%</span>' +
+        '<button class="btn" id="btnSaveCtxCfg">保存设置</button>' +
+        '<button class="btn btn-primary" id="btnManualCompress">手动压缩</button>' +
+      '</div>' +
+      (ctx.summary ? '<div class="dim"><strong>历史摘要：</strong><pre class="report-pre" style="margin-top:4px">' + esc(ctx.summary) + '</pre></div>' : '<div class="dim">尚无历史压缩摘要。</div>') +
+      '<div><div class="dim" style="margin-bottom:6px"><strong>实时记忆</strong>（未完成事项、待巩固点）</div>' +
+      (mems.length ? mems.map(m =>
+        '<div class="row" style="margin-bottom:4px"><span class="badge">#' + m.id + '</span><span>' + esc(m.body) + '</span>' +
+        '<div class="spacer"></div><button class="btn" data-del-mem="' + m.id + '">移除</button></div>'
+      ).join('') : '<div class="hint-gray">暂无实时记忆条目。</div>') +
+      '<div class="row" style="margin-top:6px"><input class="input" id="newLiveMemInput" placeholder="新增实时记忆…" style="flex:1;min-width:200px" />' +
+      '<button class="btn" id="btnAddLiveMem">添加记忆</button></div></div>' +
+    '</div></details>';
+
+  // 对话记录区（按当前学科教师隔离）
+  const displayList = teacherSearchHits !== null ? teacherSearchHits : shown;
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">' +
+    '本学科对话 · ' + esc(_courseLabelById(activeCourse)) +
+    '</div><div class="row">' +
+    '<input class="input" id="teacherSearchInput" value="' + esc(teacherSearchQuery) + '" placeholder="搜索历史对话关键词…" style="width:180px" />' +
+    '<button class="btn" id="btnSearchExchanges">检索</button>' +
+    (teacherSearchHits !== null ? '<button class="btn" id="btnClearSearch">清除</button>' : '') +
+    '<span class="dim">共 ' + displayList.length + ' 轮</span></div></div>';
+  if (!displayList.length) {
+    html += '<div class="dim">' + (teacherSearchHits !== null ? '未找到匹配的历史对话。' : '还没有对话记录。可以在下方直接向授课教师提问，要求讲解概念、拆解错题或给轻提示。') + '</div>';
+  } else {
+    html += '<div class="exchange-box">';
+    displayList.forEach(ex => {
+      html += '<div>' +
+        '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
+        '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
+        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span>' +
+        '<div class="spacer"></div>' +
+        '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-mem="' + ex.id + '">+ 存为实时记忆</button></div>' +
+        '<div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>' +
+      '</div>';
+    });
+    html += '</div>';
+  }
+  html += '<div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
+    '<textarea class="textarea" id="teacherPromptInput" rows="3" placeholder="输入问题、思路、卡点或希望教师精讲的知识点…"></textarea>' +
+    '<div class="row"><span class="hint-gray">按当前「模型配置 → 授课教师」与「教师风格」作答，并写入跨学科统一上下文。</span>' +
+    '<div class="spacer"></div><button class="btn btn-primary" id="btnSendTeacher" ' + (teacherBusy ? 'disabled' : '') + '>' +
+    (teacherBusy ? '教师思考中…' : '发送提问') + '</button></div></div></div>';
+
+  area.innerHTML = html;
+
+  if ($('btnResumePausedWs')) {
+    $('btnResumePausedWs').onclick = () => {
+      workspace = pausedWorkspace;
+      pausedWorkspace = null;
+      currentView = 'course';
+      renderTopMidi();
+      renderMain();
+    };
+  }
+  if ($('btnClearAttachedCtx')) {
+    $('btnClearAttachedCtx').onclick = () => { teacherAttachedContext = ''; renderMain(); };
+  }
+  $('btnSaveCtxCfg').onclick = async () => {
+    teacherError = ''; teacherStatus = '';
+    const r = await postAction({
+      type: 'ai_save_context_settings',
+      auto_compress: $('ctxAutoCompress').checked,
+      compress_ratio_pct: Number($('ctxRatioPct').value || 75),
+    });
+    if (r && r.ok) { teacherStatus = '上下文设置已保存。'; await fetchState(); }
+    else { teacherError = (r && r.error) || '保存失败'; renderMain(); }
+  };
+  $('btnManualCompress').onclick = async () => {
+    teacherError = ''; teacherStatus = '';
+    const r = await postAction({ type: 'ai_compress_context', course: activeCourse });
+    if (r && r.ok) {
+      teacherStatus = r.compressed ? '历史摘要已更新，原始对话仍可查阅。' : '目前没有足够可压缩的历史对话。';
+      await fetchState();
+    } else { teacherError = (r && r.error) || '压缩失败'; renderMain(); }
+  };
+  $('btnAddLiveMem').onclick = async () => {
+    const val = ($('newLiveMemInput').value || '').trim();
+    if (!val) return;
+    const r = await postAction({ type: 'ai_edit_live_memory', body: val, active: true });
+    if (r && r.ok) await fetchState();
+    else { teacherError = (r && r.error) || '添加失败'; renderMain(); }
+  };
+  document.querySelectorAll('[data-del-mem]').forEach(btn => {
+    btn.onclick = async () => {
+      const r = await postAction({ type: 'ai_edit_live_memory', memory_id: Number(btn.getAttribute('data-del-mem')), active: false });
+      if (r && r.ok) await fetchState();
+    };
+  });
+  if ($('btnAddTrigger')) {
+    $('btnAddTrigger').onclick = async () => {
+      const cue = ($('newTrgCue').value || '').trim();
+      const strategy = ($('newTrgStrategy').value || '').trim();
+      if (!cue || !strategy) return;
+      const r = await postAction({ type: 'add_trigger', course: activeCourse, cue, strategy });
+      if (r && r.ok) await fetchState();
+    };
+  }
+  document.querySelectorAll('[data-del-trg]').forEach(btn => {
+    btn.onclick = async () => {
+      const r = await postAction({ type: 'remove_trigger', id: btn.getAttribute('data-del-trg') });
+      if (r && r.ok) await fetchState();
+    };
+  });
+  if ($('btnSearchExchanges')) {
+    $('btnSearchExchanges').onclick = async () => {
+      teacherSearchQuery = ($('teacherSearchInput').value || '').trim();
+      const r = await postAction({ type: 'ai_search_exchanges', query: teacherSearchQuery, course: activeCourse });
+      if (r && r.ok) { teacherSearchHits = r.hits || []; renderMain(); }
+    };
+  }
+  if ($('btnClearSearch')) {
+    $('btnClearSearch').onclick = () => { teacherSearchQuery = ''; teacherSearchHits = null; renderMain(); };
+  }
+  document.querySelectorAll('[data-save-ex-mem]').forEach(btn => {
+    btn.onclick = async () => {
+      const eid = Number(btn.getAttribute('data-save-ex-mem'));
+      const hit = displayList.find(x => x.id === eid);
+      if (!hit) return;
+      const snippet = (hit.prompt || '').slice(0, 60) + ' → ' + (hit.reply || '').replace(/\s+/g, ' ').slice(0, 140);
+      const r = await postAction({ type: 'ai_edit_live_memory', body: snippet, active: true });
+      if (r && r.ok) { teacherStatus = '已存入实时记忆。'; await fetchState(); }
+    };
+  });
+  document.querySelectorAll('[data-save-ex-trg]').forEach(btn => {
+    btn.onclick = async () => {
+      const eid = Number(btn.getAttribute('data-save-ex-trg'));
+      const hit = displayList.find(x => x.id === eid);
+      if (!hit) return;
+      const r = await postAction({
+        type: 'add_trigger',
+        course: hit.course || activeCourse,
+        cue: (hit.prompt || '').slice(0, 120),
+        strategy: (hit.reply || '').replace(/\s+/g, ' ').slice(0, 220),
+      });
+      if (r && r.ok) { teacherStatus = '已提炼并存入 Trigger 档案。'; await fetchState(); }
+    };
+  });
+  $('btnSendTeacher').onclick = async () => {
+    const prompt = ($('teacherPromptInput').value || '').trim();
+    if (!prompt || teacherBusy) return;
+    teacherBusy = true; teacherError = ''; teacherStatus = '';
+    const attached = teacherAttachedContext;
+    teacherAttachedContext = '';
+    renderMain();
+    const r = await postAction({ type: 'ai_teacher_ask', course: activeCourse, prompt, unit_info: attached });
+    if (!r || !r.ok) {
+      teacherBusy = false;
+      teacherError = (r && r.error) || '提问失败';
+      renderMain();
+      return;
+    }
+    const jid = r.job_id;
+    const finish = async (res) => {
+      teacherBusy = false;
+      if (res && res.status === 'error') teacherError = res.error || '模型调用失败';
+      await fetchState();
+    };
+    teacherJobCallbacks.set(jid, finish);
+    // 兜底轮询，防止 SSE 漏收
+    const poll = async () => {
+      if (!teacherJobCallbacks.has(jid)) return;
+      try {
+        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+        if (!st || !st.ok) {
+          teacherJobCallbacks.delete(jid);
+          await finish({ status: 'error', error: (st && st.error) || '轮询任务状态失败' });
+          return;
+        }
+        if (st.status && st.status !== 'running') {
+          teacherJobCallbacks.delete(jid);
+          await finish(st);
+          return;
+        }
+      } catch (e) {
+        teacherJobCallbacks.delete(jid);
+        await finish({ status: 'error', error: '网络异常：' + String((e && e.message) || e) });
+        return;
+      }
+      setTimeout(poll, 1200);
+    };
+    setTimeout(poll, 1500);
+  };
+}
+
+let styleCourseScope = ''; // '' 表示全局默认，或具体学科 id
+
+function renderStyleView(area) {
+  const st = (state && state.teacher_style) || {};
+  const byCourse = st.by_course || {};
+  const presets = st.presets || [];
+  const activePreset = st.preset || 'custom';
+  const presetMeta = presets.find(p => p.id === activePreset) || st.preset_meta || {};
+  const isLockedPreset = !!(presetMeta && presetMeta.locked_style);
+  const catalog = (state && state.courses_catalog) || [];
+  if (styleCourseScope && !catalog.some(c => c.id === styleCourseScope)) styleCourseScope = '';
+  const curVal = styleCourseScope ? (byCourse[styleCourseScope] || '') : (st.custom || '');
+  const curObj = catalog.find(c => c.id === styleCourseScope);
+  const byCourseLocked = (presetMeta && presetMeta.by_course_locked) || {};
+  const shownBaseline = (isLockedPreset && styleCourseScope && byCourseLocked[styleCourseScope])
+    ? byCourseLocked[styleCourseScope]
+    : (st.default || '');
+
+  let presetHtml = '';
+  if (presets.length) {
+    presetHtml = '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      presets.map(p =>
+        '<button class="btn ' + (activePreset === p.id ? 'btn-primary' : '') + '" data-style-preset="' + esc(p.id) + '">' +
+        esc(p.name) + '</button>'
+      ).join('') +
+      '</div>' +
+      (presetMeta.summary ? '<div class="dim">' + esc(presetMeta.summary) + '</div>' : '');
+  }
+
+  let html = '<div class="card">' +
+    '<div class="card-title">授课教师风格预设</div>' +
+    '<div class="dim">选择通用授课预设（部分预设为各科配备了固定的专属风格基线）；下方的补充框可用于给出微调建议。</div>' +
+    presetHtml +
+    '<div class="card-title" style="margin-top:12px">' + (isLockedPreset ? '补充建议与微调（按学科可选）' : '授课教师风格（按学科单独配置）') + '</div>' +
+    '<div class="dim">' + (isLockedPreset
+      ? '当前预设的基础风格已固定，你可以在此写下对授课节奏、详略或关注点的补充建议；某学科留空时沿用通用补充建议。'
+      : '可为每门学科分别设定不同的讲课语气、详略与推导风格；某学科留空时自动沿用「通用默认风格」。') + '</div>' +
+    '<div class="row" style="gap:6px">' +
+      '<button class="btn ' + (!styleCourseScope ? 'btn-primary' : '') + '" data-style-scope="">通用默认</button>' +
+      catalog.map(c =>
+        '<button class="btn ' + (styleCourseScope === c.id ? 'btn-primary' : '') + '" data-style-scope="' + esc(c.id) + '">' +
+        esc(c.name) + (byCourse[c.id] ? ' · 已定制' : '') + '</button>'
+      ).join('') +
+    '</div>' +
+    (styleMsg ? '<div class="ok-banner">' + esc(styleMsg) + '</div>' : '') +
+    '<div class="dim"><strong>当前编辑：</strong>' + esc(curObj ? curObj.name : (isLockedPreset ? '通用补充建议' : '通用默认风格')) + '</div>' +
+    '<div class="dim"><strong>' + (isLockedPreset ? '当前学科预设基线：' : '系统基线：') + '</strong>' + esc(shownBaseline) + '</div>' +
+    '<textarea class="textarea" id="teacherStyleInput" rows="5" placeholder="' + (isLockedPreset
+      ? '例如：讲完题后多留一点让我自己复述的时间，或者节奏放慢一些…'
+      : '例如：先给直觉图像再给严谨推导，语气克制，每次只给一个小提示…') + '">' + esc(curVal) + '</textarea>' +
+    '<div class="row"><button class="btn btn-primary" id="btnSaveStyle">' + (isLockedPreset ? '保存补充建议' : '保存当前学科风格') + '</button>' +
+    '<button class="btn" id="btnResetStyle">' + (styleCourseScope ? '清除本学科定制（沿用通用）' : (isLockedPreset ? '清空补充建议' : '恢复系统默认')) + '</button></div>' +
+    '</div>';
+  area.innerHTML = html;
+
+  document.querySelectorAll('[data-style-preset]').forEach(btn => {
+    btn.onclick = async () => {
+      const pid = btn.getAttribute('data-style-preset') || 'custom';
+      const r = await postAction({
+        type: 'ai_save_teacher_style',
+        preset: pid,
+        course: styleCourseScope,
+        custom: $('teacherStyleInput').value || '',
+      });
+      if (r && r.ok) {
+        const chosen = presets.find(p => p.id === pid);
+        styleMsg = '已切换教师预设为「' + (chosen ? chosen.name : pid) + '」。';
+        await fetchState();
+      }
+    };
+  });
+  document.querySelectorAll('[data-style-scope]').forEach(btn => {
+    btn.onclick = () => {
+      styleCourseScope = btn.getAttribute('data-style-scope') || '';
+      styleMsg = '';
+      renderMain();
+    };
+  });
+  $('btnSaveStyle').onclick = async () => {
+    const r = await postAction({
+      type: 'ai_save_teacher_style',
+      preset: activePreset,
+      course: styleCourseScope,
+      custom: $('teacherStyleInput').value || '',
+    });
+    if (r && r.ok) { styleMsg = (curObj ? ('「' + curObj.name + '」') : '通用默认') + '教师风格已保存。'; await fetchState(); }
+  };
+  $('btnResetStyle').onclick = async () => {
+    const r = await postAction({
+      type: 'ai_save_teacher_style',
+      preset: activePreset,
+      course: styleCourseScope,
+      custom: '',
+    });
+    if (r && r.ok) { styleMsg = styleCourseScope ? '已清除本学科定制，将沿用通用风格。' : '已恢复默认设置。'; await fetchState(); }
+  };
+}
+
+function renderModelsView(area) {
+  const cfg = (state && state.ai_models) || { profiles: [], main: null, roles: {}, role_labels: {} };
+  const profiles = cfg.profiles || [];
+  const mainProf = profiles.find(p => p.id === cfg.main);
+  const roleLabels = cfg.role_labels || { teacher: '授课教师', generator: '命题与知识索引', verifier: '独立验证', evaluator: '过程评估', compressor: '记忆压缩' };
+
+  let html = '';
+  if (modelErr) html += '<div class="err-banner">' + esc(modelErr) + '</div>';
+  if (modelMsg) html += '<div class="ok-banner">' + esc(modelMsg) + '</div>';
+
+  html += '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">模型配置（沿用 OIT 全局配置）</div>' +
+    '<div class="dim">API 密钥与模型档案统一在 OIT「设置 → 沟通」中维护，此处直接复用并按课程角色分配。</div></div>' +
+    '<button class="btn btn-primary" id="btnOpenOitSettings">前往 OIT 设置管理密钥</button></div>';
+  if (!profiles.length) {
+    html += '<div class="dim">尚未在 OIT 全局设置中配置可用模型，请点击右上角前往「设置」添加。</div>';
+  } else {
+    profiles.forEach(p => {
+      html += '<div class="row" style="padding:7px 0;border-top:1px solid var(--border)">' +
+        '<div><strong>' + esc(p.label) + (p.id === cfg.main ? '（OIT 默认）' : '') + '</strong>' +
+        '<div class="dim">' + esc(p.model || '未填模型') + ' · ' + esc(p.protocol || '') + '</div></div>' +
+        '<div class="spacer"></div>' +
+        '<span class="badge ' + (p.has_key ? 'badge-pass' : '') + '">' + (p.has_key ? '已就绪' : '未填密钥') + '</span>' +
+      '</div>';
+    });
+  }
+  html += '</div>';
+
+  html += '<div class="card"><div class="card-title">课程角色模型分配</div>' +
+    '<div class="grid-2">';
+  Object.keys(roleLabels).forEach(rk => {
+    const cur = (cfg.roles || {})[rk] || '';
+    html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
+      '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
+      '<option value="">' + (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认') + '</option>' +
+      profiles.map(p => '<option value="' + esc(p.id) + '"' + (cur === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') +
+      '</select></div>';
+  });
+  html += '</div></div>';
+  area.innerHTML = html;
+
+  if ($('btnOpenOitSettings')) {
+    $('btnOpenOitSettings').onclick = async () => {
+      await postAction({ type: 'open_oit_ai_settings' });
+    };
+  }
+  document.querySelectorAll('[data-assign-role]').forEach(sel => {
+    sel.onchange = async () => {
+      const r = await postAction({ type: 'ai_assign_role', role: sel.getAttribute('data-assign-role'), profile_id: sel.value || null });
+      if (r && r.ok) { modelMsg = '角色分配已保存。'; await fetchState(); }
+      else { modelErr = (r && r.error) || '保存失败'; renderMain(); }
+    };
+  });
+}
+
+function renderModulesView(area) {
+  const catalog = (state && state.courses_catalog) || [];
+  let html = '<div class="card">' +
+    '<div class="card-title">课程管理</div>' +
+    '<div class="dim">统一管理左侧「课程目录」中显示的全部学科；所有学科共享同一授课教师、模型配置与跨学科上下文。</div>' +
+    (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '');
+  catalog.forEach(c => {
+    html += '<div class="row" style="padding:10px 0;border-top:1px solid var(--border)">' +
+      '<span class="badge">' + esc(c.short_label || c.id) + '</span>' +
+      '<div style="flex:1;min-width:200px"><strong>' + esc(c.name) + '</strong>' +
+      '<div class="dim">' + esc(c.description || '') + '</div></div>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" data-toggle-course="' + esc(c.id) + '" ' + (c.enabled ? 'checked' : '') + ' />' +
+        '<span>' + (c.enabled ? '已启用' : '未启用') + '</span>' +
+      '</label>' +
+    '</div>';
+  });
+  html += '</div>';
+  area.innerHTML = html;
+
+  document.querySelectorAll('[data-toggle-course]').forEach(chk => {
+    chk.onchange = async () => {
+      const cid = chk.getAttribute('data-toggle-course');
+      const r = await postAction({ type: 'set_course_enabled', course: cid, enabled: chk.checked });
+      if (r && r.ok) {
+        oepStatusMsg = '课程目录已更新。';
+        await fetchState();
+      } else {
+        oepStatusMsg = (r && r.error) || '更新失败';
+        await fetchState();
+      }
+    };
+  });
+}
+
+"""

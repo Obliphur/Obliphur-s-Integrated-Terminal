@@ -1,0 +1,664 @@
+# -*- coding: utf-8 -*-
+"""长期课程沉浸式精讲覆盖层与消息流逻辑。"""
+
+JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
+  if (!immersiveMode || immersiveMode.busy) return;
+  const q = String(promptText || '').trim();
+  const img = String(imageData || '').trim();
+  if (!q && !img) return;
+  immersiveMode.busy = true;
+  immersiveMode.error = '';
+  immersiveMode.draftText = '';
+  immersiveMode.pendingImage = '';
+  immersiveMode.messages.push({ role: 'user', text: q || '（已附上作答/草稿截图）', image: img });
+  renderImmersiveOverlay();
+
+  let ctxPrefix = '';
+  let pendingRefKey = null;
+  const jobKind = immersiveMode.kind;
+  const jobSubject = immersiveMode.subject;
+  const jobModuleId = immersiveMode.moduleId;
+  let jobExId = '';
+  if (jobKind === 'practice') {
+    const subObj = (state && state[jobSubject]) || {};
+    const curEx = immersiveMode.currentExercise || subObj.current_exercise || null;
+    jobExId = (curEx && curEx.id) ? String(curEx.id) : '';
+    const stemText = (curEx && curEx.stem) || immersiveMode.refText || '';
+    const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
+    const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
+    const studentText = q || '请查看我附上的手写草稿/作答图片并点评。';
+    const guide =
+      '\n\n（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。' +
+      '当且仅当你确认学生已经真正做对/掌握本题、可以进入下一题时，请在回复最末尾单独加上标记 [NEXT_READY]。）';
+    if (needFullCtx) {
+      pendingRefKey = refKey;
+      const ansRef = curEx && curEx.expected_answer ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + curEx.expected_answer) : '';
+      const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
+      ctxPrefix = '【当前题目】\n' + stemText + ansRef + solRef +
+        '\n\n【学生提问/作答】\n' + studentText + guide;
+    } else {
+      ctxPrefix = studentText + guide;
+    }
+  } else {
+    const teachKey = (immersiveMode.title || '') + '\n' + (immersiveMode.refText || '');
+    const needTeachCtx = !!(immersiveMode.refText && immersiveMode.sentRefKey !== teachKey);
+    const studentText = q || '请看我附上的图片。';
+    if (needTeachCtx) {
+      pendingRefKey = teachKey;
+      ctxPrefix = '【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + studentText;
+    } else {
+      ctxPrefix = studentText;
+    }
+  }
+
+  const isSameImmersiveContext = () => {
+    if (!immersiveMode) return false;
+    if (immersiveMode.kind !== jobKind || immersiveMode.subject !== jobSubject || immersiveMode.moduleId !== jobModuleId) {
+      return false;
+    }
+    if (jobKind === 'practice' && jobExId) {
+      const curNow = immersiveMode.currentExercise || (state && state[jobSubject] && state[jobSubject].current_exercise) || null;
+      const curExId = (curNow && curNow.id) ? String(curNow.id) : '';
+      if (curExId && curExId !== jobExId) return false;
+    }
+    return true;
+  };
+
+  postAction({
+    type: 'ai_teacher_ask',
+    course: jobSubject,
+    unit: jobModuleId,
+    prompt: ctxPrefix,
+    image: img,
+    practice_mode: jobKind === 'practice',
+    exercise_id: jobExId,
+  }).then(r => {
+    if (!r || !r.ok) {
+      if (isSameImmersiveContext()) {
+        immersiveMode.busy = false;
+        immersiveMode.error = (r && r.error) || '发送失败，请先在「模型配置」中设置授课教师模型。';
+        renderImmersiveOverlay();
+      }
+      return;
+    }
+    const jid = r.job_id;
+    const finish = (res) => {
+      const rawReply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
+      const isConfirmed = !!(res && res.teacher_confirmed) || /\[NEXT_READY\]/i.test(rawReply);
+      const sameCtx = isSameImmersiveContext();
+      if (jobKind === 'practice' && isConfirmed && !(res && res.status === 'error')) {
+        const subSt = state && state[jobSubject];
+        if (subSt && subSt.current_exercise && (!jobExId || String(subSt.current_exercise.id || '') === jobExId)) {
+          subSt.current_exercise.teacher_confirmed = true;
+        }
+        if (!sameCtx) {
+          fetchState();
+        }
+      }
+      if (!sameCtx) return;
+      immersiveMode.busy = false;
+      if (res && res.status === 'error') {
+        immersiveMode.error = res.error || '模型调用失败';
+      } else {
+        if (pendingRefKey !== null) {
+          immersiveMode.sentRefKey = pendingRefKey;
+        }
+        const reply = rawReply.replace(/\[NEXT_READY\]/gi, '').trim();
+        immersiveMode.messages.push({ role: 'ai', text: reply });
+        if (jobKind === 'practice' && isConfirmed) {
+          immersiveMode.teacherConfirmed = true;
+          if (immersiveMode.currentExercise) {
+            immersiveMode.currentExercise.teacher_confirmed = true;
+          }
+          if (Array.isArray(immersiveMode.queue) && immersiveMode.queue.length > 0) {
+            immersiveMode.messages.push({
+              role: 'ai',
+              text: '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + immersiveMode.queue.length + ' 题）。',
+            });
+          } else {
+            immersiveMode.messages.push({
+              role: 'ai',
+              text: '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+            });
+          }
+        }
+      }
+      renderImmersiveOverlay();
+    };
+    teacherJobCallbacks.set(jid, finish);
+    const poll = async () => {
+      if (!teacherJobCallbacks.has(jid)) return;
+      try {
+        const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+        if (st && !st.ok) {
+          teacherJobCallbacks.delete(jid);
+          finish({ status: 'error', error: st.error || '查询教师任务状态失败' });
+        } else if (st && st.ok && st.status && st.status !== 'running') {
+          teacherJobCallbacks.delete(jid);
+          finish(st);
+        } else {
+          setTimeout(poll, 1200);
+        }
+      } catch (e) {
+        teacherJobCallbacks.delete(jid);
+        finish({ status: 'error', error: '网络轮询异常：' + String(e) });
+      }
+    };
+    setTimeout(poll, 1500);
+  }).catch(e => {
+    if (isSameImmersiveContext()) {
+      immersiveMode.busy = false;
+      immersiveMode.error = '发送请求异常：' + String(e);
+      renderImmersiveOverlay();
+    }
+  });
+}
+
+function renderImmersiveOverlay() {
+  if (!immersiveMode) return;
+  // 重绘前先保留输入框草稿与光标位置，避免后台出题/状态刷新清掉用户正在写的内容
+  const prevInp = document.getElementById('imChatInput');
+  const hadFocus = !!(prevInp && document.activeElement === prevInp);
+  const prevSelStart = prevInp ? prevInp.selectionStart : null;
+  const prevSelEnd = prevInp ? prevInp.selectionEnd : null;
+  if (prevInp) immersiveMode.draftText = prevInp.value;
+
+  let root = document.getElementById('immersiveOverlayRoot');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'immersiveOverlayRoot';
+    root.className = 'immersive-overlay';
+    document.body.appendChild(root);
+  }
+  const m = immersiveMode;
+  const sub = (state && state[m.subject]) || {};
+  const ex = m.currentExercise || sub.current_exercise;
+  const isPractice = (m.kind === 'practice');
+  const sendOnCtrlEnter = !!m.ctrlEnterSend;
+
+  const symMap = {
+    chemistry: ['⇌', '→', '↑', '↓', 'ΔH', '₂', '₃', '₄', '⁺', '⁻', '·', 'mol/L'],
+    biology: ['→', '⁺', '⁻', '₂', 'O₂', 'CO₂', 'ATP', 'DNA'],
+    chinese: ['“”', '《》', '——', '①', '②', '③'],
+    gaokao_english: ['—', '“”', '①', '②', '③'],
+  };
+  const chapExprs = (sub.current_index && Array.isArray(sub.current_index.expressions) && sub.current_index.expressions.length)
+    ? sub.current_index.expressions
+    : null;
+  const syms = chapExprs || symMap[m.subject] || ['√', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '⊆', '∪', '∩', '→'];
+  const quickPrompts = isPractice
+    ? ['给个轻提示', '检查我这一步', '思路卡住了', '讲讲更简解法']
+    : ['举个例题', '这部分易错点是什么', '帮我画个记忆框架'];
+
+  const curInputH = Number(m.inputHeight || 0);
+  const composerHtml =
+    '<div style="border-top:1px solid var(--border);background:var(--bg-card);padding:0 10px 8px;display:flex;flex-direction:column;gap:6px">' +
+      '<div id="imInputResizer" title="上下拖动调整输入框高度" style="height:10px;cursor:ns-resize;display:flex;align-items:center;justify-content:center;user-select:none">' +
+        '<div style="width:42px;height:3px;border-radius:99px;background:var(--border)"></div>' +
+      '</div>' +
+      '<div class="row" style="gap:4px;flex-wrap:wrap">' +
+        quickPrompts.map(t => '<button class="btn" type="button" style="padding:2px 8px;font-size:11.5px" data-im-quick="' + esc(t) + '">' + esc(t) + '</button>').join('') +
+        '<span style="width:1px;height:14px;background:var(--border);margin:0 2px"></span>' +
+        syms.map(s => '<button class="btn" type="button" style="padding:1px 6px;font-size:12px" data-im-sym="' + esc(s) + '">' + esc(s) + '</button>').join('') +
+      '</div>' +
+      (m.pendingImage
+        ? '<div class="row" style="gap:8px;align-items:center;background:var(--bg-sub);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">' +
+            '<img id="imPendingThumb" src="' + m.pendingImage + '" title="点击查看大图预览" style="max-height:72px;max-width:160px;border-radius:4px;border:1px solid var(--border);cursor:zoom-in" />' +
+            '<span class="dim" style="font-size:12px">已附草稿/作答照片（点击缩略图可放大预览，随消息一起发给教师）</span>' +
+            '<div class="spacer"></div>' +
+            '<button class="btn" type="button" id="btnImPreviewImg" style="padding:2px 8px;font-size:12px">预览</button>' +
+            '<button class="btn" type="button" id="btnImClearImg" style="padding:2px 8px;font-size:12px">移除</button>' +
+          '</div>'
+        : '') +
+      (m.cameraOpen
+        ? '<div style="background:var(--bg-sub);padding:8px 10px;border-radius:6px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">' +
+            '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+              '<span style="font-size:12px;font-weight:600">摄像头</span>' +
+              '<select class="select" id="imCameraSelect" style="flex:1;min-width:160px;padding:3px 6px;font-size:12px">' +
+                ((m.cameraDevices && m.cameraDevices.length)
+                  ? m.cameraDevices.map(d => '<option value="' + esc(d.id) + '" ' + (d.id === m.selectedCamera ? 'selected' : '') + '>' + esc(d.name) + '</option>').join('')
+                  : '<option value="">默认摄像头</option>') +
+              '</select>' +
+              '<button class="btn" type="button" id="btnImCamRefresh" style="padding:2px 8px;font-size:12px">刷新</button>' +
+              '<button class="btn btn-primary" type="button" id="btnImCamShot" ' + (m.cameraBusy ? 'disabled' : '') + ' style="padding:2px 10px;font-size:12px">' + (m.cameraBusy ? '拍照中…' : '立即拍照') + '</button>' +
+              '<button class="btn" type="button" id="btnImCamClose" style="padding:2px 8px;font-size:12px">收起</button>' +
+            '</div>' +
+            (m.cameraPreview
+              ? '<div class="row" style="gap:8px;align-items:center">' +
+                  '<img id="imCamPreviewImg" src="' + m.cameraPreview + '" title="点击查看大图预览" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" />' +
+                  '<div style="display:flex;flex-direction:column;gap:5px">' +
+                    '<button class="btn" type="button" id="btnImCamPreview" style="padding:3px 10px;font-size:12px">查看大图</button>' +
+                    '<button class="btn btn-primary" type="button" id="btnImCamUse" style="padding:3px 10px;font-size:12px">使用这张照片</button>' +
+                    '<button class="btn" type="button" id="btnImCamRetake" style="padding:3px 10px;font-size:12px">重拍</button>' +
+                  '</div>' +
+                '</div>'
+              : '<div class="dim" style="font-size:12px">选择摄像头后点「立即拍照」，拍完可在此预览确认后再发送。</div>') +
+          '</div>'
+        : '') +
+      '<div class="row" style="align-items:flex-end;gap:8px">' +
+        '<textarea class="textarea" id="imChatInput" rows="2" placeholder="' +
+          (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
+          '" style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
+        '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
+          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>发送</button>' +
+          '<div class="row" style="gap:4px">' +
+            '<input type="file" id="imImgFile" accept="image/*" style="display:none" />' +
+            '<button class="btn" type="button" id="btnImPickImg" title="上传手写草稿/题目截图" style="padding:2px 7px;font-size:11.5px">贴图</button>' +
+            '<button class="btn" type="button" id="btnImCamera" title="选择摄像头并拍照" style="padding:2px 7px;font-size:11.5px">拍照</button>' +
+            '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);cursor:pointer;white-space:nowrap" title="勾选后按 Enter 换行，Ctrl+Enter 发送">' +
+              '<input type="checkbox" id="chkImCtrlEnter" ' + (sendOnCtrlEnter ? 'checked' : '') + ' />Ctrl+↵' +
+            '</label>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  let headerRight = '';
+  if (isPractice) {
+    if (!Array.isArray(m.queue)) m.queue = [];
+    const qCnt = m.queue.length;
+    const batchVal = Number(m.batchCount || 1);
+    headerRight =
+      _basicModeCtrlHtml(m.subject, sub, m.moduleId) +
+      (m.teacherConfirmed && qCnt > 0
+        ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
+        : '') +
+      '<span style="font-size:12.5px">生成数量</span>' +
+      '<input class="input" id="imBatchCount" type="number" min="1" max="10" value="' + batchVal + '" style="width:54px" />' +
+      '<button class="btn btn-primary" id="btnImNextAI" ' + (m.genBusy ? 'disabled' : '') + '>' +
+        (m.genBusy ? ('生成中…') : ('AI 生成题目' + (qCnt ? '（待练 ' + qCnt + '）' : ''))) +
+      '</button>';
+  }
+
+  const msgHtml = (m.messages || []).map(msg =>
+    '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
+    (msg.image ? '<div style="margin-bottom:6px"><img src="' + msg.image + '" style="max-width:260px;max-height:180px;border-radius:6px;border:1px solid var(--border)" /></div>' : '') +
+    renderSimpleMd(msg.text) +
+    '</div>'
+  ).join('') + (m.busy ? '<div class="im-bubble ai">授课教师正在思考…</div>' : '');
+
+  let bodyHtml = '';
+  if (isPractice) {
+    // 刷题模式：上方题目卡片 + 下方 IM 聊天流
+    bodyHtml = '<div class="immersive-stack">' +
+      '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
+        '<div class="card-hdr">' +
+          '<div class="card-title">' + esc(m.title) + (ex ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）') : '') + '</div>' +
+          '<div class="row">' +
+            (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
+            (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
+      '</div>' +
+      (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
+      '<div class="im-chat-col" style="flex:1">' +
+        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；授课教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
+        composerHtml +
+      '</div>' +
+    '</div>';
+  } else {
+    // 知识精讲模式：左侧基础资料 + 右侧 IM 聊天框
+    bodyHtml = '<div class="immersive-split">' +
+      '<div class="card" style="overflow-y:auto">' +
+        '<div class="card-title">' + esc(m.title) + '</div>' +
+        '<div class="dim" style="line-height:1.75;user-select:text">' + renderSimpleMd(m.refText || '') + '</div>' +
+      '</div>' +
+      '<div class="im-chat-col">' +
+        (m.error ? '<div class="err-banner" style="margin:10px">' + esc(m.error) + '</div>' : '') +
+        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">正在准备本条目精讲，或直接在下方追问。</div>') + '</div>' +
+        composerHtml +
+      '</div>' +
+    '</div>';
+  }
+
+  root.innerHTML =
+    '<div class="immersive-header">' +
+      '<button class="btn" id="btnImExit">← 退出</button>' +
+      '<strong style="font-size:15px">' + esc(m.title) + '</strong>' +
+      '<div class="spacer"></div>' + headerRight +
+    '</div>' + bodyHtml;
+
+  const box = document.getElementById('imMessagesBox');
+  if (box) box.scrollTop = box.scrollHeight;
+
+  const inpEl = document.getElementById('imChatInput');
+  const autoResize = () => {
+    if (!inpEl || m.inputHeight) return;
+    inpEl.style.height = 'auto';
+    inpEl.style.height = Math.min(Math.max(48, inpEl.scrollHeight), Math.round(window.innerHeight * 0.32)) + 'px';
+  };
+  const resizer = document.getElementById('imInputResizer');
+  if (resizer && inpEl) {
+    resizer.onmousedown = (ev) => {
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = inpEl.getBoundingClientRect().height;
+      const maxH = Math.round(window.innerHeight * 0.55);
+      const onMove = (me) => {
+        const nextH = Math.max(48, Math.min(maxH, Math.round(startH + (startY - me.clientY))));
+        m.inputHeight = nextH;
+        inpEl.style.height = nextH + 'px';
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+  }
+  if (inpEl) {
+    inpEl.value = m.draftText || '';
+    if (hadFocus) {
+      inpEl.focus();
+      if (prevSelStart !== null && prevSelEnd !== null) {
+        try { inpEl.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+      }
+    }
+    inpEl.oninput = () => {
+      m.draftText = inpEl.value;
+    };
+    inpEl.onpaste = (e) => {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) {
+            e.preventDefault();
+            if (f.size > 4 * 1024 * 1024) { m.error = '粘贴的图片不能超过 4 MiB。'; renderImmersiveOverlay(); return; }
+            const rd = new FileReader();
+            rd.onload = () => { m.pendingImage = String(rd.result || ''); renderImmersiveOverlay(); };
+            rd.readAsDataURL(f);
+            return;
+          }
+        }
+      }
+    };
+  }
+
+  document.getElementById('btnImExit').onclick = () => {
+    immersiveMode = null;
+    const ov = document.getElementById('immersiveOverlayRoot');
+    if (ov) ov.remove();
+    fetchState();
+  };
+  const sendNow = () => {
+    const inp = document.getElementById('imChatInput');
+    const val = inp ? inp.value.trim() : '';
+    const img = m.pendingImage || '';
+    if (!val && !img) return;
+    if (inp) inp.value = '';
+    _sendImmersiveMessage(val, img);
+  };
+  document.getElementById('btnImSend').onclick = sendNow;
+  if (inpEl) {
+    inpEl.onkeydown = (e) => {
+      if (m.ctrlEnterSend) {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendNow(); }
+      } else {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendNow(); }
+      }
+    };
+  }
+  const chkCtrl = document.getElementById('chkImCtrlEnter');
+  if (chkCtrl) {
+    chkCtrl.onchange = () => {
+      m.ctrlEnterSend = !!chkCtrl.checked;
+      renderImmersiveOverlay();
+    };
+  }
+  const btnPickImg = document.getElementById('btnImPickImg');
+  const fileImg = document.getElementById('imImgFile');
+  if (btnPickImg && fileImg) {
+    btnPickImg.onclick = () => fileImg.click();
+    fileImg.onchange = () => {
+      const f = fileImg.files && fileImg.files[0];
+      if (!f) return;
+      if (f.size > 4 * 1024 * 1024) { m.error = '图片不能超过 4 MiB。'; renderImmersiveOverlay(); return; }
+      const rd = new FileReader();
+      rd.onload = () => { m.pendingImage = String(rd.result || ''); renderImmersiveOverlay(); };
+      rd.readAsDataURL(f);
+    };
+  }
+  const btnClearImg = document.getElementById('btnImClearImg');
+  if (btnClearImg) {
+    btnClearImg.onclick = () => { m.pendingImage = ''; renderImmersiveOverlay(); };
+  }
+  const openImgPreviewModal = (src) => {
+    if (!src) return;
+    let pv = document.getElementById('imImgLightbox');
+    if (pv) pv.remove();
+    pv = document.createElement('div');
+    pv.id = 'imImgLightbox';
+    pv.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,24,20,0.78);display:flex;align-items:center;justify-content:center;padding:24px;cursor:zoom-out';
+    pv.innerHTML = '<img src="' + src + '" style="max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.45);background:#fff" />';
+    pv.onclick = () => pv.remove();
+    document.body.appendChild(pv);
+  };
+  const btnPrevImg = document.getElementById('btnImPreviewImg');
+  if (btnPrevImg) btnPrevImg.onclick = () => openImgPreviewModal(m.pendingImage);
+  const thumbImg = document.getElementById('imPendingThumb');
+  if (thumbImg) thumbImg.onclick = () => openImgPreviewModal(m.pendingImage);
+
+  const loadCameraDevices = async () => {
+    try {
+      const r = await postAction({ type: 'camera_devices' });
+      if (r && r.ok && Array.isArray(r.devices)) {
+        m.cameraDevices = r.devices;
+        if (!m.selectedCamera && r.devices.length) m.selectedCamera = r.devices[0].id;
+      }
+    } catch (_) {}
+    renderImmersiveOverlay();
+  };
+  const btnCamera = document.getElementById('btnImCamera');
+  if (btnCamera) {
+    btnCamera.onclick = async () => {
+      m.cameraOpen = !m.cameraOpen;
+      if (m.cameraOpen && (!m.cameraDevices || !m.cameraDevices.length)) {
+        renderImmersiveOverlay();
+        await loadCameraDevices();
+      } else {
+        renderImmersiveOverlay();
+      }
+    };
+  }
+  const camSel = document.getElementById('imCameraSelect');
+  if (camSel) {
+    camSel.onchange = () => { m.selectedCamera = camSel.value; };
+  }
+  const btnCamRefresh = document.getElementById('btnImCamRefresh');
+  if (btnCamRefresh) btnCamRefresh.onclick = () => loadCameraDevices();
+  const btnCamClose = document.getElementById('btnImCamClose');
+  if (btnCamClose) btnCamClose.onclick = () => { m.cameraOpen = false; renderImmersiveOverlay(); };
+  const doCameraShot = async () => {
+    m.cameraBusy = true; m.error = ''; renderImmersiveOverlay();
+    try {
+      const r = await postAction({ type: 'camera_capture', camera: m.selectedCamera || '' });
+      if (r && r.ok && r.image) {
+        m.cameraPreview = r.image;
+      } else {
+        m.error = (r && r.error) || '拍照失败，请检查摄像头权限或切换设备。';
+      }
+    } catch (e) {
+      m.error = '拍照请求异常：' + String((e && e.message) || e);
+    }
+    m.cameraBusy = false;
+    renderImmersiveOverlay();
+  };
+  const btnCamShot = document.getElementById('btnImCamShot');
+  if (btnCamShot) btnCamShot.onclick = doCameraShot;
+  const btnCamRetake = document.getElementById('btnImCamRetake');
+  if (btnCamRetake) btnCamRetake.onclick = doCameraShot;
+  const camPreviewImg = document.getElementById('imCamPreviewImg');
+  if (camPreviewImg) camPreviewImg.onclick = () => openImgPreviewModal(m.cameraPreview);
+  const btnCamPreview = document.getElementById('btnImCamPreview');
+  if (btnCamPreview) btnCamPreview.onclick = () => openImgPreviewModal(m.cameraPreview);
+  const btnCamUse = document.getElementById('btnImCamUse');
+  if (btnCamUse) {
+    btnCamUse.onclick = () => {
+      if (m.cameraPreview) m.pendingImage = m.cameraPreview;
+      m.cameraPreview = '';
+      m.cameraOpen = false;
+      renderImmersiveOverlay();
+    };
+  }
+  root.querySelectorAll('[data-im-quick]').forEach(btn => {
+    btn.onclick = () => {
+      const q = btn.getAttribute('data-im-quick') || '';
+      if (q) _sendImmersiveMessage(q, m.pendingImage || '');
+    };
+  });
+  root.querySelectorAll('[data-im-sym]').forEach(btn => {
+    btn.onclick = () => {
+      if (!inpEl) return;
+      const sym = btn.getAttribute('data-im-sym') || '';
+      const s = inpEl.selectionStart || 0;
+      const e = inpEl.selectionEnd || 0;
+      inpEl.value = inpEl.value.slice(0, s) + sym + inpEl.value.slice(e);
+      m.draftText = inpEl.value;
+      const pos = s + sym.length;
+      inpEl.focus();
+      try { inpEl.setSelectionRange(pos, pos); } catch (_) {}
+    };
+  });
+
+  if (isPractice) {
+    _bindBasicModeToggles(root);
+    const btnNextQ = document.getElementById('btnImNextQuestion');
+    if (btnNextQ) {
+      btnNextQ.onclick = async () => {
+        if (!Array.isArray(m.queue) || !m.queue.length) return;
+        let nextEx = null;
+        try {
+          const r = await postAction({ type: 'practice_next_exercise', subject: m.subject, module_id: m.moduleId });
+          if (r && r.ok) {
+            if (r[m.subject]) {
+              state[m.subject] = r[m.subject];
+              if (Array.isArray(r[m.subject].exercise_queue)) {
+                m.queue = r[m.subject].exercise_queue.slice();
+              }
+            }
+            nextEx = r.exercise || (state[m.subject] && state[m.subject].current_exercise) || null;
+          }
+        } catch (_) {}
+        if (!nextEx) {
+          nextEx = m.queue.shift();
+          if (state && state[m.subject]) {
+            state[m.subject].current_exercise = nextEx;
+          }
+        }
+        m.currentExercise = nextEx;
+        m.refText = (nextEx && nextEx.stem) || '';
+        m.teacherConfirmed = false;
+        m.sentRefKey = null;
+        m.messages.push({
+          role: 'ai',
+          text: '已进入下一题（待练队列剩余 ' + m.queue.length + ' 题）。',
+        });
+        renderImmersiveOverlay();
+      };
+    }
+    const cntInp = document.getElementById('imBatchCount');
+    if (cntInp) {
+      cntInp.onchange = () => {
+        m.batchCount = Math.max(1, Math.min(10, parseInt(cntInp.value || '1', 10) || 1));
+        cntInp.value = String(m.batchCount);
+      };
+    }
+    document.getElementById('btnImNextAI').onclick = async () => {
+      const cnt = Math.max(1, Math.min(10, parseInt((document.getElementById('imBatchCount') && document.getElementById('imBatchCount').value) || '1', 10) || 1));
+      m.batchCount = cnt;
+      if (!Array.isArray(m.queue)) m.queue = [];
+      const curExNow = m.currentExercise || (state && state[m.subject] && state[m.subject].current_exercise) || null;
+      const hadCurrent = !!(curExNow && curExNow.stem);
+      const savedCurrent = hadCurrent ? curExNow : null;
+      const genActionMap = {
+        oep: 'oep_generate_exercise',
+        physics: 'phys_generate_exercise',
+        chinese: 'chn_generate_exercise',
+        chemistry: 'chem_generate_exercise',
+        biology: 'bio_generate_exercise',
+        gaokao_english: 'gke_generate_exercise',
+      };
+      const actType = genActionMap[m.subject] || 'oep_generate_exercise';
+      m.genBusy = true; m.error = ''; renderImmersiveOverlay();
+      let okCnt = 0;
+      let fallbackCnt = 0;
+      let lastAiErr = '';
+      for (let i = 0; i < cnt; i++) {
+        let r = null;
+        try {
+          r = await postAction({
+            type: actType,
+            subject: m.subject,
+            module_id: m.moduleId,
+            use_ai: true,
+            keep_current: !!(hadCurrent || okCnt > 0),
+          });
+        } catch (e) {
+          m.error = '生成请求失败：' + String((e && e.message) || e);
+          break;
+        }
+        const newEx = (r && r.exercise) || (r && r[m.subject] && r[m.subject].current_exercise) || null;
+        if (r && r.ok && newEx) {
+          okCnt++;
+          if (newEx.source && newEx.source !== 'ai') {
+            fallbackCnt++;
+            if (newEx.ai_error) lastAiErr = String(newEx.ai_error);
+          }
+          if (r.oep) state.oep = r.oep;
+          if (r.physics) state.physics = r.physics;
+          if (r.chinese) state.chinese = r.chinese;
+          if (r.chemistry) state.chemistry = r.chemistry;
+          if (r.biology) state.biology = r.biology;
+          if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
+          if (!hadCurrent && okCnt === 1) {
+            m.currentExercise = newEx;
+            m.refText = newEx.stem || '';
+          } else if (r[m.subject] && Array.isArray(r[m.subject].exercise_queue)) {
+            m.queue = r[m.subject].exercise_queue.slice();
+          } else {
+            m.queue.push(newEx);
+          }
+        } else {
+          m.error = (r && r.error) || ('第 ' + (i + 1) + ' 题生成失败');
+          break;
+        }
+      }
+      // 若原本已有正在做的题，保持当前题不被立刻顶掉，等教师确认后点击右上角「下一题」进入
+      if (hadCurrent && savedCurrent && state && state[m.subject]) {
+        m.currentExercise = savedCurrent;
+        state[m.subject].current_exercise = savedCurrent;
+      }
+      m.genBusy = false;
+      if (okCnt > 0 && hadCurrent) {
+        m.messages.push({
+          role: 'ai',
+          text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题）' +
+            (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题已自动降级为本地题库' + (lastAiErr ? '：' + lastAiErr : '') + '）' : '') +
+            '，当前题目由授课教师确认完成后可在右上角点击「下一题」进入。',
+        });
+      } else if (fallbackCnt > 0 && !m.error) {
+        m.error = '提示：出题未能调用模型（' + (lastAiErr || '请检查「模型与上下文」中的出题模型配置') + '），已自动降级为本地题库。';
+      }
+      renderImmersiveOverlay();
+    };
+    const btnDisp = document.getElementById('btnImDispute');
+    if (btnDisp) {
+      btnDisp.onclick = async () => {
+        const r = await postAction({ type: 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId });
+        if (r && r.ok) {
+          if (r.oep) state.oep = r.oep;
+          if (r.physics) state.physics = r.physics;
+          if (state[m.subject] && state[m.subject].current_exercise) {
+            m.currentExercise = state[m.subject].current_exercise;
+          }
+          renderImmersiveOverlay();
+        }
+      };
+    }
+  }
+}
+
+"""

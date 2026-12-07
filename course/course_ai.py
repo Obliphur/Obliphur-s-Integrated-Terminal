@@ -15,6 +15,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from .storage import atomic_write_json, read_json
+
 
 AI_PROTOCOLS = ("openai", "anthropic", "gemini")
 AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
@@ -351,16 +353,10 @@ class CourseAIStore:
         self._state = self._load()
 
     def _load(self) -> dict[str, Any]:
-        if not os.path.isfile(self.path):
+        raw = read_json(self.path)
+        if not isinstance(raw, dict):
             return _default_ai_state()
-        try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-            if not isinstance(raw, dict):
-                return _default_ai_state()
-            return self._normalize(raw)
-        except Exception:
-            return _default_ai_state()
+        return self._normalize(raw)
 
     @staticmethod
     def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
@@ -513,11 +509,7 @@ class CourseAIStore:
         return st
 
     def _save(self):
-        os.makedirs(self.course_dir, exist_ok=True)
-        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self._state, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, self._state)
 
     # ---- 模型配置（脱敏导出，密钥不泄露给前端） ----
 

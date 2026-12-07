@@ -5,11 +5,16 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 
+from .grading import (
+    EXCELLENCE_LINE,
+    PASS_LINE,
+    classify_grade,
+    format_threshold_line,
+    get_grade_thresholds,
+)
 from .literature_stages import genre_label
-
-PASS_LINE = 75.0
-EXCELLENCE_LINE = 90.0
 
 LIT_RUBRIC_DIMS = ("comprehension", "evidence", "craft", "reflection")
 DIM_LABELS = {
@@ -32,8 +37,13 @@ _REFLECTION_TERMS = (
 _CITE_MARKERS = ("「", "」", "“", "”", "\"", "原文", "文中", "句子", "提到", "写道", "这一句", "原话")
 
 
+_ELLIPSIS_SPLIT_RE = re.compile(r"(?:……|\.{2,}|…+)")
+_ANCHOR_MIN_SIMILARITY = 0.75
+
+
 def _norm_chars(text: str) -> str:
-    return re.sub(r"[\s，。！？、；：“”‘’\"'《》（）()【】\[\]\-—…·,.!?;:\n\r\t]", "", str(text or ""))
+    nfkc = unicodedata.normalize("NFKC", str(text or "")).lower()
+    return re.sub(r"[\s，。！？、；：“”‘’\"'《》（）()【】\[\]\-—…·,.!?;:\n\r\t]", "", nfkc)
 
 
 def _bigrams(text: str) -> set[str]:
@@ -42,19 +52,165 @@ def _bigrams(text: str) -> set[str]:
     return {text[i:i + 2] for i in range(len(text) - 1)}
 
 
-def _quote_anchored(quote: str, excerpt: str) -> bool:
-    qn = _norm_chars(quote)
+def _semi_global_edit_distance(pattern: str, text: str) -> tuple[int, int, int]:
+    """半全局 Levenshtein DP：允许在 text 任意连续子串匹配 pattern，返回 (最小编辑数, 起始下标, 结束下标)。"""
+    m = len(pattern)
+    n = len(text)
+    if m == 0:
+        return 0, 0, 0
+    if n == 0:
+        return m, 0, 0
+
+    prev_dp = [0] * (n + 1)
+    prev_start = list(range(n + 1))
+
+    for i in range(1, m + 1):
+        pch = pattern[i - 1]
+        cur_dp = [i] + [0] * n
+        cur_start = [0] * (n + 1)
+        for j in range(1, n + 1):
+            cost = 0 if pch == text[j - 1] else 1
+            sub_cost = prev_dp[j - 1] + cost
+            del_cost = prev_dp[j] + 1
+            ins_cost = cur_dp[j - 1] + 1
+            if sub_cost <= del_cost and sub_cost <= ins_cost:
+                cur_dp[j] = sub_cost
+                cur_start[j] = prev_start[j - 1]
+            elif del_cost <= ins_cost:
+                cur_dp[j] = del_cost
+                cur_start[j] = prev_start[j]
+            else:
+                cur_dp[j] = ins_cost
+                cur_start[j] = cur_start[j - 1]
+        prev_dp = cur_dp
+        prev_start = cur_start
+
+    best_end = 0
+    best_dist = m + 1
+    for j in range(1, n + 1):
+        if prev_dp[j] < best_dist:
+            best_dist = prev_dp[j]
+            best_end = j
+    return best_dist, prev_start[best_end], best_end
+
+
+def _candidate_windows(pattern: str, text: str, pad: int) -> list[tuple[int, int]]:
+    """O(len(text)) 滑窗筛选包含最多 pattern 字符的高分候选窗口。"""
+    m = len(pattern)
+    n = len(text)
+    need: dict[str, int] = {}
+    for ch in pattern:
+        need[ch] = need.get(ch, 0) + 1
+    win_cnt: dict[str, int] = {}
+    hits = 0
+    scored: list[tuple[int, int]] = []
+    for idx, ch in enumerate(text):
+        if ch in need:
+            prev = win_cnt.get(ch, 0)
+            if prev < need[ch]:
+                hits += 1
+            win_cnt[ch] = prev + 1
+        if idx >= m:
+            old = text[idx - m]
+            if old in need:
+                prev = win_cnt[old]
+                if prev <= need[old]:
+                    hits -= 1
+                win_cnt[old] = prev - 1
+        if idx >= m - 1:
+            scored.append((hits, idx - m + 1))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+
+    windows: list[tuple[int, int]] = []
+    for _, pos in scored:
+        ws = max(0, pos - pad)
+        we = min(n, pos + m + pad)
+        if any(not (we <= s or ws >= e) for s, e in windows):
+            continue
+        windows.append((ws, we))
+        if len(windows) >= 8:
+            break
+    return windows or [(0, n)]
+
+
+def _best_local_edit_match(pattern: str, text: str) -> tuple[float, int, int]:
+    """返回 pattern 与 text 连续子串的最高编辑相似度及区间 (sim, start, end)。"""
+    m = len(pattern)
+    n = len(text)
+    if m == 0 or n == 0:
+        return 0.0, 0, 0
+    exact_idx = text.find(pattern)
+    if exact_idx >= 0:
+        return 1.0, exact_idx, exact_idx + m
+
+    max_edits = max(1, int(m * 0.25 + 1e-9))
+    if n <= m * 3 + 40:
+        dist, st, ed = _semi_global_edit_distance(pattern, text)
+        sim = max(0.0, 1.0 - dist / m)
+        return sim, st, ed
+
+    pad = max_edits + 4
+    best = (0.0, 0, 0)
+    for ws, we in _candidate_windows(pattern, text, pad):
+        dist, st, ed = _semi_global_edit_distance(pattern, text[ws:we])
+        sim = max(0.0, 1.0 - dist / m)
+        if sim > best[0]:
+            best = (sim, ws + st, ws + ed)
+            if dist <= 1:
+                break
+    return best
+
+
+def _analyze_quote_anchor(quote: str, excerpt: str) -> dict:
+    """用局部连续编辑距离校验单条摘录是否真正锚定原文，区分错别字容错与改写拼接。"""
+    raw_q = str(quote or "")
+    qn = _norm_chars(raw_q)
     en = _norm_chars(excerpt)
     if len(qn) < 4 or len(en) < 10:
-        return False
+        return {"quote": raw_q.strip(), "anchored": False, "status": "unmatched", "similarity": 0.0}
+
     if qn in en:
-        return True
+        return {"quote": raw_q.strip(), "anchored": True, "status": "exact", "similarity": 1.0}
+
+    # 支持用省略号（…… / ... / …）连接的多段连续摘录，要求各段顺序递增且均局部对齐
+    raw_parts = _ELLIPSIS_SPLIT_RE.split(raw_q)
+    norm_parts = [_norm_chars(p) for p in raw_parts if len(_norm_chars(p)) >= 4]
+    if len(norm_parts) >= 2:
+        cursor = 0
+        sims: list[float] = []
+        all_ok = True
+        for seg in norm_parts:
+            sub_en = en[cursor:]
+            sim, st, ed = _best_local_edit_match(seg, sub_en)
+            sims.append(sim)
+            if sim < _ANCHOR_MIN_SIMILARITY:
+                all_ok = False
+                break
+            cursor += max(ed, st + 1)
+        avg_sim = round(sum(sims) / max(1, len(sims)), 3)
+        if all_ok:
+            return {"quote": raw_q.strip(), "anchored": True, "status": "typo_tolerant", "similarity": avg_sim}
+        return {
+            "quote": raw_q.strip(),
+            "anchored": False,
+            "status": "paraphrase_suspected" if avg_sim >= 0.45 else "unmatched",
+            "similarity": avg_sim,
+        }
+
+    sim, _, _ = _best_local_edit_match(qn, en)
+    sim_round = round(sim, 3)
+    if sim >= _ANCHOR_MIN_SIMILARITY:
+        return {"quote": raw_q.strip(), "anchored": True, "status": "typo_tolerant", "similarity": sim_round}
+
     qb = _bigrams(qn)
     eb = _bigrams(en)
-    if not qb:
-        return False
-    overlap = len(qb & eb) / len(qb)
-    return overlap >= 0.55
+    bg_overlap = (len(qb & eb) / len(qb)) if qb and eb else 0.0
+    status = "paraphrase_suspected" if (sim >= 0.45 or bg_overlap >= 0.40) else "unmatched"
+    return {"quote": raw_q.strip(), "anchored": False, "status": status, "similarity": sim_round}
+
+
+def _quote_anchored(quote: str, excerpt: str) -> bool:
+    return bool(_analyze_quote_anchor(quote, excerpt)["anchored"])
 
 
 def check_hard_anchors(
@@ -69,7 +225,8 @@ def check_hard_anchors(
     exc_clean = str(excerpt or "").strip()
     exc_len = len(_norm_chars(exc_clean))
     valid_quotes = [str(q or "").strip() for q in (quotes or []) if len(_norm_chars(str(q or ""))) >= 5]
-    anchored_quotes = [q for q in valid_quotes if _quote_anchored(q, exc_clean)]
+    quote_diags = [_analyze_quote_anchor(q, exc_clean) for q in valid_quotes]
+    anchored_quotes = [d["quote"] for d in quote_diags if d["anchored"]]
 
     ans_list = [a for a in (answers or []) if isinstance(a, dict)]
     answered_count = sum(1 for a in ans_list if len(_norm_chars(a.get("answer", ""))) >= 10)
@@ -86,7 +243,10 @@ def check_hard_anchors(
     if not valid_quotes:
         hard_gates.append("未摘录原文关键句（至少 1 句）")
     elif exc_len >= 50 and not anchored_quotes:
-        hard_gates.append("摘录的原句未能在所贴原文中找到对应锚点")
+        if any(d["status"] == "paraphrase_suspected" for d in quote_diags):
+            hard_gates.append("摘录的原句更像改写或跨句拼接，请直接摘录原文原句（允许少量错别字或用……省略中间部分）")
+        else:
+            hard_gates.append("摘录的原句未能在所贴原文中找到对应锚点")
     if ans_list and answered_count < required_answers:
         hard_gates.append(f"细读问答未完整作答（已答 {answered_count}/{len(ans_list)} 题）")
     if rev_len < min_req:
@@ -105,6 +265,7 @@ def check_hard_anchors(
         "excerpt_chars": exc_len,
         "quote_count": len(valid_quotes),
         "anchored_count": len(anchored_quotes),
+        "quote_diagnostics": quote_diags,
         "answered_count": answered_count,
         "total_questions": len(ans_list),
         "review_chars": rev_len,
@@ -185,12 +346,7 @@ def grade_literature_local(payload: dict) -> dict:
     total_score = round(min(100.0, sum(breakdown.values())), 1)
     hard_gates = list(anchors["hard_gate_failed"])
 
-    if hard_gates or total_score < PASS_LINE:
-        grade = "fail"
-    elif total_score >= EXCELLENCE_LINE:
-        grade = "excellent"
-    else:
-        grade = "pass"
+    grade = classify_grade(total_score, hard_gates, course="literature")
 
     highlights: list[str] = []
     weaknesses: list[str] = []
@@ -309,12 +465,7 @@ def grade_literature_with_ai(
         ai_gates = [str(g).strip() for g in (obj.get("hard_gate_failed") or []) if str(g).strip()]
         hard_gates = list(dict.fromkeys(list(anchors["hard_gate_failed"]) + ai_gates))
 
-        if hard_gates or total_score < PASS_LINE:
-            grade = "fail"
-        elif total_score >= EXCELLENCE_LINE:
-            grade = "excellent"
-        else:
-            grade = "pass"
+        grade = classify_grade(total_score, hard_gates, course="literature")
 
         hls = [str(h).strip() for h in (obj.get("highlights") or []) if str(h).strip()][:3]
         wks = [str(w).strip() for w in (obj.get("weaknesses") or []) if str(w).strip()][:3]
@@ -486,7 +637,7 @@ def format_literature_inspection_prompt(report: dict) -> str:
     )
     lines = [
         f"[课程每日交卷 · 文学素养] 日期：{report.get('date', '')}",
-        f"综合评分：{report.get('overall_score', 0)} 分（{grade_cn} | 合格线 75 / 优秀线 90）",
+        f"综合评分：{report.get('overall_score', 0)} 分（{grade_cn} | {format_threshold_line('literature')}）",
         f"完成项目：{report.get('summary_text', '')}",
     ]
     if bd_line:

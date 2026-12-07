@@ -29,6 +29,7 @@ from course import (
     STAGE_EXAMS,
     STAGE_REPERTOIRE,
     check_english_hard_anchors,
+    check_hard_anchors,
     detect_chinglish,
     format_english_inspection_prompt,
     format_inspection_prompt,
@@ -978,6 +979,188 @@ console.log('JS_MATH_OK');
 """
         proc = subprocess.run([node_bin, "-e", test_js], capture_output=True, text=True, encoding="utf-8", timeout=15)
         assert proc.returncode == 0 and "JS_MATH_OK" in proc.stdout, f"前端公式渲染自检失败: {proc.stdout}\n{proc.stderr}"
+
+        # 完整 <script> JS 语法检查
+        s_js = _COURSE_HTML.index("<script>") + len("<script>")
+        e_js = _COURSE_HTML.rindex("</script>")
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+            tf.write(_COURSE_HTML[s_js:e_js])
+            js_tmp = tf.name
+        try:
+            chk_js = subprocess.run([node_bin, "--check", js_tmp], capture_output=True, text=True, encoding="utf-8", timeout=15)
+            assert chk_js.returncode == 0, f"course_web JS 语法错误: {chk_js.stderr}"
+        finally:
+            os.remove(js_tmp)
+
+    # 10. 架构与规则回归：Chinglish 误报/漏报、文学局部对齐锚点、评分线解耦、统一持久化与策略注册、前端拆包
+    # 10a. Chinglish 误报抑制与漏报补齐
+    for benign in (
+        "There have been many changes over the past decade.",
+        "There has to be a better way to handle this.",
+        "Because it rained heavily, we got so wet on the way home.",
+        "Since 2020, so many people have worked remotely.",
+        "She is married with two children and lives nearby.",
+        "Although she had nothing but a notebook, she kept writing.",
+        "Please keep in contact with me during the trip.",
+        "Click the logo to go to home page.",
+    ):
+        assert detect_chinglish(benign) == [], f"Chinglish 误报: {benign} -> {detect_chinglish(benign)}"
+
+    for bad_sent in (
+        "He suggested me to take the train.",
+        "This book is belong to our library.",
+        "We gathered many informations yesterday.",
+        "This draft is more better than the old one.",
+        "Please pay attention on the details.",
+        "Could you repeat again what you said?",
+        "Remember to eat medicine after dinner.",
+        "Do not play computer all night.",
+        "Let us go to home before dark.",
+        "We bought fruits such as apples, pears, etc.",
+        "According to his opinion, the plan works.",
+    ):
+        assert len(detect_chinglish(bad_sent)) >= 1, f"Chinglish 漏报: {bad_sent}"
+
+    # 10b. 文学锚点校验：错别字容错 / 省略号分段 / 拒绝拼接与改写
+    anch_excerpt = (
+        "长江边的清晨总是先被轮渡的汽笛唤醒。码头的石阶被江水舔得发亮，"
+        "挑着扁担的菜农蹲在石墩旁抽烟，并不急着吆喝。他只是抬头望了一眼雾气里的对岸，"
+        "把竹筐往肩上挪了半寸，仿佛这一天的重量早就称量过了。"
+    )
+    typo_quote = "他抬头望了眼雾气里的队岸"  # 含漏字与错别字（原 bigram 重合度 < 0.55，局部编辑距离应通过）
+    res_typo = check_hard_anchors(anch_excerpt, [typo_quote], [{"prompt": "Q", "answer": "这段白描细节非常克制。"}], "克制的白描比抒情更有力量，也让人思考日常承重。" * 2)
+    assert res_typo["anchored_count"] == 1 and res_typo["quote_diagnostics"][0]["status"] == "typo_tolerant", res_typo
+
+    ellip_quote = "轮渡的汽笛唤醒……雾气里的对岸"
+    res_ellip = check_hard_anchors(anch_excerpt, [ellip_quote], [{"prompt": "Q", "answer": "这段白描细节非常克制。"}], "克制的白描比抒情更有力量，也让人思考日常承重。" * 2)
+    assert res_ellip["anchored_count"] == 1, res_ellip
+
+    splice_quote = "轮渡的汽笛唤醒了雾气里的对岸"  # 无省略号跨句拼接
+    res_splice = check_hard_anchors(anch_excerpt, [splice_quote], [{"prompt": "Q", "answer": "这段白描细节非常克制。"}], "克制的白描比抒情更有力量，也让人思考日常承重。" * 2)
+    assert res_splice["anchored_count"] == 0, res_splice
+
+    para_quote = "他抬头看了眼雾中的对岸，将竹筐在肩上移了一点"  # 改写式引用
+    res_para = check_hard_anchors(anch_excerpt, [para_quote], [{"prompt": "Q", "answer": "这段白描细节非常克制。"}], "克制的白描比抒情更有力量，也让人思考日常承重。" * 2)
+    assert res_para["anchored_count"] == 0 and res_para["quote_diagnostics"][0]["status"] == "paraphrase_suspected", res_para
+
+    # 10c. 评分线常量解耦与分学科阈值
+    import inspect
+    import course.english_grader as _eg_mod
+    assert "music_grader" not in inspect.getsource(_eg_mod), "english_grader 不应再依赖 music_grader"
+
+    from course import CourseDescriptor, classify_grade, get_course_registry, get_grade_thresholds
+    reg_thr = get_course_registry()
+    reg_thr.register(
+        CourseDescriptor(
+            id="custom_thresh",
+            name="自定义阈值测试",
+            short_label="CST",
+            category="custom",
+            pass_line=60.0,
+            excellence_line=85.0,
+        )
+    )
+    try:
+        assert get_grade_thresholds("custom_thresh") == (60.0, 85.0)
+        assert classify_grade(65.0, course="custom_thresh") == "pass"
+        assert classify_grade(86.0, course="custom_thresh") == "excellent"
+        assert classify_grade(59.0, course="custom_thresh") == "fail"
+    finally:
+        reg_thr.unregister("custom_thresh")
+
+    # 10d. 统一持久化与旧版独立 JSON 迁移
+    import json as _json
+    from course import (
+        GaokaoBiologyStore,
+        GaokaoChemistryStore,
+        GaokaoChineseStore,
+        GaokaoEnglishStore,
+        GaokaoPhysicsStore,
+        OEPMathStore,
+    )
+    with tempfile.TemporaryDirectory() as mig_tmp:
+        cdir = os.path.join(mig_tmp, "course")
+        os.makedirs(cdir, exist_ok=True)
+        with open(os.path.join(cdir, "gaokao_physics_state.json"), "w", encoding="utf-8") as fh:
+            _json.dump({"selected_module": "P05", "memorized_ids": ["LEGACY_1"]}, fh, ensure_ascii=False)
+
+        fresh_store = CourseStore(mig_tmp)
+        gp_mig = GaokaoPhysicsStore(mig_tmp, course_store=fresh_store)
+        assert gp_mig.snapshot()["selected_module"] == "P05"
+        assert "LEGACY_1" in gp_mig.snapshot()["memorized_ids"]
+
+        om_u = OEPMathStore(mig_tmp, course_store=fresh_store)
+        om_u.set_enabled(True)
+        gc_u = GaokaoChineseStore(mig_tmp, course_store=fresh_store)
+        gc_u.set_module("C02")
+        gch_u = GaokaoChemistryStore(mig_tmp, course_store=fresh_store)
+        gch_u.set_active_module("H02")
+        gbio_u = GaokaoBiologyStore(mig_tmp, course_store=fresh_store)
+        gbio_u.set_active_module("B02")
+        gke_u = GaokaoEnglishStore(mig_tmp, course_store=fresh_store)
+        gke_u.set_active_module("E02")
+
+        for legacy_name in (
+            "oep_math_state.json",
+            "gaokao_chinese_state.json",
+            "gaokao_chemistry_state.json",
+            "gaokao_biology_state.json",
+            "gaokao_english_state.json",
+        ):
+            assert not os.path.exists(os.path.join(cdir, legacy_name)), f"不应再创建独立状态文件: {legacy_name}"
+
+        reloaded_unified = CourseStore(mig_tmp)
+        gp_re = GaokaoPhysicsStore(mig_tmp, course_store=reloaded_unified)
+        assert gp_re.snapshot()["selected_module"] == "P05"
+        assert "LEGACY_1" in gp_re.snapshot()["memorized_ids"]
+        assert OEPMathStore(mig_tmp, course_store=reloaded_unified).is_enabled() is True
+        assert GaokaoChineseStore(mig_tmp, course_store=reloaded_unified).snapshot()["selected_module"] == "C02"
+
+    # 10e. 可扩展 record_session 策略注册
+    from course import CourseSessionSpec, register_course_session_spec
+    from course.course_store import _COURSE_SESSION_SPECS
+    hook_calls = []
+    register_course_session_spec(
+        CourseSessionSpec(
+            course_id="custom_spec_test",
+            valid_tracks=("lab",),
+            default_track="lab",
+            strict_track=True,
+            meta_sanitizer=lambda m, _s: {"topic": str(m.get("topic") or "").upper()},
+            after_record=lambda _cobj, ses, _ts: hook_calls.append(ses["meta"]["topic"]),
+            track_labels={"lab": "实验训练"},
+        ),
+        overwrite=True,
+    )
+    reg_thr.register(
+        CourseDescriptor(
+            id="custom_spec_test",
+            name="实验测试课",
+            short_label="LAB",
+            category="custom",
+            supports_tracks=("lab",),
+        ),
+        overwrite=True,
+    )
+    try:
+        with tempfile.TemporaryDirectory() as spec_tmp:
+            st_spec = CourseStore(spec_tmp)
+            ses_sp = st_spec.record_session("lab", "0.1", 88.0, "pass", course="custom_spec_test", meta={"topic": "titration"})
+            assert ses_sp["meta"]["topic"] == "TITRATION" and hook_calls == ["TITRATION"]
+            rep_sp = st_spec.build_daily_report(course="custom_spec_test")
+            assert rep_sp is not None and "实验训练(0.1)" in rep_sp["summary_text"]
+    finally:
+        _COURSE_SESSION_SPECS.pop("custom_spec_test", None)
+        reg_thr.unregister("custom_spec_test")
+
+    # 10f. pages/course_web 包拆分检查
+    import pages.course_web as _cw_pkg
+    pkg_dir = os.path.dirname(_cw_pkg.__file__)
+    assert os.path.isdir(pkg_dir)
+    for fn in os.listdir(pkg_dir):
+        if fn.endswith(".py"):
+            with open(os.path.join(pkg_dir, fn), encoding="utf-8") as fh:
+                assert len(fh.readlines()) < 1050, f"子模块过大: {fn}"
 
     print("_course_check OK")
 

@@ -42,6 +42,7 @@ from course import (
     MUSIC_STAGES,
     OEPMathStore,
     STAGE_EXAMS,
+    classify_grade,
     format_english_inspection_prompt,
     format_inspection_prompt,
     format_literature_inspection_prompt,
@@ -97,12 +98,12 @@ class CoursePage(tk.Frame):
         self.store = get_course_store(self.data_dir)
         self.registry = get_course_registry()
         self.ai_store = CourseAIStore(self.data_dir)
-        self.oep_math = OEPMathStore(self.data_dir)
-        self.gaokao_physics = GaokaoPhysicsStore(self.data_dir)
-        self.gaokao_chinese = GaokaoChineseStore(self.data_dir)
-        self.gaokao_chemistry = GaokaoChemistryStore(self.data_dir)
-        self.gaokao_biology = GaokaoBiologyStore(self.data_dir)
-        self.gaokao_english = GaokaoEnglishStore(self.data_dir)
+        self.oep_math = OEPMathStore(self.data_dir, course_store=self.store)
+        self.gaokao_physics = GaokaoPhysicsStore(self.data_dir, course_store=self.store)
+        self.gaokao_chinese = GaokaoChineseStore(self.data_dir, course_store=self.store)
+        self.gaokao_chemistry = GaokaoChemistryStore(self.data_dir, course_store=self.store)
+        self.gaokao_biology = GaokaoBiologyStore(self.data_dir, course_store=self.store)
+        self.gaokao_english = GaokaoEnglishStore(self.data_dir, course_store=self.store)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
 
@@ -928,12 +929,12 @@ class CoursePage(tk.Frame):
                 gates = list(dict.fromkeys(g for t in takes for g in (t.get("hard_gate_failed") or [])))
                 hls = list(dict.fromkeys(h for t in takes for h in (t.get("highlights") or [])))[:3]
                 wks = list(dict.fromkeys(w for t in takes for w in (t.get("weaknesses") or [])))[:3]
-                if gates or avg < 75:
-                    grade = "fail"
-                elif avg >= 90 and all(t.get("grade") == "excellent" for t in takes):
-                    grade = "excellent"
-                else:
-                    grade = "pass"
+                grade = classify_grade(
+                    avg,
+                    gates,
+                    course="music",
+                    excellent_extra=all(t.get("grade") == "excellent" for t in takes),
+                )
                 bd = {
                     "pitch": round(sum(float((t.get("breakdown") or {}).get("pitch", 0)) for t in takes) / len(takes), 1),
                     "rhythm": round(sum(float((t.get("breakdown") or {}).get("rhythm", 0)) for t in takes) / len(takes), 1),

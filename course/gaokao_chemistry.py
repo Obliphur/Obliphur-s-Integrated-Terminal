@@ -18,6 +18,7 @@ from .gaokao_rubric import (
     format_axis_rubric, format_dedup_hint,
     module_targets, pick_next_basic_item, update_module_targets,
 )
+from .storage import CourseSubjectStore
 
 
 # 依据《普通高中化学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考化学命题趋势
@@ -171,14 +172,6 @@ GAOKAO_CHEMISTRY_MODULES: tuple[dict[str, Any], ...] = (
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
-
-
-def _atomic_write_json(path: str, payload: Any) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
 
 
 def _extract_json(text: str) -> Any:
@@ -394,14 +387,11 @@ def _verified_local_exercise(module_id: str, difficulty: str) -> dict[str, Any]:
     }
 
 
-class GaokaoChemistryStore:
+class GaokaoChemistryStore(CourseSubjectStore):
     """高考化学原生状态管理与 AI 索引/大题生成/评估服务。"""
 
-    def __init__(self, data_dir: str) -> None:
-        self._dir = os.path.join(data_dir, "course")
-        self._path = os.path.join(self._dir, "gaokao_chemistry_state.json")
-        self._lock = threading.RLock()
-        self._state = self._load()
+    course_id = "chemistry"
+    legacy_filename = "gaokao_chemistry_state.json"
 
     def _default_state(self) -> dict[str, Any]:
         return {
@@ -417,19 +407,10 @@ class GaokaoChemistryStore:
             "disputes": [],
         }
 
-    def _load(self) -> dict[str, Any]:
-        if os.path.exists(self._path):
-            try:
-                with open(self._path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    base = self._default_state()
-                    base.update(data)
-                    self._ensure_builtin_memory_cards(base)
-                    return base
-            except Exception:
-                pass
+    def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
         base = self._default_state()
+        if isinstance(raw, dict):
+            base.update(copy.deepcopy(raw))
         self._ensure_builtin_memory_cards(base)
         return base
 
@@ -450,9 +431,6 @@ class GaokaoChemistryStore:
                         "pitfall": "高考高频易错点，建议结合真题大题条件反复核对。",
                         "builtin": True,
                     })
-
-    def _save(self) -> None:
-        _atomic_write_json(self._path, self._state)
 
     def get_module(self, module_id: str) -> dict[str, Any]:
         mid = str(module_id or "H06").strip().upper()

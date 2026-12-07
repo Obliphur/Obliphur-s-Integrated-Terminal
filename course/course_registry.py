@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from .grading import DEFAULT_EXCELLENCE_LINE, DEFAULT_PASS_LINE
+
 
 @dataclass(frozen=True)
 class CourseDescriptor:
@@ -23,6 +25,8 @@ class CourseDescriptor:
     supports_tracks: tuple[str, ...] = ()
     tabs: tuple[str, ...] = ("today", "teacher", "outline", "archive")
     order: int = 100
+    pass_line: float = DEFAULT_PASS_LINE
+    excellence_line: float = DEFAULT_EXCELLENCE_LINE
     meta: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import difflib
 import json
 import re
+from typing import Callable
 
 from .english_stages import get_eng_stage_for_unit, get_eng_unit_meta
-from .music_grader import EXCELLENCE_LINE, PASS_LINE
+from .grading import EXCELLENCE_LINE, PASS_LINE, classify_grade, get_grade_thresholds
 
 ENG_RUBRIC_DIMS = ("accuracy", "naturalness", "precision", "coherence")
 ENG_DIM_LABELS = {
@@ -50,21 +52,354 @@ _CONTRACTIONS = {
     "you've": ["you", "have"],
 }
 
-_CHINGLISH_PATTERNS: list[tuple[re.Pattern, str, str, str]] = [
-    (re.compile(r"\bvery\s+(like|love|enjoy|appreciate|hope|want|miss)\b", re.I), "very + 动词", "really / greatly + 动词", "英文中 very 不能直接修饰动词，改用 really 或 greatly。"),
-    (re.compile(r"\bthere\s+(?:have|has|had)\b", re.I), "there have/has", "there is / there are", "表达「某处有……」用存在句 there be，不用 there have。"),
-    (re.compile(r"\bopen\s+the\s+(light|lights|tv|computer|ac)\b", re.I), "open the light/appliance", "turn on the light/appliance", "开关电器和灯用 turn on / turn off，不用 open / close。"),
-    (re.compile(r"\bclose\s+the\s+(light|lights|tv|computer|ac)\b", re.I), "close the light/appliance", "turn off the light/appliance", "关闭电器和灯用 turn off，不用 close。"),
-    (re.compile(r"\bbig\s+rain\b", re.I), "big rain", "heavy rain / rain heavily", "形容雨大用 heavy rain 或 rain heavily，不说 big rain。"),
-    (re.compile(r"\blearn(?:ing)?\s+(?:more\s+)?knowledge\b", re.I), "learn knowledge", "learn more about / pick up skills", "knowledge 一般不与 learn 搭配，直接说 learn about... 或 gain insight。"),
-    (re.compile(r"\baccording\s+to\s+my\s+opinion\b", re.I), "according to my opinion", "in my view / from my perspective", "不说 according to my opinion，改用 in my view 或 in my opinion。"),
-    (re.compile(r"\bdiscuss\s+about\b", re.I), "discuss about", "discuss + 宾语", "discuss 是及物动词，直接接讨论对象，不加 about。"),
-    (re.compile(r"\bmarr(?:y|ied)\s+with\b", re.I), "marry with", "marry sb / be married to sb", "marry 直接接人，或用 get/be married to sb。"),
-    (re.compile(r"\breturn\s+back\b", re.I), "return back", "return / go back", "return 本身已含「回」意，不与 back 连用。"),
-    (re.compile(r"\b(?:because|since)\b[^.!?]{3,80}\bso\b", re.I), "because ... so ...", "去掉 so（只保留一个连接词）", "英文中 because / since 与 so 不能在同一句中成对出现。"),
-    (re.compile(r"\b(?:although|though)\b[^.!?]{3,80}\bbut\b", re.I), "although ... but ...", "去掉 but（只保留一个连接词）", "英文中 although / though 与 but 不能在同一句中成对出现。"),
-    (re.compile(r"\bthe\s+price\s+is\s+(?:very\s+)?(?:expensive|cheap)\b", re.I), "the price is expensive/cheap", "the price is high/low 或 the item is pricey/affordable", "price 论高低（high/low），具体物品才论贵贱（expensive/cheap）。"),
-]
+@dataclass(frozen=True)
+class _ChinglishRule:
+    """结构化中式英语检测规则，支持句级匹配与上下文守卫以降低误报。"""
+
+    rule_id: str
+    pattern: re.Pattern
+    before_label: str
+    after: str
+    reason: str
+    category: str = "collocation"  # grammar | collocation | redundancy | cliche
+    severity: str = "medium"       # high | medium | low
+    guard: Callable[[re.Match, str], bool] | None = None
+
+
+_TIME_SINCE_AFTER_RE = re.compile(
+    r"^\s*(?:19\d\d|20\d\d|\d{1,2}\b|yesterday|today|then|last\b|long\s+ago|childhood|college|high\s+school|junior|birth|ever\b|the\s+beginning\b|the\s+start\b)",
+    re.I,
+)
+_EVER_SINCE_BEFORE_RE = re.compile(r"\bever\s*$", re.I)
+_SO_BEFORE_NONCONJ_RE = re.compile(r"\b(?:do|did|does|done|doing|if|or|even|just|and|not)\s*$", re.I)
+_SO_DEGREE_AFTER_RE = re.compile(
+    r"^\s*(?:that\b|as\s+to\b|many|much|few|little|far|long|well|good|bad|hard|fast|slow|soon|often|"
+    r"very|really|extremely|quite|rather|wet|cold|hot|tired|happy|sad|angry|busy|important|"
+    r"difficult|easy|late|early|high|low|big|small|close|clear|sure|glad|sorry|proud|afraid|"
+    r"excited|nervous|worried|confused|surprised|grateful|helpful|useful|expensive|cheap|"
+    r"different|similar|quick|quiet|loud|dark|bright|heavy|light|hungry|thirsty|sleepy|"
+    r"exhausted|disappointed|satisfied|popular|common|rare|serious|dangerous|safe|clean|"
+    r"dirty|full|empty|rich|poor|strong|weak|young|old|new|nice|kind|friendly|polite|rude|"
+    r"smart|clever|stupid|funny|interesting|boring|amazing|wonderful|terrible|horrible|awful)\b",
+    re.I,
+)
+_SO_CLAUSE_START_RE = re.compile(
+    r"^\s*(?:i|we|you|he|she|it|they|there|this|that|these|those|the|a|an|my|our|your|his|her|their|people|everyone|someone|nobody|no\s+one)\b",
+    re.I,
+)
+_THERE_HAVE_AFTER_RE = re.compile(
+    r"^\s*(?:not\s+|never\s+|always\s+|already\s+|still\s+|just\s+|also\s+)?(?:been|to\s+be)\b",
+    re.I,
+)
+_DET_BEFORE_RE = re.compile(r"\b(?:the|a|an|this|that|my|your|his|her|our|their)\s*$", re.I)
+_MARRY_WITH_AFTER_RE = re.compile(
+    r"^\s*(?:a\s+child|children|kids|two|three|four|five|\d+|a\s+son|a\s+daughter|a\s+family|a\s+baby)\b",
+    re.I,
+)
+_BUT_NONCONJ_BEFORE_RE = re.compile(
+    r"\b(?:nothing|anything|everything|all|none|no\s+choice|cannot\s+help|can't\s+help|couldn't\s+help|not\s+only)\s*$",
+    re.I,
+)
+_CONTACT_NOUN_BEFORE_RE = re.compile(
+    r"\b(?:in|keep|kept|stay|stayed|have|has|had|make|made|lose|lost|direct|close|regular|frequent|daily|"
+    r"personal|eye|physical|social|human|first|no|little|more|much)\s*$",
+    re.I,
+)
+_HOME_MOD_AFTER_RE = re.compile(
+    r"^\s*(?:page|screen|office|plate|base|town|work|school|care|team|game|run|owner|buyer|cooking)\b",
+    re.I,
+)
+_PLAY_DEVICE_AFTER_RE = re.compile(r"^\s*(?:game|games|music|video|videos|audio)\b", re.I)
+
+
+def _guard_there_have(m: re.Match, sent: str) -> bool:
+    return not _THERE_HAVE_AFTER_RE.match(sent[m.end():])
+
+
+def _guard_very_verb(m: re.Match, sent: str) -> bool:
+    return not _DET_BEFORE_RE.search(sent[:m.start()])
+
+
+def _guard_marry_with(m: re.Match, sent: str) -> bool:
+    return not _MARRY_WITH_AFTER_RE.match(sent[m.end():])
+
+
+def _guard_because_so(m: re.Match, sent: str) -> bool:
+    lead = sent[m.start():m.start() + 8].lower()
+    if lead.startswith("since"):
+        if _EVER_SINCE_BEFORE_RE.search(sent[:m.start()]):
+            return False
+        after_since = sent[m.start() + 5:]
+        if _TIME_SINCE_AFTER_RE.match(after_since):
+            return False
+    before_so = sent[:m.end() - 2]
+    after_so = sent[m.end():]
+    if _SO_BEFORE_NONCONJ_RE.search(before_so):
+        return False
+    if _SO_DEGREE_AFTER_RE.match(after_so):
+        return False
+    if "," not in sent[m.start():m.end()] and not _SO_CLAUSE_START_RE.match(after_so):
+        return False
+    return True
+
+
+def _guard_although_but(m: re.Match, sent: str) -> bool:
+    before_but = sent[:m.end() - 3]
+    if _BUT_NONCONJ_BEFORE_RE.search(before_but):
+        return False
+    return True
+
+
+def _guard_contact_with(m: re.Match, sent: str) -> bool:
+    return not _CONTACT_NOUN_BEFORE_RE.search(sent[:m.start()])
+
+
+def _guard_go_home(m: re.Match, sent: str) -> bool:
+    return not _HOME_MOD_AFTER_RE.match(sent[m.end():])
+
+
+def _guard_play_device(m: re.Match, sent: str) -> bool:
+    return not _PLAY_DEVICE_AFTER_RE.match(sent[m.end():])
+
+
+_CHINGLISH_RULES: tuple[_ChinglishRule, ...] = (
+    _ChinglishRule(
+        "very_verb",
+        re.compile(r"\bvery\s+(?:like|love|enjoy|appreciate|hope|want|miss|agree|dislike|hate|admire|regret|support|recommend)\b", re.I),
+        "very + 动词",
+        "really / greatly + 动词",
+        "英文中 very 不能直接修饰动词，改用 really 或 greatly。",
+        category="grammar",
+        severity="high",
+        guard=_guard_very_verb,
+    ),
+    _ChinglishRule(
+        "there_have",
+        re.compile(r"\bthere\s+(?:have|has|had|will\s+have)\b", re.I),
+        "there have/has",
+        "there is / there are",
+        "表达「某处有……」用存在句 there be，不用 there have。",
+        category="grammar",
+        severity="high",
+        guard=_guard_there_have,
+    ),
+    _ChinglishRule(
+        "double_conj_because_so",
+        re.compile(r"\b(?:because|since)\b[^.!?;]{2,90}\bso\b", re.I),
+        "because ... so ...",
+        "去掉 so（只保留一个连接词）",
+        "英文中 because / since 与 so 不能在同一句中成对出现。",
+        category="grammar",
+        severity="high",
+        guard=_guard_because_so,
+    ),
+    _ChinglishRule(
+        "double_conj_although_but",
+        re.compile(r"(?:^|[,;]\s*|\b)\b(?:although|though)\b[^.!?;]{2,90}\bbut\b", re.I),
+        "although ... but ...",
+        "去掉 but（只保留一个连接词）",
+        "英文中 although / though 与 but 不能在同一句中成对出现。",
+        category="grammar",
+        severity="high",
+        guard=_guard_although_but,
+    ),
+    _ChinglishRule(
+        "suggest_hope_sb_to",
+        re.compile(r"\b(?:suggest(?:s|ed|ing)?|hope(?:s|d|ing)?)\s+(?:me|him|her|us|them|you)\s+to\s+[a-z]+\b", re.I),
+        "suggest/hope sb to do",
+        "suggest/hope (that) sb (should) do / advise sb to do",
+        "suggest 与 hope 不能接「sb to do」复合宾语，需改用 that 从句或 advise/encourage sb to do。",
+        category="grammar",
+        severity="high",
+    ),
+    _ChinglishRule(
+        "be_belong_to",
+        re.compile(r"\b(?:am|is|are|was|were)\s+belong(?:s|ing)?\s+to\b", re.I),
+        "be belong to",
+        "belong to",
+        "belong to 为不及物动词短语，不与 be 动词连用或用被动语态。",
+        category="grammar",
+        severity="high",
+    ),
+    _ChinglishRule(
+        "uncountable_plural",
+        re.compile(r"\b(?:advices|informations|equipments|furnitures|homeworks|knowledges|luggages|baggages|softwares|hardwares)\b", re.I),
+        "不可数名词复数形式",
+        "去掉 -s（可加 a piece of / some）",
+        "advice / information / equipment / homework / knowledge 等为不可数名词，不能加 -s。",
+        category="grammar",
+        severity="high",
+    ),
+    _ChinglishRule(
+        "double_comparative",
+        re.compile(r"\b(?:more\s+(?:better|worse|easier|faster|cheaper|bigger|smaller|stronger|weaker|happier|simpler|higher|lower|hotter|colder)|most\s+(?:best|worst|biggest|easiest|fastest))\b", re.I),
+        "more/most + 比较级/最高级",
+        "去掉 more/most（或用 much better）",
+        "已有比较级或最高级后缀/词形时，不能再叠加 more 或 most。",
+        category="grammar",
+        severity="high",
+    ),
+    _ChinglishRule(
+        "open_appliance",
+        re.compile(r"\bopen(?:s|ed|ing)?\s+the\s+(?:light|lights|lamp|tv|television|computer|ac|air\s+conditioner|fan|heater|radio|power|switch)\b", re.I),
+        "open the light/appliance",
+        "turn on / switch on the light/appliance",
+        "开启电器和灯用 turn on / switch on，不用 open。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "close_appliance",
+        re.compile(r"\bclose(?:s|ed|ing)?\s+the\s+(?:light|lights|lamp|tv|television|computer|ac|air\s+conditioner|fan|heater|radio|power|switch)\b", re.I),
+        "close the light/appliance",
+        "turn off / switch off the light/appliance",
+        "关闭电器和灯用 turn off / switch off，不用 close。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "heavy_weather",
+        re.compile(r"\b(?:big|large)\s+(?:rain|snow|wind|fog|storm)\b", re.I),
+        "big/large + 天气词",
+        "heavy rain/snow/fog 或 strong wind",
+        "英文中形容雨雪雾大用 heavy，风大用 strong，不用 big/large。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "learn_knowledge",
+        re.compile(r"\b(?:learn|learns|learned|learning|study|studying|absorb|absorbing)\s+(?:more\s+|much\s+|a\s+lot\s+of\s+)?knowledge\b", re.I),
+        "learn knowledge",
+        "learn more about / gain insight / pick up skills",
+        "knowledge 一般不与 learn 直接搭配，可改用 learn about... 或 gain insight。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "according_to_opinion",
+        re.compile(r"\baccording\s+to\s+(?:my|his|her|our|their|your)\s+(?:own\s+)?(?:opinion|view|mind|perspective)\b", re.I),
+        "according to my/his opinion",
+        "in my view / from my perspective / in my opinion",
+        "表达个人看法不说 according to one's opinion，改用 in one's opinion 或 in my view。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "redundant_prep_verb",
+        re.compile(r"\b(?:(?:discuss|discusses|discussed|discussing|mention|mentions|mentioned|mentioning)\s+about|(?:emphasize|emphasizes|emphasized|emphasizing|stress|stresses|stressed|stressing)\s+on)\b", re.I),
+        "discuss about / emphasize on",
+        "直接接宾语（去掉 about / on）",
+        "discuss、mention、emphasize、stress 作动词时直接接宾语，不加多余介词。",
+        category="redundancy",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "marry_with",
+        re.compile(r"\bmarr(?:y|ies|ied|ying)\s+with\b", re.I),
+        "marry with",
+        "marry sb / be married to sb",
+        "marry 直接接人，或用 get/be married to sb。",
+        category="collocation",
+        severity="medium",
+        guard=_guard_marry_with,
+    ),
+    _ChinglishRule(
+        "contact_with_verb",
+        re.compile(r"\bcontact(?:s|ed|ing)?\s+with\b", re.I),
+        "contact with sb (动词)",
+        "contact sb / get in touch with sb",
+        "contact 作及物动词时直接接联系对象，不加 with。",
+        category="collocation",
+        severity="medium",
+        guard=_guard_contact_with,
+    ),
+    _ChinglishRule(
+        "redundant_adv",
+        re.compile(r"\b(?:return(?:s|ed|ing)?\s+back|repeat(?:s|ed|ing)?\s+again|revert(?:s|ed|ing)?\s+back|repl(?:y|ies|ied)\s+back)\b", re.I),
+        "return back / repeat again",
+        "return / repeat / reply（去掉冗余副词）",
+        "return、repeat、revert、reply 本身已含「回/再」意，不与 back 或 again 连用。",
+        category="redundancy",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "price_expensive",
+        re.compile(r"\bthe\s+(?:price|cost|fee|rent|tuition)\s+(?:is|was|seems|looks)\s+(?:too\s+|very\s+|so\s+|quite\s+)?(?:expensive|cheap)\b", re.I),
+        "the price is expensive/cheap",
+        "the price is high/low 或 the item is pricey/affordable",
+        "price/cost/fee 论高低（high/low），具体物品才论贵贱（expensive/cheap）。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "pay_attention_on",
+        re.compile(r"\bpay(?:s|ed|ing)?\s+(?:more\s+|much\s+|close\s+)?attention\s+on\b", re.I),
+        "pay attention on",
+        "pay attention to",
+        "固定搭配为 pay attention to，不用 on。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "go_to_home",
+        re.compile(r"\b(?:go|goes|went|going|come|comes|came|return|returns|returned|get|gets|got)\s+to\s+home\b", re.I),
+        "go/come/get to home",
+        "go home / come home / get home",
+        "home 作地点副词时前面不加介词 to。",
+        category="grammar",
+        severity="medium",
+        guard=_guard_go_home,
+    ),
+    _ChinglishRule(
+        "eat_medicine",
+        re.compile(r"\b(?:eat|eats|ate|eating)\s+(?:the\s+|some\s+|much\s+)?(?:medicine|medicines|pill|pills|tablet|tablets)\b", re.I),
+        "eat medicine/pills",
+        "take medicine / take the pills",
+        "英文中吃药用 take medicine，不用 eat。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "play_computer_phone",
+        re.compile(r"\bplay(?:s|ed|ing)?\s+(?:the\s+|my\s+|his\s+|her\s+)?(?:computer|phone|mobile\s+phone|cellphone)\b", re.I),
+        "play computer/phone",
+        "use the computer / be on one's phone / play video games",
+        "使用电脑/手机不用 play computer/phone，可说 use the computer 或 be on one's phone。",
+        category="collocation",
+        severity="medium",
+        guard=_guard_play_device,
+    ),
+    _ChinglishRule(
+        "see_book_tv",
+        re.compile(r"\b(?:see|sees|saw|seeing|look|looks|looked|looking)\s+(?:a\s+|the\s+|some\s+)?(?:book|books|newspaper|tv|television)\b", re.I),
+        "see/look a book/TV",
+        "read a book/newspaper / watch TV",
+        "看书/看报用 read，看电视用 watch TV，不用 see 或 look。",
+        category="collocation",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "such_as_etc",
+        re.compile(r"\bsuch\s+as\b[^.!?;]{2,80}\b(?:etc\.?|and\s+so\s+on)\b", re.I),
+        "such as ... etc.",
+        "去掉 etc.（such as 本身已表示举例未尽）",
+        "such as 与 etc. / and so on 语义重复，保留其一即可。",
+        category="redundancy",
+        severity="medium",
+    ),
+    _ChinglishRule(
+        "cliche_opener",
+        re.compile(r"\b(?:with\s+the\s+(?:rapid\s+)?development\s+of\s+(?:science\s+and\s+technology|society|the\s+economy|modern\s+technology)|every\s+coin\s+has\s+two\s+sides)\b", re.I),
+        "翻译腔套话开头",
+        "直接切入具体场景或观点（如 As technology evolves... / While this brings benefits...）",
+        "属于常见中文写作套话直译，建议用具体语境与自然动词切入。",
+        category="cliche",
+        severity="low",
+    ),
+)
+
+_SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
+_SEVERITY_PENALTY = {"high": 3.5, "medium": 2.5, "low": 1.2}
 
 _COHESION_MARKERS = (
     "however", "therefore", "moreover", "furthermore", "meanwhile", "consequently",
@@ -124,9 +459,10 @@ def grade_dictation_sentence(target: str, response: str) -> dict:
     extra_count = sum(1 for d in diff if d["status"] == "extra")
     raw_ratio = matched / max(1, len(tgt_tokens) + max(0, extra_count - 1) * 0.35)
     score = round(max(0.0, min(100.0, raw_ratio * 100.0)), 1)
+    pass_line, _ = get_grade_thresholds("english")
     return {
         "score": score,
-        "passed": score >= PASS_LINE,
+        "passed": score >= pass_line,
         "word_diff": diff,
         "matched": matched,
         "total": len(tgt_tokens),
@@ -221,12 +557,7 @@ def grade_english_drill_session(session: dict, answers: dict) -> dict:
     if choice_scores and sense_avg < 60.0:
         hard_gates.append("语感选择题正确率低于 60%")
 
-    if hard_gates or total_score < PASS_LINE:
-        grade = "fail"
-    elif total_score >= EXCELLENCE_LINE:
-        grade = "excellent"
-    else:
-        grade = "pass"
+    grade = classify_grade(total_score, hard_gates, course="english")
 
     highlights: list[str] = []
     weaknesses: list[str] = []
@@ -322,20 +653,36 @@ def check_english_hard_anchors(
     }
 
 
+def _split_sentences(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"[.!?;；。\n]+", str(text or "")) if s.strip()]
+
+
 def detect_chinglish(text: str) -> list[dict]:
-    notes: list[dict] = []
-    seen: set[str] = set()
-    body = str(text or "")
-    for pat, before_lbl, after_lbl, reason in _CHINGLISH_PATTERNS:
-        m = pat.search(body)
-        if m and before_lbl not in seen:
-            seen.add(before_lbl)
-            notes.append({
-                "before": m.group(0),
-                "after": after_lbl,
-                "reason": reason,
-            })
-    return notes[:5]
+    """按句子切分并结合上下文守卫检测中式英语，减少误报并覆盖常见搭配与语法偏误。"""
+    hits: list[tuple[int, dict]] = []
+    seen_rules: set[str] = set()
+    for sent in _split_sentences(text):
+        for rule in _CHINGLISH_RULES:
+            if rule.rule_id in seen_rules:
+                continue
+            for m in rule.pattern.finditer(sent):
+                if rule.guard is not None and not rule.guard(m, sent):
+                    continue
+                seen_rules.add(rule.rule_id)
+                hits.append((
+                    _SEVERITY_RANK.get(rule.severity, 1),
+                    {
+                        "rule_id": rule.rule_id,
+                        "before": m.group(0),
+                        "after": rule.after,
+                        "reason": rule.reason,
+                        "category": rule.category,
+                        "severity": rule.severity,
+                    },
+                ))
+                break
+    hits.sort(key=lambda item: item[0])
+    return [item[1] for item in hits[:5]]
 
 
 def grade_english_writing_local(
@@ -365,7 +712,7 @@ def grade_english_writing_local(
     # 1. 语法与拼写准确度 (0-25)
     sents = [s.strip() for s in re.split(r"[.!?]+", draft) if s.strip()]
     cap_ok = sum(1 for s in sents if s and s[0].isupper()) / max(1, len(sents))
-    double_conj = sum(1 for n in chinglish if "because" in n["before"].lower() or "although" in n["before"].lower())
+    double_conj = sum(1 for n in chinglish if str(n.get("rule_id") or "").startswith("double_conj_"))
     acc_score = 19.0 + (3.0 if cap_ok >= 0.8 and len(sents) >= 2 else 0.0) - min(8.0, double_conj * 4.0)
     if word_count < min_words:
         acc_score = min(acc_score, 15.0)
@@ -373,7 +720,8 @@ def grade_english_writing_local(
 
     # 2. 地道度与去翻译腔 (0-25)
     expr_hits = sum(1 for e in target_expressions if e in lower)
-    nat_score = 18.5 + min(5.0, expr_hits * 2.2) - min(10.0, len(chinglish) * 3.5)
+    chinglish_penalty = sum(_SEVERITY_PENALTY.get(str(n.get("severity") or "medium"), 2.5) for n in chinglish)
+    nat_score = 18.5 + min(5.0, expr_hits * 2.2) - min(10.0, chinglish_penalty)
     nat_score = round(max(4.0, min(25.0, nat_score)), 1)
 
     # 3. 用词精准与语域 (0-25)
@@ -400,12 +748,7 @@ def grade_english_writing_local(
     total_score = round(min(100.0, sum(breakdown.values())), 1)
     hard_gates = list(anchors["hard_gate_failed"])
 
-    if hard_gates or total_score < PASS_LINE:
-        grade = "fail"
-    elif total_score >= EXCELLENCE_LINE:
-        grade = "excellent"
-    else:
-        grade = "pass"
+    grade = classify_grade(total_score, hard_gates, course="english")
 
     highlights: list[str] = []
     weaknesses: list[str] = []
@@ -531,12 +874,7 @@ def grade_english_writing_with_ai(
     total_score = round(min(100.0, sum(breakdown.values())), 1)
     # 本地硬门槛一票否决
     hard_gates = list(local["hard_gate_failed"])
-    if hard_gates or total_score < PASS_LINE:
-        grade = "fail"
-    elif total_score >= EXCELLENCE_LINE:
-        grade = "excellent"
-    else:
-        grade = "pass"
+    grade = classify_grade(total_score, hard_gates, course="english")
 
     ai_notes = []
     for n in (obj.get("chinglish_notes") or [])[:5]:
@@ -548,6 +886,20 @@ def grade_english_writing_with_ai(
             })
     if not ai_notes:
         ai_notes = local["chinglish_notes"]
+    else:
+        existing_before = {item["before"].lower() for item in ai_notes}
+        for loc_note in local["chinglish_notes"]:
+            if len(ai_notes) >= 5:
+                break
+            if loc_note.get("severity") == "high":
+                b_low = str(loc_note.get("before") or "").lower()
+                if b_low and not any(b_low in ex or ex in b_low for ex in existing_before):
+                    ai_notes.append({
+                        "before": str(loc_note.get("before") or "")[:200],
+                        "after": str(loc_note.get("after") or "")[:200],
+                        "reason": str(loc_note.get("reason") or "")[:180],
+                    })
+                    existing_before.add(b_low)
 
     highlights = [str(h)[:120] for h in (obj.get("highlights") or local["highlights"]) if str(h).strip()][:3]
     weaknesses = [str(w)[:120] for w in (obj.get("weaknesses") or local["weaknesses"]) if str(w).strip()][:3]

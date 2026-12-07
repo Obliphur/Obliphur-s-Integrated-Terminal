@@ -4,15 +4,19 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass, field
 import json
 import os
 import re
 import threading
+from typing import Any, Callable
 import uuid
 from datetime import datetime
 
 from .english_grader import ENG_RUBRIC_DIMS, build_english_ephemeral_context
+from .grading import classify_grade
 from .literature_grader import LIT_RUBRIC_DIMS, build_literature_ephemeral_context
+from .storage import atomic_write_json, read_json
 
 
 STAGE0_UNIT_ORDER = ("0.1", "0.2", "0.3", "0.4")
@@ -104,6 +108,195 @@ def _default_english_course() -> dict:
     }
 
 
+def _default_track_course(tracks: tuple[str, ...]) -> dict:
+    return {
+        "stage": 0,
+        "tracks": {t: _default_track_state() for t in (tracks or ("default",))},
+        "weak_items": [],
+        "sessions": [],
+        "reports": [],
+    }
+
+
+@dataclass(frozen=True)
+class CourseSessionSpec:
+    """学科课次记录与日报汇总策略契约，新增学科只需注册 Spec 无需改动 record_session 分支。"""
+
+    course_id: str
+    valid_tracks: tuple[str, ...] = ()
+    default_track: str = ""
+    strict_track: bool = True
+    meta_sanitizer: Callable[[dict, float], dict] | None = None
+    after_record: Callable[[dict, dict, str], None] | None = None
+    rubric_dims: tuple[str, ...] = ()
+    track_labels: dict[str, str] = field(default_factory=dict)
+    summary_formatter: Callable[[dict], str] | None = None
+    ephemeral_context_builder: Callable[[dict], str] | None = None
+
+
+def _sanitize_literature_meta(meta: dict, score_val: float) -> dict:
+    return {
+        "book_id": str(meta.get("book_id") or ""),
+        "book_title": str(meta.get("book_title") or "")[:80],
+        "book_author": str(meta.get("book_author") or "")[:60],
+        "genre": str(meta.get("genre") or "free"),
+        "chapter": str(meta.get("chapter") or "")[:80],
+        "excerpt": str(meta.get("excerpt") or "")[:6000],
+        "quotes": [str(q)[:400] for q in (meta.get("quotes") or [])[:5] if str(q).strip()],
+        "review": str(meta.get("review") or "")[:2000],
+        "evaluator": str(meta.get("evaluator") or "local"),
+        "feedback": str(meta.get("feedback") or "")[:1000],
+        "revision_count": max(0, int(meta.get("revision_count") or 0)),
+        "initial_score": float(meta["initial_score"]) if meta.get("initial_score") is not None else score_val,
+        "score_delta": round(float(meta.get("score_delta") or 0.0), 1),
+    }
+
+
+def _after_literature_record(cobj: dict, session: dict, now_iso: str) -> None:
+    meta = session.get("meta")
+    if not isinstance(meta, dict) or not meta.get("book_id"):
+        return
+    for b in cobj.get("bookshelf") or []:
+        if b.get("id") == meta.get("book_id"):
+            b["sessions_count"] = int(b.get("sessions_count") or 0) + 1
+            if meta.get("chapter"):
+                b["current_chapter"] = str(meta.get("chapter") or "")[:80]
+            b["updated_at"] = now_iso
+            break
+
+
+def _format_literature_summary(session: dict) -> str:
+    meta = session.get("meta") or {}
+    bname = f"《{meta['book_title']}》" if meta.get("book_title") else "自选书目"
+    g_label = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(
+        session.get("grade"), session.get("grade")
+    )
+    return f"{bname}({session.get('unit')}): {session.get('score')}分[{g_label}]"
+
+
+def _sanitize_english_meta(meta: dict, score_val: float) -> dict:
+    notes_raw = meta.get("chinglish_notes") or []
+    clean_notes = [
+        {
+            "before": str(n.get("before") or "")[:200],
+            "after": str(n.get("after") or "")[:200],
+            "reason": str(n.get("reason") or "")[:180],
+        }
+        for n in notes_raw[:5]
+        if isinstance(n, dict)
+    ]
+    return {
+        "task_id": str(meta.get("task_id") or "")[:40],
+        "task_title": str(meta.get("task_title") or "")[:100],
+        "source_excerpt": str(meta.get("source_excerpt") or "")[:1500],
+        "prompt_en": str(meta.get("prompt_en") or "")[:500],
+        "draft": str(meta.get("draft") or "")[:4000],
+        "chinglish_notes": clean_notes,
+        "evaluator": str(meta.get("evaluator") or "local"),
+        "feedback": str(meta.get("feedback") or "")[:1000],
+        "revision_count": max(0, int(meta.get("revision_count") or 0)),
+        "initial_score": float(meta["initial_score"]) if meta.get("initial_score") is not None else score_val,
+        "score_delta": round(float(meta.get("score_delta") or 0.0), 1),
+    }
+
+
+def _sanitize_generic_meta(meta: dict, score_val: float) -> dict:
+    out: dict[str, Any] = {}
+    for k, v in list(meta.items())[:30]:
+        key = str(k or "").strip()[:60]
+        if not key:
+            continue
+        out[key] = copy.deepcopy(v)
+    return out
+
+
+_COURSE_SESSION_SPECS: dict[str, CourseSessionSpec] = {}
+
+
+def register_course_session_spec(spec: CourseSessionSpec, *, overwrite: bool = False) -> CourseSessionSpec:
+    """注册学科的课次与日报策略；已存在且 overwrite=False 时抛出异常。"""
+    cid = str(spec.course_id or "").strip()
+    if not cid:
+        raise ValueError("course_id 不能为空")
+    if cid in _COURSE_SESSION_SPECS and not overwrite:
+        raise ValueError(f"课程课次策略已存在：{cid}")
+    _COURSE_SESSION_SPECS[cid] = spec
+    return spec
+
+
+def get_course_session_spec(course_id: str) -> CourseSessionSpec | None:
+    return _COURSE_SESSION_SPECS.get(str(course_id or "").strip())
+
+
+register_course_session_spec(
+    CourseSessionSpec(
+        course_id="music",
+        valid_tracks=("theory", "performance"),
+        default_track="theory",
+        strict_track=True,
+        track_labels={"theory": "乐理与练耳", "performance": "演奏与视奏"},
+    ),
+    overwrite=True,
+)
+register_course_session_spec(
+    CourseSessionSpec(
+        course_id="literature",
+        valid_tracks=("reading",),
+        default_track="reading",
+        strict_track=False,
+        meta_sanitizer=_sanitize_literature_meta,
+        after_record=_after_literature_record,
+        rubric_dims=LIT_RUBRIC_DIMS,
+        track_labels={"reading": "文学细读"},
+        summary_formatter=_format_literature_summary,
+        ephemeral_context_builder=build_literature_ephemeral_context,
+    ),
+    overwrite=True,
+)
+register_course_session_spec(
+    CourseSessionSpec(
+        course_id="english",
+        valid_tracks=("drill", "writing"),
+        default_track="drill",
+        strict_track=True,
+        meta_sanitizer=_sanitize_english_meta,
+        rubric_dims=ENG_RUBRIC_DIMS,
+        track_labels={"drill": "语感与听写", "writing": "真实语境写作"},
+        ephemeral_context_builder=build_english_ephemeral_context,
+    ),
+    overwrite=True,
+)
+
+
+def _resolve_track(cid: str, track: str, spec: CourseSessionSpec | None) -> str:
+    """统一校验并归一化课程轨道名称。"""
+    raw_track = str(track or "").strip()
+    if spec is not None:
+        if spec.strict_track:
+            if spec.valid_tracks and raw_track not in spec.valid_tracks:
+                if cid == "english":
+                    raise ValueError(f"Unknown English track: {track}")
+                raise ValueError(f"Unknown track: {track}")
+            return raw_track or spec.default_track
+        if spec.valid_tracks and raw_track not in spec.valid_tracks:
+            return spec.default_track or spec.valid_tracks[0]
+        return raw_track or spec.default_track or (spec.valid_tracks[0] if spec.valid_tracks else "default")
+
+    try:
+        from .course_registry import get_course_registry
+
+        desc = get_course_registry().get(cid)
+        if desc and desc.supports_tracks:
+            if raw_track in desc.supports_tracks:
+                return raw_track
+            raise ValueError(f"Unknown track: {track}")
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    return raw_track or "default"
+
+
 def _default_state() -> dict:
     return {
         "version": 1,
@@ -161,13 +354,7 @@ class CourseStore:
         self._state = self._load()
 
     def _load(self) -> dict:
-        if not os.path.isfile(self.path):
-            return _default_state()
-        try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except Exception:
-            return _default_state()
+        raw = read_json(self.path)
         if not isinstance(raw, dict):
             return _default_state()
         return self._normalize(raw)
@@ -277,11 +464,54 @@ class CourseStore:
         return state
 
     def _save(self):
-        os.makedirs(self.course_dir, exist_ok=True)
-        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self._state, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, self._state)
+
+    def ensure_subject_state(
+        self,
+        course_id: str,
+        default_factory,
+        *,
+        normalizer=None,
+        legacy_filename: str = "",
+    ) -> dict:
+        """获取或初始化扩展学科状态；若存在旧版独立 JSON 文件则自动迁移至 course_state.json。"""
+        cid = str(course_id or "").strip()
+        if not cid:
+            raise ValueError("course_id 不能为空")
+        with self._lock:
+            courses = self._state.setdefault("courses", {})
+            existing = courses.get(cid)
+            if isinstance(existing, dict):
+                norm = normalizer(existing) if normalizer is not None else existing
+                if isinstance(norm, dict):
+                    existing.clear()
+                    existing.update(norm)
+                return existing
+
+            migrated_raw = None
+            if legacy_filename:
+                legacy_path = os.path.join(self.course_dir, legacy_filename)
+                migrated_raw = read_json(legacy_path)
+
+            raw_init = migrated_raw if isinstance(migrated_raw, dict) else default_factory()
+            norm = normalizer(raw_init) if normalizer is not None else copy.deepcopy(raw_init)
+            if not isinstance(norm, dict):
+                norm = default_factory()
+            courses[cid] = norm
+            if isinstance(migrated_raw, dict):
+                self._save()
+            return courses[cid]
+
+    def save_subject_state(self, course_id: str, state: dict) -> None:
+        """持久化扩展学科状态到统一的 course_state.json。"""
+        cid = str(course_id or "").strip()
+        if not cid:
+            return
+        with self._lock:
+            courses = self._state.setdefault("courses", {})
+            if courses.get(cid) is not state:
+                courses[cid] = state
+            self._save()
 
     def _music(self) -> dict:
         return self._state["courses"]["music"]
@@ -294,10 +524,23 @@ class CourseStore:
 
     def _course(self, course: str = "music") -> dict:
         cid = _norm_course(course)
-        if cid == "literature":
-            return self._lit()
-        if cid == "english":
-            return self._eng()
+        courses = self._state.setdefault("courses", {})
+        if cid in courses and isinstance(courses[cid], dict):
+            return courses[cid]
+        spec = get_course_session_spec(cid)
+        tracks: tuple[str, ...] = spec.valid_tracks if spec and spec.valid_tracks else ()
+        if not tracks:
+            try:
+                from .course_registry import get_course_registry
+
+                desc = get_course_registry().get(cid)
+                if desc and desc.supports_tracks:
+                    tracks = tuple(desc.supports_tracks)
+            except Exception:
+                pass
+        if tracks or spec is not None:
+            courses[cid] = _default_track_course(tracks)
+            return courses[cid]
         return self._music()
 
     def set_active_course(self, course_id: str) -> str:
@@ -636,14 +879,8 @@ class CourseStore:
         meta: dict | None = None,
     ) -> dict:
         cid = _norm_course(course)
-        if cid == "music":
-            if track not in ("theory", "performance"):
-                raise ValueError(f"Unknown track: {track}")
-        elif cid == "english":
-            if track not in ("drill", "writing"):
-                raise ValueError(f"Unknown English track: {track}")
-        else:
-            track = "reading"
+        spec = get_course_session_spec(cid)
+        track = _resolve_track(cid, track, spec)
         if grade not in GRADE_RANK:
             grade = "fail"
         score_val = round(max(0.0, min(100.0, float(score))), 1)
@@ -669,50 +906,14 @@ class CourseStore:
             "weaknesses": wk,
             "duration_sec": max(0, int(duration_sec or 0)),
         }
-        if cid == "literature" and isinstance(meta, dict):
-            session["meta"] = {
-                "book_id": str(meta.get("book_id") or ""),
-                "book_title": str(meta.get("book_title") or "")[:80],
-                "book_author": str(meta.get("book_author") or "")[:60],
-                "genre": str(meta.get("genre") or "free"),
-                "chapter": str(meta.get("chapter") or "")[:80],
-                "excerpt": str(meta.get("excerpt") or "")[:6000],
-                "quotes": [str(q)[:400] for q in (meta.get("quotes") or [])[:5] if str(q).strip()],
-                "review": str(meta.get("review") or "")[:2000],
-                "evaluator": str(meta.get("evaluator") or "local"),
-                "feedback": str(meta.get("feedback") or "")[:1000],
-                "revision_count": max(0, int(meta.get("revision_count") or 0)),
-                "initial_score": float(meta["initial_score"]) if meta.get("initial_score") is not None else score_val,
-                "score_delta": round(float(meta.get("score_delta") or 0.0), 1),
-            }
-        elif cid == "english" and isinstance(meta, dict):
-            notes_raw = meta.get("chinglish_notes") or []
-            clean_notes = [
-                {
-                    "before": str(n.get("before") or "")[:200],
-                    "after": str(n.get("after") or "")[:200],
-                    "reason": str(n.get("reason") or "")[:180],
-                }
-                for n in notes_raw[:5]
-                if isinstance(n, dict)
-            ]
-            session["meta"] = {
-                "task_id": str(meta.get("task_id") or "")[:40],
-                "task_title": str(meta.get("task_title") or "")[:100],
-                "source_excerpt": str(meta.get("source_excerpt") or "")[:1500],
-                "prompt_en": str(meta.get("prompt_en") or "")[:500],
-                "draft": str(meta.get("draft") or "")[:4000],
-                "chinglish_notes": clean_notes,
-                "evaluator": str(meta.get("evaluator") or "local"),
-                "feedback": str(meta.get("feedback") or "")[:1000],
-                "revision_count": max(0, int(meta.get("revision_count") or 0)),
-                "initial_score": float(meta["initial_score"]) if meta.get("initial_score") is not None else score_val,
-                "score_delta": round(float(meta.get("score_delta") or 0.0), 1),
-            }
+        if isinstance(meta, dict):
+            sanitizer = spec.meta_sanitizer if spec and spec.meta_sanitizer else _sanitize_generic_meta
+            session["meta"] = sanitizer(meta, score_val)
 
         with self._lock:
             cobj = self._course(cid)
-            tstate = cobj["tracks"][track]
+            tracks_map = cobj.setdefault("tracks", {})
+            tstate = tracks_map.setdefault(track, _default_track_state())
             tstate["last_practiced_at"] = now_iso
 
             if mode == "fun":
@@ -732,9 +933,9 @@ class CourseStore:
                         next_stage = exam_stage + 1
                         cobj["stage"] = max(int(cobj.get("stage") or 0), next_stage)
                         first_next = f"{next_stage}.1"
-                        for tn in cobj["tracks"]:
-                            if first_next not in cobj["tracks"][tn]["unlocked_units"]:
-                                cobj["tracks"][tn]["unlocked_units"].append(first_next)
+                        for tn in tracks_map:
+                            if first_next not in tracks_map[tn]["unlocked_units"]:
+                                tracks_map[tn]["unlocked_units"].append(first_next)
             else:
                 prev = tstate["unit_best_scores"].get(unit)
                 if not prev or score_val >= float(prev.get("score", -1)):
@@ -748,14 +949,8 @@ class CourseStore:
                     if nxt and nxt not in tstate["unlocked_units"]:
                         tstate["unlocked_units"].append(nxt)
 
-            if cid == "literature" and isinstance(meta, dict) and meta.get("book_id"):
-                for b in cobj.get("bookshelf") or []:
-                    if b.get("id") == meta.get("book_id"):
-                        b["sessions_count"] = int(b.get("sessions_count") or 0) + 1
-                        if meta.get("chapter"):
-                            b["current_chapter"] = str(meta.get("chapter") or "")[:80]
-                        b["updated_at"] = now_iso
-                        break
+            if spec and spec.after_record:
+                spec.after_record(cobj, session, now_iso)
 
             for sk in (skills or []):
                 sk_id = str(sk)
@@ -769,9 +964,10 @@ class CourseStore:
                     "last_ts": now_iso,
                 }
 
-            cobj["sessions"].append(session)
-            if len(cobj["sessions"]) > MAX_SESSIONS:
-                cobj["sessions"] = cobj["sessions"][-MAX_SESSIONS:]
+            sessions_list = cobj.setdefault("sessions", [])
+            sessions_list.append(session)
+            if len(sessions_list) > MAX_SESSIONS:
+                cobj["sessions"] = sessions_list[-MAX_SESSIONS:]
             self._save()
         return copy.deepcopy(session)
 
@@ -848,8 +1044,9 @@ class CourseStore:
     def build_daily_report(self, day: str | None = None, course: str = "music") -> dict | None:
         date_str = _today_str(day)
         cid = _norm_course(course)
+        spec = get_course_session_spec(cid)
         with self._lock:
-            sessions = [s for s in self._course(cid)["sessions"] if s.get("date") == date_str]
+            sessions = [s for s in self._course(cid).get("sessions", []) if s.get("date") == date_str]
             if not sessions:
                 return None
             formal = [s for s in sessions if s.get("mode") != "fun"]
@@ -868,92 +1065,32 @@ class CourseStore:
             weaknesses = list(dict.fromkeys(weaknesses))
             if not formal:
                 overall_grade = "pass"
-            elif gates or avg_score < 75:
-                overall_grade = "fail"
-            elif avg_score >= 90 and all(s.get("grade") == "excellent" for s in formal):
-                overall_grade = "excellent"
             else:
-                overall_grade = "pass"
+                overall_grade = classify_grade(
+                    avg_score,
+                    gates,
+                    course=cid,
+                    excellent_extra=all(s.get("grade") == "excellent" for s in formal),
+                )
             top_weakness = weaknesses[0] if weaknesses else "暂无明显短板"
 
-            if cid == "literature":
-                parts = []
-                bd_avg: dict[str, float] = {}
-                for d in LIT_RUBRIC_DIMS:
-                    vals = [float((s.get("breakdown") or {}).get(d, 0)) for s in eval_set if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]]
-                    if vals:
-                        bd_avg[d] = round(sum(vals) / len(vals), 1)
-                for s in sessions:
-                    meta = s.get("meta") or {}
-                    bname = f"《{meta['book_title']}》" if meta.get("book_title") else "自选书目"
-                    g_label = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(s.get("grade"), s.get("grade"))
-                    parts.append(f"{bname}({s.get('unit')}): {s.get('score')}分[{g_label}]")
-                rep = {
-                    "id": f"rep_{uuid.uuid4().hex[:10]}",
-                    "date": date_str,
-                    "ts": _now_iso(),
-                    "course": "literature",
-                    "session_ids": [s["id"] for s in sessions],
-                    "sessions": copy.deepcopy(sessions),
-                    "overall_score": avg_score,
-                    "overall_grade": overall_grade,
-                    "breakdown": bd_avg,
-                    "hard_gate_failed": gates,
-                    "highlights": highlights,
-                    "top_weakness": top_weakness,
-                    "summary_text": "；".join(parts),
-                    "persona": "",
-                    "inspection_reply": "",
-                    "inspection_at": "",
-                }
-                rep["ephemeral_context"] = build_literature_ephemeral_context(rep)
-                return rep
-
-            if cid == "english":
-                parts = []
-                bd_avg: dict[str, float] = {}
-                for d in ENG_RUBRIC_DIMS:
-                    vals = [float((s.get("breakdown") or {}).get(d, 0)) for s in eval_set if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]]
-                    if vals:
-                        bd_avg[d] = round(sum(vals) / len(vals), 1)
-                track_labels = {"drill": "语感与听写", "writing": "真实语境写作"}
-                for s in sessions:
-                    tl = track_labels.get(s.get("track"), s.get("track"))
-                    g_label = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(s.get("grade"), s.get("grade"))
-                    parts.append(f"{tl}({s.get('unit')}): {s.get('score')}分[{g_label}]")
-                rep = {
-                    "id": f"rep_{uuid.uuid4().hex[:10]}",
-                    "date": date_str,
-                    "ts": _now_iso(),
-                    "course": "english",
-                    "session_ids": [s["id"] for s in sessions],
-                    "sessions": copy.deepcopy(sessions),
-                    "overall_score": avg_score,
-                    "overall_grade": overall_grade,
-                    "breakdown": bd_avg,
-                    "hard_gate_failed": gates,
-                    "highlights": highlights,
-                    "top_weakness": top_weakness,
-                    "summary_text": "；".join(parts),
-                    "persona": "",
-                    "inspection_reply": "",
-                    "inspection_at": "",
-                }
-                rep["ephemeral_context"] = build_english_ephemeral_context(rep)
-                return rep
-
-            track_labels = {"theory": "乐理与练耳", "performance": "演奏与视奏"}
-            parts = []
+            parts: list[str] = []
+            track_labels = spec.track_labels if spec else {}
             for s in sessions:
-                tl = track_labels.get(s.get("track"), s.get("track"))
-                g_label = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(s.get("grade"), s.get("grade"))
-                parts.append(f"{tl}({s.get('unit')}): {s.get('score')}分[{g_label}]")
-            summary = "；".join(parts)
-            return {
+                if spec and spec.summary_formatter:
+                    parts.append(spec.summary_formatter(s))
+                else:
+                    tl = track_labels.get(s.get("track"), s.get("track"))
+                    g_label = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(
+                        s.get("grade"), s.get("grade")
+                    )
+                    parts.append(f"{tl}({s.get('unit')}): {s.get('score')}分[{g_label}]")
+
+            rep: dict[str, Any] = {
                 "id": f"rep_{uuid.uuid4().hex[:10]}",
                 "date": date_str,
                 "ts": _now_iso(),
-                "course": "music",
+                "course": cid,
                 "session_ids": [s["id"] for s in sessions],
                 "sessions": copy.deepcopy(sessions),
                 "overall_score": avg_score,
@@ -961,11 +1098,25 @@ class CourseStore:
                 "hard_gate_failed": gates,
                 "highlights": highlights,
                 "top_weakness": top_weakness,
-                "summary_text": summary,
+                "summary_text": "；".join(parts),
                 "persona": "",
                 "inspection_reply": "",
                 "inspection_at": "",
             }
+            if spec and spec.rubric_dims:
+                bd_avg: dict[str, float] = {}
+                for d in spec.rubric_dims:
+                    vals = [
+                        float((s.get("breakdown") or {}).get(d, 0))
+                        for s in eval_set
+                        if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]
+                    ]
+                    if vals:
+                        bd_avg[d] = round(sum(vals) / len(vals), 1)
+                rep["breakdown"] = bd_avg
+            if spec and spec.ephemeral_context_builder:
+                rep["ephemeral_context"] = spec.ephemeral_context_builder(rep)
+            return rep
 
     def submit_daily_report(self, day: str | None = None, persona: str = "", course: str = "music") -> dict | None:
         cid = _norm_course(course)

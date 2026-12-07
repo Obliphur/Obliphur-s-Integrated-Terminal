@@ -17,7 +17,16 @@ from .course_registry import (
     get_course_registry,
     register_course,
 )
-from .course_store import ALL_UNIT_ORDER, CourseStore, STAGE0_UNIT_ORDER, get_course_store
+from .course_store import (
+    ALL_UNIT_ORDER,
+    CourseSessionSpec,
+    CourseStore,
+    STAGE0_UNIT_ORDER,
+    get_course_session_spec,
+    get_course_store,
+    register_course_session_spec,
+)
+from .storage import CourseSubjectStore
 from .gaokao_biology import GAOKAO_BIOLOGY_MODULES, GaokaoBiologyStore
 from .gaokao_chemistry import GAOKAO_CHEMISTRY_MODULES, GaokaoChemistryStore
 from .gaokao_english import GAOKAO_ENGLISH_MODULES, GaokaoEnglishStore
@@ -76,9 +85,15 @@ from .literature_stages import (
     get_lit_unit_meta,
     get_stage_exemplar,
 )
-from .music_grader import (
+from .grading import (
+    DEFAULT_EXCELLENCE_LINE,
+    DEFAULT_PASS_LINE,
     EXCELLENCE_LINE,
     PASS_LINE,
+    classify_grade,
+    get_grade_thresholds,
+)
+from .music_grader import (
     format_inspection_prompt,
     grade_melody_playback,
     grade_performance_take,
@@ -115,14 +130,22 @@ __all__ = [
     "ALL_UNIT_ORDER",
     "ALL_UNITS",
     "CourseStore",
+    "CourseSessionSpec",
+    "CourseSubjectStore",
+    "register_course_session_spec",
+    "get_course_session_spec",
     "MUSIC_STAGES",
     "STAGE0_UNIT_ORDER",
     "STAGE_EXAMS",
     "get_course_store",
     "get_stage_for_unit",
     "get_unit_meta",
+    "DEFAULT_PASS_LINE",
+    "DEFAULT_EXCELLENCE_LINE",
     "PASS_LINE",
     "EXCELLENCE_LINE",
+    "get_grade_thresholds",
+    "classify_grade",
     "format_inspection_prompt",
     "grade_theory_session",
     "grade_performance_take",

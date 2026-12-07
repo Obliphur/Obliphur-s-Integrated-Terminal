@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import statistics
 
-PASS_LINE = 75.0
-EXCELLENCE_LINE = 90.0
+from .grading import (
+    EXCELLENCE_LINE,
+    PASS_LINE,
+    classify_grade,
+    format_threshold_line,
+    get_grade_thresholds,
+)
 
 
 def _beats_per_measure(time_sig: str) -> float:
@@ -84,12 +89,7 @@ def grade_theory_session(results: list[dict], unit_id: str = "0.1") -> dict:
     if core_total > 0 and (core_wrong / core_total) > 0.25:
         hard_gates.append(f"核心音区识谱错误率 {round(core_wrong * 100 / core_total)}%（超过 25% 硬门槛）")
 
-    if hard_gates or total_score < PASS_LINE:
-        grade = "fail"
-    elif total_score >= EXCELLENCE_LINE:
-        grade = "excellent"
-    else:
-        grade = "pass"
+    grade = classify_grade(total_score, hard_gates, course="music")
 
     highlights: list[str] = []
     weaknesses: list[str] = []
@@ -153,9 +153,10 @@ def grade_rhythm_tap(expected_beats: list[float], tapped_ms: list[float], bpm: f
     avg_err = statistics.mean(diffs) if diffs else tol
     timing_bonus = max(0.0, 1.0 - avg_err / tol) * 25.0
     score = round(max(0.0, min(100.0, match_ratio * 75.0 + timing_bonus - count_penalty)), 1)
+    pass_line, _ = get_grade_thresholds("music")
     return {
         "score": score,
-        "passed": score >= PASS_LINE,
+        "passed": score >= pass_line,
         "offset_ms_avg": round(avg_err, 1),
     }
 
@@ -168,9 +169,10 @@ def grade_melody_playback(expected_midis: list[int], played_midis: list[int]) ->
     matched = sum(1 for a, b in zip(expected_midis, played_midis) if int(a) == int(b))
     extra_penalty = max(0, len(played_midis) - len(expected_midis)) * 10.0
     score = round(max(0.0, (matched / len(expected_midis)) * 100.0 - extra_penalty), 1)
+    pass_line, _ = get_grade_thresholds("music")
     return {
         "score": score,
-        "passed": score >= PASS_LINE and matched >= len(expected_midis) - 1,
+        "passed": score >= pass_line and matched >= len(expected_midis) - 1,
         "matched": matched,
         "total": len(expected_midis),
     }
@@ -361,15 +363,10 @@ def grade_performance_take(
         if speed_ratio < 0.75:
             hard_gates.append(f"演奏速度仅达目标速度 {round(speed_ratio * 100)}%（低于 75%）")
 
-    if hard_gates or total_score < PASS_LINE:
-        grade = "fail"
-    elif speed_ratio < 0.85:
+    pass_line, _ = get_grade_thresholds("music")
+    if not hard_gates and total_score >= pass_line and speed_ratio < 0.85:
         hard_gates.append(f"速度 {achieved_bpm} BPM 未达目标速度 85% 合格线")
-        grade = "fail"
-    elif total_score >= EXCELLENCE_LINE and speed_ratio >= 1.0:
-        grade = "excellent"
-    else:
-        grade = "pass"
+    grade = classify_grade(total_score, hard_gates, course="music", excellent_extra=(speed_ratio >= 1.0))
 
     highlights: list[str] = []
     weaknesses: list[str] = []
@@ -430,7 +427,7 @@ def format_inspection_prompt(report: dict) -> str:
     grade_cn = {"fail": "未达标", "pass": "合格", "excellent": "优秀"}.get(report.get("overall_grade"), "待定")
     lines = [
         f"[课程每日交卷 · 音乐素养] 日期：{report.get('date', '')}",
-        f"综合评分：{report.get('overall_score', 0)} 分（{grade_cn} | 合格线 75 / 优秀线 90）",
+        f"综合评分：{report.get('overall_score', 0)} 分（{grade_cn} | {format_threshold_line('music')}）",
         f"完成项目：{report.get('summary_text', '')}",
     ]
     gates = report.get("hard_gate_failed") or []

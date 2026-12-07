@@ -18,6 +18,7 @@ from .gaokao_rubric import (
     extract_json_object, format_axis_rubric, format_dedup_hint,
     module_targets, pick_next_basic_item, update_module_targets,
 )
+from .storage import CourseSubjectStore
 
 
 # 依据《普通高中数学课程标准（2017年版2020年修订）》及 2024–2026 新高考 19 题新结构教研趋势：
@@ -246,15 +247,11 @@ def _norm_math_answer(s: str) -> str:
     return re.sub(r"[\s，,。；;]", "", str(s or "").strip()).lower()
 
 
-class OEPMathStore:
+class OEPMathStore(CourseSubjectStore):
     """OIT 内置理科课程（高考数学 + 高考物理）持久化存储。"""
 
-    def __init__(self, data_dir: str):
-        self.data_dir = str(data_dir)
-        self.course_dir = os.path.join(self.data_dir, "course")
-        self.path = os.path.join(self.course_dir, "oep_math_state.json")
-        self._lock = threading.RLock()
-        self._state = self._load()
+    course_id = "oep"
+    legacy_filename = "oep_math_state.json"
 
     @staticmethod
     def _default_state() -> dict[str, Any]:
@@ -272,45 +269,32 @@ class OEPMathStore:
             "history": [],
         }
 
-    def _load(self) -> dict[str, Any]:
+    def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
         st = self._default_state()
-        if not os.path.isfile(self.path):
+        if not isinstance(raw, dict):
             return st
-        try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-            if isinstance(raw, dict):
-                st["enabled"] = bool(raw.get("enabled", False))
-                sel_map = raw.get("selected_modules")
-                if isinstance(sel_map, dict):
-                    for k, cfg in SUBJECT_CONFIG.items():
-                        v = str(sel_map.get(k) or cfg["default_module"])
-                        st["selected_modules"][k] = v if v in MODULE_MAP else cfg["default_module"]
-                elif raw.get("selected_module") in MODULE_MAP:
-                    st["selected_modules"]["oep"] = str(raw["selected_module"])
-                st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
-                st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
-                if isinstance(raw.get("module_targets"), dict):
-                    st["module_targets"] = copy.deepcopy(raw["module_targets"])
-                st["basic_mode"] = bool(raw.get("basic_mode", False))
-                if isinstance(raw.get("basic_coverage"), dict):
-                    st["basic_coverage"] = dict(raw.get("basic_coverage"))
-                if isinstance(raw.get("indexes"), dict):
-                    st["indexes"] = copy.deepcopy(raw["indexes"])
-                if isinstance(raw.get("exercises"), dict):
-                    st["exercises"] = copy.deepcopy(raw["exercises"])
-                if isinstance(raw.get("history"), list):
-                    st["history"] = copy.deepcopy(raw["history"][-200:])
-        except Exception:
-            pass
+        st["enabled"] = bool(raw.get("enabled", False))
+        sel_map = raw.get("selected_modules")
+        if isinstance(sel_map, dict):
+            for k, cfg in SUBJECT_CONFIG.items():
+                v = str(sel_map.get(k) or cfg["default_module"])
+                st["selected_modules"][k] = v if v in MODULE_MAP else cfg["default_module"]
+        elif raw.get("selected_module") in MODULE_MAP:
+            st["selected_modules"]["oep"] = str(raw["selected_module"])
+        st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
+        st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
+        if isinstance(raw.get("module_targets"), dict):
+            st["module_targets"] = copy.deepcopy(raw["module_targets"])
+        st["basic_mode"] = bool(raw.get("basic_mode", False))
+        if isinstance(raw.get("basic_coverage"), dict):
+            st["basic_coverage"] = dict(raw.get("basic_coverage"))
+        if isinstance(raw.get("indexes"), dict):
+            st["indexes"] = copy.deepcopy(raw["indexes"])
+        if isinstance(raw.get("exercises"), dict):
+            st["exercises"] = copy.deepcopy(raw["exercises"])
+        if isinstance(raw.get("history"), list):
+            st["history"] = copy.deepcopy(raw["history"][-200:])
         return st
-
-    def _save(self):
-        os.makedirs(self.course_dir, exist_ok=True)
-        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self._state, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
 
     def is_enabled(self) -> bool:
         with self._lock:
