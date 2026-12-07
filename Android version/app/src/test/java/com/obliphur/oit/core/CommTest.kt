@@ -1848,7 +1848,7 @@ class CommTest {
         val c = comm(dir, File(td, "pp"))
         assertEquals(listOf("Assistant.txt", "Charlotte.txt", "Claudia.txt", "Gemina.txt"), c.listPersonas())
         assertEquals("Claudia.txt", c.personaName())            // 第一次运行默认选中
-        assertTrue(c.readPersona("Claudia.txt").startsWith("你将扮演一位文静,冷淡"))
+        assertTrue(c.readPersona("Claudia.txt").startsWith("你将扮演一位文静、冷淡"))
         assertTrue(c.readPersona("Assistant.txt").startsWith("你是名为 Assistant 的 AI 助手"))
         assertTrue(c.readPersona("Gemina.txt").startsWith("你将扮演一位表面元气活泼"))
         assertTrue(c.readPersona("Charlotte.txt").startsWith("你将扮演一位博学稳重"))

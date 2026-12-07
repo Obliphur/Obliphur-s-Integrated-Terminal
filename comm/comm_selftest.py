@@ -363,7 +363,7 @@ def _selftest():
     assert "Assistant.txt" in list_personas(fresh_personas), "自带的人设也有 Assistant"
     assert "Gemina.txt" in list_personas(fresh_personas), "自带的人设也有 Gemina"
     assert "Charlotte.txt" in list_personas(fresh_personas), "自带的人设也有 Charlotte"
-    assert read_persona(fresh_personas, "Claudia.txt").startswith("你将扮演一位文静,冷淡")
+    assert read_persona(fresh_personas, "Claudia.txt").startswith("你将扮演一位文静、冷淡")
     assert read_persona(fresh_personas, "Assistant.txt").startswith("你是名为 Assistant 的 AI 助手")
     assert read_persona(fresh_personas, "Gemina.txt").startswith("你将扮演一位表面元气活泼")
     assert read_persona(fresh_personas, "Charlotte.txt").startswith("你将扮演一位博学稳重")
