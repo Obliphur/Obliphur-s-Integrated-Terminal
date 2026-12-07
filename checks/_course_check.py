@@ -922,6 +922,63 @@ def main():
             except tk.TclError:
                 pass
 
+    # KaTeX / LaTeX 渲染回归检查（用 Node 执行前端 esc / _prettyTex / renderSimpleMd）
+    import shutil
+    import subprocess
+    node_bin = shutil.which("node")
+    if node_bin:
+        start_idx = _COURSE_HTML.index("function esc(s)")
+        end_idx = _COURSE_HTML.index("function askTeacherWithContext(")
+        js_snippet = _COURSE_HTML[start_idx:end_idx]
+        # 去掉中间的 let teacherAttachedContext / pausedWorkspace / immersiveMode 也没问题，直接一起执行
+        test_js = js_snippet + r"""
+const assert = (cond, msg) => { if (!cond) throw new Error('FAIL: ' + msg); };
+
+// 1. 嵌套花括号 \frac & \sqrt（原正则会漏渲染）
+let r1 = renderSimpleMd('$\\frac{x^{2}+1}{a_{n}}$ 和 $\\sqrt{x^{2}+y^{2}}$ 以及 $e^{-\\frac{(x-\\mu)^2}{2\\sigma^2}}$');
+assert(!r1.includes('\\frac') && !r1.includes('\\sqrt'), 'nested frac/sqrt leaked: ' + r1);
+assert(r1.includes('math-frac') && r1.includes('math-sqrt'), 'nested frac/sqrt missing html: ' + r1);
+
+// 2. 无花括号简写
+let r2 = renderSimpleMd('$\\frac12 + \\sqrt2 + \\frac\\pi2$');
+assert(!r2.includes('\\frac') && !r2.includes('\\sqrt') && r2.includes('π'), 'braceless frac/sqrt failed: ' + r2);
+
+// 3. 公式内含 < > & ' % 等 HTML 特殊字符
+let r3 = renderSimpleMd("$a < b \\le c$ 且 $f'(x) > 0$，占比 $50\\%$");
+assert(r3.includes('&lt;') && r3.includes('&gt;') && r3.includes('′') && r3.includes('50%'), 'html chars in math failed: ' + r3);
+
+// 4. LaTeX 环境：cases / aligned / pmatrix（含裸环境）
+let r4 = renderSimpleMd('$$\\begin{cases} x^2, & x \\ge 0 \\\\ -x, & x < 0 \\end{cases}$$');
+assert(r4.includes('math-cases') && r4.includes('math-brace') && !r4.includes('\\begin{cases}'), 'cases env failed: ' + r4);
+let r4b = renderSimpleMd('\\begin{aligned} a &= b + c \\\\ &= d \\end{aligned}');
+assert(r4b.includes('math-aligned') && !r4b.includes('\\begin{aligned}'), 'bare aligned env failed: ' + r4b);
+let r4c = renderSimpleMd('\\[\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\\]');
+assert(r4c.includes('math-matrix') && r4c.includes('(') && !r4c.includes('\\begin{pmatrix}'), 'pmatrix env failed: ' + r4c);
+
+// 5. 转义 \$ 与行内代码里的 $ 不劫持公式
+let r5 = renderSimpleMd('价格 \\$50，代码 `$not_math$`，公式 $x + 1 = 2$');
+assert(r5.includes('$50') && r5.includes('<code') && r5.includes('$not_math$</code>') && r5.includes('math-inline') && !r5.includes('DOLLAR'), 'escaped dollar/code failed: ' + r5);
+
+// 6. 公式首尾空格与跨单行换行
+let r6 = renderSimpleMd('$ x = 1 $ 与 \\( a +\nb = c \\)');
+assert(r6.includes('math-inline') && !r6.includes('$ x = 1 $') && !r6.includes('\\('), 'spaces/multiline inline math failed: ' + r6);
+
+// 7. 同时上下标
+let r7 = renderSimpleMd('$\\sum_{i=1}^{n} a_i^2 + \\int_0^{+\\infty} e^{-x}\\,dx$');
+assert(r7.includes('math-subsup') && r7.includes('∑') && r7.includes('∫') && r7.includes('∞'), 'subsup failed: ' + r7);
+
+// 8. 常用 KaTeX 命令
+let r8 = renderSimpleMd('$\\boxed{x=1}, \\displaystyle \\lim_{x \\to 0} \\frac{\\sin x}{x} = 1, \\overrightarrow{AB}, \\ce{H2O}, \\because, \\therefore, \\mathbb{R}$');
+assert(r8.includes('math-boxed') && r8.includes('lim') && r8.includes('sin') && r8.includes('H<sub>2</sub>O') && r8.includes('∵') && r8.includes('∴') && r8.includes('ℝ'), 'common katex cmds failed: ' + r8);
+
+// 9. XSS 安全：正文与公式内的 <script> 必须被转义
+let r9 = renderSimpleMd('<script>alert(1)</script> $\\text{<script>x</script>}$');
+assert(!r9.includes('<script>'), 'XSS not escaped: ' + r9);
+console.log('JS_MATH_OK');
+"""
+        proc = subprocess.run([node_bin, "-e", test_js], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        assert proc.returncode == 0 and "JS_MATH_OK" in proc.stdout, f"前端公式渲染自检失败: {proc.stdout}\n{proc.stderr}"
+
     print("_course_check OK")
 
 
