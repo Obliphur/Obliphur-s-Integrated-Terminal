@@ -111,7 +111,7 @@ class DailyMixin:
         """盖住整个窗口 (侧边栏也盖住): 空白背景, 正中一个"起床". 程序照常运行, 只是用户碰不到别的功能."""
         self._hide_sleep_cover()
         # 隐藏内嵌 WebView2 宿主，避免原生子窗口浮在睡眠遮罩之上
-        for k in ("comm", "room", "timer", "log", "knowledge"):
+        for k in ("comm", "room", "timer", "log"):
             if k in self.pages and hasattr(self.pages[k], "hide"):
                 try:
                     self.pages[k].hide()
@@ -166,7 +166,7 @@ class DailyMixin:
             except tk.TclError:
                 pass
             cur = getattr(self, "current_page", "")
-            if cur in ("comm", "room", "timer", "log", "knowledge") and cur in self.pages and hasattr(self.pages[cur], "show"):
+            if cur in ("comm", "room", "timer", "log") and cur in self.pages and hasattr(self.pages[cur], "show"):
                 try:
                     self.pages[cur].show()
                 except Exception:

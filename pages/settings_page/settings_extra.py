@@ -81,9 +81,8 @@ class ExtraSettingsMixin:
         self._refresh_extra_page()
 
     def _open_obsidian(self):
-        from knowledge import get_knowledge
         try:
-            self.external.open_obsidian(get_knowledge(self.data_dir or config.app_data_dir()).root)
+            self.external.open_obsidian()
         except (OSError, ValueError) as error:
             toast.warn(str(error))
 

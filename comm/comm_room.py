@@ -64,13 +64,12 @@ FACILITY_ACTIONS = {
     "piano": "音乐演奏 / 曲库",
     "bookshelf": "打开共读",
     "desk": "专注计时 / 联合行动",
-    "board": "合约 / 知识库",
+    "board": "合约",
     "door": "切换房间 / 离开",
     "position": "移动到此位置",
     "custom": "设施互动",
     "timer": "打开专注计时器",
     "contract": "打开合约页",
-    "knowledge": "打开知识库",
     "music": "打开音乐演奏",
     "coread": "打开共读",
     "joint": "发起联合行动",
@@ -339,7 +338,7 @@ BUILTIN_ROOMS = {
             {"token": "[储物柜]", "label": "储物柜", "action": "cabinet", "desc": "三层储物柜，存放信件、便签与日常物件。"},
             {"token": "[衣柜]", "label": "衣柜", "action": "wardrobe", "desc": "在这里为当前房间的角色换装。"},
             {"token": "[书桌]", "label": "书桌", "action": "desk", "desc": "打开专注计时器或发起联合行动。"},
-            {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约词条或打开知识库。"},
+            {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约词条。"},
             {"token": "[椅子]", "label": "椅子", "action": "position", "desc": "坐到椅子上，或靠近椅子触发位置互动。"},
             {"token": "[墙边]", "label": "墙边", "action": "position", "desc": "靠近墙边站立，可触发靠墙/按在墙上等位置互动。"},
             {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开乐曲分析或曲库。"},
@@ -377,7 +376,7 @@ BUILTIN_ROOMS = {
             {"token": "[墙边]", "label": "墙边", "action": "position", "desc": "靠近墙边站立，可触发靠墙/按在墙上等位置互动。"},
             {"token": "[共读书柜]", "label": "共读书柜", "action": "bookshelf", "desc": "打开共读，一起翻阅书页。"},
             {"token": "[钢琴]", "label": "钢琴", "action": "piano", "desc": "打开音乐演奏或曲库。"},
-            {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约或知识库卡片。"},
+            {"token": "[布告板]", "label": "布告板", "action": "board", "desc": "查看合约词条。"},
             {"token": "[书桌]", "label": "书桌", "action": "desk", "desc": "专注计时或发起联合行动。"},
             {"token": "[门]", "label": "门", "action": "door", "desc": "前往其他房间。"},
         ],
@@ -407,8 +406,6 @@ def _infer_action(label: str) -> str:
         return "timer"
     if any(k in low for k in ("合约", "contract")):
         return "contract"
-    if any(k in low for k in ("知识", "knowledge")):
-        return "knowledge"
     if any(k in low for k in ("音乐", "演奏", "music")):
         return "music"
     if any(k in low for k in ("共读", "书库", "coread")):
@@ -3583,7 +3580,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         '  "theme": "场景主题",\n'
         '  "ambience": "一句话氛围描写(不超过60字)",\n'
         '  "ascii_map": ["第一行", "第二行", ...],\n'
-        '  "facilities": [{"token": "[设施名]", "label": "设施名", "action": "piano|bookshelf|desk|board|door|position|timer|contract|knowledge|music|coread|joint|custom", "desc": "简短说明"}],\n'
+        '  "facilities": [{"token": "[设施名]", "label": "设施名", "action": "piano|bookshelf|desk|board|door|position|timer|contract|music|coread|joint|custom", "desc": "简短说明"}],\n'
         '  "wardrobe": {"enabled": true, "items": [{"id": "stable_id", "name": "衣物名称", "part": "head|face|body|arms|hands|lower_body|feet|external", "coverage": "C|N", "pair": "可选成套衣物 id"}]},\n'
         '  "map_note": "用自然语言说明本地图中各个空间、门和相邻房间的连接关系"\n'
         "}\n"
@@ -3591,7 +3588,7 @@ def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topolo
         "1. ascii_map 使用 Unicode 框线字符（┌ ─ ┐ │ └ ┘）绘制一个 8~12 行整齐的房间，内部尽量包含 [椅子] 和 [墙边] 等位置节点。\n"
         "2. 所有可点击设施与位置必须用半角方括号包裹，如 [钢琴]、[书架]、[书桌]、[椅子]、[墙边]、[门]。\n"
         "3. 地图底部必须包含 [门]（action 为 door），方便玩家进出房间。\n"
-        "4. action 映射：钢琴/乐器用 piano，书架用 bookshelf，书桌用 desk，布告板用 board，门用 door；计时/合约/知识库/音乐/共读/联合行动分别用 timer/contract/knowledge/music/coread/joint；椅子/墙边/沙发/窗台等位置用 position，其他用 custom。\n"
+        "4. action 映射：钢琴/乐器用 piano，书架用 bookshelf，书桌用 desk，布告板用 board，门用 door；计时/合约/音乐/共读/联合行动分别用 timer/contract/music/coread/joint；椅子/墙边/沙发/窗台等位置用 position，其他用 custom。\n"
         "5. 如果提供了旧地图，必须在其基础上修改而不是忽略；保留合理的既有空间与设施，并落实用户的新要求。装修时必须明确识别地图左上、右上、左下、右下四个角落，并将用户要求的设施放到对应角落，而不是只按文字顺序摆放。\n"
         "6. 旧房间原有衣柜时必须保留 [衣柜] 热点与原库存；仅当用户明确要求装修衣柜 / 增删衣物时才修改 wardrobe.items，否则完整照抄库存。新房间默认不带衣柜，除非用户明确要求。C 为遮盖性，N 为非遮盖性；没有标注时按 N 处理，内衣使用 C。成套衣物用相同 pair 关联不同 part，穿脱任一项时整组同步；长裤、长裙类衣物额外增加一个 part=feet、coverage=C 的脚部覆盖项，并与下半身衣物使用相同 pair。"
     )

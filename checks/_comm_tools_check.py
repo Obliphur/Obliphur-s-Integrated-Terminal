@@ -1099,8 +1099,8 @@ if __name__ == "__main__":
     assert {"oit_reading_offer", "oit_reading_memory"} <= no_read
     no_img = {s["function"]["name"] for s in tools.declarations("openai", answer_image=False)}
     assert "oit_answer_image" not in no_img
-    no_kb = {s["function"]["name"] for s in tools.declarations("openai", kb_tools=False)}
-    assert not any(n.startswith("oit_kb_") for n in no_kb)
+    all_names = {s["function"]["name"] for s in tools.declarations("openai")}
+    assert not any(n.startswith("oit_kb_") for n in all_names)
     anth_body = {"system": [{"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}]}
     tools.apply_body(anth_body, "anthropic", [{"role": "user", "content": "hi"}])
     assert anth_body["tools"][-1].get("cache_control") == {"type": "ephemeral"}

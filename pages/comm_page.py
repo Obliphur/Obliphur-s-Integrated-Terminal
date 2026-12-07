@@ -462,7 +462,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         sliced = all_msgs[-limit:] if limit > 0 else all_msgs
         voice_enabled = bool(c.voice.data.get("enabled"))
 
-        kb = None
         msgs_out = []
         for m in sliced:
             img_name = str(m.get("img") or "").strip()
@@ -480,21 +479,12 @@ class CommPage(CommVoiceMixin, tk.Frame):
                     when = ""
             except (KeyError, ValueError, TypeError, OSError):
                 when = ""
-            cits = []
-            if m.get("role") != "me" and m.get("kb_citations"):
-                if kb is None:
-                    from knowledge import get_knowledge
-                    kb = get_knowledge(c.dir)
-                for cit in m["kb_citations"]:
-                    if isinstance(cit, dict) and kb.resolve_trace(cit.get("card_id", "")):
-                        cits.append({"card_id": cit["card_id"], "title": cit.get("title", "")})
             msgs_out.append({
                 "id": m["id"],
                 "role": m.get("role", "ai"),
                 "text": m.get("text", ""),
                 "time": when,
                 "img_url": img_url,
-                "kb_citations": cits,
                 "voice_enabled": voice_enabled,
             })
 
@@ -515,7 +505,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
                 "title": tr("💬  沟通"),
                 "clear": tr("清空"),
                 "send": tr("发送"),
-                "trace_prefix": tr("结论溯源") + ": ",
                 "reading_lock": tr("正在共读，请在阅读网页里的聊天框继续沟通。"),
                 "end_reading": tr("结束阅读并恢复沟通"),
             },
@@ -661,16 +650,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         if atype == "end_reading":
             if callable(self.on_coread_end):
                 self.after(0, self.on_coread_end)
-            return {"ok": True}
-        if atype == "open_trace":
-            cid = str(body.get("card_id") or "")
-            if cid:
-                def _show_trace():
-                    from .knowledge_page import show_trace
-                    from knowledge import get_knowledge
-                    kb = get_knowledge(self.comm.dir)
-                    show_trace(self, cid, kb, self._open_knowledge_card)
-                self.after(0, _show_trace)
             return {"ok": True}
         return {"ok": False, "error": f"unknown_action:{atype}"}
 
@@ -1257,16 +1236,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
             if not thumb_loaded and img_path and os.path.isfile(img_path):
                 text_label.config(cursor="hand2")
                 text_label.bind("<Button-1>", lambda _e, p=img_path: self._show_image(p))
-        if not mine and m.get("kb_citations"):
-            from .knowledge_page import show_trace
-            from knowledge import get_knowledge
-            kb = get_knowledge(c.dir)
-            for citation in m["kb_citations"]:
-                if not isinstance(citation, dict) or not kb.resolve_trace(citation.get("card_id", "")):
-                    continue
-                tk.Button(bubble, text=tr("结论溯源") + ": " + citation.get("title", ""),
-                          command=lambda key=citation["card_id"]: show_trace(self, key, kb, self._open_knowledge_card),
-                          bg=fill, fg=COLORS["accent"], relief="flat", font=config.font("small"), cursor="hand2").pack(anchor="w", padx=6, pady=2)
         if not mine and c.voice.data["enabled"]:
             tk.Button(bubble, text="▶", command=lambda: self._voice_manual(m), bg=fill, fg=COLORS["text_dim"],
                       activebackground=fill, activeforeground=COLORS["accent"], relief="flat", bd=0,
@@ -1289,11 +1258,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
     def _bind_wheel(self, _w):
         """滚轮事件已由 ScrollArea 的顶层分发器统一路由, 不再给每条消息的子控件逐个绑定."""
         return
-
-    def _open_knowledge_card(self, card_id):
-        callback = getattr(self, "open_knowledge_card", None)
-        if callback:
-            callback(card_id)
 
     def _near_end(self) -> bool:
         """视野离最新一条不远 (3 屏之内): 新消息来了才自动滑下去; 正在往上翻很早的记录就不打断."""

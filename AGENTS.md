@@ -21,13 +21,13 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 
 - `_ai_dialog_check.py` (AI弹窗), `_behavior_check.py` (行为模式/外出), `_comm_delivery_check.py` (分条送达/插话), `_comm_memory_check.py` (记忆系统/归档), `_comm_mode_check.py` (沟通模式/帮助), `_comm_realism_check.py` (拟真生活线/回访), `_comm_tools_check.py` (原生工具协议/双端), `_contract_board_check.py` (合约词条板)
 - `_coread_check.py` (共读桥接), `_course_check.py` (长期课程), `_daily_ui_check.py` (日常设置页), `_external_software_check.py` (外部软件/Process Lasso), `_floating_check.py` (悬浮窗工具箱), `_focus_check.py` (焦点设备/确认窗), `_hold_check.py` (合约前置拦截), `_joint_invite_check.py` (联合行动邀请)
-- `_joint_valence_check.py` (联合行动效价), `_knowledge_check.py` (知识库/导入), `_mcp_bridge_check.py` (MCP Bridge/插件), `_midi_input_check.py` (实时MIDI录制/评判), `_music_humanize_check.py` (演奏MIDI拟人化), `_music_library_check.py` (内置曲库/门禁), `_music_tools_check.py` (音乐工具/渲染), `_pause_check.py` (专注暂停/倒退)
+- `_joint_valence_check.py` (联合行动效价), `_mcp_bridge_check.py` (MCP Bridge/插件), `_midi_input_check.py` (实时MIDI录制/评判), `_music_humanize_check.py` (演奏MIDI拟人化), `_music_library_check.py` (内置曲库/门禁), `_music_tools_check.py` (音乐工具/渲染), `_pause_check.py` (专注暂停/倒退)
 - `_prestart_check.py` (提前启动), `_room_check.py` (情景房间/衣柜/包裹), `_routine_reward_check.py` (日程奖励), `_sound_check.py` (音效设置), `_stats_ui_check.py` (统计页), `_temp_check.py` (临时目录清理), `_ui_check.py` (合约底栏), `_voice_check.py` (AI语音/音色)
 
 ## 架构与硬性约定
 
 - `config.py` 为常量中枢，`settings_manager.py` 将用户设置写回其 globals；`CONTRACT_OVERRIDES` 叠在生效值之上。
-- 主要包均已按 mixin/子模块拆分：`app/`（窗口/状态机/调度）、`pages/`（UI，设置页在 `pages/settings_page/`）、`comm/`、`contract/`、`devsync/`、`recorder/`、`ai_assist/`、`net_guard/`、`netproxy/`（`rules.py` `decide()` 判定断网）、`data_manager/`、`prescript/`、`routine/`、`course/`、`knowledge/`；手机版对应在 `Android version/app/src/main/java/com/obliphur/oit/core/`。按目录和关键词搜索定位，不维护逐文件地图。
+- 主要包均已按 mixin/子模块拆分：`app/`（窗口/状态机/调度）、`pages/`（UI，设置页在 `pages/settings_page/`）、`comm/`、`contract/`、`devsync/`、`recorder/`、`ai_assist/`、`net_guard/`、`netproxy/`（`rules.py` `decide()` 判定断网）、`data_manager/`、`prescript/`、`routine/`、`course/`；手机版对应在 `Android version/app/src/main/java/com/obliphur/oit/core/`。按目录和关键词搜索定位，不维护逐文件地图。
 - 注意跨天问题（额度、整点记录、睡觉时间等跨零点）。
 - UI 文案走 `i18n/` 的 `tr()` 并同步 `i18n/i18n_en.py`，不加小字解释；注释与 docstring 用中文。
 - 设置项按模块分页（顺序同侧边栏，基本设置第一页；选项在上、数值在下）。

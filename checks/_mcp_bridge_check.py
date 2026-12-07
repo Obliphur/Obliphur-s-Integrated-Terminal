@@ -354,10 +354,7 @@ def main():
         tools_res = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = {t["name"]: t for t in tools_res["result"]["tools"]}
         assert "oit_answer_image" in tools
-        kb_search_fields = tools["oit_kb_search"]["inputSchema"]["properties"]
-        assert kb_search_fields["problem_mode"]["enum"] == ["answer_only", "requires_working"]
-        kb_proposal_fields = tools["oit_kb_propose"]["inputSchema"]["properties"]["proposed_card"]["properties"]
-        assert kb_proposal_fields["generality"]["enum"] == ["universal", "explain_first", "non_universal"]
+        assert not any(k.startswith("oit_kb_") for k in tools)
         assert "Standard Ebooks" in tools["oit_reading_acquire"]["description"]
         assert "章节讨论记忆" in tools["oit_reading_memory"]["description"]
         backup_url = "https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice"
@@ -855,12 +852,10 @@ def main():
         with open(os.path.join(ROOT, "antigravity_plugin", "agents", "oit-subject.md"), "r", encoding="utf-8") as fh:
             subj_md = fh.read()
         assert "read_file" in subj_md and "推导过程" in subj_md
-        assert "统一负责" in subj_md and "知识库处理" in subj_md
+        assert "统一负责各学科解题" in subj_md
         with open(os.path.join(ROOT, "antigravity_plugin", "rules", "AGENTS.md"), "r", encoding="utf-8") as fh:
             rules_md = fh.read()
         assert "oit-subject" in rules_md and "read_file" in rules_md
-        assert "知识库处理始终交给解题子代理" in rules_md
-        assert "父代理不自行整理知识库或提交技巧提案" in rules_md
 
         # 9e-4. Sidecar 热更新退出时机：收到 SSE 事件时应先完成 dispatch_event 再退出自重启，不得丢事件
         class _FakeResp:

@@ -366,16 +366,6 @@ _COMM_HTML = r"""<!DOCTYPE html>
   .bubble-img.only { margin-bottom: 0; }
   .bubble-text { white-space: pre-wrap; word-break: break-word; }
 
-  .kb-list {
-    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;
-  }
-  .kb-btn {
-    background: transparent; border: none; padding: 2px 0;
-    color: var(--accent); font-size: 12px; cursor: pointer; font-family: inherit;
-    text-align: left;
-  }
-  .kb-btn:hover { text-decoration: underline; }
-
   .voice-btn {
     margin-top: 4px; background: transparent; border: none;
     color: var(--text-dim); cursor: pointer; font-size: 12px; padding: 0 2px;
@@ -677,19 +667,6 @@ function buildMsgRow(m, st) {
     txt.className = "bubble-text";
     txt.textContent = m.text || "";
     bubble.appendChild(txt);
-  }
-
-  if (!mine && m.kb_citations && m.kb_citations.length) {
-    const kb = document.createElement("div");
-    kb.className = "kb-list";
-    for (const cit of m.kb_citations) {
-      const b = document.createElement("button");
-      b.className = "kb-btn";
-      b.textContent = (st.labels.trace_prefix || "结论溯源: ") + cit.title;
-      b.addEventListener("click", () => doAction({ type: "open_trace", card_id: cit.card_id }));
-      kb.appendChild(b);
-    }
-    bubble.appendChild(kb);
   }
 
   if (!mine && m.voice_enabled) {

@@ -721,8 +721,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                     e["img"] = os.path.basename(str(m["img"]))
                 if m.get("answer_image"):
                     e["answer_image"] = True
-                if m.get("kb_citations"):
-                    e["kb_citations"] = m["kb_citations"]
                 if m.get("wait"):
                     e["wait"] = m["wait"]
                 if m.get("hold"):
@@ -896,9 +894,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                         if val.get("answer_image") and not existing.get("answer_image"):
                             existing["answer_image"] = True
                             touched[pid][1] = True
-                        if isinstance(val.get("kb_citations"), list) and val["kb_citations"] and not existing.get("kb_citations"):
-                            existing["kb_citations"] = val["kb_citations"]
-                            touched[pid][1] = True
                         if existing.get("hold") and not val.get("hold") and not isinstance(val.get("due"), (int, float)) and not self.blocked():
                             existing.pop("hold", None)
                             existing.pop("due", None)
@@ -929,8 +924,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                     m["img"] = os.path.basename(str(val["img"]))
                 if val.get("answer_image"):
                     m["answer_image"] = True
-                if isinstance(val.get("kb_citations"), list):
-                    m["kb_citations"] = val["kb_citations"]
                 if isinstance(val.get("wait"), (int, float)) and 0 < val["wait"] <= WAIT_MAX_MIN:
                     m["wait"] = float(val["wait"])
                 if m["role"] == "ai" and self.blocked() and not m.get("shown") and self._ms() - ts < 5 * 60_000:       # 不能用沟通的时候同步来的也先藏起来

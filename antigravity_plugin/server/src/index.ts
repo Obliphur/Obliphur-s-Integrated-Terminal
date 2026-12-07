@@ -53,24 +53,6 @@ function buildTools(): ToolSpec[] {
   return [
     roomTool,
     {
-      name: "oit_kb_search", description: "查询个人技巧库（绝不读取概念库）。先判断题型并传 problem_mode；卡片按通用性及思路参考设置筛选。返回技巧溯源、模式与不考虑的技巧。看图提取特征后再检索。",
-      annotations: READONLY_ANNOTATIONS,
-      inputSchema: { type: "object", properties: { domain: { type: "string" }, query: { type: "string", maxLength: 12000 }, top_k: { type: "integer", minimum: 1, maximum: 20 }, problem_mode: { type: "string", enum: ["answer_only", "requires_working"] }, conversation_id: { type: "string" } }, required: ["domain", "query"], additionalProperties: false },
-    },
-    {
-      name: "oit_kb_trace", description: "查询技巧卡片的完整祖先推导链、熟练度、前提禁区与 Obsidian URI。无权查询概念卡。",
-      annotations: READONLY_ANNOTATIONS,
-      inputSchema: { type: "object", properties: { card_id: { type: "string", maxLength: 120 }, conversation_id: { type: "string" } }, required: ["card_id"], additionalProperties: false },
-    },
-    {
-      name: "oit_kb_record_use", description: "解题后记录实际采纳或确认套错的技巧，更新独立统计。未使用的候选不计数。",
-      inputSchema: { type: "object", properties: { used_card_ids: { type: "array", items: { type: "string" }, maxItems: 20 }, failed_card_ids: { type: "array", items: { type: "string" }, maxItems: 20 }, problem_summary: { type: "string", maxLength: 600 }, conversation_id: { type: "string" } }, additionalProperties: false },
-    },
-    {
-      name: "oit_kb_propose", description: "提交待用户审核的技巧正文提案（禁止直写）。先参考 oit_kb_search 的 excluded_tactics 并查重，符合排除描述的不得提交；exclusions_considered 原样填写该设置。遵循「以补充为主，新增为辅」：库内已有核心相同或相近卡片时优先用 UPDATE_CARD / MERGE_ALIAS 补充原卡，严禁重复建卡。title 须规范命名：有公认专名或定理名时原样保留；无公认专名时尽量8字以内浓缩核心对象与方法词，不写完整句子、不带题号/具体数字/临时符号、不加冗余后缀、不含 Markdown/LaTeX；summary 仅用纯自然语言简短说明。",
-      inputSchema: { type: "object", properties: { action: { type: "string", enum: ["ADD_CARD", "ADD_DERIVED", "UPDATE_CARD", "MERGE_ALIAS", "REPARENT"] }, subject: { type: "string", maxLength: 60 }, title: { type: "string", maxLength: 300, description: "规范短标题：有公认专名/定理名时原样保留；否则尽量8字以内浓缩核心对象与方法词，不写完整句子、不带题号/具体数字/临时符号、不含 Markdown/LaTeX。" }, target_card_id: { type: "string", maxLength: 120 }, parent_ids: { type: "array", items: { type: "string" }, maxItems: 20 }, proposed_card: { type: "object", properties: { category: { type: "string", maxLength: 120 }, topic: { type: "string", maxLength: 300 }, aliases: { type: "array", items: { type: "string", maxLength: 300 }, maxItems: 40 }, triggers: { type: "array", items: { type: "string", maxLength: 600 }, maxItems: 40, description: "6-12条2-10字简短具体的审题触发词，覆盖已知条件、模型对象、图像/式子特征、设问词与同义表述。" }, statement: { type: "string", maxLength: 6000 }, preconditions: { type: "string", maxLength: 6000 }, proof_sketch: { type: "string", maxLength: 6000 }, generality: { type: "string", enum: ["universal", "explain_first", "non_universal"] }, examples: { type: "array", items: { type: "string", maxLength: 1500 }, maxItems: 20 }, parent_ids: { type: "array", items: { type: "string", maxLength: 120 }, maxItems: 20 } }, additionalProperties: false }, summary: { type: "string", maxLength: 1500, description: "给人看的简短审核说明，仅用纯自然语言，严禁 Markdown/LaTeX。" }, evidence: { type: "array", items: { type: "object", properties: { ts: { type: "string", maxLength: 40 }, problem: { type: "string", maxLength: 1200 }, reason: { type: "string", maxLength: 1200 } }, additionalProperties: false }, maxItems: 20 }, exclusions_considered: { type: "string", maxLength: 8000 }, conversation_id: { type: "string" } }, required: ["action", "subject", "title"], additionalProperties: false },
-    },
-    {
       name: "oit_bind_persona",
       description:
         "将当前对话与指定 OIT 人设严格 1 对 1 排斥绑定（同一人设不能同时绑定两个对话；若目标人设已绑定其他对话会返回冲突错误，仅当用户明确要求解绑旧对话并迁移时才传 force=true）。完成绑定后不需要调用 oit_reply 打招呼，直接输出 ✓ 结束本轮即可（除非本轮同时附带了待回复的用户消息或主动触发）。",
@@ -114,7 +96,6 @@ function buildTools(): ToolSpec[] {
             description: "按 IM 聊天节奏拆分的多条气泡正文。",
           },
           text: { type: "string", maxLength: 32000 },
-          kb_citations: { type: "array", items: { type: "string" }, maxItems: 20 },
           conversation_id: { type: "string" },
           refuse: { type: "boolean" },
           silent: { type: "boolean" },
@@ -275,7 +256,7 @@ function buildTools(): ToolSpec[] {
     {
       name: "oit_subject",
       description:
-        "委托解题子代理，统一负责各学科解题（不限于数理化）和知识库处理；分类、整理、补齐、复盘与提案始终交给它。桌面端自动检索本机技巧库并返回探索/保守模式及排除技巧；宿主原生 oit-subject 应先看图提取特征并调用 oit_kb_search。遵守其模式和排除设置，实际引用卡片通过 kb_citations 传给 oit_reply。解答图片模式开启时，风格化后必须调用 oit_answer_image，再用自然简洁且不含 Markdown / LaTeX 源码的可见正文提交 oit_reply。",
+        "委托解题子代理，统一负责各学科解题（不限于数理化）。解答图片模式开启时，风格化后必须调用 oit_answer_image，再用自然简洁且不含 Markdown / LaTeX 源码的可见正文提交 oit_reply。",
       inputSchema: {
         type: "object",
         properties: {
@@ -300,7 +281,6 @@ function buildTools(): ToolSpec[] {
           session: { type: "string", maxLength: 80 },
           answer: { type: "string", maxLength: 8000, description: "学科子代理返回的原始答案。" },
           styled_answer: { type: "string", maxLength: 8000, description: "聊天 AI 按人设风格化改写后的完整解答版本。" },
-          kb_citations: { type: "array", items: { type: "string" }, maxItems: 20 },
           turn_id: { type: "string", maxLength: 120 },
           conversation_id: { type: "string", maxLength: 120 },
         },

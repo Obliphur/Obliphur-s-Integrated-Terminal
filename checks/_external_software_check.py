@@ -59,9 +59,9 @@ obs_cfg.parent.mkdir(parents=True)
 existing_vault = base / "existing-vault"
 existing_vault.mkdir()
 obs_cfg.write_text(_json.dumps({"vaults": {"1122334455667788": {"path": str(existing_vault), "ts": 1000, "open": True}}}), encoding="utf-8")
-kb_vault = base / "knowledge_vault"
-(kb_vault / ".oit_kb").mkdir(parents=True)
-card_md = kb_vault / "技巧性" / "数学" / "示例.md"
+kb_vault = base / "sample_vault"
+(kb_vault / ".obsidian").mkdir(parents=True)
+card_md = kb_vault / "数学" / "示例.md"
 card_md.parent.mkdir(parents=True)
 card_md.write_text("# test\n", encoding="utf-8")
 launched = []
@@ -96,7 +96,7 @@ with patch.dict(os.environ, {"APPDATA": str(appdata_dir)}, clear=False), \
         u.open_obsidian(card_md)
     assert launched[-1][0] == str(obsidian_dir / "Obsidian.exe")
     assert launched[-1][1].startswith(f"obsidian://open?vault={new_id}&file=")
-    assert "技巧性" not in launched[-1][1]  # 已 URL 编码
+    assert "数学" not in launched[-1][1]  # 已 URL 编码
 
     # path=None 直接打开
     u.open_obsidian(None)

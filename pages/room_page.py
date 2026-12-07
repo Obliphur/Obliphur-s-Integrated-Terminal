@@ -1915,15 +1915,12 @@ class RoomPage(tk.Frame):
         elif action == "board":
             self._show_facility_menu([
                 (tr("⚔ 打开合约页"), lambda: self.on_open_page("contract") if callable(self.on_open_page) else None),
-                (tr("📚 打开知识库"), lambda: self.on_open_page("knowledge") if callable(self.on_open_page) else None),
                 (tr("✋ 与「{label}」互动…", label=hs["label"]), lambda: self._open_custom_facility_interact(hs)),
             ])
         elif action == "timer":
             if callable(self.on_open_page): self.on_open_page("timer")
         elif action == "contract":
             if callable(self.on_open_page): self.on_open_page("contract")
-        elif action == "knowledge":
-            if callable(self.on_open_page): self.on_open_page("knowledge")
         elif action == "music":
             if callable(self.on_music): self.on_music()
         elif action == "coread":

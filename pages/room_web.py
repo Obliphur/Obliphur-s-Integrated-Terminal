@@ -1801,7 +1801,6 @@ mapBox.addEventListener("click", (e) => {
     openMenu(e.clientX, e.clientY, [
       moveOpt,
       { label: "⚔ 打开合约页", onClick: () => doAction({ type: "open_page", page: "contract" }) },
-      { label: "📚 打开知识库", onClick: () => doAction({ type: "open_page", page: "knowledge" }) },
       { label: `✋ 与「${hs.label}」互动…`, onClick: () => openFacilityModal(hs) },
     ]);
   } else if (act === "position") {
@@ -1814,7 +1813,7 @@ mapBox.addEventListener("click", (e) => {
       }});
     }
     openMenu(e.clientX, e.clientY, menu);
-  } else if (["timer", "contract", "knowledge"].includes(act)) {
+  } else if (["timer", "contract"].includes(act)) {
     doAction({ type: "open_page", page: act });
   } else if (act === "music") {
     doAction({ type: "open_music" });

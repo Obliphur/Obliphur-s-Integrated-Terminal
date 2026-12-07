@@ -263,7 +263,7 @@ def _build_body(profile: dict, system: str, messages: list, max_tokens: int, tem
 def chat_messages(profile: dict, system: str, messages: list, timeout: float = 90.0, opener=None,
                   max_tokens: int = MAX_TOKENS, temperature: float = 0.2, cache: bool = False, on_usage=None,
                   think: bool = False, web: bool = False, tools: bool = False, on_delta=None, room_action: bool = True,
-                  reading_tools: bool = True, answer_image: bool = True, kb_tools: bool = True) -> str:
+                  reading_tools: bool = True, answer_image: bool = True) -> str:
     """默认关思考: OpenAI 兼容的中转会带 thinking: {"type": "disabled"}; 服务商不认这个字段回 400 时, 去掉它重试一次,
     并记住这个地址 (THINK_REJECT), 以后不再带. DeepSeek 官方地址一直带 (它认).
     Anthropic 协议关思考时不写 thinking (新版 Claude 不认 disabled). 中转不认 cache_control 回 400 时, 去掉缓存标记
@@ -274,7 +274,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
         from .ai_tools import tool_chat
         return tool_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, think, web,
                          on_delta, room_action=room_action, reading_tools=reading_tools,
-                         answer_image=answer_image, kb_tools=kb_tools)
+                         answer_image=answer_image)
     if web and profile.get("base_url"):
         try:
             return _web_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage)

@@ -21,7 +21,6 @@ from pages import (AchievementsPage, CalendarPage, CommPage, ContractPage, HourL
                    PrescriptPage, SettingsPage, StatsPage)
 from pages.share_dock import AiDataView, ShareDock
 from pages.widgets import LoadingCover, cfg, frozen
-from pages.knowledge_page import KnowledgePage
 from pages.course_page import CoursePage
 from pages.room_page import RoomPage
 from pages.timer_web import TimerPage
@@ -372,7 +371,6 @@ class WindowMixin(SidebarMixin):
             "cal": tr("📅  日历"),
             "stats": tr("📊  统计"),
             "contract": tr("⚔  合约"),
-            "knowledge": tr("📚  知识库"),
             "course": tr("🎓  课程"),
             "settings": tr("⚙  设置"),
             "comm": tr("💬  沟通"),
@@ -405,8 +403,6 @@ class WindowMixin(SidebarMixin):
         self.content.grid_columnconfigure(0, weight=1)
 
         self.pages = _LazyPages()
-        self.pages.add_factory("knowledge", lambda: KnowledgePage(
-            self.content, self.dm.data_dir, self.comm, self.show_page))
         self.pages.add_factory("course", lambda: CoursePage(
             self.content, self.dm.data_dir, comm=self.comm, show_page=self.show_page,
             coread_getter=lambda: getattr(self, "coread_service", None),
@@ -507,7 +503,6 @@ class WindowMixin(SidebarMixin):
                 on_open_settings=self._open_comm_settings, on_joint=self._joint_pick_start,
                 on_coread=self._open_coread, on_coread_end=self._end_coread_session,
                 on_room=lambda: self.show_page("room"))
-            page.open_knowledge_card = lambda card_id: self._ensure_page("knowledge").open_card(card_id)
             return page
         self.pages.add_factory("comm", make_comm)
         self.pages.add_factory("room", lambda: RoomPage(
@@ -574,7 +569,7 @@ class WindowMixin(SidebarMixin):
             except Exception:
                 pass
             self.web_sidebar = None
-        for k in ("comm", "room", "timer", "log", "knowledge", "course"):
+        for k in ("comm", "room", "timer", "log", "course"):
             if dict.__contains__(self.pages, k) and hasattr(self.pages[k], "hide"):
                 self.pages[k].hide()
         for job in (self.midnight_job, self.hourly_job, self.update_job,
@@ -798,8 +793,6 @@ class WindowMixin(SidebarMixin):
             self.pages["room"].show()
         elif key == "log":
             self.pages["log"].show()
-        elif key == "knowledge":
-            self.pages["knowledge"].show()
         elif key == "course":
             self.pages["course"].show()
         elif key == "settings":

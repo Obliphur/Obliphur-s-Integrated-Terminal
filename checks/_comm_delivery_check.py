@@ -315,15 +315,6 @@ def main():
         assert ai_msgs[1].get("answer_image") and ai_msgs[1].get("img"), ai_msgs[1]
         assert int(ai_msgs[0]["due"]) < int(ai_msgs[1]["due"]) < int(ai_msgs[2]["due"]), ai_msgs
 
-        # 回归：流式首段含 <!-- kb_cite: ... --> 时 _reply_complete 不应误判冲突而丢掉第二段
-        c.clear()
-        batch_cite = c._reply_begin()
-        c._reply_events.append((batch_cite, "第一段 <!-- kb_cite: card_1 -->\n<oit_message>\n"))
-        c._reply_drain()
-        assert len(batch_cite.messages) == 1 and batch_cite.messages[0]["text"] == "第一段"
-        c._finish("user", None, "第一段 <!-- kb_cite: card_1 -->\n<oit_message>\n第二段内容", "", epoch=c._epoch, batch=batch_cite)
-        assert [m["text"] for m in c.messages if m["role"] == "ai"] == ["第一段", "第二段内容"], c.messages
-
         # 回归：流式主动消息在 _finish 时把 sys 插到流式 ai 气泡之前，避免下一轮 api_messages 重发旧 sys
         c.clear()
         batch_pro = c._reply_begin()

@@ -80,7 +80,6 @@ object ToolProtocol {
             if (!roomAction && name == "oit_room_action") continue
             if (!readingTools && name in activeReadingTools) continue
             if (!answerImage && name == "oit_answer_image") continue
-            if (name.startsWith("oit_kb_")) continue // The Obsidian knowledge vault is desktop-only.
             list.put(when (protocol) {
                 "anthropic" -> JSONObject().put("name", name).put("description", spec.getString("description")).put("input_schema", spec.getJSONObject("parameters"))
                 "gemini" -> subset(spec)

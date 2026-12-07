@@ -90,15 +90,9 @@ _ACTIVE_READING_TOOLS = frozenset({
     "oit_reading_comment",
     "oit_reading_end",
 })
-_KB_TOOLS = frozenset({
-    "oit_kb_search",
-    "oit_kb_trace",
-    "oit_kb_record_use",
-    "oit_kb_propose",
-})
 
 
-def declarations(protocol, search=False, room_action=True, reading_tools=True, answer_image=True, kb_tools=True):
+def declarations(protocol, search=False, room_action=True, reading_tools=True, answer_image=True):
     specs = []
     for s in SPECS:
         name = s["name"]
@@ -109,8 +103,6 @@ def declarations(protocol, search=False, room_action=True, reading_tools=True, a
         if not reading_tools and name in _ACTIVE_READING_TOOLS:
             continue
         if not answer_image and name == "oit_answer_image":
-            continue
-        if not kb_tools and name in _KB_TOOLS:
             continue
         specs.append(s)
     if protocol == "anthropic":
@@ -124,7 +116,7 @@ def declarations(protocol, search=False, room_action=True, reading_tools=True, a
     return [{"type": "function", "function": s} for s in specs]
 
 
-def apply_body(body, protocol, messages, search=False, room_action=True, reading_tools=True, answer_image=True, kb_tools=True):
+def apply_body(body, protocol, messages, search=False, room_action=True, reading_tools=True, answer_image=True):
     """把内部信封恢复为原生调用与关联结果，保留 Gemini 签名及模型思考字段。"""
     converted, pending = [], None
     for m in messages:
@@ -170,7 +162,7 @@ def apply_body(body, protocol, messages, search=False, room_action=True, reading
             if last["content"] and isinstance(last["content"][-1], dict):
                 last["content"][-1] = dict(last["content"][-1], cache_control={"type": "ephemeral"})
     body["tools"] = declarations(protocol, search, room_action=room_action,
-                               reading_tools=reading_tools, answer_image=answer_image, kb_tools=kb_tools)
+                               reading_tools=reading_tools, answer_image=answer_image)
     if protocol == "anthropic" and isinstance(body.get("system"), list) and body["tools"]:
         body["tools"][-1] = dict(body["tools"][-1], cache_control={"type": "ephemeral"})
     if protocol == "openai":
@@ -258,7 +250,7 @@ def _parse_response(data, protocol, plain_text):
 
 
 def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, think, web, on_delta=None,
-              room_action=True, reading_tools=True, answer_image=True, kb_tools=True):
+              room_action=True, reading_tools=True, answer_image=True):
     """工具往返沿用原生协议；搜索也是工具，禁止在限时网络外执行。"""
     from . import ai_http as http
     protocol = profile["protocol"]
@@ -283,7 +275,7 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
             body = http._build_body(profile, system, history, max_tokens, temperature, use_cache, False, use_think)
             apply_body(body, protocol, history, web and round_index < http.WEB_ROUNDS,
                        room_action=room_action, reading_tools=reading_tools,
-                       answer_image=answer_image, kb_tools=kb_tools)
+                       answer_image=answer_image)
             try:
                 data = http._send_stream(profile, body, timeout, opener, delta_hook) if use_stream else http._send(profile, body, timeout, opener)
                 if last_dropped == "stream":

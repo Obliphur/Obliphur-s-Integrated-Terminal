@@ -127,7 +127,6 @@ class SchedMixin:
                         "room_action": same_room,
                         "reading_tools": bool(getattr(self, "reading_mode", False)),
                         "answer_image": bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False,
-                        "kb_tools": False,
                     } if self.chat_fn is ai_assist.chat_messages else {})
                     return self.chat_fn(profile, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
                                         timeout=CHAT_TIMEOUT, cache=True,

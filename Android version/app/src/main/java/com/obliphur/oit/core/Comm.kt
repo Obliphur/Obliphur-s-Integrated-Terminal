@@ -1959,7 +1959,7 @@ object CommText {
     private val SERMON_WORDS = listOf("说教", "管管我", "监督", "改掉", "拖延", "习惯", "自律", "戒掉", "坚持不下来", "摆烂", "计划")
     private val SUBJECT_WORDS = listOf(
         "题", "解", "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
-        "生物", "数学", "英语", "语法", "翻译", "知识库", "卡片", "笔记", "obsidian", "错题", "公式", "定理"
+        "生物", "数学", "英语", "语法", "翻译", "错题", "公式", "定理"
     )
     private val OFFENSE_WORDS = listOf("道歉", "对不起", "抱歉", "原谅", "冒犯", "生气", "错怪", "赔礼", "赔罪", "和好")
     private val MUSIC_WORDS = listOf("音乐", "弹琴", "钢琴", "演奏", "曲", "乐谱", "midi", "music", "练习", "复盘", "原曲", "小节", "练琴", "伴奏")
@@ -2001,7 +2001,7 @@ object CommText {
             notes.add("说教用于用户想改的现实问题：可长回复不受常规字数限，按论点用<oit_message>分条，结合事实给可执行方案；遵循人设决定是否需先同意（V-且BURST=YES可直接发起）。按模板如实报告sermon_resistance/sermon_willingness；提交时用oit_memory_edit以add/correct简记主题、目标与未完成状态，仅确实完成才remove（道歉/表态/跨天不算完成）。")
         }
         if (hasImage || SUBJECT_WORDS.any { it in low }) {
-            notes.add("学科解题与知识库处理（检索/溯源/分类/导入/卡片/提案）一律交由oit_subject（宿主路由用oit-subject调oit_kb_*），传不依赖历史的完整题目，追问沿用同session；聊天模型只转交与透传kb_citations，提案由用户决定合入或拒绝。" +
+            notes.add("学科解题交由oit_subject（宿主路由用oit-subject），传不依赖历史的完整题目，追问沿用同session。" +
                 if (answerImagesOn) "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。" else "")
         }
         if (activeOffenses > 0 || valence < 0.0 || (kind in listOf("user", "retry") && tension >= 50.0) || OFFENSE_WORDS.any { it in low }) {

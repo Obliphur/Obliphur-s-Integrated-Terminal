@@ -87,20 +87,14 @@ class DeliveryMixin:
         return max(0, round(d * 1000))
 
     def _reply_queue(self, text, batch, ready=False):
-        from knowledge.kb_trace import strip_citations
-        text, ids = strip_citations(text)
+        text = str(text or "").strip()
         if not text:
             return None
-        is_img_slot = (str(text or "").strip() == ANSWER_IMAGE_TOKEN)
+        is_img_slot = (text == ANSWER_IMAGE_TOKEN)
         pending = getattr(self, "_answer_image_pending", None) if is_img_slot else None
         if is_img_slot and not pending:
             return None
         m = self._add("ai", "[图片]" if is_img_slot else text)
-        if ids:
-            from knowledge import get_knowledge
-            self._kb_citations_pending = get_knowledge(self.dir).resolve_citations(ids)
-        if getattr(self, "_kb_citations_pending", None):
-            m["kb_citations"] = self._kb_citations_pending
         # 未发出的正文仅本机持有；发送时才进入跨设备历史。
         m["pending_reply"] = batch.source
         m["reply_ready"] = ready
@@ -175,14 +169,8 @@ class DeliveryMixin:
 
     def _reply_complete(self, text, batch=None):
         """校验完整响应后补入尾段，已入队或已发出的前段不重复添加。"""
-        from knowledge.kb_trace import strip_citations
         batch = batch or ReplyBatch(self._epoch, self._req_ts, self._active_reply_after)
-        pairs = []
-        for raw_part in reply_parts(text):
-            clean_part, ids = strip_citations(raw_part)
-            if clean_part:
-                pairs.append((raw_part, clean_part, ids))
-        norm_parts = [clean_part for _raw, clean_part, _ids in pairs]
+        norm_parts = reply_parts(text)
         existing = [ANSWER_IMAGE_TOKEN if m.get("_answer_image_slot") else m["text"] for m in batch.messages]
         if norm_parts[:len(existing)] != existing:
             # 服务商改写了已预发的正文时，不把冲突内容追加为第二份回复。
@@ -191,8 +179,8 @@ class DeliveryMixin:
             batch.messages = sent
             if sent:
                 return sent[-1]
-        for raw_part, _clean, _ids in pairs[len(batch.messages):]:
-            self._reply_queue(raw_part, batch, ready=True)
+        for part in norm_parts[len(batch.messages):]:
+            self._reply_queue(part, batch, ready=True)
         blocked = bool(self.blocked())
         for m in batch.messages:
             if "pending_reply" in m:

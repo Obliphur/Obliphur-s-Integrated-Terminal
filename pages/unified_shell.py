@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """OIT 统一单 WebView2 SPA 外壳（搭配 win32_shell.py 使用，零 Tkinter）。
 
-将 OIT 的侧边栏导航与所有已 Web 化的子页面（课程、沟通、知识库、房间、计时、日志、设置、合约、日历、统计等）
+将 OIT 的侧边栏导航与所有已 Web 化的子页面（课程、沟通、房间、计时、日志、设置、合约、日历、统计等）
 整合进同一个原生 Win32 窗口内的单个 WebView2 实例：
 - 左侧固定为原生风格导航栏，右侧为全尺寸 iframe/路由视图；
 - 通过统一 `LocalWebServer` 暴露 `/api/state`（导航项、主题、当前路由）与 `/api/action`（切页、重排）；

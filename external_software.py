@@ -97,7 +97,7 @@ def _infer_obsidian_vault_root(target):
     if target.is_dir() or (not target.exists() and target.suffix.lower() != ".md"):
         return target
     for parent in target.parents:
-        if (parent / ".oit_kb").is_dir() or (parent / ".obsidian").is_dir():
+        if (parent / ".obsidian").is_dir():
             return parent
     return target.parent
 
@@ -122,7 +122,7 @@ def _ensure_obsidian_uri(path):
         vault_root = _infer_obsidian_vault_root(target)
         if _obsidian_running():
             raise ValueError(tr(
-                "该知识库目录尚未在 Obsidian 中注册，且 Obsidian 正在运行。请先关闭 Obsidian 后重试，或在 Obsidian 中打开文件夹：{path}",
+                "该目录尚未在 Obsidian 中注册，且 Obsidian 正在运行。请先关闭 Obsidian 后重试，或在 Obsidian 中打开文件夹：{path}",
                 path=str(vault_root),
             ))
         vault_root.mkdir(parents=True, exist_ok=True)

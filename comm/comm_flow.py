@@ -788,7 +788,6 @@ class FlowMixin:
             msgs.append({"role": "user", "content": note})
         self._active_image = image
         self._answer_image_pending = None
-        self._kb_citations_pending = []
         if image and msgs and msgs[-1]["role"] == "user":
             image = ai_assist.shrink_image(image)
             mime = ai_assist.image_mime(image)
@@ -847,7 +846,6 @@ class FlowMixin:
                 kwargs["room_action"] = same_room
                 kwargs["reading_tools"] = bool(getattr(self, "reading_mode", False))
                 kwargs["answer_image"] = bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False
-                kwargs["kb_tools"] = False
             fn = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
             return fn(profile, system, m, **kwargs)
 

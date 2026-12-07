@@ -1547,33 +1547,24 @@ class OitMcpBridge:
                        "answer": "", "image": image, "ts": _now_ms()}
                 self._answer_image_context[(scope_key, session)] = ctx
                 if route.get("mode") != "external_api":
-                    from knowledge import get_knowledge
-                    from knowledge.kb_ai import mode_prompt, exclusions, generality_instruction
-                    knowledge = get_knowledge(self.comm.dir)
                     return {"done": {
                         "ok": False,
                         "route": route.get("mode", "host_subagent"),
                         "target": route.get("agent", "oit-subject"),
-                        "solver_mode": knowledge.config.get("solver_mode", "exploration"),
-                        "mode_instruction": mode_prompt(knowledge),
-                        "excluded_tactics": exclusions(knowledge),
-                        "thought_reference": bool(knowledge.config.get("thought_reference", False)),
-                        "generality_instruction": generality_instruction(knowledge),
-                        "instruction": "当前未为解题子代理单独配置外部 API，请改用宿主原生子代理 oit-subject；知识库处理始终交给解题子代理，由它调用 oit_kb_* 工具。将结果按当前人设语气风格化改写；解答图片模式开启时，在 oit_reply 前调用 oit_answer_image 提交原始解答和人设风格化解答。",
+                        "instruction": "当前未为解题子代理单独配置外部 API，请改用宿主原生子代理 oit-subject。将结果按当前人设语气风格化改写；解答图片模式开启时，在 oit_reply 前调用 oit_answer_image 提交原始解答和人设风格化解答。",
                     }}
                 return {"domain": domain, "session": session, "question": question, "image": image, "ctx": ctx}
 
             prep = self._call_main(prep_subject)
             if "done" in prep:
                 return prep["done"]
-            answer, citations = self.comm._knowledge_subject(
-                prep["domain"], prep["session"], prep["question"], prep["image"])
+            answer = self.comm.subagent_call(
+                "subject", prep["session"], f"学科领域: {prep['domain']}\n\n{prep['question']}",
+                image=prep["image"], max_tokens=1400, temperature=.15, timeout=180)
             def finish_subject():
                 prep["ctx"]["answer"] = answer
-                prep["ctx"]["kb_citations"] = citations
                 return {"ok": True, "domain": prep["domain"], "session": prep["session"],
-                        "answer": answer, "kb_citations": citations,
-                        "instruction": "核对 kb_citations 中技巧的适用前提；若需要将来源 ID 传给 oit_reply 或 oit_answer_image，请传入 kb_citations。若输出 <!-- kb_discovery -->，后台会检查已证明的库外技巧并尝试提交待审提案。不得提交符合 excluded_tactics 的技巧。"}
+                        "answer": answer}
             return self._call_main(finish_subject)
 
         if name == "oit_answer_image":
@@ -1599,19 +1590,9 @@ class OitMcpBridge:
                 if use_external and not context:
                     return {"done": {"ok": False, "error": "请先在本轮调用 oit_subject，再生成对应解答图片"}}
                 source_image = context.get("image") if context else _latest_user_image()
-                from knowledge import get_knowledge, strip_citations
-                kb = get_knowledge(self.comm.dir)
-                original, raw_ids = strip_citations(original)
-                styled, styled_ids = strip_citations(styled)
-                supplied_ids = args.get("kb_citations", [])
-                if not isinstance(supplied_ids, list):
-                    supplied_ids = []
-                citations = kb.resolve_citations(supplied_ids + raw_ids + styled_ids +
-                                                 [c["card_id"] for c in context.get("kb_citations", [])])
                 return {
                     "use_external": use_external, "domain": domain, "session": session,
                     "original": original, "styled": styled, "source_image": source_image,
-                    "citations": citations,
                 }
 
             prep = self._call_main(prep_answer_image)
@@ -1621,7 +1602,6 @@ class OitMcpBridge:
                 original = prep["original"]
                 styled = prep["styled"]
                 source_image = prep["source_image"]
-                citations = prep["citations"]
                 if prep["use_external"]:
                     prompt = (
                         "请根据原始学科解答与聊天 AI 已完成的用户可见版本，生成最终的解答图片排版稿。"
@@ -1639,8 +1619,6 @@ class OitMcpBridge:
                         else styled
                     )
                 import answer_images
-                if citations:
-                    formatted += "\n\n引用技巧: " + "; ".join(c["title"] + " ← " + " ← ".join(p["title"] for p in c["lineage"]) for c in citations)
                 data = answer_images.render(formatted, source_image, title=f"{prep['domain']}解答")
                 if not data:
                     detail = answer_images.last_error() if hasattr(answer_images, "last_error") else ""
@@ -1650,7 +1628,6 @@ class OitMcpBridge:
                     self._pending_answer_images[scope_key] = {
                         "data": data, "ts": _now_ms(), "session": prep["session"],
                         "text": styled or original,
-                        "kb_citations": citations,
                     }
                     self._answer_image_context.pop((scope_key, prep["session"]), None)
                     self._answer_image_context.pop((cid, prep["session"]), None)
@@ -1793,14 +1770,6 @@ class OitMcpBridge:
                 }
             if self.comm.hard_block():
                 return {"ok": False, "error": "当前处于禁止沟通状态"}
-            if name in ("oit_kb_search", "oit_kb_trace", "oit_kb_record_use", "oit_kb_propose"):
-                from knowledge import get_knowledge
-                from knowledge.kb_ai import bridge_tool
-                try:
-                    return bridge_tool(get_knowledge(self.comm.dir), name, args)
-                except (ValueError, TypeError, OSError) as error:
-                    return {"ok": False, "error": str(error)[:500]}
-
             if name == "oit_query":
                 from comm.comm_prompt import native_persona_text
                 modules = args.get("modules") or []
@@ -2081,13 +2050,8 @@ class OitMcpBridge:
             from comm.comm_util import is_claudia
 
             persona = self.comm.persona_name() if hasattr(self.comm, "persona_name") else ""
-            from knowledge import get_knowledge, strip_citations
-            kb = get_knowledge(self.comm.dir)
-            citation_ids = list(body.get("kb_citations", [])) if isinstance(body.get("kb_citations", []), list) else []
             cleaned = []
             for p in parts:
-                p, raw_ids = strip_citations(p)
-                citation_ids.extend(raw_ids)
                 p = tension_clean(p).strip()
                 if is_claudia(persona):
                     p = to_halfwidth(p)
@@ -2105,12 +2069,6 @@ class OitMcpBridge:
             self.comm._req_ts = max(int(getattr(self.comm, "_req_ts", 0) or 0), req_ts, now_ts)
             blocked_now = bool(callable(getattr(self.comm, "blocked", None)) and self.comm.blocked())
             answer_image = self._pending_answer_images.pop(scope_key, None) or self._pending_answer_images.pop(cid, None)
-            if answer_image:
-                citation_ids.extend(c["card_id"] for c in answer_image.get("kb_citations", []))
-            for (context_key, _), context in self._answer_image_context.items():
-                if context_key in (scope_key, cid) and _now_ms() - context.get("ts", 0) <= 600000:
-                    citation_ids.extend(c["card_id"] for c in context.get("kb_citations", []))
-            citations = kb.resolve_citations(citation_ids)
             attach_answer_image = bool(
                 answer_image and
                 now_ts - int(answer_image.get("ts") or 0) <= 10 * 60 * 1000 and
@@ -2143,8 +2101,6 @@ class OitMcpBridge:
                     delay_ms = _bubble_delay_ms(self.comm, part, idx)
                 cum_ms += delay_ms
                 m = self.comm._add("ai", part)
-                if citations:
-                    m["kb_citations"] = citations
                 created_msgs.append(m)
                 is_late = bool(m.get("late"))
                 m["hold"] = True
@@ -2170,9 +2126,6 @@ class OitMcpBridge:
                     "delay_ms": delay_ms,
                 })
             held_reply = bool(blocked_now or any(m.get("late") for m in created_msgs))
-            if citations:
-                for item in items:
-                    item["kb_citations"] = citations
             if attach_answer_image and 0 <= img_slot_index < len(created_msgs):
                 try:
                     target_msg = created_msgs[img_slot_index]
@@ -2317,8 +2270,6 @@ class OitMcpBridge:
                     item["image_id"] = os.path.basename(str(m["img"]))
                 if m.get("answer_image"):
                     item["answer_image"] = True
-                if m.get("kb_citations"):
-                    item["kb_citations"] = m["kb_citations"]
                 if is_held:
                     if next_cursor is None:
                         next_cursor = idx

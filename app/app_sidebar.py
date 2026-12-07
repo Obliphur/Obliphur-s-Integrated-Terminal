@@ -4,17 +4,17 @@ from pathlib import Path
 import config
 from config import COLORS
 from i18n import tr
-from knowledge.kb_store import read_json, write_json
 from .app_base import _blend
 
 DIVIDER = "__divider__"
-DEFAULT_ORDER = ["prescript", "timer", "net", "log", "cal", "stats", "contract", "knowledge", "course", "settings", DIVIDER, "comm", "reset"]
+DEFAULT_ORDER = ["prescript", "timer", "net", "log", "cal", "stats", "contract", "course", "settings", DIVIDER, "comm", "reset"]
 
 
 def normalize_order(value, keys=DEFAULT_ORDER):
     if not isinstance(value, list):
         value = DEFAULT_ORDER
-    result = list(dict.fromkeys(k for k in value if isinstance(k, str) and k))
+    allowed = set(keys) | {DIVIDER}
+    result = list(dict.fromkeys(k for k in value if isinstance(k, str) and k and k in allowed))
     if DIVIDER not in result:
         result.append(DIVIDER)
     for key in keys:
@@ -23,11 +23,20 @@ def normalize_order(value, keys=DEFAULT_ORDER):
     return result
 
 
+def _read_prefs(path):
+    data = config.load_json_file(str(path), {})
+    return data if isinstance(data, dict) else {}
+
+
+def _write_prefs(path, data):
+    config.save_json_file(str(path), data)
+
+
 class SidebarMixin:
     def _build_sidebar_order(self):
         self._sidebar_prefs = Path(self.dm.data_dir) / "ui_prefs.json"
         self._nav_prefs = self._sidebar_prefs
-        self.sidebar_order = normalize_order(read_json(self._sidebar_prefs).get("sidebar_order"), DEFAULT_ORDER)
+        self.sidebar_order = normalize_order(_read_prefs(self._sidebar_prefs).get("sidebar_order"), DEFAULT_ORDER)
         self.nav_divider = tk.Frame(self.sidebar, height=12, bg=COLORS["bg_card"], cursor="sb_v_double_arrow")
         self.nav_divider.pack_propagate(False)
         self.nav_line = tk.Frame(self.nav_divider, height=2, bg=COLORS["text_dim"])
@@ -196,9 +205,9 @@ class SidebarMixin:
         self.sidebar_order.remove(key)
         before = drag["before"]
         self.sidebar_order.insert(self.sidebar_order.index(before) if before else len(self.sidebar_order), key)
-        prefs = read_json(self._sidebar_prefs)
+        prefs = _read_prefs(self._sidebar_prefs)
         prefs["sidebar_order"] = self.sidebar_order
-        write_json(self._sidebar_prefs, prefs)
+        _write_prefs(self._sidebar_prefs, prefs)
         self._pack_nav()
         self._paint_sidebar()
         return "break"
