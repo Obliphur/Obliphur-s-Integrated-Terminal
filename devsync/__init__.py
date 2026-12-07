@@ -679,14 +679,26 @@ def _selftest():
         del lb.file_offered
         assert sa.send_file(sb.my_id, src) == "unsupported"
 
-        # 刻痕的录屏片段 (18.8): 带 cid 发送, 走 rec_offered (主人自动收下, 不走 file_offered)
+        # 刻痕的录屏片段 (18.8): 带 cid 发送, 走 rec_offered (主人自动在后台线程收下, send_file 等 fetch_file 取走后才返回 "sent")
         recs = []
-        lb.rec_offered = lambda pid, who, o: recs.append((pid, who, o)) or ""
+        rd = os.path.join(tempfile.mkdtemp(), "seg.oitv")
+        fetched = threading.Event()
+
+        def _rec_offered(pid, who, o):
+            recs.append((pid, who, o))
+            def _pull():
+                try:
+                    sb.fetch_file(pid, o, rd)
+                finally:
+                    fetched.set()
+            threading.Thread(target=_pull, daemon=True).start()
+            return ""
+
+        lb.rec_offered = _rec_offered
         assert sa.send_file(sb.my_id, src, cid="c123") == "sent"
+        assert fetched.wait(5)
         pid2, who2, o2 = recs[0]
         assert pid2 == sa.my_id and o2.get("cid") == "c123" and o2["name"] == "照片 1.png"
-        rd = os.path.join(tempfile.mkdtemp(), "seg.oitv")
-        sb.fetch_file(pid2, o2, rd)
         with open(rd, "rb") as f:
             assert f.read() == blob2
         del lb.rec_offered
