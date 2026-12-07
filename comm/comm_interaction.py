@@ -122,11 +122,11 @@ _VALENCE_SHIFT = re.compile(r"[\[［]\s*valence\s*[:：]\s*(\d{1,5})\s*[:：]\s*
 
 def tension_clean(reply):
     """内部张力标记不进入聊天、语音或后续历史。"""
-    from ai_assist.ai_tools import unpack, pack
+    from ai_assist.ai_tools import unpack, pack, warnings_of
     data = unpack(reply)
     if data is not None:
         args = {k: v for k, v in data["arguments"].items() if k not in ("tension", "valence", "end_burst", "offenses", "user_adult")}
-        return pack(data["text"], data["name"], args)
+        return pack(data["text"], data["name"], args, warnings=warnings_of(reply))
     return _BURST_TAG.sub("", _VALENCE_TAG.sub("", _TENSION_TAG.sub("", reply))).strip()
 
 

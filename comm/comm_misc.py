@@ -62,6 +62,7 @@ class MiscMixin:
         self.unread = 0
         self._epoch += 1
         self._reply_rewrite = False
+        self._format_warnings = []
         self._follow_at = 0                # 清空前排着的第二次调用不要了
         self._follow_msg = ""
         self.error = ""

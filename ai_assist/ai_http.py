@@ -325,7 +325,7 @@ def strip_think(text: str) -> str:
     return t.strip() if t != text else text
 
 
-def _gemini_text(data: dict) -> str:
+def _gemini_text(data: dict, fallback_plain: bool = False) -> str:
     """跳过 thought 部分, 从剩余 text 中提取最后一个完整的正式回复块."""
     cands = data.get("candidates") if isinstance(data, dict) else None
     if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
@@ -340,6 +340,10 @@ def _gemini_text(data: dict) -> str:
     # 最后一个完整正文块才是答案; 缺失或截断时拒绝展示, 防止退回未隔离的分析。
     blocks = re.findall(r"<oit_final>(.*?)</oit_final>", text, re.S)
     if not blocks:
+        if fallback_plain:
+            cleaned = re.sub(r"</?oit_final\s*>", "", strip_think(text), flags=re.I).strip()
+            if cleaned:
+                return cleaned
         raise AIError("format", "模型没有返回内容")
     return blocks[-1].strip()
 

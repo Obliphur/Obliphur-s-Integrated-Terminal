@@ -285,7 +285,7 @@ data class CommInteraction(
             ToolProtocol.unpack(reply)?.let {
                 val args = JSONObject(it.getJSONObject("arguments").toString())
                 args.remove("tension"); args.remove("valence"); args.remove("end_burst"); args.remove("offenses"); args.remove("user_adult")
-                return ToolProtocol.pack(it.optString("text"), it.optString("name"), args)
+                return ToolProtocol.pack(it.optString("text"), it.optString("name"), args, warnings = ToolProtocol.warnings(reply))
             }
             return burstTag.replace(valenceTag.replace(tensionTag.replace(reply, ""), ""), "").trim()
         }

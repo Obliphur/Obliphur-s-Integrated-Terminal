@@ -782,6 +782,10 @@ class FlowMixin:
         )
         if cond_note:
             note += "\n" + cond_note
+        if getattr(self, "_format_warnings", None):
+            fmt_warns, self._format_warnings = self._format_warnings, []
+            note += ("\n【上次回复格式提醒】你上一轮回复存在格式偏差（" + "；".join(fmt_warns)[:400]
+                     + "），系统已自动容错或重试修正。本轮请严格遵守工具参数定义（字段名、类型、范围及 refuse/silent 独占规则），避免再犯。")
         if msgs and msgs[-1]["role"] == "user":
             msgs[-1]["content"] += "\n\n" + note
         else:

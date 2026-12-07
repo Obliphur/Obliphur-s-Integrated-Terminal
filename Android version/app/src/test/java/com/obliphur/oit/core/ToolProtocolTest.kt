@@ -120,10 +120,10 @@ class ToolProtocolTest {
             assertEquals("" to 0.0, CommText.cleanReply(reply))
             assertFalse(CommText.isRefusal(reply))
             for (extra in listOf("text" to "正文", "refuse" to true, "wait_minutes" to 1)) {
-                try {
-                    call("oit_reply", JSONObject().put("silent", true).put(extra.first, extra.second), protocol)
-                    fail("沉默不能同时提交正文或操作")
-                } catch (_: AiError) { }
+                val salvaged = call("oit_reply", JSONObject().put("silent", true).put(extra.first, extra.second), protocol)
+                if (extra.first == "refuse") assertTrue(ToolProtocol.args(salvaged).getBoolean("refuse"))
+                else assertTrue(ToolProtocol.args(salvaged).getBoolean("silent"))
+                assertTrue(ToolProtocol.warnings(salvaged).isNotEmpty())
             }
         }
     }
@@ -157,8 +157,6 @@ class ToolProtocolTest {
         for ((name, args) in listOf(
             "unknown" to JSONObject(),
             "oit_reply" to JSONObject().put("network_minutes", true),
-            "oit_reply" to JSONObject().put("network_minutes", 31),
-            "oit_reply" to JSONObject().put("refuse", true).put("text", "正文"),
             "oit_query" to JSONObject().put("modules", JSONArray().put("private_data")),
             "oit_joint_select" to JSONObject().put("terms", JSONArray().put(1.5)),
             "oit_reply" to JSONObject().put("run_shell", "anything")
@@ -176,15 +174,57 @@ class ToolProtocolTest {
         assertTrue(setOf("oit_reading_offer", "oit_reading_memory").all { it in noReadNames })
     }
 
+    @Test fun lenientOitReplySanitization() {
+        val reply = call("oit_reply", JSONObject()
+            .put("text", "好呀")
+            .put("unknown_field", "drop")
+            .put("answer", "")
+            .put("wait_minutes", "5")
+            .put("network_minutes", 31)
+            .put("sleep_delay_minutes", 12.0)
+            .put("offenses", JSONArray().put(JSONObject().put("index", 1).put("action", "ADD").put("reason", "迟到")))
+            .put("tension", JSONArray()
+                .put(JSONObject().put("index", 0).put("condition", "bad").put("gain", 5))
+                .put(JSONObject().put("index", 1).put("condition", "rumination").put("gain", 99)))
+        )
+        val args = ToolProtocol.args(reply)
+        assertEquals("好呀" to 5.0, CommText.cleanReply(reply))
+        assertFalse(args.has("unknown_field"))
+        assertFalse(args.has("answer"))
+        assertEquals(30.0, args.getDouble("network_minutes"), 0.01)
+        assertEquals(12, args.getInt("sleep_delay_minutes"))
+        assertEquals("", args.getJSONArray("offenses").getJSONObject(0).getString("target"))
+        assertEquals(40, args.getJSONArray("tension").getJSONObject(0).getInt("gain"))
+        assertEquals(1, args.getJSONArray("tension").length())
+        val warns = ToolProtocol.warnings(reply)
+        assertTrue(warns.any { "unknown_field" in it })
+    }
+
+    @Test fun geminiFallbackPlainText() {
+        val data = JSONObject().put("candidates", JSONArray().put(
+            JSONObject().put("content", JSONObject().put("role", "model").put("parts", JSONArray()
+                .put(JSONObject().put("text", "<thought>思考</thought>直接回复正文"))))
+        ))
+        try {
+            Ai.geminiText(data)
+            fail("默认应要求 <oit_final>")
+        } catch (_: AiError) { }
+        assertEquals("直接回复正文", Ai.geminiText(data, fallbackPlain = true))
+    }
+
     @Test fun structuredTensionOnly() {
         val reply = call("oit_reply", JSONObject().put("text", "[burst:end]")
             .put("tension", JSONArray().put(JSONObject().put("index", 1).put("condition", "other").put("gain", 4))))
         assertEquals(listOf("other" to 4), CommInteraction.modelEvents(reply, 1, true, conditions = setOf("other")))
         assertFalse(ToolProtocol.args(CommInteraction.cleanTension(reply)).has("tension"))
         for (removedField in listOf("user_adult", "end_burst")) {
+            val salvaged = call("oit_reply", JSONObject().put("text", "ok").put(removedField, true))
+            assertFalse(ToolProtocol.args(salvaged).has(removedField))
+            assertEquals("ok", ToolProtocol.text(salvaged))
+            assertTrue(ToolProtocol.warnings(salvaged).any { removedField in it })
             try {
-                call("oit_reply", JSONObject().put("text", "ok").put(removedField, true))
-                fail("已移除的 $removedField 参数应被拒绝")
+                call("oit_reply", JSONObject().put(removedField, true))
+                fail("仅含已移除字段 $removedField 时应被拒绝")
             } catch (_: AiError) { }
         }
         assertEquals(0L, CommInteraction(burstUntil = 123L).settle(123L).burstUntil)

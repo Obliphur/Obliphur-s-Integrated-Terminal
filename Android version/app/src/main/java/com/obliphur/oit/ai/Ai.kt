@@ -786,7 +786,7 @@ object Ai {
     }
 
     /** 跳过 thought 部分, 从剩余 text 中提取最后一个完整的正式回复块. */
-    internal fun geminiText(d: JSONObject): String {
+    internal fun geminiText(d: JSONObject, fallbackPlain: Boolean = false): String {
         val cands = d.optJSONArray("candidates")
         if (cands == null || cands.length() == 0) {
             val reason = d.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
@@ -800,7 +800,12 @@ object Ai {
         }
         // 缺失或截断的边界不能退回原文, 否则会把分析当答案显示。
         val blocks = Regex("<oit_final>(.*?)</oit_final>", RegexOption.DOT_MATCHES_ALL).findAll(sb.toString())
-        return blocks.lastOrNull()?.groupValues?.get(1)?.trim() ?: throw AiError("format", "模型没有返回内容")
+        blocks.lastOrNull()?.groupValues?.get(1)?.trim()?.let { return it }
+        if (fallbackPlain) {
+            val cleaned = Regex("</?oit_final\\s*>", RegexOption.IGNORE_CASE).replace(stripThink(sb.toString()), "").trim()
+            if (cleaned.isNotEmpty()) return cleaned
+        }
+        throw AiError("format", "模型没有返回内容")
     }
 
     private fun chatOnce(p: Profile, system: String, messages: List<Pair<String, String>>,

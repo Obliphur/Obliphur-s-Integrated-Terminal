@@ -106,9 +106,6 @@ def transport_checks():
         assert "tension" not in tools.args_of(tension_clean(native))
 
     for name, args in [("unknown", {}), ("oit_reply", {"network_minutes": True}),
-                       ("oit_reply", {"network_minutes": 31}), ("oit_reply", {"refuse": True, "text": "正文"}),
-                       ("oit_reply", {"silent": True, "text": "正文"}), ("oit_reply", {"silent": True, "refuse": True}),
-                       ("oit_reply", {"silent": True, "wait_minutes": 1}),
                        ("oit_query", {"modules": ["private_data"]}), ("oit_joint_select", {"terms": [1.5]}),
                        ("oit_reply", {"run_shell": "anything"})]:
         try:
@@ -1063,9 +1060,91 @@ def api_edge_case_checks():
     assert eof_calls["n"] == 3, eof_calls
 
 
+def lenient_format_and_retry_checks():
+    """oit_reply 容错清洗、自修重试、Gemini 缺标签兜底与下一轮格式提醒。"""
+    sanitized = call("oit_reply", {
+        "text": "好呀",
+        "unknown_field": "drop_me",
+        "answer": "",
+        "wait_minutes": "5",
+        "network_minutes": 31,
+        "sleep_delay_minutes": 12.0,
+        "offenses": [{"index": 1, "action": "ADD", "reason": "迟到"}],
+        "tension": [{"index": 0, "condition": "bad", "gain": 5}, {"index": 1, "condition": "rumination", "gain": 99}],
+    })
+    args = tools.args_of(sanitized)
+    assert comm.clean_reply(sanitized) == ("好呀", 5.0)
+    assert "unknown_field" not in args and "answer" not in args
+    assert args["network_minutes"] == 30.0 and args["sleep_delay_minutes"] == 12
+    assert args["offenses"] == [{"index": 1, "action": "add", "target": "", "reason": "迟到"}]
+    assert args["tension"] == [{"index": 1, "condition": "rumination", "gain": 40}]
+    warns = tools.warnings_of(sanitized)
+    assert warns and any("unknown_field" in w for w in warns)
+
+    assert tools.args_of(call("oit_reply", {"text": "保正文", "answer": "maybe", "wait_minutes": 0})) == {"text": "保正文"}
+    assert tools.args_of(call("oit_reply", {"refuse": True, "text": "附带正文"})) == {"refuse": True}
+    assert tools.args_of(call("oit_reply", {"silent": True, "refuse": True})) == {"refuse": True}
+    assert tools.args_of(call("oit_reply", {"silent": True, "text": "附带正文"})) == {"silent": True}
+
+    p = {"protocol": "openai", "provider": "custom", "base_url": "http://localhost:1", "model": "test", "api_key": "k"}
+    packets = []
+    scripted = [
+        response("openai", "oit_query", {"modules": ["private_data"]}),
+        response("openai", "oit_reply", {"text": "已修正"}),
+    ]
+    with patch.object(ai_http, "_send", side_effect=lambda *a, **kw: (packets.append(a[1]), scripted.pop(0))[1]):
+        repaired = ai_assist.chat_messages(p, "system", [{"role": "user", "content": "hi"}], tools=True)
+    assert tools.text_of(repaired) == "已修正" and len(packets) == 2
+    assert "工具参数格式错误" in packets[1]["messages"][-1]["content"]
+    assert tools.warnings_of(repaired)
+
+    bad_json = {"choices": [{"message": {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "oit_reply", "arguments": "{bad"}}]}}]}
+    scripted_json = [bad_json, response("openai", "oit_reply", {"text": "JSON修好了"})]
+    with patch.object(ai_http, "_send", side_effect=lambda *a, **kw: scripted_json.pop(0)):
+        repaired_json = ai_assist.chat_messages(p, "system", [{"role": "user", "content": "hi"}], tools=True)
+    assert tools.text_of(repaired_json) == "JSON修好了" and tools.warnings_of(repaired_json)
+
+    gp = {"protocol": "gemini", "provider": "custom", "base_url": "http://localhost:1", "model": "test", "api_key": "k"}
+    g_data = {"candidates": [{"content": {"parts": [{"text": "<thought>思考</thought>直接回复正文"}]}}]}
+    with patch.object(ai_http, "_send", return_value=g_data):
+        g_reply = ai_assist.chat_messages(gp, "system", [{"role": "user", "content": "hi"}], tools=True)
+    assert tools.text_of(g_reply) == "直接回复正文"
+    assert any("oit_final" in w for w in tools.warnings_of(g_reply))
+
+    root = Path(tempstore.mkdtemp("comm-fmt-remind"))
+    seen_msgs = []
+    turn_replies = [
+        call("oit_reply", {"text": "第一轮", "unknown_x": 1}),
+        call("oit_reply", {"text": "第二轮"}),
+        call("oit_reply", {"text": "第三轮"}),
+    ]
+    def fake_comm(profile, system, messages, **kwargs):
+        seen_msgs.append(messages[-1]["content"])
+        return turn_replies.pop(0)
+    c = comm.Comm(str(root / "data"), str(root / "personas"), chat_fn=fake_comm)
+    c.ai.set_profile("deepseek", api_key="local")
+    c.ai.provider = "deepseek"
+    c.set_cfg(persona="Assistant.txt", split_send=False)
+    c.state_fn = lambda: "idle"
+    c._away_kind = lambda: ""
+    c._dream_kick = lambda: False
+    for msg in ("一", "二", "三"):
+        assert c.send(msg) == ""
+        until = time.monotonic() + 5
+        while c.busy and time.monotonic() < until:
+            time.sleep(0.01)
+            c.tick()
+        assert not c.busy and not c.error, c.error
+    assert "【上次回复格式提醒】" not in seen_msgs[0]
+    assert "【上次回复格式提醒】" in seen_msgs[1] and "unknown_x" in seen_msgs[1]
+    assert "【上次回复格式提醒】" not in seen_msgs[2]
+    c.flush()
+
+
 if __name__ == "__main__":
     tempstore.session("comm-tools-check")
     transport_checks()
+    lenient_format_and_retry_checks()
     api_edge_case_checks()
     silence_checks()
     state_checks()

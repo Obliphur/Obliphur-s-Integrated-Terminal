@@ -90,7 +90,7 @@ from .comm_interaction import InteractionMixin, interaction_norm, tension_clean
 from .comm_tools import ToolsMixin
 from .comm_delivery import DeliveryMixin, ReplyBatch, reply_parts
 from .comm_relationship import RelationshipMixin, TAG as RELATIONSHIP_TAG
-from ai_assist.ai_tools import unpack, args_of, text_of
+from ai_assist.ai_tools import unpack, args_of, text_of, warnings_of
 
 
 class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin, ChatMixin, FlowMixin, SchedMixin, ShareMixin, CoReadMixin, RtMixin, MiscMixin):
@@ -197,6 +197,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._reply_events = []
         self._reply_batch = None
         self._reply_rewrite = False
+        self._format_warnings = []
         self._again = False
         self._req_ts = 0              # 最近一次请求发出时, 最后一条用户消息的时间 (ts): 回复到了之后看用户有没有又发了新的
         self._catchup = False         # 补问被拒绝了 (回复已经显示, 后发的消息还没人回): 重试时即使最后一条是对方的也要问
@@ -409,6 +410,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         if self.busy:
             self._reply_discard(self._reply_batch)
         self._reply_rewrite = False
+        self._format_warnings = []
         self._others[self.pid] = self._active_state()           # 现在的记下来 (内存里的 messages 是同一个列表)
         self.save_chat()
         self.cfg["persona"] = name
@@ -1758,6 +1760,10 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             if self.leader() and not self._ai_problem():
                 self._ask_user()
             return
+        warns = warnings_of(reply) if not err else ([err] if err_kind == "format" and err else [])
+        if warns:
+            self.log(f"FORMAT_WARN {kind}: " + "；".join(warns))
+            self._format_warnings = list(dict.fromkeys(warns))[:5]
         if not err and kind in ("user", "retry", "proactive", "chase", "followup") and args_of(reply).get("silent") is True:
             if coread_wait:
                 self._coread_ask_end("{name} 没有明确同意, 共读室没有打开")

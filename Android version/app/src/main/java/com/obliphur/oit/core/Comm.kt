@@ -3005,6 +3005,7 @@ class Comm(
     private val replyEvents = ConcurrentLinkedQueue<Pair<ReplyBatch, String>>()
     private var replyBatch: ReplyBatch? = null
     private var replyRewrite = false
+    private var formatWarnings: List<String> = emptyList()
     private val memResults = ConcurrentLinkedQueue<MemResult>()
     @Volatile private var memBusy = false
     private var memNext = 0L
@@ -3292,6 +3293,7 @@ class Comm(
         stopMusic()
         if (busy) replyDiscard(replyBatch)
         replyRewrite = false
+        formatWarnings = emptyList()
         others[pid] = activeState()
         saveChat()
         persona = name
@@ -7932,10 +7934,16 @@ class Comm(
                 hasIrony = hasIrony
             )
         }
+        val fmtReminder = if (formatWarnings.isNotEmpty()) {
+            val warns = formatWarnings
+            formatWarnings = emptyList()
+            "\n【上次回复格式提醒】你上一轮回复存在格式偏差（${warns.joinToString("；").take(400)}），系统已自动容错或重试修正。本轮请严格遵守工具参数定义（字段名、类型、范围及 refuse/silent 独占规则），避免再犯。"
+        } else ""
         val note = CommText.oitText(stateText() + "\n" + d.note(maxOf(msgTotal(), memFixed.maxOrNull() ?: 0), specialPeriod(status), CommRules.valence(personaText), CommRules.valenceBurst(personaText), scenarioCfg = CommRules.scenario(personaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(personaText)) + "\n" + interactionJudgeNote(kind)) +
             (if (rNote.isNotEmpty()) "\n" + rNote else "") +
             (if (rt != null) "\n" + rtNote(now()) else "") +
-            (if (condNote.isNotEmpty()) "\n" + condNote else "")
+            (if (condNote.isNotEmpty()) "\n" + condNote else "") +
+            fmtReminder
         if (msgs.isNotEmpty() && msgs.last().first == "user") msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         else msgs.add("user" to note)
         val ep = epoch
@@ -8097,6 +8105,13 @@ class Comm(
             saveChat(); changed()
             if (leader() && aiProblem().isEmpty()) askUser()
             return
+        }
+        val warns = if (result.err.isEmpty()) ToolProtocol.warnings(result.reply)
+            else if (result.errKind == "format") listOf(result.err)
+            else emptyList()
+        if (warns.isNotEmpty()) {
+            log("FORMAT_WARN ${result.kind}: ${warns.joinToString("；")}")
+            formatWarnings = warns.distinct().take(5)
         }
         val upstreamRetry = r.kind in listOf("user", "retry") && retryUpstream
         val upstreamError = r.kind in listOf("user", "retry") && r.errKind in listOf("upstream", "network")
@@ -8839,7 +8854,7 @@ class Comm(
         voice.clear(personaName())
         clearTs = maxOf(nowMs(), lastTs)
         relationship = JSONObject()
-        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false
+        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false; formatWarnings = emptyList()
         followAt = 0L                                       // 清空前排着的第二次调用不要了
         followMsg = 0
         interaction = CommInteraction(offenses = interaction.offenses, ts = if (interaction.offenses.isEmpty()) 0L else clearTs + 1L)
