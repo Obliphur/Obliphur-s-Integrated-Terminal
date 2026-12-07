@@ -205,6 +205,8 @@ class WebView2Host(tk.Frame):
         self._top_widget = None
         self._event_q: queue.SimpleQueue = queue.SimpleQueue()
         self._poll_job = None
+        self._bounds_job = None
+        self._move_job = None
 
         self.bind("<Configure>", self._on_configure)
         self.bind("<Destroy>", self._on_destroy)

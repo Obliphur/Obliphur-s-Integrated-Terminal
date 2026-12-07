@@ -138,9 +138,9 @@ class PrescriptMixin:
         return frozenset(want)
 
     def _mark_target(self, name):
-        if name.startswith("nav:"):
-            return self.nav_btns.get(name[4:])
-        return getattr(self, name, None)
+        b = self.nav_btns.get(name[4:]) if name.startswith("nav:") else getattr(self, name, None)
+        # WebView2 页面用 _StateProxy 占位，不是真正的 tk.Misc 控件，不能直接挂 tk.Label 标记
+        return b if isinstance(b, tk.Misc) else None
 
     def _mark_bg(self, b, hover: bool) -> str:
         """按钮此刻的底色 (标记的底色要和它一样, 半透明的图才不会露出一块方形)."""
