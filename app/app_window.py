@@ -391,10 +391,10 @@ class WindowMixin(SidebarMixin):
             order_get=lambda: self.sidebar_order,
             current_get=lambda: getattr(self, "current_page", "timer"),
             on_select=self.show_page,
+            on_reorder=self.reorder_sidebar,
         )
         if self.web_sidebar.enabled:
-            for button in self.nav_btns.values():
-                button.pack_forget()
+            self._pack_nav()
             self.web_sidebar.start()
 
         self.content = tk.Frame(self.shell, bg=bg)

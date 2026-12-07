@@ -767,12 +767,14 @@ class WebSidebar:
     """左侧导航的 WebView2 版本，Tk 导航保留为无运行时降级。"""
 
     def __init__(self, master, labels: dict[str, str], order_get: Callable[[], list[str]],
-                 current_get: Callable[[], str], on_select: Callable[[str], None]):
+                 current_get: Callable[[], str], on_select: Callable[[str], None],
+                 on_reorder: Callable[[str, str | None], Any] | None = None):
         self.master = master
         self.labels = labels
         self.order_get = order_get
         self.current_get = current_get
         self.on_select = on_select
+        self.on_reorder = on_reorder
         self._destroyed = False
         self._visible = False
         self._host = None
@@ -853,7 +855,7 @@ class WebSidebar:
 
     def _state(self):
         current = self.current_get()
-        look = "settings" if current == "ach" else current
+        look = "settings" if current == "ach" else ("comm" if current == "room" else current)
         P = contract_palette()
         on_contract = current == "contract" and bool(P.get("side"))
         side_bg = P["side"] if on_contract else COLORS["bg_card"]
@@ -863,6 +865,7 @@ class WebSidebar:
         active_fg = P["side_on_text"] if on_contract else COLORS.get("on_accent_fill", COLORS.get("on_accent", "#ffffff"))
         hover_bg = P["side_hover"] if on_contract else COLORS["border"]
         divider_bg = P["side_rim"] if on_contract else COLORS["text_dim"]
+        accent_fg = P.get("line", COLORS["accent"]) if on_contract else COLORS["accent"]
         nav_font = config.font("nav")
         nav_size = max(13, round(int(nav_font[1]) * 1.35)) if isinstance(nav_font, (tuple, list)) and len(nav_font) > 1 else 15
 
@@ -885,6 +888,7 @@ class WebSidebar:
                 "side_active_fg": active_fg,
                 "side_hover": hover_bg,
                 "side_divider": divider_bg,
+                "side_accent": accent_fg,
             },
             "font_size": nav_size,
             "divider_at": divider_at,
@@ -893,6 +897,18 @@ class WebSidebar:
         }
 
     def _action(self, body):
+        body = body or {}
+        if body.get("type") == "reorder":
+            key = str(body.get("key") or "")
+            raw_before = body.get("before")
+            before = str(raw_before) if raw_before else None
+            valid_key = key == "__divider__" or key in self.labels
+            valid_before = before is None or before == "__divider__" or before in self.labels
+            if not valid_key or not valid_before or before == key:
+                return {"ok": False, "error": "invalid_reorder"}
+            if callable(self.on_reorder):
+                self.on_reorder(key, before)
+            return {"ok": True, "state": self._state()}
         key = str(body.get("key") or "")
         if key not in self.labels:
             return {"ok": False, "error": "unknown_page"}
@@ -942,22 +958,113 @@ class WebSidebar:
 
 
 _SIDEBAR_HTML = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-:root{--side-bg:#f8f9fa;--side-text:#1e293b;--side-dim:#64748b;--side-active-bg:#2563eb;--side-active-fg:#ffffff;--side-hover:#e2e8f0;--side-divider:#64748b;--nav-size:13px}
+:root{--side-bg:#f8f9fa;--side-text:#1e293b;--side-dim:#64748b;--side-active-bg:#2563eb;--side-active-fg:#ffffff;--side-hover:#e2e8f0;--side-divider:#64748b;--side-accent:#2563eb;--nav-size:13px}
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;overflow-x:hidden;overflow-y:auto;background:var(--side-bg);color:var(--side-text);font:var(--nav-size) "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;user-select:none}
 body::-webkit-scrollbar{width:5px}
 body::-webkit-scrollbar-thumb{background:var(--side-hover);border-radius:3px}
-.nav{min-height:100%;padding:14px 0 10px 0;display:flex;flex-direction:column;gap:2px}
-.item{width:100%;border:0;border-radius:0;background:transparent;color:var(--side-text);padding:11px 14px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit;line-height:1.25;transition:background-color .1s ease,color .1s ease}
+body.is-dragging,body.is-dragging *{cursor:move !important}
+.nav{position:relative;min-height:100%;padding:14px 0 10px 0;display:flex;flex-direction:column;gap:2px}
+.item{width:100%;border:0;border-radius:0;background:transparent;color:var(--side-text);padding:11px 14px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit;line-height:1.25;transition:background-color .1s ease,color .1s ease;touch-action:none}
 .item:hover{background:var(--side-hover)}
 .item.dim{color:var(--side-dim)}
 .item.active,.item.dim.active,.item.active:hover{background:var(--side-active-bg);color:var(--side-active-fg);font-weight:600}
-.divider{height:2px;background:var(--side-divider);margin:5px 10px}
+.divider-wrap{width:100%;height:12px;display:flex;align-items:center;padding:0 10px;cursor:ns-resize;touch-action:none}
+.divider{width:100%;height:2px;background:var(--side-divider);pointer-events:none}
+.nav-entry.dragging{opacity:.6;outline:1px solid var(--side-accent)}
+.drop-indicator{position:absolute;left:2px;right:2px;height:2px;background:var(--side-accent);pointer-events:none;display:none;z-index:10}
 </style></head><body><div class="nav" id="nav"></div><script>
 const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);
+let drag=null,pendingState=null;
 function css(c,sz){for(const[k,v]of Object.entries(c||{})){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}if(sz)document.documentElement.style.setProperty('--nav-size',sz+'px')}
-async function act(key){try{const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key})});const j=await r.json();if(j.state)render(j.state)}catch(e){}}
-function render(s){if(!s)return;css(s.colors,s.font_size);const n=$('nav');n.replaceChildren();const items=s.items||[];items.forEach((x,i)=>{if(i===s.divider_at&&i>0){const d=document.createElement('div');d.className='divider';n.appendChild(d)}const b=document.createElement('button');b.className='item'+(x.dim?' dim':'')+(x.key===s.current?' active':'');b.textContent=x.label;b.onclick=()=>act(x.key);n.appendChild(b)});if(s.divider_at>=items.length&&items.length>0){const d=document.createElement('div');d.className='divider';n.appendChild(d)}}
+async function postAction(payload){try{const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const j=await r.json();if(j&&j.state){pendingState=null;render(j.state)}else if(pendingState){const s=pendingState;pendingState=null;render(s)}}catch(e){if(pendingState){const s=pendingState;pendingState=null;render(s)}}}
+function selectPage(key){return postAction({type:'select',key})}
+function reorderItem(key,before){return postAction({type:'reorder',key,before})}
+function cleanupDrag(){if(!drag)return;drag.el.classList.remove('dragging');document.body.classList.remove('is-dragging');const ind=$('dropIndicator');if(ind)ind.style.display='none';try{if(drag.el.hasPointerCapture&&drag.el.hasPointerCapture(drag.pointerId))drag.el.releasePointerCapture(drag.pointerId)}catch(e){}drag=null}
+function attachDrag(el,key){
+  el.addEventListener('pointerdown',e=>{
+    if(e.button!==0)return;
+    drag={key,el,pointerId:e.pointerId,startY:e.clientY,dragging:false,before:null};
+    try{el.setPointerCapture(e.pointerId)}catch(err){}
+  });
+  el.addEventListener('pointermove',e=>{
+    if(!drag||e.pointerId!==drag.pointerId)return;
+    if(!drag.dragging&&Math.abs(e.clientY-drag.startY)>=6){
+      drag.dragging=true;
+      drag.el.classList.add('dragging');
+      document.body.classList.add('is-dragging');
+    }
+    if(!drag.dragging)return;
+    const n=$('nav');
+    const entries=[...n.querySelectorAll('.nav-entry')].filter(node=>node!==drag.el);
+    let before=null,beforeNode=null;
+    for(const node of entries){
+      const rect=node.getBoundingClientRect();
+      if(e.clientY<rect.top+rect.height/2){before=node.dataset.key;beforeNode=node;break}
+    }
+    drag.before=before;
+    const ind=$('dropIndicator');
+    if(ind){
+      let y=0;
+      if(beforeNode){y=beforeNode.offsetTop}
+      else if(entries.length){const last=entries[entries.length-1];y=last.offsetTop+last.offsetHeight}
+      ind.style.top=y+'px';
+      ind.style.display='block';
+    }
+  });
+  el.addEventListener('pointerup',e=>{
+    if(!drag||e.pointerId!==drag.pointerId)return;
+    const d=drag;
+    cleanupDrag();
+    if(!d.dragging){
+      if(d.key!=='__divider__')selectPage(d.key);
+      else if(pendingState){const s=pendingState;pendingState=null;render(s)}
+      return;
+    }
+    reorderItem(d.key,d.before);
+  });
+  el.addEventListener('pointercancel',e=>{
+    if(!drag||e.pointerId!==drag.pointerId)return;
+    cleanupDrag();
+    if(pendingState){const s=pendingState;pendingState=null;render(s)}
+  });
+}
+function makeDivider(){
+  const w=document.createElement('div');
+  w.className='divider-wrap nav-entry';
+  w.dataset.key='__divider__';
+  const d=document.createElement('div');
+  d.className='divider';
+  w.appendChild(d);
+  attachDrag(w,'__divider__');
+  return w;
+}
+function render(s){
+  if(!s)return;
+  if(drag){pendingState=s;return}
+  css(s.colors,s.font_size);
+  const n=$('nav');
+  n.replaceChildren();
+  const items=s.items||[];
+  const divAt=Math.max(0,Math.min(Number.isFinite(s.divider_at)?s.divider_at:items.length,items.length));
+  for(let i=0;i<=items.length;i++){
+    if(i===divAt)n.appendChild(makeDivider());
+    if(i===items.length)break;
+    const x=items[i];
+    const b=document.createElement('button');
+    b.type='button';
+    b.className='item nav-entry'+(x.dim?' dim':'')+(x.key===s.current?' active':'');
+    b.dataset.key=x.key;
+    b.textContent=x.label;
+    b.onclick=e=>{if(e.detail===0)selectPage(x.key)};
+    attachDrag(b,x.key);
+    n.appendChild(b);
+  }
+  const ind=document.createElement('div');
+  ind.id='dropIndicator';
+  ind.className='drop-indicator';
+  n.appendChild(ind);
+}
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}
 const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));es.onmessage=load;load();
 </script></body></html>'''

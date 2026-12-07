@@ -152,9 +152,34 @@ class SidebarMixin:
     def _pack_nav(self):
         for widget in self._nav_widgets.values():
             widget.pack_forget()
+        web = getattr(self, "web_sidebar", None)
+        if web is not None and getattr(web, "enabled", False):
+            return
         for key in self.sidebar_order:
             if key in self._nav_widgets:
                 self._nav_widgets[key].pack(fill="x", pady=(0, 2))
+
+    def reorder_sidebar(self, key: str, before: str | None = None) -> bool:
+        """调整侧边栏模块（含分隔线）顺序并持久化到本地偏好。"""
+        order = list(getattr(self, "sidebar_order", []))
+        if key not in order:
+            return False
+        if before is not None and (before == key or before not in order):
+            return False
+        order.remove(key)
+        idx = order.index(before) if before is not None else len(order)
+        order.insert(idx, key)
+        if order != self.sidebar_order:
+            self.sidebar_order = order
+            prefs = _read_prefs(self._sidebar_prefs)
+            prefs["sidebar_order"] = self.sidebar_order
+            _write_prefs(self._sidebar_prefs, prefs)
+            self._pack_nav()
+            self._paint_sidebar()
+            web = getattr(self, "web_sidebar", None)
+            if web is not None:
+                web.notify()
+        return True
 
     def _is_nav_dimmed(self, key):
         order = getattr(self, "sidebar_order", DEFAULT_ORDER)
@@ -202,12 +227,5 @@ class SidebarMixin:
             if key != DIVIDER:
                 self.show_page(key)
             return "break"
-        self.sidebar_order.remove(key)
-        before = drag["before"]
-        self.sidebar_order.insert(self.sidebar_order.index(before) if before else len(self.sidebar_order), key)
-        prefs = _read_prefs(self._sidebar_prefs)
-        prefs["sidebar_order"] = self.sidebar_order
-        _write_prefs(self._sidebar_prefs, prefs)
-        self._pack_nav()
-        self._paint_sidebar()
+        self.reorder_sidebar(key, drag["before"])
         return "break"
