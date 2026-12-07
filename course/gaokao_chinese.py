@@ -477,6 +477,7 @@ class GaokaoChineseStore:
             "is_correct": None,
             "process_feedback": "",
             "disputed": False,
+            "teacher_confirmed": False,
             "basic_target_id": basic_target_id,
         }
 
@@ -503,6 +504,19 @@ class GaokaoChineseStore:
             self._state["exercises"][mid] = next_ex
             self._save()
             return copy.deepcopy(next_ex)
+
+    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
+        """持久化标记当前题已由教师确认通过，避免切换界面后丢失「下一题」状态。"""
+        mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
+        with self._lock:
+            ex = (self._state.get("exercises") or {}).get(mid)
+            if not isinstance(ex, dict):
+                return None
+            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
+                return None
+            ex["teacher_confirmed"] = True
+            self._save()
+            return copy.deepcopy(ex)
 
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"

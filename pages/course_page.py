@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -774,6 +775,22 @@ class CoursePage(tk.Frame):
         self._reply_poll_ticks += 1
         if self._reply_poll_ticks < 30:
             self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
+
+    def _confirm_practice_exercise(self, course: str, module_id: str, exercise_id: str = "") -> dict | None:
+        """持久化标记沉浸刷题当前题已通过教师确认，供前端切回界面时恢复「下一题」按钮。"""
+        if course == "chinese":
+            m = module_id or self.gaokao_chinese.snapshot().get("selected_module") or "C03"
+            return self.gaokao_chinese.confirm_exercise(m, exercise_id=exercise_id)
+        if course == "physics":
+            m = module_id or self.gaokao_physics.snapshot().get("selected_module") or "P03"
+            confirmed = self.gaokao_physics.confirm_exercise(m, exercise_id=exercise_id)
+            if confirmed is not None:
+                return confirmed
+            return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
+        if course == "oep":
+            m = module_id or self.oep_math.snapshot("oep").get("selected_module") or "M01"
+            return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
+        return None
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str(body.get("type") or "")
@@ -1867,6 +1884,7 @@ class CoursePage(tk.Frame):
             image_data = str(body.get("image") or "").strip()
             unit = str(body.get("unit") or "")
             unit_info = str(body.get("unit_info") or "")
+            exercise_id = str(body.get("exercise_id") or "")
             req_id = str(body.get("request_id") or uuid.uuid4().hex)
             if not prompt and not image_data:
                 return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
@@ -1890,11 +1908,18 @@ class CoursePage(tk.Frame):
                         image_data=image_data,
                         fallback_profile=fallback,
                     )
+                    reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")
+                    teacher_confirmed = bool(re.search(r"\[NEXT_READY\]", reply_text, re.IGNORECASE))
+                    if teacher_confirmed and course in ("oep", "physics", "chinese"):
+                        self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
+                    payload = {"status": "done", **res, "teacher_confirmed": teacher_confirmed}
                     with self._teacher_jobs_lock:
-                        self._teacher_jobs[job_id] = {"status": "done", **res}
+                        self._teacher_jobs[job_id] = payload
                     srv = self._web_server
                     if srv is not None and not self._destroyed:
-                        srv.notify("teacher_job", {"job_id": job_id, "status": "done", **res})
+                        srv.notify("teacher_job", {"job_id": job_id, **payload})
+                        if teacher_confirmed:
+                            srv.notify("update", {})
                 except Exception as exc:
                     with self._teacher_jobs_lock:
                         self._teacher_jobs[job_id] = {"status": "error", "error": str(exc)}

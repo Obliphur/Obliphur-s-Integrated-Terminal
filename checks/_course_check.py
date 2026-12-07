@@ -835,6 +835,7 @@ def main():
             assert "<animate" not in sanitize_svg('<svg><animate onbegin="alert(1)"/></svg>').lower()
             assert "function sendAction(" in _COURSE_HTML
             assert "btnOepGenExLocal" not in _COURSE_HTML and "btnOepGenIdxLocal" not in _COURSE_HTML
+            assert "exercise_id" in _COURSE_HTML and "curEx.teacher_confirmed" in _COURSE_HTML
             store.set_active_course("oep")
             out_oep = store.outline_snapshot()
             assert out_oep["course"] == "oep" and out_oep["chapters"] == []
@@ -861,6 +862,55 @@ def main():
                 snap_q2 = page.oep_math.snapshot("oep")
                 assert snap_q2["current_exercise"]["id"] == ex2["id"]
                 assert [q["id"] for q in snap_q2["exercise_queue"]] == [ex3["id"]]
+                assert snap_q2["current_exercise"].get("teacher_confirmed") is False
+
+                # 回归检查：教师回复含 [NEXT_READY] 时后端持久化 teacher_confirmed，且不误确认不匹配的 exercise_id
+                import time
+                orig_ask_teacher = page.ai_store.ask_teacher
+                try:
+                    page.ai_store.ask_teacher = lambda **_kw: {
+                        "exchange": {"id": 999, "reply": "做得对！[NEXT_READY]"},
+                        "context": {},
+                    }
+                    # 不匹配的 exercise_id 不会误确认 ex2
+                    ask_mismatch = page._handle_web_action({
+                        "type": "ai_teacher_ask",
+                        "course": "oep",
+                        "unit": "M01",
+                        "prompt": "交卷",
+                        "exercise_id": "wrong_id",
+                    })
+                    assert ask_mismatch["ok"] and ask_mismatch.get("job_id")
+                    for _ in range(50):
+                        st = page._handle_web_action({"type": "ai_teacher_job_status", "job_id": ask_mismatch["job_id"]})
+                        if st.get("status") != "running":
+                            break
+                        time.sleep(0.02)
+                    assert st.get("status") == "done" and st.get("teacher_confirmed") is True
+                    assert page.oep_math.snapshot("oep")["current_exercise"].get("teacher_confirmed") is False
+
+                    # 匹配 exercise_id 时持久化确认，切到下一题后新题重置为 False
+                    ask_ok = page._handle_web_action({
+                        "type": "ai_teacher_ask",
+                        "course": "oep",
+                        "unit": "M01",
+                        "prompt": "交卷",
+                        "exercise_id": ex2["id"],
+                    })
+                    assert ask_ok["ok"] and ask_ok.get("job_id")
+                    for _ in range(50):
+                        st2 = page._handle_web_action({"type": "ai_teacher_job_status", "job_id": ask_ok["job_id"]})
+                        if st2.get("status") != "running":
+                            break
+                        time.sleep(0.02)
+                    assert st2.get("status") == "done" and st2.get("teacher_confirmed") is True
+                    assert page.oep_math.snapshot("oep")["current_exercise"].get("teacher_confirmed") is True
+
+                    nxt_res2 = page._handle_web_action({"type": "practice_next_exercise", "subject": "oep", "module_id": "M01"})
+                    assert nxt_res2["ok"] and nxt_res2["exercise"]["id"] == ex3["id"]
+                    assert page.oep_math.snapshot("oep")["current_exercise"].get("teacher_confirmed") is False
+                finally:
+                    page.ai_store.ask_teacher = orig_ask_teacher
             finally:
                 oep_mod.call_model_text = orig_oep_call
 

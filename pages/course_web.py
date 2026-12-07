@@ -716,7 +716,32 @@ async function fetchState() {
       applyTheme(state.theme || {});
       renderTopMidi();
       // 沉浸模式下不要被后台 SSE update 反复整页重建 DOM，否则输入法/打字会频繁卡顿掉字
-      if (!workspace && !immersiveMode) renderMain();
+      if (!workspace && !immersiveMode) {
+        renderMain();
+      } else if (immersiveMode && immersiveMode.kind === 'practice') {
+        const subObj = state && state[immersiveMode.subject];
+        const srvEx = subObj && subObj.current_exercise;
+        const localEx = immersiveMode.currentExercise;
+        const sameEx = !!(srvEx && (
+          (localEx && localEx.id && srvEx.id === localEx.id) ||
+          (!localEx && subObj.selected_module === immersiveMode.moduleId)
+        ));
+        let needRender = false;
+        if (sameEx && srvEx.teacher_confirmed && !immersiveMode.teacherConfirmed) {
+          immersiveMode.teacherConfirmed = true;
+          if (localEx) localEx.teacher_confirmed = true;
+          else immersiveMode.currentExercise = srvEx;
+          needRender = true;
+        }
+        if (!immersiveMode.genBusy && subObj && Array.isArray(subObj.exercise_queue)) {
+          const oldLen = Array.isArray(immersiveMode.queue) ? immersiveMode.queue.length : 0;
+          if (subObj.exercise_queue.length !== oldLen && subObj.selected_module === immersiveMode.moduleId) {
+            immersiveMode.queue = subObj.exercise_queue.slice();
+            needRender = true;
+          }
+        }
+        if (needRender) renderImmersiveOverlay();
+      }
     }
   } catch (_) {}
 }
@@ -4254,9 +4279,14 @@ function _sendImmersiveMessage(promptText, imageData) {
 
   let ctxPrefix = '';
   let pendingRefKey = null;
-  if (immersiveMode.kind === 'practice') {
-    const subObj = (state && state[immersiveMode.subject]) || {};
+  const jobKind = immersiveMode.kind;
+  const jobSubject = immersiveMode.subject;
+  const jobModuleId = immersiveMode.moduleId;
+  let jobExId = '';
+  if (jobKind === 'practice') {
+    const subObj = (state && state[jobSubject]) || {};
     const curEx = immersiveMode.currentExercise || subObj.current_exercise || null;
+    jobExId = (curEx && curEx.id) ? String(curEx.id) : '';
     const stemText = (curEx && curEx.stem) || immersiveMode.refText || '';
     const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
     const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
@@ -4285,15 +4315,30 @@ function _sendImmersiveMessage(promptText, imageData) {
     }
   }
 
+  const isSameImmersiveContext = () => {
+    if (!immersiveMode) return false;
+    if (immersiveMode.kind !== jobKind || immersiveMode.subject !== jobSubject || immersiveMode.moduleId !== jobModuleId) {
+      return false;
+    }
+    if (jobKind === 'practice' && jobExId) {
+      const curNow = immersiveMode.currentExercise || (state && state[jobSubject] && state[jobSubject].current_exercise) || null;
+      const curExId = (curNow && curNow.id) ? String(curNow.id) : '';
+      if (curExId && curExId !== jobExId) return false;
+    }
+    return true;
+  };
+
   postAction({
     type: 'ai_teacher_ask',
-    course: immersiveMode.subject,
-    unit: immersiveMode.moduleId,
+    course: jobSubject,
+    unit: jobModuleId,
     prompt: ctxPrefix,
     image: img,
+    practice_mode: jobKind === 'practice',
+    exercise_id: jobExId,
   }).then(r => {
     if (!r || !r.ok) {
-      if (immersiveMode) {
+      if (isSameImmersiveContext()) {
         immersiveMode.busy = false;
         immersiveMode.error = (r && r.error) || '发送失败，请先在「模型配置」中设置授课教师模型。';
         renderImmersiveOverlay();
@@ -4302,7 +4347,19 @@ function _sendImmersiveMessage(promptText, imageData) {
     }
     const jid = r.job_id;
     const finish = (res) => {
-      if (!immersiveMode) return;
+      const rawReply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
+      const isConfirmed = !!(res && res.teacher_confirmed) || /\[NEXT_READY\]/i.test(rawReply);
+      const sameCtx = isSameImmersiveContext();
+      if (jobKind === 'practice' && isConfirmed && !(res && res.status === 'error')) {
+        const subSt = state && state[jobSubject];
+        if (subSt && subSt.current_exercise && (!jobExId || String(subSt.current_exercise.id || '') === jobExId)) {
+          subSt.current_exercise.teacher_confirmed = true;
+        }
+        if (!sameCtx) {
+          fetchState();
+        }
+      }
+      if (!sameCtx) return;
       immersiveMode.busy = false;
       if (res && res.status === 'error') {
         immersiveMode.error = res.error || '模型调用失败';
@@ -4310,12 +4367,13 @@ function _sendImmersiveMessage(promptText, imageData) {
         if (pendingRefKey !== null) {
           immersiveMode.sentRefKey = pendingRefKey;
         }
-        let reply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
-        const isConfirmed = /\[NEXT_READY\]/i.test(reply);
-        reply = reply.replace(/\[NEXT_READY\]/gi, '').trim();
+        const reply = rawReply.replace(/\[NEXT_READY\]/gi, '').trim();
         immersiveMode.messages.push({ role: 'ai', text: reply });
-        if (immersiveMode.kind === 'practice' && isConfirmed) {
+        if (jobKind === 'practice' && isConfirmed) {
           immersiveMode.teacherConfirmed = true;
+          if (immersiveMode.currentExercise) {
+            immersiveMode.currentExercise.teacher_confirmed = true;
+          }
           if (Array.isArray(immersiveMode.queue) && immersiveMode.queue.length > 0) {
             immersiveMode.messages.push({
               role: 'ai',
@@ -4352,7 +4410,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     };
     setTimeout(poll, 1500);
   }).catch(e => {
-    if (immersiveMode) {
+    if (isSameImmersiveContext()) {
       immersiveMode.busy = false;
       immersiveMode.error = '发送请求异常：' + String(e);
       renderImmersiveOverlay();
@@ -4935,6 +4993,16 @@ function renderScienceModuleView(area, subjectKey) {
     }
     const subObj = (state && state[subjectKey]) || {};
     const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
+    const confirmed = !!(curEx && curEx.teacher_confirmed);
+    const initMsgs = [];
+    if (confirmed) {
+      initMsgs.push({
+        role: 'ai',
+        text: curQueue.length > 0
+          ? '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + curQueue.length + ' 题）。'
+          : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+      });
+    }
     immersiveMode = {
       kind: 'practice',
       subject: subjectKey,
@@ -4944,8 +5012,8 @@ function renderScienceModuleView(area, subjectKey) {
       currentExercise: curEx,
       queue: curQueue,
       sentRefKey: null,
-      teacherConfirmed: false,
-      messages: [],
+      teacherConfirmed: confirmed,
+      messages: initMsgs,
       busy: false,
       error: '',
     };
