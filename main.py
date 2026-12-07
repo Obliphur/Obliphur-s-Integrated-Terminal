@@ -1,17 +1,88 @@
 
 
+import faulthandler
 import os
 import sys
+import threading
+import time
 import tkinter as tk
+import traceback
 
 from config import is_admin, elevate, relaunch
 from app import BreakTimerApp
+
+_FAULT_FH = None
+_CRASH_LOG_MAX_BYTES = 1024 * 1024
+
+
+def _crash_log_path() -> str:
+    """返回崩溃日志路径（与其它运行日志同目录）。"""
+    import config
+    return os.path.join(config.app_data_dir(), "crash.log")
+
+
+def _write_crash(kind: str, exc_type, exc_value, exc_tb):
+    """将未捕获异常追加写入 crash.log，写入失败时静默忽略。"""
+    try:
+        import config
+        path = _crash_log_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        ver = getattr(config, "APP_VERSION", "?")
+        body = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        with open(path, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"=== [{ts}] {kind} pid={os.getpid()} ver={ver} ===\n{body}\n")
+    except Exception:
+        pass
+
+
+def _install_crash_log():
+    """安装 faulthandler、sys.excepthook 与 threading.excepthook。"""
+    global _FAULT_FH
+    try:
+        path = _crash_log_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path) > _CRASH_LOG_MAX_BYTES:
+            old = path + ".old"
+            try:
+                os.replace(path, old)
+            except OSError:
+                pass
+        _FAULT_FH = open(path, "a", encoding="utf-8", errors="replace")
+        faulthandler.enable(file=_FAULT_FH, all_threads=True)
+    except Exception:
+        pass
+
+    prev_sys = sys.excepthook
+
+    def _sys_hook(exc_type, exc_value, exc_tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            prev_sys(exc_type, exc_value, exc_tb)
+            return
+        _write_crash("UNCAUGHT", exc_type, exc_value, exc_tb)
+        prev_sys(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _sys_hook
+
+    prev_thread = threading.excepthook
+
+    def _thread_hook(args):
+        if issubclass(args.exc_type, SystemExit):
+            prev_thread(args)
+            return
+        tname = getattr(args.thread, "name", "?")
+        _write_crash(f"THREAD({tname})", args.exc_type, args.exc_value, args.exc_traceback)
+        prev_thread(args)
+
+    threading.excepthook = _thread_hook
 
 
 def main():
     if sys.platform == "win32" and not is_admin():
         elevate()
         sys.exit(0)
+
+    _install_crash_log()
 
     # 单实例 (MECHANICS 3.5): 已经有 OIT 在运行就退出 (更新 / 重置后的重新打开最多等旧进程放手 15 秒); git 仓库里的开发版本不受限
     import instance
@@ -87,6 +158,13 @@ def main():
         except Exception:
             pass
     root = tk.Tk()
+    _prev_tk_err = root.report_callback_exception
+
+    def _tk_hook(exc_type, exc_value, exc_tb):
+        _write_crash("TK_CALLBACK", exc_type, exc_value, exc_tb)
+        _prev_tk_err(exc_type, exc_value, exc_tb)
+
+    root.report_callback_exception = _tk_hook
     app = BreakTimerApp(root)
     root.mainloop()
     if secure:
