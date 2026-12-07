@@ -4253,17 +4253,36 @@ function _sendImmersiveMessage(promptText, imageData) {
   renderImmersiveOverlay();
 
   let ctxPrefix = '';
+  let pendingRefKey = null;
   if (immersiveMode.kind === 'practice') {
     const subObj = (state && state[immersiveMode.subject]) || {};
     const curEx = subObj.current_exercise || null;
-    const ansRef = curEx && curEx.expected_answer ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + curEx.expected_answer) : '';
-    const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
-    ctxPrefix = '【当前题目】\n' + ((curEx && curEx.stem) || immersiveMode.refText || '') + ansRef + solRef +
-      '\n\n【学生提问/作答】\n' + (q || '请查看我附上的手写草稿/作答图片并点评。') +
+    const stemText = (curEx && curEx.stem) || immersiveMode.refText || '';
+    const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
+    const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
+    const studentText = q || '请查看我附上的手写草稿/作答图片并点评。';
+    const guide =
       '\n\n（若学生给出了最终答案或完整推导，请直接明确判断对错、点评过程并指出卡点；若学生只是求助或卡住，请先给轻提示，不要直接剧透最终答案。' +
       '当且仅当你确认学生已经真正做对/掌握本题、可以进入下一题时，请在回复最末尾单独加上标记 [NEXT_READY]。）';
+    if (needFullCtx) {
+      pendingRefKey = refKey;
+      const ansRef = curEx && curEx.expected_answer ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + curEx.expected_answer) : '';
+      const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
+      ctxPrefix = '【当前题目】\n' + stemText + ansRef + solRef +
+        '\n\n【学生提问/作答】\n' + studentText + guide;
+    } else {
+      ctxPrefix = studentText + guide;
+    }
   } else {
-    ctxPrefix = '【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + (q || '请看我附上的图片。');
+    const teachKey = (immersiveMode.title || '') + '\n' + (immersiveMode.refText || '');
+    const needTeachCtx = !!(immersiveMode.refText && immersiveMode.sentRefKey !== teachKey);
+    const studentText = q || '请看我附上的图片。';
+    if (needTeachCtx) {
+      pendingRefKey = teachKey;
+      ctxPrefix = '【当前精讲条目：' + (immersiveMode.title || '') + '】\n' + (immersiveMode.refText || '') + '\n\n【学生提问】\n' + studentText;
+    } else {
+      ctxPrefix = studentText;
+    }
   }
 
   postAction({
@@ -4288,6 +4307,9 @@ function _sendImmersiveMessage(promptText, imageData) {
       if (res && res.status === 'error') {
         immersiveMode.error = res.error || '模型调用失败';
       } else {
+        if (pendingRefKey !== null) {
+          immersiveMode.sentRefKey = pendingRefKey;
+        }
         let reply = (res && res.exchange && res.exchange.reply) || (res && res.reply) || '（无回复内容）';
         const isConfirmed = /\[NEXT_READY\]/i.test(reply);
         reply = reply.replace(/\[NEXT_READY\]/gi, '').trim();
