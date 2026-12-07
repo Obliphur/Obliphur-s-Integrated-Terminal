@@ -83,18 +83,15 @@ def _selftest():
     assert "大学生" in read_persona(folder, "小夏.txt") and read_persona(folder, "../x") == ""
     repo_personas = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "personas")
     if os.path.isdir(repo_personas):
-        cl_no_rel = read_persona_prompt(repo_personas, "Claudia.txt", related=False)
-        cl_rel = read_persona_prompt(repo_personas, "Claudia.txt", related=True)
-        assert "情景 1：晨间专注" in cl_no_rel and "情景 2：深夜自我苛责" in cl_no_rel
-        assert "吃醋审问、束缚留人与高位立规" not in cl_no_rel and "吃醋审问、束缚留人与高位立规" in cl_rel
-        assert "感官微醺与亲密缠绵" not in cl_no_rel and "感官微醺与亲密缠绵" in cl_rel
-        assert "【负面示例】" not in cl_rel
-        ch_no = read_persona_prompt(repo_personas, "Charlotte.txt", related=False)
-        ch_yes = read_persona_prompt(repo_personas, "Charlotte.txt", related=True)
-        assert "感官微醺与亲密缠绵" not in ch_no and "感官微醺与亲密缠绵" in ch_yes and "【负面示例】" not in ch_yes
-        ge_no = read_persona_prompt(repo_personas, "Gemina.txt", related=False)
-        ge_yes = read_persona_prompt(repo_personas, "Gemina.txt", related=True)
-        assert "四级边界示范" not in ge_no and "四级边界示范" in ge_yes and "【负面示例】" not in ge_yes
+        cl_prompt = read_persona_prompt(repo_personas, "Claudia.txt")
+        assert "情景 1：晨间专注" in cl_prompt and "情景 2：深夜自我苛责" in cl_prompt
+        assert "并肩护短、高位立规与关系磨合" in cl_prompt
+        assert "感官微醺与亲密缠绵" in cl_prompt
+        assert "【负面示例】" not in cl_prompt
+        ch_prompt = read_persona_prompt(repo_personas, "Charlotte.txt")
+        assert "感官微醺与亲密缠绵" in ch_prompt and "【负面示例】" not in ch_prompt
+        ge_prompt = read_persona_prompt(repo_personas, "Gemina.txt")
+        assert "四级边界示范" in ge_prompt and "【负面示例】" not in ge_prompt
 
     # 合并 / 拒绝
     assert api_messages([{"role": "ai", "text": "a", "api": "old assistant prompt"},

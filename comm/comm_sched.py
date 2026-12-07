@@ -82,8 +82,7 @@ class SchedMixin:
             return
         pid, st = ctx["pid"], ctx["st"]
         profile = self.profile(ctx["name"])
-        bg_rel = bool(love_norm(st.get("love")).get("rel"))
-        system = persona_system(self.personas, ctx["name"], self.split_on(), related=bg_rel)
+        system = persona_system(self.personas, ctx["name"], self.split_on())
         dynamic = self.memory_block_of(ctx["st"])
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(st["messages"]):             # 身份背景: 只在这段对话的第一轮发一次

@@ -709,7 +709,7 @@ class FlowMixin:
                                         if m.get("role") == "me" and int(m.get("ts") or 0) <= self._req_ts), default=0)
         batch = self._reply_begin()
         profile = self.profile()
-        system = persona_system(self.personas, self.persona_name(), self.split_on(), related=self.related())
+        system = persona_system(self.personas, self.persona_name(), self.split_on())
         dynamic = self.memory_block() + self.joint_system_note()
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(self.messages):              # 身份背景: 只在这段对话的第一轮发一次
