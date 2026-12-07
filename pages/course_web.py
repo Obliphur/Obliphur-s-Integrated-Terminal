@@ -4256,7 +4256,7 @@ function _sendImmersiveMessage(promptText, imageData) {
   let pendingRefKey = null;
   if (immersiveMode.kind === 'practice') {
     const subObj = (state && state[immersiveMode.subject]) || {};
-    const curEx = subObj.current_exercise || null;
+    const curEx = immersiveMode.currentExercise || subObj.current_exercise || null;
     const stemText = (curEx && curEx.stem) || immersiveMode.refText || '';
     const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
     const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
@@ -4378,7 +4378,7 @@ function renderImmersiveOverlay() {
   }
   const m = immersiveMode;
   const sub = (state && state[m.subject]) || {};
-  const ex = sub.current_exercise;
+  const ex = m.currentExercise || sub.current_exercise;
   const isPractice = (m.kind === 'practice');
   const sendOnCtrlEnter = !!m.ctrlEnterSend;
 
@@ -4733,14 +4733,31 @@ function renderImmersiveOverlay() {
     _bindBasicModeToggles(root);
     const btnNextQ = document.getElementById('btnImNextQuestion');
     if (btnNextQ) {
-      btnNextQ.onclick = () => {
+      btnNextQ.onclick = async () => {
         if (!Array.isArray(m.queue) || !m.queue.length) return;
-        const nextEx = m.queue.shift();
-        if (state && state[m.subject]) {
-          state[m.subject].current_exercise = nextEx;
+        let nextEx = null;
+        try {
+          const r = await postAction({ type: 'practice_next_exercise', subject: m.subject, module_id: m.moduleId });
+          if (r && r.ok) {
+            if (r[m.subject]) {
+              state[m.subject] = r[m.subject];
+              if (Array.isArray(r[m.subject].exercise_queue)) {
+                m.queue = r[m.subject].exercise_queue.slice();
+              }
+            }
+            nextEx = r.exercise || (state[m.subject] && state[m.subject].current_exercise) || null;
+          }
+        } catch (_) {}
+        if (!nextEx) {
+          nextEx = m.queue.shift();
+          if (state && state[m.subject]) {
+            state[m.subject].current_exercise = nextEx;
+          }
         }
-        m.refText = nextEx.stem || '';
+        m.currentExercise = nextEx;
+        m.refText = (nextEx && nextEx.stem) || '';
         m.teacherConfirmed = false;
+        m.sentRefKey = null;
         m.messages.push({
           role: 'ai',
           text: '已进入下一题（待练队列剩余 ' + m.queue.length + ' 题）。',
@@ -4759,8 +4776,9 @@ function renderImmersiveOverlay() {
       const cnt = Math.max(1, Math.min(10, parseInt((document.getElementById('imBatchCount') && document.getElementById('imBatchCount').value) || '1', 10) || 1));
       m.batchCount = cnt;
       if (!Array.isArray(m.queue)) m.queue = [];
-      const hadCurrent = !!(state && state[m.subject] && state[m.subject].current_exercise && state[m.subject].current_exercise.stem);
-      const savedCurrent = hadCurrent ? state[m.subject].current_exercise : null;
+      const curExNow = m.currentExercise || (state && state[m.subject] && state[m.subject].current_exercise) || null;
+      const hadCurrent = !!(curExNow && curExNow.stem);
+      const savedCurrent = hadCurrent ? curExNow : null;
       const genActionMap = {
         oep: 'oep_generate_exercise',
         physics: 'phys_generate_exercise',
@@ -4782,6 +4800,7 @@ function renderImmersiveOverlay() {
             subject: m.subject,
             module_id: m.moduleId,
             use_ai: true,
+            keep_current: !!(hadCurrent || okCnt > 0),
           });
         } catch (e) {
           m.error = '生成请求失败：' + String((e && e.message) || e);
@@ -4794,14 +4813,17 @@ function renderImmersiveOverlay() {
             fallbackCnt++;
             if (newEx.ai_error) lastAiErr = String(newEx.ai_error);
           }
+          if (r.oep) state.oep = r.oep;
+          if (r.physics) state.physics = r.physics;
+          if (r.chinese) state.chinese = r.chinese;
+          if (r.chemistry) state.chemistry = r.chemistry;
+          if (r.biology) state.biology = r.biology;
+          if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
           if (!hadCurrent && okCnt === 1) {
-            if (r.oep) state.oep = r.oep;
-            if (r.physics) state.physics = r.physics;
-            if (r.chinese) state.chinese = r.chinese;
-            if (r.chemistry) state.chemistry = r.chemistry;
-            if (r.biology) state.biology = r.biology;
-            if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
+            m.currentExercise = newEx;
             m.refText = newEx.stem || '';
+          } else if (r[m.subject] && Array.isArray(r[m.subject].exercise_queue)) {
+            m.queue = r[m.subject].exercise_queue.slice();
           } else {
             m.queue.push(newEx);
           }
@@ -4812,6 +4834,7 @@ function renderImmersiveOverlay() {
       }
       // 若原本已有正在做的题，保持当前题不被立刻顶掉，等教师确认后点击右上角「下一题」进入
       if (hadCurrent && savedCurrent && state && state[m.subject]) {
+        m.currentExercise = savedCurrent;
         state[m.subject].current_exercise = savedCurrent;
       }
       m.genBusy = false;
@@ -4834,6 +4857,9 @@ function renderImmersiveOverlay() {
         if (r && r.ok) {
           if (r.oep) state.oep = r.oep;
           if (r.physics) state.physics = r.physics;
+          if (state[m.subject] && state[m.subject].current_exercise) {
+            m.currentExercise = state[m.subject].current_exercise;
+          }
           renderImmersiveOverlay();
         }
       };
@@ -4907,12 +4933,18 @@ function renderScienceModuleView(area, subjectKey) {
         curEx = r.exercise;
       }
     }
+    const subObj = (state && state[subjectKey]) || {};
+    const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
     immersiveMode = {
       kind: 'practice',
       subject: subjectKey,
       moduleId: sel,
       title: subjLabel + ' · ' + curMod.id + ' ' + curMod.name + ' · 刷题',
       refText: (curEx && curEx.stem) || '',
+      currentExercise: curEx,
+      queue: curQueue,
+      sentRefKey: null,
+      teacherConfirmed: false,
       messages: [],
       busy: false,
       error: '',

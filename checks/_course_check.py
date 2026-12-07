@@ -839,6 +839,31 @@ def main():
             out_oep = store.outline_snapshot()
             assert out_oep["course"] == "oep" and out_oep["chapters"] == []
 
+            # 回归检查：keep_current=True 不覆盖当前题，待练队列持久化且仅在 practice_next_exercise 时推进
+            import course.oep_math as oep_mod
+            orig_oep_call = oep_mod.call_model_text
+            seq = iter([
+                '{"stem":"第一题","expected_answer":"1","solution":"s1"}',
+                '{"stem":"第二题","expected_answer":"2","solution":"s2"}',
+                '{"stem":"第三题","expected_answer":"3","solution":"s3"}',
+            ])
+            oep_mod.call_model_text = lambda *_a, **_kw: next(seq)
+            try:
+                fake_prof = {"api_key": "sk-mock", "model": "mock"}
+                ex1 = page.oep_math.generate_exercise("M01", profile=fake_prof, keep_current=True)
+                ex2 = page.oep_math.generate_exercise("M01", profile=fake_prof, keep_current=True)
+                ex3 = page.oep_math.generate_exercise("M01", profile=fake_prof, keep_current=True)
+                snap_q = page.oep_math.snapshot("oep")
+                assert snap_q["current_exercise"]["id"] == ex1["id"]
+                assert [q["id"] for q in snap_q["exercise_queue"]] == [ex2["id"], ex3["id"]]
+                nxt_res = page._handle_web_action({"type": "practice_next_exercise", "subject": "oep", "module_id": "M01"})
+                assert nxt_res["ok"] and nxt_res["exercise"]["id"] == ex2["id"]
+                snap_q2 = page.oep_math.snapshot("oep")
+                assert snap_q2["current_exercise"]["id"] == ex2["id"]
+                assert [q["id"] for q in snap_q2["exercise_queue"]] == [ex3["id"]]
+            finally:
+                oep_mod.call_model_text = orig_oep_call
+
             page.hide()
             page.destroy()
         finally:

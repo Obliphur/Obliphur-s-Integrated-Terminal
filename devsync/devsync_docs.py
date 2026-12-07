@@ -292,8 +292,10 @@ class DocSyncMixin:
         if dev.get("net_mode") != "proxy" and not farewell:      # 换成 Adapter 之前的最后一次 (15.5) 照收
             return 409, {"error": "peer-not-proxy"}
         try:
-            self.runner.call(lambda: self.merge(snap))
-            mine = self.runner.call(self.snapshot)
+            def _apply_and_snap():
+                self.merge(snap)
+                return self.snapshot()
+            mine = self.runner.call(_apply_and_snap)
         except Exception as e:      # noqa: BLE001
             return 503, {"error": str(e)}
         with self.lock:

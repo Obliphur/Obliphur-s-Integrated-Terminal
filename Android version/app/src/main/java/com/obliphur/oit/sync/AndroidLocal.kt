@@ -22,6 +22,8 @@ import java.time.LocalDateTime
 class AndroidLocal(private val app: OitApp) : SyncLocal {
     private val core get() = app.core
     private val personaCache = mutableMapOf<Boolean, Pair<Long, Map<String, String>>>()
+    private val appLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var aiDocCache: Pair<Pair<Long, Long>, Map<String, Any?>>? = null
 
     /** 人设文件 (每 2 分钟读一次; 中间一直用缓存, 免得每次 20 秒同步都读一遍). */
     private fun personas(profiles: Boolean = false): Map<String, String> {
@@ -157,7 +159,7 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
         // 电脑那边只认得包名: 顺带发应用名过去
         val labels = JSONObject()
         for (day in dm.windowDays.values) for (pkg in day.keys) if (pkg.contains('.') && !labels.has(pkg))
-            labels.put(pkg, com.obliphur.oit.service.appLabel(app, pkg))
+            labels.put(pkg, appLabelCache.getOrPut(pkg) { com.obliphur.oit.service.appLabel(app, pkg) })
         return JSONObject().put("net", net).put("study", JSONObject(dm.study as Map<*, *>)).put("focus", focus)
             .put("window_runs", dm.runsJson()).put("labels", labels)
             .put("usage", JSONArray(n.usage.map { JSONObject(it.toString()) })).put("window", window)
@@ -226,7 +228,12 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
     /** API 配置: 最多 20 份命名配置 (仅同步共享 API 配置, 不同步本机选中的主模型 / 桌面 CLI).
      *  Key 在同步通道里由配对密钥封着传, 落到对方设备后再用本机的 Keystore 加密保存; 空 Key 不往外发. */
     private fun aiDoc(): Map<String, Any?> {
-        val cfg = AiConfig(java.io.File(core.dir, "ai_config.json"))
+        val file = java.io.File(core.dir, "ai_config.json")
+        val sig = (if (file.exists()) file.lastModified() else -1L) to (if (file.exists()) file.length() else -1L)
+        aiDocCache?.let { (cachedSig, cachedDoc) ->
+            if (cachedSig == sig) return cachedDoc
+        }
+        val cfg = AiConfig(file)
         val out = LinkedHashMap<String, Any?>()
         val sharedOrder = cfg.order.filter { isSharedAiProfile(it, cfg.profiles[it]) }
         out["order"] = sharedOrder.joinToString(",")
@@ -240,6 +247,7 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
             if (p.apiKey.isNotEmpty()) out["$id/api_key"] = p.apiKey
             out["names/$id"] = cfg.configName(id)
         }
+        aiDocCache = sig to out
         return out
     }
 
@@ -399,6 +407,7 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
                     if (next != cur) cfg.putProfile(id, next)
                 }
                 cfg.save()
+                aiDocCache = null
             }
             "comm" -> core.comm.applyDoc(changes)
             "personas", "persona_profiles" -> {

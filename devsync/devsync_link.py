@@ -49,7 +49,7 @@ class LinkMixin:
                     was_on.add(pid)            # 本机这次打开之后真的收到过它的消息 (不是上次关机前留下的旧时间)
                 tries.pop(pid, None)
                 continue
-            if d["outdated"] or d["err"] in ("unpaired", "wipe-pending", "away") or not (warm or pid in was_on):
+            if d["outdated"] or d["err"] in ("unpaired", "wipe-pending", "away", "main thread busy") or not (warm or pid in was_on):
                 continue
             t = tries.setdefault(pid, {"at": 0.0, "done": False})
             if t["done"] or time.time() - t["at"] < RESTART_RETRY:
@@ -92,7 +92,10 @@ class LinkMixin:
         with self.lock:
             self.state["restart_at"] = now
         self._save()
-        self.runner.call(lambda: self.local.restart_requested(sender, str(p.get("name") or "?")))
+        try:
+            self.runner.call(lambda: self.local.restart_requested(sender, str(p.get("name") or "?")))
+        except Exception as e:      # noqa: BLE001
+            return 503, {"error": str(e)}
         return 200, {}
 
 

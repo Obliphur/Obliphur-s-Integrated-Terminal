@@ -83,12 +83,17 @@ class MainRunner(private val post: ((Runnable) -> Unit)? = null, private val isM
     fun <T> call(fn: () -> T): T {
         if (post == null || isMain()) return fn()
         val latch = java.util.concurrent.CountDownLatch(1)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         var ok: T? = null
         var err: Throwable? = null
         post.invoke(Runnable {
+            if (cancelled.get()) return@Runnable
             try { ok = fn() } catch (e: Throwable) { err = e } finally { latch.countDown() }
         })
-        if (!latch.await(8, TimeUnit.SECONDS)) throw IllegalStateException("main thread busy")
+        if (!latch.await(15, TimeUnit.SECONDS)) {
+            cancelled.set(true)
+            throw IllegalStateException("main thread busy")
+        }
         err?.let { throw it }
         @Suppress("UNCHECKED_CAST")
         return ok as T
@@ -1229,7 +1234,7 @@ class SyncService(
         for (d in deviceStates()) {
             val p = ps[d.id] ?: continue
             if (d.online) { if (d.seen >= startedMs) restartOn.add(d.id); restartTry.remove(d.id); continue }     // 本机这次打开之后收到过它的消息才算
-            if (d.outdated || d.err in setOf("unpaired", "wipe-pending", "away") || !(warm || d.id in restartOn)) continue
+            if (d.outdated || d.err in setOf("unpaired", "wipe-pending", "away", "main thread busy") || !(warm || d.id in restartOn)) continue
             val t = restartTry.getOrPut(d.id) { longArrayOf(0L, 0L) }
             val now = System.currentTimeMillis()
             if (t[1] == 1L || now - t[0] < RESTART_RETRY_MS) continue
@@ -1259,7 +1264,11 @@ class SyncService(
         if (p.optString("last_err").isEmpty() && now - p.optLong("last_ok") < restartHealthyMs) return 200 to JSONObject().put("ignored", "healthy")
         lock.withLock { state.put("restart_at", now) }
         save()
-        runner.call { local.restartRequested(from, p.optString("name").ifEmpty { "?" }) }
+        try {
+            runner.call { local.restartRequested(from, p.optString("name").ifEmpty { "?" }) }
+        } catch (e: Exception) {
+            return 503 to JSONObject().put("error", e.message ?: "busy")
+        }
         return 200 to JSONObject()
     }
 

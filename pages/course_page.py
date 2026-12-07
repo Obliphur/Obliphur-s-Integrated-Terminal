@@ -221,7 +221,7 @@ class CoursePage(tk.Frame):
     def _dispatch_web_action(self, body: dict) -> dict:
         """纯数据/网络/模型类操作直接在 HTTP 工作线程执行，避免阻塞 Tkinter UI 线程导致 UI call timed out。"""
         atype = str((body or {}).get("type") or "")
-        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_")
+        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_", "practice_")
         is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
         t0 = time.monotonic()
         if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_module_targets", "set_course_enabled", "add_trigger", "remove_trigger"):
@@ -1445,6 +1445,7 @@ class CoursePage(tk.Frame):
                     profile=self._ai_profile("generator"),
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
+                    keep_current=bool(body.get("keep_current")),
                 )
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
             except Exception as exc:
@@ -1499,6 +1500,7 @@ class CoursePage(tk.Frame):
                     profile=self._ai_profile("generator"),
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
+                    keep_current=bool(body.get("keep_current")),
                 )
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -1551,10 +1553,29 @@ class CoursePage(tk.Frame):
                     profile=self._ai_profile("generator"),
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
+                    keep_current=bool(body.get("keep_current")),
                 )
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
+
+        if atype == "practice_next_exercise":
+            subj = str(body.get("subject") or "oep")
+            mid = str(body.get("module_id") or "")
+            if subj == "chinese":
+                m = mid or self.gaokao_chinese.snapshot().get("selected_module") or "C03"
+                nxt = self.gaokao_chinese.next_exercise(m)
+                return {"ok": True, "exercise": nxt, "chinese": self.gaokao_chinese.snapshot()}
+            if subj == "physics":
+                m = mid or self.gaokao_physics.snapshot().get("selected_module") or "P03"
+                nxt = self.gaokao_physics.next_exercise(m)
+                if nxt is not None:
+                    return {"ok": True, "exercise": nxt, "physics": self.gaokao_physics.snapshot()}
+                nxt_oep = self.oep_math.next_exercise(m)
+                return {"ok": True, "exercise": nxt_oep, "physics": self.oep_math.snapshot("physics") if nxt_oep is not None else self.gaokao_physics.snapshot()}
+            m = mid or self.oep_math.snapshot(subj).get("selected_module") or "M01"
+            nxt = self.oep_math.next_exercise(m)
+            return {"ok": True, "exercise": nxt, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
 
         if atype == "chn_submit_exercise":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")

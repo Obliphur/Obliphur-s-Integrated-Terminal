@@ -66,22 +66,31 @@ class MainRunner:
 
     def __init__(self):
         self.q = queue.Queue()
+        self._main_tid = threading.get_ident()
 
-    def call(self, fn, timeout: float = 8.0):
-        box, ev = {}, threading.Event()
-        self.q.put((fn, box, ev))
+    def call(self, fn, timeout: float = 15.0):
+        if threading.get_ident() == self._main_tid:
+            return fn()
+        box, ev, cancelled = {}, threading.Event(), threading.Event()
+        self.q.put((fn, box, ev, cancelled))
         if not ev.wait(timeout):
+            cancelled.set()
             raise TimeoutError("main thread busy")
         if "err" in box:
             raise box["err"]
         return box.get("ok")
 
     def pump(self, limit: int = 20):
-        for _ in range(limit):
+        self._main_tid = threading.get_ident()
+        done = 0
+        while done < limit:
             try:
-                fn, box, ev = self.q.get_nowait()
+                fn, box, ev, cancelled = self.q.get_nowait()
             except queue.Empty:
                 return
+            if cancelled.is_set():
+                continue
+            done += 1
             try:
                 box["ok"] = fn()
             except Exception as e:      # noqa: BLE001 —— 原样交回调用的线程

@@ -362,6 +362,7 @@ class GaokaoChineseStore:
                 "current_classical": copy.deepcopy(CLASSICAL_MAP.get(cls) or CLASSICAL_TEXTS[0]),
                 "current_index": copy.deepcopy(cur_idx),
                 "current_exercise": copy.deepcopy(self._state["exercises"].get(sel)),
+                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(sel) or []),
                 "stats": {
                     "module_attempts": total_cnt,
                     "module_correct": correct_cnt,
@@ -419,7 +420,7 @@ class GaokaoChineseStore:
             self._save()
         return self.snapshot()
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None) -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         if not profile:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
@@ -436,6 +437,9 @@ class GaokaoChineseStore:
             cur_ex = (self._state.get("exercises") or {}).get(mid)
             if isinstance(cur_ex, dict) and cur_ex.get("stem"):
                 recent_stems.append(str(cur_ex["stem"]))
+            for q_ex in ((self._state.get("exercise_queue") or {}).get(mid) or []):
+                if isinstance(q_ex, dict) and q_ex.get("stem"):
+                    recent_stems.append(str(q_ex["stem"]))
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
         dedup_hint = format_dedup_hint(recent_stems)
 
@@ -477,12 +481,28 @@ class GaokaoChineseStore:
         }
 
         with self._lock:
-            self._state["exercises"][mid] = ex
+            cur_existing = (self._state.get("exercises") or {}).get(mid)
+            if keep_current and isinstance(cur_existing, dict) and cur_existing.get("stem"):
+                self._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(ex)
+            else:
+                self._state["exercises"][mid] = ex
             rs = self._state.setdefault("recent_stems", {}).setdefault(mid, [])
             rs.append(ex["stem"][:120])
             self._state["recent_stems"][mid] = rs[-8:]
             self._save()
         return copy.deepcopy(ex)
+
+    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
+        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
+        mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
+        with self._lock:
+            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
+            if not q:
+                return None
+            next_ex = q.pop(0)
+            self._state["exercises"][mid] = next_ex
+            self._save()
+            return copy.deepcopy(next_ex)
 
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
