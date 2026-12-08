@@ -40,6 +40,16 @@ _OPENER = _Fresh()
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)       # 不走系统代理
 
 STREAM_REJECT = set()          # (服务商, API 地址): 不支持流式响应时退回完整 JSON
+MAX_TOKENS_REJECT = set()      # (服务商, API 地址): 不接受自动提升后的 max_tokens 时退回调用方原值
+
+
+_GEMINI_MODEL_RE = re.compile(r"(?:^|/)gemini(?:\b|[-_ /])", re.I)
+
+
+_REASONING_MODEL_RE = re.compile(
+    r"(?:^|[-_/.])(?:xhigh|high|thinking|reasoner|r1|o[134]|gpt-[56]|gemini[-_ /]*(?:2\.5|3|4))(?:$|[-_./])",
+    re.I,
+)
 
 
 _THINK_TAGS = r"(?:think|thinking|thought)"
@@ -175,6 +185,58 @@ def _gemini_parts(content) -> list:
     return [{"text": str(content)}]
 
 
+def effective_max_tokens(profile: dict, max_tokens: int, think_on: bool = False) -> int:
+    """思考与推理模型会把思考 token 计入输出上限，过小会导致频繁触顶截断。"""
+    model = str(profile.get("model") or "")
+    if _REASONING_MODEL_RE.search(model):
+        return max(int(max_tokens), 32768)
+    if think_on:
+        return max(int(max_tokens), 16384)
+    return int(max_tokens)
+
+
+def _check_finish_reason(protocol: str, finish: str):
+    """统一校验模型结束原因，区分长度截断与内容安全拦截。"""
+    reason = str(finish or "").strip()
+    if not reason:
+        return
+    if protocol == "anthropic":
+        if reason in ("max_tokens", "model_context_window_exceeded"):
+            raise AIError("format", f"模型回复超出长度上限被截断 ({reason})", truncated=True)
+        if reason == "refusal":
+            raise AIError("format", f"模型回复被内容安全策略拦截 ({reason})")
+        return
+    if protocol == "gemini":
+        if reason in ("STOP", "TOOL_CALLS", "FUNCTION_CALL"):
+            return
+        if reason == "MAX_TOKENS":
+            raise AIError("format", f"模型回复超出长度上限被截断 ({reason})", truncated=True)
+        if reason in ("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"):
+            raise AIError("format", f"模型回复被内容安全策略拦截 ({reason})")
+        raise AIError("format", f"模型回复异常结束 ({reason})")
+    if reason == "length":
+        raise AIError("format", f"模型回复超出长度上限被截断 ({reason})", truncated=True)
+    if reason == "content_filter":
+        raise AIError("format", f"模型回复被内容安全策略拦截 ({reason})")
+
+
+def _check_response_finish(data: dict, protocol: str):
+    """非流式响应若带有结束原因，同样区分长度截断与内容安全拦截。"""
+    if not isinstance(data, dict):
+        return
+    if protocol == "anthropic":
+        _check_finish_reason("anthropic", data.get("stop_reason") or "")
+        return
+    if protocol == "gemini":
+        for cand in data.get("candidates") or []:
+            if isinstance(cand, dict):
+                _check_finish_reason("gemini", cand.get("finishReason") or "")
+        return
+    choices = data.get("choices") or []
+    if choices and isinstance(choices[0], dict):
+        _check_finish_reason("openai", choices[0].get("finish_reason") or "")
+
+
 def _gemini_thinking_level(profile: dict, think_on: bool):
     """Gemini 4 的思考档位沿用沟通模块的旧规则；旧版 Gemini 不发送该字段。"""
     model = str(profile.get("model") or "").lower()
@@ -251,7 +313,9 @@ def _build_body(profile: dict, system: str, messages: list, max_tokens: int, tem
             body.pop("temperature", None)                    # 思考模式下 temperature 不起作用
         body["thinking"] = {"type": "enabled"} if think_on else {"type": "disabled"}
         return body
-    # other: 中转 / 本地模型: 默认关思考, 不认就 400 后去掉重试 (chat_messages)
+    # other: 中转 / 本地模型: 默认关思考, 不认就 400 后去掉重试 (chat_messages); Gemini 中转不发 Anthropic 的 thinking 字段
+    if _GEMINI_MODEL_RE.search(str(profile.get("model") or "")):
+        return body
     if think_on:
         body.pop("temperature", None)
         body["thinking"] = think_on_field(profile)
@@ -359,10 +423,12 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     ep = endpoint(profile)
     if cache and ep in CACHE_REJECT:          # 这个地址以前就不认 cache_control: 这次直接不标
         cache = False
-    body = _build_body(profile, system, messages, max_tokens, temperature, cache, think_off, think_on)
+    req_max_tokens = max_tokens if ep in MAX_TOKENS_REJECT else effective_max_tokens(profile, max_tokens, think_on)
+    body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
     stream = bool(on_delta and ep not in STREAM_REJECT)
     last_dropped = ""
     upstream_retried = False
+    truncation_retries = 0
     while True:
         emitted = [False]
         if stream and on_delta:
@@ -374,12 +440,23 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
             delta_hook = on_delta
         try:
             data = _send_stream(profile, body, timeout, opener, delta_hook) if stream else _send(profile, body, timeout, opener)
+            if not stream:
+                _check_response_finish(data, profile["protocol"])
             if last_dropped == "stream":
                 STREAM_REJECT.add(ep)
             elif last_dropped == "cache":
                 CACHE_REJECT.add(ep)
+            elif last_dropped == "max_tokens":
+                MAX_TOKENS_REJECT.add(ep)
             break
         except AIError as e:
+            if e.truncated and truncation_retries < 1 and req_max_tokens < 65536:
+                truncation_retries += 1
+                req_max_tokens = min(65536, max(req_max_tokens * 2, 16384))
+                if emitted[0]:
+                    stream = False
+                body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
+                continue
             if stream and e.kind == "upstream" and not emitted[0] and not upstream_retried:
                 upstream_retried = True
                 stream = False
@@ -393,7 +470,11 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
             elif cache:
                 cache = False
                 last_dropped = "cache"
-                body = _build_body(profile, system, messages, max_tokens, temperature, False, think_off, think_on)
+                body = _build_body(profile, system, messages, req_max_tokens, temperature, False, think_off, think_on)
+            elif req_max_tokens > max_tokens:
+                req_max_tokens = max_tokens
+                last_dropped = "max_tokens"
+                body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
             else:
                 raise
     if profile["protocol"] == "anthropic":
@@ -635,8 +716,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     finish = choice.get("finish_reason") or finish
                 if not complete and not finish:
                     raise AIError("network", "流式响应中断，回复尚未完成")
-                if finish in ("length", "content_filter"):
-                    raise AIError("format", "模型回复被截断或拦截")
+                _check_finish_reason("openai", finish)
                 if reasoning_content:
                     message["reasoning_content"] = reasoning_content
                 message["tool_calls"] = [{k: v for k, v in item.items() if not k.startswith("_")} for _, item in sorted(tools.items())]
@@ -713,8 +793,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                 anth_event()
                 if not complete and not stop_reason:
                     raise AIError("network", "流式响应中断，回复尚未完成")
-                if stop_reason == "max_tokens":
-                    raise AIError("format", "模型回复被截断或拦截")
+                _check_finish_reason("anthropic", stop_reason)
                 content = []
                 for _, source in sorted(blocks.items()):
                     block = {k: v for k, v in source.items() if k not in ("_raw", "_sent")}
@@ -782,8 +861,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                 raise AIError("format", "服务商没有返回流式内容")
             if any(not c.get("finishReason") for c in data["candidates"]):
                 raise AIError("network", "流式响应中断，回复尚未完成")
-            if any(c["finishReason"] != "STOP" for c in data["candidates"]):
-                raise AIError("format", "模型回复被截断或拦截")
+            for c in data["candidates"]:
+                _check_finish_reason("gemini", c.get("finishReason"))
             return data
     except urllib.error.HTTPError as e:
         _http_error(e, key)

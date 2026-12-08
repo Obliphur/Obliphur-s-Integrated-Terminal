@@ -527,9 +527,11 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
         use_cache = cache and ep not in http.CACHE_REJECT
         use_think = think and max_tokens > http.THINK_BUDGET and ep not in http.THINK_ON_REJECT
         use_stream = bool(on_delta and ep not in http.STREAM_REJECT)
+        req_max_tokens = max_tokens if ep in http.MAX_TOKENS_REJECT else http.effective_max_tokens(profile, max_tokens, use_think)
         last_dropped = ""
         upstream_retried = False
-        for attempt in range(5):
+        truncation_retries = 0
+        for attempt in range(7):
             emitted = [False]
             if use_stream and on_delta:
                 def delta_hook(text):
@@ -538,20 +540,37 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                     on_delta(text)
             else:
                 delta_hook = on_delta
-            body = http._build_body(profile, system, history, max_tokens, temperature, use_cache, False, use_think)
+            body = http._build_body(profile, system, history, req_max_tokens, temperature, use_cache, False, use_think)
             apply_body(body, protocol, history, web and round_index < http.WEB_ROUNDS,
                        room_action=room_action, reading_tools=reading_tools,
                        answer_image=answer_image)
             try:
                 data = http._send_stream(profile, body, timeout, opener, delta_hook) if use_stream else http._send(profile, body, timeout, opener)
+                if not use_stream:
+                    http._check_response_finish(data, protocol)
                 if last_dropped == "stream":
                     http.STREAM_REJECT.add(ep)
                 elif last_dropped == "cache":
                     http.CACHE_REJECT.add(ep)
                 elif last_dropped == "think":
                     http.THINK_ON_REJECT.add(ep)
+                elif last_dropped == "max_tokens":
+                    http.MAX_TOKENS_REJECT.add(ep)
                 break
             except AIError as e:
+                if e.truncated and truncation_retries < 1:
+                    if req_max_tokens < 65536:
+                        truncation_retries += 1
+                        req_max_tokens = min(65536, max(req_max_tokens * 2, 16384))
+                        if emitted[0]:
+                            use_stream = False
+                        continue
+                    if use_think:
+                        truncation_retries += 1
+                        use_think = False
+                        if emitted[0]:
+                            use_stream = False
+                        continue
                 if use_stream and e.kind == "upstream" and not emitted[0] and not upstream_retried:
                     upstream_retried = True
                     use_stream = False
@@ -568,6 +587,12 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                 elif use_think:
                     use_think = False
                     last_dropped = "think"
+                    no_think_tokens = max_tokens if ep in http.MAX_TOKENS_REJECT else http.effective_max_tokens(profile, max_tokens, False)
+                    if req_max_tokens > no_think_tokens:
+                        req_max_tokens = no_think_tokens
+                elif req_max_tokens > max_tokens:
+                    req_max_tokens = max_tokens
+                    last_dropped = "max_tokens"
                 else:
                     raise
         else:

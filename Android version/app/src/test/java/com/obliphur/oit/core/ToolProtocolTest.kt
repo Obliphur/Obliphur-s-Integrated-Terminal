@@ -385,4 +385,70 @@ class ToolProtocolTest {
             worker.join(1000)
         }
     }
+
+    @Test
+    fun reasoningBudgetAndTruncationHandling() {
+        val relayGem = Profile(provider = "custom", baseUrl = "https://relay.example/v1", protocol = "openai", model = "gemini-4-neon-xhigh", apiKey = "k", family = "other")
+        assertTrue(Ai.effectiveMaxTokens(relayGem, 8192, false) >= 32768)
+        assertEquals(8192, Ai.effectiveMaxTokens(Profile(provider = "deepseek", baseUrl = "https://api.deepseek.com", protocol = "openai", model = "deepseek-chat", apiKey = "k", family = "deepseek"), 8192, false))
+        val body = Ai.buildBody(relayGem, "sys", listOf("user" to "hi"), 32768, 0.8, cache = true, thinkOff = false, thinkOn = true)
+        assertFalse(body.has("thinking"))
+
+        val lenErr = try { Ai.checkFinishReason("openai", "length"); fail("应抛出截断错误"); null } catch (e: AiError) { e }!!
+        assertTrue(lenErr.truncated && lenErr.message!!.contains("截断"))
+        val filterErr = try { Ai.checkFinishReason("openai", "content_filter"); fail("应抛出拦截错误"); null } catch (e: AiError) { e }!!
+        assertFalse(filterErr.truncated)
+        assertTrue(filterErr.message!!.contains("拦截"))
+        Ai.checkFinishReason("gemini", "TOOL_CALLS")
+
+        val server = java.net.ServerSocket(0)
+        val seenTokens = mutableListOf<Int>()
+        val worker = Thread {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                sock.use { s ->
+                    val raw = s.getInputStream()
+                    val hdr = StringBuilder()
+                    while (!hdr.endsWith("\r\n\r\n")) {
+                        val b = raw.read()
+                        if (b < 0) break
+                        hdr.append(b.toChar())
+                    }
+                    val len = Regex("Content-Length:\\s*(\\d+)", RegexOption.IGNORE_CASE).find(hdr)?.groupValues?.get(1)?.toInt() ?: 0
+                    val bodyBytes = ByteArray(len)
+                    var read = 0
+                    while (read < len) {
+                        val n = raw.read(bodyBytes, read, len - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    val reqObj = JSONObject(String(bodyBytes, 0, read, Charsets.UTF_8))
+                    val mt = reqObj.optInt("max_tokens")
+                    seenTokens.add(mt)
+                    val respBody = if (seenTokens.size == 1) {
+                        """{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}]}"""
+                    } else {
+                        """{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"oit_reply","arguments":"{\"text\":\"恢复成功\"}"}}]},"finish_reason":"tool_calls"}]}"""
+                    }
+                    val bytes = respBody.toByteArray(Charsets.UTF_8)
+                    val out = s.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.write(bytes)
+                    out.flush()
+                }
+            }
+        }
+        worker.isDaemon = true
+        worker.start()
+        try {
+            val p = Profile(provider = "custom", baseUrl = "http://127.0.0.1:${server.localPort}/v1", protocol = "openai", model = "gemini-4-neon-xhigh", apiKey = "k", family = "other")
+            Ai.MAX_TOKENS_REJECT.remove(Ai.endpoint(p))
+            val reply = ToolProtocol.chat(p, "sys", listOf("user" to "hi"), 8192, 0.8, 5000, cache = false, onUsage = null, think = true, web = false)
+            assertEquals("恢复成功", ToolProtocol.text(reply))
+            assertEquals(listOf(32768, 65536), seenTokens)
+        } finally {
+            runCatching { server.close() }
+            worker.join(1000)
+        }
+    }
 }

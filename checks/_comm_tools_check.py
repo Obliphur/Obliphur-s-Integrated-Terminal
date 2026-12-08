@@ -1190,4 +1190,86 @@ if __name__ == "__main__":
     migrated = comm.native_persona_text(legacy)
     assert "输入[messages]" not in migrated and 'answer="yes"' in migrated and "wait_minutes" in migrated
     assert "[condition]\nmessages:2\n[/condition]" in migrated
+
+    # 6. 推理模型输出预算、Gemini 中转不发 thinking、截断/拦截区分及自动提额重试、400 回落不误拉黑
+    assert ai_http.effective_max_tokens({"model": "gemini-4-neon-xhigh"}, 8192, False) >= 32768
+    assert ai_http.effective_max_tokens({"model": "o3-mini"}, 8192, False) >= 32768
+    assert ai_http.effective_max_tokens({"model": "deepseek-reasoner"}, 8192, False) >= 32768
+    assert ai_http.effective_max_tokens({"model": "custom-model"}, 8192, True) >= 16384
+    assert ai_http.effective_max_tokens({"model": "deepseek-chat"}, 8192, False) == 8192
+    gem_relay_body = ai_http._build_body(
+        {"protocol": "openai", "provider": "custom", "family": "other", "model": "gemini-4-neon-xhigh", "base_url": "https://relay.example/v1"},
+        "sys", [{"role": "user", "content": "hi"}], 32768, 0.8, True, False, True,
+    )
+    assert "thinking" not in gem_relay_body, gem_relay_body
+
+    # finishReason="TOOL_CALLS" 放行；截断 vs 拦截精确区分
+    ai_http._check_finish_reason("gemini", "TOOL_CALLS")
+    for proto, reason, expect_trunc, expect_sub in (
+        ("openai", "length", True, "截断"),
+        ("openai", "content_filter", False, "拦截"),
+        ("anthropic", "max_tokens", True, "截断"),
+        ("anthropic", "refusal", False, "拦截"),
+        ("gemini", "MAX_TOKENS", True, "截断"),
+        ("gemini", "SAFETY", False, "拦截"),
+    ):
+        try:
+            ai_http._check_finish_reason(proto, reason)
+            raise AssertionError((proto, reason))
+        except ai_assist.AIError as exc:
+            assert exc.kind == "format" and exc.truncated is expect_trunc and expect_sub in exc.message and reason in exc.message, (exc.truncated, exc.message)
+
+    # tool_chat 与 _chat_once 遇到截断自动翻倍 max_tokens 重试成功；内容拦截直接抛出
+    p_trunc = {"protocol": "openai", "provider": "custom", "family": "other",
+               "base_url": "https://trunc.example/v1", "model": "gemini-4-neon-xhigh", "api_key": "k"}
+    ai_http.MAX_TOKENS_REJECT.discard(ai_http.endpoint(p_trunc))
+    seen_tokens = []
+
+    def fake_send_trunc(prof, body, timeout, opener, *_a):
+        seen_tokens.append(body.get("max_tokens"))
+        if len(seen_tokens) == 1:
+            return {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}]}
+        if "tools" in body:
+            return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "oit_reply", "arguments": '{"text":"恢复成功"}'}}
+            ]}, "finish_reason": "tool_calls"}]}
+        return {"choices": [{"message": {"role": "assistant", "content": "普通恢复"}, "finish_reason": "stop"}]}
+
+    with patch.object(ai_http, "_send", side_effect=fake_send_trunc):
+        res_tool = tools.tool_chat(p_trunc, "sys", [{"role": "user", "content": "hi"}], 30, None, 8192, 0.8, False, None, True, False)
+        assert tools.text_of(res_tool) == "恢复成功"
+        assert seen_tokens == [32768, 65536], seen_tokens
+        seen_tokens.clear()
+        res_plain = ai_http._chat_once(p_trunc, "sys", [{"role": "user", "content": "hi"}], 30, None, 8192, 0.8, False, None, False, True)
+        assert res_plain == "普通恢复"
+        assert seen_tokens == [32768, 65536], seen_tokens
+
+    with patch.object(ai_http, "_send", return_value={"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "content_filter"}]}):
+        try:
+            tools.tool_chat(p_trunc, "sys", [{"role": "user", "content": "hi"}], 30, None, 8192, 0.8, False, None, False, False)
+            raise AssertionError("content_filter 不应重试")
+        except ai_assist.AIError as exc:
+            assert exc.kind == "format" and not exc.truncated and "content_filter" in exc.message
+
+    # 提升后的 max_tokens 遇 400 能回落到原值并记住 MAX_TOKENS_REJECT
+    p_cap = {"protocol": "openai", "provider": "custom", "family": "other",
+             "base_url": "https://cap400.example/v1", "model": "gemini-4-neon-xhigh", "api_key": "k"}
+    ep_cap = ai_http.endpoint(p_cap)
+    ai_http.MAX_TOKENS_REJECT.discard(ep_cap)
+    cap_tokens = []
+
+    def fake_send_cap(prof, body, timeout, opener, *_a):
+        cap_tokens.append(body.get("max_tokens"))
+        if body.get("max_tokens", 0) > 8192:
+            raise ai_assist.AIError("http", "服务商返回 400: max_tokens too large")
+        return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "oit_reply", "arguments": '{"text":"回落成功"}'}}
+        ]}, "finish_reason": "tool_calls"}]}
+
+    with patch.object(ai_http, "_send", side_effect=fake_send_cap):
+        res_cap = tools.tool_chat(p_cap, "sys", [{"role": "user", "content": "hi"}], 30, None, 8192, 0.8, False, None, False, False)
+        assert tools.text_of(res_cap) == "回落成功"
+        assert cap_tokens == [32768, 8192] and ep_cap in ai_http.MAX_TOKENS_REJECT
+    ai_http.MAX_TOKENS_REJECT.discard(ep_cap)
+
     print("comm tools check OK")

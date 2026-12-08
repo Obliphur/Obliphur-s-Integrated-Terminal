@@ -953,16 +953,24 @@ def _selftest():
         raise AssertionError("不能接受中断的流式回复")
     except AIError as error:
         assert error.kind == "network"
-    for rejected, kind in (
-        (b'data: {"error":{"message":"overloaded"}}\n\n', "upstream"),
-        (b'data: invalid-json\n\n', "format"),
-        (sse({"choices": [{"delta": {"content": "partial"}, "finish_reason": "length"}]}), "format"),
+    for rejected, kind, truncated, substr in (
+        (b'data: {"error":{"message":"overloaded"}}\n\n', "upstream", False, "overloaded"),
+        (b'data: invalid-json\n\n', "format", False, "无效的流式数据"),
+        (sse({"choices": [{"delta": {"content": "partial"}, "finish_reason": "length"}]}), "format", True, "截断"),
+        (sse({"choices": [{"delta": {"content": "partial"}, "finish_reason": "content_filter"}]}), "format", False, "拦截"),
     ):
         try:
             _ai_http._send_stream(stream_profile, {}, 10, _SseOpener(rejected), lambda _text: None)
             raise AssertionError("不能接受错误或截断的流式回复")
         except AIError as error:
-            assert error.kind == kind
+            assert error.kind == kind and error.truncated is truncated and substr in error.message, (error.kind, error.truncated, error.message)
+    assert _ai_http.effective_max_tokens({"model": "gemini-4-neon-xhigh"}, 8192, False) >= 32768
+    assert _ai_http.effective_max_tokens({"model": "deepseek-chat"}, 8192, False) == 8192
+    assert _ai_http.effective_max_tokens({"model": "deepseek-chat"}, 8192, True) >= 16384
+    assert "thinking" not in _build_body(
+        {"protocol": "openai", "provider": "custom", "family": "other", "model": "gemini-4-neon-xhigh", "base_url": base},
+        "SYS", [{"role": "user", "content": "hi"}], 8192, 0.8, True, False, True,
+    ), "OpenAI 中转的 Gemini 模型不得发送 Anthropic thinking 字段"
 
     real_stream, real_send = _ai_http._send_stream, _ai_http._send
     _ai_http.STREAM_REJECT.discard(_ai_http.endpoint(stream_profile))

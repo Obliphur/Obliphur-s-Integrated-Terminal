@@ -2820,7 +2820,7 @@ class Comm(
             val tail = limit - head
             return text.substring(0, head) + "\n…（中间省略 ${text.length - limit} 字）…\n" + text.substring(text.length - tail)
         }
-        const val CHAT_TOKENS = 4096
+        const val CHAT_TOKENS = 8192
         const val CHAT_TEMPERATURE = 0.8
         const val ROUTINE_SUFFIX = "_templates"          // 模板文件: X_templates.txt，兼容旧 _routine 文件
         const val COMPANION_SEP = '_'                  // 配套文件: 人设 X.txt 旁边的 X_名字.txt (不出现在人设列表里, 最后和 X.txt 合并成一份关于 X 的文件发给模型)

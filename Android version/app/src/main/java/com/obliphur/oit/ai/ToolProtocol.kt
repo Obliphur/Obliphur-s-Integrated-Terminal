@@ -600,10 +600,12 @@ object ToolProtocol {
             var useCache = cache && ep !in Ai.CACHE_REJECT
             var useThink = think && maxTokens > Ai.THINK_BUDGET && ep !in Ai.THINK_ON_REJECT
             var useStream = onDelta != null && ep !in Ai.STREAM_REJECT
+            var reqMaxTokens = if (ep in Ai.MAX_TOKENS_REJECT) maxTokens else Ai.effectiveMaxTokens(p, maxTokens, useThink)
             var lastDropped = ""
             var upstreamRetried = false
+            var truncationRetries = 0
             var response: JSONObject? = null
-            for (attempt in 0..4) {
+            for (attempt in 0..6) {
                 var emitted = false
                 val deltaHook: ((String) -> Unit)? = if (useStream && onDelta != null) {
                     { text ->
@@ -611,15 +613,31 @@ object ToolProtocol {
                         onDelta(text)
                     }
                 } else onDelta
-                val body = applyBody(Ai.buildBody(p, system, history, maxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS, readingTools = readingTools, answerImage = answerImage)
+                val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS, readingTools = readingTools, answerImage = answerImage)
                 try {
                     response = if (useStream) Ai.sendStream(p, body, timeoutMs, deltaHook!!) else Ai.send(p, body, timeoutMs)
+                    if (!useStream) Ai.checkResponseFinish(response, p.protocol)
                     if (lastDropped == "stream") Ai.STREAM_REJECT.add(ep)
                     else if (lastDropped == "cache") Ai.CACHE_REJECT.add(ep)
                     else if (lastDropped == "think") Ai.THINK_ON_REJECT.add(ep)
+                    else if (lastDropped == "max_tokens") Ai.MAX_TOKENS_REJECT.add(ep)
                     break
                 }
                 catch (e: AiError) {
+                    if (e.truncated && truncationRetries < 1) {
+                        if (reqMaxTokens < 65536) {
+                            truncationRetries++
+                            reqMaxTokens = minOf(65536, maxOf(reqMaxTokens * 2, 16384))
+                            if (emitted) useStream = false
+                            continue
+                        }
+                        if (useThink) {
+                            truncationRetries++
+                            useThink = false
+                            if (emitted) useStream = false
+                            continue
+                        }
+                    }
                     if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
                         upstreamRetried = true
                         useStream = false
@@ -629,7 +647,13 @@ object ToolProtocol {
                     if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
                     if (useStream) { useStream = false; lastDropped = "stream" }
                     else if (useCache) { useCache = false; lastDropped = "cache" }
-                    else if (useThink) { useThink = false; lastDropped = "think" }
+                    else if (useThink) {
+                        useThink = false
+                        lastDropped = "think"
+                        val noThinkTokens = if (ep in Ai.MAX_TOKENS_REJECT) maxTokens else Ai.effectiveMaxTokens(p, maxTokens, false)
+                        if (reqMaxTokens > noThinkTokens) reqMaxTokens = noThinkTokens
+                    }
+                    else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
                     else throw e
                 }
             }

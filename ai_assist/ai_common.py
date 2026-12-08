@@ -18,10 +18,11 @@ import securefile
 class AIError(Exception):
     """kind: config / network / blocked / auth / http / format / upstream"""
 
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, truncated: bool = False):
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.truncated = bool(truncated)
 
 
 MODE_BLACKLIST = "blacklist"

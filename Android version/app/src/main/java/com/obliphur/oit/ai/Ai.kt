@@ -24,7 +24,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** AI 名单建议 (MECHANICS 5). 对应桌面版 ai_assist.py. */
-class AiError(val kind: String, message: String) : Exception(message)
+class AiError(val kind: String, message: String, val truncated: Boolean = false) : Exception(message)
 
 data class Provider(val label: String, val baseUrl: String, val protocol: String, val model: String, val models: List<String>)
 
@@ -273,6 +273,62 @@ object Ai {
     /** 不支持 SSE 的自定义接口回退到完整响应后不再试流式。 */
     val STREAM_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /** 不接受自动提升后的 max_tokens 时退回调用方原值。 */
+    val MAX_TOKENS_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private val GEMINI_MODEL_RE = Regex("(?:^|/)gemini(?:\\b|[-_ /])", RegexOption.IGNORE_CASE)
+    private val REASONING_MODEL_RE = Regex("(?:^|[-_/.])(?:xhigh|high|thinking|reasoner|r1|o[134]|gpt-[56]|gemini[-_ /]*(?:2\\.5|3|4))(?:$|[-_./])", RegexOption.IGNORE_CASE)
+
+    /** 思考与推理模型会把思考 token 计入输出上限，过小会导致频繁触顶截断。 */
+    internal fun effectiveMaxTokens(p: Profile, maxTokens: Int, thinkOn: Boolean = false): Int {
+        if (REASONING_MODEL_RE.containsMatchIn(p.model)) return maxOf(maxTokens, 32768)
+        if (thinkOn) return maxOf(maxTokens, 16384)
+        return maxTokens
+    }
+
+    /** 统一校验模型结束原因，区分长度截断与内容安全拦截。 */
+    internal fun checkFinishReason(protocol: String, finish: String?) {
+        val reason = (finish ?: "").trim()
+        if (reason.isEmpty()) return
+        when (protocol) {
+            "anthropic" -> {
+                if (reason == "max_tokens" || reason == "model_context_window_exceeded") {
+                    throw AiError("format", "模型回复超出长度上限被截断 ($reason)", truncated = true)
+                }
+                if (reason == "refusal") throw AiError("format", "模型回复被内容安全策略拦截 ($reason)")
+            }
+            "gemini" -> {
+                if (reason in setOf("STOP", "TOOL_CALLS", "FUNCTION_CALL")) return
+                if (reason == "MAX_TOKENS") throw AiError("format", "模型回复超出长度上限被截断 ($reason)", truncated = true)
+                if (reason in setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY")) {
+                    throw AiError("format", "模型回复被内容安全策略拦截 ($reason)")
+                }
+                throw AiError("format", "模型回复异常结束 ($reason)")
+            }
+            else -> {
+                if (reason == "length") throw AiError("format", "模型回复超出长度上限被截断 ($reason)", truncated = true)
+                if (reason == "content_filter") throw AiError("format", "模型回复被内容安全策略拦截 ($reason)")
+            }
+        }
+    }
+
+    /** 非流式响应若带有结束原因，同样区分长度截断与内容安全拦截。 */
+    internal fun checkResponseFinish(data: JSONObject, protocol: String) {
+        when (protocol) {
+            "anthropic" -> checkFinishReason("anthropic", data.optString("stop_reason"))
+            "gemini" -> {
+                val cands = data.optJSONArray("candidates") ?: return
+                for (i in 0 until cands.length()) {
+                    cands.optJSONObject(i)?.let { checkFinishReason("gemini", it.optString("finishReason")) }
+                }
+            }
+            else -> {
+                val choices = data.optJSONArray("choices") ?: return
+                if (choices.length() > 0) checkFinishReason("openai", choices.optJSONObject(0)?.optString("finish_reason"))
+            }
+        }
+    }
+
     /** 开思考时的思考 token 上限 (Anthropic 的最小值). */
     const val THINK_BUDGET = 1024
 
@@ -431,11 +487,13 @@ object Ai {
                 if (thinkOn) body.remove("temperature")
                 body.put("thinking", JSONObject().put("type", if (thinkOn) "enabled" else "disabled"))
             }
-            else -> {                                      // 中转 / 本地模型: 默认关思考, 不认就 400 后去掉重试
-                if (thinkOn) {
-                    body.remove("temperature")
-                    body.put("thinking", thinkOnField(p.model))
-                } else if (thinkOff) body.put("thinking", JSONObject().put("type", "disabled"))
+            else -> {                                      // 中转 / 本地模型: 默认关思考, 不认就 400 后去掉重试; Gemini 中转不发 Anthropic 的 thinking 字段
+                if (!GEMINI_MODEL_RE.containsMatchIn(p.model)) {
+                    if (thinkOn) {
+                        body.remove("temperature")
+                        body.put("thinking", thinkOnField(p.model))
+                    } else if (thinkOff) body.put("thinking", JSONObject().put("type", "disabled"))
+                }
             }
         }
         return body
@@ -633,7 +691,7 @@ object Ai {
                     if (!choice.isNull("finish_reason")) finish = choice.optString("finish_reason", finish)
                 } }
                 if (!complete && finish.isEmpty()) throw AiError("network", "流式响应中断，回复尚未完成")
-                if (finish in setOf("length", "content_filter")) throw AiError("format", "模型回复被截断或拦截")
+                checkFinishReason("openai", finish)
                 if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
                 if (tools.isNotEmpty()) message.put("tool_calls", JSONArray().also { a -> tools.values.forEach { it.remove("_sent"); a.put(it) } })
                 val choice = JSONObject().put("message", message).put("finish_reason", finish)
@@ -708,7 +766,7 @@ object Ai {
                 } }
                 processEvent()
                 if (!complete && !usage.has("_stop_reason")) throw AiError("network", "流式响应中断，回复尚未完成")
-                if (usage.optString("_stop_reason") == "max_tokens") throw AiError("format", "模型回复被截断或拦截")
+                checkFinishReason("anthropic", usage.optString("_stop_reason"))
                 val content = JSONArray()
                 for (block in blocks.values) {
                     if (block.optString("type") == "tool_use") {
@@ -774,7 +832,7 @@ object Ai {
             usage?.let { result.put("usageMetadata", it) }
             if (candidates.isEmpty()) throw AiError("format", "服务商没有返回流式内容")
             if (candidates.values.any { it.optString("finishReason").isEmpty() }) throw AiError("network", "流式响应中断，回复尚未完成")
-            if (candidates.values.any { it.optString("finishReason") != "STOP" }) throw AiError("format", "模型回复被截断或拦截")
+            candidates.values.forEach { checkFinishReason("gemini", it.optString("finishReason")) }
             return result
         } catch (e: AiError) { throw e }
         catch (e: Exception) { throw AiError("network", redact("连接失败:${e.message ?: e.javaClass.simpleName}", key)) }
@@ -815,8 +873,10 @@ object Ai {
         val ep = endpoint(p)
         var useCache = cache && ep !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
         var useStream = onDelta != null && ep !in STREAM_REJECT
+        var reqMaxTokens = if (ep in MAX_TOKENS_REJECT) maxTokens else effectiveMaxTokens(p, maxTokens, thinkOn)
         var lastDropped = ""
         var upstreamRetried = false
+        var truncationRetries = 0
         var upstreamErr: AiError? = null
         var d: JSONObject
         while (true) {
@@ -828,12 +888,20 @@ object Ai {
                 }
             } else onDelta
             try {
-                val body = buildBody(p, system, messages, maxTokens, temperature, useCache, thinkOff, thinkOn)
+                val body = buildBody(p, system, messages, reqMaxTokens, temperature, useCache, thinkOff, thinkOn)
                 d = if (useStream) sendStream(p, body, timeoutMs, deltaHook!!) else send(p, body, timeoutMs)
+                if (!useStream) checkResponseFinish(d, p.protocol)
                 if (lastDropped == "stream") STREAM_REJECT.add(ep)
                 else if (lastDropped == "cache") CACHE_REJECT.add(ep)
+                else if (lastDropped == "max_tokens") MAX_TOKENS_REJECT.add(ep)
                 break
             } catch (e: AiError) {
+                if (e.truncated && truncationRetries < 1 && reqMaxTokens < 65536) {
+                    truncationRetries++
+                    reqMaxTokens = minOf(65536, maxOf(reqMaxTokens * 2, 16384))
+                    if (emitted) useStream = false
+                    continue
+                }
                 if (useStream && e.kind == "upstream" && !emitted && !upstreamRetried) {
                     upstreamRetried = true
                     upstreamErr = e
@@ -845,6 +913,7 @@ object Ai {
                 if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
                 if (useStream) { useStream = false; lastDropped = "stream" }
                 else if (useCache) { useCache = false; lastDropped = "cache" }
+                else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
                 else throw e
             }
         }
