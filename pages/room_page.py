@@ -432,19 +432,24 @@ class RoomPage(tk.Frame):
         )
 
         vol = self._var_volume.get() or "normal"
-        if vol == "whisper":
-            pos = self.store.position_of("user")
-            listeners = [names.get(a, a) for a in self.store.listeners_for_volume(rid, "user", "whisper") if a != "user"]
-            vol_hint = (
-                tr("仅「{pos}」可听：{who}", pos=pos, who="、".join(listeners))
-                if listeners else tr("仅「{pos}」可听（附近暂无其他人）", pos=pos)
-            )
-        elif vol == "shout":
-            nbs = "、".join((self.store.rooms.get(n) or {}).get("name", n) for n in self.store.neighbors(rid))
-            vol_hint = (tr("隔壁也能听见：{who}（会吵到正在看书 / 弹琴的人）", who=nbs) if nbs
-                        else tr("大声呼喊会吵到正在看书 / 弹琴的人"))
-        else:
-            vol_hint = tr("房间内所有人都能听见（相连房间门边也能听见）")
+        vol_hint = self._volume_hint_text(rid, vol, names)
+        cur_listening = self.store.listening_door_of("user")
+        cur_speaking = self.store.speaking_door_of("user")
+        doors_ui = []
+        for nb_id in self.store.neighbors(rid):
+            nb_room = self.store.rooms.get(nb_id) or {}
+            door_info = self.store.door_between(rid, nb_id)
+            doors_ui.append({
+                "room_id": nb_id,
+                "name": nb_room.get("name", nb_id),
+                "door_label": door_info.get("label") or "房门",
+                "badge": self._room_badge(nb_room),
+                "locked": bool(door_info.get("locked")),
+                "locked_from": str(door_info.get("locked_from") or ""),
+                "occupants_count": len(self.store.occupants_in(nb_id)),
+                "listening": cur_listening == nb_id,
+                "speaking": cur_speaking == nb_id,
+            })
 
         busy_text = self._room_action_status(names)
         snap_aspect = str((self.comm.cfg.get("snapshot_aspect") if self.comm else None) or "16:9")
@@ -519,6 +524,15 @@ class RoomPage(tk.Frame):
             },
             "lock_tag": lock_tag,
             "rooms": rooms_ui,
+            "doors": doors_ui,
+            "listening_door": (
+                {"room_id": cur_listening, "name": (self.store.rooms.get(cur_listening) or {}).get("name", cur_listening)}
+                if cur_listening else None
+            ),
+            "speaking_door": (
+                {"room_id": cur_speaking, "name": (self.store.rooms.get(cur_speaking) or {}).get("name", cur_speaking)}
+                if cur_speaking else None
+            ),
             "shareable_rooms": shareable_rooms,
             "rooms_overview": rooms_overview,
             "personas": personas_ui,
@@ -722,6 +736,46 @@ class RoomPage(tk.Frame):
             if err:
                 return {"ok": False, "toast": tr(err), "warn": True, "state": st}
             return {"ok": True, "state": st}
+        if atype == "knock_door":
+            target_rid = str(body.get("target_room_id") or "").strip()
+            err = self._knock_user_door(target_rid)
+            st = self._build_web_state()
+            if err:
+                return {"ok": False, "toast": tr(err), "warn": True, "state": st}
+            target_name = (self.store.rooms.get(target_rid) or {}).get("name", target_rid)
+            return {
+                "ok": True,
+                "toast": tr("已敲响通往「{room}」的门，现在以正常音量说话门内也能听见。", room=target_name),
+                "state": st,
+            }
+        if atype == "set_listening_door":
+            target_rid = str(body.get("target_room_id") or "").strip()
+            err = self._set_user_listening_door(target_rid)
+            st = self._build_web_state()
+            if err:
+                return {"ok": False, "toast": tr(err), "warn": True, "state": st}
+            if target_rid:
+                target_name = (self.store.rooms.get(target_rid) or {}).get("name", target_rid)
+                locked = self.store.is_interior_locked_door(target_rid, self.store.current_room_id())
+                msg = (
+                    tr("开始偷听「{room}」门内动静（门已反锁，声音会模糊）。", room=target_name)
+                    if locked else tr("开始偷听「{room}」门内动静。", room=target_name)
+                )
+            else:
+                msg = tr("已停止偷听。")
+            return {"ok": True, "toast": msg, "state": st}
+        if atype == "set_speaking_door":
+            target_rid = str(body.get("target_room_id") or "").strip()
+            err = self._set_user_speaking_door(target_rid)
+            st = self._build_web_state()
+            if err:
+                return {"ok": False, "toast": tr(err), "warn": True, "state": st}
+            if target_rid:
+                target_name = (self.store.rooms.get(target_rid) or {}).get("name", target_rid)
+                msg = tr("正对着「{room}」的门，正常音量说话门内也能听见。", room=target_name)
+            else:
+                msg = tr("已结束对着房门说话。")
+            return {"ok": True, "toast": msg, "state": st}
         if atype == "move_position":
             label = str(body.get("label") or "")
             if self.store.move_position("user", label, self._actor_name("user")):
@@ -1326,10 +1380,9 @@ class RoomPage(tk.Frame):
             else:
                 lbl.bind("<Button-1>", lambda _e, a=aid, n=name: self._open_actor_interact(a, n))
 
-    def _update_volume_hint(self):
-        rid = self.store.current_room_id()
-        names = self._persona_names()
-        vol = self._var_volume.get()
+    def _volume_hint_text(self, rid: str, vol: str, names: dict[str, str]) -> str:
+        cur_listening = self.store.listening_door_of("user")
+        cur_speaking = self.store.speaking_door_of("user")
         if vol == "whisper":
             pos = self.store.position_of("user")
             listeners = [names.get(a, a) for a in self.store.listeners_for_volume(rid, "user", "whisper") if a != "user"]
@@ -1342,8 +1395,21 @@ class RoomPage(tk.Frame):
             hint = (tr("隔壁也能听见：{who}（会吵到正在看书 / 弹琴的人）", who=nbs) if nbs
                     else tr("大声呼喊会吵到正在看书 / 弹琴的人"))
         else:
-            hint = tr("房间内所有人都能听见（相连房间门边也能听见）")
-        cfg(self.lbl_vol_hint, text=hint)
+            if cur_speaking:
+                sp_name = (self.store.rooms.get(cur_speaking) or {}).get("name", cur_speaking)
+                hint = tr("房间内所有人都能听见；正对着「{room}」的门，门内的人也能听见", room=sp_name)
+            else:
+                hint = tr("房间内所有人都能听见（门外偷听此门的人也能听见）")
+        if cur_listening:
+            ls_name = (self.store.rooms.get(cur_listening) or {}).get("name", cur_listening)
+            hint += " · " + tr("正在偷听「{room}」", room=ls_name)
+        return hint
+
+    def _update_volume_hint(self):
+        rid = self.store.current_room_id()
+        names = self._persona_names()
+        vol = self._var_volume.get() or "normal"
+        cfg(self.lbl_vol_hint, text=self._volume_hint_text(rid, vol, names))
 
     def _on_entry_modified(self, event=None):
         if self.entry.edit_modified():
@@ -1417,10 +1483,13 @@ class RoomPage(tk.Frame):
                     header = f"{e['sender_name']}：\n"
                 header = room_tag + header
                 if e.get("from_room"):
-                    if e.get("heard_at_door"):
-                        header = f"[在门边听到从「{e['from_room']}」传来] " + header
+                    lock_s = "·门已反锁" if e.get("muffled_by_lock") else ""
+                    if e.get("from_door_outside"):
+                        header = f"[门外「{e['from_room']}」对着门传来] " + header
+                    elif e.get("heard_at_door"):
+                        header = f"[偷听「{e['from_room']}」门内传来{lock_s}] " + header
                     else:
-                        header = f"[从「{e['from_room']}」隔墙传来] " + header
+                        header = f"[从「{e['from_room']}」隔墙传来{lock_s}] " + header
                 w.insert("end", header, tag)
                 for a in e.get("actions") or []:
                     h = ACTION_CHANNEL_LABELS.get(a.get("hand"), "手部")
@@ -1933,27 +2002,77 @@ class RoomPage(tk.Frame):
             if callable(self.on_joint): self.on_joint()
         elif action == "position":
             items = self.store.dropped_clothes_at(self.store.current_room_id(), hs["label"])
-            menu_items = [(tr("🚶 移动到「{pos}」", pos=hs["label"]),
-                           lambda pos=hs["label"]: self._move_user_position(pos))]
-            menu_items.extend((tr("拾起「{name}」", name=item.get("name") or item.get("id")),
-                               lambda item_id=item["id"], pos=hs["label"]: self._pickup_clothing_at(item_id, pos))
-                              for item in items)
+            menu_items: list = [(tr("🚶 移动到「{pos}」", pos=hs["label"]),
+                                 lambda pos=hs["label"]: self._move_user_position(pos))]
+            if len(items) == 1:
+                item = items[0]
+                menu_items.append((tr("拾起「{name}」", name=item.get("name") or item.get("id")),
+                                   lambda item_id=item["id"], pos=hs["label"]: self._pickup_clothing_at(item_id, pos)))
+            elif len(items) > 1:
+                menu_items.append((
+                    tr("👕 拾起衣物（{n}）", n=len(items)),
+                    [(tr("拾起「{name}」", name=item.get("name") or item.get("id")),
+                      lambda item_id=item["id"], pos=hs["label"]: self._pickup_clothing_at(item_id, pos))
+                     for item in items],
+                ))
             self._show_facility_menu(menu_items)
         elif action == "door":
-            items = []
+            items: list = []
             door_pos = "门边" if hs["label"] == "门" else hs["label"]
             items.append((tr("🚶 移动到「{pos}」", pos=door_pos),
                           lambda pos=door_pos: self._move_user_position(pos)))
             cur_room = self.store.current_room()
             cur_rid = cur_room["id"]
+            cur_listening = self.store.listening_door_of("user")
+            cur_speaking = self.store.speaking_door_of("user")
+            nbs = self.store.neighbors(cur_rid)
+            if nbs:
+                items.append(None)
+                for nb_id in nbs:
+                    r = self.store.rooms.get(nb_id) or {}
+                    cnt = len(self.store.occupants_in(nb_id))
+                    door_info = self.store.door_between(cur_rid, nb_id)
+                    locked = bool(door_info.get("locked"))
+                    is_ls = cur_listening == nb_id
+                    is_sp = cur_speaking == nb_id
+                    tags = "".join([
+                        " 🔒" if locked else "",
+                        " 👂" if is_ls else "",
+                        " 🗣️" if is_sp else "",
+                    ])
+                    sub_items = [
+                        (tr("🚪 进入「{room}」", room=r.get("name", nb_id)),
+                         lambda rid=nb_id: self._switch_user_room(rid)),
+                        (tr("🤜 敲门（门内可听见）"),
+                         lambda rid=nb_id: self._knock_user_door_ui(rid)),
+                        (tr("🔇 结束对着此门说话") if is_sp else tr("🗣️ 对着此门说话（正常音量门内可听）"),
+                         lambda rid=("" if is_sp else nb_id): self._set_user_speaking_door_ui(rid)),
+                        (tr("🔇 停止偷听此门") if is_ls else (
+                            tr("👂 偷听此门（门已反锁·模糊）") if locked else tr("👂 偷听此门")
+                        ),
+                         lambda rid=("" if is_ls else nb_id): self._set_user_listening_door_ui(rid)),
+                    ]
+                    items.append((f"{self._room_badge(r)} {r.get('name', nb_id)} ({cnt}人){tags}", sub_items))
+            if cur_listening or cur_speaking:
+                items.append(None)
+                if cur_listening:
+                    ls_name = (self.store.rooms.get(cur_listening) or {}).get("name", cur_listening)
+                    items.append((tr("🔇 停止偷听「{room}」", room=ls_name),
+                                  lambda: self._set_user_listening_door_ui("")))
+                if cur_speaking:
+                    sp_name = (self.store.rooms.get(cur_speaking) or {}).get("name", cur_speaking)
+                    items.append((tr("🔇 结束对「{room}」隔门说话", room=sp_name),
+                                  lambda: self._set_user_speaking_door_ui("")))
             lock_label = tr("🔓 解除房门反锁") if cur_room.get("locked_inside") else tr("🔒 从内部反锁房门")
-            items.append((lock_label, self._toggle_lock))
-            for r in self.store.room_list():
-                cnt = len(self.store.occupants_in(r["id"]))
-                mark = "✓ " if r["id"] == cur_rid else f"{self._room_badge(r)} "
-                items.append((f"{mark}{r['name']} ({cnt}人)", lambda rid=r["id"]: self._switch_user_room(rid)))
-            items.append((tr("🔑 管理房间钥匙…"), self._open_keys_dialog))
-            items.append((tr("＋ 协商新建房间…"), self._open_create_room_dialog))
+            items.append(None)
+            items.append((
+                tr("⚙️ 门锁与房间管理"),
+                [
+                    (lock_label, self._toggle_lock),
+                    (tr("🔑 管理房间钥匙…"), self._open_keys_dialog),
+                    (tr("＋ 协商新建房间…"), self._open_create_room_dialog),
+                ],
+            ))
             self._show_facility_menu(items)
         else:
             self._open_custom_facility_interact(hs)
@@ -1962,6 +2081,59 @@ class RoomPage(tk.Frame):
         if self.store.move_position("user", position, self._actor_name("user")):
             self.refresh()
             self._notify_room_action_change()
+
+    def _knock_user_door(self, target_room_id: str) -> str:
+        cur_rid = self.store.current_room_id()
+        cur_name = (self.store.rooms.get(cur_rid) or {}).get("name", cur_rid)
+        err, inside_ids = self.store.knock_door("user", target_room_id, self._actor_name("user"))
+        if err:
+            return err
+        names = self._persona_names()
+        sched = self._schedule_status_map()
+        blocked = {aid for aid, k in sched.items() if k in ("focus", "sleep")}
+        requests = []
+        for aid in inside_ids:
+            if aid == "user":
+                continue
+            if aid in blocked:
+                self.store.add_heard(aid, tr("（门外传来敲门声）"), cur_name, names.get("user", "你"))
+                continue
+            self.store.raise_attention(aid, ATTENTION_SUMMON)
+            requests.append((target_room_id, aid, "knock", cur_name))
+        self.refresh()
+        if requests:
+            self._queue_actor_replies(requests[:2])
+        return ""
+
+    def _knock_user_door_ui(self, target_room_id: str):
+        err = self._knock_user_door(target_room_id)
+        if err:
+            toast.warn(tr(err))
+        else:
+            target_name = (self.store.rooms.get(target_room_id) or {}).get("name", target_room_id)
+            toast.info(tr("已敲响通往「{room}」的门，现在以正常音量说话门内也能听见。", room=target_name))
+
+    def _set_user_listening_door(self, target_room_id: str) -> str:
+        err = self.store.set_listening_door("user", target_room_id, self._actor_name("user"))
+        if not err:
+            self.refresh()
+        return err
+
+    def _set_user_listening_door_ui(self, target_room_id: str):
+        err = self._set_user_listening_door(target_room_id)
+        if err:
+            toast.warn(tr(err))
+
+    def _set_user_speaking_door(self, target_room_id: str) -> str:
+        err = self.store.set_speaking_door("user", target_room_id, self._actor_name("user"))
+        if not err:
+            self.refresh()
+        return err
+
+    def _set_user_speaking_door_ui(self, target_room_id: str):
+        err = self._set_user_speaking_door(target_room_id)
+        if err:
+            toast.warn(tr(err))
 
     def _pickup_clothing_at(self, item_id: str, position: str):
         room_id = self.store.current_room_id()
@@ -1976,10 +2148,22 @@ class RoomPage(tk.Frame):
             self._notify_room_action_change()
         self.refresh()
 
-    def _show_facility_menu(self, items: list[tuple[str, object]]):
+    def _populate_tk_menu(self, menu: tk.Menu, items: list):
+        for entry in items:
+            if entry is None:
+                menu.add_separator()
+                continue
+            label, action = entry
+            if isinstance(action, list):
+                sub = tk.Menu(menu, tearoff=0)
+                self._populate_tk_menu(sub, action)
+                menu.add_cascade(label=label, menu=sub)
+            else:
+                menu.add_command(label=label, command=action)
+
+    def _show_facility_menu(self, items: list):
         menu = tk.Menu(self, tearoff=0)
-        for label, cb in items:
-            menu.add_command(label=label, command=cb)
+        self._populate_tk_menu(menu, items)
         try:
             menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
         finally:
@@ -2440,18 +2624,32 @@ class RoomPage(tk.Frame):
                 else:
                     named_far.append(aid)
 
-        # 相连房间站在门边的角色：若听见正常音量及以上的发言且未被专注/睡眠阻塞，触发 overhear（可 silent）
+        # 相连房间：1) 对着某门以正常及以上音量说话时，门内角色可听见；2) 选择偷听此门的门外角色可听见
+        door_speech_npcs = []
         door_overhear = []
         if text:
+            speech_map = entry.get("door_speech_listeners") or {}
+            if isinstance(speech_map, dict):
+                for aid, target_rid in speech_map.items():
+                    if aid == "user" or aid in occ_npcs or aid in named_far:
+                        continue
+                    if aid in blocked:
+                        self.store.add_heard(aid, text, room_name, names.get("user", "你"))
+                        continue
+                    self.store.raise_attention(aid, ATTENTION_SPEECH)
+                    heard_text = self.store.text_for_actor(entry, aid, target_rid)
+                    door_speech_npcs.append((target_rid or self.store.occupants.get(aid) or room_id, aid, heard_text))
+            speech_ids = {item[1] for item in door_speech_npcs}
             door_map = entry.get("door_listeners") or {}
             if isinstance(door_map, dict):
                 for aid, door_rid in door_map.items():
-                    if aid == "user" or aid in blocked or aid in occ_npcs or aid in named_far:
+                    if aid == "user" or aid in blocked or aid in occ_npcs or aid in named_far or aid in speech_ids:
                         continue
                     self.store.raise_attention(aid, ATTENTION_SPEECH)
-                    door_overhear.append((door_rid or self.store.occupants.get(aid) or room_id, aid))
+                    heard_text = self.store.text_for_actor(entry, aid, door_rid)
+                    door_overhear.append((door_rid or self.store.occupants.get(aid) or room_id, aid, heard_text))
 
-        if not occ_npcs and not named_far and not door_overhear:
+        if not occ_npcs and not named_far and not door_speech_npcs and not door_overhear:
             return
         has_public_action = any(not a.get("secret") for a in actions)
         acted_targets = list(dict.fromkeys(a["target_id"] for a in actions if a.get("target_id") in occ_npcs))
@@ -2470,7 +2668,8 @@ class RoomPage(tk.Frame):
         # 隔着房间也叫得动：过去看看，或干脆不过来
         requests.extend((self.store.occupants.get(aid) or room_id, aid, "summon", text)
                         for aid in named_far[:2])
-        requests.extend((door_rid, aid, "overhear", text) for door_rid, aid in door_overhear[:2])
+        requests.extend((target_rid, aid, "door_speech", htext) for target_rid, aid, htext in door_speech_npcs[:2])
+        requests.extend((door_rid, aid, "overhear", htext) for door_rid, aid, htext in door_overhear[:2])
         self._queue_actor_replies(requests)
 
     def _trigger_actor_reply(self, room_id: str, actor_id: str, trigger_reason: str = "user",
@@ -2570,11 +2769,19 @@ class RoomPage(tk.Frame):
             here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
             note = (f"【有人在叫你】{who} 在「{here}」叫了你的名字，原话：「{heard}」。"
                     f"你现在在「{room.get('name', '')}」。")
+        elif trigger_reason == "knock":
+            here = heard or (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
+            note = f"【门外敲门】通往「{here}」的门外传来了敲门声。你现在在「{room.get('name', '')}」。"
+        elif trigger_reason == "door_speech":
+            who = names.get("user", "你")
+            here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
+            note = (f"【门外隔门说话】{who} 正在通往「{here}」的门外对着房门说道：「{heard}」。"
+                    f"你现在在「{room.get('name', '')}」。")
         elif trigger_reason == "overhear":
             who = names.get("user", "你")
             here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")
-            note = (f"【在门边听见隔壁说话】你正站在「{room.get('name', '')}」的门边，"
-                    f"听见相连房间「{here}」里的 {who} 说道：「{heard}」。")
+            note = (f"【偷听门内】你正在「{room.get('name', '')}」偷听通往「{here}」的房门，"
+                    f"听见里面的 {who} 说道：「{heard}」。")
         missed = self.store.take_heard(actor_id)
         if missed:
             lines = "\n".join(
@@ -2728,6 +2935,21 @@ class RoomPage(tk.Frame):
             to_id = str(gk.get("to") or "")
             self.store.grant_key(str(gk.get("room_id") or ""), actor_id, to_id,
                                  actor_name, names.get(to_id, to_id))
+
+        # 5.5 敲门 / 对着门说话 / 偷听指定房门（在发言之前生效，便于本轮话语隔门传出）
+        knock_target = parsed.get("knock_door")
+        if knock_target:
+            self.store.knock_door(actor_id, knock_target, actor_name)
+        speak_door = parsed.get("speak_door")
+        if speak_door == "none":
+            self.store.set_speaking_door(actor_id, "", actor_name)
+        elif speak_door:
+            self.store.set_speaking_door(actor_id, speak_door, actor_name)
+        listen_door = parsed.get("listen_door")
+        if listen_door == "none":
+            self.store.set_listening_door(actor_id, "", actor_name)
+        elif listen_door:
+            self.store.set_listening_door(actor_id, listen_door, actor_name)
 
         # 6. 发言（若 silent=True 且无动作则保持安静不刷屏；否则按音量 normal / whisper 自动决定听众）
         is_silent = bool(parsed.get("silent", False))

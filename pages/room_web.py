@@ -439,9 +439,9 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   }
   .entry:focus { border-color: var(--accent); }
 
-  /* 悬浮菜单 */
+  /* 悬浮菜单与多级子菜单 */
   .menu {
-    position: fixed; z-index: 900; min-width: 190px; max-width: 280px;
+    position: fixed; z-index: 900; min-width: 196px; max-width: 290px;
     background: var(--bg-card); border: 1px solid var(--border);
     border-radius: 8px; padding: 4px;
     box-shadow: 0 10px 28px rgba(0,0,0,0.45);
@@ -449,10 +449,15 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   }
   .menu.open { display: block; }
   .menu-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 7px 10px; border-radius: 5px; font-size: 12.5px; cursor: pointer;
     color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .menu-item:hover { background: rgba(103,213,247,0.14); color: var(--accent); }
+  .menu-item-label { overflow: hidden; text-overflow: ellipsis; }
+  .menu-item-arrow { color: var(--text-dim); font-size: 11px; flex-shrink: 0; }
+  .menu-item:hover, .menu-item.active { background: rgba(103,213,247,0.14); color: var(--accent); }
+  .menu-item:hover .menu-item-arrow, .menu-item.active .menu-item-arrow { color: var(--accent); }
+  .menu-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 
   /* 弹窗 */
   .modal-mask {
@@ -974,8 +979,13 @@ function buildLogNode(e) {
   let volTag = "";
   if (e.volume === "whisper") volTag = `（在「${e.pos || "原处"}」轻语）`;
   else if (e.volume === "shout") volTag = "（大声呼喊）";
+  const lockSuffix = e.muffled_by_lock ? "·门已反锁" : "";
   const fromTag = e.from_room
-    ? (e.heard_at_door ? `[在门边听到从「${e.from_room}」传来] ` : `[从「${e.from_room}」隔墙传来] `)
+    ? (e.from_door_outside
+        ? `[门外「${e.from_room}」对着门传来] `
+        : (e.heard_at_door
+            ? `[偷听「${e.from_room}」门内传来${lockSuffix}] `
+            : `[从「${e.from_room}」隔墙传来${lockSuffix}] `))
     : "";
   hdr.textContent = (e.room_name ? `【${e.room_name}】 ` : "") + fromTag + `${e.sender_name}${volTag}：`;
   wrap.appendChild(hdr);
@@ -1040,26 +1050,84 @@ function renderLogs(roomId, entries) {
   box.scrollTop = box.scrollHeight;
 }
 
-/* 悬浮菜单 */
+/* 悬浮菜单与通用子菜单机制 */
+let openSubmenus = [];
+function closeSubmenusFrom(level = 0) {
+  while (openSubmenus.length > level) {
+    const entry = openSubmenus.pop();
+    if (entry.trigger) entry.trigger.classList.remove("active");
+    if (entry.el && entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+  }
+}
 function closeMenu() {
-  document.getElementById("ctxMenu").classList.remove("open");
+  closeSubmenusFrom(0);
+  const m = document.getElementById("ctxMenu");
+  if (m) m.classList.remove("open");
+}
+function populateMenuContainer(container, items, level) {
+  container.innerHTML = "";
+  for (const it of items) {
+    if (!it || it.separator) {
+      const sep = document.createElement("div");
+      sep.className = "menu-sep";
+      container.appendChild(sep);
+      continue;
+    }
+    const d = document.createElement("div");
+    const hasSub = Array.isArray(it.children) && it.children.length > 0;
+    d.className = "menu-item" + (hasSub ? " has-sub" : "");
+    const lbl = document.createElement("span");
+    lbl.className = "menu-item-label";
+    lbl.textContent = it.label;
+    d.appendChild(lbl);
+    if (hasSub) {
+      const arrow = document.createElement("span");
+      arrow.className = "menu-item-arrow";
+      arrow.textContent = "▸";
+      d.appendChild(arrow);
+      const showSub = () => {
+        closeSubmenusFrom(level);
+        const sub = document.createElement("div");
+        sub.className = "menu submenu open";
+        sub.style.zIndex = String(901 + level);
+        sub.addEventListener("click", (ev) => ev.stopPropagation());
+        populateMenuContainer(sub, it.children, level + 1);
+        document.body.appendChild(sub);
+        const rect = d.getBoundingClientRect();
+        const sw = sub.offsetWidth || 210;
+        const sh = sub.offsetHeight || 120;
+        let left = rect.right + 1;
+        if (left + sw > window.innerWidth - 8) {
+          left = Math.max(8, rect.left - sw - 1);
+        }
+        const top = Math.max(8, Math.min(rect.top - 4, window.innerHeight - sh - 8));
+        sub.style.left = left + "px";
+        sub.style.top = top + "px";
+        d.classList.add("active");
+        openSubmenus.push({ el: sub, trigger: d });
+      };
+      d.addEventListener("mouseenter", showSub);
+      d.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        showSub();
+      });
+    } else {
+      d.addEventListener("mouseenter", () => closeSubmenusFrom(level));
+      d.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeMenu();
+        if (typeof it.onClick === "function") it.onClick();
+      });
+    }
+    container.appendChild(d);
+  }
 }
 function openMenu(x, y, items) {
+  closeSubmenusFrom(0);
   const m = document.getElementById("ctxMenu");
-  m.innerHTML = "";
-  for (const it of items) {
-    const d = document.createElement("div");
-    d.className = "menu-item";
-    d.textContent = it.label;
-    d.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      closeMenu();
-      it.onClick();
-    });
-    m.appendChild(d);
-  }
+  populateMenuContainer(m, items, 0);
   m.classList.add("open");
-  const mw = m.offsetWidth || 200;
+  const mw = m.offsetWidth || 210;
   const mh = m.offsetHeight || 160;
   const left = Math.min(x, window.innerWidth - mw - 10);
   const top = Math.min(y, window.innerHeight - mh - 10);
@@ -1067,6 +1135,9 @@ function openMenu(x, y, items) {
   m.style.top = Math.max(8, top) + "px";
 }
 document.addEventListener("click", closeMenu);
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeMenu();
+});
 
 /* 弹窗工具 */
 function openModal(title, bodyBuilder, footerButtons) {
@@ -1807,12 +1878,24 @@ mapBox.addEventListener("click", (e) => {
     ]);
   } else if (act === "position") {
     const dropped = (STATE && STATE.dropped_clothing || []).filter(x => (x.position || "") === hs.label);
-    const menu = [{ label: `移动到「${hs.label}」`, onClick: () => doAction({ type: "move_position", label: hs.label, hs }) }];
-    for (const item of dropped) {
+    const menu = [{ label: `🚶 移动到「${hs.label}」`, onClick: () => doAction({ type: "move_position", label: hs.label, hs }) }];
+    if (dropped.length === 1) {
+      const item = dropped[0];
       menu.push({ label: `拾起「${item.name || item.id}」`, onClick: async () => {
         await doAction({ type: "move_position", label: hs.label, hs });
         await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
       }});
+    } else if (dropped.length > 1) {
+      menu.push({
+        label: `👕 拾起衣物（${dropped.length}）`,
+        children: dropped.map(item => ({
+          label: `拾起「${item.name || item.id}」`,
+          onClick: async () => {
+            await doAction({ type: "move_position", label: hs.label, hs });
+            await doAction({ type: "clothing_action", action: "pickup", item_id: item.id, target_id: "user" });
+          },
+        })),
+      });
     }
     openMenu(e.clientX, e.clientY, menu);
   } else if (["timer", "contract"].includes(act)) {
@@ -1829,20 +1912,66 @@ mapBox.addEventListener("click", (e) => {
       label: `🚶 移动到「${doorPos}」`,
       onClick: () => doAction({ type: "move_position", label: doorPos, hs }),
     }];
-    const locked = STATE && STATE.room && STATE.room.locked_inside;
-    items.push({
-      label: locked ? "🔓 解除房门反锁" : "🔒 从内部反锁房门",
-      onClick: () => doAction({ type: "toggle_lock" }),
-    });
-    for (const r of (STATE ? STATE.rooms : []).filter(r => r.linked)) {
-      const mark = r.id === STATE.room.id ? "✓ " : "";
-      items.push({
-        label: mark + r.label,
-        onClick: () => doAction({ type: "switch_room", room_id: r.id }),
-      });
+    const doors = (STATE && Array.isArray(STATE.doors)) ? STATE.doors : [];
+    if (doors.length) {
+      items.push({ separator: true });
+      for (const d of doors) {
+        const tags = (d.locked ? " 🔒" : "") + (d.listening ? " 👂" : "") + (d.speaking ? " 🗣️" : "");
+        items.push({
+          label: `${d.badge || "🚪"} ${d.name} (${d.occupants_count || 0}人)${tags}`,
+          children: [
+            {
+              label: `🚪 进入「${d.name}」`,
+              onClick: () => doAction({ type: "switch_room", room_id: d.room_id }),
+            },
+            {
+              label: "🤜 敲门（门内可听见）",
+              onClick: () => doAction({ type: "knock_door", target_room_id: d.room_id }),
+            },
+            {
+              label: d.speaking ? "🔇 结束对着此门说话" : "🗣️ 对着此门说话（正常音量门内可听）",
+              onClick: () => doAction({ type: "set_speaking_door", target_room_id: d.speaking ? "" : d.room_id }),
+            },
+            {
+              label: d.listening
+                ? "🔇 停止偷听此门"
+                : (d.locked ? "👂 偷听此门（门已反锁·模糊）" : "👂 偷听此门"),
+              onClick: () => doAction({ type: "set_listening_door", target_room_id: d.listening ? "" : d.room_id }),
+            },
+          ],
+        });
+      }
     }
-    items.push({ label: "🔑 管理房间钥匙与连接…", onClick: openKeysModal });
-    items.push({ label: "＋ 协商新建房间…", onClick: openCreateRoomModal });
+    const curLs = STATE && STATE.listening_door;
+    const curSp = STATE && STATE.speaking_door;
+    if (curLs || curSp) {
+      items.push({ separator: true });
+      if (curLs) {
+        items.push({
+          label: `🔇 停止偷听「${curLs.name}」`,
+          onClick: () => doAction({ type: "set_listening_door", target_room_id: "" }),
+        });
+      }
+      if (curSp) {
+        items.push({
+          label: `🔇 结束对「${curSp.name}」隔门说话`,
+          onClick: () => doAction({ type: "set_speaking_door", target_room_id: "" }),
+        });
+      }
+    }
+    const locked = STATE && STATE.room && STATE.room.locked_inside;
+    items.push({ separator: true });
+    items.push({
+      label: "⚙️ 门锁与房间管理",
+      children: [
+        {
+          label: locked ? "🔓 解除房门反锁" : "🔒 从内部反锁房门",
+          onClick: () => doAction({ type: "toggle_lock" }),
+        },
+        { label: "🔑 管理房间钥匙与连接…", onClick: openKeysModal },
+        { label: "＋ 协商新建房间…", onClick: openCreateRoomModal },
+      ],
+    });
     openMenu(e.clientX, e.clientY, items);
   } else {
     openMenu(e.clientX, e.clientY, [

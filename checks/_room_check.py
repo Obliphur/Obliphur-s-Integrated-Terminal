@@ -156,17 +156,21 @@ def main():
         journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "直接互动的延迟回复",
                            observers=["user"])
         journal.enter_room("user", "my_home", "你", force=True)
-        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "门边听见的客厅对话")
-        journal.move_position("user", "房间中央", "你")
+        # 未选择偷听哪个门时，即使刚进门站在门边也不会自动偷听相连房间
         journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "离开后发生的对话")
+        assert journal.set_listening_door("user", "lounge", "你") == ""
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "选门偷听到的客厅对话")
+        journal.move_position("user", "房间中央", "你")
+        journal.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "走开后的客厅对话")
         journal_entries = journal.user_display_logs("my_home", {})
         journal_texts = [entry["text"] for entry in journal_entries]
         assert "我的房间日记" in journal_texts and "亲历的客厅对话" in journal_texts
         assert "直接互动的延迟回复" in journal_texts
-        door_entry = next(entry for entry in journal_entries if entry["text"] == "门边听见的客厅对话")
+        door_entry = next(entry for entry in journal_entries if entry["text"] == "选门偷听到的客厅对话")
         assert door_entry.get("from_room") == "公共客厅" and door_entry.get("heard_at_door") is True
         assert "用户不在场时的对话" not in journal_texts
         assert "用户不在场时的定向记录" not in journal_texts and "离开后发生的对话" not in journal_texts
+        assert "走开后的客厅对话" not in journal_texts
         assert any(entry.get("room_name") for entry in journal_entries)
         reloaded_journal = RoomStore(os.path.join(tmp, "personal_journal"))
         assert "亲历的客厅对话" in [entry["text"] for entry in reloaded_journal.user_display_logs("my_home", {})]
@@ -1007,39 +1011,50 @@ def main():
         assert "【听觉与空间】" in brief and "隔壁房间" in brief and "大声呼喊" in brief
         assert "轻语" in brief and "正常音量" in brief
 
-        # 门边听觉机制：站在门边可听见相连房间内所有音量 >= 正常 的语言（轻语/静默动作/非相连房间均不可听）
-        from comm.comm_room import is_door_position, volume_at_least
+        # 门边选门偷听、敲门、对着门正常音量说话与反锁门 60% 随机屏蔽机制
+        from comm.comm_room import (
+            LOCKED_DOOR_MASK_CHAR, is_door_position, mask_locked_door_text, volume_at_least,
+        )
         assert is_door_position("门边") and is_door_position("门口") and is_door_position("房门")
         assert not is_door_position("房间中央") and not is_door_position("储物柜")
         assert not volume_at_least("whisper", "normal")
         assert volume_at_least("normal", "normal") and volume_at_least("shout", "normal")
+        masked_sample = mask_locked_door_text("一二三四五六七八九十", 0.6)
+        assert len(masked_sample) == 10 and masked_sample.count(LOCKED_DOOR_MASK_CHAR) == 6, \
+            f"10 字文本应随机屏蔽 6 个字符: {masked_sample!r}"
+        masked_space = mask_locked_door_text("一二三四五 六七八九十", 0.6)
+        assert masked_space[5] == " " and masked_space.count(LOCKED_DOOR_MASK_CHAR) == 6
 
         s2.enter_room("user", "my_home", "我", force=True)
-        s2.move_position("user", "门边", "我")
+        s2.move_position("user", "书桌", "我")
         s2.enter_room("Claudia.txt", "lounge", "Claudia", force=True)
-        s2.move_position("Claudia.txt", "门边", "Claudia")
-        s2.enter_room("Gemina.txt", "lounge", "Gemina", force=True)
-        s2.move_position("Gemina.txt", "沙发", "Gemina")
+        s2.enter_room("Gemina.txt", c_rid, "Gemina", force=True)
+        s2.move_position("Gemina.txt", "椅子", "Gemina")
 
-        # 相连房间（my_home <-> lounge）正常音量发言 + 公开动作：
-        # 站在门边的 Claudia 听见语言但看不见动作；不在门边的 Gemina 听不见；
-        # 处于不相连房间（c_rid，需经 lounge）门边的角色也听不见。
+        # 1) 必须选择偷听哪扇门：Claudia 虽站在客厅门边，未选门时两边的正常发言都听不到
+        s2.append_log("my_home", "user", "我", ["all"], "say", "未选门时不该被偷听", volume="normal", pos="书桌")
+        assert all(e.get("text") != "未选门时不该被偷听" for e in s2.visible_logs_for("Claudia.txt", "lounge"))
+
+        # 选择偷听 my_home 的门：只听见 my_home（且看不见动作），听不见另一扇相连门 c_rid
+        assert s2.set_listening_door("Claudia.txt", "my_home", "Claudia") == ""
+        assert s2.listening_door_of("Claudia.txt") == "my_home"
         s2.append_log(
             "my_home", "user", "我", ["all"], "say", "在自己房间正常说话",
             actions=[{"hand": "left", "target_id": "user", "target_name": "我", "part": "设施", "text": "敲了敲桌角", "secret": False}],
             volume="normal", pos="书桌",
         )
+        s2.append_log(c_rid, "Gemina.txt", "Gemina", ["all"], "say", "另一扇门里的正常说话", volume="normal", pos="椅子")
         c_lounge_logs = s2.visible_logs_for("Claudia.txt", "lounge")
-        g_lounge_logs = s2.visible_logs_for("Gemina.txt", "lounge")
         c_overheard = [e for e in c_lounge_logs if e.get("text") == "在自己房间正常说话"]
-        assert len(c_overheard) == 1, "站在门边应听见相连房间的正常音量语言"
+        assert len(c_overheard) == 1, "选择偷听该门后应听见相连房间的正常音量语言"
         assert c_overheard[0].get("from_room") == "我的房间" and c_overheard[0].get("heard_at_door") is True
-        assert c_overheard[0].get("actions") == [], "站在门边听见相连房间语言时不应看见对方房间的动作"
-        assert all(e.get("text") != "在自己房间正常说话" for e in g_lounge_logs), "不在门边不应听见相连房间的正常音量语言"
+        assert c_overheard[0].get("actions") == [], "偷听不应看见对方房间的动作"
+        assert all(e.get("text") != "另一扇门里的正常说话" for e in c_lounge_logs), \
+            "未选择偷听的其他门信息不应被听到"
         assert "在自己房间正常说话" in s2.awareness_brief("Claudia.txt")
-        assert "在自己房间正常说话" not in s2.awareness_brief("Gemina.txt")
+        assert "另一扇门里的正常说话" not in s2.awareness_brief("Claudia.txt")
 
-        # 轻语（volume < normal）与纯静默动作（kind="action"）：即使站在门边也听不见
+        # 轻语（volume < normal）与纯静默动作（kind="action"）：即使选了该门也听不见
         s2.append_log("my_home", "user", "我", ["user"], "say", "门外不该听见的轻语", volume="whisper", pos="门边")
         s2.append_log(
             "my_home", "user", "我", ["all"], "action", "（轻轻叹了口气）",
@@ -1050,34 +1065,57 @@ def main():
         assert "门外不该听见的轻语" not in c_lounge_texts, "轻语音量低于正常，门边不应听见"
         assert "（轻轻叹了口气）" not in c_lounge_texts, "非语言静默动作，门边不应听见"
 
-        # 不相连房间（c_rid 与 my_home 不直接相连）：即使站在门边也听不见
+        # 2) 反锁房门：偷听门内内容随机屏蔽 60% 字符且落盘稳定；房内的人仍看得到原文
+        s2.enter_room("user", "lounge", "我", force=True)
         s2.enter_room("Claudia.txt", c_rid, "Claudia", force=True)
-        assert s2.position_of("Claudia.txt") == "门边"
-        s2.append_log(c_rid, "Claudia.txt", "Claudia", ["all"], "say", "隔着客厅的正常发言", volume="normal", pos="门边")
-        assert all(e.get("text") != "隔着客厅的正常发言" for e in s2.user_display_logs("my_home", {})), \
-            "不直接相连的房间即使站在门边也不应听见"
-        # 回到客厅门边的 Claudia 正常说话：站在 my_home 门边的用户应听见，离开门边后保留已听记录但不再听见新话
-        s2.enter_room("Claudia.txt", "lounge", "Claudia", force=True)
-        s2.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "我在客厅门外说一句", volume="normal", pos="沙发")
-        s2.move_position("user", "书桌", "我")
-        s2.append_log("lounge", "Claudia.txt", "Claudia", ["all"], "say", "走开后就不该听见", volume="normal", pos="沙发")
-        user_door_logs = s2.user_display_logs("my_home", {})
-        heard_u = [e for e in user_door_logs if e.get("text") == "我在客厅门外说一句"]
-        assert len(heard_u) == 1 and heard_u[0].get("from_room") == "公共客厅" and heard_u[0].get("heard_at_door") is True
-        assert all(e.get("text") != "走开后就不该听见" for e in user_door_logs)
-        # 之后再走回门边，不应追溯听到之前不在门边时的正常发言
-        s2.move_position("user", "门边", "我")
-        assert all(e.get("text") != "走开后就不该听见" for e in s2.user_display_logs("my_home", {}))
-        # overhear 提示词渲染
+        s2.move_position("Claudia.txt", "书桌", "Claudia")
+        assert s2.set_room_lock(c_rid, "Claudia.txt", True, "Claudia") == ""
+        assert s2.set_listening_door("user", c_rid, "我") == ""
+        locked_secret = "一二三四五六七八九十"
+        s2.append_log(c_rid, "Claudia.txt", "Claudia", ["all"], "say", locked_secret, volume="normal", pos="书桌")
+        u_logs_1 = s2.user_display_logs("lounge", {})
+        u_logs_2 = s2.user_display_logs("lounge", {})
+        muffled_1 = [e for e in u_logs_1 if e.get("from_room") == s2.rooms[c_rid]["name"] and e.get("muffled_by_lock")]
+        muffled_2 = [e for e in u_logs_2 if e.get("from_room") == s2.rooms[c_rid]["name"] and e.get("muffled_by_lock")]
+        assert len(muffled_1) == 1 and muffled_1[0].get("heard_at_door") is True
+        assert len(muffled_1[0]["text"]) == 10 and muffled_1[0]["text"].count(LOCKED_DOOR_MASK_CHAR) == 6, \
+            f"反锁门内内容应随机屏蔽 60% 字符: {muffled_1[0]['text']!r}"
+        assert muffled_1[0]["text"] == muffled_2[0]["text"], "同一条被屏蔽记录多次读取结果必须稳定"
+        assert any(e.get("text") == locked_secret for e in s2.visible_logs_for("Claudia.txt", c_rid)), \
+            "房间内部人员应看到完整原文"
+
+        # 3) 敲门并对着该门以正常音量说话：门内所有人清晰听见，其他门听不见
+        err_knock, inside_knock = s2.knock_door("user", c_rid, "我")
+        assert err_knock == "" and "Claudia.txt" in inside_knock
+        assert s2.speaking_door_of("user") == c_rid
+        assert any("门外传来敲门声" in e.get("text", "") for e in s2.visible_logs_for("Claudia.txt", c_rid))
+        s2.enter_room("Gemina.txt", "my_home", "Gemina", force=True)
+        s2.move_position("Gemina.txt", "书桌", "Gemina")
+        s2.append_log("lounge", "user", "我", ["all"], "say", "你在里面吗，开门聊聊", volume="normal", pos="门边")
+        c_door_heard = [e for e in s2.visible_logs_for("Claudia.txt", c_rid) if e.get("text") == "你在里面吗，开门聊聊"]
+        assert len(c_door_heard) == 1 and c_door_heard[0].get("from_door_outside") is True
+        assert not c_door_heard[0].get("muffled_by_lock"), "门外对着门说给门内听不应被反锁屏蔽"
+        assert all(e.get("text") != "你在里面吗，开门聊聊" for e in s2.visible_logs_for("Gemina.txt", "my_home")), \
+            "对着 Claudia 门说的话不应传到未瞄准的另一扇门"
+
+        # 持久化恢复 listening_doors / speaking_doors，且离开门边后自动清除
+        reloaded_s2 = RoomStore(os.path.join(tmp, "rooms2"))
+        assert reloaded_s2.listening_door_of("user") == c_rid and reloaded_s2.speaking_door_of("user") == c_rid
+        s2.move_position("user", "沙发", "我")
+        assert s2.listening_door_of("user") == "" and s2.speaking_door_of("user") == ""
+        assert s2.set_room_lock(c_rid, "Claudia.txt", False, "Claudia") == ""
+
+        # overhear / knock / door_speech 提示词渲染与静态 system 规则
         sys_ov, msgs_ov = build_actor_turn_prompt(
-            "你是 Claudia。", s2, s2.rooms["lounge"], "Claudia.txt", "Claudia",
+            "你是 Claudia。", s2, s2.rooms[c_rid], "Claudia.txt", "Claudia",
             {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"},
-            s2.visible_logs_for("Claudia.txt", "lounge"),
-            trigger_reason="overhear",
+            s2.visible_logs_for("Claudia.txt", c_rid),
+            trigger_reason="door_speech",
             awareness=s2.awareness_brief("Claudia.txt"),
         )
-        assert "站在「门边」时" in sys_ov and "在门边听到从「我的房间」传来[正常音量]" in msgs_ov[0]["content"]
-        assert "你正站在门边，听见了相连房间传来的说话声" in msgs_ov[0]["content"]
+        assert "listen_door" in sys_ov and "knock_door" in sys_ov and "60%" in sys_ov
+        assert "门外「公共客厅」对着门传来[正常音量]" in msgs_ov[0]["content"]
+        assert "门外有人正对着你的房门说话" in msgs_ov[0]["content"]
 
         # 清空小屋聊天记录重置互动计数，但保留空间与实体状态。
         s2.room_counts["Claudia.txt"] = 4
@@ -1231,9 +1269,14 @@ def main():
             assert unchanged_volume["state"]["volume"] == "normal", "没有发言内容时服务端应忽略音量变更"
             st_web = page._build_web_state()
             assert set(st_web["hands"]) == {"left", "right"} and "label" in st_web["hands"]["left"]
-            assert "门边" in st_web["vol_hint"]
+            assert "偷听" in st_web["vol_hint"]
+            assert isinstance(st_web.get("doors"), list)
             assert st_web["clear_logs_label"] and st_web["clear_logs_confirm"]
-            # RoomPage._send_text 门边听觉触发：相连房间门边 NPC 触发 overhear，非门边或轻语不触发
+            if page._use_webview:
+                assert "populateMenuContainer" in _ROOM_HTML and "openSubmenus" in _ROOM_HTML
+                assert 'type: "knock_door"' in _ROOM_HTML and 'type: "set_listening_door"' in _ROOM_HTML
+                assert 'type: "set_speaking_door"' in _ROOM_HTML and "门锁与房间管理" in _ROOM_HTML
+            # RoomPage 选门偷听、敲门、对着门说话与反锁屏蔽触发校验
             queued_overhear = []
             orig_queue = page._queue_actor_replies
             page._queue_actor_replies = lambda reqs: queued_overhear.extend(reqs)
@@ -1241,20 +1284,36 @@ def main():
                 page.store.enter_room("user", "my_home", "我", force=True)
                 page.store.move_position("user", "书桌", "我")
                 page.store.enter_room("Claudia.txt", "lounge", "Claudia", force=True)
-                page.store.move_position("Claudia.txt", "门边", "Claudia")
                 page.store.enter_room("Gemina.txt", "lounge", "Gemina", force=True)
-                page.store.move_position("Gemina.txt", "沙发", "Gemina")
+                page.store.move_position("Gemina.txt", "门边", "Gemina")
+                # 仅 Claudia 选定偷听 my_home；Gemina 虽在门边但未选门，不触发 overhear
+                assert page.store.set_listening_door("Claudia.txt", "my_home", "Claudia") == ""
+                assert page.store.set_room_lock("my_home", "user", True, "我") == ""
                 page._var_volume.set("normal")
-                page._send_text("有人在外面吗？")
-                assert any(item[1] == "Claudia.txt" and item[2] == "overhear" for item in queued_overhear), \
-                    f"相连房间门边的 NPC 应触发 overhear: {queued_overhear}"
+                page._send_text("一二三四五六七八九十")
+                c_ov = [item for item in queued_overhear if item[1] == "Claudia.txt" and item[2] == "overhear"]
+                assert len(c_ov) == 1, f"选定偷听该门的 NPC 应触发 overhear: {queued_overhear}"
+                assert c_ov[0][3].count("□") == 6, f"反锁门内传给偷听 NPC 的提示词也必须屏蔽 60%: {c_ov[0][3]!r}"
                 assert all(item[1] != "Gemina.txt" for item in queued_overhear), \
-                    "不在门边的 NPC 不应因正常音量触发 overhear"
+                    "未选定偷听该门的 NPC 不应触发 overhear"
+                assert page.store.set_room_lock("my_home", "user", False, "我") == ""
                 queued_overhear.clear()
                 page._var_volume.set("whisper")
                 page._send_text("轻声嘀咕一句")
                 assert not queued_overhear, f"轻语不应触发相连房间门边的 overhear: {queued_overhear}"
+                # 网页敲门与对着门正常音量说话
                 page._var_volume.set("normal")
+                knock_res = page._handle_web_action({"type": "knock_door", "target_room_id": "lounge"})
+                assert knock_res["ok"] and knock_res["state"]["speaking_door"]["room_id"] == "lounge"
+                assert any(item[2] == "knock" for item in queued_overhear), f"敲门应触发门内 NPC: {queued_overhear}"
+                queued_overhear.clear()
+                page._send_text("我敲门了，能听见吗")
+                assert any(item[2] == "door_speech" for item in queued_overhear), \
+                    f"敲门后正常音量说话应触发门内 NPC: {queued_overhear}"
+                ls_res = page._handle_web_action({"type": "set_listening_door", "target_room_id": "lounge"})
+                assert ls_res["ok"] and ls_res["state"]["listening_door"]["room_id"] == "lounge"
+                assert page._handle_web_action({"type": "set_listening_door", "target_room_id": ""})["state"]["listening_door"] is None
+                assert page._handle_web_action({"type": "set_speaking_door", "target_room_id": ""})["state"]["speaking_door"] is None
             finally:
                 page._queue_actor_replies = orig_queue
             assert st_web["wardrobe"]["labels"]["modifier_title"]
