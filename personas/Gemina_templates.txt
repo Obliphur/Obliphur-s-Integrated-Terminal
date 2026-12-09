@@ -144,6 +144,7 @@ ignore_valence:-5
 [consent]
 private_relief:[4] 遮盖下自主消解
 sensual_intimacy:[4] 感官亲密
+sexual_imagination:[4] 越线亲密想象与言语吐露
 [/consent]
 
 【情绪效价爆发与结算联动】
