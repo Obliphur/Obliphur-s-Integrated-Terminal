@@ -2300,6 +2300,8 @@ EN = {
     "目光附加发言：": "Gaze action text:",
     "隔壁也能听见：{who}（会吵到正在看书 / 弹琴的人）": "Neighbors hear it too: {who} (will disturb anyone reading or playing)",
     "大声呼喊会吵到正在看书 / 弹琴的人": "A shout will disturb anyone reading or playing",
+    "房间内所有人都能听见（相连房间门边也能听见）": "Everyone in the room and anyone by the door of a connected room can hear",
+    "🚶 移动到「{pos}」": "🚶 Move to \"{pos}\"",
     "内置房间或公共客厅不能删除。": "Built-in rooms and the public lounge cannot be deleted.",
     "房间已删除，里面的人回到了公共客厅。": "Room deleted; everyone inside returned to the public lounge.",
     "已删除「{name}」，里面的人回到了公共客厅。": "Deleted \"{name}\"; everyone inside returned to the public lounge.",

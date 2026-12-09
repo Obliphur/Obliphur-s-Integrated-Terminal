@@ -974,7 +974,9 @@ function buildLogNode(e) {
   let volTag = "";
   if (e.volume === "whisper") volTag = `（在「${e.pos || "原处"}」轻语）`;
   else if (e.volume === "shout") volTag = "（大声呼喊）";
-  const fromTag = e.from_room ? `[从「${e.from_room}」隔墙传来] ` : "";
+  const fromTag = e.from_room
+    ? (e.heard_at_door ? `[在门边听到从「${e.from_room}」传来] ` : `[从「${e.from_room}」隔墙传来] `)
+    : "";
   hdr.textContent = (e.room_name ? `【${e.room_name}】 ` : "") + fromTag + `${e.sender_name}${volTag}：`;
   wrap.appendChild(hdr);
   const acts = e.actions || [];
@@ -1822,7 +1824,11 @@ mapBox.addEventListener("click", (e) => {
   } else if (act === "joint") {
     doAction({ type: "open_joint" });
   } else if (act === "door") {
-    const items = [moveOpt];
+    const doorPos = hs.label === "门" ? "门边" : hs.label;
+    const items = [{
+      label: `🚶 移动到「${doorPos}」`,
+      onClick: () => doAction({ type: "move_position", label: doorPos, hs }),
+    }];
     const locked = STATE && STATE.room && STATE.room.locked_inside;
     items.push({
       label: locked ? "🔓 解除房门反锁" : "🔒 从内部反锁房门",

@@ -48,9 +48,25 @@ ATTENTION_HEARD_MAX = 5             # 当时没答上的呼唤最多记几条
 # ---- 房间连接、门与音量（1.0.815）----
 # 房间之间靠 doors 相连（双向），门只有所在房间的里侧能锁；只有相邻的房间能走过去。
 VOLUMES = ("normal", "whisper", "shout")
+VOLUME_LEVELS = {"whisper": 0, "normal": 1, "shout": 2}
 VOLUME_LABELS = {"normal": "正常音量", "whisper": "轻语", "shout": "大声呼喊"}
 QUIET_LABELS = ("弹琴", "看书", "休息")        # 需要安静的活动：被大声喊到会不高兴
 MOOD_MINUTES = 8                            # 被打扰的不快持续多久
+
+
+def is_door_position(pos: str) -> bool:
+    """判断室内位置是否在门边。"""
+    low = str(pos or "").strip().lower()
+    if not low or "柜门" in low:
+        return False
+    return "门" in low or "door" in low
+
+
+def volume_at_least(volume: str, minimum: str = "normal") -> bool:
+    """判断发言音量是否大于等于指定档位（whisper < normal < shout）。"""
+    vol = str(volume or "normal").lower()
+    base = str(minimum or "normal").lower()
+    return VOLUME_LEVELS.get(vol, VOLUME_LEVELS["normal"]) >= VOLUME_LEVELS.get(base, VOLUME_LEVELS["normal"])
 
 IDLE_ACTIVITIES = (
     ("弹琴", 20, 30, "{who} 坐到钢琴前，静静弹起了琴（预计 {m} 分钟）。"),
@@ -1299,6 +1315,23 @@ class RoomStore(PackageMixin):
     def position_of(self, actor_id: str) -> str:
         return self.positions.get(actor_id) or "房间中央"
 
+    def is_at_door(self, actor_id: str) -> bool:
+        """判断该角色当前是否站在门边。"""
+        return is_door_position(self.position_of(actor_id))
+
+    def door_listeners_for(self, room_id: str, sender_id: str = "", volume: str = "normal") -> dict[str, str]:
+        """返回在相连房间门边能听见该房间发言的角色映射：{actor_id: listener_room_id}。"""
+        if not room_id or not volume_at_least(volume, "normal"):
+            return {}
+        out: dict[str, str] = {}
+        for nb_room in self.neighbors(room_id):
+            if nb_room == room_id:
+                continue
+            for aid in self.occupants_in(nb_room):
+                if aid != sender_id and self.is_at_door(aid):
+                    out[aid] = nb_room
+        return out
+
     def move_position(self, actor_id: str, pos_label: str, actor_name: str = "") -> bool:
         clean = str(pos_label or "").strip()[:30]
         if not clean or self.position_of(actor_id) == clean:
@@ -1313,8 +1346,8 @@ class RoomStore(PackageMixin):
         return True
 
     def listeners_for_volume(self, room_id: str, sender_id: str, volume: str = "normal") -> list[str]:
-        """按音量与室内位置计算听众：normal=全屋可听(["all"])；whisper=仅同一位置；
-        shout=全屋加隔壁房间（隔壁靠 append_log 的 spill 传出，这里仍是 ["all"]）。"""
+        """按音量与室内位置计算同房间听众：normal=全屋可听(["all"])；whisper=仅同一位置；
+        shout=全屋加隔壁房间（隔壁与相连房间门边听众靠 append_log 的 spill / door_listeners 传出，这里仍是 ["all"]）。"""
         vol = str(volume or "normal").lower()
         if vol not in VOLUMES:
             vol = "normal"
@@ -2998,19 +3031,28 @@ class RoomStore(PackageMixin):
         for e in self.logs[-12:]:
             if e.get("kind") not in ("say", "action") or not e.get("text"):
                 continue
-            if e.get("room_id") != rid and not self.spills_to(e, rid):
+            in_same = e.get("room_id") == rid
+            spilled = (not in_same) and self.spills_to(e, rid)
+            at_door = (not in_same) and self.heard_at_door(e, actor_id, rid)
+            if in_same and not self.can_hear(e, actor_id):
+                continue
+            if not in_same and not spilled and not at_door:
                 continue
             vol = VOLUME_LABELS.get(e.get("volume") or "normal", "正常音量")
-            where = "隔壁传来" if e.get("room_id") != rid else ""
+            where = "隔壁门边听见" if (at_door and not spilled) else ("隔壁传来" if not in_same else "")
             recent.append(f"- {e.get('sender_name')}（{vol}{'·' + where if where else ''}）：{str(e.get('text'))[:60]}")
+        my_pos = self.position_of(actor_id)
+        pos_note = f"{my_pos}（站在门边，可听见相连房间内音量大于等于正常的说话声）" if self.is_at_door(actor_id) else my_pos
         lines = [
             "【听觉与空间】",
-            f"- 你所在的房间：{room.get('name', rid)}；门通向：{self.rooms_brief(rid)}",
+            f"- 你所在的房间：{room.get('name', rid)}（当前位置：{pos_note}）；门通向：{self.rooms_brief(rid)}",
             *route_lines,
             f"- 同房间的人：{'、'.join(here[:limit]) or '只有你自己'}",
             "- 隔壁房间：" + ("\n  ".join(nb_lines) if nb_lines else "没有相邻的房间"),
-            "- 音量的含义：正常音量(normal)=同房间的人都听得清；轻语(whisper)=只有与你同一位置的人才听得见；"
-            "大声呼喊(shout)=隔壁房间也能听见，但会吵到正在看书 / 弹琴 / 休息的人。",
+            "- 音量的含义：正常音量(normal)=同房间的人都听得清，站在相连房间门边的人也能听见；"
+            "轻语(whisper)=只有与你同一位置的人才听得见；"
+            "大声呼喊(shout)=隔壁房间也能听见，但会吵到正在看书 / 弹琴 / 休息的人。"
+            "站在门边时，可以听见相连房间内所有音量大于等于正常（normal / shout）的语言。",
         ]
         if recent:
             lines.append("- 最近的发言（含音量）：\n  " + "\n  ".join(recent[-4:]))
@@ -3345,9 +3387,20 @@ class RoomStore(PackageMixin):
         observed.update(str(actor) for actor in (observers or []) if str(actor))
         if vol == "shout" and kind in ("say", "action"):
             entry["spill"] = self.neighbors(room_id)      # 隔壁房间也听得见
+            spill_listeners = {}
             for spill_room in entry["spill"]:
-                observed.update(self.occupants_in(spill_room))
+                for aid in self.occupants_in(spill_room):
+                    if aid != sender:
+                        spill_listeners[aid] = spill_room
+                        observed.add(aid)
+            if spill_listeners:
+                entry["spill_listeners"] = spill_listeners
             self._annoy_quiet_ones(room_id, sender, sender_name)
+        if kind == "say" and entry["text"] and volume_at_least(vol, "normal"):
+            door_listeners = self.door_listeners_for(room_id, sender, vol)
+            if door_listeners:
+                entry["door_listeners"] = door_listeners
+                observed.update(door_listeners.keys())
         entry["observers"] = sorted(observed)
         self.logs.append(entry)
         self._bump_room_counts(room_id, sender, clean_targets, kind)
@@ -3413,6 +3466,8 @@ class RoomStore(PackageMixin):
             return True
         if self.spills_to(entry, self.occupants.get(actor_id) or ""):
             return True
+        if self.heard_at_door(entry, actor_id):
+            return True
         targets = entry.get("targets") or []
         return "all" in targets or actor_id in targets
 
@@ -3422,16 +3477,50 @@ class RoomStore(PackageMixin):
             return False
         return room_id in (entry.get("spill") or [])
 
+    def heard_at_door_room(self, entry: dict, actor_id: str) -> str:
+        """若该角色是在相连房间门边听见这条音量 >= normal 的语言，返回其当时所在房间 id，否则返回空串。"""
+        if not actor_id or entry.get("kind") != "say" or not entry.get("text"):
+            return ""
+        if not volume_at_least(entry.get("volume") or "normal", "normal"):
+            return ""
+        listeners = entry.get("door_listeners")
+        if isinstance(listeners, dict):
+            rid = str(listeners.get(actor_id) or "")
+            return rid if rid and rid != entry.get("room_id") else ""
+        if isinstance(listeners, list) and actor_id in listeners:
+            rid = str(self.occupants.get(actor_id) or "")
+            return rid if rid and rid != entry.get("room_id") else ""
+        return ""
+
+    def heard_at_door(self, entry: dict, actor_id: str, room_id: str = "") -> bool:
+        """判断该角色是否因站在相连房间门边听见了这条音量 >= normal 的语言。"""
+        heard_room = self.heard_at_door_room(entry, actor_id)
+        if not heard_room:
+            return False
+        return not room_id or heard_room == room_id
+
+    def spilled_to_actor_room(self, entry: dict, actor_id: str) -> str:
+        """若该角色是在隔壁房间听到大声呼喊，返回其当时所在房间 id，否则返回空串。"""
+        if not actor_id or entry.get("volume") != "shout":
+            return ""
+        listeners = entry.get("spill_listeners")
+        if isinstance(listeners, dict):
+            rid = str(listeners.get(actor_id) or "")
+            return rid if rid and rid != entry.get("room_id") else ""
+        return ""
+
     def entry_for_room(self, entry: dict, room_id: str) -> dict:
-        """同一个记录在不同房间里看：在声源房间之外时标上 from_room，前端与提示词据此说明是隔墙传来的。"""
+        """同一个记录在不同房间里看：在声源房间之外时标上 from_room，前端与提示词据此说明是隔墙或门边传来的。"""
         item = dict(entry)
         item.pop("spill", None)
+        item.pop("door_listeners", None)
+        item.pop("spill_listeners", None)
         if entry.get("room_id") != room_id:
             item["from_room"] = (self.rooms.get(entry.get("room_id")) or {}).get("name", "")
         return item
 
     def visible_actions_for(self, entry: dict, actor_id: str) -> list[dict]:
-        """同一房间内公开动作人人可见；标记为 secret 的隐秘接触仅发起者与被接触者可见。"""
+        """同一房间内公开动作人人可见；标记为 secret 的隐秘接触仅双方可见。"""
         sender = entry.get("sender")
         out = []
         for a in entry.get("actions") or []:
@@ -3442,20 +3531,29 @@ class RoomStore(PackageMixin):
         return out
 
     def visible_logs_for(self, actor_id: str, room_id: str, limit: int = 35) -> list[dict]:
-        """返回房间内该角色能听见或看见的记录（非隐秘动作全房可见，隐秘接触仅双方可见，轻语仅同位置可听；大声呼喊隔壁也能听到）。"""
+        """返回房间内该角色能听见或看见的记录（非隐秘动作全房可见，隐秘接触仅双方可见，轻语仅同位置可听；大声呼喊隔壁可听，站在门边可听见相连房间正常及以上音量的语言）。"""
         out = []
         for e in self.logs:
             in_room = e.get("room_id") == room_id
-            if not in_room and not self.spills_to(e, room_id):
+            spilled = (not in_room) and self.spills_to(e, room_id)
+            at_door = (not in_room) and self.heard_at_door(e, actor_id, room_id)
+            heard_cross = spilled or at_door
+            if not in_room and not heard_cross:
                 continue
             if e.get("kind") in ("sys", "move"):
                 out.append(e if in_room else self.entry_for_room(e, room_id))
                 continue
-            can_hear_speech = self.can_hear(e, actor_id) if in_room else self.spills_to(e, room_id)
+            can_hear_speech = self.can_hear(e, actor_id) if in_room else heard_cross
             vis_acts = self.visible_actions_for(e, actor_id) if in_room else []
             if not can_hear_speech and not vis_acts:
                 continue
             item = self.entry_for_room(e, room_id) if not in_room else dict(e)
+            if in_room:
+                item.pop("spill", None)
+                item.pop("door_listeners", None)
+                item.pop("spill_listeners", None)
+            elif at_door and not spilled:
+                item["heard_at_door"] = True
             item["actions"] = vis_acts
             if not can_hear_speech:
                 item["text"] = ""
@@ -3472,15 +3570,27 @@ class RoomStore(PackageMixin):
                 if e.get("room_id") == my_rid or e.get("sender") == actor_id:
                     out.append(e)
                 continue
+            spilled = (e.get("room_id") != my_rid) and (
+                self.spills_to(e, my_rid or "") or bool(self.spilled_to_actor_room(e, actor_id))
+            )
+            at_door = (e.get("room_id") != my_rid) and self.heard_at_door(e, actor_id)
+            cross_heard = spilled or at_door
             can_hear_speech = self.can_hear(e, actor_id)
-            vis_acts = self.visible_actions_for(e, actor_id)
+            vis_acts = [] if cross_heard else self.visible_actions_for(e, actor_id)
             if not can_hear_speech and not vis_acts:
                 continue
-            # 若不在同房间且既非发言人也非定向听众/动作目标，跳过
-            if e.get("room_id") != my_rid and e.get("sender") != actor_id and actor_id not in (e.get("targets") or []):
+            # 若不在同房间且既非发言人、非跨房间听见、也非定向听众/动作目标，跳过
+            if (e.get("room_id") != my_rid and not cross_heard and e.get("sender") != actor_id
+                    and actor_id not in (e.get("targets") or [])):
                 if not any(a.get("target_id") == actor_id for a in vis_acts):
                     continue
-            item = dict(e)
+            item = self.entry_for_room(e, my_rid or "") if cross_heard else dict(e)
+            if not cross_heard:
+                item.pop("spill", None)
+                item.pop("door_listeners", None)
+                item.pop("spill_listeners", None)
+            elif at_door and not spilled:
+                item["heard_at_door"] = True
             item["actions"] = vis_acts
             if not can_hear_speech:
                 item["text"] = ""
@@ -3499,12 +3609,26 @@ class RoomStore(PackageMixin):
             if not was_present:
                 continue
             item = dict(e)
+            item.pop("spill", None)
+            item.pop("door_listeners", None)
+            item.pop("spill_listeners", None)
             room = self.rooms.get(e.get("room_id")) or {}
-            item["room_name"] = room.get("name") or e.get("room_id") or ""
+            source_room_name = room.get("name") or e.get("room_id") or ""
+            spill_room = self.spilled_to_actor_room(e, "user")
+            door_room = self.heard_at_door_room(e, "user")
+            cross_room = spill_room or door_room
+            if cross_room:
+                item["from_room"] = source_room_name
+                item["room_name"] = (self.rooms.get(cross_room) or {}).get("name") or cross_room
+                if door_room and not spill_room:
+                    item["heard_at_door"] = True
+            else:
+                item["room_name"] = source_room_name
             if e.get("kind") not in ("sys", "move"):
-                can_hear = (e.get("sender") == "user" or "all" in (e.get("targets") or [])
+                can_hear = (bool(cross_room) or e.get("sender") == "user"
+                            or "all" in (e.get("targets") or [])
                             or "user" in (e.get("targets") or []))
-                actions = self.visible_actions_for(e, "user")
+                actions = [] if cross_room else self.visible_actions_for(e, "user")
                 if not can_hear and not actions:
                     where = e.get("pos") or "原处"
                     out.append({
@@ -3679,9 +3803,10 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "动作互动中可用 clothing_modifiers 数组改变同房间成员当前可见衣物的修饰词；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 数组设置当前可见衣物的 C/N，格式为 {\"target_id\": \"成员 id\", \"item_id\": \"衣物 id\", \"coverage\": \"C|N\"}；身体和下半身始终各保留至少一件 C 衣物。\n\n"
         "【规则】\n"
         "1. 原来的沟通页面代表手机聊天（可以随时私发给任何人）；而这里是面对面的现实房间空间，无法随意屏蔽某人，只能通过音量控制：\n"
-        "   - volume=\"normal\"（正常音量）：房间里所有人都能听见。\n"
-        "   - volume=\"whisper\"（轻语）：只有和你处于【同一室内位置】的人能听见，其他位置的人听不清。\n"
+        "   - volume=\"normal\"（正常音量）：房间里所有人都能听见；站在相连房间门边的人也能听见。\n"
+        "   - volume=\"whisper\"（轻语）：只有和你处于【同一室内位置】的人能听见，其他位置的人听不清，门外也听不见。\n"
         "   - volume=\"shout\"（大声呼喊）：整个房间都听得见，隔壁的房间也听得见；正在看书 / 弹琴 / 休息的人会被吵到，不会高兴。\n"
+        "   - 门边听觉：站在「门边」时，可以听见相连房间内所有音量大于等于正常（normal / shout）的语言，但看不见对方房间的动作。\n"
         "2. 同一房间内的公开动作（牵手、移动位置、小动作等）大家都看得到；标注了[隐秘]的身体接触只有双方知道，旁人看不见。\n"
         "   TENSION仍表示动作与语言的激烈/直接程度；普通沟通和情景模拟不写动作，动作强度只在这里的 actions 中体现并由系统结算。\n"
         "3. 为避免显得话多，如果你只是在旁边看着、或者此刻不需要插话，请把 silent 设为 true（此时 speech 留空，不发消息打扰）。\n"
@@ -3740,7 +3865,10 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
             else:
                 vol_tag = "[正常音量]"
             if e.get("from_room"):
-                vol_tag = f"[从「{e.get('from_room')}」隔墙传来{vol_tag}]"
+                if e.get("heard_at_door"):
+                    vol_tag = f"[在门边听到从「{e.get('from_room')}」传来{vol_tag}]"
+                else:
+                    vol_tag = f"[从「{e.get('from_room')}」隔墙传来{vol_tag}]"
             acts = e.get("actions") or []
             act_txt = "；".join(
                 f"[{ACTION_CHANNEL_LABELS.get(a.get('hand'), '手部')}{'·隐秘' if a.get('secret') else ''}→{a.get('target_name')}·{a.get('part')}] {a.get('text')}"
@@ -3772,6 +3900,16 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
             f"{phone_block}"
             f"【房间近期记录】\n{hist_block}\n\n"
             "现在过了一小会儿。请根据当前上下文、位置与你的人设，自然决定要不要开口、换位置或移动；如果觉得没必要打扰可以设 silent=true。"
+        )
+    elif trigger_reason == "overhear":
+        prompt = (
+            f"{dynamic_block}"
+            f"{note_block}"
+            f"{phone_block}"
+            f"【房间近期记录】\n{hist_block}\n\n"
+            "你正站在门边，听见了相连房间传来的说话声（看不见对方房间里的动作）。"
+            "请按你的人设决定：如果想隔着门回应可以直接说话（对方若不在门边需大声呼喊才能听见），"
+            "想过去看看可用 move_to 填相连房间 id；如果只是听见但不打算出声或打扰，请设 silent=true。"
         )
     elif trigger_reason == "observe":
         prompt = (
@@ -4077,6 +4215,11 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
                     vol_s = "（大声呼喊）"
                 else:
                     vol_s = ""
+                if e.get("from_room"):
+                    if e.get("heard_at_door"):
+                        vol_s = f"（在门边听到从「{e['from_room']}」传来）"
+                    else:
+                        vol_s = f"（从「{e['from_room']}」隔墙传来{vol_s}）"
                 recent_lines.append(f"- {prefix} {e.get('sender_name') or e.get('sender')}{vol_s}: {body}")
 
     recent_block = (
