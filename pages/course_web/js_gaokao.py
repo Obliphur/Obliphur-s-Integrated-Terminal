@@ -1,7 +1,87 @@
 # -*- coding: utf-8 -*-
 """长期课程高考六科（数/理/化/生/语/英）模块视图与基础模式控件。"""
 
-JS_GAOKAO = r"""function renderScienceModuleView(area, subjectKey) {
+JS_GAOKAO = r"""async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen) {
+  const labelMap = {
+    oep: '高考数学',
+    physics: '高考物理',
+    chinese: '高考语文',
+    chemistry: '高考化学',
+    biology: '高考生物',
+    gaokao_english: '高考英语',
+  };
+  const genActionMap = {
+    oep: 'oep_generate_exercise',
+    physics: 'phys_generate_exercise',
+    chinese: 'chn_generate_exercise',
+    chemistry: 'chem_generate_exercise',
+    biology: 'bio_generate_exercise',
+    gaokao_english: 'gke_generate_exercise',
+  };
+  const setStatus = (msg) => {
+    if (subjectKey === 'oep') oepStatusMsg = msg;
+    else if (subjectKey === 'physics') physStatusMsg = msg;
+    else if (subjectKey === 'chinese') chnStatusMsg = msg;
+    else if (subjectKey === 'chemistry') chemStatusMsg = msg;
+    else if (subjectKey === 'biology') bioStatusMsg = msg;
+    else if (subjectKey === 'gaokao_english') gkeStatusMsg = msg;
+  };
+  const getSub = () => (state && state[subjectKey]) || {};
+  const pickEx = (s) => (s && (s.current_exercise || (Array.isArray(s.exercises) && s.exercises[0]))) || null;
+  let curEx = pickEx(getSub());
+  let genErr = '';
+  if (!curEx && autoGen) {
+    setStatus('正在生成首道题目…'); renderMain();
+    const r = await postAction({
+      type: genActionMap[subjectKey] || 'oep_generate_exercise',
+      subject: subjectKey,
+      module_id: moduleId,
+      use_ai: true,
+    });
+    if (r && r.ok) {
+      setStatus('');
+      if (r[subjectKey]) state[subjectKey] = r[subjectKey];
+      if (r.oep) state.oep = r.oep;
+      if (r.physics) state.physics = r.physics;
+      curEx = r.exercise || pickEx(getSub());
+    } else {
+      genErr = '出题失败：' + ((r && r.error) || '未知错误');
+      setStatus(genErr);
+    }
+  }
+  const subObj = getSub();
+  const subjLabel = subObj.label || labelMap[subjectKey] || subjectKey;
+  const modId = (curMod && curMod.id) || moduleId || subObj.selected_module || subObj.active_module_id || '';
+  const modName = (curMod && curMod.name) || '';
+  const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
+  const confirmed = !!(curEx && curEx.teacher_confirmed);
+  const initMsgs = [];
+  if (confirmed) {
+    initMsgs.push({
+      role: 'ai',
+      text: curQueue.length > 0
+        ? '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + curQueue.length + ' 题）。'
+        : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+    });
+  }
+  immersiveMode = {
+    kind: 'practice',
+    subject: subjectKey,
+    moduleId: modId,
+    title: subjLabel + ' · ' + modId + (modName ? (' ' + modName) : '') + ' · 刷题',
+    refText: (curEx && curEx.stem) || '',
+    currentExercise: curEx,
+    queue: curQueue,
+    sentRefKey: null,
+    teacherConfirmed: confirmed,
+    messages: initMsgs,
+    busy: false,
+    error: genErr,
+  };
+  renderImmersiveOverlay();
+}
+
+function renderScienceModuleView(area, subjectKey) {
   const sub = (state && state[subjectKey]) || {};
   const modules = sub.modules || [];
   const defaultMod = subjectKey === 'physics' ? 'P01' : 'M01';
@@ -50,51 +130,7 @@ JS_GAOKAO = r"""function renderScienceModuleView(area, subjectKey) {
   html += '</div>';
   area.innerHTML = html;
 
-  const openPractice = async (autoGen) => {
-    let curEx = (state && state[subjectKey] && state[subjectKey].current_exercise) || null;
-    if (!curEx && autoGen) {
-      oepStatusMsg = '正在生成首道题目…'; renderMain();
-      const r = await postAction({
-        type: 'oep_generate_exercise',
-        subject: subjectKey,
-        module_id: sel,
-        use_ai: true,
-      });
-      oepStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
-      if (r && r.ok) {
-        if (r.oep) state.oep = r.oep;
-        if (r.physics) state.physics = r.physics;
-        curEx = r.exercise;
-      }
-    }
-    const subObj = (state && state[subjectKey]) || {};
-    const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
-    const confirmed = !!(curEx && curEx.teacher_confirmed);
-    const initMsgs = [];
-    if (confirmed) {
-      initMsgs.push({
-        role: 'ai',
-        text: curQueue.length > 0
-          ? '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + curQueue.length + ' 题）。'
-          : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
-      });
-    }
-    immersiveMode = {
-      kind: 'practice',
-      subject: subjectKey,
-      moduleId: sel,
-      title: subjLabel + ' · ' + curMod.id + ' ' + curMod.name + ' · 刷题',
-      refText: (curEx && curEx.stem) || '',
-      currentExercise: curEx,
-      queue: curQueue,
-      sentRefKey: null,
-      teacherConfirmed: confirmed,
-      messages: initMsgs,
-      busy: false,
-      error: '',
-    };
-    renderImmersiveOverlay();
-  };
+  const openPractice = (autoGen) => openImmersivePractice(subjectKey, sel, curMod, autoGen);
 
   document.querySelectorAll('[data-oep-mod]').forEach(btn => {
     btn.onclick = async () => {
@@ -213,6 +249,7 @@ function renderGaokaoEnglishModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
+        '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnGkeAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -289,6 +326,7 @@ function renderGaokaoEnglishModuleView(area) {
       });
     });
   });
+  if ($('btnGkeEnterPractice')) $('btnGkeEnterPractice').addEventListener('click', () => openImmersivePractice('gaokao_english', sel, curMod, true));
   if ($('btnGkeAskTeacher')) $('btnGkeAskTeacher').addEventListener('click', () => askTeacherWithContext('gaokao_english', '当前学习高考英语题型：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
   if ($('btnGkeGenIdx')) $('btnGkeGenIdx').addEventListener('click', () => {
     gkeStatusMsg = '正在生成本题型考点与技巧索引...'; renderMain();
@@ -343,6 +381,7 @@ function renderBiologyModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
+        '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnBioAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -422,6 +461,7 @@ function renderBiologyModuleView(area) {
       });
     });
   });
+  if ($('btnBioEnterPractice')) $('btnBioEnterPractice').addEventListener('click', () => openImmersivePractice('biology', sel, curMod, true));
   if ($('btnBioAskTeacher')) $('btnBioAskTeacher').addEventListener('click', () => askTeacherWithContext('biology', '当前学习高考生物模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
   if ($('btnBioGenIdx')) $('btnBioGenIdx').addEventListener('click', () => {
     bioStatusMsg = '正在生成本章知识与长句表达索引...'; renderMain();
@@ -476,6 +516,7 @@ function renderChemistryModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
+        '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnChemAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -555,6 +596,8 @@ function renderChemistryModuleView(area) {
       });
     });
   });
+  const btnChemPrac = $('btnChemEnterPractice');
+  if (btnChemPrac) btnChemPrac.addEventListener('click', () => openImmersivePractice('chemistry', sel, curMod, true));
   const btnAsk = $('btnChemAskTeacher');
   if (btnAsk) btnAsk.addEventListener('click', () => askTeacherWithContext('chemistry', '当前学习高考化学模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
   const btnIdx = $('btnChemGenIdx');
@@ -612,6 +655,7 @@ function renderPhysicsModuleView(area) {
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+        '<button class="btn btn-primary" id="btnPhysEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnPhysAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -700,6 +744,7 @@ function renderPhysicsModuleView(area) {
       await fetchState();
     };
   });
+  if ($('btnPhysEnterPractice')) $('btnPhysEnterPractice').onclick = () => openImmersivePractice('physics', sel, curMod, true);
   $('btnPhysAskTeacher').onclick = () => {
     askTeacherWithContext('physics', '我正在复习高考物理 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请帮我梳理核心物理模型、临界条件与高频易错点。');
   };
@@ -792,6 +837,7 @@ function renderChineseModuleView(area) {
     '<div><div class="card-title">高考语文 · ' + (chnMode === 'classical' ? '课内文言文精读' : esc(curMod.id + ' ' + curMod.name)) + '</div>' +
     '<div class="dim">' + (chnMode === 'classical' ? '左侧点击高亮实词/虚词/句式查看简易注释，右侧与授课教师实时讨论概念与教考衔接。' : esc(curMod.scope || '')) + '</div></div>' +
     '<div class="row">' +
+      '<button class="btn btn-primary" id="btnChnEnterPractice">进入沉浸刷题</button>' +
       '<button class="btn ' + (chnMode === 'classical' ? 'btn-primary' : '') + '" id="btnChnModeClassical">课内文言文精读</button>' +
       '<button class="btn ' + (chnMode === 'module' ? 'btn-primary' : '') + '" id="btnChnModeModule">高考板块与练题</button>' +
     '</div></div>' +
@@ -844,6 +890,7 @@ function renderChineseModuleView(area) {
     html += '</div>';
     area.innerHTML = html;
 
+    if ($('btnChnEnterPractice')) $('btnChnEnterPractice').onclick = () => openImmersivePractice('chinese', sel, curMod, true);
     $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };
     $('btnChnModeModule').onclick = () => { chnMode = 'module'; renderMain(); };
     document.querySelectorAll('[data-cls-pick]').forEach(btn => {
@@ -944,6 +991,7 @@ function renderChineseModuleView(area) {
   html += '</div>';
   area.innerHTML = html;
 
+  if ($('btnChnEnterPractice')) $('btnChnEnterPractice').onclick = () => openImmersivePractice('chinese', sel, curMod, true);
   $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };
   $('btnChnModeModule').onclick = () => { chnMode = 'module'; renderMain(); };
   document.querySelectorAll('[data-chn-mod]').forEach(btn => {

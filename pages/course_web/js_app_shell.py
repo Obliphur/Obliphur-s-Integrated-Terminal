@@ -214,11 +214,12 @@ async function fetchState() {
         renderMain();
       } else if (immersiveMode && immersiveMode.kind === 'practice') {
         const subObj = state && state[immersiveMode.subject];
-        const srvEx = subObj && subObj.current_exercise;
+        const srvMod = subObj && (subObj.selected_module || subObj.active_module_id);
+        const srvEx = subObj && (subObj.current_exercise || (Array.isArray(subObj.exercises) && subObj.exercises[0]) || null);
         const localEx = immersiveMode.currentExercise;
         const sameEx = !!(srvEx && (
           (localEx && localEx.id && srvEx.id === localEx.id) ||
-          (!localEx && subObj.selected_module === immersiveMode.moduleId)
+          (!localEx && srvMod === immersiveMode.moduleId)
         ));
         let needRender = false;
         if (sameEx && srvEx.teacher_confirmed && !immersiveMode.teacherConfirmed) {
@@ -229,7 +230,7 @@ async function fetchState() {
         }
         if (!immersiveMode.genBusy && subObj && Array.isArray(subObj.exercise_queue)) {
           const oldLen = Array.isArray(immersiveMode.queue) ? immersiveMode.queue.length : 0;
-          if (subObj.exercise_queue.length !== oldLen && subObj.selected_module === immersiveMode.moduleId) {
+          if (subObj.exercise_queue.length !== oldLen && srvMod === immersiveMode.moduleId) {
             immersiveMode.queue = subObj.exercise_queue.slice();
             needRender = true;
           }
@@ -269,6 +270,8 @@ function renderSidebarNav() {
       workspace = null;
       stopPerfTimers();
       currentView = 'course';
+      currentTab = 'today';
+      document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
       if (item.id !== ac) {
         await postAction({type: 'set_active_course', course: item.id});
       }

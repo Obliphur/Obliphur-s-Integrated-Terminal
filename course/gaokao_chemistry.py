@@ -497,8 +497,10 @@ class GaokaoChemistryStore(CourseSubjectStore):
                     "memory_done": mem_done,
                 })
             cur_d, cur_n = module_targets(self._state, active_id)
+            cur_exs = list((self._state.get("exercises") or {}).get(active_id) or [])
             return {
                 "active_module_id": active_id,
+                "selected_module": active_id,
                 "active_module": self.get_module(active_id),
                 "difficulty_target": cur_d,
                 "novelty_target": cur_n,
@@ -508,7 +510,9 @@ class GaokaoChemistryStore(CourseSubjectStore):
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
-                "exercises": copy.deepcopy((self._state.get("exercises") or {}).get(active_id) or []),
+                "exercises": copy.deepcopy(cur_exs),
+                "current_exercise": copy.deepcopy(cur_exs[0]) if cur_exs else None,
+                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(active_id) or []),
                 "disputes": copy.deepcopy((self._state.get("disputes") or [])[-20:]),
             }
 
@@ -571,7 +575,7 @@ class GaokaoChemistryStore(CourseSubjectStore):
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None) -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False) -> dict[str, Any]:
         mod = self.get_module(module_id)
         mid = mod["id"]
         with self._lock:
@@ -619,6 +623,9 @@ class GaokaoChemistryStore(CourseSubjectStore):
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
             recent_stems = [str(e.get("stem") or "") for e in ((self._state.get("exercises") or {}).get(mid) or [])[:6]]
+            for q_ex in ((self._state.get("exercise_queue") or {}).get(mid) or []):
+                if isinstance(q_ex, dict) and q_ex.get("stem"):
+                    recent_stems.append(str(q_ex.get("stem")))
         dedup_hint = format_dedup_hint(recent_stems)
         raw_text = call_model_text(
             prof,
@@ -630,14 +637,20 @@ class GaokaoChemistryStore(CourseSubjectStore):
         parsed = _extract_json(raw_text)
         if not (isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution")):
             raise RuntimeError("模型返回内容无法解析为合法的化学题目 JSON，请重试。")
+        ans_text = str(parsed.get("answer") or "").strip()
         ex_data = {
             "stem": str(parsed.get("stem")).strip(),
             "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
             "solution": str(parsed.get("solution")).strip(),
-            "answer": str(parsed.get("answer") or "").strip(),
-            "difficulty": difficulty,
+            "answer": ans_text,
+            "expected_answer": ans_text,
+            "difficulty": eff_diff,
+            "novelty": eff_nov,
+            "difficulty_level": difficulty,
             "verified": False,
             "source": "ai",
+            "disputed": False,
+            "teacher_confirmed": False,
         }
         item = {
             "id": f"chem_ex_{uuid.uuid4().hex[:10]}",
@@ -651,10 +664,55 @@ class GaokaoChemistryStore(CourseSubjectStore):
             **ex_data,
         }
         with self._lock:
-            self._state.setdefault("exercises", {}).setdefault(mid, []).insert(0, item)
-            self._state["exercises"][mid] = self._state["exercises"][mid][:30]
+            cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
+            if keep_current and cur_list and isinstance(cur_list[0], dict) and cur_list[0].get("stem"):
+                self._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(item)
+            else:
+                cur_list.insert(0, item)
+                self._state["exercises"][mid] = cur_list[:30]
             self._save()
             return copy.deepcopy(item)
+
+    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
+        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
+        mid = self.get_module(module_id)["id"]
+        with self._lock:
+            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
+            if not q:
+                return None
+            next_ex = q.pop(0)
+            cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
+            cur_list.insert(0, next_ex)
+            self._state["exercises"][mid] = cur_list[:30]
+            self._save()
+            return copy.deepcopy(next_ex)
+
+    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
+        """持久化标记当前题已由教师确认通过，便于沉浸刷题切回后恢复「下一题」按钮。"""
+        mid = self.get_module(module_id)["id"]
+        with self._lock:
+            cur_list = (self._state.get("exercises") or {}).get(mid) or []
+            if not cur_list or not isinstance(cur_list[0], dict):
+                return None
+            ex = cur_list[0]
+            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
+                return None
+            ex["teacher_confirmed"] = True
+            self._save()
+            return copy.deepcopy(ex)
+
+    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
+        """标记当前题目存在异议。"""
+        mid = self.get_module(module_id)["id"]
+        with self._lock:
+            cur_list = (self._state.get("exercises") or {}).get(mid) or []
+            if not cur_list or not isinstance(cur_list[0], dict):
+                raise ValueError("当前模块没有可标记异议的题目。")
+            ex = cur_list[0]
+            ex["disputed"] = True
+            self._state.setdefault("disputes", []).append({"exercise_id": ex.get("id"), "module_id": mid, "at": _now_iso()})
+            self._save()
+            return copy.deepcopy(ex)
 
     def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]

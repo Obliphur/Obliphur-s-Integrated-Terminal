@@ -788,6 +788,15 @@ class CoursePage(tk.Frame):
             if confirmed is not None:
                 return confirmed
             return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
+        if course == "chemistry":
+            m = module_id or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06"
+            return self.gaokao_chemistry.confirm_exercise(m, exercise_id=exercise_id)
+        if course == "biology":
+            m = module_id or self.gaokao_biology.snapshot().get("active_module_id") or "B04"
+            return self.gaokao_biology.confirm_exercise(m, exercise_id=exercise_id)
+        if course == "gaokao_english":
+            m = module_id or self.gaokao_english.snapshot().get("active_module_id") or "E03"
+            return self.gaokao_english.confirm_exercise(m, exercise_id=exercise_id)
         if course == "oep":
             m = module_id or self.oep_math.snapshot("oep").get("selected_module") or "M01"
             return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
@@ -1591,6 +1600,18 @@ class CoursePage(tk.Frame):
                     return {"ok": True, "exercise": nxt, "physics": self.gaokao_physics.snapshot()}
                 nxt_oep = self.oep_math.next_exercise(m)
                 return {"ok": True, "exercise": nxt_oep, "physics": self.oep_math.snapshot("physics") if nxt_oep is not None else self.gaokao_physics.snapshot()}
+            if subj == "chemistry":
+                m = mid or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06"
+                nxt = self.gaokao_chemistry.next_exercise(m)
+                return {"ok": True, "exercise": nxt, "chemistry": self.gaokao_chemistry.snapshot()}
+            if subj == "biology":
+                m = mid or self.gaokao_biology.snapshot().get("active_module_id") or "B04"
+                nxt = self.gaokao_biology.next_exercise(m)
+                return {"ok": True, "exercise": nxt, "biology": self.gaokao_biology.snapshot()}
+            if subj == "gaokao_english":
+                m = mid or self.gaokao_english.snapshot().get("active_module_id") or "E03"
+                nxt = self.gaokao_english.next_exercise(m)
+                return {"ok": True, "exercise": nxt, "gaokao_english": self.gaokao_english.snapshot()}
             m = mid or self.oep_math.snapshot(subj).get("selected_module") or "M01"
             nxt = self.oep_math.next_exercise(m)
             return {"ok": True, "exercise": nxt, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
@@ -1641,7 +1662,16 @@ class CoursePage(tk.Frame):
                     difficulty=str(body.get("difficulty") or "standard"),
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
+                    keep_current=bool(body.get("keep_current")),
                 )
+                return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "chem_dispute_exercise":
+            mid = str(body.get("module_id") or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06")
+            try:
+                ex = self.gaokao_chemistry.dispute_exercise(mid)
                 return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1685,7 +1715,16 @@ class CoursePage(tk.Frame):
                     difficulty=str(body.get("difficulty") or "standard"),
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
+                    keep_current=bool(body.get("keep_current")),
                 )
+                return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "bio_dispute_exercise":
+            mid = str(body.get("module_id") or self.gaokao_biology.snapshot().get("active_module_id") or "B04")
+            try:
+                ex = self.gaokao_biology.dispute_exercise(mid)
                 return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1729,7 +1768,16 @@ class CoursePage(tk.Frame):
                     difficulty=str(body.get("difficulty") or "standard"),
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
+                    keep_current=bool(body.get("keep_current")),
                 )
+                return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "gke_dispute_exercise":
+            mid = str(body.get("module_id") or self.gaokao_english.snapshot().get("active_module_id") or "E03")
+            try:
+                ex = self.gaokao_english.dispute_exercise(mid)
                 return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1911,7 +1959,7 @@ class CoursePage(tk.Frame):
                     )
                     reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")
                     teacher_confirmed = bool(re.search(r"\[NEXT_READY\]", reply_text, re.IGNORECASE))
-                    if teacher_confirmed and course in ("oep", "physics", "chinese"):
+                    if teacher_confirmed and course in ("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english"):
                         self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
                     payload = {"status": "done", **res, "teacher_confirmed": teacher_confirmed}
                     with self._teacher_jobs_lock:

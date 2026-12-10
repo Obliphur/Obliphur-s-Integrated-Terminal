@@ -758,6 +758,14 @@ def main():
                 assert len(gch.snapshot()["modules"]) == 12
                 ex_bal = gch.generate_exercise(ai_st, "H06", difficulty="standard", profile=_mock_prof)
                 assert ex_bal["source"] == "ai"
+                ex_bal_q = gch.generate_exercise(ai_st, "H06", difficulty="standard", profile=_mock_prof, keep_current=True)
+                snap_ch = gch.snapshot()
+                assert snap_ch["selected_module"] == "H06"
+                assert snap_ch["current_exercise"]["id"] == ex_bal["id"]
+                assert len(snap_ch["exercise_queue"]) == 1 and snap_ch["exercise_queue"][0]["id"] == ex_bal_q["id"]
+                assert gch.confirm_exercise("H06", ex_bal["id"])["teacher_confirmed"] is True
+                assert gch.next_exercise("H06")["id"] == ex_bal_q["id"]
+                assert gch.dispute_exercise("H06")["disputed"] is True
                 sub_bal = gch.submit_attempt(ai_st, "H06", ex_bal["id"], ex_bal["answer"])
                 assert sub_bal["status"] in ("passed", "evaluated")
 
@@ -765,6 +773,11 @@ def main():
                 assert len(gbio.snapshot()["modules"]) == 8
                 ex_bio = gbio.generate_exercise(ai_st, "B04", difficulty="standard", profile=_mock_prof)
                 assert ex_bio["source"] == "ai"
+                ex_bio_q = gbio.generate_exercise(ai_st, "B04", difficulty="standard", profile=_mock_prof, keep_current=True)
+                assert len(gbio.snapshot()["exercise_queue"]) == 1
+                assert gbio.confirm_exercise("B04", ex_bio["id"])["teacher_confirmed"] is True
+                assert gbio.next_exercise("B04")["id"] == ex_bio_q["id"]
+                assert gbio.dispute_exercise("B04")["disputed"] is True
                 sub_bio = gbio.submit_attempt(ai_st, "B04", ex_bio["id"], ex_bio["answer"])
                 assert sub_bio["status"] in ("passed", "evaluated")
 
@@ -772,8 +785,26 @@ def main():
                 assert len(gke.snapshot()["modules"]) == 6
                 ex_gke = gke.generate_exercise(ai_st, "E03", difficulty="standard", profile=_mock_prof)
                 assert ex_gke["source"] == "ai"
+                ex_gke_q = gke.generate_exercise(ai_st, "E03", difficulty="standard", profile=_mock_prof, keep_current=True)
+                assert len(gke.snapshot()["exercise_queue"]) == 1
+                assert gke.confirm_exercise("E03", ex_gke["id"])["teacher_confirmed"] is True
+                assert gke.next_exercise("E03")["id"] == ex_gke_q["id"]
+                assert gke.dispute_exercise("E03")["disputed"] is True
                 sub_gke = gke.submit_attempt(ai_st, "E03", ex_gke["id"], ex_gke["answer"])
                 assert sub_gke["status"] in ("passed", "evaluated")
+
+                # 前端模板：验证教师对话退出按钮与六科沉浸刷题入口均已就位
+                for _tok in (
+                    "btnExitTeacherToCourse",
+                    "openImmersivePractice",
+                    "btnEnterPractice",
+                    "btnPhysEnterPractice",
+                    "btnChnEnterPractice",
+                    "btnChemEnterPractice",
+                    "btnBioEnterPractice",
+                    "btnGkeEnterPractice",
+                ):
+                    assert _tok in _COURSE_HTML, f"missing UI token: {_tok}"
 
                 # 六科手动调整难度与创新度目标（分模块独立落盘）
                 for st_obj, mid in ((om, "M09"), (gp, "P01"), (gc, "C03"), (gch, "H06"), (gbio, "B04"), (gke, "E03")):

@@ -21,7 +21,7 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
   let jobExId = '';
   if (jobKind === 'practice') {
     const subObj = (state && state[jobSubject]) || {};
-    const curEx = immersiveMode.currentExercise || subObj.current_exercise || null;
+    const curEx = immersiveMode.currentExercise || subObj.current_exercise || (Array.isArray(subObj.exercises) && subObj.exercises[0]) || null;
     jobExId = (curEx && curEx.id) ? String(curEx.id) : '';
     const stemText = (curEx && curEx.stem) || immersiveMode.refText || '';
     const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
@@ -32,7 +32,8 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
       '当且仅当你确认学生已经真正做对/掌握本题、可以进入下一题时，请在回复最末尾单独加上标记 [NEXT_READY]。）';
     if (needFullCtx) {
       pendingRefKey = refKey;
-      const ansRef = curEx && curEx.expected_answer ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + curEx.expected_answer) : '';
+      const expAns = (curEx && (curEx.expected_answer || curEx.answer)) || '';
+      const ansRef = expAns ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + expAns) : '';
       const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
       ctxPrefix = '【当前题目】\n' + stemText + ansRef + solRef +
         '\n\n【学生提问/作答】\n' + studentText + guide;
@@ -172,7 +173,7 @@ function renderImmersiveOverlay() {
   }
   const m = immersiveMode;
   const sub = (state && state[m.subject]) || {};
-  const ex = m.currentExercise || sub.current_exercise;
+  const ex = m.currentExercise || sub.current_exercise || (Array.isArray(sub.exercises) && sub.exercises[0]) || null;
   const isPractice = (m.kind === 'practice');
   const sendOnCtrlEnter = !!m.ctrlEnterSend;
 
@@ -280,15 +281,21 @@ function renderImmersiveOverlay() {
   let bodyHtml = '';
   if (isPractice) {
     // 刷题模式：上方题目卡片 + 下方 IM 聊天流
+    const exMeta = ex
+      ? ((ex.difficulty != null && ex.novelty != null)
+          ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）')
+          : (ex.difficulty != null ? ('（难度 ' + ex.difficulty + '）') : ''))
+      : '';
     bodyHtml = '<div class="immersive-stack">' +
       '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
         '<div class="card-hdr">' +
-          '<div class="card-title">' + esc(m.title) + (ex ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）') : '') + '</div>' +
+          '<div class="card-title">' + esc(m.title) + exMeta + '</div>' +
           '<div class="row">' +
             (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
             (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
           '</div>' +
         '</div>' +
+        (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '') +
         '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
       '</div>' +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
@@ -647,13 +654,24 @@ function renderImmersiveOverlay() {
     const btnDisp = document.getElementById('btnImDispute');
     if (btnDisp) {
       btnDisp.onclick = async () => {
-        const r = await postAction({ type: 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId });
+        const dispActionMap = {
+          oep: 'oep_dispute_exercise',
+          physics: 'phys_dispute_exercise',
+          chinese: 'chn_dispute_exercise',
+          chemistry: 'chem_dispute_exercise',
+          biology: 'bio_dispute_exercise',
+          gaokao_english: 'gke_dispute_exercise',
+        };
+        const r = await postAction({ type: dispActionMap[m.subject] || 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId });
         if (r && r.ok) {
           if (r.oep) state.oep = r.oep;
           if (r.physics) state.physics = r.physics;
-          if (state[m.subject] && state[m.subject].current_exercise) {
-            m.currentExercise = state[m.subject].current_exercise;
-          }
+          if (r.chinese) state.chinese = r.chinese;
+          if (r.chemistry) state.chemistry = r.chemistry;
+          if (r.biology) state.biology = r.biology;
+          if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
+          const nextCur = (state[m.subject] && (state[m.subject].current_exercise || (Array.isArray(state[m.subject].exercises) && state[m.subject].exercises[0]))) || r.exercise;
+          if (nextCur) m.currentExercise = nextCur;
           renderImmersiveOverlay();
         }
       };

@@ -17,11 +17,12 @@ function renderTeacherView(area, scopedCourse) {
   const mems = ctx.live_memories || [];
 
   let html = '';
-  if (!scopedCourse) {
-    html += '<div class="card"><div class="card-hdr"><div class="card-title">授课教师 · ' + esc(_courseLabelById(activeCourse)) + '</div>' +
-      '<span class="badge badge-excellent">本学科上下文占用 ' + (ctx.usage_pct || 0) + '%</span></div>' +
-      '<div class="dim">当前展示「' + esc(_courseLabelById(activeCourse)) + '」学科教师的独立对话上下文与摘要；切到其他学科时会自动切换到对应学科教师上下文。</div></div>';
-  }
+  html += '<div class="card"><div class="card-hdr"><div class="card-title">授课教师 · ' + esc(_courseLabelById(activeCourse)) + '</div>' +
+    '<div class="row">' +
+      '<span class="badge badge-excellent">本学科上下文占用 ' + (ctx.usage_pct || 0) + '%</span>' +
+      '<button class="btn" id="btnExitTeacherToCourse">← 返回上课界面</button>' +
+    '</div></div>' +
+    '<div class="dim">当前展示「' + esc(_courseLabelById(activeCourse)) + '」学科教师的独立对话上下文与摘要；切到其他学科时会自动切换到对应学科教师上下文。</div></div>';
   if (pausedWorkspace) {
     html += '<div class="ok-banner row"><span>已为你暂存刚才的练习与草稿，问完教师可随时继续。</span><div class="spacer"></div>' +
       '<button class="btn btn-primary" id="btnResumePausedWs">返回继续练习</button></div>';
@@ -88,11 +89,23 @@ function renderTeacherView(area, scopedCourse) {
 
   area.innerHTML = html;
 
+  if ($('btnExitTeacherToCourse')) {
+    $('btnExitTeacherToCourse').onclick = () => {
+      currentView = 'course';
+      currentTab = 'today';
+      teacherAttachedContext = '';
+      document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
+      renderTopMidi();
+      renderMain();
+    };
+  }
   if ($('btnResumePausedWs')) {
     $('btnResumePausedWs').onclick = () => {
       workspace = pausedWorkspace;
       pausedWorkspace = null;
       currentView = 'course';
+      currentTab = 'today';
+      document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
       renderTopMidi();
       renderMain();
     };
