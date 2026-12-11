@@ -293,7 +293,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         else:
             lines = []
             for message in messages:
-                role = "用户" if message.get("role") == "user" else "对方"
+                role = "用户" if message.get("role") == "user" else "AI"
                 content = _flatten_content(message.get("content"), image_dir_holder, image_paths)
                 if content:
                     lines.append(f"{role}: {content}")

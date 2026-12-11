@@ -15,6 +15,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .gaokao_rubric import (
+    EXERCISE_JSON_RULE, exercise_answer,
     extract_json_object, format_axis_rubric, format_dedup_hint,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -431,7 +432,7 @@ class GaokaoChineseStore(CourseSubjectStore):
         sys_p = (
             "你是新高考语文命题专家，坚持“无情境不成题、教考衔接、反模板化”。"
             "请严格输出 JSON："
-            '{"stem":"题干（含简短文本材料与明确设问）","expected_answer":"简明核心答案要点","solution":"分点解析（说明文本依据与答题思维路径）"}。'
+            '{"stem":"题干（含简短文本材料与明确设问）","answer":"简明核心答案要点","solution":"分点解析（说明文本依据与答题思维路径）"}。'
         )
         usr_p = (
             f"模块：{mid} {mod['name']}（{mod['scope']}）\n"
@@ -440,9 +441,11 @@ class GaokaoChineseStore(CourseSubjectStore):
             + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
             + dedup_hint
         )
+        usr_p += "\n\n" + EXERCISE_JSON_RULE
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
-        if not (obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip()):
+        answer = exercise_answer(obj)
+        if not (obj and str(obj.get("stem") or "").strip() and answer):
             raise RuntimeError("模型返回内容无法解析为合法语文题目 JSON，请重试。")
         ex = {
             "id": f"cex_{uuid.uuid4().hex[:10]}",
@@ -452,7 +455,7 @@ class GaokaoChineseStore(CourseSubjectStore):
             "verified": True,
             "source": "ai",
             "stem": str(obj["stem"]).strip(),
-            "expected_answer": str(obj["expected_answer"]).strip(),
+            "expected_answer": answer,
             "solution": str(obj.get("solution") or "").strip(),
             "created_at": _now_iso(),
             "submitted": False,

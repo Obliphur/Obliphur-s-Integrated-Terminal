@@ -220,7 +220,7 @@ class FlowMixin:
         memory = self.memory_block_of(self._active_state(), include_live=False).strip() or "(空)"
         lines = []
         for m in batch:
-            who = "用户" if m.get("role") == "me" else "对方"
+            who = "用户" if m.get("role") == "me" else "AI"
             when = stamp(datetime.fromtimestamp(int(m.get("ts") or 0) / 1000))
             lines.append(f"[{when}] {who}: {clip_message(str(m.get('api') or m.get('text') or ''), 1500)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 8000)
@@ -318,7 +318,7 @@ class FlowMixin:
             return False
         lines = []
         for m in recent:
-            who = "用户" if m.get("role") == "me" else "对方"
+            who = "用户" if m.get("role") == "me" else "AI"
             when = stamp(datetime.fromtimestamp(int(m.get("ts") or 0) / 1000))
             lines.append(f"[{when}] {who}: {clip_message(str(m.get('text') or ''), 800)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 6000)
@@ -826,7 +826,7 @@ class FlowMixin:
             if mental_reason:
                 context = []
                 for message in self.messages[-15:]:
-                    role = "用户" if message.get("role") == "me" else "对方"
+                    role = "用户" if message.get("role") == "me" else "AI"
                     content = str(message.get("text") or "").strip()
                     if content:
                         context.append(f"{role}: {content[:2000]}")

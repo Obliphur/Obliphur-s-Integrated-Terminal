@@ -15,6 +15,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .gaokao_rubric import (
+    EXERCISE_JSON_RULE, exercise_answer,
     extract_json_object, format_axis_rubric, format_dedup_hint,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -441,7 +442,7 @@ class OEPMathStore(CourseSubjectStore):
         if mid.startswith("P"):
             sys_p = (
                 "你是高考物理命题教师。请严格输出 JSON："
-                '{"stem":"题干","expected_answer":"简明标准答案","solution":"完整解析"}。'
+                '{"stem":"题干","answer":"简明标准答案","solution":"完整解析"}。'
                 "题目必须严格属于指定模块、条件完整、答案唯一可核验。"
             )
             usr_p = (
@@ -454,7 +455,7 @@ class OEPMathStore(CourseSubjectStore):
             sys_p = (
                 "你是新高考数学命题专家，遵循课标（2017年版2020年修订）与“多想少算、反套路、重思维品质”导向。"
                 "请严格输出 JSON："
-                '{"stem":"题干（条件完整无歧义）","expected_answer":"简明标准答案","solution":"完整解析（点明关键特征、思维触发点 Trigger、定义域/边界核验，若有更简几何或结构解法一并说明）"}。'
+                '{"stem":"题干（条件完整无歧义）","answer":"简明标准答案","solution":"完整解析（点明关键特征、思维触发点 Trigger、定义域/边界核验，若有更简几何或结构解法一并说明）"}。'
                 "禁止超纲使用大学微积分直接计算；高创新度时优先通过条件微调、跨模块融合或新情境设问，而非堆砌繁杂纯运算。"
             )
             usr_p = (
@@ -464,9 +465,11 @@ class OEPMathStore(CourseSubjectStore):
                 + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
                 + dedup_hint
             )
+        usr_p += "\n\n" + EXERCISE_JSON_RULE
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
-        if not (obj and str(obj.get("stem") or "").strip() and str(obj.get("expected_answer") or "").strip()):
+        answer = exercise_answer(obj)
+        if not (obj and str(obj.get("stem") or "").strip() and answer):
             raise RuntimeError("模型返回内容无法解析为合法题目 JSON，请重试。")
         ex = {
             "id": f"ex_{uuid.uuid4().hex[:10]}",
@@ -477,7 +480,7 @@ class OEPMathStore(CourseSubjectStore):
             "verified": True,
             "source": "ai",
             "stem": str(obj["stem"]).strip(),
-            "expected_answer": str(obj["expected_answer"]).strip(),
+            "expected_answer": answer,
             "solution": str(obj.get("solution") or "").strip(),
             "created_at": _now_iso(),
             "submitted": False,

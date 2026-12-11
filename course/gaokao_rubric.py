@@ -8,6 +8,12 @@ DEFAULT_DIFFICULTY_TARGET = 25
 DEFAULT_NOVELTY_TARGET = 20
 
 
+EXERCISE_JSON_RULE = ("Return exactly one JSON object with stem, answer, and solution. "
+    "For visual questions, diagram_spec and diagram_svg are optional. "
+    "Do not include markdown fences or text outside the JSON object."
+)
+
+
 def module_targets(state: dict, module_id: str) -> tuple[int, int]:
     """读取指定模块的独立 (difficulty_target, novelty_target)；未记录时按默认初始值初始化。"""
     mt = state.get("module_targets")
@@ -148,27 +154,94 @@ def format_dedup_hint(recent_stems: list[str] | None) -> str:
 
 
 def extract_json_object(text: str) -> dict | None:
-    """稳健提取模型返回的 JSON 对象，兼容 LaTeX 未转义反斜杠（如 \\frac、\\theta）。"""
+    """提取单个 JSON 对象，兼容围栏、前后说明、LaTeX 反斜杠和字符串内换行。"""
     import json
     import re
 
-    s = str(text or "").strip()
-    if s.startswith("```"):
-        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
-        s = re.sub(r"\s*```$", "", s).strip()
-    m = re.search(r"\{[\s\S]*\}", s)
-    if not m:
-        return None
-    raw = m.group(0)
-    # 优先对非标准 JSON 转义（或 LaTeX \frac/\theta/\beta/\right 等命令）做安全修复
-    repaired = re.sub(r'\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|[bfnrt](?![a-zA-Z]))', r'\\\\', raw)
-    for candidate in (repaired, raw):
+    source = str(text or '').strip()
+    for start, char in enumerate(source):
+        if char != '{':
+            continue
+        depth = 0
+        in_string = False
+        escaped = False
+        end = None
+        for index in range(start, len(source)):
+            current = source[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif current == '\\':
+                    escaped = True
+                elif current == '"':
+                    in_string = False
+                continue
+            if current == '"':
+                in_string = True
+            elif current == '{':
+                depth += 1
+            elif current == '}':
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end is None:
+            continue
+
+        raw = source[start:end]
+        repaired = re.sub(
+            r'\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|[bfnrt](?![a-zA-Z]))',
+            r'\\\\', raw,
+        )
         try:
-            obj = json.loads(candidate)
-            if isinstance(obj, dict):
-                return obj
-        except Exception:
-            pass
+            parsed_raw = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed_raw = None
+        if isinstance(parsed_raw, dict):
+            if any(ord(char) in (8, 9, 12, 13) for value in parsed_raw.values()
+                   if isinstance(value, str) for char in value):
+                try:
+                    parsed_repaired = json.loads(repaired)
+                except (TypeError, ValueError):
+                    parsed_repaired = None
+                if isinstance(parsed_repaired, dict):
+                    return parsed_repaired
+            return parsed_raw
+
+        cleaned = []
+        in_string = False
+        escaped = False
+        for current in raw:
+            if in_string and ord(current) < 0x20:
+                cleaned.append({'\n': r'\n', '\r': r'\r', '\t': r'\t'}.get(
+                    current, f'\\u{ord(current):04x}'
+                ))
+                continue
+            cleaned.append(current)
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif current == '\\':
+                    escaped = True
+                elif current == '"':
+                    in_string = False
+            elif current == '"':
+                in_string = True
+        cleaned_raw = ''.join(cleaned)
+        candidates = [repaired, cleaned_raw]
+        for candidate in candidates:
+            try:
+                result = json.loads(candidate)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(result, dict):
+                return result
     return None
 
 
+def exercise_answer(payload: dict) -> str:
+    """将新旧题目 JSON 的答案字段归一为文本。"""
+    if not isinstance(payload, dict):
+        return ''
+    answer = payload.get('answer') or payload.get('expected_answer') or ''
+    return str(answer).strip()

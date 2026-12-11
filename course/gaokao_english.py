@@ -14,6 +14,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .gaokao_rubric import (
+    EXERCISE_JSON_RULE, exercise_answer, extract_json_object,
     format_axis_rubric, format_dedup_hint,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -100,24 +101,7 @@ def _now_iso() -> str:
 
 
 def _extract_json(text: str) -> Any:
-    raw = (text or "").strip()
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
-    if m:
-        raw = m.group(1).strip()
-    for candidate in (raw, re.sub(r'\\(?!["\\/u]|u[0-9a-fA-F]{4})', r'\\\\', raw)):
-        try:
-            return json.loads(candidate)
-        except Exception:
-            pass
-        for open_ch, close_ch in (("{", "}"), ("[", "]")):
-            i = candidate.find(open_ch)
-            j = candidate.rfind(close_ch)
-            if i != -1 and j > i:
-                try:
-                    return json.loads(candidate[i : j + 1])
-                except Exception:
-                    pass
-    return None
+    return extract_json_object(text)
 
 
 def _verified_local_exercise(module_id: str, difficulty: str) -> dict[str, Any]:
@@ -445,14 +429,14 @@ class GaokaoEnglishStore(CourseSubjectStore):
         raw_text = call_model_text(
             prof,
             "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
-            [{"role": "user", "content": prompt + dedup_hint}],
+            [{"role": "user", "content": prompt + dedup_hint + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")
         parsed = _extract_json(raw_text)
         if not (isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution")):
             raise RuntimeError("模型返回内容无法解析为合法的英语题目 JSON，请重试。")
-        ans_text = str(parsed.get("answer") or "").strip()
+        ans_text = exercise_answer(parsed)
         ex_data = {
             "stem": str(parsed.get("stem")).strip(),
             "solution": str(parsed.get("solution")).strip(),

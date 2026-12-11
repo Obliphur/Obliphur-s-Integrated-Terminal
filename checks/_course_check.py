@@ -700,7 +700,7 @@ def main():
                     return '{"entries":[{"id":"K1","kind":"knowledge","name":"核心概念1"},{"id":"T1","kind":"technique","name":"核心技巧1"},{"id":"M1","kind":"memory","name":"必背结论1"}]}'
                 if "JSON 数组" in _sys:
                     return '[{"kind":"knowledge","title":"要点1","summary":"摘要1","pitfall":"易错1"}]'
-                return '{"stem":"AI生成测试题干（含 $x^2+1$）","expected_answer":"42","answer":"42","solution":"完整解析步骤"}'
+                return '{"stem":"AI生成测试题干（含 $x^2+1$）","answer":"42","solution":"完整解析步骤"}'
 
             try:
                 om = OEPMathStore(tmp)
@@ -854,11 +854,20 @@ def main():
             assert "courses" in arch and "sk-test-123" not in str(arch)
 
             # 回归检查：LaTeX JSON 修复、基础模式 name 轮转、物理判分、负值柱状图与 SVG 安全过滤、前端 sendAction
-            from course.gaokao_rubric import extract_json_object
+            from course.gaokao_rubric import exercise_answer, extract_json_object
             from course.gaokao_physics import _norm_phys_answer
             from course.diagram_renderer import sanitize_svg
             parsed_tex = extract_json_object('{"stem":"求 \\frac{1}{2} + \\theta","expected_answer":"1","solution":"ok"}')
             assert parsed_tex is not None and "frac" in parsed_tex["stem"]
+            wrapped_json = (
+                'intro {not-json} ```json\n{"stem":"first line'
+                + chr(10)
+                + 'second line","answer":"42","solution":"ok"}\n``` trailing text'
+            )
+            parsed_wrapped = extract_json_object(wrapped_json)
+            assert parsed_wrapped and parsed_wrapped["stem"] == "first line\nsecond line"
+            assert exercise_answer(parsed_wrapped) == "42"
+            assert exercise_answer({"expected_answer": "legacy"}) == "legacy"
             tid_n, txt_n, _, _ = pick_next_basic_item([{"id": "k1", "name": "函数单调性"}], {})
             assert tid_n == "k1" and txt_n == "函数单调性"
             assert _norm_phys_answer("A") == "a" and _norm_phys_answer("ma") == "ma" and _norm_phys_answer("10m/s") == "10"
