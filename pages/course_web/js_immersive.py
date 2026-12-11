@@ -532,6 +532,7 @@ function renderImmersiveOverlay() {
     const btnNextQ = document.getElementById('btnImNextQuestion');
     if (btnNextQ) {
       btnNextQ.onclick = async () => {
+        if (m.genBusy || m.busy) return;
         if (!Array.isArray(m.queue) || !m.queue.length) return;
         let nextEx = null;
         try {
@@ -571,6 +572,8 @@ function renderImmersiveOverlay() {
       };
     }
     document.getElementById('btnImNextAI').onclick = async () => {
+      // 旧 DOM 上的点击事件可能在重绘前再次触发，避免并发请求交错写入题目状态。
+      if (m.genBusy || m.busy) return;
       const cnt = Math.max(1, Math.min(10, parseInt((document.getElementById('imBatchCount') && document.getElementById('imBatchCount').value) || '1', 10) || 1));
       m.batchCount = cnt;
       if (!Array.isArray(m.queue)) m.queue = [];
