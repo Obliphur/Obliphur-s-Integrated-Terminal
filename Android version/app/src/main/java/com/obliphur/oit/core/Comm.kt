@@ -6165,21 +6165,36 @@ class Comm(
         return blocks.joinToString("\n\n")
     }
 
-    /** 只读返回同步到安卓端的当前课程阶段、单元编号与今日日报状态。 */
+    /** 只读返回安卓端的当前课程阶段、单元编号与今日日报状态。 */
     private fun courseOutlineSnapshot(): JSONObject {
         val file = File(File(dir, "course"), "course_state.json")
-        if (!file.isFile) return JSONObject().put("available", false).put("error", "unavailable")
+        val androidFile = File(file.parentFile, CourseProgressStore.PROGRESS_FILE)
+        if (!file.isFile && !androidFile.isFile) return JSONObject().put("available", false).put("error", "unavailable")
         return runCatching {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val root = if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)) else JSONObject()
+            val androidRoot = Store.readObj(androidFile) ?: JSONObject()
             val active = root.optString("active_course", "music")
-            val course = root.optJSONObject("courses")?.optJSONObject(active)
-                ?: return@runCatching JSONObject().put("available", false).put("error", "unavailable")
-            val catalog = JSONObject(ToolProtocol.resource("course_outlines.json")).optJSONObject(active)
-                ?: return@runCatching JSONObject().put("available", false).put("error", "unavailable")
+            val course = root.optJSONObject("courses")?.optJSONObject(active) ?: JSONObject()
+            val outlineCatalog = JSONObject(ToolProtocol.resource("course_outlines.json")).optJSONObject(active)
+            val curriculum = JSONObject(ToolProtocol.resource("course_catalog.json"))
+                .optJSONObject("curricula")?.optJSONObject(active)
+            if (outlineCatalog == null && curriculum == null) {
+                return@runCatching JSONObject().put("available", false).put("error", "unavailable")
+            }
             val today = now().toLocalDate().toString()
             val stage = course.optInt("stage", 0).coerceIn(0, 4)
-            val stageMeta = catalog.optJSONObject("stages")?.optJSONObject(stage.toString()) ?: JSONObject()
-            val unitCatalog = catalog.optJSONObject("units") ?: JSONObject()
+            val stageMeta = outlineCatalog?.optJSONObject("stages")?.optJSONObject(stage.toString())
+                ?: curriculum?.optJSONArray("stages")?.objects()?.firstOrNull { it.optInt("stage", -1) == stage }
+                ?: JSONObject()
+            val unitCatalog = outlineCatalog?.optJSONObject("units") ?: JSONObject()
+            val unitArray = curriculum?.optJSONArray("units")?.objects().orEmpty()
+            val modules = curriculum?.optJSONArray("modules")?.objects().orEmpty()
+            fun topicMeta(id: String): JSONObject = unitCatalog.optJSONObject(id)
+                ?: unitArray.firstOrNull { it.optString("id") == id }
+                ?: modules.firstOrNull { it.optString("id") == id }
+                ?: JSONObject()
+            val androidCourse = androidRoot.optJSONObject("courses")?.optJSONObject(active) ?: JSONObject()
+            val activeTopics = androidCourse.optJSONObject("active_topics") ?: JSONObject()
             val chapters = JSONArray()
             val tracks = course.optJSONObject("tracks")
             if (tracks != null) {
@@ -6188,14 +6203,41 @@ class Comm(
                     val track = keys.next()
                     val state = tracks.optJSONObject(track) ?: continue
                     val unlocked = state.optJSONArray("unlocked_units")
-                    val unit = if (unlocked == null || unlocked.length() == 0) "" else unlocked.optString(unlocked.length() - 1)
-                    val unitMeta = unitCatalog.optJSONObject(unit) ?: JSONObject()
+                    val activeTopic = activeTopics.optString(track)
+                    val latestUnlocked = if (unlocked == null || unlocked.length() == 0) "" else unlocked.optString(unlocked.length() - 1)
+                    val unit = activeTopic.takeIf { it.isNotBlank() } ?: latestUnlocked
+                    val unitMeta = topicMeta(unit)
                     chapters.put(JSONObject().put("track", track).put("unit", unit)
-                        .put("title", unitMeta.optString("title")).put("outline", unitMeta.optString("outline")))
+                        .put("title", unitMeta.optString("title")).put("outline",
+                            unitMeta.optString("outline").ifBlank { unitMeta.optString("summary") }))
                 }
             }
+            if (tracks == null && (modules.isNotEmpty() || unitArray.isNotEmpty())) {
+                val selectedModules = course.optJSONObject("selected_modules")
+                val selected = when (active) {
+                    "oep" -> selectedModules?.optString("oep")
+                    "physics" -> course.optString("selected_module")
+                    else -> course.optString("selected_module")
+                }.orEmpty().ifBlank { course.optString("active_module") }
+                val recentSession = androidCourse.optJSONArray("sessions")?.objects()?.lastOrNull()
+                val defaultTrack = JSONObject(ToolProtocol.resource("course_catalog.json"))
+                    .optJSONArray("courses")?.objects()?.firstOrNull { it.optString("id") == active }
+                    ?.optJSONArray("supports_tracks")?.optString(0).orEmpty()
+                val activeTrack = androidCourse.optString("active_track")
+                    .takeIf { it.isNotBlank() } ?: defaultTrack.ifBlank { "study" }
+                val recentStudy = recentSession?.optString("unit").orEmpty()
+                val unit = activeTopics.optString(activeTrack).takeIf { it.isNotBlank() }
+                    ?: selected.takeIf { it.isNotBlank() }
+                    ?: recentStudy.takeIf { it.isNotBlank() }
+                    ?: (modules.ifEmpty { unitArray }).first().optString("id")
+                val unitMeta = topicMeta(unit)
+                chapters.put(JSONObject().put("track", activeTrack).put("unit", unit)
+                    .put("title", unitMeta.optString("title")).put("outline",
+                        unitMeta.optString("outline").ifBlank { unitMeta.optString("summary") }))
+            }
             var reportSubmitted = false
-            course.optJSONArray("reports")?.let { reports ->
+            val desktopReports = course.optJSONArray("reports")
+            desktopReports?.let { reports ->
                 for (i in 0 until reports.length()) {
                     if (reports.optJSONObject(i)?.optString("date") == today) {
                         reportSubmitted = true
@@ -6203,20 +6245,32 @@ class Comm(
                     }
                 }
             }
+            androidCourse.optJSONArray("reports")?.let { reports ->
+                for (i in 0 until reports.length()) {
+                    val report = reports.optJSONObject(i)
+                    if (report != null && report.optString("date") == today && report.optBoolean("submitted")) {
+                        reportSubmitted = true
+                        break
+                    }
+                }
+            }
+            var todaySessions = 0
+            course.optJSONArray("sessions")?.let { sessions ->
+                for (i in 0 until sessions.length()) if (sessions.optJSONObject(i)?.optString("date") == today) todaySessions++
+            }
+            androidCourse.optJSONArray("sessions")?.let { sessions ->
+                for (i in 0 until sessions.length()) if (sessions.optJSONObject(i)?.optString("date") == today) todaySessions++
+            }
             JSONObject()
                 .put("available", true)
                 .put("course", active)
                 .put("stage", stage)
                 .put("stage_title", stageMeta.optString("title"))
-                .put("stage_outline", stageMeta.optString("outline"))
+                .put("stage_outline", stageMeta.optString("outline").ifBlank { stageMeta.optString("summary") })
                 .put("chapters", chapters)
                 .put("today", today)
                 .put("today_report_submitted", reportSubmitted)
-                .put("today_sessions", course.optJSONArray("sessions")?.let { sessions ->
-                    var count = 0
-                    for (i in 0 until sessions.length()) if (sessions.optJSONObject(i)?.optString("date") == today) count++
-                    count
-                } ?: 0)
+                .put("today_sessions", todaySessions)
         }.getOrElse {
             log("TOOL query course FAIL ${it.javaClass.simpleName}")
             JSONObject().put("available", false).put("error", "unavailable")

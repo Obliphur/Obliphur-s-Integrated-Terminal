@@ -1,0 +1,2232 @@
+{
+  "courses": [
+    {
+      "id": "music",
+      "name": "音乐素养",
+      "short_label": "MUS",
+      "description": "乐理与练耳、演奏与视奏、MIDI 实时判卷与 Stage 0–4 渐进曲目训练。",
+      "category": "builtin",
+      "optional": false,
+      "default_enabled": true,
+      "supports_tracks": [
+        "theory",
+        "performance"
+      ],
+      "order": 10
+    },
+    {
+      "id": "literature",
+      "name": "文学素养",
+      "short_label": "LIT",
+      "description": "文本细读、原文证据锚点、四维 Rubric 评分与书单推进。",
+      "category": "builtin",
+      "optional": false,
+      "default_enabled": true,
+      "supports_tracks": [
+        "reading"
+      ],
+      "order": 20
+    },
+    {
+      "id": "english",
+      "name": "英语素养",
+      "short_label": "ENG",
+      "description": "摸底定级、听写与词汇精练、去翻译腔写作训练与表达库积累。",
+      "category": "builtin",
+      "optional": false,
+      "default_enabled": true,
+      "supports_tracks": [
+        "drill",
+        "writing"
+      ],
+      "order": 30
+    },
+    {
+      "id": "oep",
+      "name": "高考数学",
+      "short_label": "MTH",
+      "description": "M01–M18 知识与技巧索引、沉浸式精讲、双轴刷题与过程评估。",
+      "category": "optional",
+      "optional": true,
+      "default_enabled": false,
+      "supports_tracks": [],
+      "order": 40
+    },
+    {
+      "id": "physics",
+      "name": "高考物理",
+      "short_label": "PHY",
+      "description": "P01–P16 课标模块、必背二级结论与临界口诀清单、双轴练题、过程评估与统一授课教师。",
+      "category": "optional",
+      "optional": true,
+      "default_enabled": false,
+      "supports_tracks": [],
+      "order": 50
+    },
+    {
+      "id": "chinese",
+      "name": "高考语文",
+      "short_label": "CHN",
+      "description": "C01–C06 素养模块、课内文言文精读（左侧可点注释原文 + 右侧教师实时讨论）、双轴练题与过程评估。",
+      "category": "optional",
+      "optional": true,
+      "default_enabled": false,
+      "supports_tracks": [],
+      "order": 60
+    },
+    {
+      "id": "chemistry",
+      "name": "高考化学",
+      "short_label": "CHM",
+      "description": "H01–H12 课标模块、必背高频规律口诀、平衡与有机综合大题生成与过程阅卷。",
+      "category": "optional",
+      "optional": true,
+      "default_enabled": false,
+      "supports_tracks": [],
+      "order": 70
+    },
+    {
+      "id": "biology",
+      "name": "高考生物",
+      "short_label": "BIO",
+      "description": "B01–B08 课标模块、必背长句因果与概念边界、电泳/系谱/柱状/曲线结构化图表大题与因果链阅卷。",
+      "category": "optional",
+      "optional": true,
+      "default_enabled": false,
+      "supports_tracks": [],
+      "order": 80
+    },
+    {
+      "id": "gaokao_english",
+      "name": "高考英语",
+      "short_label": "GKE",
+      "description": "E01–E06 新高考六大题型（阅读七选五、完形、语法填空、应用文、读后续写、概要写作）、必背高级表达与五档评分阅卷。",
+      "category": "optional",
+      "optional": true,
+      "default_enabled": false,
+      "supports_tracks": [],
+      "order": 90
+    }
+  ],
+  "curricula": {
+    "music": {
+      "kind": "stages",
+      "stages": [
+        {
+          "stage": 0,
+          "title": "Stage 0 · 启蒙坐标",
+          "summary": "琴键坐标、高低音锚点、基础节拍与极简双手配合。"
+        },
+        {
+          "stage": 1,
+          "title": "Stage 1 · 双手与调性入门",
+          "summary": "C/G/F/D 大调与关系小调、分解/柱式伴奏、I–IV–V–I 进行。"
+        },
+        {
+          "stage": 2,
+          "title": "Stage 2 · 节奏拓展与和声意识",
+          "summary": "附点/切分/三连音、多升降号调性、三和弦转位与终止式听辨。"
+        },
+        {
+          "stage": 3,
+          "title": "Stage 3 · 复调、属七与乐句呼吸",
+          "summary": "二声部复调独立控制、属七和弦色彩、踏板与二/三段体曲式。"
+        },
+        {
+          "stage": 4,
+          "title": "Stage 4 · 进阶素养与风格演绎",
+          "summary": "复合和声与转调听辨、即兴配伴奏骨架、巴洛克/古典/浪漫三风格打磨。"
+        }
+      ],
+      "units": [
+        {
+          "id": "0.1",
+          "title": "琴键坐标与节拍感",
+          "summary": "黑键 2/3 分组定位 C 与 F、中央 C、全/二/四分音符，单手五指位 60 BPM 稳拍落键。",
+          "target_bpm": 60,
+          "skills": [
+            "keyboard_landmarks",
+            "basic_rhythm",
+            "five_finger_touch"
+          ],
+          "stage": 0
+        },
+        {
+          "id": "0.2",
+          "title": "高音谱号与八分音符",
+          "summary": "锚点记忆高音谱表 C4/G4/C5、4/4 与 3/4 拍号、八分音符，右手旋律视奏与连断奏区分。",
+          "target_bpm": 66,
+          "skills": [
+            "treble_reading",
+            "eighth_notes",
+            "legato_staccato"
+          ],
+          "stage": 0
+        },
+        {
+          "id": "0.3",
+          "title": "低音谱号、大谱表与升降号",
+          "summary": "低音谱号 F3/C4/C3 锚点、大谱表上下切换、全半音与升降号、左右手单手 C 大调音阶。",
+          "target_bpm": 66,
+          "skills": [
+            "bass_reading",
+            "accidentals",
+            "c_major_scale"
+          ],
+          "stage": 0
+        },
+        {
+          "id": "0.4",
+          "title": "初次双手配合与和弦入门",
+          "summary": "二到五度音程与大小三和弦、左手长音托底 + 右手旋律同时配合，Stage 0 入门双手乐段。",
+          "target_bpm": 72,
+          "skills": [
+            "intervals_triads",
+            "two_hand_coordination",
+            "grand_staff_sight"
+          ],
+          "stage": 0
+        },
+        {
+          "stage": 1,
+          "id": "1.1",
+          "title": "C/G 大调音阶与左手分解伴奏",
+          "summary": "G 大调（1 个升号 F#）识谱与按奏、左手阿尔贝蒂分解伴奏托底、纯四/纯五/大小三度听辨。",
+          "target_bpm": 70,
+          "skills": [
+            "g_major",
+            "alberti_bass",
+            "interval_ear_1"
+          ]
+        },
+        {
+          "stage": 1,
+          "id": "1.2",
+          "title": "F/D 大调与关系小调",
+          "summary": "F 大调（Bb）与 D 大调（F#/C#）、a 和声小调、大/小三和弦色彩辨识与 MIDI 按奏。",
+          "target_bpm": 72,
+          "skills": [
+            "f_d_major",
+            "minor_triads",
+            "chord_color_1"
+          ]
+        },
+        {
+          "stage": 1,
+          "id": "1.3",
+          "title": "柱式/半分解伴奏与 I–IV–V–I 进行",
+          "summary": "正三和弦 I–IV–V–I 骨架连接、终止式初步听辨与 8 小节小步舞曲风格乐段。",
+          "target_bpm": 74,
+          "skills": [
+            "primary_triads",
+            "chord_progression_1",
+            "minuet_phrasing"
+          ]
+        },
+        {
+          "stage": 1,
+          "id": "1.4",
+          "title": "Stage 1 综合视奏与乐句收放",
+          "summary": "8 小节双手不断拍视奏与 Stage 1 代表作打磨，冲刺 Stage 1 结业考核。",
+          "target_bpm": 76,
+          "skills": [
+            "s1_sight_reading",
+            "s1_repertoire"
+          ]
+        },
+        {
+          "stage": 2,
+          "id": "2.1",
+          "title": "附点、切分与三连音节奏",
+          "summary": "附点四分音符与切分节奏模打、三连音均匀分配、强律动双手练习曲。",
+          "target_bpm": 76,
+          "skills": [
+            "dotted_syncopation",
+            "triplets",
+            "rhythmic_etude"
+          ]
+        },
+        {
+          "stage": 2,
+          "id": "2.2",
+          "title": "多升降号调性（A / Bb / Eb 大调）",
+          "summary": "2–3 个升降号调性的快速读谱、临时升降号视奏与对应调性三和弦按奏。",
+          "target_bpm": 78,
+          "skills": [
+            "multi_accidentals",
+            "a_bb_eb_major",
+            "accidental_sight"
+          ]
+        },
+        {
+          "stage": 2,
+          "id": "2.3",
+          "title": "三和弦转位与终止式听辨",
+          "summary": "三和弦第一/第二转位（6 / 64 和弦）指法按奏，正格/半/变格终止式听辨。",
+          "target_bpm": 80,
+          "skills": [
+            "triad_inversions",
+            "cadence_ear",
+            "voice_leading"
+          ]
+        },
+        {
+          "stage": 2,
+          "id": "2.4",
+          "title": "左右手独立性与强弱对比",
+          "summary": "左手独立线条伴奏、双手强弱层次对比与 Stage 2 综合代表乐段。",
+          "target_bpm": 82,
+          "skills": [
+            "hand_independence",
+            "dynamics_contrast",
+            "s2_repertoire"
+          ]
+        },
+        {
+          "stage": 3,
+          "id": "3.1",
+          "title": "二声部复调独立控制",
+          "summary": "巴赫风格二声部模仿织体，双手各自独立呼吸与声部清晰度控制。",
+          "target_bpm": 82,
+          "skills": [
+            "two_voice_polyphony",
+            "imitation_sight"
+          ]
+        },
+        {
+          "stage": 3,
+          "id": "3.2",
+          "title": "属七和弦（V7）与和弦色彩听辨",
+          "summary": "四音属七和弦（G7/C7/D7）按奏、大小增减与属七四种和弦色彩盲听。",
+          "target_bpm": 84,
+          "skills": [
+            "dominant_seventh",
+            "seventh_chord_ear"
+          ]
+        },
+        {
+          "stage": 3,
+          "id": "3.3",
+          "title": "延音踏板概念与歌唱性乐句",
+          "summary": "宽音域琶音伴奏配右手歌唱性长线条、12 小节双手视奏与音色平衡。",
+          "target_bpm": 86,
+          "skills": [
+            "pedal_phrasing",
+            "cantabile_balance"
+          ]
+        },
+        {
+          "stage": 3,
+          "id": "3.4",
+          "title": "曲式分析（二段体/三段体）与 Stage 3 综合打磨",
+          "summary": "二段体/三段体（ABA）结构辨识与 Stage 3 完整代表乐段打磨。",
+          "target_bpm": 88,
+          "skills": [
+            "musical_form",
+            "s3_repertoire"
+          ]
+        },
+        {
+          "stage": 4,
+          "id": "4.1",
+          "title": "复合和声、二级/副属和弦与转调听辨",
+          "summary": "ii7–V7–I 爵士/古典进行、向上方属调或关系小调转调的听觉辨识。",
+          "target_bpm": 88,
+          "skills": [
+            "secondary_dominant",
+            "modulation_ear"
+          ]
+        },
+        {
+          "stage": 4,
+          "id": "4.2",
+          "title": "即兴配伴奏骨架与五音旋律听弹",
+          "summary": "I–vi–ii–V7–I 和声骨架即时配弹，以及 5 音调性旋律快速听弹。",
+          "target_bpm": 90,
+          "skills": [
+            "harmonization",
+            "five_note_ear"
+          ]
+        },
+        {
+          "stage": 4,
+          "id": "4.3",
+          "title": "巴洛克、古典、浪漫三风格对比打磨",
+          "summary": "按断连触键、工整织体与浪漫弹性呼吸区分三大时期风格处理。",
+          "target_bpm": 92,
+          "skills": [
+            "style_baroque_classical_romantic",
+            "articulation_mastery"
+          ]
+        },
+        {
+          "stage": 4,
+          "id": "4.4",
+          "title": "中高级综合视奏与 Stage 4 终极结业打磨",
+          "summary": "多升降号双手视奏与全阶段终极代表作，冲刺 Stage 4 结业考核。",
+          "target_bpm": 96,
+          "skills": [
+            "s4_sight_reading",
+            "s4_repertoire"
+          ]
+        }
+      ]
+    },
+    "literature": {
+      "kind": "stages",
+      "stages": [
+        {
+          "stage": 0,
+          "title": "Stage 0 · 自由入门与阅读肌肉",
+          "subtitle": "100% 题材自选 · 抓准原文、立据回答",
+          "freedom_policy": "100% 题材自选：从你最想读的纪实、非虚构或奇幻/小说任意起步。",
+          "goal": "建立「贴原文—摘关键句—抓脉络—写短评」的日常细读节奏，不把脑补当文本。",
+          "exam_id": "0.exam"
+        },
+        {
+          "stage": 1,
+          "title": "Stage 1 · 细读与证据锚定",
+          "subtitle": "100% 题材自选 · 区分事实与推断",
+          "freedom_policy": "100% 题材自选：延续你喜欢的书目，强化段落功能与伏笔/前提辨识。",
+          "goal": "能把每个判断落回具体原话与细节，识别文本里的隐藏信息与情感转折。",
+          "exam_id": "1.exam"
+        },
+        {
+          "stage": 2,
+          "title": "Stage 2 · 技法观察镜头",
+          "subtitle": "主线自选 + 观察镜头 · 看见作者怎么写",
+          "freedom_policy": "主线自选 + 技法镜头：仍读自己的主线书目，每单元挂一个叙事/论证观察镜。",
+          "goal": "跳出「讲了什么」，系统观察视角站位、结构节奏与意象修辞如何制造效果。",
+          "exam_id": "2.exam"
+        },
+        {
+          "stage": 3,
+          "title": "Stage 3 · 深挖思辨与跨体裁对照",
+          "subtitle": "主线深挖 + 跨体裁对照 · 反照真实感与盲区",
+          "freedom_policy": "主线深挖 + 跨体裁对照：在主线之外引入对照读法，用另一类体裁反照本类技法。",
+          "goal": "辨识不可靠叙述、论证盲区与反讽潜台词，完成批判性短评与首次跨体裁比较。",
+          "exam_id": "3.exam"
+        },
+        {
+          "stage": 4,
+          "title": "Stage 4 · 独立审美与互文策展",
+          "subtitle": "自主阅读品格 · 跨文本互文与书单构建",
+          "freedom_policy": "完全自主策展：围绕母题、时代语境与跨体裁对照形成稳定独立的文学判断。",
+          "goal": "独立完成深度跨体裁比较与长篇书评，并能根据自身阅读光谱策划延伸书单。",
+          "exam_id": "4.exam"
+        }
+      ],
+      "units": [
+        {
+          "id": "0.1",
+          "stage": 0,
+          "title": "完整节选与核心脉络",
+          "lens": "文本抓准",
+          "objective": "用自己的话忠实概括这段节选写了什么，不漏主干、不自行脑补。",
+          "skills": [
+            "lit.comprehension",
+            "lit.summary"
+          ],
+          "min_review_chars": 80,
+          "review_prompt": "用 80–150 字写下你对这一段的第一感受，并说明这段在整本书或当前章节里推进了什么。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这一段的核心事件或核心意思是什么？请用 2–3 句话忠实概括。",
+                "hint": "只写原文明确呈现的内容。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "哪一处细节或原句最能代表这一段的重心？为什么？",
+                "hint": "请结合你摘录的原句作答。",
+                "dim": "evidence"
+              }
+            ],
+            "documentary": [
+              {
+                "id": "q1",
+                "prompt": "这段纪实描写里出现了哪些具体的人物、时间或地点事实？",
+                "hint": "分清作者亲见/转述的事实脉络。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "作者保留了哪个看似不起眼却最真实的生活细节？",
+                "hint": "尽量指明原文里的动作、物件或原话。",
+                "dim": "evidence"
+              }
+            ],
+            "nonfiction": [
+              {
+                "id": "q1",
+                "prompt": "这一段作者最想确立的核心判断或问题是什么？",
+                "hint": "先找主题句，再用自己的话转述。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "作者用什么例子、数据或现象来支撑这个判断？",
+                "hint": "指出原文中的具体论据。",
+                "dim": "evidence"
+              }
+            ],
+            "fantasy": [
+              {
+                "id": "q1",
+                "prompt": "这一段推进了什么剧情，或交代了哪条世界观/设定规则？",
+                "hint": "注意奇幻设定里的限制条件或代价。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "哪个描写细节最能让你感受到这个异世界/情境的质感？",
+                "hint": "结合摘录原句说明。",
+                "dim": "evidence"
+              }
+            ]
+          }
+        },
+        {
+          "id": "0.2",
+          "stage": 0,
+          "title": "关键句摘录与立据",
+          "lens": "原文立据",
+          "objective": "学会把每个阅读判断钉回原文的具体字句，拒绝空泛赞叹。",
+          "skills": [
+            "lit.evidence",
+            "lit.quoting"
+          ],
+          "min_review_chars": 80,
+          "review_prompt": "挑出你最想记住的一句原话，写一段 80 字以上的小札记，说明它为什么打动你或启发了你。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "你给出的核心判断，在原文中具体对应哪几句话？请点明依据。",
+                "hint": "避免只说「感觉很厉害」，写清句子落点。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "如果把你摘录的关键句删掉，这段文字会损失什么信息或氛围？",
+                "hint": "对比删前与删后的差别。",
+                "dim": "craft"
+              }
+            ],
+            "nonfiction": [
+              {
+                "id": "q1",
+                "prompt": "这一段里最关键的因果句或转折句是哪一句？它连接了哪两个概念？",
+                "hint": "引用原句中的关联词。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "作者在下结论时，语气是斩钉截铁还是留有余地？从哪些词能看出来？",
+                "hint": "留意「往往」「可能」「几乎」等限定词。",
+                "dim": "craft"
+              }
+            ]
+          }
+        },
+        {
+          "id": "0.3",
+          "stage": 0,
+          "title": "人物或论点关系梳理",
+          "lens": "关系与张力",
+          "objective": "理清人物之间的利益/情感张力，或论点之间的支持/对立关系。",
+          "skills": [
+            "lit.comprehension",
+            "lit.structure"
+          ],
+          "min_review_chars": 80,
+          "review_prompt": "站在其中一方（或反方观点）的角度，写 80 字以上的换位思考。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段文本里最主要的两股力量（人物冲突、或正反观点）分别是什么？",
+                "hint": "说清各自想要什么或主张什么。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "原文通过什么动作、对话或反例把这种张力写出来的？",
+                "hint": "用具体原句做支撑。",
+                "dim": "evidence"
+              }
+            ],
+            "fantasy": [
+              {
+                "id": "q1",
+                "prompt": "这一段里角色的目标和眼前的阻碍（规则、敌人或内心犹豫）是什么？",
+                "hint": "点出冲突的核心。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "角色做出的选择，暴露了他/她怎样的性格底色？",
+                "hint": "结合原文细节说明。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "0.4",
+          "stage": 0,
+          "title": "首篇微短评输出",
+          "lens": "综合起步",
+          "objective": "把前面练过的概括、引证和个人判断合成为一篇完整的入门微短评。",
+          "skills": [
+            "lit.reflection",
+            "lit.writing"
+          ],
+          "min_review_chars": 100,
+          "review_prompt": "写一篇 100 字以上的完整微短评：包含「这段讲了什么 + 一处原文引证 + 你自己的一个判断或疑问」。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这一段里最值得被保留或追问的一个点是什么？",
+                "hint": "选一个具体切口，不要贪多。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "你的判断分别由原文的哪一处细节支撑？",
+                "hint": "至少落回一处原文词句。",
+                "dim": "evidence"
+              }
+            ]
+          }
+        },
+        {
+          "id": "1.1",
+          "stage": 1,
+          "title": "事实与推断边界",
+          "lens": "事实核验",
+          "objective": "严格区分「原文明确写出的事实」与「读者顺着读出的合理推断」。",
+          "skills": [
+            "lit.comprehension",
+            "lit.evidence"
+          ],
+          "min_review_chars": 110,
+          "review_prompt": "写一段 110 字以上的读后辨析：指出你在这段里最容易「过度脑补」的地方，以及原文实际边界在哪里。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "哪些信息是原文白纸黑字写明的？哪些是你结合语境推断出来的？",
+                "hint": "请分成两小点写清。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "支持你那条推断的原文线索是什么？有没有另一种解释的可能？",
+                "hint": "给出原文证据并尝试反问。",
+                "dim": "reflection"
+              }
+            ],
+            "documentary": [
+              {
+                "id": "q1",
+                "prompt": "在这段纪实记录中，哪些是受访者口述/客观记录，哪些带有作者的整理与倾向？",
+                "hint": "留意引语与旁白的切换。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "作者是否对未亲眼所见的部分做出了保留？原话怎么处理的？",
+                "hint": "锚定具体表述。",
+                "dim": "evidence"
+              }
+            ],
+            "nonfiction": [
+              {
+                "id": "q1",
+                "prompt": "作者在这里陈述了什么可核验事实，又由此跨出了哪一步推论？",
+                "hint": "区分「是什么」和「这意味着什么」。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "从事实到推论之间，有没有默认成立但没明说的前提？",
+                "hint": "尝试找出一处隐含前提。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "1.2",
+          "stage": 1,
+          "title": "细节伏笔与隐含信息",
+          "lens": "微细节追踪",
+          "objective": "捕捉表面平淡却承担着伏笔、性格暗示或反证作用的细节。",
+          "skills": [
+            "lit.evidence",
+            "lit.craft"
+          ],
+          "min_review_chars": 110,
+          "review_prompt": "挑出这段里最「意在言外」的一处细节，写 110 字以上分析它背后藏着什么。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "原文哪一个看似顺手一笔的细节，其实暗示了后面的变化或人物心理？",
+                "hint": "精确指出该细节所在位置。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "如果作者直接把这层意思说破，效果会有什么不同？",
+                "hint": "体会克制与暗示的差别。",
+                "dim": "craft"
+              }
+            ],
+            "fantasy": [
+              {
+                "id": "q1",
+                "prompt": "这一段里有没有埋下尚未完全解释的设定、器物或对话伏笔？",
+                "hint": "摘出相关细节。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "作者通过什么方式让读者感到「这里以后会出事」？",
+                "hint": "分析信息释放的节奏。",
+                "dim": "craft"
+              }
+            ]
+          }
+        },
+        {
+          "id": "1.3",
+          "stage": 1,
+          "title": "段落功能与情绪转折",
+          "lens": "段落结构",
+          "objective": "看清不同段落在整段节选里分别负责铺垫、加速、转折还是收束。",
+          "skills": [
+            "lit.craft",
+            "lit.structure"
+          ],
+          "min_review_chars": 110,
+          "review_prompt": "描述这一段阅读时你的情绪或认知节奏曲线（例如从平静到紧绷，或从疑惑到豁然），不少于 110 字。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段节选的气氛或重心是在哪一句话附近发生转折的？",
+                "hint": "找出转折点原句。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "转折前后，作者的句式长短或描写密度有什么变化？",
+                "hint": "对比前后的写法。",
+                "dim": "craft"
+              }
+            ]
+          }
+        },
+        {
+          "id": "1.4",
+          "stage": 1,
+          "title": "带引证的 200 字评述",
+          "lens": "Stage 1 综合",
+          "objective": "写出既有准确复述、又有至少两处原文锚定引证的紧凑短评。",
+          "skills": [
+            "lit.evidence",
+            "lit.reflection"
+          ],
+          "min_review_chars": 140,
+          "review_prompt": "写一段 140–240 字的紧凑短评，至少自然嵌入两处原文词句作为依据，并亮出你自己的明确观点。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "你本篇短评打算围绕哪个核心命题展开？",
+                "hint": "一句话先立住靶心。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "你准备嵌入哪两处原文词句来撑住这个观点？",
+                "hint": "写清引句与论点的对应关系。",
+                "dim": "evidence"
+              }
+            ]
+          }
+        },
+        {
+          "id": "2.1",
+          "stage": 2,
+          "title": "叙事视角与作者站位",
+          "lens": "视角镜头",
+          "objective": "识别这段是谁在看、站在多远看，以及这个视角刻意屏蔽了什么。",
+          "skills": [
+            "lit.craft",
+            "lit.perspective"
+          ],
+          "min_review_chars": 120,
+          "review_prompt": "如果把这段改用另一个人物（或完全冷静的第三方/反对者）的视角来写，会多出什么、又丢掉什么？写 120 字以上分析。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段文字采用了什么视角或论述站位（第一人称贴近、第三人称限知、全知旁白，还是学者/记者立场）？",
+                "hint": "从人称和心理描写权限判断。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "这个视角让你看见了什么，又刻意让你看不见什么？",
+                "hint": "结合原文盲区作答。",
+                "dim": "reflection"
+              }
+            ],
+            "documentary": [
+              {
+                "id": "q1",
+                "prompt": "记者/作者在这段里离现场有多近？是隐身旁观，还是亲自入镜？",
+                "hint": "找出现场感的文字线索。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "这种叙述距离给受访者带来了尊重、压迫感还是别的什么效果？",
+                "hint": "结合原句分析。",
+                "dim": "reflection"
+              }
+            ],
+            "nonfiction": [
+              {
+                "id": "q1",
+                "prompt": "作者在这段里站的是哪一方或哪种学科视角？他如何对待潜在的反对声音？",
+                "hint": "看作者是否先替反方说话。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "如果换一个利益相关方来看这段材料，结论会怎样动摇？",
+                "hint": "提出一个合理反问。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "2.2",
+          "stage": 2,
+          "title": "结构节奏与推进策略",
+          "lens": "节奏镜头",
+          "objective": "分析作者如何控制信息密度、快慢切换与悬念延迟。",
+          "skills": [
+            "lit.craft",
+            "lit.structure"
+          ],
+          "min_review_chars": 120,
+          "review_prompt": "拆解这一段的时间/逻辑推进方式（顺叙、插叙、并置、层层递进还是先果后因），写 120 字以上评价它为什么有效或略显拖沓。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段文字哪里写得极快（概括带过），哪里突然放慢（一帧一帧细写）？",
+                "hint": "找出快慢反差最明显的两处。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "作者为什么把篇幅花在放慢的那一处？它承担了什么功能？",
+                "hint": "结合上下文推进作答。",
+                "dim": "comprehension"
+              }
+            ]
+          }
+        },
+        {
+          "id": "2.3",
+          "stage": 2,
+          "title": "意象母题与修辞张力",
+          "lens": "意象与语言",
+          "objective": "辨识反复出现的意象、隐喻或概念词，看语言质地如何放大主题。",
+          "skills": [
+            "lit.craft",
+            "lit.style"
+          ],
+          "min_review_chars": 120,
+          "review_prompt": "抓住这段里最核心的一个意象、比喻或关键词，写 120 字以上分析它如何把抽象的道理/情绪具象化。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这一段里有没有反复出现、或格外刺眼的物象、色彩、声音或核心术语？",
+                "hint": "摘出具体词句。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "这个意象/修辞除了字面意思，还额外携带了什么情绪或暗示？",
+                "hint": "分析字面之外的张力。",
+                "dim": "craft"
+              }
+            ]
+          }
+        },
+        {
+          "id": "2.4",
+          "stage": 2,
+          "title": "技法专题拆解短评",
+          "lens": "Stage 2 综合",
+          "objective": "不谈喜不喜欢，只用「视角—节奏—语言」三把尺子写一篇纯技法拆解。",
+          "skills": [
+            "lit.craft",
+            "lit.reflection"
+          ],
+          "min_review_chars": 150,
+          "review_prompt": "写一篇 150 字以上的技法拆解短评：明确指出作者用了哪 1–2 个具体写法，以及这些写法是否真的服务好了他想表达的内容。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "你决定重点解剖这段的哪一个写作/论证技法？",
+                "hint": "从视角、结构或语言里选一个。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "这个技法在原文哪一句体现得最明显？如果换一种写法会怎样？",
+                "hint": "有对比才有说服力。",
+                "dim": "evidence"
+              }
+            ]
+          }
+        },
+        {
+          "id": "3.1",
+          "stage": 3,
+          "title": "不可靠叙述与论证盲区",
+          "lens": "批判性怀疑",
+          "objective": "不再全盘接受叙述者或作者的引导，主动排查偏见、省略与逻辑滑坡。",
+          "skills": [
+            "lit.reflection",
+            "lit.critical"
+          ],
+          "min_review_chars": 150,
+          "review_prompt": "写一篇 150 字以上的「逆向阅读笔记」：找出文本中一处可疑、偏颇或刻意回避的空白，并说明你的怀疑依据。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "叙述者/作者最想让你相信什么？他在哪一处最用力地说服你？",
+                "hint": "找出说服力最集中的句子。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "这段话里有没有自相矛盾、以偏概全、或叙述者自身局限导致的盲区？",
+                "hint": "用原文内部的裂隙做证据。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "3.2",
+          "stage": 3,
+          "title": "留白、反讽与潜台词",
+          "lens": "弦外之音",
+          "objective": "读懂正文「没写出来」的部分，辨识反讽、冷幽默与克制背后的重锤。",
+          "skills": [
+            "lit.craft",
+            "lit.reflection"
+          ],
+          "min_review_chars": 150,
+          "review_prompt": "分析这一段最精彩的一处「没说出口的话」（留白或反讽），写 150 字以上说明读者是怎么补全它的。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "原文哪句话表面平静或客气，实际藏着反讽、悲凉或尖锐批评？",
+                "hint": "引用原句并指出反差。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "这种反差是由语境、语气词还是前后事实错位制造出来的？",
+                "hint": "拆解反讽机制。",
+                "dim": "craft"
+              }
+            ]
+          }
+        },
+        {
+          "id": "3.3",
+          "stage": 3,
+          "title": "跨体裁对照初探",
+          "lens": "跨体裁对照",
+          "objective": "把当前体裁的文本与另一种体裁放在一起对照（如奇幻对照纪实、非虚构对照小说），看各自如何制造「真实感」。",
+          "skills": [
+            "lit.contrast",
+            "lit.reflection"
+          ],
+          "min_review_chars": 160,
+          "review_prompt": "结合你读过的另一类体裁（比如平时读奇幻就对照纪实，读非虚构就对照小说），写 160 字以上对比：两者在「让读者信服」这件事上分别靠什么？",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "如果把今天这段材料放进另一种完全不同的体裁里重写，最先需要改变的是什么？",
+                "hint": "例如从报告改为小说，或从奇幻改为编年史。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "你所选的当前体裁，在表现同一主题时有哪些独特优势与天然短板？",
+                "hint": "立足原文做跨界对比。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "3.4",
+          "stage": 3,
+          "title": "批判性短评写作",
+          "lens": "Stage 3 综合",
+          "objective": "写出一篇既能共情理解作者意图、又能冷静指出局限的平衡短评。",
+          "skills": [
+            "lit.critical",
+            "lit.writing"
+          ],
+          "min_review_chars": 180,
+          "review_prompt": "写一篇 180 字以上的批判性短评：先公允概括作者做到最好的一点，再有理有据地提出一处保留意见或延伸追问。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段文本最值得肯定的核心成就在哪里？（需有原文锚点）",
+                "hint": "先立公允基准。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "你对它最核心的保留意见、质疑或未竟之问是什么？",
+                "hint": "避免情绪化否定，写清逻辑。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "4.1",
+          "stage": 4,
+          "title": "跨文本互文与母题演变",
+          "lens": "互文网络",
+          "objective": "把眼前文本放进更大的文学/思想谱系里，看见同类母题在不同作品里的回响与变奏。",
+          "skills": [
+            "lit.intertext",
+            "lit.reflection"
+          ],
+          "min_review_chars": 180,
+          "review_prompt": "将这段文本与你读过的另一部作品（可跨体裁）建立互文联系，写 180 字以上比较它们对同一母题的不同回答。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段节选触及了哪个反复出现在文学史/思想史中的核心母题或命题？",
+                "hint": "提炼母题名称与表现。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "与你记忆中的另一部相关作品相比，本书在这个母题上做了什么新推进或反写？",
+                "hint": "指明异同与各自得失。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "4.2",
+          "stage": 4,
+          "title": "时代语境与作者局限",
+          "lens": "语境透视",
+          "objective": "理解文本背后的时代条件与作者位置，既不苛求古人，也不盲从光环。",
+          "skills": [
+            "lit.context",
+            "lit.critical"
+          ],
+          "min_review_chars": 180,
+          "review_prompt": "分析作者所处的时代、阶层或知识视野如何塑造了这段文字（180 字以上），指出其历史洞见与不可避免的局限。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "这段文本里哪些用词、假设或情绪明显带着特定时代或作者身份的烙印？",
+                "hint": "回到原文找印记。",
+                "dim": "evidence"
+              },
+              {
+                "id": "q2",
+                "prompt": "放到今天重读，哪些部分依然锋利有效，哪些部分已经需要被修正或补充？",
+                "hint": "做跨时代的审视。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "4.3",
+          "stage": 4,
+          "title": "深度跨体裁比较研究",
+          "lens": "跨界深研",
+          "objective": "对主线体裁与对照体裁做结构、修辞与伦理层面的深度比较。",
+          "skills": [
+            "lit.contrast",
+            "lit.craft"
+          ],
+          "min_review_chars": 200,
+          "review_prompt": "写一篇 200 字以上的跨体裁比较微论文：比较本节选所属体裁与另一种体裁在「处理痛苦/冲突/复杂性」上的方法论差异。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "在这段材料里，作者选择了哪种体裁惯例来处理复杂或沉重的事物？",
+                "hint": "看作者是直面、隐喻还是抽离。",
+                "dim": "craft"
+              },
+              {
+                "id": "q2",
+                "prompt": "如果交给你选的对照体裁来处理同一个题材，结果在伦理分寸和阅读冲击上会有什么不同？",
+                "hint": "展开深层对照。",
+                "dim": "reflection"
+              }
+            ]
+          }
+        },
+        {
+          "id": "4.4",
+          "stage": 4,
+          "title": "综合书评与书单策展",
+          "lens": "Stage 4 毕业",
+          "objective": "产出结构完整的综合评述，并能为自己或他人设计下一步延伸阅读路径。",
+          "skills": [
+            "lit.writing",
+            "lit.curation"
+          ],
+          "min_review_chars": 220,
+          "review_prompt": "以这段为切口，写一篇 220 字以上的综合短评，并在末尾给出一句「适合谁在什么状态下读、读完后建议接哪类书」的策展建议。",
+          "genre_questions": {
+            "default": [
+              {
+                "id": "q1",
+                "prompt": "如果只用一句话向还没读过这本书的人精准定位它的不可替代性，你会怎么说？",
+                "hint": "拒绝宣传语腔，说出真实质地。",
+                "dim": "comprehension"
+              },
+              {
+                "id": "q2",
+                "prompt": "支撑你这个定位的最硬两处文本依据是什么？",
+                "hint": "回到具体段落与技法。",
+                "dim": "evidence"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "english": {
+      "kind": "stages",
+      "stages": [
+        {
+          "stage": 0,
+          "cefr": "A2 → B1",
+          "title": "Stage 0 · 句型骨架与核心搭配",
+          "subtitle": "CEFR A2 → B1 · 高频动宾搭配与日常短句",
+          "goal": "打牢主谓宾基本骨架，摆脱逐字翻译动词的习惯，能听写并写出清楚准确的日常英文短段。",
+          "min_words": 35,
+          "exam_id": "0.exam"
+        },
+        {
+          "stage": 1,
+          "cefr": "B1 → B2",
+          "title": "Stage 1 · 流畅转述与去中式腔",
+          "subtitle": "CEFR B1 → B2 · 修正 Chinglish 与复合句衔接",
+          "goal": "系统清理常见中式英语（如 there have / very like / big rain），能自然衔接原因、让步与转述。",
+          "min_words": 55,
+          "exam_id": "1.exam"
+        },
+        {
+          "stage": 2,
+          "cefr": "B2",
+          "title": "Stage 2 · 语域切换与地道表达",
+          "subtitle": "CEFR B2 · 职场 / 日常 / 评论语气自如切换",
+          "goal": "掌握正式与非正式语域边界，熟练运用高频短语动词与地道委婉表达，完成真实沟通回复。",
+          "min_words": 80,
+          "exam_id": "2.exam"
+        },
+        {
+          "stage": 3,
+          "cefr": "B2+ → C1",
+          "title": "Stage 3 · 精准思辨与细微词义",
+          "subtitle": "CEFR B2+ → C1 · 近义词辨析与信息压缩",
+          "goal": "精准区分态度词与程度词（如 claim / assert / imply），能凝练概括长材料并写出有层次的观点论证。",
+          "min_words": 110,
+          "exam_id": "3.exam"
+        },
+        {
+          "stage": 4,
+          "cefr": "C1 → C2",
+          "title": "Stage 4 · 母语质感与风格改写",
+          "subtitle": "CEFR C1 → C2 · 修辞节奏、文体模仿与高阶润色",
+          "goal": "驾驭新闻特稿、学术摘要与叙事评论等不同文体，在句式节奏、留白与词锋上接近母语专业写作者。",
+          "min_words": 140,
+          "exam_id": "4.exam"
+        }
+      ],
+      "units": [
+        {
+          "id": "0.1",
+          "stage": 0,
+          "title": "0.1 高频动宾与介词搭配",
+          "focus": "区分 make / do / take / have 的地道分工与基础时间地点介词。",
+          "drill_focus": "高频动词搭配 + 短句听写",
+          "writing_focus": "日常计划与周末安排",
+          "min_words": 35
+        },
+        {
+          "id": "0.2",
+          "stage": 0,
+          "title": "0.2 时态一致与主谓骨架",
+          "focus": "区分一般现在、过去与现在完成时，避免句子缺主语或双谓语。",
+          "drill_focus": "时态一致 + 冠词基础",
+          "writing_focus": "简短事件经过叙述",
+          "min_words": 35
+        },
+        {
+          "id": "0.3",
+          "stage": 0,
+          "title": "0.3 日常请求与礼貌回应",
+          "focus": "用 Could you / Would you mind / I'd appreciate 替代生硬祈使句。",
+          "drill_focus": "礼貌请求句型 + 听写",
+          "writing_focus": "向同事或朋友发出请求",
+          "min_words": 40
+        },
+        {
+          "id": "0.4",
+          "stage": 0,
+          "title": "0.4 因果与转折基础连接",
+          "focus": "避免 because 与 so 连用，用 naturally / however 理顺两句话关系。",
+          "drill_focus": "基础连词与句子合并",
+          "writing_focus": "说明原因的小短文",
+          "min_words": 40
+        },
+        {
+          "id": "1.1",
+          "stage": 1,
+          "title": "1.1 清理高频中式表达",
+          "focus": "告别 very like / open the light / big rain / learn knowledge 等直译陷阱。",
+          "drill_focus": "Chinglish 纠偏 + 听写",
+          "writing_focus": "用自然英文分享学习体会",
+          "min_words": 55
+        },
+        {
+          "id": "1.2",
+          "stage": 1,
+          "title": "1.2 存在句与形式主语",
+          "focus": "用 there is/are 与 It takes / It is worth 取代 there have 的直译。",
+          "drill_focus": "存在句与 It 句型",
+          "writing_focus": "介绍一个地方或习惯",
+          "min_words": 55
+        },
+        {
+          "id": "1.3",
+          "stage": 1,
+          "title": "1.3 段落内转述与同义替换",
+          "focus": "不照抄原句词汇，用动词化或换视角的方式自然复述观点。",
+          "drill_focus": "同义转述 + 连读听写",
+          "writing_focus": "复述并回应一条建议",
+          "min_words": 60
+        },
+        {
+          "id": "1.4",
+          "stage": 1,
+          "title": "1.4 让步与条件句的流畅衔接",
+          "focus": "区分 although / despite / unless，写出不啰嗦的条件与让步。",
+          "drill_focus": "让步与条件结构",
+          "writing_focus": "权衡利弊做决定",
+          "min_words": 60
+        },
+        {
+          "id": "2.1",
+          "stage": 2,
+          "title": "2.1 语域边界：朋友 vs 职场",
+          "focus": "辨别口语随性表达与得体职场书面语的界线，避免一封邮件半文半白。",
+          "drill_focus": "语域识别 + 邮件改写",
+          "writing_focus": "职场改期或委婉拒绝",
+          "min_words": 80
+        },
+        {
+          "id": "2.2",
+          "stage": 2,
+          "title": "2.2 高频短语动词实战",
+          "focus": "自然运用 put off / bring up / follow up / figure out 替代单调大词。",
+          "drill_focus": "短语动词辨析 + 听写",
+          "writing_focus": "项目跟进与问题排查",
+          "min_words": 80
+        },
+        {
+          "id": "2.3",
+          "stage": 2,
+          "title": "2.3 委婉反对与建设性反馈",
+          "focus": "用 I see your point, though... / One concern is... 表达不同意见。",
+          "drill_focus": "礼貌异议与缓和语",
+          "writing_focus": "对方案提出保留意见",
+          "min_words": 85
+        },
+        {
+          "id": "2.4",
+          "stage": 2,
+          "title": "2.4 非限定从句与信息聚焦",
+          "focus": "用分词短语和定语从句把零碎短句整合成主次分明的一段话。",
+          "drill_focus": "从句整合 + 长句听写",
+          "writing_focus": "写一段简明书评或影评",
+          "min_words": 85
+        },
+        {
+          "id": "3.1",
+          "stage": 3,
+          "title": "3.1 动词精确度与态度梯度",
+          "focus": "区分 suggest / argue / contend / allege / imply 的立场强弱。",
+          "drill_focus": "近义动词梯度 + 听写",
+          "writing_focus": "客观评述争议观点",
+          "min_words": 110
+        },
+        {
+          "id": "3.2",
+          "stage": 3,
+          "title": "3.2 长难句剥离与信息压缩",
+          "focus": "快速抓出长句主干并去掉修饰泡沫，用一半篇幅保留全部核心信息。",
+          "drill_focus": "主干提炼 + 凝练改写",
+          "writing_focus": "外刊短评核心摘要",
+          "min_words": 110
+        },
+        {
+          "id": "3.3",
+          "stage": 3,
+          "title": "3.3 抽象名词与客观化表达",
+          "focus": "在评论与分析中适度使用名物化与被动视角，避免通篇 I think。",
+          "drill_focus": "客观视角转换 + 听写",
+          "writing_focus": "分析社会或技术现象",
+          "min_words": 115
+        },
+        {
+          "id": "3.4",
+          "stage": 3,
+          "title": "3.4 反驳谬误与立论推进",
+          "focus": "拆解偷换概念或以偏概全，用递进和限定词构建严密反驳。",
+          "drill_focus": "逻辑连接与限定表达",
+          "writing_focus": "针对观点的严谨反驳",
+          "min_words": 115
+        },
+        {
+          "id": "4.1",
+          "stage": 4,
+          "title": "4.1 句式节奏与长短交错",
+          "focus": "控制段落呼吸感：长句铺陈细节，短句定音收束。",
+          "drill_focus": "节奏与倒装强调 + 听写",
+          "writing_focus": "特稿式场景开篇",
+          "min_words": 140
+        },
+        {
+          "id": "4.2",
+          "stage": 4,
+          "title": "4.2 隐喻克制与画面动词",
+          "focus": "用精准动词（anchor, erode, distill, unravel）代替堆砌形容词。",
+          "drill_focus": "动词张力与意象选择",
+          "writing_focus": "文化或艺术随笔段落",
+          "min_words": 140
+        },
+        {
+          "id": "4.3",
+          "stage": 4,
+          "title": "4.3 文体仿写：社论 vs 学术",
+          "focus": "精准切换观点社论的锋芒与学术摘要的克制。",
+          "drill_focus": "文体微调 + 学术听写",
+          "writing_focus": "同主题双文体改写",
+          "min_words": 145
+        },
+        {
+          "id": "4.4",
+          "stage": 4,
+          "title": "4.4 删繁就简与终稿润色",
+          "focus": "识别冗余副词与空洞套话，把一段平庸英文打磨得干净利落。",
+          "drill_focus": "高阶精简与语感微瑕",
+          "writing_focus": "深度长评与自我润色",
+          "min_words": 150
+        }
+      ]
+    },
+    "oep": {
+      "kind": "modules",
+      "modules": [
+        {
+          "id": "M01",
+          "title": "集合与常用逻辑用语",
+          "outline": "集合运算、充分必要条件、量词与命题否定",
+          "prerequisites": [],
+          "teaching_focus": "空集陷阱与端点开闭核验、充要条件与集合包含互译、含参命题否定的量词边界",
+          "must_memorize": []
+        },
+        {
+          "id": "M02",
+          "title": "不等式",
+          "outline": "基本不等式、不等关系与求解",
+          "prerequisites": [
+            "M01"
+          ],
+          "teaching_focus": "基本不等式一正二定三相等核验、1的代换与齐次化、含参二次不等式按开口/判别式/根大小分层讨论",
+          "must_memorize": []
+        },
+        {
+          "id": "M03",
+          "title": "函数",
+          "outline": "函数性质、幂函数、指数函数、对数函数与零点",
+          "prerequisites": [
+            "M01",
+            "M02"
+          ],
+          "teaching_focus": "定义域优先原则、抽象函数对称性与周期性转化（如 f(x)+f(x-a)=0）、数形结合处理零点与比大小",
+          "must_memorize": []
+        },
+        {
+          "id": "M04",
+          "title": "三角函数",
+          "outline": "恒等变换、图象、周期与最值",
+          "prerequisites": [
+            "M03"
+          ],
+          "teaching_focus": "齐次式与辅助角转化、整体换元求单调区间与对称中心、已知值域/零点反求 ω 的边界约束",
+          "must_memorize": []
+        },
+        {
+          "id": "M05",
+          "title": "平面向量",
+          "outline": "向量运算、坐标及数量积",
+          "prerequisites": [],
+          "teaching_focus": "基底法/坐标法/极化恒等式三路择优、投影的几何意义、三点共线系数和为1",
+          "must_memorize": []
+        },
+        {
+          "id": "M06",
+          "title": "解三角形",
+          "outline": "正弦定理、余弦定理、面积与最值",
+          "prerequisites": [
+            "M04"
+          ],
+          "teaching_focus": "边角互化方向判断、三角形内角范围限制（尤其锐角/钝角三角形隐藏约束）、余弦定理配均值不等式求最值",
+          "must_memorize": []
+        },
+        {
+          "id": "M07",
+          "title": "复数",
+          "outline": "复数运算及几何意义",
+          "prerequisites": [],
+          "teaching_focus": "实部虚部分离、共轭复数与模的几何意义（圆与垂直平分线）、避免把复数大小当实数比较",
+          "must_memorize": []
+        },
+        {
+          "id": "M08",
+          "title": "数列",
+          "outline": "等差、等比、递推和求和",
+          "prerequisites": [
+            "M03"
+          ],
+          "teaching_focus": "Sn 与 an 转化必验 n=1、递推构造等比/等差数列、裂项相消与错位相减、数列与不等式放缩交汇",
+          "must_memorize": []
+        },
+        {
+          "id": "M09",
+          "title": "导数及其应用",
+          "outline": "导数定义与切线、求导、单调、极值、零点与恒成立",
+          "prerequisites": [
+            "M02",
+            "M03"
+          ],
+          "teaching_focus": "先查定义域与端点极限、切线区分“在点”与“过点”、参变分离注意除数符号、隐零点/同构/必要性探路与放缩",
+          "must_memorize": []
+        },
+        {
+          "id": "M10",
+          "title": "立体几何",
+          "outline": "位置关系、几何体、表面积及体积",
+          "prerequisites": [],
+          "teaching_focus": "线面/面面平行垂直判定定理的完整条件、等体积法求点面距、外接球球心定位（补形与截面圆）",
+          "must_memorize": []
+        },
+        {
+          "id": "M11",
+          "title": "空间向量",
+          "outline": "空间向量、角度、距离与证明",
+          "prerequisites": [
+            "M05",
+            "M10"
+          ],
+          "teaching_focus": "先证明垂直再建系、法向量计算复核、线面角正弦与二面角余弦的符号判定（结合图形判锐钝）",
+          "must_memorize": []
+        },
+        {
+          "id": "M12",
+          "title": "直线与圆",
+          "outline": "直线、圆的方程及位置关系",
+          "prerequisites": [
+            "M05"
+          ],
+          "teaching_focus": "设直线方程必讨论斜率不存在、几何法（点到直线距离 d 与半径 r）优先于硬联立、切点弦与阿波罗尼斯圆",
+          "must_memorize": []
+        },
+        {
+          "id": "M13",
+          "title": "圆锥曲线",
+          "outline": "椭圆、双曲线、抛物线与综合问题",
+          "prerequisites": [
+            "M12"
+          ],
+          "teaching_focus": "多想少算：优先用定义与平面几何特征降维、反设直线 x=my+t 避开斜率不存在、设而不求与韦达定理非对称化简、判别式 Δ>0 必验",
+          "must_memorize": []
+        },
+        {
+          "id": "M14",
+          "title": "计数原理",
+          "outline": "分类、分步、排列组合及二项式定理",
+          "prerequisites": [],
+          "teaching_focus": "分类不重不漏（特殊元素/位置优先、捆绑与插空、正难则反）、二项展开通项公式与赋值法",
+          "must_memorize": []
+        },
+        {
+          "id": "M15",
+          "title": "概率",
+          "outline": "条件概率、随机变量及分布",
+          "prerequisites": [
+            "M14"
+          ],
+          "teaching_focus": "长文本情境建模、全概率公式与贝叶斯公式、马尔科夫链/概率递推转化为数列求解、分布列概率和为1检验",
+          "must_memorize": []
+        },
+        {
+          "id": "M16",
+          "title": "统计",
+          "outline": "抽样、回归和独立性检验",
+          "prerequisites": [
+            "M15"
+          ],
+          "teaching_focus": "频率分布直方图面积即频率、百分位数计算边界、线性回归过样本中心点、独立性检验卡方结论规范表述",
+          "must_memorize": []
+        },
+        {
+          "id": "M17",
+          "title": "数学建模与创新问题",
+          "outline": "实际情境、新定义、开放问题",
+          "prerequisites": [],
+          "teaching_focus": "新定义题先代特例/小规模试验摸清结构、从长文本剥离无关信息抽象变量关系、严谨检验边界与反例",
+          "must_memorize": []
+        },
+        {
+          "id": "M18",
+          "title": "跨模块综合训练",
+          "outline": "多知识点融合与综合能力考查",
+          "prerequisites": [],
+          "teaching_focus": "打破章节壁垒：函数+数列+不等式、解析几何+三角/向量、概率+递推数列综合迁移与多解比较",
+          "must_memorize": []
+        }
+      ]
+    },
+    "physics": {
+      "kind": "modules",
+      "modules": [
+        {
+          "id": "P01",
+          "title": "直线运动与运动图像",
+          "outline": "匀变速直线运动规律、自由落体与竖直上抛、x-t/v-t/a-t 图像、追及相遇与纸带逐差法",
+          "prerequisites": [],
+          "teaching_focus": "",
+          "must_memorize": [
+            "匀变速推论：Δx = aT²；中间时刻速度 v_{t/2} = (v0+vt)/2；中间位置速度 v_{x/2} = √((v0²+vt²)/2)（恒有 v_{x/2} > v_{t/2}）",
+            "初速为零匀加速比例：等时间位移比 1:3:5:7…；等位移时间比 1:(√2-1):(√3-√2)…",
+            "刹车陷阱：必须先算停止时间 t_停 = v0/a，切忌直接代入 t > t_停 算出反向位移",
+            "追及相遇临界：同向追及速度相等（v1 = v2）时相距最远或最近"
+          ]
+        },
+        {
+          "id": "P02",
+          "title": "相互作用与动态平衡",
+          "outline": "重力/弹力/摩擦力、胡克定律、受力分析、正交分解、矢量三角形与整体隔离法",
+          "prerequisites": [
+            "P01"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "活结（滑轮/光滑挂钩）两侧绳张力相等；死结两侧绳张力可不等；轻杆弹力不一定沿杆，铰链杆必沿杆",
+            "斜面自锁临界：μ = tanθ 时匀速下滑；μ < tanθ 加速下滑；μ > tanθ 静止",
+            "三力动态平衡口诀：一力大小方向恒定、一力方向恒定→矢量三角形法；两力夹角恒定→辅助圆（正弦定理）法",
+            "拉密定理：三力共点平衡时 F1/sinα = F2/sinβ = F3/sinγ"
+          ]
+        },
+        {
+          "id": "P03",
+          "title": "牛顿运动定律与典型模型",
+          "outline": "牛顿三定律、超重失重、连接体、传送带、板块模型与瞬时性突变",
+          "prerequisites": [
+            "P01",
+            "P02"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "瞬时突变规则：轻绳/刚性杆/接触面弹力可突变；弹簧/橡皮绳弹力因形变不能瞬间变化而保持不变",
+            "连接体等比例内力结论：同加速度共推/共拉时，内力 F_内 = (m_被 / m_总) · F_外（与粗糙度 μ 相同与否无关）",
+            "传送带核心临界：共速瞬间（v_物 = v_带）摩擦力发生突变（滑动→静摩擦或反向）",
+            "板块模型三阶范式：先判是否共加速（a_临界 = f_max / m）→ 相对滑动后算共速时间 → 算相对位移与滑落临界"
+          ]
+        },
+        {
+          "id": "P04",
+          "title": "曲线运动与抛体运动",
+          "outline": "运动合成与分解、小船渡河、关联速度、平抛与斜抛运动及斜面抛体",
+          "prerequisites": [
+            "P01",
+            "P03"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "关联速度分解口诀：把物体的实际合速度分解为沿绳/杆方向（两端相等）和垂直绳/杆方向",
+            "平抛速度偏转角与位移偏转角关系：tanα = 2·tanθ；速度反向延长线必过水平位移中点",
+            "斜面平抛：落在斜面上位移偏转角恒为 θ，运动时间 t = 2v0·tanθ / g，落点速度方向与初速度无关",
+            "斜抛对称结论：飞行时间 t = 2v0·sinθ / g，水平射程 R = v0²·sin2θ / g（θ=45°射程最大）"
+          ]
+        },
+        {
+          "id": "P05",
+          "title": "圆周运动与万有引力",
+          "outline": "向心力与临界圆周（绳/杆/拱桥）、开普勒三定律、天体估算、变轨与双星模型",
+          "prerequisites": [
+            "P03",
+            "P04"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "竖直圆周最高点临界：轻绳/内轨 v_min = √(gR)；轻杆/管道 v_min = 0（v = √(gR) 时杆作用力为零）",
+            "高轨低速大周期口诀：r 越大，v、ω、a 越小，T 越大（v=√(GM/r)，T=2π√(r³/GM)）",
+            "黄金代换：GM = gR²；第一宇宙速度 v1 = √(gR) ≈ 7.9 km/s（最大环绕速度、最小发射速度）",
+            "卫星变轨：低轨→高轨需在切点点火加速（机械能增大），高轨→低轨需减速；双星 ω、T、向心力均相同，m1r1 = m2r2"
+          ]
+        },
+        {
+          "id": "P06",
+          "title": "功、功率与机械能守恒",
+          "outline": "恒力/变力做功、机车启动两类模型、动能定理、机械能守恒与功能关系",
+          "prerequisites": [
+            "P03",
+            "P05"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "机车启动：恒定功率启动（a 减小到 0，v_m = P/f）；恒定加速度启动（先匀加速至 P_额，再变加速至 v_m）",
+            "功能关系速查：合外力功=ΔEk；重力功=-ΔEp；除重弹外其他力功=ΔE_机；一对滑动摩擦力总功=-f·x_相对=-Q_热",
+            "弹簧势能 Ep = ½kx²；应用动能定理优先选全过程，无需关心中间复杂受力细节"
+          ]
+        },
+        {
+          "id": "P07",
+          "title": "动量与动量守恒",
+          "outline": "冲量与动量定理、动量守恒条件、弹性/非弹性碰撞、反冲与人船模型",
+          "prerequisites": [
+            "P03",
+            "P06"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "一维完全弹性碰撞速算：v1' = ((m1-m2)v1 + 2m2v2)/(m1+m2)；等质量碰撞速度交换；动碰静时大碰小同向、小碰大反弹",
+            "完全非弹性碰撞：碰后共速 v_共 = (m1v1+m2v2)/(m1+m2)，动能损失最大 ΔEk = ½·(m1m2/(m1+m2))·(v1-v2)²",
+            "碰撞三原则：动量守恒、动能不增加（Ek_后 ≤ Ek_前）、运动情景合理（后不超前）",
+            "人船模型（初动量为零）：m1x1 = m2x2，且 x1 + x2 = L，故 x1 = m2L/(m1+m2)"
+          ]
+        },
+        {
+          "id": "P08",
+          "title": "机械振动与机械波",
+          "outline": "简谐运动对称性、单摆周期、波动图像与振动图像互译、波的干涉与衍射",
+          "prerequisites": [
+            "P01",
+            "P06"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "单摆周期公式 T = 2π√(L/g)（与摆球质量、振幅无关，仅小角度成立）；弹簧振子 T = 2π√(m/k)",
+            "波速公式 v = λ/T = λf（波速仅由介质决定，频率仅由波源决定）",
+            "上下坡法判质点振动方向：顺着波传播方向看，上坡向下振、下坡向上振",
+            "干涉加强/减弱条件（同相波源）：波程差 Δr = kλ 加强，Δr = (2k+1)λ/2 减弱"
+          ]
+        },
+        {
+          "id": "P09",
+          "title": "静电场与电容器",
+          "outline": "库仑定律、电场强度与电势/电势能、等势面、电容器动态分析、带电粒子加速与偏转",
+          "prerequisites": [
+            "P04",
+            "P06"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "电势沿电场线方向降低最快；正电荷在电势高处电势能大，负电荷相反（Ep = qφ）",
+            "平行板电容器动态分析：接电源 U 不变（E = U/d）；断开电源 Q 不变（E = 4πkQ/(εS)，与板间距 d 无关！）",
+            "类平抛偏转结论：偏转位移 y = qUL²/(2mdv0²)，偏转角 tanθ = qUL/(mdv0²)；经同一加速电场 U1 再进偏转电场 U2，轨迹与比荷 q/m 无关"
+          ]
+        },
+        {
+          "id": "P10",
+          "title": "恒定电流与闭合电路",
+          "outline": "欧姆定律、电阻定律、串并联、闭合电路欧姆定律、动态电路与电源功率",
+          "prerequisites": [
+            "P09"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "串反并同口诀：某电阻 R 增大时，与其串联的支路电流/电压/功率减小，与其并联的增大（电源有内阻时适用）",
+            "电源最大输出功率条件：外电阻 R = r 时输出功率最大 P_m = E²/(4r)，此时效率 η = 50%",
+            "非纯电阻电路（电动机等）：电功 W = UIt > 热功 Q = I²Rt，欧姆定律 I = U/R 不适用"
+          ]
+        },
+        {
+          "id": "P11",
+          "title": "磁场与带电粒子运动",
+          "outline": "磁感应强度、安培力、洛伦兹力、纯磁场圆周运动、放缩圆/旋转圆、复合场与叠加场",
+          "prerequisites": [
+            "P05",
+            "P09"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "洛伦兹力永不做功；圆周半径 R = mv/(qB)，周期 T = 2πm/(qB)（与速度无关），运动时间 t = (θ/2π)T",
+            "弦切角与圆心角：粒子进出直线边界时，偏向角 = 圆心角 = 2 × 弦切角；入射角等于出射角",
+            "磁聚焦与磁发散：当 R = r_圆形磁场 时，平行入射汇聚一点、一点发散变为平行出射",
+            "速度选择器 v = E/B；回旋加速器最大动能 Ekm = q²B²R²/(2m)（与加速电压无关）"
+          ]
+        },
+        {
+          "id": "P12",
+          "title": "电磁感应与交变电流",
+          "outline": "法拉第电磁感应定律、楞次定律、单杆/双杆导轨模型、自感、交流电有效值与理想变压器",
+          "prerequisites": [
+            "P07",
+            "P10",
+            "P11"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "感应电荷量速算：q = n·ΔΦ / R_总（只与初末磁通量变化有关，与过程快慢无关）",
+            "单杆收尾速度：F = B²L²v/R ⇒ v_m = FR/(B²L²)；冲量法求位移：BLq = mΔv ⇒ B²L²x/R = mΔv",
+            "双杆无外力光滑导轨：系统动量守恒，最终共速 v_共，焦耳热 Q = ΔEk_系统",
+            "正弦交流电有效值 E = Em/√2 = NBSω/√2；理想变压器 U1/U2 = n1/n2，I1/I2 = n2/n1，等效电阻 R_等 = (n1/n2)²R_副"
+          ]
+        },
+        {
+          "id": "P13",
+          "title": "光学（几何光学与波动光学）",
+          "outline": "折射定律、全反射临界角、平行玻璃砖/三棱镜、双缝干涉、薄膜干涉与光的偏振",
+          "prerequisites": [
+            "P08"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "折射率 n = sin i / sin r = c / v；全反射临界角 sin C = 1/n（必须从光密介质射向光疏介质且 i ≥ C）",
+            "红橙黄绿蓝靛紫：频率 f 增大、波长 λ 减小、折射率 n 增大、临界角 C 减小、在同种介质中波速 v 减小",
+            "双缝干涉条纹间距 Δx = (L/d)λ；薄膜干涉看等厚条纹，增透膜最小厚度 d = λ_介质 / 4"
+          ]
+        },
+        {
+          "id": "P14",
+          "title": "热学（分子动理论与热力学）",
+          "outline": "油膜法测分子直径、分子力与分子势能、理想气体状态方程、热力学第一与第二定律",
+          "prerequisites": [
+            "P06"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "理想气体状态方程 pV/T = C（T 必须用热力学温度 K = t + 273.15）；理想气体内能仅与温度 T 和物质的量有关",
+            "热力学第一定律 ΔU = Q + W（吸热 Q>0，外界对气体做功/体积压缩 W>0，升温 ΔU>0）",
+            "分子间距 r = r0 时分子力为零、分子势能最小；温度是分子平均动能的唯一标志"
+          ]
+        },
+        {
+          "id": "P15",
+          "title": "近代物理（光电效应与核物理）",
+          "outline": "光电效应方程与遏止电压、玻尔氢原子跃迁、衰变半衰期、质能方程与核反应",
+          "prerequisites": [
+            "P09",
+            "P13"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "爱因斯坦光电效应方程 Ek_m = hν - W0 = eUc（最大初动能只与入射光频率有关，与光强无关；光强决定饱和光电流）",
+            "氢原子能级 En = E1/n²（E1 = -13.6 eV）；一群处于 n 能级的氢原子向低能级跃迁最多发出 C(n,2) = n(n-1)/2 种光子",
+            "α 衰变电荷数-2、质量数-4；β 衰变电荷数+1、质量数不变；半衰期仅由核内部决定，与温度压强化学状态无关",
+            "质能方程 ΔE = Δmc²；比结合能越大原子核越稳定（轻核聚变与重核裂变均释放能量）"
+          ]
+        },
+        {
+          "id": "P16",
+          "title": "高考物理实验与误差分析",
+          "outline": "游标卡尺/螺旋测微器读数、纸带逐差法、力学验证实验、伏安法测电阻、测电源电动势与内阻、多用电表",
+          "prerequisites": [
+            "P01",
+            "P10"
+          ],
+          "teaching_focus": "",
+          "must_memorize": [
+            "读数规则：游标卡尺不估读；螺旋测微器必须估读到 0.001 mm；1/10/100 分度估读到下一位，2/5 分度估读到本位",
+            "电流表内外接口诀：大内偏大（测大电阻用内接，测量值偏大）、小外偏小（测小电阻用外接，测量值偏小）",
+            "分压与限流选择：要求电压从零调、滑变阻值远小于待测电阻、或限流会超量程时必用分压式（小控大用分压）",
+            "测电源 E、r 误差：相对电源内接法 E_测 = E_真、r_测 > r_真；相对电源外接法 E_测 < E_真、r_测 < r_真"
+          ]
+        }
+      ]
+    },
+    "chinese": {
+      "kind": "modules",
+      "modules": [
+        {
+          "id": "C01",
+          "title": "信息类文本阅读",
+          "outline": "非连续性多文本整合、概念界定、论证结构分析、信息筛选与微项目情境任务",
+          "prerequisites": [],
+          "teaching_focus": "多文本间互补/递进/辩驳关系建构；警惕偷换概念、强加因果、以偏概全、无中生有；按真实任务身份组织答案",
+          "must_memorize": []
+        },
+        {
+          "id": "C02",
+          "title": "文学类文本阅读",
+          "outline": "小说/散文叙事视角、人物心理与留白、意象与结构张力、双文本互证与审美鉴赏",
+          "prerequisites": [
+            "C01"
+          ],
+          "teaching_focus": "反对套话模板（如泛泛而谈“生动形象”），要求紧扣具体文本语境分析叙事效果与双文本对照",
+          "must_memorize": []
+        },
+        {
+          "id": "C03",
+          "title": "文言文阅读与教考衔接",
+          "outline": "课内20篇必背文言文迁移、实词虚词推断、断句、文化常识、信息归因与直译",
+          "prerequisites": [],
+          "teaching_focus": "以课内实词虚词和特殊句式（判断/被动/倒装/省略）为锚点迁移课外；翻译抓“留删补换调”与动词三态",
+          "must_memorize": []
+        },
+        {
+          "id": "C04",
+          "title": "古代诗歌鉴赏",
+          "outline": "意象意境、抒情方式与表现手法、炼字炼句、典故情感脉络与双诗比较阅读",
+          "prerequisites": [
+            "C03"
+          ],
+          "teaching_focus": "由景入情、知人论世；关注题目/注释/诗眼线索；避免贴标签式答手法，落回具体情感与语境效果",
+          "must_memorize": []
+        },
+        {
+          "id": "C05",
+          "title": "语言文字运用",
+          "outline": "语境成语与词语辨析、病句修改、情境补写、标点与修辞交际效果、图文转化",
+          "prerequisites": [
+            "C01"
+          ],
+          "teaching_focus": "结合上下文逻辑与交际目的分析语言表达效果，强化语篇衔接与精准压缩/仿写",
+          "must_memorize": []
+        },
+        {
+          "id": "C06",
+          "title": "思辨写作与任务驱动",
+          "outline": "审题立意、核心概念界定、二元/多元辩证关系、分论点推进、去模板化说理",
+          "prerequisites": [
+            "C01",
+            "C02"
+          ],
+          "teaching_focus": "核心概念先界定再展开；防套作与假大空排比；在具体情境与反面观照中推进思辨层次",
+          "must_memorize": []
+        }
+      ]
+    },
+    "chemistry": {
+      "kind": "modules",
+      "modules": [
+        {
+          "id": "H01",
+          "title": "物质的量、阿伏加德罗常数与化学计量",
+          "outline": "物质的量、摩尔质量、气体摩尔体积、阿伏加德罗常数 NA 陷阱辨析、溶液配制与浓度换算",
+          "prerequisites": [],
+          "teaching_focus": "重点规避 NA 判断常见陷阱（标况下非气体如 H2O/SO3/HF/CCl4、弱电解质水解、可逆反应、隐含电子转移数）。",
+          "must_memorize": [
+            "标况（0℃、101 kPa）非气体高频坑：H2O、SO3、HF、CCl4、CHCl3、苯、己烷、乙醇、Br2 均非气态",
+            "电子转移高频坑：1 mol Cl2 与水/NaOH 歧化转移 1 mol e-；1 mol Na2O2 与 H2O/CO2 反应转移 1 mol e-；1 mol Fe 与 Cl2 反应转移 3 mol e-、与 S/I2 反应转移 2 mol e-",
+            "溶液粒子数陷阱：未给溶液体积无法算粒子数；弱酸/弱碱盐（如 Na2CO3、FeCl3、CH3COONa）必须考虑水解"
+          ]
+        },
+        {
+          "id": "H02",
+          "title": "离子反应与氧化还原反应",
+          "outline": "离子方程式正误判断与陌生氧化还原配平、离子共存、电子守恒与定量滴定计算",
+          "prerequisites": [
+            "H01"
+          ],
+          "teaching_focus": "强调陌生情境下的氧化还原离子方程式书写（介质酸碱性配 H+/OH- 与 H2O）、得失电子守恒与量比型离子方程式。",
+          "must_memorize": [
+            "量比型离子方程配平口诀：「以少定 1，以多补齐」——少量物质计量数定为 1，按其组成完全反应",
+            "氧化还原配平四步：标变价 → 电子守恒配氧化剂/还原剂 → 结合介质（酸性补 H+、碱性补 OH-）配电荷守恒 → 补 H2O 配原子守恒",
+            "强氧化/还原不共存高频对：MnO4-(H+)/Cr2O7^2-(H+)/NO3-(H+)/ClO- 与 Fe2+/I-/S2-/SO3^2- 均不能大量共存"
+          ]
+        },
+        {
+          "id": "H03",
+          "title": "元素化合物与无机化工流程",
+          "outline": "Na/Al/Fe/Cu/Si/Cl/S/N 核心转化、浸出/除杂/调pH/氧化还原/结晶/循环利用等工业流程综合分析",
+          "prerequisites": [
+            "H02"
+          ],
+          "teaching_focus": "紧扣 2026 新高考化工流程大题：原料预处理目的、调 pH 除杂的 Ksp 定量计算、陌生流程方程式书写、绿色循环与产率计算。",
+          "must_memorize": [
+            "预处理提速率口诀：粉碎增大接触面积、适当升温、适当增大酸/碱浓度、搅拌、延长浸取时间",
+            "除杂调 pH 原则：加入含目标阳离子/阴离子的氧化物/氢氧化物/碳酸盐（不引入新杂质），使杂质离子 c ≤ 10^-5 mol/L 且目标离子不沉淀",
+            "结晶方式选择：溶解度随温度变化大（如 KNO3）→ 蒸发浓缩、冷却结晶；溶解度变化小（如 NaCl）→ 蒸发结晶、趁热过滤；易水解/带结晶水（如 FeCl3·6H2O）→ HCl 气流中低温蒸发"
+          ]
+        },
+        {
+          "id": "H04",
+          "title": "物质结构与元素周期律",
+          "outline": "原子结构与核外电子排布、电离能与电负性、杂化轨道与 VSEPR 构型、氢键与配位键、晶胞密度与配位数计算",
+          "prerequisites": [
+            "H01"
+          ],
+          "teaching_focus": "2026 高考高频融合点：将结构化学融入原理与流程题，重点考查价层电子排布、I1 反常（ⅡA>ⅢA、ⅤA>ⅥA）、配合物配位数及晶胞参数换算。",
+          "must_memorize": [
+            "第一电离能同周期反常：Be > B、Mg > Al（ns2 全满）；N > O、P > S（np3 半满）",
+            "基态原子特殊电子排布：Cr [Ar]3d5 4s1；Cu [Ar]3d10 4s1",
+            "晶胞密度公式：ρ = (Z · M) / (NA · V_晶胞)，注意 1 pm = 10^-10 cm，体积换算系数为 10^-30 cm3"
+          ]
+        },
+        {
+          "id": "H05",
+          "title": "化学反应热与盖斯定律",
+          "outline": "焓变 ΔH 符号与单位、燃烧热与中和热、键能估算 ΔH、盖斯定律与多步反应能量-历程图",
+          "prerequisites": [
+            "H01"
+          ],
+          "teaching_focus": "重点考查能量-反应历程图（决速步为最大能垒/活化能步）、键能算 ΔH = 反应物总键能 - 生成物总键能、盖斯定律热化学方程式书写（必须带状态与 +/- 号）。",
+          "must_memorize": [
+            "热化学方程式必查三项：物质聚集状态（s/l/g/aq）、ΔH 正负号（放热为负、吸热为正，+ 号不可省）、计量数与 ΔH 成正比",
+            "键能算焓变：ΔH = ΣE(反应物断键) - ΣE(生成物成键)；总能量算焓变：ΔH = E(生成物) - E(反应物)",
+            "反应历程图决速步：多步基元反应中活化能（能垒 Ea）最大的一步决定总反应速率"
+          ]
+        },
+        {
+          "id": "H06",
+          "title": "化学反应速率与化学平衡（原理大题核心）",
+          "outline": "速率方程与活化能、化学平衡移动、分压平衡常数 Kp / 浓度平衡常数 Kc、多重平衡计算与转化率-T/p 图像",
+          "prerequisites": [
+            "H05"
+          ],
+          "teaching_focus": "2026 新高考反应原理大题（CO2 转化、高纯硅制备、合成氨等）：聚焦三段式+分压 Kp 精确计算、竞争反应选择性分析、催化剂不影响平衡转化率与动力学/热力学控制区分。",
+          "must_memorize": [
+            "分压平衡常数 Kp：p(B) = p_总 · x(B)（x 为气体物质的量分数）；仅温度改变 K，压强与催化剂不改变 K",
+            "图像判断口诀：「先拐先平数值大」（先达平衡对应温度高或压强大）；「定一议二」分析 T/p 双变量曲线",
+            "未达平衡与平衡态区分：催化剂不改变平衡转化率，若某点在同温下转化率低于另一催化剂对应点，说明该点尚未达到平衡（受动力学控制）",
+            "竞争反应选择性调控：升高温度利于吸热反应（或活化能大的反应）；选用高选择性催化剂可降低目标路径活化能"
+          ]
+        },
+        {
+          "id": "H07",
+          "title": "水溶液中的离子反应与平衡",
+          "outline": "弱电解质电离平衡、水的电离与 pH、盐类水解、三大守恒（电荷/物料/质子）、酸碱滴定与分布系数/对数图像、沉淀溶解平衡 Ksp",
+          "prerequisites": [
+            "H06"
+          ],
+          "teaching_focus": "强化分布系数 δ-pH 曲线（交点 pH = pKa）、pM-pX 沉淀溶解曲线分析，以及三大守恒与离子浓度大小比较。",
+          "must_memorize": [
+            "分布系数交点结论：一元弱酸 δ(HA) = δ(A-) 时，Ka = c(H+)，即 pKa = pH；二元酸两个交点分别对应 pKa1、pKa2",
+            "电荷守恒：所有阳离子电荷总浓度 = 所有阴离子电荷总浓度（注意多价离子乘以电荷数）",
+            "沉淀转化：难溶物可向更难溶物转化（Ksp 小），但高浓度沉淀剂也可使 Ksp 稍大的沉淀向稍小的反向转化，核心判据永远是 Q 与 Ksp 的比值"
+          ]
+        },
+        {
+          "id": "H08",
+          "title": "电化学基础与新型电池/电解池",
+          "outline": "原电池与电解池工作原理、离子交换膜（质子/阳离子/阴离子/双极膜）、陌生电极反应书写与电子/法拉第定量计算",
+          "prerequisites": [
+            "H02",
+            "H07"
+          ],
+          "teaching_focus": "聚焦新型储能电池、电有机合成、CO2 电催化还原与双极膜电解池：抓电子流向、阴阳离子迁移方向与介质匹配配平电极反应。",
+          "must_memorize": [
+            "极性判断口诀：原电池「负氧正还」，阳离子移向正极；电解池「阳氧阴还」，阳离子移向阴极",
+            "双极膜（BPM）作用：在反向偏压下将水解离为 H+ 和 OH-，分别向阴极室和阳极室定向迁移",
+            "电极反应配平：先写主反应物与产物 → 配电子数 → 依据电解质环境（酸性补 H+/H2O、碱性补 OH-/H2O、熔融碳酸盐补 CO3^2-/CO2）配电荷与原子"
+          ]
+        },
+        {
+          "id": "H09",
+          "title": "化学实验基础与综合探究",
+          "outline": "仪器使用与安全、分离提纯（蒸馏/萃取/重结晶/减压过滤）、气体制备与防倒吸、滴定分析与数字化传感器实验探究",
+          "prerequisites": [
+            "H02",
+            "H03"
+          ],
+          "teaching_focus": "紧扣 2026 新高考实验大题：从验证性转向探究性/定量实验，考查装置作用、条件控制原因、滴定终点现象与误差分析、实验方案评价。",
+          "must_memorize": [
+            "滴定终点标准表述：「当滴入最后半滴标准液时，溶液由 X 色变为 Y 色，且半分钟内不恢复原色」",
+            "防倒吸与防氧化：极易溶气体（NH3/HCl）用倒置漏斗/球形干燥管/CCl4 隔离；易氧化实验先通 N2/Ar 排尽装置内空气",
+            "洗涤沉淀操作：「向漏斗中注入蒸馏水（或乙醇）至浸没沉淀，待液体自然流下后，重复操作 2~3 次」"
+          ]
+        },
+        {
+          "id": "H10",
+          "title": "有机化学基础与官能团转化",
+          "outline": "烃与烃的衍生物（卤代烃、醇、酚、醛、酮、羧酸、酯、胺、酰胺）、有机反应类型与特征条件、官能团保护策略",
+          "prerequisites": [
+            "H04"
+          ],
+          "teaching_focus": "夯实官能团互变网络与特征反应条件，理解羟基/氨基/醛基在氧化或取代前的保护与脱保护逻辑。",
+          "must_memorize": [
+            "卤代烃条件区分：NaOH 水溶液/加热 → 水解取代得醇；NaOH 醇溶液/加热 → 消去得烯",
+            "氧化特征试剂：新制 Cu(OH)2 或银氨溶液氧化醛基（不影响碳碳双键）；酸性 KMnO4 氧化双键/苯环侧链 α-H",
+            "成环/缩聚高频反应：二元醇+二元酸缩聚得聚酯；羟基酸自缩聚；氨基酸成肽/酰胺键"
+          ]
+        },
+        {
+          "id": "H11",
+          "title": "有机推断与逆合成路线设计（有机大题核心）",
+          "outline": "分子式与不饱和度 Ω、信息反应迁移（羟醛缩合/D-A 反应/格氏试剂/付克烷基化/傅-克酰基化）、限定条件同分异构体计数、逆合成路线设计",
+          "prerequisites": [
+            "H10"
+          ],
+          "teaching_focus": "2026 新高考有机大题（药物/医学示踪剂合成）：强化「碳骨架对比+已知信息切片+不饱和度核算」、限定同分异构体系统枚举（不重不漏）与简明合成路线设计。",
+          "must_memorize": [
+            "不饱和度公式：Ω = (2C + 2 + N - H - X) / 2（苯环 Ω = 4，双键/羰基/环 Ω = 1，三键/氰基 Ω = 2）",
+            "限定同分异构体防漏步骤：算 Ω → 定核心官能团（如能发生银镜反应含 -CHO 或甲酸酯，遇 FeCl3 显色含酚羟基）→ 定苯环取代基组合 → 按「定二移一」数位置异构 → 核对等效氢（核磁共振氢谱峰数与面积比）",
+            "逆合成分析三问：目标分子比原料多了几个碳（碳链增长：羟醛缩合/格氏试剂/氰基水解）？官能团位置怎么移（消去-加成）？哪些易反应基团需要先保护？"
+          ]
+        },
+        {
+          "id": "H12",
+          "title": "生物大分子、合成高分子与化学与社会",
+          "outline": "糖类/油脂/蛋白质与核酸性质、加聚与缩聚单体的逆推、绿色化学、碳中和与新材料",
+          "prerequisites": [
+            "H10"
+          ],
+          "teaching_focus": "聚焦高分子单体逆推（弯箭头断键法）及碳中和、新能源、医药材料等高频情境题的化学原理还原。",
+          "must_memorize": [
+            "加聚产物推单体：「凡双键，四个碳；无双键，两个碳」——主链全碳时两碳一断，遇双键四碳一断并单双键互换",
+            "缩聚产物推单体：见酯基（-COO-）断 C-O 键，羰基补 -OH、氧补 -H；见酰胺基（-CONH-）断 C-N 键，羰基补 -OH、氮补 -H"
+          ]
+        }
+      ]
+    },
+    "biology": {
+      "kind": "modules",
+      "modules": [
+        {
+          "id": "B01",
+          "title": "分子与细胞结构",
+          "outline": "细胞中的元素与化合物、生物膜系统、细胞器分工合作、物质跨膜运输（主动运输/胞吞胞吐）",
+          "prerequisites": [],
+          "teaching_focus": "紧扣「结构与功能相适应」生命观念，辨析易混概念边界（如载体蛋白与通道蛋白、自由扩散与协助扩散、原核与真核细胞器差异）。",
+          "must_memorize": [
+            "通道蛋白只容许与自身通道直径和形状相适配、大小和电荷相适宜的分子或离子通过，转运时不与被转运物质结合",
+            "生物膜系统包括细胞膜、细胞器膜和核膜，仅真核细胞具有；原核细胞有细胞膜但无生物膜系统",
+            "长句规范：分泌蛋白合成运输路径——核糖体合成肽链 → 内质网加工折叠 → 囊泡 → 高尔基体进一步修饰分类包装 → 囊泡 → 细胞膜胞吐分泌（线粒体供能）"
+          ]
+        },
+        {
+          "id": "B02",
+          "title": "细胞代谢（酶、ATP、呼吸与光合作用）",
+          "outline": "酶的特性与曲线、ATP 与能量代谢、有氧/无氧呼吸场所与产物、光反应与暗反应耦合、净光合与光补偿/饱和点",
+          "prerequisites": [
+            "B01"
+          ],
+          "teaching_focus": "2026 高考高频大题：农光互补/光呼吸/逆境胁迫下的净光合曲线与气孔导度分析，强调「气孔因素 vs 非气孔因素」因果链长句表述。",
+          "must_memorize": [
+            "真正光合速率 = 净光合速率 + 呼吸速率；测真正光合时需同时在黑暗条件下测呼吸速率",
+            "气孔限制 vs 非气孔限制判据：若胞间 CO2 浓度（Ci）下降且气孔导度下降 → 气孔因素；若气孔导度下降但 Ci 反而升高 → 非气孔因素（叶绿体/暗反应酶活性受损）",
+            "长句规范：突然停止光照，光反应产生的 ATP 和 NADPH 减少 → C3 还原受阻 → 短时间内 C3 含量上升、C5 含量下降"
+          ]
+        },
+        {
+          "id": "B03",
+          "title": "细胞生命历程（分裂、分化、衰老与凋亡）",
+          "outline": "有丝分裂与减数分裂图像及核 DNA/染色体数量变化、细胞分化与全能性、细胞自噬与凋亡",
+          "prerequisites": [
+            "B01"
+          ],
+          "teaching_focus": "区分减数分裂异常（同源染色体未分离 vs 姐妹染色单体未分离）导致的配子类型，以及细胞凋亡（基因编程）与坏死的本质差异。",
+          "must_memorize": [
+            "减Ⅰ后期同源染色体分离（等位基因分离、非同源染色体自由组合）；减Ⅱ后期着丝粒分裂、姐妹染色单体分开",
+            "细胞凋亡是由基因决定的细胞自动结束生命的过程（对机体有利）；细胞坏死是极端物理/化学因素导致的病理性死亡"
+          ]
+        },
+        {
+          "id": "B04",
+          "title": "遗传规律、伴性遗传与分子电泳定位（遗传大题核心）",
+          "outline": "孟德尔定律与 9:3:3:1 变式、伴性遗传与系谱图、PCR 电泳条带基因定位、实验杂交方案设计",
+          "prerequisites": [
+            "B03"
+          ],
+          "teaching_focus": "2026 新高考遗传大题核心：减少机械复杂概率计算，强化「系谱图 + PCR 电泳条带联合定位」以及「设计杂交实验验证基因位置/显隐性」的长句方案书写。",
+          "must_memorize": [
+            "系谱图判断口诀：「无中生有为隐性，隐性遗传看女病，父子患病为伴性（常隐看父子正常）」；「有中生无为显性，显性遗传看男病，母女患病为伴性」",
+            "验证基因位于常染色体还是 X 染色体（已知显隐性）：选用「隐性雌性 × 显性雄性」，若子代雌性全显性、雄性全隐性则为伴 X 遗传",
+            "电泳条带与基因型对应：杂合子同时出现野生型与突变型两条带；若某男性仅有一条带且表现为患病，需结合母亲/女儿条带排除常染色体纯合可能"
+          ]
+        },
+        {
+          "id": "B05",
+          "title": "遗传的分子基础与变异进化",
+          "outline": "DNA 复制与中心法则、表观遗传（DNA 甲基化/组蛋白修饰）、基因突变/重组/染色体变异、现代生物进化理论",
+          "prerequisites": [
+            "B04"
+          ],
+          "teaching_focus": "聚焦表观遗传（碱基序列不变但表型可遗传改变）、基因编辑与育种原理分析。",
+          "must_memorize": [
+            "表观遗传核心表述：基因的碱基序列保持不变，但基因表达和表型发生可遗传变化的现象（如启动子区 DNA 甲基化抑制 RNA 聚合酶结合，从而抑制转录）",
+            "原核生物转录与翻译可同时同地进行；真核生物细胞核内先转录加工，再经核孔进入细胞质翻译"
+          ]
+        },
+        {
+          "id": "B06",
+          "title": "稳态与调节（神经、体液、免疫与植物激素）",
+          "outline": "反射弧与动作电位、突触传递与药物阻断机制、血糖/体温/水盐分级与反馈调节、体液/细胞免疫与免疫逃逸、植物激素协同拮抗",
+          "prerequisites": [
+            "B01"
+          ],
+          "teaching_focus": "2026 高考高频情境（疾病防控、肿瘤免疫治疗、神经-免疫调控）：重在画清「刺激→感受器/靶细胞→信号通路→效应」因果链与对照实验柱状图分析。",
+          "must_memorize": [
+            "动作电位产生与恢复：Na+ 内流（协助扩散）引起去极化形成动作电位；K+ 外流（协助扩散）引起复极化恢复静息电位；Na+-K+ 泵（主动运输）维持膜内外离子浓度差",
+            "兴奋在神经元间单向传递原因：神经递质只存在于突触小泡中，只能由突触前膜释放，然后作用于突触后膜上的特异性受体",
+            "免疫调节长句：肿瘤细胞表面高表达 PD-L1 与细胞毒性 T 细胞表面 PD-1 结合，抑制 T 细胞活化增殖，从而实现免疫逃逸"
+          ]
+        },
+        {
+          "id": "B07",
+          "title": "种群、群落与生态系统",
+          "outline": "种群密度调查与 J/S 型增长、群落演替与生态位、能量流动与物质循环、碳中和与生态修复",
+          "prerequisites": [
+            "B02"
+          ],
+          "teaching_focus": "紧扣碳中和与生态修复情境：能量传递效率计算（同化量之比）、生态位分化减少竞争、反馈调节维持稳态。",
+          "must_memorize": [
+            "能量流动特点：单向流动、逐级递减；相邻营养级传递效率 = 下一营养级同化量 / 上一营养级同化量 × 100%（一般 10%–20%）",
+            "粪便中的能量不属于该营养级的同化量，而属于上一营养级流向分解者的能量",
+            "群落中物种生态位分化意义：有利于不同生物充分利用环境资源，减小种间竞争"
+          ]
+        },
+        {
+          "id": "B08",
+          "title": "生物技术与工程（发酵、细胞工程与基因工程）",
+          "outline": "无菌技术与微生物筛选计数、植物组织培养与单克隆抗体、PCR 引物设计与限制酶双酶切、重组质粒鉴定",
+          "prerequisites": [
+            "B05"
+          ],
+          "teaching_focus": "2026 高考选必三压轴核心：PCR 引物 5'→3' 方向与酶切位点添加（双酶切防自身环化与反向连接）、工程菌抗肿瘤实验设计。",
+          "must_memorize": [
+            "PCR 引物设计铁律：DNA 聚合酶只能从引物的 3' 端延伸子链；引物 5' 端可添加限制酶识别序列与保护碱基，且两条引物需分别与目的基因两条模板链的 3' 端互补",
+            "双酶切优点：使用两种不同限制酶切割目的基因和质粒，可防止目的基因自身环化、质粒自身环化以及目的基因与质粒反向连接",
+            "单克隆抗体两次筛选：第一次用选择培养基筛选出杂交瘤细胞；第二次用克隆化培养和抗体检测筛选出能分泌所需特异性抗体的杂交瘤细胞"
+          ]
+        }
+      ]
+    },
+    "gaokao_english": {
+      "kind": "modules",
+      "modules": [
+        {
+          "id": "E01",
+          "title": "阅读理解与七选五",
+          "outline": "细节定位、推理判断、主旨大意、词义猜测与语篇衔接（七选五代词/逻辑连词/原词复现）",
+          "prerequisites": [],
+          "teaching_focus": "紧扣新高考「语篇逻辑与同义改写」：警惕原文原词拼凑干扰项，重点训练长难句主干拆解与七选五段首/段中衔接词定位。",
+          "must_memorize": [
+            "阅读正确项铁律：高频表现为原文核心句的「同义改写 / 上下义概括」；照搬原文生僻词却偷换主语/因果的选项多为干扰项",
+            "七选五三步锁定：先看空前空后代词（it/they/such/this）指代对象 → 再看逻辑转折/递进/并列（however/instead/besides） → 最后核对段落小标题结构一致性",
+            "高频熟词生义：address（处理/演讲）、course（进程/一道菜）、cover（报道/足以支付/行走）、observe（遵守/庆祝）、subject（使遭受/受……支配）"
+          ]
+        },
+        {
+          "id": "E02",
+          "title": "完形填空（记叙/夹叙夹议）",
+          "outline": "语篇情感线与人物心理转折、动词/形容词/副词精准辨析、上下文复现与固定搭配",
+          "prerequisites": [
+            "E01"
+          ],
+          "teaching_focus": "新高考完形重「通篇情感弧线（困境→转折→顿悟/成长）」而非孤立单句语法，必须先通读首尾段定基调，再跨句找复现线索。",
+          "must_memorize": [
+            "完形黄金法则：首句不设空，首尾呼应定情感主线；单句选不出时，90% 的线索藏在后文 1–3 句的复现或反义对比里",
+            "高频情感转折词：relieved（如释重负）、hesitant（犹豫的）、determined（坚定的）、overwhelmed（不知所措的）、grateful（感激的）"
+          ]
+        },
+        {
+          "id": "E03",
+          "title": "语法填空（有提示词 + 无提示词）",
+          "outline": "谓语动词时态语态主谓一致、非谓语动词（doing/done/to do）、词性转换、定语/名词性/状语从句连词、冠词介词代词",
+          "prerequisites": [],
+          "teaching_focus": "先判句子有几个谓语动词：无谓语填谓语（看时态/语态/主谓一致），已有谓语填非谓语（看主动/被动/目的）；无提示词优先排查冠/介/连/代。",
+          "must_memorize": [
+            "有提示词动词决策树：先查句中是否已有谓语且无并列连词 → 有则填非谓语（表目的用 to do，主动进行用 doing，被动完成用 done）→ 无则填谓语（时态+语态+单复数）",
+            "无提示词四大高频：定语从句（缺主宾用 which/that/who，缺状语用 where/when/why，介词后只用 which/whom）、名词性从句（不缺成分用 that，缺主宾用 what）、冠词（a/an/the）、固定介词搭配"
+          ]
+        },
+        {
+          "id": "E04",
+          "title": "应用文写作（15 分 · 80 词左右）",
+          "outline": "建议信、邀请信、告知/活动报道、求助信、推荐信、演讲稿与投稿短文",
+          "prerequisites": [
+            "E03"
+          ],
+          "teaching_focus": "新高考应用文去模板化、重「交际得体性与要点全覆盖」：开头直切目的不套话，主体分点展开（2–3 个具体细节），结尾自然得体。",
+          "must_memorize": [
+            "开头自然切入：Knowing that you are keen on..., I'm writing to share/recommend... / Last Friday witnessed an unforgettable activity themed...",
+            "高分衔接替换：Besides → What's more / Equally important；Very important → of great significance / play a vital role in",
+            "字数与书写红线：控制在 80–110 词，覆盖全部提示要点，杜绝中式直译（如用 attach great importance to 替代 pay very much attention to）"
+          ]
+        },
+        {
+          "id": "E05",
+          "title": "读后续写（25 分 · 150 词左右）",
+          "outline": "两段给定段首句衔接、人物动作/神态/心理细节描写（Show, don't tell）、主题升华与伏笔回收",
+          "prerequisites": [
+            "E02",
+            "E04"
+          ],
+          "teaching_focus": "紧扣新高考五档评分标准：第一段紧承给定段首句并自然引出第二段段首句；第二段完成矛盾解决、回收前文伏笔并点题升华；多用非谓语/倒装/with 复合结构描写动作与情绪。",
+          "must_memorize": [
+            "情绪动作化（Show, don't tell）：紧张→My heart pounded wildly, palms sweating；感动→A wave of warmth surged through me, tears blurring my vision",
+            "高分句型武器：非谓语作状语（Taking a deep breath, she stepped forward.）、with 复合结构（With his eyes sparkling with excitement, ...）、无灵主语（Silence fell over the room.）",
+            "两段衔接铁律：第一段尾句必须为第二段段首句铺好场景/情绪台阶；结尾 1–2 句用简洁感悟点题，切忌生硬喊口号"
+          ]
+        },
+        {
+          "id": "E06",
+          "title": "概要写作（Summary · 60 词左右）",
+          "outline": "段落核心要点定位、删除例证细节、同义改写与句式重构（严禁照抄原句）、逻辑衔接与客观转述",
+          "prerequisites": [
+            "E01",
+            "E04"
+          ],
+          "teaching_focus": "新高考概要写作核心规则：提炼每段 1 个主旨要点（通常 3–4 个要点），全程用自己的话同义改写，字数严格控制在 60 词左右（±20 词内），保持客观中立不加个人主观评价。",
+          "must_memorize": [
+            "概要写作四不原则：不抄原文原句（连续抄袭会被降档）、不写具体例子/数据细节、不加入个人观点（切忌出现 I think / in my opinion）、不遗漏任何段落主旨",
+            "同义改写三板斧：词性转换（verb→noun / adj→adv）、句式重组（主动变被动、定语从句压缩为分词短语）、上下义概括（apples, bananas and pears → fruits）",
+            "高频逻辑衔接词：因果（consequently / owing to）、转折（nevertheless / whereas）、并列递进（furthermore / additionally）、措施目的（to address this issue / therefore）"
+          ]
+        }
+      ]
+    }
+  }
+}

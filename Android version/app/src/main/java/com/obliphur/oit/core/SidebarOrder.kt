@@ -11,7 +11,7 @@ import java.io.File
 object SidebarOrder {
     const val DIVIDER = "__divider__"
     val DEFAULT_ORDER = listOf(
-        "prescript", "timer", "net", "log", "cal", "stats",
+        "prescript", "timer", "net", "log", "cal", "stats", "course",
         "contract", "settings", DIVIDER, "comm", "reset",
     )
 

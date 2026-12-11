@@ -409,7 +409,7 @@ class MainActivity : ComponentActivity() {
 
 val PAGES = listOf(
     "timer" to "⏱  计时器", "net" to "🌐  联网", "log" to "📝  整点记录",
-    "cal" to "📅  日历", "stats" to "📊  统计", "contract" to "⚔  合约", "settings" to "⚙  设置",
+    "cal" to "📅  日历", "stats" to "📊  统计", "course" to "🎓  课程", "contract" to "⚔  合约", "settings" to "⚙  设置",
     "comm" to "💬  沟通", "reset" to "🔄  重置",
 )
 
@@ -636,6 +636,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                 "log" -> HourLogScreen { go(it) }
                                 "cal" -> CalendarScreen()
                                 "stats" -> StatsScreen()
+                                "course" -> CourseScreen { go(it) }
                                 "contract" -> {
                                     // 合约页主题是都市之意: 合约页换成像素字体 (没下载好之前用系统字体)
                                     val px = if (core.settings.str("CONTRACT_THEME") == "urban") PixelFont.family.value else null
