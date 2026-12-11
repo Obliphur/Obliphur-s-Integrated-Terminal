@@ -352,6 +352,48 @@ def _strip_teacher_reference_sections(text: str) -> str:
     return _TEACHER_REFERENCE_SECTION_RE.sub("", str(text or "")).strip()
 
 
+def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[str, Any], *, subject: str = "") -> dict[str, Any]:
+    """让独立验证模型核对题干、答案和解析，并将它确认的修正写回题目。"""
+    if not profile or not isinstance(exercise, dict):
+        return exercise
+    payload = {
+        "stem": str(exercise.get("stem") or ""),
+        "answer": str(exercise.get("expected_answer") or exercise.get("answer") or ""),
+        "solution": str(exercise.get("solution") or ""),
+    }
+    system = (
+        "你是课程系统的独立验证模型。请核对给定题目的条件、设问、答案和解析是否一致、完整且无事实或计算错误。"
+        "你有权直接修正题目中的错误。只输出 JSON 对象，字段为 valid、stem、answer、solution。"
+        "若题干有错误，必须在 stem 中给出修正后的完整题干，并同步修正 answer 和 solution。"
+        "若没有错误，原样返回三个文本字段。不要添加解释或 Markdown。"
+    )
+    user = json.dumps({"subject": subject, "exercise": payload}, ensure_ascii=False)
+    try:
+        raw = call_model_text(profile, system, [{"role": "user", "content": user}], json_output=True)
+        match = re.search(r"\{.*\}", str(raw or ""), re.S)
+        checked = json.loads(match.group(0)) if match else None
+    except Exception:
+        return exercise
+    if not isinstance(checked, dict):
+        return exercise
+    corrected = dict(exercise)
+    stem = str(checked.get("stem") or "").strip()
+    answer = str(checked.get("answer") or "").strip()
+    solution = str(checked.get("solution") or "").strip()
+    if stem:
+        corrected["stem"] = stem
+    if answer:
+        corrected["expected_answer"] = answer
+        if "answer" in corrected:
+            corrected["answer"] = answer
+    if solution:
+        corrected["solution"] = solution
+    if corrected.get("stem") and (corrected.get("expected_answer") or corrected.get("answer")):
+        corrected["verified_by"] = "verifier"
+        corrected["verification_valid"] = bool(checked.get("valid", True))
+    return corrected
+
+
 class CourseAIStore:
     """持久化 OEP 风格课程 AI 配置、授课教师风格与跨学科统一上下文。"""
 

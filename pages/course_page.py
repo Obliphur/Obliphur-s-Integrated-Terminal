@@ -802,6 +802,40 @@ class CoursePage(tk.Frame):
             return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
         return None
 
+    def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
+        """用独立验证模型核对并修正新生成的题目。"""
+        if not isinstance(exercise, dict):
+            return exercise
+        try:
+            from course.course_ai import verify_and_correct_exercise
+            corrected = verify_and_correct_exercise(self._ai_profile("verifier"), exercise, subject=subject)
+            if corrected != exercise:
+                # 验证模型的修正必须持久化到对应学科题目状态。
+                module_id = str(corrected.get("module_id") or "")
+                store = {
+                    "oep": self.oep_math, "physics": self.gaokao_physics,
+                    "chinese": self.gaokao_chinese, "chemistry": self.gaokao_chemistry,
+                    "biology": self.gaokao_biology, "gaokao_english": self.gaokao_english,
+                }.get(subject)
+                if store is not None and module_id:
+                    with store._lock:
+                        current = (store._state.get("exercises") or {}).get(module_id)
+                        if isinstance(current, dict):
+                            if current.get("id") == corrected.get("id"):
+                                store._state["exercises"][module_id] = dict(corrected)
+                        elif isinstance(current, list):
+                            for idx, item in enumerate(current):
+                                if isinstance(item, dict) and item.get("id") == corrected.get("id"):
+                                    current[idx] = dict(corrected)
+                        queue = (store._state.get("exercise_queue") or {}).get(module_id) or []
+                        for idx, item in enumerate(queue):
+                            if isinstance(item, dict) and item.get("id") == corrected.get("id"):
+                                queue[idx] = dict(corrected)
+                        store._save()
+            return corrected
+        except Exception:
+            return exercise
+
     def _handle_web_action(self, body: dict) -> dict:
         atype = str(body.get("type") or "")
 
@@ -1474,6 +1508,7 @@ class CoursePage(tk.Frame):
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
                 )
+                ex = self._verify_exercise(ex, "oep")
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1529,6 +1564,7 @@ class CoursePage(tk.Frame):
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
                 )
+                ex = self._verify_exercise(ex, "physics")
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1582,6 +1618,7 @@ class CoursePage(tk.Frame):
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
                 )
+                ex = self._verify_exercise(ex, "chinese")
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1664,6 +1701,7 @@ class CoursePage(tk.Frame):
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
                 )
+                ex = self._verify_exercise(ex, "chemistry")
                 return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1717,6 +1755,7 @@ class CoursePage(tk.Frame):
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
                 )
+                ex = self._verify_exercise(ex, "biology")
                 return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1770,6 +1809,7 @@ class CoursePage(tk.Frame):
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
                 )
+                ex = self._verify_exercise(ex, "gaokao_english")
                 return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
