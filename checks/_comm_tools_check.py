@@ -1162,8 +1162,6 @@ if __name__ == "__main__":
     query_spec = next(s for s in specs if s["name"] == "oit_query")
     assert "course" in query_spec["parameters"]["properties"]["modules"]["items"]["enum"]
     assert '"daily_discipline"' in (root / "comm/comm_interaction.py").read_text(encoding="utf-8")
-    plugin = (root / "antigravity_plugin/server/src/index.ts").read_text(encoding="utf-8")
-    assert '"course"' in plugin and "course 可只读查看当前课程纲要" in plugin
     assert '获准查看课程时可查询course模块' in protocol
     assert {s["name"] for s in specs} >= {"oit_music_catalog", "oit_music_select", "oit_music_perform", "oit_memory_edit", "oit_reading_memory"}
     tool = next(s for s in specs if s["name"] == "oit_reply")

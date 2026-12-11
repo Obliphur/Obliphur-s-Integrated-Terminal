@@ -1235,7 +1235,7 @@ const StudyApp: React.FC = () => {
             provisionalRangeRef.current = null;
 
             // 浏览器是唯一知道实际字号、宽高和断行结果的一端。把它测出的页首坐标
-            // 同步给服务端，MCP 之后按同一张页表读书，而不是再估算一遍。
+            // 同步给服务端，后续读取可复用同一张页表，而不是再估算一遍。
             const syncPagination = (resolvedBreaks: PageBreak[]) => {
                 if (!activeBook || resolvedBreaks.length === 0) return;
                 const serverBreaks = resolvedBreaks.map(b => {

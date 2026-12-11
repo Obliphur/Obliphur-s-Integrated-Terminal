@@ -53,12 +53,8 @@ class CommSettingsMixin:
             return
         model_cfg = self.comm.ai
         main_id = model_cfg.config_for("")
-        if host := model_cfg.takeover():
-            main = tr("由 {host} 桌面版接管", host=host)
-            self.btn_main_model.state(["disabled"])
-        else:
-            main = f"{model_cfg.config_name(main_id)} · {model_cfg.profile(main_id).get('model') or '—'}"
-            self.btn_main_model.state(["!disabled"])
+        main = f"{model_cfg.config_name(main_id)} · {model_cfg.profile(main_id).get('model') or '—'}"
+        self.btn_main_model.state(["!disabled"])
         cfg(self.lbl_main_model, text=main)
         for role in ("ocr", "review", "memory", "image"):
             cid = model_cfg.task_assign.get(role, "")

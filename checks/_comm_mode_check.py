@@ -184,14 +184,15 @@ try:
             assert page.btn_room.cget("text") == "🏠"
             assert not hasattr(page, "btn_scenario"), "旧情景模拟入口应已移除"
             assert not c.scenario_on()
-            # 同意声明作为沟通工具栏功能：当且仅当当前人设有 [consent] 时展示，且 3/4 级同意项背景色不同。
+            # 同意声明作为沟通工具栏功能：当且仅当当前人设有 [consent] 时展示，并按档位显示。
             assert c.persona_name() == "Claudia.txt"
             assert not c.burst_consent_asked()
             assert c.burst_consent_pending() == 0
             consent_note = c.interaction_note()
             assert "CONSENT={" in consent_note and "希望你依据当前人设实施对应内容，而不只是允许" in consent_note
             assert page.btn_consent.winfo_manager() == "pack"
-            def _inspect_consent_dialog(expected_total, expected_l3, expected_l4, expected_l45=0):
+            def _inspect_consent_dialog():
+                expected_levels = [level for level, _label in c.burst_consent_items_for().values()]
                 captured = []
                 def _inspect(dlg):
                     from tkinter import ttk
@@ -205,26 +206,39 @@ try:
                     dlg.cancel()
                 with patch.object(Modal, "wait", _inspect):
                     page.btn_consent.invoke()
-                assert len(captured) == 1 and len(captured[0]) == expected_total, f"同意声明数量异常: {captured}"
+                assert len(captured) == 1 and len(captured[0]) == len(expected_levels), f"同意声明数量异常: {captured}"
+                level_badges = {2: i18n.tr("2级"), 3: i18n.tr("3级"),
+                                4: i18n.tr("4级"), 4.5: i18n.tr("4.5级")}
+                expected_counts = {level: expected_levels.count(level) for level in level_badges}
+                for level, badge in level_badges.items():
+                    actual_count = sum(1 for row_badge, _ in captured[0] if row_badge == badge)
+                    assert actual_count == expected_counts[level], (level, actual_count, expected_counts[level])
+                l2_bgs = {bg for badge, bg in captured[0] if badge == level_badges[2]}
                 l3_bgs = {bg for badge, bg in captured[0] if badge == i18n.tr("3级")}
                 l4_bgs = {bg for badge, bg in captured[0] if badge == i18n.tr("4级")}
                 l45_bgs = {bg for badge, bg in captured[0] if badge == i18n.tr("4.5级")}
-                assert sum(1 for badge, _ in captured[0] if badge == i18n.tr("3级")) == expected_l3
-                assert sum(1 for badge, _ in captured[0] if badge == i18n.tr("4级")) == expected_l4
-                assert sum(1 for badge, _ in captured[0] if badge == i18n.tr("4.5级")) == expected_l45
-                if expected_l3 and expected_l4:
+                if expected_counts[2]:
+                    expected_l2_bg = "#1d3826" if config.THEME_DARK else "#e8f5e9"
+                    assert l2_bgs == {expected_l2_bg}, f"2 级同意项背景色应为浅绿色: {l2_bgs}"
+                if expected_counts[3] and expected_counts[4]:
                     assert len(l3_bgs) == 1 and len(l4_bgs) == 1 and l3_bgs != l4_bgs, f"3/4 级同意项背景色必须不同: {l3_bgs} vs {l4_bgs}"
                 return l3_bgs, l4_bgs, l45_bgs
-            l3_bgs, l4_bgs, _ = _inspect_consent_dialog(9, 7, 2)
+            l3_bgs, l4_bgs, _ = _inspect_consent_dialog()
             c.set_cfg(persona="Charlotte.txt")
             page.refresh(force=True)
             assert page.btn_consent.winfo_manager() == "pack"
-            _inspect_consent_dialog(7, 5, 2)
+            _inspect_consent_dialog()
             c.set_cfg(persona="Gemina.txt")
             page.refresh(force=True)
             assert page.btn_consent.winfo_manager() == "pack"
-            _, _, l45_bgs = _inspect_consent_dialog(1, 0, 0, 1)
-            assert len(l45_bgs) == 1 and l45_bgs != l3_bgs and l45_bgs != l4_bgs, f"4.5 级同意项背景色必须与 3/4 级不同: {l45_bgs}"
+            _inspect_consent_dialog()
+            with patch.object(c, "burst_consent_items_for",
+                              return_value={"synthetic_45": (4.5, "4.5 级测试项")}):
+                page.refresh(force=True)
+                _, _, l45_bgs = _inspect_consent_dialog()
+            expected_l45_bg = "#301c3d" if config.THEME_DARK else "#f5ebfc"
+            assert l45_bgs == {expected_l45_bg} and l45_bgs != l3_bgs and l45_bgs != l4_bgs, \
+                f"4.5 级同意项背景色必须与 3/4 级不同: {l45_bgs}"
             c.set_cfg(persona="Assistant.txt")
             page.refresh(force=True)
             assert not c.burst_consent_rules_for()

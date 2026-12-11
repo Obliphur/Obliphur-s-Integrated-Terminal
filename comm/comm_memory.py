@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """记忆系统核心纯工具：模板机读块剥离、带短 ID 的实时记忆编辑、本地冷归档 JSONL 与检索、睡眠期 Dreaming 校验。
 
-无状态纯函数模块，不依赖 UI、网络或 Comm 实例，供桌面端与 MCP Bridge 共用。
+无状态纯函数模块，不依赖 UI、网络或 Comm 实例，供桌面端功能共用。
 """
 
 from datetime import date, datetime

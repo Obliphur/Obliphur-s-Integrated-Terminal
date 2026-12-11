@@ -107,7 +107,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self.now = now
         self.chat_fn = chat_fn or ai_assist.chat_messages
         self.remote_chat = None       # 设备代理请求回调 (由桌面 app 接入)
-        self.mcp_bridge = None        # 本地 MCP HTTP/SSE Bridge (Antigravity 接管时接入)
         self._request_image = None
         self._request_image_path = ""
         self._active_image = None       # 当前聊天请求附带的图片，供教育子代理按需复用
@@ -478,12 +477,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
 
     def current_config(self) -> str:
         return self.ai.config_for(self.persona_name())
-
-    def _antigravity_active(self, persona: str = None) -> bool:
-        """当前人设是否走 Antigravity 接管：需开启接管且该人设未在沟通页切换为其他主模型。"""
-        if ai_assist.ai_config.chat_takeover() != "antigravity":
-            return False
-        return self.ai.config_for(persona or self.persona_name()) == "antigravity"
 
     def set_config(self, cid: str):
         if not cid or cid == self.current_config():
@@ -2316,8 +2309,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
 
     # ---- 每秒一次 ----
     def tick(self):
-        if getattr(self, "mcp_bridge", None) is not None:
-            self.mcp_bridge.ensure_discovery()
         if (self.cfg.get("retry") or {}).get("upstream") and not self.error:
             self.error = tr("服务商在流式响应中返回错误")
             self._changed()
@@ -2384,7 +2375,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 self.save_cfg()
                 if any(m["role"] == "me" and int(m["ts"]) >= int(rt.get("since") or 0) for m in self.messages):
                     self.log("HOLD 对方空闲 / 休息了: 把存着的消息一次性发给它")
-                    self._retry_since = int(rt.get("since") or 0)
                     self._trigger("retry", f"现在是 {stamp(now)}. 你刚从专注 / 睡眠里出来. 用户在你忙的时候发来了上面的消息 (每条前面写着发送时间), "
                                            f"请现在一次性处理并回复; 如果仍然不方便, 返回{REFUSE}.")
                     return
@@ -2397,7 +2387,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             if self.unanswered() or self._catchup or (rt.get("upstream") and any(
                     m.get("role") == "me" and not m.get("no_reply") for m in self.messages)):
                 self._catchup = False
-                self._retry_since = 0
                 self._trigger("retry", f"现在是 {stamp(now)}. 用户之前发来的消息你还没有回复, 请现在一次性处理并回复; "
                                        f"如果仍然不方便, 返回{REFUSE}.")
                 return

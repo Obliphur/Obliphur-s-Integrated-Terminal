@@ -17,7 +17,6 @@ from datetime import datetime, timedelta
 
 import ai_assist
 import config
-import i18n
 from i18n import tr
 import routine
 from comm import comm_readme
@@ -27,7 +26,7 @@ from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
 from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text, conditional_protocol_note, IRONY_NOTE
 from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, import_persona
-from comm.comm_util import (OIT_TAG, COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
+from comm.comm_util import (COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
                        is_claudia, is_refusal, stamp, urlsplit_host, info_tags, joint_answer, _joint_time, clip_message,
                        cache_layout, oit_text, first_turn, api_messages, sanitize_mem)
 
@@ -209,13 +208,6 @@ class FlowMixin:
         """到点了就在后台整理一次记忆卡 (不挡聊天); 只把上次整理之后的新消息 + 现有记忆卡交给模型."""
         if not self._mem_due():
             return False
-        if self._antigravity_active():
-            bridge = getattr(self, "mcp_bridge", None)
-            if bridge is not None and hasattr(bridge, "push_memory_compact") and bridge.push_memory_compact(self.pid):
-                self._mem_next = self._ms() + MEM_GAP * 1000
-                self.log("MEM dispatched via Antigravity stateless turn")
-                return True
-            return False
         batch = self._mem_delta()[:MEM_EVERY]
         memory = self.memory_block_of(self._active_state(), include_live=False).strip() or "(空)"
         lines = []
@@ -301,17 +293,10 @@ class FlowMixin:
         return has_work
 
     def _dream_kick(self) -> bool:
-        """后台发起每日睡眠期 Dreaming 整理；支持原生 API 与 Antigravity 接管双路径。"""
+        """后台发起每日睡眠期 Dreaming 整理。"""
         if not self._dream_due():
             return False
         today = self.now().date().isoformat()
-        if self._antigravity_active():
-            bridge = getattr(self, "mcp_bridge", None)
-            if bridge is not None and hasattr(bridge, "push_memory_compact") and bridge.push_memory_compact(self.pid, mode="dream"):
-                self._dream_next = self._ms() + 3 * 3600 * 1000
-                self.log(f"DREAM dispatched via Antigravity day={today}")
-                return True
-            return False
         from comm.comm_memory import DREAM_PROMPT
         recent = [m for m in self.messages if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m][-60:]
         if not recent and not str(self.cfg.get("mem_auto") or "").strip() and not str(self.cfg.get("mem_live") or "").strip():
@@ -495,16 +480,6 @@ class FlowMixin:
             except Exception:
                 pass
 
-    @staticmethod
-    def _extra_api_only(api_txt: str, plain_txt: str) -> str:
-        """仅当用户消息携带额外系统上下文（如邀请/共读页面等）时才附带 api 文本，避免普通聊天消息在接管上下文中重复。"""
-        api_s = str(api_txt or "").strip()
-        if not api_s or api_s == plain_txt:
-            return ""
-        if OIT_TAG in api_s or not api_s.endswith("\n" + plain_txt):
-            return api_s
-        return ""
-
     def conditional_protocol_note(self, kind: str = "user", status=None, pid: str = "",
                                   reading_context: str = "", has_image: bool = False,
                                   extra_text: str = "") -> str:
@@ -585,122 +560,6 @@ class FlowMixin:
             self._again = True
             return
         if not extra and self._relationship_user(kind, reading_context):
-            return
-        retry_since = int(getattr(self, "_retry_since", 0) or 0)
-        self._retry_since = 0
-        if self._antigravity_active():
-            bridge = getattr(self, "mcp_bridge", None)
-            if bridge is None:
-                self.error = tr("已由 Antigravity 桌面版接管，但本地 MCP Bridge 未启动；请在设置中重新开启接管或点击自动部署。")
-                self._changed()
-                return
-            if extra:
-                if kind in ("retry", "user"):
-                    self._req_ts = max([int(m.get("ts") or 0) for m in self.messages if m.get("role") == "me"] or [0])
-                    if retry_since > 0:
-                        pending_me = [
-                            m for m in self.messages
-                            if m.get("role") == "me" and not m.get("no_reply") and int(m.get("ts") or 0) >= retry_since
-                        ]
-                    else:
-                        pending_me = []
-                        for m in reversed(self.messages):
-                            if m.get("role") == "ai" and not m.get("hold") and "pending_reply" not in m:
-                                break
-                            if m.get("role") == "me" and not m.get("no_reply"):
-                                pending_me.append(m)
-                        pending_me.reverse()
-                    if pending_me:
-                        user_lines, api_parts, held_images = [], [], []
-                        for m in pending_me:
-                            txt = str(m.get("text") or "").strip()
-                            at_s = str(m.get("at") or "").replace("T", " ")[:16]
-                            img_name = str(m.get("img") or "").strip()
-                            img_file = self.chat_image_path(img_name) if img_name and hasattr(self, "chat_image_path") else ""
-                            if not (img_file and os.path.isfile(img_file)):
-                                img_file = ""
-                            if img_file:
-                                held_images.append(img_file)
-                            line_txt = f"{txt} [图片文件: {img_file}]" if (img_file and txt) else (f"[图片文件: {img_file}]" if img_file else txt)
-                            if line_txt:
-                                user_lines.append(f"[{at_s}] {line_txt}" if at_s else line_txt)
-                            extra_api = self._extra_api_only(str(m.get("api") or ""), txt)
-                            if extra_api:
-                                api_parts.append(extra_api)
-                        held_block = "\n".join(user_lines)
-                        retry_note = str(extra[0] or "").strip()
-                        if retry_note:
-                            api_parts.append(retry_note)
-                        if held_images:
-                            api_parts.append(oit_text(
-                                "用户在上述消息中发送了图片文件：\n" + "\n".join(held_images)
-                                + "\n请先使用 read_file 工具查看图片内容。若涉及学科题目并需要调用 oit-subject 子代理，必须将该图片完整路径一并写入子代理 Prompt，要求子代理亲自调用 read_file 查看原图，不要仅转述文字；回复用户时保留清晰的关键推导过程。"
-                            ))
-                        last_held_img = held_images[-1] if held_images else ""
-                        if held_block or api_parts:
-                            self._request_image = None
-                            self._request_image_path = ""
-                            push_txt = (
-                                f"[OIT 忙碌期间留言 · 请先调用 oit_get_turn_context 再用 oit_reply 回复]\n{held_block}"
-                                if held_block else (retry_note or "请处理用户消息")
-                            )
-                            if bridge.push_user_message(
-                                self.pid,
-                                push_txt,
-                                api_context="\n\n".join(api_parts),
-                                trigger_kind=kind,
-                                held_messages=held_block,
-                                image_path=last_held_img,
-                            ):
-                                self.error = ""
-                            else:
-                                self.error = tr("已由 Antigravity 桌面版接管：未检测到运行中的 OIT Proactive Bridge，请在 Antigravity 的 Customizations 中启用 OIT Companion 插件，或手动新建对话并绑定此人设。")
-                            self._reply_rewrite = False
-                            self._changed()
-                            return
-                self._req_ts = max([int(m.get("ts") or 0) for m in self.messages if m.get("role") == "me"] or [0])
-                bridge.push_proactive(self.pid, str(extra[0] or ""), kind=kind,
-                                      extra={"relationship_request": int(extra[2] or 0)} if kind == "user" and len(extra) > 2 else None)
-                self.error = ""
-                self._changed()
-                return
-            self._req_ts = max([int(m.get("ts") or 0) for m in self.messages if m.get("role") == "me"] or [0])
-            img_path = str(getattr(self, "_request_image_path", "") or "")
-            self._request_image = None
-            self._request_image_path = ""
-            last_msg = next((m for m in reversed(self.messages)
-                             if m.get("role") == "me" and str(m.get("text") or "").strip()), None)
-            if last_msg:
-                last_me = str(last_msg.get("text") or "").strip()
-                if (not img_path or not os.path.isfile(img_path)) and last_msg.get("img") and hasattr(self, "chat_image_path"):
-                    cand = self.chat_image_path(last_msg["img"])
-                    if cand and os.path.isfile(cand):
-                        img_path = cand
-                if img_path and not os.path.isfile(img_path):
-                    img_path = ""
-                api_parts = []
-                extra_api = self._extra_api_only(str(last_msg.get("api") or ""), last_me)
-                if extra_api:
-                    api_parts.append(extra_api)
-                if img_path:
-                    api_parts.append(oit_text(
-                        f"用户随本条消息发送了一张图片文件：{img_path}\n"
-                        "请先使用 read_file 工具查看该图片内容。若涉及学科题目并需要调用 oit-subject 子代理，"
-                        "必须将该图片完整路径一并写入子代理 Prompt，要求子代理亲自调用 read_file 查看原图，"
-                        "不要仅转述文字；回复用户时保留清晰的关键推导过程。"
-                    ))
-                rc = str(reading_context or "").strip()[:18000]
-                if rc:
-                    if rc.startswith("[课程原文参考]"):
-                        api_parts.append(oit_text("当前长期课程交卷临时原文参考（仅用于本轮点评核对原文细节，不写入长期聊天记录，不要伪称读过全书）：\n" + rc))
-                    else:
-                        api_parts.append(oit_text("当前 OIT 共读阅读上下文 (来自本机书库的当前可见页; 仅用于本轮回答, 不要伪称读过全书):\n" + rc))
-                if bridge.push_user_message(self.pid, last_me, api_context="\n\n".join(api_parts), image_path=img_path):
-                    self.error = ""
-                else:
-                    self.error = tr("已由 Antigravity 桌面版接管：未检测到运行中的 OIT Proactive Bridge，请在 Antigravity 的 Customizations 中启用 OIT Companion 插件。")
-                self._reply_rewrite = False
-                self._changed()
             return
         self._follow_at = 0                                # 有新请求了: 排着的第二次调用取消 (用户又说了 / 主动发 / 重试)
         self._follow_msg = ""

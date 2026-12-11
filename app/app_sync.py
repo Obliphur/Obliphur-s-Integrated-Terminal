@@ -278,9 +278,6 @@ class SyncMixin:
         if "BEHAVIOR_MODE" in keys and getattr(self, "behavior", None) is not None:
             self.behavior.sync_mode()
             self._behavior_tick()
-        if "AI_CHAT_TAKEOVER" in keys:
-            self._sync_mcp_bridge()
-            self._sync_prestart_exempt()
         if "LANGUAGE" in keys or "THEME" in keys:
             i18n.init_from_config()
             self.root.after(50, self.rebuild_ui)

@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1033"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1034"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
 COMM_REWARD_CARRY_PERCENT = 85          # 完成奖励填满循环后，剩余休息的结转百分比
@@ -267,7 +267,6 @@ FLOATING_WIDTH = 480                          # 悬浮窗默认宽度 (px)
 FLOATING_HEIGHT = 680                         # 悬浮窗默认高度 (px)
 UPDATE_AUTO = 1                               # 发现新版本时自动下载安装
 CLI_SUBSCRIPTION_ENABLED = 0                  # 是否允许 OIT 直接调用本机 CLI 消耗订阅额度
-AI_CHAT_TAKEOVER = ""                         # 聊天由哪个桌面版接管；单值枚举以保证互斥
 
 # 外部软件：Process Lasso 的保守内存整理与下载上限（只在电脑生效）。
 EXTERNAL_DOWNLOAD_MAX = 64 * 1024 * 1024
@@ -565,7 +564,6 @@ DEFAULT_SETTINGS = {
     "FLOATING_HEIGHT": FLOATING_HEIGHT,
     "UPDATE_AUTO": UPDATE_AUTO,
     "CLI_SUBSCRIPTION_ENABLED": CLI_SUBSCRIPTION_ENABLED,
-    "AI_CHAT_TAKEOVER": AI_CHAT_TAKEOVER,
     "THEME": "classic",
     "CONTRACT_THEME": "ops",
     "REC_FOCUS_ONLY": 1,

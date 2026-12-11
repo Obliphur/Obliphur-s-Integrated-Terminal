@@ -42,7 +42,7 @@ BRIDGE_CHAT_BODY_MAX = 4 * 1024 * 1024  # 共读聊天的 HTTP 请求大小保�
 def _copy_source(source: str, target: str):
     """把发布包附带的共读源码同步到用户数据目录, 保留 npm 依赖和书库."""
     names = {"LICENSE", "README.md", "OIT-INTEGRATION.txt", "package.json", "package-lock.json",
-             "server.mjs", "mcp-stdio.mjs", "mcp-sse.mjs", "vite.config.ts"}
+             "server.mjs", "vite.config.ts"}
     for directory in ("lib", "web", "public", "examples"):
         src = os.path.join(source, directory)
         dst = os.path.join(target, directory)

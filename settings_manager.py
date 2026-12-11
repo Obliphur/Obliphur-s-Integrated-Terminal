@@ -350,14 +350,6 @@ SETTINGS_SCHEMA = [
         "page": "models",
     },
     {
-        "key": "AI_CHAT_TAKEOVER", "label": "由 Antigravity 桌面版接管",
-        "kind": "choice", "apply": APPLY_INSTANT,
-        "choices": [("", "关闭"), ("antigravity", "开启")],
-        "fmt": lambda v: "ON" if v else "OFF",
-        "desc": "聊天交给 Antigravity 桌面版处理，可使用该桌面账户的订阅额度；通过桌面版原生 MCP 集成接入，不调用 CLI，不适用 CLI 订阅警告。",
-        "page": "models",
-    },
-    {
         "key": "FLOATING_HOTKEY", "label": "悬浮窗面板快捷键",
         "kind": "text", "apply": APPLY_INSTANT,
         "fmt": lambda v: str(v or "Ctrl+X+C"),
@@ -933,12 +925,6 @@ def _selftest():
     m = SettingsManager(tmp, delay_hours=48)
     assert m.fresh, "还没有设置文件 = 第一次打开"
     assert m.value("DAILY_LIMIT") == DEFAULT_SETTINGS["DAILY_LIMIT"]
-    assert m.value("AI_CHAT_TAKEOVER") == ""
-    assert m.label_for("AI_CHAT_TAKEOVER", "antigravity") == "开启"
-    assert m.stage("AI_CHAT_TAKEOVER", "antigravity")[0] == "instant"
-    assert m.value("AI_CHAT_TAKEOVER") == "antigravity"
-    assert m.stage("AI_CHAT_TAKEOVER", "")[0] == "instant"
-    assert m.value("AI_CHAT_TAKEOVER") == ""
     assert not m.is_staged("DAILY_LIMIT") and not m.in_setup()
 
     # 没有"首次修改免等待"了: 第一次改也要等

@@ -1571,34 +1571,10 @@ class CommPage(CommVoiceMixin, tk.Frame):
                         data = music.compare_midi(reference, performance)
                         data_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
                         session = "music:" + self.comm.persona_name()[:40] + ":" + os.path.basename(paths["reference"] or "reference")[:80]
-                        bridge = getattr(self.comm, "mcp_bridge", None)
-                        takeover = bool(str(getattr(config, "AI_CHAT_TAKEOVER", "") or "").strip())
-                        use_host_subagent = False
-                        if takeover:
-                            route_mode = ""
-                            if bridge and hasattr(bridge, "_subagent_routes"):
-                                try:
-                                    route_mode = (bridge._subagent_routes().get("music_review") or {}).get("mode", "")
-                                except Exception:
-                                    route_mode = ""
-                            if route_mode:
-                                use_host_subagent = route_mode != "external_api"
-                            else:
-                                rev_cid = str(getattr(self.comm.ai, "task_assign", {}).get("review") or "").strip()
-                                rev_prof = getattr(self.comm.ai, "profiles", {}).get(rev_cid) if rev_cid else None
-                                has_ext = bool(
-                                    rev_prof and str(rev_prof.get("kind") or "") != "cli"
-                                    and str(rev_prof.get("protocol") or "") not in ("cli", "device")
-                                    and (str(rev_prof.get("api_key") or "").strip() or str(rev_prof.get("base_url") or "").strip())
-                                )
-                                use_host_subagent = not has_ext
-                        if use_host_subagent:
-                            review = ""
-                        else:
-                            review = self.comm.subagent_call(
-                                "music_review", session,
-                                "本次结构化演奏差异:\n" + data_json,
-                                max_tokens=500, temperature=0.2, timeout=120)
+                        review = self.comm.subagent_call(
+                            "music_review", session,
+                            "本次结构化演奏差异:\n" + data_json,
+                            max_tokens=500, temperature=0.2, timeout=120)
                         duration = max(0, int(data.get("summary", {}).get("performance_duration_ms") or 0)) / 1000
                         if os.path.splitext(paths["performance"])[1].lower() in (".mp3", ".wav", ".flac", ".ogg"):
                             duration = max(duration, music.audio_duration(paths["performance"]))

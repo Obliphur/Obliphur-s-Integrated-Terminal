@@ -123,11 +123,6 @@ class SettingsMixin:
                 pass
         self.sync.stop()
         self._stop_coread()
-        if getattr(self, "mcp_bridge", None) is not None:
-            try:
-                self.mcp_bridge.stop()
-            except Exception:
-                pass
         # 关闭程序时开发者模式自动关掉, 否则 shutdown 不断网 (fail-closed 失效); 子端也跟着关
         # (本地开发版本的自动开发者模式例外: 关掉 / 重启测试用的实例不能把网断了, 下次打开时照样自动开)
         if config.dev_mode_enabled() and config.dev_auto():
@@ -172,10 +167,6 @@ class SettingsMixin:
         if key in ("NET_MODE", None) and self.net.sync_mode():
             self.refresh_net(force=True)
             self._log_notice(f"NET_MODE -> {self.net.net_mode}")
-        if key in ("AI_CHAT_TAKEOVER", None):
-            self._sync_mcp_bridge()
-            # 接管宿主同时进入过滤代理 / 应用名单的动态白名单, 设置切换后立即生效.
-            self._sync_prestart_exempt()
         if key in ("FLOATING_HOTKEY", None) and getattr(self, "floating_tools", None) is not None:
             self.floating_tools.reload_hotkey()
         if status != "instant" and key is not None:

@@ -29,16 +29,6 @@ def cli_subscription_enabled() -> bool:
         return False
 
 
-def chat_takeover() -> str:
-    """返回当前接管端；单值配置保证未来选项互斥。"""
-    try:
-        import config
-        value = str(getattr(config, "AI_CHAT_TAKEOVER", "") or "")
-        return value if value == "antigravity" else ""
-    except Exception:
-        return ""
-
-
 _ADAPTIVE_RE = re.compile(r"claude[-_ ]?(opus|sonnet|haiku)[-_ ]?(\d+)(?:[-_.](\d{1,2})(?!\d))?", re.I)
 
 
@@ -189,10 +179,6 @@ class AIConfig:
 
     def _ensure_managed_profiles(self):
         """已安装的本地客户端始终出现在模型配置里，卸载后才允许删除。"""
-        if chat_takeover() == "antigravity" and "antigravity" not in self.profiles:
-            self.profiles["antigravity"] = default_profile("antigravity")
-            self.names["antigravity"] = PROVIDERS["antigravity"]["label"]
-            self.order.insert(0, "antigravity")
         if not cli_subscription_enabled():
             return
         from .ai_cli import installed
@@ -250,8 +236,7 @@ class AIConfig:
     def _visible(self, cid: str) -> bool:
         prof = self.profiles.get(cid) or {}
         preset = self._profile_preset(cid, prof)
-        return (cli_subscription_enabled() or preset not in CLI_PROVIDERS
-                or (chat_takeover() == "antigravity" and preset == "antigravity"))
+        return cli_subscription_enabled() or preset not in CLI_PROVIDERS
 
     def _visible_ids(self) -> list:
         self._ensure_managed_profiles()
@@ -309,32 +294,22 @@ class AIConfig:
         return self.names.get(cid) or (PROVIDERS.get(cid) or {}).get("label") or cid or ""
 
     def config_for(self, persona: str) -> str:
-        """这个人设用哪一份配置: 沟通页单独选的, 没选过就用默认的（接管开启时默认是接管端）."""
+        """这个人设用哪一份配置: 沟通页单独选的, 没选过就用默认的."""
         self._ensure_managed_profiles()
         cid = self.assign.get(persona or "")
         if cid in self.profiles and self._visible(cid):
             return cid
-        if chat_takeover() == "antigravity":
-            return "antigravity"
         return self._visible_default()
-
-    def takeover(self) -> str:
-        """返回聊天接管端的显示名称。"""
-        host = chat_takeover()
-        return "Antigravity" if host == "antigravity" else ""
 
     def assign_config(self, persona: str, cid: str):
         if not persona or cid not in self.profiles:
             return
-        default_cid = "antigravity" if chat_takeover() == "antigravity" else self.provider
-        if cid == default_cid:
+        if cid == self.provider:
             self.assign.pop(persona, None)        # 用默认配置时不用单独记
         else:
             self.assign[persona] = cid
 
     def set_active(self, cid: str) -> bool:
-        if chat_takeover():
-            return False
         if cid not in self.profiles or not self._visible(cid):
             return False
         self.provider = cid

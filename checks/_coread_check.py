@@ -325,10 +325,8 @@ def main():
         bridge.watchdog()
         assert not app.comm.reading_mode, "超过心跳超时阈值应自动解除锁定"
 
-        # 2. 跨设备 start 在空闲且目标人设存在时可自动切换；同时验证 from_reader 不吞草稿、不丢 reading_context，
-        #    以及 MCP Bridge 的 oit_reading_end / oit_reading_offer / 非阻塞 oit_reading_memory。
+        # 2. 跨设备 start 在空闲且目标人设存在时可自动切换；验证 from_reader 不吞草稿、不丢 reading_context。
         import comm as comm_mod
-        import mcp_bridge
         from comm.comm_persona import pid_of
         td = tempstore.mkdtemp(prefix="coread-fixes-")
         try:
@@ -358,39 +356,6 @@ def main():
                 assert seen_ctx and "测试" in seen_ctx[-1], f"reading_context 丢失: {seen_ctx}"
                 c._ask_user = orig_ask
 
-                # MCP Bridge: oit_reading_memory 在工作线程执行，不阻塞 call_main。
-                in_main = [False]
-                def tracked_main(fn):
-                    in_main[0] = True
-                    try:
-                        return fn()
-                    finally:
-                        in_main[0] = False
-                mem_main_flag = []
-                c.coread_memory_fn = lambda **kw: (mem_main_flag.append(in_main[0]), {"memories": []})[1]
-                mb = mcp_bridge.OitMcpBridge(c, os.path.join(td, "d"), call_main=tracked_main)
-                mres = mb.handle_tool_execute({"name": "oit_reading_memory", "arguments": {"action": "lookup", "book_title": "测试"}})
-                assert mres["ok"] and mem_main_flag == [False], (mres, mem_main_flag)
-
-                # MCP Bridge: oit_reading_end 排入待结束，随后 oit_reply 绑定气泡并送达后关闭。
-                eres = mb.handle_tool_execute({"name": "oit_reading_end", "arguments": {}})
-                assert eres["ok"], eres
-                rres = mb.handle_reply_submit({"bubbles": ["今天就读到这里吧。"]})
-                assert rres["ok"] and rres["applied"].get("coread_end") == "pending_delivery", rres
-                assert c._coread_pending_end and c._coread_pending_end["session"] == res_sw["session_id"]
-                # 再测一次 silent 立即关闭
-                c.reading_mode = True
-                c.coread_session_id = res_sw["session_id"]
-                assert mb.handle_tool_execute({"name": "oit_reading_end", "arguments": {}})["ok"]
-                sres = mb.handle_reply_submit({"silent": True})
-                assert sres["ok"] and not c.reading_mode, (sres, c.reading_mode)
-
-                # MCP Bridge: oit_reading_offer 校验引文并在 oit_reply 后挂出邀请。
-                c._add("me", "我现在有空一起读书")
-                ores = mb.handle_tool_execute({"name": "oit_reading_offer", "arguments": {"free_statement": "我现在有空一起读书"}})
-                assert ores["ok"], ores
-                or_reply = mb.handle_reply_submit({"bubbles": ["那我们一起读一会儿书吧。"]})
-                assert or_reply["ok"] and or_reply["applied"].get("coread_offer") is True, or_reply
             finally:
                 stop2.set()
                 t2.join(timeout=1)

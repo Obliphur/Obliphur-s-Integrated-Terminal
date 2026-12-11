@@ -30,7 +30,6 @@ from comm.comm_memory import (
 )
 from comm.comm_persona import persona_system, read_persona_full
 from comm.comm_realism import callback_note
-from mcp_bridge import OitMcpBridge
 
 
 def main():
@@ -218,10 +217,7 @@ def main():
         pro_2 = pop_dream_proactive(c1.cfg.get("dream_notes"), "2026-11-28", 9)
         assert pro_2 == "", "同槽位候选消费后不得重复弹出"
 
-        # 6. MCP Bridge 侧 oit_memory_search 与 Dreaming save_auto 验证
-        bridge = OitMcpBridge(c1, tmp)
-        res_search = bridge.handle_tool_execute({"name": "oit_memory_search", "arguments": {"query": "北海道"}})
-        assert res_search["ok"] and res_search["matched"] >= 1
+        # 6. 清空聊天时同步清理冷归档
         c1.clear()
         assert not os.path.isfile(ap), "清空对话时必须同步清理冷归档 JSONL"
 

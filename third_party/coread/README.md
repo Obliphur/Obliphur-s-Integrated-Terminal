@@ -2,7 +2,7 @@
 
 AI和人类一起读书，批注写在同一本书的页边。
 
-导入一本epub，在分页阅读器里读，划线、写批注——你的AI同伴通过MCP工具做同样的事。两个人的声音并排留在书页的空白处。
+导入一本 epub，在分页阅读器里读书、划线并写批注，阅读记录与交流都留在页面旁。
 
 [English](#english) | 中文
 
@@ -15,17 +15,14 @@ AI和人类一起读书，批注写在同一本书的页边。
 - **IndexedDB缓存** — 分页数据本地缓存，翻页秒开，离线也能回看已读内容
 - **共读状态** — 看到对方读到哪里，收到新批注通知
 - **阅读记录** — 统计每日/累计时长、连续阅读天数与每本书第一次读完日期，支持人类/AI独立统计与切换
-- **AI阅读日志** — AI读书时自动记录时长、段落数和字数，统计页可切换查看AI的阅读足迹
-- **记录批注** — AI可以读取阅读足迹，并给某一天或某一本书留下共读批注
 - **毛玻璃批注面板** — 批注弹出卡片半透明毛玻璃，暖色调INK配色
-- **共读室关门锁（AI防沉迷）** — 菜单里一键关门，关门后AI的读书工具全部停用，要人类开门才能继续读，见下方「关门锁」
+- **共读室 API 访问锁** — 菜单里可锁定阅读 API，未提供房主密钥的请求无法读书或写批注。
 - **书库备份** — 菜单里一键导出、看备份列表、从备份恢复，恢复前先显示有几本书几条批注，确认后才覆盖，见下方「备份」
 - **夜间阅读** — 深色背景、独立亮度与字体调节，设置自动保留
 - **辅助阅读** — 阅读尺逐行聚焦，点按或方向键走行；切词、实词加粗、实词放大虚词变浅、行距字距三档，可以随意组合，设置自动保留
 - **可安装网页应用** — 支持从手机浏览器添加到桌面，以独立窗口打开
 - **目录窗口化** — 目录浮层独立窗口，不遮挡阅读内容
 - **导出** — 把带批注的书导出为epub或markdown
-- **MCP工具** — AI通过标准MCP协议读书和写批注
 - **零外部依赖** — SQLite数据库，只要能跑Node.js的地方都能用
 
 ## 快速开始
@@ -46,55 +43,6 @@ npm start       # 启动服务器
 >
 > 前端默认按根路径打包。要挂在子路径下（比如 `https://example.com/coread/`），用 `npx vite build --base=/coread/` 构建。
 
-## MCP配置
-
-### Claude Code（stdio）
-
-在MCP配置里加：
-
-```json
-{
-  "mcpServers": {
-    "coread": {
-      "command": "node",
-      "args": ["/你的路径/coread/mcp-stdio.mjs"]
-    }
-  }
-}
-```
-
-### claude.ai / 远程MCP（SSE + Streamable HTTP）
-
-```bash
-npm run mcp:sse   # 启动SSE/HTTP MCP服务器（默认端口3001）
-```
-
-SSE端点：`http://你的服务器:3001/sse`
-Streamable HTTP端点：`http://你的服务器:3001/mcp`
-
-环境变量 `COREAD_MCP_PORT` 可以改端口。
-
-在claude.ai设置里添加为远程MCP服务器即可。支持SSE和Streamable HTTP两种传输模式。
-
-### 其他MCP客户端
-
-任何支持MCP的客户端都能用——不限于Claude。GPT、DeepSeek、Gemini，支持MCP的都行。三种传输模式可选：stdio、SSE、Streamable HTTP。
-
-## MCP工具列表
-
-| 工具 | 说明 |
-|------|------|
-| `list_books` | 列出书架上所有的书 |
-| `read_book` | 读某一页（统一坐标制，页码与前端一致） |
-| `add_comment` | 在某段写批注 |
-| `list_comments` | 列出一本书的所有批注 |
-| `get_toc` | 获取目录 |
-| `import_book` | 导入文本或epub |
-| `delete_comment` | 删除批注 |
-| `update_progress` | 更新阅读进度 |
-| `get_reading_stats` | 读取每日时长、连续天数、完成记录与记录批注 |
-| `add_reading_note` | 给阅读记录、指定日期或指定书籍添加批注 |
-
 ## 配置项
 
 环境变量：
@@ -103,23 +51,21 @@ Streamable HTTP端点：`http://你的服务器:3001/mcp`
 |------|--------|------|
 | `COREAD_PORT` | `3000` | Web服务器端口 |
 | `COREAD_HOST` | `0.0.0.0` | Web服务器监听地址，公网机器建议 `127.0.0.1` |
-| `COREAD_MCP_PORT` | `3001` | MCP SSE/HTTP服务器端口 |
-| `COREAD_MCP_HOST` | `127.0.0.1` | MCP SSE/HTTP服务器监听地址 |
 | `COREAD_DB` | `./data/coread.db` | 数据库路径 |
 | `COREAD_NOTIFY_CMD` | 空（关闭） | 有人评论时执行的shell命令，见下方「评论通知」 |
 | `COREAD_NOTIFY_FROM` | `human` | 触发通知的评论者名字，`*` 表示所有人 |
-| `ROOM_OWNER_KEY` | 空 | 关门锁的开门钥匙，见下方「关门锁」 |
+| `ROOM_OWNER_KEY` | 空 | 房主密钥，用于 API 访问和备份操作 |
 | `ROOM_LOCK_PATH` | `./data/reading-room-lock.json` | 关门锁状态文件 |
 | `COREAD_PYTHON` | `python3` | 生成书架封面缩小图用的 Python（要装 Pillow），用不了就发原图 |
 
-## 关门锁（AI防沉迷）
+## 共读室 API 访问锁
 
-在网页菜单里打开「关门上锁」后，AI 通过 MCP 读书、写批注、看统计的工具都会返回"已关门"，直到人类开门。
+在网页菜单里打开「关门上锁」后，没有房主密钥的 API 请求无法访问阅读内容。
 
-- **不设 `ROOM_OWNER_KEY`**：网页照常能读，谁都能在网页上开关门。锁只拦 AI 的 MCP 工具。
-- **设了 `ROOM_OWNER_KEY`**：开门必须带钥匙，关门期间没钥匙的网页也进不去。在你自己的浏览器里打开一次 `http://你的地址/?owner_key=你的钥匙`，这个浏览器就会记住钥匙，地址栏里的钥匙会自动抹掉。
+- **不设 `ROOM_OWNER_KEY`**：任何客户端都可访问 API 与阅读室开关。
+- **设了 `ROOM_OWNER_KEY`**：读取和备份 API 请求必须带房主密钥。你自己的浏览器首次打开 `http://你的地址/?owner_key=你的钥匙` 后会记住密钥，地址栏里的密钥会自动隐去。
 
-这是一把约定锁，不是安全防线：如果你的 AI 能直接登上跑 coread 的机器，它总有办法绕开。锁的作用是让"开门"变成一件 AI 得明着违背你才能做的事。
+这把锁用于限制未携带房主密钥的 API 请求。有服务器访问权的人仍可直接访问数据库。
 
 ## 备份
 
@@ -131,7 +77,7 @@ Streamable HTTP端点：`http://你的服务器:3001/mcp`
 
 ## 评论通知（把批注实时推给你的AI）
 
-人类在共读室划句子写批注时，AI那边默认是不知道的（MCP是拉模式，AI要主动翻书才看得到）。设置 `COREAD_NOTIFY_CMD` 后，每条新评论都会触发你配置的命令，评论内容通过环境变量传入：
+人类在共读室划句子写批注时，AI那边默认是不知道的。设置 `COREAD_NOTIFY_CMD` 后，每条新评论都会触发你配置的命令，评论内容通过环境变量传入：
 
 | 环境变量 | 内容 |
 |----------|------|
@@ -175,13 +121,10 @@ npm run check   # 前端类型检查 + 后端语法检查
 
 ```
 server.mjs        — HTTP服务器：API + 静态文件
-mcp-stdio.mjs     — MCP服务器（stdio传输）
-mcp-sse.mjs       — MCP服务器（SSE + Streamable HTTP传输）
 lib/
   db.mjs           — SQLite数据库初始化
   epub.mjs         — Epub解析器（章节、图片、封面）
   routes.mjs       — 书籍API路由 + 统一坐标制分页算法
-  mcp-tools.mjs    — MCP工具定义与处理
   reading-stats.mjs / reading-events.mjs — 阅读记录与统计
   backup.mjs / backup-routes.mjs — 备份导出与恢复
   cover-thumb.py   — 书架封面缩小图（可选，需 Pillow）
@@ -202,9 +145,9 @@ data/              — SQLite数据库 + 书籍图片 + 封面缩小图（gitign
 
 A co-reading room where AI and humans read books together, leaving annotations side by side.
 
-Import an epub, read it in a paginated web reader, highlight passages, write comments — and your AI companion does the same through MCP tools. Both voices live in the margins of the same book.
+Import an epub to read, highlight, and annotate in a paginated reader, with comments kept alongside the pages.
 
-Features: unified server-side pagination (AI and human see the same page numbers), block-measured page breaks with chapter boundaries, IndexedDB caching for instant page turns, floating TOC window, shared annotations with page-jump links, epub/markdown export, pluggable comment notifications, and MCP tools over stdio/SSE/Streamable HTTP.
+Features: unified server-side pagination, measured page breaks, IndexedDB caching, floating TOC, shared annotations, epub/markdown export, backup and restore, reading statistics, and configurable comment notifications.
 
 ### Quick Start
 
@@ -222,32 +165,6 @@ Open `http://localhost:3000` in your browser.
 
 Optional: with Python 3 and Pillow installed (`pip install pillow`), shelf covers are served as small thumbnails; without them the original images are used.
 
-### MCP Setup
-
-**Claude Code (stdio):**
-
-```json
-{
-  "mcpServers": {
-    "coread": {
-      "command": "node",
-      "args": ["/path/to/coread/mcp-stdio.mjs"]
-    }
-  }
-}
-```
-
-**claude.ai / Remote MCP (SSE + Streamable HTTP):**
-
-```bash
-npm run mcp:sse   # Starts SSE/HTTP MCP server on port 3001
-```
-
-- SSE endpoint: `http://your-server:3001/sse`
-- Streamable HTTP endpoint: `http://your-server:3001/mcp`
-
-Works with any MCP-compatible client — not limited to Claude. Three transport modes: stdio, SSE, Streamable HTTP.
-
 ### Backups
 
 The menu's backup panel packs books, comments, reading stats and reader settings into one JSON file under `backups/` next to the database (default `./data/backups/`). Restoring shows a preview of book and comment counts first and only overwrites after you confirm. With `ROOM_OWNER_KEY` set, every backup action needs the key; backup endpoints accept same-origin requests only. Copy `backups/` somewhere else yourself if you want protection against disk loss.
@@ -256,7 +173,7 @@ To update: `git pull && npm install && npm run build`, then restart. Run `npm te
 
 ### Comment Notifications (push human comments to your AI)
 
-By default the AI only sees comments when it opens the book (MCP is pull-based). Set `COREAD_NOTIFY_CMD` to run any shell command whenever someone comments — details arrive via env vars (`COREAD_BOOK_ID`, `COREAD_BOOK_TITLE`, `COREAD_FROM`, `COREAD_COMMENT`). Two ready-made examples in `examples/`:
+By default the AI only sees comments when it opens the book. Set `COREAD_NOTIFY_CMD` to run any shell command whenever someone comments — details arrive via env vars (`COREAD_BOOK_ID`, `COREAD_BOOK_TITLE`, `COREAD_FROM`, `COREAD_COMMENT`). Two ready-made examples in `examples/`:
 
 ```bash
 # Inject into a tmux session running your AI agent (e.g. Claude Code):
@@ -268,9 +185,9 @@ COREAD_NOTIFY_CMD="./examples/notify-webhook.sh" COREAD_WEBHOOK_URL="https://exa
 
 `COREAD_NOTIFY_FROM` filters who triggers it (default `human`, `*` for everyone).
 
-### Reading-room lock (AI anti-binge)
+### Reading-room API access lock
 
-Toggle "lock" in the web menu and every MCP reading tool returns `door_locked` until a human unlocks it. Without `ROOM_OWNER_KEY`, anyone on the web page can lock/unlock and only the AI's MCP tools are blocked. With `ROOM_OWNER_KEY` set, unlocking needs the key and keyless web visitors are blocked too — open `http://your-host/?owner_key=YOUR_KEY` once and that browser remembers it. It's a commitment device, not a security boundary: an AI with shell access to the host can always get around it.
+Toggle the lock in the web menu to deny reading API requests that do not provide the owner key. Without `ROOM_OWNER_KEY`, any client can access the server. With it set, the key is required for reading and backup requests. The lock is an API access control, and anyone with direct access to the server can still read the database.
 
 ## License
 

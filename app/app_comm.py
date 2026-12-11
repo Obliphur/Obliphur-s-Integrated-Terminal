@@ -18,72 +18,6 @@ from i18n import tr
 
 
 class CommMixin:
-    def _sync_mcp_bridge(self, silent_deploy: bool = False):
-        """按 AI_CHAT_TAKEOVER 启停本地 MCP HTTP/SSE Bridge；启动时若已开启接管则后台静默自动部署以同步更新。"""
-        bridge = getattr(self, "mcp_bridge", None)
-        want = str(getattr(config, "AI_CHAT_TAKEOVER", "") or "") == "antigravity"
-        if want:
-            if bridge is None:
-                from mcp_bridge import OitMcpBridge
-                bridge = self.mcp_bridge = OitMcpBridge(
-                    self.comm, self.dm.data_dir,
-                    call_main=lambda fn: self.sync_runner.call(fn, timeout=10.0),
-                    open_native_dialog=self._mcp_native_dialog,
-                )
-            bridge.start()
-            self.comm.mcp_bridge = bridge
-            if silent_deploy and not getattr(self, "_mcp_silent_deployed", False):
-                self._mcp_silent_deployed = True
-                import threading
-
-                def _bg_deploy():
-                    try:
-                        from mcp_bridge import deploy_antigravity_plugin
-                        res = deploy_antigravity_plugin(self.dm.data_dir)
-                        if hasattr(self.comm, "log"):
-                            self.comm.log(f"MCP silent deploy {'ok' if res.get('ok') else 'FAIL ' + str(res.get('error', ''))}")
-                    except Exception as exc:  # noqa: BLE001
-                        if hasattr(self.comm, "log"):
-                            self.comm.log(f"MCP silent deploy FAIL {type(exc).__name__}: {exc}")
-
-                threading.Thread(target=_bg_deploy, daemon=True, name="oit-mcp-silent-deploy").start()
-        else:
-            if bridge is not None:
-                bridge.stop()
-                self.mcp_bridge = None
-            self.comm.mcp_bridge = None
-
-    def _mcp_native_dialog(self, kind: str, params: dict = None):
-        """由 MCP App 侧栏触发，拉起 OIT 原生弹窗或执行审批横幅回调。"""
-        params = params or {}
-        page = self.pages.get("comm")
-        if page is None:
-            return {"ok": False, "error": "comm page not ready"}
-        self.root.deiconify()
-        self.root.lift()
-        actions = {
-            "joint": getattr(page, "_joint", None),
-            "shift": getattr(page, "_shift", None),
-            "review": getattr(page, "_review_performance", None),
-            "coread": getattr(page, "_reading", None),
-            "ocr": getattr(page, "_ocr", None),
-            "pick_image": getattr(page, "_pick_image", None),
-            "burst_consent": getattr(page, "_open_burst_consent", None),
-        }
-        if kind in actions and callable(actions[kind]):
-            self.root.after(10, actions[kind])
-            return {"opened": kind}
-        responders = {
-            "respond_coread": getattr(page, "_coread_respond", None),
-            "respond_share": getattr(page, "_share_respond", None),
-            "respond_joint": getattr(page, "_joint_respond", None),
-            "respond_love": getattr(page, "_love_respond", None),
-        }
-        if kind in responders and callable(responders[kind]):
-            responders[kind](bool(params.get("accept")))
-            return {"responded": kind, "accept": bool(params.get("accept"))}
-        return {"ok": False, "error": f"unsupported dialog: {kind}"}
-
     def _comm_remote_chat(self, profile, system, messages, **kwargs):
         """把设备代理配置转成一次加密请求；回复仍由当前 Comm 继续处理。"""
         target = str(profile.get("target_device") or "")
@@ -144,13 +78,14 @@ class CommMixin:
         service.bridge_port = bridge.port
         return bridge
 
-    def _sync_coread_link(self, service):
-        if service is None or service.refresh() != "ready":
+    def _sync_coread_link(self, service, check_ready=True):
+        if service is None or (check_ready and service.refresh() != "ready"):
             return
         hosts = service.lan_hosts()
         host = hosts[0] if hosts else "127.0.0.1"
         desired = {"url": service.url(host).split("/?", 1)[0], "access_key": service.access_key}
-        if self.comm.cfg.get("coread_link") != desired:
+        current = getattr(self.comm, "cfg", {}) or {}
+        if current.get("coread_link") != desired:
             self.comm.set_cfg(coread_link=desired)
 
     def _open_coread(self, together=True):
@@ -167,11 +102,12 @@ class CommMixin:
             if service is None:
                 service = self.coread_service = manager(self.dm.data_dir)
             bridge = self._ensure_coread_bridge(service)
-            if service.refresh() == "ready" and getattr(service, "started_bridge_port", 0) != bridge.port:
+            state = service.refresh()
+            if state == "ready" and getattr(service, "started_bridge_port", 0) != bridge.port:
                 service.stop()
 
             def open_page():
-                self._sync_coread_link(service)
+                self._sync_coread_link(service, check_ready=False)
                 mode = "coread" if together else "solo"
                 persona_name = quote(self.comm.share_ai_name()) if together else ""
                 name_arg = f"&persona_name={persona_name}" if persona_name else ""
@@ -179,7 +115,10 @@ class CommMixin:
                 if not webbrowser.open(url, new=2):
                     raise RuntimeError(tr("无法打开共读网页."))
 
-            if service.refresh() != "ready":
+            state = service.refresh()
+            if state == "error":
+                raise RuntimeError(service.error or tr("共读服务启动失败，请查看 OIT 日志."))
+            if state != "ready":
                 import tkinter as tk
                 from tkinter import ttk
                 from pages.widgets import Modal

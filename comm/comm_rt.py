@@ -853,7 +853,7 @@ class RtMixin:
         recent = self._pro_recent(now, ctx)
         who = f" [{ctx['name']}]" if ctx else ""
         if force or (not late and hit and not recent):
-            # 优先复用 Dreaming 夜间预热的主动开口池（零额外 LLM 调用）；仅在当前活跃对话、未走外部接管且今日尚无新对话时命中
+            # 优先复用 Dreaming 夜间预热的主动开口池（零额外 LLM 调用）；仅在当前活跃对话且今日尚无新对话时命中
             cached_pro = ""
             if not ctx and not force:
                 from comm.comm_memory import pop_dream_proactive
@@ -883,16 +883,7 @@ class RtMixin:
             if lang:
                 body += PRO_LANG_NOTE.replace("{lang}", lang)        # 只加在这一条触发消息里: 之后的对话 (用户说的话) 不受影响
             self.log(f"PRO{who} {key} p={p:.2f} → 让对方发" + (f" (语言 {lang})" if lang else ""))
-            bridge = getattr(self, "mcp_bridge", None)
-            if bridge is not None and self._antigravity_active(ctx["name"] if ctx else None):
-                if ctx:
-                    self._bg_last = self._ms()
-                    ctx["st"]["messages"].append(self._mk("sys", body, persona=ctx["name"]))
-                else:
-                    self.messages.append(self._mk("sys", body))
-                pid = ctx["pid"] if ctx else self.pid
-                bridge.push_proactive(pid, body, kind="proactive", extra={"key": key, "bg": bool(ctx)})
-            elif ctx:
+            if ctx:
                 self._bg_request(ctx, "proactive", body)
             else:
                 self._trigger("proactive", body)
