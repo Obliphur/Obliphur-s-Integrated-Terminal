@@ -50,9 +50,9 @@ class MusicMidiInput(private val ctx: Context) {
         if (!adapter.isEnabled) return false
         if (adapter.isDiscovering) adapter.cancelDiscovery()
         closed = false
-        // BLE MIDI Service Data (03 B8 80), Bluetooth MIDI 1.0; discovery callback publishes MidiDeviceInfo.
-        val filter = android.bluetooth.le.ScanFilter.Builder().setServiceData(
-            android.os.ParcelUuid.fromString("03b80e5a-ede8-4b33-a751-6ce34ec4c700"), byteArrayOf(), byteArrayOf()).build()
+        // BLE MIDI 外设通常在广播中声明服务 UUID，不一定带 Service Data。
+        val filter = android.bluetooth.le.ScanFilter.Builder().setServiceUuid(
+            android.os.ParcelUuid.fromString("03b80e5a-ede8-4b33-a751-6ce34ec4c700")).build()
         stopBluetoothScan()
         synchronized(this) {
             bluetoothPorts.values.forEach { runCatching { it.close() } }

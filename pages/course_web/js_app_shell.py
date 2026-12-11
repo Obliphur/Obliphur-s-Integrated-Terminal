@@ -12,6 +12,11 @@ function midiName(m) { return NOTE_LABELS[m % 12] + (Math.floor(m / 12) - 1); }
 
 function ensureAudio() {
   if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (!pianoOutput) {
+    pianoOutput = audioCtx.createGain();
+    pianoOutput.gain.value = pianoMuted ? 0 : 1;
+    pianoOutput.connect(audioCtx.destination);
+  }
   if (audioCtx.state === 'suspended') audioCtx.resume();
   return audioCtx;
 }
@@ -63,11 +68,11 @@ function _playSynthPiano(midi, startTime, durSec, vel) {
   const amp = 0.28 * Math.max(0.18, Math.min(1.0, vel));
   master.gain.setValueAtTime(0.0001, startTime);
   master.gain.linearRampToValueAtTime(amp, startTime + 0.006);
-  const tail = durSec > 0 ? Math.max(0.22, durSec) : 2.6;
-  master.gain.exponentialRampToValueAtTime(0.0008, startTime + tail);
+  const tail = durSec > 0 ? Math.max(0.22, durSec) : null;
+  if (tail !== null) master.gain.exponentialRampToValueAtTime(0.0008, startTime + tail);
 
   filter.connect(master);
-  master.connect(ctx.destination);
+  master.connect(pianoOutput);
 
   // 多泛音钢琴弦组 + 微失谐泛音，比单三角波更接近真实钢琴音色
   const partials = [
@@ -89,7 +94,7 @@ function _playSynthPiano(midi, startTime, durSec, vel) {
     osc.connect(g);
     g.connect(filter);
     osc.start(startTime);
-    osc.stop(startTime + tail + 0.05);
+    if (tail !== null) osc.stop(startTime + tail + 0.05);
     oscs.push(osc);
   });
   return {
@@ -118,7 +123,7 @@ function _playSamplePiano(midi, sampleBuf, sampleMidi, startTime, durSec, vel) {
     gain.gain.exponentialRampToValueAtTime(0.0008, startTime + Math.max(0.18, durSec + 0.22));
   }
   src.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(pianoOutput);
   src.start(startTime);
   if (durSec > 0) src.stop(startTime + Math.max(0.22, durSec + 0.26));
   return {
@@ -135,6 +140,7 @@ function _playSamplePiano(midi, sampleBuf, sampleMidi, startTime, durSec, vel) {
 }
 
 function pianoNoteOn(midi, velocity = 0.8) {
+  if (pianoMuted) return;
   try {
     pianoNoteOff(midi);
     const ctx = ensureAudio();
@@ -160,6 +166,7 @@ function pianoNoteOff(midi) {
 }
 
 function playTone(midi, durSec = 0.45, delaySec = 0, velocity = 0.78) {
+  if (pianoMuted) return;
   try {
     const ctx = ensureAudio();
     const t0 = ctx.currentTime + delaySec;

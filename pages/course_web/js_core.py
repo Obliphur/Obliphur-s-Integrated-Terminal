@@ -26,9 +26,11 @@ let workspace = null; // null | {mode:'theory'|'performance', ...}
 let activeMidiKeys = new Set();
 let flashKeys = new Map(); // midi -> 'ok'|'err'
 let audioCtx = null;
+let pianoOutput = null;
 const pianoSampleCache = new Map();    // midi -> AudioBuffer
 const pianoSampleLoading = new Map();  // midi -> Promise<AudioBuffer|null>
 const activeVoices = new Map();        // midi -> {stop: fn}
+let pianoMuted = false;
 
 const $ = (id) => document.getElementById(id);
 function esc(s) {

@@ -221,6 +221,17 @@ $('btnMidiReconnect').onclick = async () => {
   await postAction({type: 'reconnect_midi', device_key: $('midiSelect').value});
   await fetchState();
 };
+$('btnPianoMute').onclick = () => {
+  pianoMuted = !pianoMuted;
+  if (pianoOutput) {
+    pianoOutput.gain.setTargetAtTime(pianoMuted ? 0 : 1, audioCtx.currentTime, 0.01);
+  }
+  if (pianoMuted) {
+    for (const midi of activeVoices.keys()) pianoNoteOff(midi);
+  }
+  $('btnPianoMute').textContent = pianoMuted ? '钢琴音效：关' : '钢琴音效：开';
+  $('btnPianoMute').setAttribute('aria-pressed', pianoMuted ? 'true' : 'false');
+};
 $('midiSelect').onchange = async () => {
   await postAction({type: 'reconnect_midi', device_key: $('midiSelect').value});
   await fetchState();
@@ -280,6 +291,22 @@ document.addEventListener('keyup', (e) => {
     if (workspace && workspace.mode === 'theory') handleTheoryMidi(midi, false);
     else if (workspace && workspace.mode === 'performance') handlePerfMidi(midi, false);
   }
+});
+function releaseAllPianoKeys() {
+  for (const code of pcHeldKeys) {
+    const midi = PC_PIANO_MAP[code];
+    if (midi !== undefined) {
+      pianoNoteOff(midi);
+      if (workspace && workspace.mode === 'theory') handleTheoryMidi(midi, false);
+      else if (workspace && workspace.mode === 'performance') handlePerfMidi(midi, false);
+    }
+  }
+  for (const midi of activeVoices.keys()) pianoNoteOff(midi);
+  pcHeldKeys.clear();
+}
+window.addEventListener('blur', releaseAllPianoKeys);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) releaseAllPianoKeys();
 });
 
 let es = null;

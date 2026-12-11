@@ -48,6 +48,7 @@ COURSE_BODY_HTML = r"""<body>
           <span id="midiStatusText">MIDI 未连接</span>
           <select class="select" id="midiSelect"></select>
           <button class="btn" id="btnMidiReconnect">重连</button>
+          <button class="btn" id="btnPianoMute" aria-pressed="false">钢琴音效：开</button>
           <button class="btn" id="btnPianoSamples" title="下载真钢琴采样音源">钢琴音源</button>
         </div>
         <div class="midi-bar" id="litBookBar" style="display:none">
