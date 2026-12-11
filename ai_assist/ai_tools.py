@@ -622,6 +622,14 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
         try:
             reply = parse_response(data, protocol, plain)
         except AIError as e:
+            # Claude 的 adaptive thinking 偶尔会只返回 thinking block，既没有正文也没有工具调用。
+            # 这不是工具参数错误，附加修复提示并再次开启思考只会重复得到空响应。
+            # 先关闭本轮思考重试一次，让模型直接提交 oit_reply。
+            if (e.kind == "format" and e.message == "模型没有返回内容"
+                    and protocol == "anthropic" and use_think):
+                use_think = False
+                use_stream = False
+                continue
             if e.kind == "format" and format_retries < 1:
                 format_retries += 1
                 accumulated_warnings.append(e.message)
