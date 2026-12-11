@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import os
@@ -20,6 +21,10 @@ from .storage import atomic_write_json, read_json
 
 AI_PROTOCOLS = ("openai", "anthropic", "gemini")
 AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
+_TEACHER_REFERENCE_SECTION_RE = re.compile(
+    r"\n【参考(?:答案|解析)[^】]*】.*?(?=\n【参考(?:答案|解析)[^】]*】|\n\n【学生提问/作答】|$)",
+    re.S,
+)
 AI_ROLE_LABELS = {
     "teacher": "授课教师（仅讲授与答疑，不负责出题）",
     "generator": "出题模型（独立负责出题与知识索引）",
@@ -340,6 +345,11 @@ def _estimate_tokens(text: str) -> int:
     if not s:
         return 0
     return max(1, int(len(s) / 2.2))
+
+
+def _strip_teacher_reference_sections(text: str) -> str:
+    """从历史教师对话中移除旧版本自动附加的标准答案与解析。"""
+    return _TEACHER_REFERENCE_SECTION_RE.sub("", str(text or "")).strip()
 
 
 class CourseAIStore:
@@ -1031,7 +1041,7 @@ class CourseAIStore:
 
         messages: list[dict[str, str]] = []
         for ex in recent:
-            messages.append({"role": "user", "content": str(ex.get("prompt") or "")})
+            messages.append({"role": "user", "content": _strip_teacher_reference_sections(ex.get("prompt") or "")})
             messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
         return "\n\n".join(sys_parts), messages
 
@@ -1065,9 +1075,18 @@ class CourseAIStore:
             learner_summary=learner_summary,
         )
         if img and img.startswith("data:image/"):
+            import ai_assist
+
+            try:
+                _, encoded = img.split(",", 1)
+                image_bytes = base64.b64decode(encoded, validate=True)
+            except (ValueError, TypeError):
+                raise ValueError("作答图片无效，请重新上传。") from None
+            mime = ai_assist.image_mime(image_bytes)
+            if not mime:
+                raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")
             user_content: Any = [
-                {"type": "text", "text": q or "请看我附上的作答/草稿图片并点评。"},
-                {"type": "image_url", "image_url": {"url": img}},
+                *ai_assist.image_content(prof, image_bytes, mime, q or "请看我附上的作答/草稿图片并点评。"),
             ]
         else:
             user_content = q

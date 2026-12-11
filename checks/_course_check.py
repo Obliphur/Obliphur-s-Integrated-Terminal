@@ -675,6 +675,74 @@ def main():
             assert phys_style["custom"] == "先画受力图再列方程。"
             assert ai_st.get_teacher_style("music")["effective"] == "简洁克制，优先给轻提示。"
             assert ai_st.get_teacher_style("physics")["effective"] == "先画受力图再列方程。"
+            assert "const expAns =" not in _COURSE_HTML
+            assert "const solRef =" not in _COURSE_HTML
+
+            # 教师图片按所选模型协议编码，且旧历史中的自动参考答案 / 解析不再随对话发送。
+            import ai_assist
+            from course import CourseAIStore
+
+            teacher_store = CourseAIStore(os.path.join(tmp, "teacher-image"))
+            teacher_store._state["context"]["exchanges"].append({
+                "id": 1,
+                "course": "oep",
+                "prompt": (
+                    "【当前题目】题目原文\n"
+                    "【参考答案（仅供教师核对，学生未索要时不要直接剧透）】历史标准答案\n"
+                    "【参考解析（仅供教师核对）】历史标准解析\n\n"
+                    "【学生提问/作答】请看我的步骤"
+                ),
+                "reply": "继续说明你的思路。",
+            })
+            png_data_url = (
+                "data:image/png;base64,"
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/P7sAAAAASUVORK5CYII="
+            )
+            captured_teacher_messages = []
+            original_chat_messages = ai_assist.chat_messages
+
+            def _capture_teacher_chat(_profile, _system, messages, **_kwargs):
+                captured_teacher_messages.append(messages)
+                return "已看图"
+
+            ai_assist.chat_messages = _capture_teacher_chat
+            try:
+                for protocol, expected_image_type in (
+                    ("openai", "image_url"),
+                    ("anthropic", "anthropic_image"),
+                    ("gemini", "inlineData"),
+                ):
+                    profile = {
+                        "config_id": "teacher-test",
+                        "provider": "custom",
+                        "protocol": protocol,
+                        "base_url": "https://example.com",
+                        "model": "vision-test",
+                        "api_key": "test-key",
+                    }
+                    teacher_store.ask_teacher(
+                        course="oep",
+                        course_label="数学",
+                        prompt="请看我的作答。",
+                        image_data=png_data_url,
+                        fallback_profile=profile,
+                    )
+                    sent_messages = captured_teacher_messages[-1]
+                    assert "历史标准答案" not in str(sent_messages)
+                    assert "历史标准解析" not in str(sent_messages)
+                    image_content = sent_messages[-1]["content"]
+                    if expected_image_type == "anthropic_image":
+                        assert any(
+                            isinstance(part, dict) and part.get("type") == "image"
+                            for part in image_content
+                        ), (protocol, image_content)
+                    else:
+                        assert any(
+                            isinstance(part, dict) and expected_image_type in part
+                            for part in image_content
+                        ), (protocol, image_content)
+            finally:
+                ai_assist.chat_messages = original_chat_messages
             mems = ai_st.upsert_live_memory("导数切线斜率容易忘检查定义域")
             assert len(mems) == 1
             ctx_cfg = ai_st.save_context_settings(auto_compress=True, compress_ratio_pct=75)

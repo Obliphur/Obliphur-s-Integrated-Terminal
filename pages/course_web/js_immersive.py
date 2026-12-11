@@ -32,10 +32,7 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
       '当且仅当你确认学生已经真正做对/掌握本题、可以进入下一题时，请在回复最末尾单独加上标记 [NEXT_READY]。）';
     if (needFullCtx) {
       pendingRefKey = refKey;
-      const expAns = (curEx && (curEx.expected_answer || curEx.answer)) || '';
-      const ansRef = expAns ? ('\n【参考答案（仅供教师核对，学生未索要时不要直接剧透）】' + expAns) : '';
-      const solRef = curEx && curEx.solution ? ('\n【参考解析（仅供教师核对）】' + curEx.solution) : '';
-      ctxPrefix = '【当前题目】\n' + stemText + ansRef + solRef +
+      ctxPrefix = '【当前题目】\n' + stemText +
         '\n\n【学生提问/作答】\n' + studentText + guide;
     } else {
       ctxPrefix = studentText + guide;
