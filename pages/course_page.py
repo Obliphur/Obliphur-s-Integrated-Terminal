@@ -724,7 +724,14 @@ class CoursePage(tk.Frame):
                 self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
                 self._pending_report_id = rep["id"]
                 try:
-                    send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
+                    attachment = str(prompt_text or "").strip()
+                    if ephemeral_ctx:
+                        attachment += "\n\n[\u8bfe\u7a0b\u539f\u6587\u53c2\u8003]\n" + str(ephemeral_ctx).strip()
+                    if hasattr(self.comm, "set_course_review_draft"):
+                        self.comm.set_course_review_draft(attachment)
+                        send_err = str(self.comm.send("") or "")
+                    else:
+                        send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
                 except TypeError:
                     send_err = str(self.comm.send(prompt_text) or "")
                 if not send_err:

@@ -419,6 +419,10 @@ class ChatMixin:
         if music:
             shown.append(tr(music.get("label") or "🎼 演奏复盘"))
             parts.append(oit_text(str(music.get("text", "")).strip()))
+        course = requests.get("course")
+        if course:
+            shown.append(tr(course.get("label") or "\u4ea4\u5377"))
+            parts.append(oit_text(str(course.get("text", "")).strip()))
         now = self.now()
         text = str(text or "").strip()
         if text:

@@ -210,7 +210,7 @@ fun CourseScreen(go: (String) -> Unit) {
                             sending = true
                             val prompt = "请根据这份课程学习日报反馈实际学习情况，指出一项值得保持的做法和一项可执行的下一步。只依据记录，不推断未记录的成绩或完成情况。\n\n$summary"
                             val error = try {
-                                withContext(Dispatchers.IO) { core.comm.send(prompt) }
+                                withContext(Dispatchers.IO) { core.comm.setCourseReviewDraft(prompt); core.comm.send("") }
                             } catch (failure: Exception) {
                                 failure.message ?: tr("消息发送失败")
                             }

@@ -2943,6 +2943,7 @@ class Comm(
     @Volatile private var scenarioRequestDraft = false
     @Volatile private var coreadRequestDraft = false
     @Volatile private var musicReviewDraft: Triple<String, Long, String>? = null
+    @Volatile private var courseReviewDraft: Pair<String, String>? = null
     @Volatile var onCoreadOpen: (() -> Unit)? = null
     /** 联合行动约定的开始时间到了 (对方已接受, 还没开始合约): Core 接上, 提示用户去开始. */
     var onJointDue: (Joint) -> Unit = {}
@@ -6476,6 +6477,7 @@ class Comm(
         if (coreadRequestDraft) add(tr("📚 共读"))
         if (scenarioRequestDraft) add(tr("🎭 情景模拟"))
         if (musicReviewDraft != null) add(tr(musicReviewDraft!!.third.ifBlank { "🎼 演奏复盘" }))
+        if (courseReviewDraft != null) add(tr(courseReviewDraft!!.second.ifBlank { "\u4ea4\u5377" }))
     }
 
     fun packageDraftLabel(): String = (listOf(jointLabel()) + requestDraftLabels()).filter { it.isNotBlank() }.joinToString(" · ")
@@ -6486,9 +6488,15 @@ class Comm(
         changed()
     }
 
+    @Synchronized
+    fun setCourseReviewDraft(text: String, label: String = "\u4ea4\u5377") {
+        courseReviewDraft = text.trim() to label.trim().ifBlank { "\u4ea4\u5377" }
+        changed()
+    }
+
     fun clearPackageDrafts() {
         jointDraft = null
-        shareRequestDraft = false; coreadRequestDraft = false; scenarioRequestDraft = false; musicReviewDraft = null
+        shareRequestDraft = false; coreadRequestDraft = false; scenarioRequestDraft = false; musicReviewDraft = null; courseReviewDraft = null
         changed()
     }
 
@@ -7196,9 +7204,10 @@ class Comm(
         val coreadReq = coreadRequestDraft
         val scenarioReq = scenarioRequestDraft
         val musicReq = musicReviewDraft
-        if (text.isEmpty() && jd == null && !shareReq && !coreadReq && !scenarioReq && musicReq == null && pendingImage == null) return "empty"
-        if ((jd != null || shareReq || coreadReq || scenarioReq || musicReq != null) && replyDelayMs <= 0L && pendingImage == null) {
-            val r = sendPackage(jd, text, shareReq, coreadReq, scenarioReq, musicReq, ironic)
+        val courseReq = courseReviewDraft
+        if (text.isEmpty() && jd == null && !shareReq && !coreadReq && !scenarioReq && musicReq == null && courseReq == null && pendingImage == null) return "empty"
+        if ((jd != null || shareReq || coreadReq || scenarioReq || musicReq != null || courseReq != null) && replyDelayMs <= 0L && pendingImage == null) {
+            val r = sendPackage(jd, text, shareReq, coreadReq, scenarioReq, musicReq, courseReq, ironic)
             if (r.isEmpty()) clearPackageDrafts()
             return r
         }
@@ -7235,7 +7244,7 @@ class Comm(
 
     /** 一条带联合行动邀请的消息 (jd). 聊天里只显示说明, 邀请的内容附在发给模型的内容里. */
     @Synchronized
-    private fun sendPackage(jd: JointDraft?, text0: String, shareReq: Boolean, coreadReq: Boolean, scenarioReq: Boolean, musicReq: Triple<String, Long, String>?, ironic: Boolean): String {
+    private fun sendPackage(jd: JointDraft?, text0: String, shareReq: Boolean, coreadReq: Boolean, scenarioReq: Boolean, musicReq: Triple<String, Long, String>?, courseReq: Pair<String, String>?, ironic: Boolean): String {
         val why = problem(true)
         if (why.isNotEmpty()) return why
         val shown = ArrayList<String>()
@@ -7266,6 +7275,10 @@ class Comm(
         if (musicReq != null) {
             shown.add(tr(musicReq.third.ifBlank { "🎼 演奏复盘" }))
             parts.add(CommText.oitText(musicReq.first))
+        }
+        if (courseReq != null) {
+            shown.add(tr(courseReq.second.ifBlank { "\u4ea4\u5377" }))
+            parts.add(CommText.oitText(courseReq.first))
         }
         val text = text0.trim()
         if (text.isNotEmpty()) { shown.add(text); parts.add(text) }

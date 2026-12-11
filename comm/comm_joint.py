@@ -188,6 +188,9 @@ class JointMixin:
         if self.request_draft.get("music"):
             music = self.request_draft["music"]
             labels.append(tr(music.get("label") or "🎼 演奏复盘"))
+        if self.request_draft.get("course"):
+            course = self.request_draft["course"]
+            labels.append(tr(course.get("label") or "\u4ea4\u5377"))
         return labels
 
     def set_music_review_draft(self, text: str, reply_delay_seconds: float = 0, label: str = "") -> None:
@@ -197,6 +200,11 @@ class JointMixin:
             "delay": max(0, float(reply_delay_seconds)),
             "label": str(label or "").strip() or "🎼 演奏复盘",
         }
+        self._changed()
+
+    def set_course_review_draft(self, text: str, label: str = "\u4ea4\u5377") -> None:
+        """\u6682\u5b58\u8bfe\u7a0b\u4ea4\u5377\u68c0\u9a8c\u9644\u4ef6\uff0c\u6b63\u6587\u53ea\u53d1\u7ed9\u4eba\u8bbe\uff0c\u4e0d\u663e\u793a\u7ed9\u7528\u6237\u3002"""
+        self.request_draft["course"] = {"text": str(text or "").strip(), "label": str(label or "").strip() or "\u4ea4\u5377"}
         self._changed()
 
     def joint_label(self) -> str:
