@@ -26,7 +26,7 @@ By the way, praise Claudia...
 
 - This project **contains AI-generated code**, and this document was organized by AI as well.
 - Because of the special and closed nature of iOS, it will never support iOS.
-- It includes: auto-start on boot, cross-device launch, blocking VPN changes, and other forceful measures.
+- It includes automatic startup, optional cross-device launch, and proxy enforcement outside online sessions.
 However, all data transfers in this project happen on the local network and are never uploaded to any server.
 
 ---
@@ -48,7 +48,7 @@ However, all data transfers in this project happen on the local network and are 
 | **Settings** | Adjustable parameters, grouped into pages; Extra features contains AI voice settings, Microsoft JDK 17 for Android builds, Process Lasso, music conversion tools, Partitura MIDI analysis setup, and a local score library with import and expressive MIDI export using subtle timing, velocity and release variation |
 | **Reset** | Restore networking and clear data |
 
-There are two ways to cut off the network: **Adapter** disables the network adapter directly; **Proxy** filters through the system proxy, and programs that do not read the system proxy are unaffected.
+**Adapter** disables the network adapter. **Proxy** releases the Windows system proxy during online sessions and follows the user's HTTP proxy settings, exceptions, or PAC rules for sites the filter allows.
 
 ---
 

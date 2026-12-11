@@ -231,7 +231,6 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         if config.dev_auto():
             config.DEV_MODE = True      # 本地开发版本: 自动开发者模式, 启动时不断网 (MECHANICS 3.5); 子端之后跟着母端
         self.net = NetGuard(self.dm.data_dir)
-        self.net.on_tamper = self._on_net_tamper
         self.net.proxy.rules.preset_keys = self._preset_rule_keys
         self.net.proxy.rules.floating_hosts = floating_tools.floating_tool_domains()
         self.net.quota_factor = self.behavior.quota_factor

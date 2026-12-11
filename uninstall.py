@@ -207,7 +207,7 @@ def restore_proxy(paths: Paths, backend=None):
     had_backup = os.path.exists(paths.backup_file)
     if is_our_proxy(before.get("ProxyServer")):
         sp.ours = before.get("ProxyServer")       # 备份丢了时 restore() 靠它认出是我们的设置
-    sp.restore()
+    restored = sp.restore()
     after = sp.backend.read()
     if proxy_points_to_oit(after):
         # 备份里的「原设置」本身就是 OIT 的旧端口之类: 不能还原成它, 直接关掉
@@ -216,7 +216,7 @@ def restore_proxy(paths: Paths, backend=None):
         sp.backend.notify()
         after = sp.backend.read()
         return "disabled", after
-    if had_backup:
+    if had_backup and restored:
         return "restored", after
     if proxy_points_to_oit(before):
         return "disabled", after

@@ -1,4 +1,4 @@
-"""防绕过与每秒 tick: 系统代理被改回、浏览器围栏、直连程序封锁 (MECHANICS 3.2.2 / 3.2.3)。
+"""防绕过与每秒 tick: 过滤代理接管、浏览器围栏、直连程序封锁 (MECHANICS 3.2.2 / 3.2.3)。
 
 从 net_guard.py 拆出来的 mixin; 依赖方向: net_guard.py 导入它们, 它们从不导入 net_guard.py.
 """
@@ -25,7 +25,7 @@ class TickMixin:
         self._bypass_tick(now)
 
     def _watch_system_proxy(self):
-        """非联网期间每秒看守系统代理；联网会话内允许修改。"""
+        """过滤期间接收外部代理变更，并把新设置用作上游。"""
         if not self._guard_wanted():
             return
         try:
@@ -35,14 +35,11 @@ class TickMixin:
                 return
         except Exception:
             return
-        self.tamper = {"count": self.tamper["count"] + 1, "at": time.time()}
-        self._log("TAMPER   system proxy was changed; restoring it")
-        self.q.put(lambda: self._proxy_apply(self.online))
-        try:
-            if self.on_tamper:
-                self.on_tamper("proxy")
-        except Exception:
-            pass
+        self.q.put(self._refresh_system_proxy)
+
+    def _refresh_system_proxy(self):
+        if self._guard_wanted():
+            self._proxy_apply(False)
 
     def _fence_tick(self, now: float):
         """每 10 秒把浏览器围栏调整成正好是现在的浏览器 (后台线程; 不在 Proxy 方式 / 开发者模式时删掉)."""

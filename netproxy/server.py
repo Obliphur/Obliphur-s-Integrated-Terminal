@@ -56,12 +56,14 @@ def split_hostport(target: str, default_port: int):
 class FilterProxy:
 
     def __init__(self, decide, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
-                 upstream=None, on_event=None, max_conns: int = 256, bypass_pid=None):
+                 upstream=None, on_event=None, max_conns: int = 256, bypass_pid=None,
+                 route_upstream=None):
         self.decide = decide
         self.host = host
         self.preferred_port = port
         self.port = port
         self.upstream = upstream or (lambda: None)
+        self.route_upstream = route_upstream or (lambda url: self.upstream())
         self.on_event = on_event or (lambda *a, **k: None)
         self.bypass_pid = bypass_pid
         self._sem = threading.BoundedSemaphore(max_conns)
@@ -202,14 +204,17 @@ class FilterProxy:
 
     def _open_tunnel(self, host: str, port: int):
         """到目标的 TCP 通道:有上游代理就用 CONNECT 穿过去,否则直连."""
-        up = self.upstream()
+        hp = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        authority = f"[{host}]" if ":" in host else host
+        if port != 443:
+            authority = hp
+        up = self.route_upstream(f"https://{authority}/")
         if not up:
             s = self._dial(host, port)
             s.settimeout(None)      # 10 秒只管建立连接; 之后和客户端一侧一样阻塞, 由 _relay 管空闲
             return s
         s = self._dial(up[0], up[1])
         try:
-            hp = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
             s.sendall(f"CONNECT {hp} HTTP/1.1\r\nHost: {hp}\r\n\r\n".encode("latin-1"))
             head, rest = self._read_head(s)
             if head is None or b" 200" not in head.split(b"\r\n", 1)[0]:
@@ -308,11 +313,15 @@ class FilterProxy:
             self._deny(cli, host, why)
             return
 
-        up_addr = self.upstream()
+        authority = f"[{host}]" if ":" in host else host
+        if port != 80:
+            authority = f"{authority}:{port}"
+        url = f"http://{authority}{path}"
         try:
+            up_addr = self.route_upstream(url)
             if up_addr:
                 up = self._dial(up_addr[0], up_addr[1])
-                first = f"{method} {target} {version}"
+                first = f"{method} {url} {version}"
             else:
                 up = self._dial(host, port)
                 first = f"{method} {path} {version}"

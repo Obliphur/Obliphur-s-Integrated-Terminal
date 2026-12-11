@@ -68,6 +68,8 @@ class _Proxy(FilterProxy):
         self.targets = targets or {}
 
     def _dial(self, host, port):
+        if host == "nonexistent.invalid":
+            raise socket.gaierror("模拟域名解析失败")
         if host in self.targets:
             return super()._dial("127.0.0.1", self.targets[host])
         return super()._dial(host, port)
@@ -410,15 +412,36 @@ def run():
             conn.close()
 
     up, up_port = _serve_once(fake_up)
+    from .upstream import route_for_url
+    reached_pac = []
+    user_proxy = {"AutoConfigURL": "http://localhost/routes.pac"}
+
+    def pac_route(pac_url, url):
+        assert pac_url == user_proxy["AutoConfigURL"]
+        reached_pac.append(url)
+        return ("127.0.0.1", up_port) if "other.example" in url else None
+
+    manual = {"ProxyEnable": 1, "ProxyServer": "http=proxy:8080;https=proxy:8081",
+              "ProxyOverride": "*.internal;<local>"}
+    assert route_for_url(manual, "http://other.example/a") == ("proxy", 8080)
+    assert route_for_url(manual, "https://other.example/") == ("proxy", 8081)
+    assert route_for_url(manual, "https://service.internal/") is None
+    assert route_for_url(manual, "http://intranet/") is None
+
     state["online"] = True
-    p2 = _Proxy(decide, port=0, upstream=lambda: ("127.0.0.1", up_port),
-                targets={"other.example": up_port})
+    p2 = _Proxy(decide, port=0, route_upstream=lambda url: route_for_url(user_proxy, url, pac_route),
+                targets={"school.example": web_port})
     port2 = p2.start()
     try:
         r = _http_get(port2, "http://other.example/a")
         assert r.endswith(b"UP") and seen[-1].startswith(b"GET http://other.example/a"), (r, seen)
         st, body = _connect(port2, "other.example:443")
         assert b" 200" in st and body == b"PING" and seen[-1].startswith(b"CONNECT other.example:443")
+        assert _http_get(port2, "http://school.example/a").endswith(b"hello GET /a HTTP/1.1")
+        state["online"] = False
+        r = _http_get(port2, "http://bad.example/")
+        assert r.startswith(b"HTTP/1.1 403")
+        assert reached_pac == ["http://other.example/a", "https://other.example/", "http://school.example/a"]
     finally:
         p2.stop()
 

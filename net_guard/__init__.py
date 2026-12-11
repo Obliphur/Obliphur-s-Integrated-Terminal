@@ -35,8 +35,6 @@ class NetGuard(QuotaMixin, StoreMixin, BackendMixin, SessionMixin, LiveMixin, Ti
     _bp_clean = False
     _bp_init = False
     _watch_at = 0.0
-    tamper = {"count": 0, "at": 0.0}
-    on_tamper = None
 
     def __init__(self, data_dir: str):
         self.dead = False
@@ -84,20 +82,18 @@ class NetGuard(QuotaMixin, StoreMixin, BackendMixin, SessionMixin, LiveMixin, Ti
             dev_getter=config.changes_instant,
             bypass_pid=lambda pid, lp=lease_path: bypassguard.is_release_pid(pid, lease_path=lp))
         self._nic_off_by_fallback = False
-        # 防绕过 (MECHANICS 3.2.2): 系统代理被改了马上改回去; 浏览器围栏 (防火墙出站规则, browserfence.py)
+        # 过滤代理接收新的上游配置；浏览器围栏拦截直连。
         self.fence = browserfence.BrowserFence()
         self._fence_at = 0.0
         self._fence_busy = False
         self._fence_clean = False             # 围栏规则已经删干净了 (不在 Proxy 方式时只删一次)
         # 不走系统代理的程序 (MECHANICS 3.2.3): 发现它直连外面就封锁 (防火墙规则 + 掐断已有的连接, bypassguard.py)
-        self.bypass = bypassguard.BypassGuard(lease_path=lease_path)
+        self.bypass = bypassguard.BypassGuard(lease_path=lease_path, upstream_ports=self.proxy.upstream_ports)
         self._bp_at = 0.0
         self._bp_busy = False
         self._bp_clean = False
         self._bp_init = False                 # 程序打开后第一次扫描前先删掉上次留下的规则
         self._watch_at = 0.0
-        self.tamper = {"count": 0, "at": 0.0}
-        self.on_tamper = lambda kind: None    # app 接上: 提示用户
         self._applied_mode = self.net_mode
         self._load()
         self._load_usage()
@@ -355,7 +351,7 @@ def _selftest():
         n.unblock()
         n._run(n.q.get_nowait())
         assert fp.online is True and not any("Disable-NetAdapter" in str(c) for c in ran[-3:])
-        assert fp.calls == ["start", ("online", False), ("online", True)], "联网不再覆盖系统代理"
+        assert fp.calls == [("online", False), "start", ("online", True)], "联网只解除代理接管"
 
         # 联网时撤掉防绕过规则，不检查或改回系统代理；结束后恢复看守。
         class _FakeGuard:

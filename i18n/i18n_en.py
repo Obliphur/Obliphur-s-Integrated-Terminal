@@ -527,7 +527,6 @@ EN = {
     "📝  整点记录": "📝  Hour Log",
     "本月 ›": "This month ›",
     "😴  睡眠": "😴  Sleep",
-    "系统代理被改动了, 已经改回去.": "The system proxy was changed and has been restored.",
     "☀  起床": "☀  Wake up",
     "醒来": "Wake up",
     "合约中不能睡眠.": "Can't sleep during a contract.",

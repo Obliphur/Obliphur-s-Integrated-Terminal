@@ -391,14 +391,6 @@ class NetMixin:
         except Exception:
             return frozenset()
 
-    def _on_net_tamper(self, kind: str):
-        """系统代理被人改了 (关掉 / 换成别的代理), NetGuard 已经改回去了: 提示一次 (30 秒内不重复)."""
-        now = time.monotonic()
-        if now - getattr(self, "_tamper_toast_at", -999.0) < 30:
-            return
-        self._tamper_toast_at = now
-        toast.warn(tr("系统代理被改动了, 已经改回去."))
-
     def _check_source(self):
         """后台线程: 程序文件和清单对不上 (不是更新) → 回到界面线程处理."""
         if self.shutting_down or self._cont_broken or not srcguard.enabled():

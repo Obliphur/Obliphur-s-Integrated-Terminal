@@ -3,9 +3,9 @@ Windows 系统代理的安装 / 复原
 ────────────────────────────
 · install():把「当前用户」的系统代理指向本地过滤代理,同时把原来的设置备份到
   sysproxy_backup.json(含 PAC 地址).
-· restore():按备份还原.程序崩溃后下次启动仍能还原,因为备份在磁盘上.
-· original_upstream():如果用户原来就在用 HTTP 代理(Clash / v2ray 之类),
-  过滤代理放行的流量会继续转给它,不会因为装了本模式而翻不了墙.
+· restore():仅在系统代理仍指向 OIT 时还原，保留用户后来设置的代理。
+· user_settings():供过滤代理按请求选择用户配置的线路。
+· original_upstream():读取备份中的 HTTP 代理，供更新器等调用方使用。
 · 非 Windows 平台使用空后端,什么都不做.
 """
 
@@ -149,53 +149,67 @@ class SystemProxy:
             json.dump({"ours": ours, "orig": orig}, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.backup_path)
 
-    @staticmethod
-    def _is_ours(cur: dict, ours_server: str) -> bool:
-        return cur.get("ProxyEnable") == 1 and cur.get("ProxyServer") == ours_server
-
     def is_installed(self, host: str, port: int) -> bool:
-        cur = self.backend.read()
-        want = self.target(host, port)
-        return all(cur.get(k) == want[k] for k in FIELDS) or (
-            self._is_ours(cur, want["ProxyServer"]) and not cur.get("AutoConfigURL")
-            and cur.get("ProxyOverride") == OUR_OVERRIDE)
+        return self._matches(self.backend.read(), self.target(host, port))
+
+    @staticmethod
+    def _matches(cur: dict, want: dict) -> bool:
+        return not cur.get("AutoConfigURL") and all(cur.get(k) == want[k] for k in FIELDS
+                                                   if k != "AutoConfigURL")
+
+    @staticmethod
+    def _user_settings(cur: dict, backup: dict, ours: str) -> dict:
+        """合并接管期间的修改，避免把 OIT 写入的代理地址带入备份。"""
+        if cur.get("ProxyServer") != ours:
+            return {k: cur.get(k) for k in FIELDS}
+        orig = dict(backup.get("orig") or {"ProxyEnable": 0})
+        if orig.get("ProxyServer") and orig["ProxyServer"] in (ours, backup.get("ours")):
+            orig = {"ProxyEnable": 0}
+        for key, value in (("ProxyEnable", 1), ("ProxyOverride", OUR_OVERRIDE), ("AutoConfigURL", None)):
+            actual = cur.get(key)
+            if actual != value:
+                orig[key] = actual
+        return orig
 
     def install(self, host: str, port: int):
-        """幂等:已经是我们的设置就什么都不做;被改过就改回来(同时更新备份)."""
+        """接管前保存最新用户配置，供请求转发和解除接管使用。"""
         want = self.target(host, port)
         self.ours = want["ProxyServer"]
         cur = self.backend.read()
-        backup = self._load_backup()
-        known_ours = {want["ProxyServer"]}
-        if backup:
-            known_ours.add(backup.get("ours"))
-        if cur.get("ProxyServer") not in known_ours:
-            self._save_backup(want["ProxyServer"], {k: cur.get(k) for k in FIELDS})
-        elif backup is None:
-            self._save_backup(want["ProxyServer"], {k: None for k in FIELDS})
-        elif backup.get("ours") != want["ProxyServer"]:
-            self._save_backup(want["ProxyServer"], backup.get("orig") or {})
-        if not self.is_installed(host, port):
+        backup = self._load_backup() or {}
+        owned_server = backup.get("ours") or self.ours
+        if cur.get("ProxyServer") == self.ours:
+            owned_server = self.ours
+        orig = self._user_settings(cur, backup, owned_server)
+        if backup != {"ours": self.ours, "orig": orig}:
+            self._save_backup(self.ours, orig)
+        if not self._matches(cur, want):
             self.backend.write(want)
             self.backend.notify()
 
     def restore(self):
         backup = self._load_backup()
         cur = self.backend.read()
-        if backup is not None:
-            orig = backup.get("orig") or {}
-            if orig.get("ProxyServer") == backup.get("ours"):
-                orig = {k: None for k in FIELDS}
+        ours = (backup or {}).get("ours") or self.ours
+        owned = bool(ours and cur.get("ProxyServer") == ours)
+        if owned:
+            orig = self._user_settings(cur, backup or {}, ours)
             self.backend.write({k: orig.get(k) for k in FIELDS})
             self.backend.notify()
+        if backup is not None:
             try:
                 os.remove(self.backup_path)
             except OSError:
                 pass
-        elif self.ours and self._is_ours(cur, self.ours):
-            self.backend.write({"ProxyEnable": 0, "ProxyServer": None,
-                                "ProxyOverride": None, "AutoConfigURL": None})
-            self.backend.notify()
+        return owned
+
+    def user_settings(self) -> dict:
+        backup = self._load_backup()
+        cur = self.backend.read()
+        ours = (backup or {}).get("ours") or self.ours
+        if ours:
+            return self._user_settings(cur, backup or {}, ours)
+        return cur
 
     def original_upstream(self):
         backup = self._load_backup()
@@ -237,7 +251,7 @@ def _selftest():
     sp.install("127.0.0.1", 17890)
     assert "AutoConfigURL" not in be.state
     assert sp.original_upstream() == ("127.0.0.1", 7890)
-    be.state["ProxyEnable"] = 0                       # 被人关掉 → 重新装回
+    be.state.update(ProxyOverride="*.internal", AutoConfigURL="http://new/pac")
     sp.install("127.0.0.1", 17890)
     assert be.state["ProxyEnable"] == 1 and sp.original_upstream() == ("127.0.0.1", 7890)
 
@@ -247,7 +261,7 @@ def _selftest():
     assert sp2.original_upstream() == ("127.0.0.1", 7890)
     sp2.restore()
     assert be.state == {"ProxyEnable": 1, "ProxyServer": "127.0.0.1:7890",
-                        "ProxyOverride": "<local>", "AutoConfigURL": "http://x/pac"}, be.state
+                        "ProxyOverride": "*.internal", "AutoConfigURL": "http://new/pac"}, be.state
 
     # ── 端口变了(端口被占用回退)也只更新 ours,不丢原设置
     sp3 = SystemProxy(bk, be)
@@ -257,6 +271,22 @@ def _selftest():
     assert sp3.original_upstream() == ("127.0.0.1", 7890)
     sp3.restore()
     assert be.state["ProxyServer"] == "127.0.0.1:7890"
+
+    # 用户关闭手动代理时，过滤期间继续接管，解除后保留用户的选择。
+    sp3.install("127.0.0.1", 17890)
+    be.state["ProxyEnable"] = 0
+    sp3.install("127.0.0.1", 17890)
+    assert sp3.is_installed("127.0.0.1", 17890) and sp3.original_upstream() is None
+    sp3.restore()
+    assert be.state["ProxyEnable"] == 0 and be.state["AutoConfigURL"] == "http://new/pac"
+
+    # VPN 已经接手时，退出 OIT 只删除旧备份。
+    sp3.install("127.0.0.1", 17890)
+    vpn = {"ProxyEnable": 1, "ProxyServer": "127.0.0.1:7891", "AutoConfigURL": "http://vpn/pac"}
+    be.state = vpn.copy()
+    n = be.notified
+    assert not sp3.restore()
+    assert be.state == vpn and be.notified == n and not os.path.exists(bk)
 
     # ── 备份丢了但设置还是我们的:还原成「关闭」
     be = MemoryBackend({"ProxyEnable": 0})

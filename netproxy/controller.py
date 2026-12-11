@@ -1,11 +1,12 @@
 """
 ProxyController:把规则库,过滤代理,系统代理拼成一个对象,NetGuard 只和它打交道.
 
-    start()         启动过滤代理并把系统代理指过来(幂等,同时纠正被改回去的设置)
-    set_online(b)   False = 离线(按名单过滤);True = 联网(全部放行)
+    start()         启动过滤代理，把最新用户配置保存为上游
+    set_online(b)   联网时交还系统代理，离线时按名单过滤
     stop(restore)   关掉代理,并还原系统代理
 """
 
+import ipaddress
 import os
 import threading
 import time
@@ -17,6 +18,7 @@ from .rules import RuleStore, MODE_BLACKLIST, DEFAULT_TEMPLATE
 from .server import FilterProxy, DEFAULT_PORT
 from .sysproxy import SystemProxy
 from .upgate import UpGate, UpResolver
+from .upstream import route_for_url
 
 
 class ProxyController:
@@ -41,7 +43,8 @@ class ProxyController:
         self.event_seq = 0
         self._server = None
         self._lock = threading.RLock()
-        self._up_cache = (0.0, None)
+        self._route_settings = None
+        self._route_ports = set()
         self._block_pages = None
 
     @property
@@ -60,18 +63,39 @@ class ProxyController:
     def _decide(self, host, exe):
         return self.rules.decide(host, exe, self.online, self.filter_mode)
 
-    def _upstream(self):
-        now = time.monotonic()
-        stamp, val = self._up_cache
-        if now - stamp > 5.0:
-            try:
-                val = self.sys.original_upstream()
-            except Exception:
-                val = None
-            if val and val[1] == self.port and val[0] in ("127.0.0.1", "localhost"):
-                val = None
-            self._up_cache = (now, val)
-        return val
+    def _sync_route_settings(self):
+        settings = self.sys.user_settings()
+        if settings != self._route_settings:
+            self._route_settings = settings
+            self._route_ports.clear()
+        return settings
+
+    def _upstream(self, url):
+        with self._lock:
+            settings = self._sync_route_settings()
+        upstream = route_for_url(settings, url)
+        if upstream and self._is_loopback(upstream[0]):
+            if upstream[1] == self.port:
+                raise OSError("upstream points to the OIT filter")
+            with self._lock:
+                if settings == self._route_settings:
+                    self._route_ports.add(upstream[1])
+        return upstream
+
+    @staticmethod
+    def _is_loopback(host):
+        if host.rstrip(".").lower() == "localhost":
+            return True
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return (getattr(addr, "ipv4_mapped", None) or addr).is_loopback
+
+    def upstream_ports(self):
+        with self._lock:
+            self._sync_route_settings()
+            return set(self._route_ports)
 
     def _on_event(self, host, exe, allow, why):
         if allow:
@@ -94,7 +118,7 @@ class ProxyController:
         with self._lock:
             if not self.running:
                 srv = FilterProxy(self._decide, port=self.preferred_port,
-                                  upstream=self._upstream, on_event=self._on_event,
+                                  route_upstream=self._upstream, on_event=self._on_event,
                                   bypass_pid=self._bypass_pid)
                 srv.start()
                 self._server = srv
@@ -102,18 +126,23 @@ class ProxyController:
             self.sys.install("127.0.0.1", self._server.port)
 
     def set_online(self, online: bool):
-        self.online = bool(online)
+        with self._lock:
+            self.online = bool(online)
+            if online:
+                self.sys.restore()
+                self._route_ports.clear()
 
     def stop(self, restore: bool = True):
         with self._lock:
+            if restore:
+                self.sys.restore()
             if self._block_pages is not None:
                 self._block_pages.stop()
                 self._block_pages = None
             srv, self._server = self._server, None
             if srv is not None:
                 srv.stop()
-            if restore:
-                self.sys.restore()
+            self._route_ports.clear()
 
 
 def _selftest():
@@ -125,8 +154,18 @@ def _selftest():
     c.start()
     assert c.running and be.state["ProxyServer"] == f"127.0.0.1:{c.port}"
     c.start()
+    c.set_online(True)
+    assert be.state == {"ProxyEnable": 0}
+    vpn = {"ProxyEnable": 1, "ProxyServer": "127.0.0.1:7890", "ProxyOverride": "*.internal"}
+    be.state = vpn.copy()
+    c.set_online(True)
+    assert be.state == vpn
+    c.set_online(False)
+    c.start()
+    assert c._upstream("https://example.test/") == ("127.0.0.1", 7890)
+    assert c._upstream("https://host.internal/") is None
     c.stop()
-    assert not c.running and be.state.get("ProxyEnable") == 0
+    assert not c.running and be.state == vpn
     return "netproxy.controller selftest OK"
 
 

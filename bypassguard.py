@@ -462,10 +462,12 @@ class BypassGuard(appban.AppBan):
 
     def __init__(self, run=appban._run, tcp=tcp_conns, path_of=pid_path, kill=kill_conn, upstream=None, own_pid=None,
                  allow=None, exes=None, prefixes=None, clock=time.monotonic,
-                 lease_path=None, parents_fn=None, alive_fn=pid_alive, wall_clock=time.time):
+                 lease_path=None, parents_fn=None, alive_fn=pid_alive, wall_clock=time.time,
+                 upstream_ports=None):
         super().__init__(run, rule=RULE)
         self.tcp, self.path_of, self.kill = tcp, path_of, kill
         self._upstream = upstream or _upstream_port
+        self._upstream_ports = upstream_ports
         self.own_pid = own_pid or os.getpid()
         self._allow = allow
         self._exes = exes
@@ -504,10 +506,15 @@ class BypassGuard(appban.AppBan):
         """→ ({路径: [直连的连接]}, 用户原来的代理软件的路径集合). 不动任何东西."""
         conns = self.tcp() if conns is None else conns
         up = self._upstream()
-        up_paths = set()
+        ports = self._upstream_ports() if self._upstream_ports else set()
         if up:
+            ports.add(up)
+        up_paths = set()
+        if ports:
             for c in conns:
-                if c.state == ST_LISTEN and c.lport == up:
+                if c.state == ST_LISTEN and c.lport in ports and (
+                    c.laddr in ("0.0.0.0", "::", "::1") or c.laddr.startswith("127.")
+                ):
                     p = self.path_of(c.pid)
                     if p:
                         up_paths.add(os.path.normcase(p))
@@ -536,13 +543,13 @@ class BypassGuard(appban.AppBan):
     def scan(self) -> list:
         """找出直连的连接, 封锁 (掐断 + "这个程序 → 这个地址"的防火墙规则). 返回 [(路径, 掐断的连接数, 这个程序是不是第一次被提示)]."""
         now = self.clock()
-        groups, _ = self.find()
+        groups, upstream_paths = self.find()
         # release.py 租约可能刚激活; 立即撤掉旧规则, 不等待 RULE_TTL.
         rel_paths = release_exempt_paths(lease_path=self.lease_path, path_of=self.path_of,
                                          alive_fn=self._alive, now=self._wall_clock())
         for path, ip in list(self.rules):
             norm = os.path.normcase(path)
-            if norm in rel_paths:
+            if norm in rel_paths or norm in upstream_paths:
                 self._delete(path, ip)
         self.last = [(p, len(cs)) for p, cs in groups.items()]
         out = []
@@ -648,6 +655,14 @@ def _selftest():
     assert not any(p == GAME for p, _ in g.rules) and GAME not in g.paths
     assert (V6, "2606:4700::1111") in g.rules
     rows[:] = saved
+    # PAC 选中本机代理后，撤掉它在被识别为上游之前留下的规则。
+    pac_ports = set()
+    pac_guard = mk(upstream=lambda: None, upstream_ports=lambda: pac_ports.copy())
+    pac_guard.scan()
+    assert any(p == paths[15] for p, _ in pac_guard.rules)
+    pac_ports.add(7890)
+    pac_guard.scan()
+    assert not any(p == paths[15] for p, _ in pac_guard.rules)
     # 防火墙规则加不上: 不记, 下一轮再试
     g2 = mk(lambda a, timeout=30: (1, "denied"), upstream=lambda: None, allow=[], exes=set(), prefixes=[])
     g2.scan()
