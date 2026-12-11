@@ -674,14 +674,22 @@ class CourseAIStore:
             return self.public_model_config()
 
     def resolve_role_profile(self, role: str = "teacher", fallback: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        def usable(profile: dict[str, Any]) -> bool:
+            return bool(
+                profile.get("api_key")
+                or profile.get("base_url")
+                or profile.get("kind") == "cli"
+                or profile.get("protocol") == "cli"
+            )
+
         with self._lock:
             models = self._state["models"]
             pid = models["roles"].get(role) or models["main"]
             if pid:
                 for p in models["profiles"]:
-                    if p["id"] == pid and p.get("api_key"):
+                    if p["id"] == pid and usable(p):
                         return copy.deepcopy(p)
-        if isinstance(fallback, dict) and (fallback.get("api_key") or fallback.get("base_url")):
+        if isinstance(fallback, dict) and usable(fallback):
             return copy.deepcopy(fallback)
         return None
 
