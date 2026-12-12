@@ -16,6 +16,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from .gaokao_rubric import exercise_answer, extract_json_object
 from .storage import atomic_write_json, read_json
 
 
@@ -370,16 +371,17 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
     user = json.dumps({"subject": subject, "exercise": payload}, ensure_ascii=False)
     try:
         raw = call_model_text(profile, system, [{"role": "user", "content": user}], json_output=True)
-        match = re.search(r"\{.*\}", str(raw or ""), re.S)
-        checked = json.loads(match.group(0)) if match else None
+        checked = extract_json_object(raw)
     except Exception:
         return exercise
-    if not isinstance(checked, dict):
+    if not isinstance(checked, dict) or not isinstance(checked.get("valid"), bool):
         return exercise
     corrected = dict(exercise)
     stem = str(checked.get("stem") or "").strip()
-    answer = str(checked.get("answer") or "").strip()
+    answer = exercise_answer(checked)
     solution = str(checked.get("solution") or "").strip()
+    if not checked["valid"] and not (stem and answer and solution):
+        return exercise
     if stem:
         corrected["stem"] = stem
     if answer:
@@ -390,7 +392,8 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
         corrected["solution"] = solution
     if corrected.get("stem") and (corrected.get("expected_answer") or corrected.get("answer")):
         corrected["verified_by"] = "verifier"
-        corrected["verification_valid"] = bool(checked.get("valid", True))
+        corrected["verification_valid"] = checked["valid"]
+        corrected["verified"] = checked["valid"]
     return corrected
 
 

@@ -14,8 +14,9 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer, extract_json_object,
-    format_axis_rubric, format_dedup_hint,
+    EXERCISE_JSON_RULE, exercise_answer, extract_index_items, extract_json_object,
+    format_axis_rubric,
+    planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .storage import CourseSubjectStore
@@ -233,6 +234,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
         base = self._default_state()
         if isinstance(raw, dict):
             base.update(copy.deepcopy(raw))
+            restore_practice_state(base, raw)
         self._ensure_builtin_memory_cards(base)
         return base
 
@@ -276,7 +278,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
 
     def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
         with self._lock:
-            mid = self.get_module(module_id or self._state.get("active_module") or "E03")["id"]
+            mid = self.get_module(module_id or self._state.get("active_module_id") or "E03")["id"]
             d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
             self._state["difficulty_target"] = d
             self._state["novelty_target"] = n
@@ -314,7 +316,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
                     **m,
                     "index_count": len(items),
                     "exercise_count": len(exs),
-                    "done_count": sum(1 for e in exs if e.get("status") in ("passed", "evaluated")),
+                    "done_count": sum(1 for e in exs if e.get("teacher_confirmed") or e.get("status") in ("passed", "evaluated")),
                     "memory_total": mem_total,
                     "memory_done": mem_done,
                 })
@@ -343,7 +345,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
         prompt = (
             f"请为新高考英语模块 {mid}《{mod['name']}》（范围：{mod['scope']}）生成结构化考点与高分提分技巧索引。\n"
             f"【教研重点】{mod.get('teaching_focus', '')}\n"
-            "仅输出 JSON 数组，每项包含字段：kind（'knowledge' 或 'technique'）、title、summary、pitfall。"
+            "仅输出含 items 数组的 JSON 对象，数组每项包含字段：kind（'knowledge' 或 'technique'）、title、summary、pitfall。"
             "生成 4 条高频考点/句式 + 4 条避坑与提分技巧。"
         )
         items: list[dict[str, Any]] = []
@@ -353,15 +355,15 @@ class GaokaoEnglishStore(CourseSubjectStore):
             try:
                 raw_text = call_model_text(
                     prof,
-                    "你是中国新高考英语特级教研员，仅输出合法 JSON 数组。",
+                    "你是中国新高考英语特级教研员，仅输出含 items 数组的合法 JSON 对象。",
                     [{"role": "user", "content": prompt}],
                     json_output=True,
                 )
                 used_model = str(prof.get("model") or prof.get("label") or "ai")
-                parsed = _extract_json(raw_text)
-                if isinstance(parsed, list):
+                parsed = extract_index_items(raw_text)
+                if parsed:
                     for idx, it in enumerate(parsed[:12]):
-                        if isinstance(it, dict) and it.get("title"):
+                        if isinstance(it, dict) and str(it.get("title") or "").strip():
                             items.append({
                                 "id": f"eidx_{mid}_{idx + 1}",
                                 "kind": "technique" if str(it.get("kind")) == "technique" else "knowledge",
@@ -375,6 +377,10 @@ class GaokaoEnglishStore(CourseSubjectStore):
             existing = list((self._state.get("index_items") or {}).get(mid) or [])
             memory_cards = [it for it in existing if it.get("kind") == "memory"]
             if not items:
+                # 生成失败时保留已有索引，避免用本地兜底内容覆盖学习进度。
+                if any(it.get("kind") != "memory" for it in existing):
+                    return {"module_id": mid, "items": copy.deepcopy(existing), "model": "cached"}
+                used_model = "local-fallback"
                 items = [
                     {
                         "id": f"eidx_{mid}_k1",
@@ -401,7 +407,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
         if basic_mode:
             with self._lock:
                 mod_items = list((self._state.get("index_items") or {}).get(mid) or [])
-                cov = dict(self._state.get("basic_coverage") or {})
+                cov = planned_coverage(self._state, mid)
             basic_target_id, target_text, cov_done, cov_total = pick_next_basic_item(mod_items, cov)
             if target_text:
                 focus = (focus + "\n" if focus else "") + (
@@ -421,11 +427,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
         if not prof:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
-            recent_stems = [str(e.get("stem") or "") for e in ((self._state.get("exercises") or {}).get(mid) or [])[:6]]
-            for q_ex in ((self._state.get("exercise_queue") or {}).get(mid) or []):
-                if isinstance(q_ex, dict) and q_ex.get("stem"):
-                    recent_stems.append(str(q_ex.get("stem")))
-        dedup_hint = format_dedup_hint(recent_stems)
+            dedup_hint = practice_hint(self._state, mid)
         raw_text = call_model_text(
             prof,
             "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
@@ -434,9 +436,9 @@ class GaokaoEnglishStore(CourseSubjectStore):
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")
         parsed = _extract_json(raw_text)
-        if not (isinstance(parsed, dict) and parsed.get("stem") and parsed.get("solution")):
-            raise RuntimeError("模型返回内容无法解析为合法的英语题目 JSON，请重试。")
         ans_text = exercise_answer(parsed)
+        if not (ans_text and str(parsed.get("stem") or "").strip() and str(parsed.get("solution") or "").strip()):
+            raise RuntimeError("模型返回内容无法解析为合法的英语题目 JSON，请重试。")
         ex_data = {
             "stem": str(parsed.get("stem")).strip(),
             "solution": str(parsed.get("solution")).strip(),
@@ -456,6 +458,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
             "created_at": _now_iso(),
             "model": used_model,
             "status": "open",
+            "basic_mode": basic_mode,
             "basic_target_id": basic_target_id,
             "user_answer": "",
             "process_feedback": "",
@@ -468,6 +471,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
             else:
                 cur_list.insert(0, item)
                 self._state["exercises"][mid] = cur_list[:30]
+            remember_exercise(self._state, item)
             self._save()
             return copy.deepcopy(item)
 
@@ -495,6 +499,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
             ex = cur_list[0]
             if exercise_id and str(ex.get("id") or "") != str(exercise_id):
                 return None
+            record_practice_result(self._state, mid, ex, True)
             ex["teacher_confirmed"] = True
             self._save()
             return copy.deepcopy(ex)
@@ -544,29 +549,22 @@ class GaokaoEnglishStore(CourseSubjectStore):
                         ),
                     }],
                 ).strip()
-                passed = "PASS" in feedback.upper() and "NEEDS_WORK" not in feedback.upper()
+                passed = bool(re.match(r"^[\s*#]*(?:结论[：:]\s*)?[*]*PASS(?![A-Z_])", feedback, re.I))
             except Exception:
                 feedback = ""
         if not feedback:
-            ref = str(target.get("answer") or "").strip()
+            ref = exercise_answer(target)
             al, rl = ans.lower(), ref.lower()
-            passed = bool(rl and (al == rl or rl in al or (len(al) >= max(4, len(rl) // 2) and al in rl)))
+            passed = bool(rl and al == rl)
             feedback = "已与参考答案完成本地比对，请对照下方解析/范文核对得分点（配置 AI 模型后可启用新高考五档作文批改与地道润色）。"
         with self._lock:
-            if not self._state.get("basic_mode", False):
-                d, n = update_module_targets(self._state, mid, is_correct=bool(passed))
-                self._state["difficulty_target"] = d
-                self._state["novelty_target"] = n
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
+                    record_practice_result(self._state, mid, e, passed)
                     e["user_answer"] = ans
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
                     e["evaluated_at"] = _now_iso()
-                    tid = str(e.get("basic_target_id") or "").strip()
-                    if tid:
-                        cov = self._state.setdefault("basic_coverage", {})
-                        cov[tid] = int(cov.get(tid, 0) or 0) + 1
                     self._save()
                     return copy.deepcopy(e)
         raise ValueError(f"题目状态更新失败：{exercise_id}")

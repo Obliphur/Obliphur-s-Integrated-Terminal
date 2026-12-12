@@ -70,10 +70,10 @@ object CourseCatalog {
                 title = item.optString("title"),
                 stage = item.optInt("stage", -1).takeIf { it >= 0 },
                 outline = item.optString("outline").ifBlank {
-                    item.optString("summary").ifBlank { item.optString("focus") }
+                    item.optString("summary").ifBlank { item.optString("focus").ifBlank { item.optString("objective") } }
                 },
                 teachingFocus = item.optString("teaching_focus").ifBlank {
-                    listOf(item.optString("drill_focus"), item.optString("writing_focus"))
+                    listOf(item.optString("review_prompt"), item.optString("drill_focus"), item.optString("writing_focus"))
                         .filter { it.isNotBlank() }.joinToString("\n")
                 },
                 prerequisites = item.optJSONArray("prerequisites")?.strings().orEmpty(),
@@ -94,16 +94,30 @@ class CourseProgressStore(private val dataDir: File) {
     private val desktopStateFile = File(courseDir, "course_state.json")
     private val androidProgressFile = File(courseDir, "course_android_progress.json")
 
+    /** 仅取同一模块的题干摘要，不携带作答、解析和评语。 */
+    fun recentQuestionStems(courseId: String, topicId: String): List<String> {
+        val local = turns(courseId).asReversed()
+            .filter { it.optString("unit") == topicId && it.optString("action") == "generate" }
+            .map { it.optString("reply").take(240) }
+        val records = Store.readObj(desktopStateFile)?.optJSONObject("courses")
+            ?.optJSONObject(courseId)?.optJSONObject("recent_questions")?.optJSONArray(topicId)
+            ?: JSONArray()
+        return (local + (records.length() - 1 downTo maxOf(0, records.length() - 30))
+            .mapNotNull { records.optJSONObject(it)?.optString("stem")?.trim()?.take(240) }
+        ).filter { it.isNotEmpty() }.distinct().take(30)
+    }
+
     @Synchronized
     fun activeCourse(): String {
         val stored = Store.readObj(desktopStateFile)?.optString("active_course").orEmpty()
-        return stored.takeIf { CourseCatalog.course(it) != null } ?: CourseCatalog.defaultEnabledCourses().firstOrNull().orEmpty()
+        val enabled = enabledCourses()
+        return stored.takeIf { it in enabled } ?: enabled.firstOrNull().orEmpty()
     }
 
     @Synchronized
     fun enabledCourses(): Set<String> {
         val stored = Store.readObj(desktopStateFile)?.optJSONArray("enabled_courses")?.strings().orEmpty()
-        return (stored.ifEmpty { CourseCatalog.defaultEnabledCourses() }).filter { CourseCatalog.course(it) != null }.toSet()
+        return stored.filter { CourseCatalog.course(it) != null }.ifEmpty { CourseCatalog.defaultEnabledCourses() }.toSet()
     }
 
     @Synchronized
@@ -188,7 +202,7 @@ class CourseProgressStore(private val dataDir: File) {
 
     @Synchronized
     fun recordStudy(courseId: String, courseName: String, track: String, topic: CourseTopic, minutes: Int, note: String): Boolean {
-        if (minutes !in 1..720) return false
+        if (minutes !in 1..720 || !isUnlocked(courseId, track, topic.id)) return false
         val now = LocalDateTime.now()
         val session = JSONObject()
             .put("id", "android_${UUID.randomUUID().toString().replace("-", "").take(10)}")
@@ -207,7 +221,8 @@ class CourseProgressStore(private val dataDir: File) {
         sessions.put(session)
         while (sessions.length() > MAX_SESSIONS) sessions.remove(0)
         val trackKey = track.ifBlank { "study" }
-        course.optJSONObject("active_topics")?.put(trackKey, topic.id)
+        course.put("active_track", trackKey)
+        course.put("active_topics", (course.optJSONObject("active_topics") ?: JSONObject()).put(trackKey, topic.id))
         return Store.write(androidProgressFile, root)
     }
 
@@ -256,6 +271,30 @@ class CourseProgressStore(private val dataDir: File) {
         report.put("submitted", sent)
         return Store.write(androidProgressFile, root)
     }
+
+    /** 本机课堂记录独立于桌面正式考核和日报。 */
+    private fun lessonFile(id: String) = File(courseDir, "android_lesson_$id.json")
+
+    fun turns(id: String): List<JSONObject> =
+        Store.readObj(lessonFile(id))?.optJSONArray("turns")?.objects().orEmpty()
+
+    @Synchronized
+    fun addTurn(id: String, track: String, unit: String, action: String, input: String, reply: String): Boolean {
+        if (reply.isBlank()) return false
+        val file = lessonFile(id)
+        val root = Store.readObj(file) ?: JSONObject()
+        val rows = root.optJSONArray("turns") ?: JSONArray()
+        rows.put(JSONObject().put("unit", unit).put("track", track).put("action", action)
+            .put("input", input).put("reply", reply).put("date", LocalDate.now().toString()))
+        while (rows.length() > 120) rows.remove(0)
+        return Store.write(file, root.put("turns", rows))
+    }
+
+    fun teacherSettings(): JSONObject = progressRoot().optJSONObject("teacher") ?: JSONObject()
+
+    @Synchronized
+    fun saveTeacher(settings: JSONObject): Boolean =
+        Store.write(androidProgressFile, progressRoot().put("teacher", settings))
 
     private fun progressRoot(): JSONObject = Store.readObj(androidProgressFile) ?: JSONObject().put("courses", JSONObject())
 

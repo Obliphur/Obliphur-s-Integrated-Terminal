@@ -483,7 +483,7 @@ class CourseStore:
             existing = courses.get(cid)
             if isinstance(existing, dict):
                 norm = normalizer(existing) if normalizer is not None else existing
-                if isinstance(norm, dict):
+                if isinstance(norm, dict) and norm is not existing:
                     existing.clear()
                     existing.update(norm)
                 return existing

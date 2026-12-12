@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 
+
+RECENT_QUESTION_LIMIT = 30
 DEFAULT_DIFFICULTY_TARGET = 25
 DEFAULT_NOVELTY_TARGET = 20
 
@@ -42,11 +45,11 @@ def update_module_targets(
         state["module_targets"] = mt
     cur_d, cur_n = module_targets(state, mid)
     if is_correct is True:
-        cur_d = min(95, cur_d + 6)
-        cur_n = min(90, cur_n + 5)
+        cur_d = max(cur_d, min(95, cur_d + 6))
+        cur_n = max(cur_n, min(90, cur_n + 5))
     elif is_correct is False:
-        cur_d = max(15, cur_d - 4)
-        cur_n = max(10, cur_n - 3)
+        cur_d = min(cur_d, max(15, cur_d - 4))
+        cur_n = min(cur_n, max(10, cur_n - 3))
     if difficulty is not None:
         cur_d = max(0, min(100, int(difficulty)))
     if novelty is not None:
@@ -141,16 +144,113 @@ def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> 
     return best_id, text, covered_cnt, len(valid)
 
 
+def _stem_summary(stem: str) -> str:
+    """长材料保留开头的情境和末尾的设问。"""
+    text = " ".join(str(stem or "").split())
+    return text if len(text) <= 240 else text[:120] + "…" + text[-119:]
+
+
+def restore_practice_state(state: dict, raw: dict) -> None:
+    """按生成顺序恢复题目摘要，兼容旧版短摘要和两种学科存储格式。"""
+    queues = raw.get("exercise_queue")
+    state["exercise_queue"] = {
+        mid: [dict(ex) for ex in items if isinstance(ex, dict) and ex.get("stem")]
+        for mid, items in (queues.items() if isinstance(queues, dict) else ())
+        if isinstance(items, list)
+    }
+    archive = raw.get("recent_questions")
+    old = raw.get("recent_stems")
+    old = old if isinstance(old, dict) else {}
+    archive = archive if isinstance(archive, dict) else {}
+    state.pop("recent_stems", None)
+    state["recent_questions"] = {}
+    exercises = state.get("exercises") or {}
+    for mid in archive.keys() | exercises.keys() | state["exercise_queue"].keys() | old.keys():
+        records = archive.get(mid)
+        if not isinstance(records, list):
+            cur = exercises.get(mid)
+            items = list(reversed(cur)) if isinstance(cur, list) else [cur]
+            items.extend(state["exercise_queue"].get(mid, []))
+            records = [ex for ex in items if isinstance(ex, dict) and ex.get("stem")]
+            records.sort(key=lambda ex: str(ex.get("created_at") or ""))
+            # 旧版的最近八题也含当前题和排队题，避免重复占位。
+            known = {str(ex["stem"])[:120] for ex in records}
+            legacy = old.get(mid)
+            if isinstance(legacy, list):
+                records = [{"stem": x} for x in legacy if isinstance(x, str) and x not in known] + records
+        state["recent_questions"][mid] = [
+            {"id": str(ex.get("id") or ""), "stem": _stem_summary(ex["stem"])}
+            for ex in records[-RECENT_QUESTION_LIMIT:] if isinstance(ex, dict) and ex.get("stem")
+        ]
+
+
+def remember_exercise(state: dict, exercise: dict, *, correction: bool = False) -> None:
+    """生成成功才占一个名额，验证修正按原题号就地更新。"""
+    records = state.setdefault("recent_questions", {}).setdefault(exercise["module_id"], [])
+    stem = _stem_summary(exercise["stem"])
+    if correction:
+        for entry in records:
+            if entry["id"] == exercise["id"]:
+                entry["stem"] = stem
+                break
+        return
+    records.append({"id": exercise["id"], "stem": stem})
+    del records[:-RECENT_QUESTION_LIMIT]
+
+
+def practice_hint(state: dict, mid: str) -> str:
+    records = state.get("recent_questions", {}).get(mid, [])
+    return format_dedup_hint([entry["stem"] for entry in records])
+
+
 def format_dedup_hint(recent_stems: list[str] | None) -> str:
-    """将近期已出过的题干摘要注入命题提示词，避免连续生成重复或雷同题目。"""
-    cleaned = [str(s or "").strip().replace("\n", " ")[:90] for s in (recent_stems or []) if str(s or "").strip()]
-    if not cleaned:
+    """只向出题模型提供本模块近期题干，重复摘要仅保留最新一条。"""
+    recent = (recent_stems or [])[-RECENT_QUESTION_LIMIT:]
+    unique = dict.fromkeys(_stem_summary(stem) for stem in reversed(recent))
+    lines = "\n".join(f"- {stem}" for stem in unique if stem)
+    if not lines:
         return ""
-    lines = "\n".join(f"- {s}" for s in cleaned[-6:])
     return (
-        "\n【防重复约束】以下为本模块近期已生成过的题目摘要，请更换题型、情境、数值或考查角度，严禁重复或仅微调数字：\n"
-        + lines
+        "\n【防重复约束】以下是本模块最近的题干摘要（由新到旧，含待练题），仅供参考。"
+        "请在指定范围和难度内，优先补足未覆盖的考点或变换设问、情境和解法，避免重复或仅改数字。"
+        "若指定了基础考点，保留该考点并换角度考查。\n" + lines
     )
+
+
+def planned_coverage(state: dict, mid: str) -> dict:
+    """批量出题时也轮换基础考点，待练题仅临时参与选点。"""
+    counts = dict(state.get("basic_coverage") or {})
+    cur = state.get("exercises", {}).get(mid)
+    if isinstance(cur, list):
+        cur = cur[0] if cur else None
+    for ex in [cur, *state.get("exercise_queue", {}).get(mid, [])]:
+        if not ex or ex.get("teacher_confirmed") or ex.get("submitted") or ex.get("evaluated_at"):
+            continue
+        tid = ex.get("basic_target_id")
+        if tid:
+            counts[tid] = int(counts.get(tid) or 0) + 1
+    return counts
+
+
+def record_practice_result(state: dict, mid: str, ex: dict, correct: bool) -> None:
+    """首次批改或教师确认时记一次进度，按出题时的模式计入。"""
+    if ex.get("teacher_confirmed") or ex.get("submitted") or ex.get("evaluated_at") or ex.get("disputed"):
+        return
+    if "history" in state:
+        history = state["history"]
+        history.append({
+            "id": ex["id"], "module_id": mid, "is_correct": correct,
+            "difficulty": ex.get("difficulty", 50), "novelty": ex.get("novelty", 50),
+            "disputed": False, "at": datetime.now().isoformat(timespec="seconds"),
+        })
+        del history[:-200]
+    tid = ex.get("basic_target_id")
+    if tid:
+        cov = state.setdefault("basic_coverage", {})
+        cov[tid] = int(cov.get(tid) or 0) + 1
+    elif not ex.get("basic_mode", state.get("basic_mode", False)):
+        d, n = update_module_targets(state, mid, is_correct=correct)
+        state["difficulty_target"], state["novelty_target"] = d, n
 
 
 def extract_json_object(text: str) -> dict | None:
@@ -239,9 +339,29 @@ def extract_json_object(text: str) -> dict | None:
     return None
 
 
+def extract_index_items(text: str) -> list:
+    """兼容 JSON 对象模式与旧模型返回的裸数组。"""
+    import json
+
+    raw = str(text or "").strip()
+    if "[" in raw and ("{" not in raw or raw.index("[") < raw.index("{")):
+        try:
+            items, _ = json.JSONDecoder().raw_decode(raw[raw.index("["):])
+            if isinstance(items, list):
+                return items
+        except ValueError:
+            pass
+    obj = extract_json_object(raw) or {}
+    items = obj.get("items") or obj.get("entries")
+    return items if isinstance(items, list) else []
+
+
 def exercise_answer(payload: dict) -> str:
     """将新旧题目 JSON 的答案字段归一为文本。"""
     if not isinstance(payload, dict):
         return ''
-    answer = payload.get('answer') or payload.get('expected_answer') or ''
-    return str(answer).strip()
+    for key in ("answer", "expected_answer"):
+        answer = payload.get(key)
+        if answer is not None and str(answer).strip():
+            return str(answer).strip()
+    return ""

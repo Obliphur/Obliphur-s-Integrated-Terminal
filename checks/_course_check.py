@@ -86,6 +86,105 @@ def _synth_events(notes, bpm: float = 60.0, pause_after: set[int] | None = None,
     return events
 
 
+def _check_practice_history(subjects):
+    """从磁盘重新加载六科，检查实际发送的出题提示、队列与计分。"""
+    import json
+    from unittest.mock import patch
+    from course.gaokao_rubric import format_dedup_hint, restore_practice_state, update_module_targets
+
+    legacy = {"exercises": {"M01": {"stem": "旧题", "id": "one"}},
+              "recent_stems": {"M01": ["更早的题", "旧题"]},
+              "exercise_queue": {"M01": [{"stem": "排队题", "id": "two"}]}}
+    migrated = {"exercises": legacy["exercises"]}
+    restore_practice_state(migrated, legacy)
+    assert [e["stem"] for e in migrated["recent_questions"]["M01"]] == ["更早的题", "旧题", "排队题"]
+    assert "末尾设问" in format_dedup_hint(["材料" * 500 + "末尾设问"])
+    assert not format_dedup_hint([])
+    for limit, result in ((0, False), (100, True)):
+        state = {}
+        update_module_targets(state, "M01", difficulty=limit, novelty=limit)
+        assert update_module_targets(state, "M01", is_correct=result) == (limit, limit)
+
+    for module, cls, mid, other in subjects:
+        prompts = []
+
+        def generate(_profile, _system, messages, **kwargs):
+            prompts.append(messages[-1]["content"])
+            return json.dumps({"stem": f"Q{len(prompts):03d}!", "answer": 0, "solution": "私有解析"})
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(module, "call_model_text", generate):
+            def reload_store():
+                return cls(folder, course_store=CourseStore(folder))
+
+            def ask(topic, keep=False):
+                args = (None, topic) if hasattr(st, "submit_attempt") else (topic,)
+                return st.generate_exercise(*args, profile={"model": "mock"}, keep_current=keep)
+
+            st = reload_store()
+            if hasattr(st, "set_active_module"):
+                st.set_active_module(mid)
+            else:
+                st.set_module(mid)
+            assert st.set_targets(difficulty=51)["module_targets"][mid]["difficulty_target"] == 51
+            for i in range(32):
+                ex = ask(mid, i >= 30)
+                assert ex["expected_answer"] == "0"
+            assert "防重复约束" not in prompts[0]
+            st = reload_store()
+            snap = st.snapshot()
+            assert snap["current_exercise"]["stem"] == "Q030!"
+            assert [q["stem"] for q in snap["exercise_queue"]] == ["Q031!", "Q032!"]
+            assert st.next_exercise(mid)["stem"] == "Q031!"
+            ask(mid, True)
+            prompt = prompts[-1]
+            assert all(prompt.count(f"Q{i:03d}!") == 1 for i in range(3, 33)), mid
+            assert "Q001!" not in prompt and "Q002!" not in prompt and "私有解析" not in prompt
+            assert prompt.index("Q032!") < prompt.index("Q031!") < prompt.index("Q003!")
+            assert len(st._state["recent_questions"][mid]) == 30
+            ask(other)
+            assert "防重复约束" not in prompts[-1]
+            assert st.confirm_exercise(mid, "wrong") is None
+            ex = st.snapshot()["current_exercise"]
+            if hasattr(st, "submit_attempt"):
+                assert st.submit_attempt(None, mid, ex["id"], "10")["status"] == "evaluated"
+                target = st.snapshot()["difficulty_target"]
+                assert st.submit_attempt(None, mid, ex["id"], "0")["status"] == "passed"
+            else:
+                assert not st.submit_exercise(mid, answer="10")["is_correct"]
+                target = st.snapshot()["difficulty_target"]
+                assert st.submit_exercise(mid, answer="0")["is_correct"]
+                assert st.snapshot()["stats"]["module_attempts"] == 1
+            st.confirm_exercise(mid, ex["id"])
+            assert st.snapshot()["difficulty_target"] == target == 47
+            if hasattr(st, "submit_exercise"):
+                with patch.object(module, "call_model_text", side_effect=lambda *a, **kw: st.next_exercise(mid) and "点评"):
+                    try:
+                        st.submit_exercise(mid, answer="0", process="推导", evaluator_profile={"model": "mock"})
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError("迟到的批改不应覆盖下一题")
+                ex = st.snapshot()["current_exercise"]
+                assert ex["stem"] == "Q032!" and not ex["submitted"]
+            with patch.object(module, "call_model_text", return_value='{"stem":"题干","solution":"缺少答案"}'):
+                try:
+                    ask(mid)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("不应保存没有答案的题目")
+            assert st.snapshot()["current_exercise"]["id"] == ex["id"]
+
+            if hasattr(st, "submit_attempt"):
+                for reply in ('[{"title":"考点一"},{"title":"考点二"}]', '{"items":[{"title":"考点一"},{"title":"考点二"}]}'):
+                    with patch.object(module, "call_model_text", return_value=reply):
+                        idx = st.generate_index(None, mid, profile={"model": "mock"})
+                    assert idx["model"] == "mock" and idx["items"][-1]["title"] == "考点二"
+                with patch.object(module, "call_model_text", return_value="{}"):
+                    cached = st.generate_index(None, mid, profile={"model": "mock"})
+                assert cached["model"] == "cached" and cached["items"] == idx["items"]
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         # 1. CourseStore 持久化、解锁、短板与日报闭环
@@ -622,9 +721,13 @@ def main():
                 assert rows_after["X"][4] is True and "已通过 3/3 门" in rows_after["X"][2]
 
             # 英语 SAPI TTS、真钢琴采样状态、自动生成标记与前端乐理/循环/自动播放检查
-            from course.english_tts import synthesize_english_wav
+            from course.english_tts import _cache_path, synthesize_english_wav
+            speech_file = _cache_path("Practice makes perfect.", "en-US", 1.0)
+            assert not os.path.isdir(speech_file)
             wav_data = synthesize_english_wav("Practice makes perfect.", "en-US", 1.0)
             assert wav_data[:4] == b"RIFF" and len(wav_data) > 1000, "英语 TTS 必须生成有效 WAV 音频"
+            assert os.path.isfile(speech_file)
+            assert synthesize_english_wav("Practice makes perfect.", "en-US", 1.0) == wav_data
 
             import music_piano_samples
             ps_st = music_piano_samples.piano_samples_status()
@@ -757,6 +860,14 @@ def main():
             import course.gaokao_english as _gke_mod
             from course import GaokaoChineseStore, GaokaoChemistryStore, GaokaoBiologyStore, GaokaoEnglishStore
 
+            _check_practice_history((
+                (_om_mod, OEPMathStore, "M02", "M01"),
+                (_gp_mod, GaokaoPhysicsStore, "P02", "P01"),
+                (_gc_mod, GaokaoChineseStore, "C02", "C01"),
+                (_gch_mod, GaokaoChemistryStore, "H02", "H01"),
+                (_gbio_mod, GaokaoBiologyStore, "B02", "B01"),
+                (_gke_mod, GaokaoEnglishStore, "E02", "E01"),
+            ))
             _mock_prof = {"protocol": "openai", "base_url": "https://example.com", "api_key": "k", "model": "mock-gen"}
             _orig_calls = (
                 _om_mod.call_model_text, _gp_mod.call_model_text, _gc_mod.call_model_text,
@@ -766,7 +877,7 @@ def main():
             def _mock_gen_call(_prof, _sys, msgs, *, json_output=False):
                 if "entries" in _sys:
                     return '{"entries":[{"id":"K1","kind":"knowledge","name":"核心概念1"},{"id":"T1","kind":"technique","name":"核心技巧1"},{"id":"M1","kind":"memory","name":"必背结论1"}]}'
-                if "JSON 数组" in _sys:
+                if "items 数组" in _sys:
                     return '[{"kind":"knowledge","title":"要点1","summary":"摘要1","pitfall":"易错1"}]'
                 return '{"stem":"AI生成测试题干（含 $x^2+1$）","answer":"42","solution":"完整解析步骤"}'
 
@@ -973,6 +1084,22 @@ def main():
                 assert [q["id"] for q in snap_q2["exercise_queue"]] == [ex3["id"]]
                 assert snap_q2["current_exercise"].get("teacher_confirmed") is False
 
+                # 验证模型修订排队题时必须覆盖原摘要，不应挤掉另一题或重复计数。
+                from unittest.mock import patch
+                from course.gaokao_rubric import practice_hint
+                with patch.object(page, "_ai_profile", return_value=fake_prof), patch(
+                    "course.course_ai.call_model_text",
+                    return_value='{"valid":false,"stem":"修订题干","answer":0,"solution":"新解析"}',
+                ):
+                    fixed = page._verify_exercise(ex3, "oep")
+                assert fixed["expected_answer"] == "0" and fixed["stem"] == "修订题干"
+                hint = practice_hint(page.oep_math._state, "M01")
+                assert "第三题" not in hint and "修订题干" in hint and "新解析" not in hint
+                assert page.oep_math.snapshot()["exercise_queue"][0]["stem"] == "修订题干"
+                stale = page._handle_web_action({"type": "practice_next_exercise", "subject": "oep",
+                                                 "module_id": "M01", "exercise_id": ex1["id"]})
+                assert not stale["ok"] and page.oep_math.snapshot()["current_exercise"]["id"] == ex2["id"]
+
                 # 回归检查：教师回复含 [NEXT_READY] 时后端持久化 teacher_confirmed，且不误确认不匹配的 exercise_id
                 import time
                 orig_ask_teacher = page.ai_store.ask_teacher
@@ -995,7 +1122,7 @@ def main():
                         if st.get("status") != "running":
                             break
                         time.sleep(0.02)
-                    assert st.get("status") == "done" and st.get("teacher_confirmed") is True
+                    assert st.get("status") == "done" and st.get("teacher_confirmed") is False
                     assert page.oep_math.snapshot("oep")["current_exercise"].get("teacher_confirmed") is False
 
                     # 匹配 exercise_id 时持久化确认，切到下一题后新题重置为 False
@@ -1087,6 +1214,66 @@ console.log('JS_MATH_OK');
 """
         proc = subprocess.run([node_bin, "-e", test_js], capture_output=True, text=True, encoding="utf-8", timeout=15)
         assert proc.returncode == 0 and "JS_MATH_OK" in proc.stdout, f"前端公式渲染自检失败: {proc.stdout}\n{proc.stderr}"
+
+        # 失败及重复点击都不能越过待练队列，教师忙碌时不能清空草稿。
+        from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_GAOKAO
+        practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_IMMERSIVE + JS_GAOKAO
+        practice_js += r"""
+const assert = require('node:assert/strict');
+const el = {};
+const window = {innerHeight: 900};
+const document = {
+  getElementById: id => el[id] ??= {style:{}, value:'', querySelectorAll:()=>[], addEventListener(){}},
+  querySelectorAll:()=>[],
+};
+async function run() {
+  const one = {id:'one', stem:'1', teacher_confirmed:true}, two = {id:'two', stem:'2'};
+  state = {oep: {selected_module:'M01', current_exercise:one, exercise_queue:[two]}};
+  const area = document.getElementById('mainArea');
+  renderChineseModuleView(area);
+  chnMode = 'module';
+  state.chinese = {current_exercise:one};
+  renderChineseModuleView(area);
+  el.chnAnsInput.value = 'draft';
+  el.chnAnsInput.oninput();
+  el.chnAnsInput.value = '';
+  renderChineseModuleView(area);
+  assert.equal(el.chnAnsInput.value, 'draft');
+  renderScienceModuleView(area, 'oep');
+  renderPhysicsModuleView(area);
+  renderChemistryModuleView(area);
+  renderBiologyModuleView(area);
+  renderGaokaoEnglishModuleView(area);
+  await openImmersivePractice('oep','M01',null,true);
+  const m = immersiveMode;
+  let count=0;
+  postAction=async payload=>{
+    count++;
+    assert.equal(payload.exercise_id, 'one');
+    throw Error('offline');
+  };
+  const click=el.btnImNextQuestion.onclick;
+  await Promise.all([click(), click()]);
+  assert.equal(count,1);
+  assert.equal(m.currentExercise.id,'one');
+  assert.equal(m.queue.length,1);
+  assert.equal(m.error,'offline');
+  postAction=async()=>({ok:true, exercise:two, oep:{current_exercise:two,exercise_queue:[]}});
+  await el.btnImNextQuestion.onclick();
+  assert.equal(m.currentExercise.id,'two');
+  assert.equal(m.queue.length,0);
+  assert(!m.teacherConfirmed);
+  assert.equal(m.error,'');
+  m.busy=true;
+  el.imChatInput.value='draft';
+  el.btnImSend.onclick();
+  assert.equal(el.imChatInput.value,'draft');
+  console.log('PRACTICE_UI_OK');
+}
+run().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        proc = subprocess.run([node_bin, "-"], input=practice_js, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        assert proc.returncode == 0 and "PRACTICE_UI_OK" in proc.stdout, proc.stderr
 
         # 完整 <script> JS 语法检查
         s_js = _COURSE_HTML.index("<script>") + len("<script>")

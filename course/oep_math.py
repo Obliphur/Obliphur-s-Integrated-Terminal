@@ -13,10 +13,13 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from i18n import tr
+
 from .course_ai import call_model_text
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer,
-    extract_json_object, format_axis_rubric, format_dedup_hint,
+    extract_json_object, format_axis_rubric,
+    planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .storage import CourseSubjectStore
@@ -245,7 +248,7 @@ def _generate_verified_exercise(module_id: str, difficulty: int, novelty: int) -
 
 
 def _norm_math_answer(s: str) -> str:
-    return re.sub(r"[\s，,。；;]", "", str(s or "").strip()).lower()
+    return re.sub(r"\s+", "", str(s or "")).replace("，", ",").replace("；", ";").rstrip("。").lower()
 
 
 class OEPMathStore(CourseSubjectStore):
@@ -293,6 +296,7 @@ class OEPMathStore(CourseSubjectStore):
             st["indexes"] = copy.deepcopy(raw["indexes"])
         if isinstance(raw.get("exercises"), dict):
             st["exercises"] = copy.deepcopy(raw["exercises"])
+        restore_practice_state(st, raw)
         if isinstance(raw.get("history"), list):
             st["history"] = copy.deepcopy(raw["history"][-200:])
         return st
@@ -427,16 +431,9 @@ class OEPMathStore(CourseSubjectStore):
             diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
-            cov = dict(self._state.get("basic_coverage") or {})
-            recent_stems = list((self._state.get("recent_stems") or {}).get(mid) or [])
-            cur_ex = (self._state.get("exercises") or {}).get(mid)
-            if isinstance(cur_ex, dict) and cur_ex.get("stem"):
-                recent_stems.append(str(cur_ex["stem"]))
-            for q_ex in ((self._state.get("exercise_queue") or {}).get(mid) or []):
-                if isinstance(q_ex, dict) and q_ex.get("stem"):
-                    recent_stems.append(str(q_ex["stem"]))
+            cov = planned_coverage(self._state, mid)
+            dedup_hint = practice_hint(self._state, mid)
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
-        dedup_hint = format_dedup_hint(recent_stems)
 
         mod = MODULE_MAP[mid]
         if mid.startswith("P"):
@@ -477,7 +474,7 @@ class OEPMathStore(CourseSubjectStore):
             "family": "ai_generated",
             "difficulty": diff,
             "novelty": nov,
-            "verified": True,
+            "verified": False,
             "source": "ai",
             "stem": str(obj["stem"]).strip(),
             "expected_answer": answer,
@@ -490,6 +487,7 @@ class OEPMathStore(CourseSubjectStore):
             "process_feedback": "",
             "disputed": False,
             "teacher_confirmed": False,
+            "basic_mode": basic_mode,
             "basic_target_id": basic_target_id,
         }
 
@@ -499,9 +497,7 @@ class OEPMathStore(CourseSubjectStore):
                 self._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(ex)
             else:
                 self._state["exercises"][mid] = ex
-            rs = self._state.setdefault("recent_stems", {}).setdefault(mid, [])
-            rs.append(ex["stem"][:120])
-            self._state["recent_stems"][mid] = rs[-8:]
+            remember_exercise(self._state, ex)
             self._save()
         return copy.deepcopy(ex)
 
@@ -526,16 +522,19 @@ class OEPMathStore(CourseSubjectStore):
                 return None
             if exercise_id and str(ex.get("id") or "") != str(exercise_id):
                 return None
+            record_practice_result(self._state, mid, ex, True)
             ex["teacher_confirmed"] = True
             self._save()
             return copy.deepcopy(ex)
 
-    def submit_exercise(self, module_id: str, *, answer: str, process: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
+    def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in MODULE_MAP else "M01"
         with self._lock:
             ex = self._state["exercises"].get(mid)
             if not ex:
                 raise ValueError("当前模块没有进行中的题目，请先生成一道题。")
+            if exercise_id and ex.get("id") != exercise_id:
+                raise ValueError(tr("当前题目已切换，请重新作答。"))
             ex = copy.deepcopy(ex)
 
         ans_clean = str(answer or "").strip()
@@ -558,33 +557,16 @@ class OEPMathStore(CourseSubjectStore):
             except Exception:
                 feedback = ""
 
-        ex["submitted"] = True
-        ex["user_answer"] = ans_clean
-        ex["user_process"] = str(process or "")[:6000]
-        ex["is_correct"] = is_ok
-        ex["process_feedback"] = feedback
+        user_process = str(process or "")[:6000]
         with self._lock:
-            if not self._state.get("basic_mode", False):
-                d, n = update_module_targets(self._state, mid, is_correct=bool(is_ok))
-                self._state["difficulty_target"] = d
-                self._state["novelty_target"] = n
-            tid = str(ex.get("basic_target_id") or "").strip()
-            if tid:
-                cov = self._state.setdefault("basic_coverage", {})
-                cov[tid] = int(cov.get(tid, 0) or 0) + 1
-            self._state["exercises"][mid] = ex
-            self._state["history"].append({
-                "id": ex["id"],
-                "module_id": mid,
-                "is_correct": is_ok,
-                "difficulty": ex.get("difficulty", 50),
-                "novelty": ex.get("novelty", 50),
-                "disputed": False,
-                "at": _now_iso(),
-            })
-            self._state["history"] = self._state["history"][-200:]
+            current = self._state["exercises"].get(mid)
+            if not current or current.get("id") != ex["id"]:
+                raise ValueError(tr("当前题目已切换，请重新作答。"))
+            record_practice_result(self._state, mid, current, is_ok)
+            current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
+                           is_correct=is_ok, process_feedback=feedback)
             self._save()
-        return copy.deepcopy(ex)
+            return copy.deepcopy(current)
 
     def dispute_exercise(self, module_id: str) -> dict[str, Any]:
         mid = module_id if module_id in MODULE_MAP else "M01"
