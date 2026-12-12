@@ -2909,7 +2909,6 @@ class Comm(
     var answerImages = true; private set
     var avatarMe = ""; private set
     var avatarAi = ""; private set
-    var defaultAvatarVersion = 0; private set
     private var proKey = ""
     private var segSig: String? = null                      // 人设文件的 (名字, 修改时间, 大小): 变了才重新读日程
     private var segCache: List<Pair<String, Int>> = emptyList()          // 主动发消息用
@@ -3344,11 +3343,6 @@ class Comm(
             answerImages = d.optBoolean("answer_images", true)
             avatarMe = d.optString("avatar_me", "")
             avatarAi = d.optString("avatar_ai", "")
-            defaultAvatarVersion = when (val v = d.opt("default_avatars")) {
-                is Boolean -> if (v) 1 else 0
-                is Number -> v.toInt()
-                else -> 0
-            }
             userProfile = d.optString("user_profile", "")
             userAdult = d.optBoolean("user_adult", false)
             userAdultTs = d.optLong("user_adult_ts", if (userAdult) 1L else 0L)
@@ -3430,7 +3424,7 @@ class Comm(
 
     private fun saveCfg() {
         val o = JSONObject().put("persona", persona)
-            .put("show_avatar", showAvatar).put("avatar_me", avatarMe).put("avatar_ai", avatarAi).put("default_avatars", defaultAvatarVersion)
+            .put("show_avatar", showAvatar).put("avatar_me", avatarMe).put("avatar_ai", avatarAi)
             .put("answer_images", answerImages)
             .put("user_profile", userProfile).put("user_adult", userAdult).put("user_adult_ts", userAdultTs).put("seeded", seeded).put("assistant_seeded", assistantSeeded).put("gemina_seeded", geminaSeeded).put("charlotte_seeded", charlotteSeeded)
             .put("claudia_migrated", claudiaMigrated).put("claudia_modified", claudiaModified)
@@ -6822,40 +6816,6 @@ class Comm(
             }
             old.delete()
         }
-    }
-
-    /** 首次初始化默认头像；升级只替换指纹一致的旧内置图，自选或移除的头像保持不动。 */
-    fun seedDefaultAvatar(main: ByteArray?, full: ByteArray?) {
-        val priorVersion = defaultAvatarVersion
-        if (priorVersion >= 5) return
-        if (main == null || full == null) return
-        val name = "Claudia.txt"
-        if (listPersonas().contains(name)) {
-            val dst = File(File(dir, "avatars"), avatarName("ai", name))
-            val dstFull = File(dst.parentFile, dst.name.replace(".png", ".full.png"))
-            val copied = runCatching {
-                dst.parentFile?.mkdirs()
-                fun matches(file: File, sha256s: Set<String>) = file.isFile &&
-                    java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-                        .joinToString("") { "%02x".format(it) } in sha256s
-                val oldMain = setOf(
-                    "2708f7409a1c79a562af8cc9635edb30a9e8c415034f102faaf7cfaa2e788c21",
-                    "243cbbdeed7d22a6a2d671eca2e7e41c3cebebc83e83141004128c46e4c1712f",
-                )
-                val oldFull = setOf(
-                    "00eeccf953e568441cf8cb9e8e8ebe36d0f6010862fb543123f61a713e454341",
-                    "243cbbdeed7d22a6a2d671eca2e7e41c3cebebc83e83141004128c46e4c1712f",
-                )
-                val initial = priorVersion == 0 && !dst.exists()
-                if ((initial && !dst.exists()) || matches(dst, oldMain))
-                    dst.writeBytes(main)
-                if ((initial && !dstFull.exists()) || matches(dstFull, oldFull))
-                    dstFull.writeBytes(full)
-            }
-            if (copied.isFailure) return
-        }
-        defaultAvatarVersion = 5
-        saveCfg()
     }
 
     /** 完整 (没裁剪) 的头像文件: 点开对方头像时显示的那份 (1.0.430). */

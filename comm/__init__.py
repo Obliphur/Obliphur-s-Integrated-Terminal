@@ -271,7 +271,6 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         migrate_folder(self.personas)
         migrate_folder(self._persona_backup_dir)
         self._migrate_avatars()
-        self._seed_default_avatars()
         last = self.messages[-1] if self.messages else None
         rt = self.cfg.get("retry") or {}
         pending_upstream = rt.get("upstream") and any(m.get("role") == "me" and not m.get("no_reply") for m in self.messages)

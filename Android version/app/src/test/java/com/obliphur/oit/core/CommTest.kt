@@ -4314,23 +4314,6 @@ class CommTest {
         c.flush(); c2.flush()
     }
 
-    @Test
-    fun defaultAvatarSeed() {
-        val td = Files.createTempDirectory("oit").toFile()
-        val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.seedDefaultAvatar(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6))
-        val f = c.avatarPath("ai")
-        assertNotNull(f)
-        assertTrue(f!!.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
-        assertTrue(c.avatarFullPath("ai")!!.readBytes().contentEquals(byteArrayOf(4, 5, 6)))
-        c.removeAvatar("ai")
-        assertNull(c.avatarPath("ai"))
-        assertNull(c.avatarFullPath("ai"))
-        c.seedDefaultAvatar(byteArrayOf(4, 5, 6), null)
-        assertNull(c.avatarPath("ai"))          // 标志记住了: 删掉的不会再放回来
-        c.flush()
-    }
-
     /** 用户在睡眠 / 专注等无法接收消息时段触发或排队的多气泡回复，解除限制推送后仍保留原定发送时间而非解锁时刻. */
     @Test
     fun delayedReceivePreservesTimestamp() {

@@ -18,7 +18,6 @@ from comm.comm_prompt import REFUSE
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_AVATARS = {"Claudia.txt": "Claudia.png"}    # 自带人设的默认头像 (1.0.426): defaults/avatars/ 里的文件
 PRO_LANGS = ("中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español", "Русский")       # 设置里的主动谈话语言可选项 (1.0.407); 也可以自己写别的
 MAX_PRO_LANG = 30
 PRO_LANG_NOTE = ("\n(OIT 设置, 用户指定) 这条主动发起的话请使用「{lang}」来说; 只限这一条, 之后和用户的对话不受这个限制: "
@@ -124,7 +123,7 @@ THINK_NEW_AFTER = 180                                    # 对方此刻按日程
 
 
 DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer": {},
-            "avatar_me": "", "avatar_ai": "", "default_avatars": 0, "pro_key": "", "retry": {}, "clear_ts": 0, "seeded": False, "assistant_seeded": False, "gemina_seeded": False, "charlotte_seeded": False,
+            "avatar_me": "", "avatar_ai": "", "pro_key": "", "retry": {}, "clear_ts": 0, "seeded": False, "assistant_seeded": False, "gemina_seeded": False, "charlotte_seeded": False,
             "claudia_migrated": False, "claudia_modified": False, "claudia_notified": "", "claudia_base": "", "routine_base": "", "background_base": "", "example_base": "", "profile_base": "", "builtin_bases": {},
             "legacy_done": False, "joint_last": [], "user_profile": "", "user_adult": False, "user_adult_ts": 0,
             "bg_pro": True, "mute_pro": [], "idle_use": {}, "joint": {}, "sched_follow": False, "pro_lang": "",
@@ -211,7 +210,6 @@ _OP_STRIP_RE = re.compile(r"\[\s*operation\s*\](?:\s*\[[\d,\s，、]*\])?", re.I
 
 __all__ = [
     "HERE",
-    "DEFAULT_AVATARS",
     "PRO_LANGS",
     "MAX_PRO_LANG",
     "PRO_LANG_NOTE",
