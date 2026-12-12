@@ -337,7 +337,8 @@ def grade_performance_take(
             dur_checked += 1
             actual_dur = offs[0] - on_t
             exp_dur_ms = float(exp_sorted[ei]["dur"]) * est_beat_ms
-            if offs[0] - next_on_t > 260.0 and articulation != "legato_staccato":
+            # 另一声部提前起音时，谱面要求保留的长音不算粘连。
+            if offs[0] - max(next_on_t, on_t + exp_dur_ms) > 260.0 and articulation != "legato_staccato":
                 overlap_issues += 1
             if 0.35 * exp_dur_ms <= actual_dur <= 1.65 * exp_dur_ms:
                 dur_matches += 1

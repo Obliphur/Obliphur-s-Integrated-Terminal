@@ -15,6 +15,90 @@ class CourseTest {
     private fun tmpDir(): File = Files.createTempDirectory("oit_course_test").toFile()
 
     @Test
+    fun practiceQueueSurvivesReopenAndRejectsLateReplies() {
+        val dir = tmpDir()
+        try {
+            val course = CourseCatalog.course("oep")!!
+            val topic = CourseCatalog.curriculum(course.id)!!.topics.first()
+            fun open() = CoursePractice(dir, course, "study", topic, "practice")
+            val practice = open()
+            val first = practice.start(listOf("第一题", "第二题"), "基础")
+            val failed = practice.answer(first, "错误", CourseMark(91.0, "门槛未过", listOf("缺少推导")))
+            assertTrue(runCatching { practice.next(failed) }.isFailure)
+            assertTrue(runCatching { practice.answer(first, "迟到", CourseMark(92.0, "正确")) }.isFailure)
+            val passed = open().answer(open().load()!!, "修正", CourseMark(75.0, "正确"))
+            val second = practice.next(passed)
+            assertEquals(1, second.getInt("index"))
+            val end = practice.answer(second, "答案", CourseMark(95.0, "正确"))
+            assertEquals("pass", end.getString("result"))
+            assertEquals(85.0, end.getDouble("score"), 0.001)
+            assertFalse(File(dir, "course/course_state.json").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun assessmentRespectsBothTracksAndExamBoundary() {
+        val dir = tmpDir()
+        try {
+            val course = CourseCatalog.course("english")!!
+            val topics = CourseCatalog.curriculum("english")!!.topics
+            fun open(track: String, index: Int, mode: String = "lesson") =
+                CoursePractice(dir, course, track, topics[index], mode)
+            fun pass(p: CoursePractice) {
+                val batch = p.start(listOf("试题"), "课程标准")
+                p.answer(batch, "作答", CourseMark(90.0, "反馈"))
+                assertTrue(runCatching { p.answer(batch, "重复提交", CourseMark(99.0, "反馈")) }.isFailure)
+            }
+            val store = CourseProgressStore(dir)
+            val exam = open("writing", 3, "exam")
+            assertTrue(runCatching { pass(open("drill", 1)) }.isFailure)
+            repeat(4) { pass(open("drill", it)) }
+            assertFalse(exam.canExam())
+            assertFalse(store.isUnlocked("english", "drill", "1.1"))
+            repeat(4) { pass(open("writing", it)) }
+            assertTrue(exam.canExam())
+            pass(exam)
+            assertEquals(1, store.stage("english"))
+            assertFalse(exam.canExam())
+            course.tracks.forEach { assertTrue(store.isUnlocked("english", it, "1.1")) }
+            assertEquals(9, store.assessments("english").size)
+            assertTrue(store.sessions("english").isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun invalidTeacherResultsDoNotPass() {
+        val valid = JSONObject().put("score", 90).put("hard_gate_failed", JSONArray()).put("feedback", "好")
+        assertEquals("excellent", CourseMark.parse(valid.toString()).grade)
+        assertTrue(runCatching { CourseMark.parse(valid.put("score", 101).toString()) }.isFailure)
+        assertTrue(runCatching { CourseMark.parse(valid.put("score", "90").toString()) }.isFailure)
+        assertTrue(runCatching { CourseMark.parse("{}") }.isFailure)
+    }
+
+    @Test
+    fun allPerformanceSheetsCanBePlayedAndGraded() {
+        val ids = CourseCatalog.curriculum("music")!!.topics.map { it.id } + (0..4).map { "$it.exam" }
+        ids.forEach { id ->
+            val exercises = CoursePerformance.exercises(id)
+            assertEquals(3, exercises.size)
+            exercises.forEach { piece ->
+                val beat = 60 / piece.getDouble("target_bpm")
+                val notes = piece.getJSONArray("notes").objects().map {
+                    MusicMidi.Note(it.getDouble("beat") * beat, it.getDouble("dur") * beat, it.getInt("midi"), 80, 0)
+                }.sortedBy { it.on }
+                assertTrue(CoursePerformance.notation(piece).isNotEmpty())
+                val mark = CoursePerformance.evaluate(piece, notes)
+                assertEquals("$id ${piece.getString("title")} $mark", "excellent", mark.grade)
+                assertEquals("fail", CoursePerformance.evaluate(piece, notes.map { it.copy(pitch = 0) }).grade)
+            }
+        }
+    }
+
+    @Test
     fun classroomHistoryIsLocalAndFiltered() {
         val dir = tmpDir()
         try {

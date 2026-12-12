@@ -36,6 +36,7 @@ import com.obliphur.oit.ai.Ai
 import org.json.JSONObject
 import kotlinx.coroutines.delay
 import com.obliphur.oit.core.CourseCatalog
+import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseTopic
@@ -79,8 +80,10 @@ fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -
     val unlocked = remember(course.id, activeTrack, refresh) {
         if (activeTrack == "study") topics.map { it.id }.toSet() else store.unlockedUnits(course.id, activeTrack)
     }
+    var practiceMode by rememberSaveable(course.id, activeTrack, activeTopicId) { mutableStateOf("") }
     val needsHistory = selectedTopic != null || section in listOf("teacher", "external", "archive")
     val turns = remember(course.id, refresh, needsHistory) { if (needsHistory) store.turns(course.id) else emptyList() }
+    val assessments = remember(course.id, refresh) { store.assessments(course.id) }
     val allSessions = remember(course.id, refresh) { store.sessions(course.id) }
     val todaySessions = allSessions.filter { it.optString("date") == today }
     val totalTodayMinutes = todaySessions.sumOf { it.optInt("minutes") }
@@ -89,7 +92,9 @@ fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -
     val palette = LocalOit.current
 
     val enabled = courses.filter { it.id in enabledCourses }
-    val studied = allSessions.filter { it.optString("track") == activeTrack }.map { it.optString("unit") }.toSet()
+    val passed = assessments.filter { it.optString("track") == activeTrack && it.optString("grade") in listOf("pass", "excellent") }
+        .map { it.optString("unit") }.toSet()
+    val studied = allSessions.filter { it.optString("track") == activeTrack }.map { it.optString("unit") }.toSet() + passed
     val workspace = section in listOf("overview", "modules", "settings")
     fun navigate(next: String) {
         section = next
@@ -106,7 +111,25 @@ fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -
     BackHandler(selectedTopic != null || section != "overview") {
         navigate(if (selectedTopic != null) section else "overview")
     }
-    LaunchedEffect(section, course.id, activeTrack, activeTopicId) { scroll.scrollTo(0) }
+    LaunchedEffect(section, course.id, activeTrack, activeTopicId, practiceMode) { scroll.scrollTo(0) }
+    if (selectedTopic != null && practiceMode.isNotEmpty() && selectedTopic.id in unlocked) {
+        val practice = remember(course.id, activeTrack, selectedTopic.id, practiceMode) {
+            CoursePractice(core.dir, course, activeTrack, selectedTopic, practiceMode)
+        }
+        CoursePracticeScreen(practice, store, scroll, trackLabel(course.id, activeTrack)) { advance ->
+            practiceMode = ""
+            if (advance) {
+                val next = topics.getOrNull(topics.indexOf(selectedTopic) + 1)
+                if (next != null && store.isUnlocked(course.id, activeTrack, next.id)) {
+                    store.setActiveTopic(course.id, activeTrack, next.id)
+                    activeTopicId = next.id
+                }
+            }
+            refresh++
+            selectedStage = store.stage(course.id)
+        }
+        return
+    }
 
     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -156,6 +179,21 @@ fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -
             drafts.SaveableStateProvider("${course.id}:$activeTrack:$unit") {
                 val locked = selectedTopic != null && unit !in unlocked
                 if (selectedTopic != null) PlainButton(tr("← 返回课程")) { navigate(section) }
+                if (selectedTopic != null && !locked) {
+                    val options = buildList {
+                        add("practice" to tr("沉浸练习"))
+                        if (selectedTopic.stage != null) {
+                            add("lesson" to tr("单元考核"))
+                            if (selectedTopic.id.endsWith(".4") && remember(course.id, activeTrack, selectedTopic.id, refresh) {
+                                CoursePractice(core.dir, course, activeTrack, selectedTopic, "exam").canExam()
+                            }) add("exam" to tr("阶段考试"))
+                        }
+                    }
+                    CourseNav(options, "") { practiceMode = it }
+                    if (selectedTopic.stage == stage && selectedTopic.id.endsWith(".4") && options.none { it.first == "exam" }) {
+                        Dim(tr("完成全部方向第 4 单元后开放阶段考试"))
+                    }
+                }
                 if (!locked) Classroom(course, activeTrack, selectedTopic, unit, store, turns, { refresh++ }, go)
                 if (selectedTopic != null) {
                     CourseTopicDetail(
@@ -185,13 +223,14 @@ fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -
                     refresh += 1
                 },
             )
-            "archive" -> CourseArchive(course, allSessions, turns)
+            "archive" -> CourseArchive(course, allSessions, turns, assessments)
             else -> CourseToday(
                 course = course,
                 track = activeTrack,
                 stage = stage,
                 topics = topics,
                 sessions = todaySessions,
+                assessments = assessments.filter { it.optString("date") == today },
                 totalMinutes = totalTodayMinutes,
                 reportSubmitted = reportSubmitted,
                 onContinue = {
@@ -372,6 +411,7 @@ private fun CourseToday(
     stage: Int,
     topics: List<CourseTopic>,
     sessions: List<org.json.JSONObject>,
+    assessments: List<JSONObject>,
     totalMinutes: Int,
     reportSubmitted: Boolean,
     onContinue: () -> Unit,
@@ -384,6 +424,13 @@ private fun CourseToday(
         Text(tr("已记录 {count} 次，共 {minutes} 分钟", "count" to sessions.size, "minutes" to totalMinutes), color = palette.text)
         if (course.tracks.isNotEmpty()) Dim(tr("课程阶段：Stage {stage}", "stage" to stage), Modifier.padding(top = 4.dp), size = 13)
         if (topics.isNotEmpty()) PlainButton(tr("继续上课"), modifier = Modifier.padding(top = 8.dp), onClick = onContinue)
+    }
+    if (assessments.isNotEmpty()) OitCard {
+        Heading(tr("今日考核"))
+        assessments.asReversed().forEach { row ->
+            Dim(trackLabel(course.id, row.optString("track")) + " · " + row.optString("unit"))
+            CourseResult(row.optString("grade"), row.optDouble("score", 0.0))
+        }
     }
     if (sessions.isEmpty()) {
         OitCard { Dim(tr("今天还没有学习记录。打开课程目录选择单元后，可以保存学习时间和笔记。")) }
@@ -426,7 +473,7 @@ private fun CourseToday(
 }
 
 @Composable
-private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, turns: List<JSONObject>) {
+private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, turns: List<JSONObject>, assessments: List<JSONObject>) {
     val palette = LocalOit.current
     val totalMinutes = sessions.sumOf { it.optInt("minutes") }
     OitCard {
@@ -435,7 +482,19 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
     }
     var mode by remember { mutableStateOf("notes") }
     var turnLimit by remember(course.id) { mutableIntStateOf(10) }
-    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录")), mode) { mode = it }
+    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录"), "scores" to tr("考核成绩")), mode) { mode = it }
+    if (mode == "scores") {
+        if (assessments.isEmpty()) Dim(tr("暂无考核成绩"))
+        assessments.asReversed().take(turnLimit).forEach { row ->
+            OitCard {
+                Dim(row.optString("date") + " · " + trackLabel(course.id, row.optString("track")) + " · " + row.optString("unit"))
+                CourseResult(row.optString("grade"), row.optDouble("score", 0.0))
+                Dim(row.optJSONObject("meta")?.optString("feedback").orEmpty())
+            }
+        }
+        if (turnLimit < assessments.size) PlainButton(tr("加载更多")) { turnLimit += 10 }
+        return
+    }
     if (mode == "practice") {
         val titles = remember(course.id) { CourseCatalog.curriculum(course.id)?.topics?.associate { it.id to it.title }.orEmpty() }
         turns.asReversed().take(turnLimit).forEach { row ->
@@ -513,7 +572,10 @@ private fun CourseOverview(courses: List<CourseDefinition>, store: CourseProgres
                 Dim(tr("今日 {minutes} 分钟", "minutes" to minutes), color = palette.accent, size = 13)
             }
             val total = remember(course.id) { CourseCatalog.curriculum(course.id)?.topics.orEmpty().size }
-            val count = rows.map { it.optString("unit") }.distinct().size
+            val passed = remember(course.id, refresh) { store.assessments(course.id).filter {
+                it.optString("mode") == "lesson" && it.optString("grade") in listOf("pass", "excellent")
+            } }
+            val count = (rows + passed).map { it.optString("unit") }.distinct().size
             val stage = remember(course.id, refresh) { store.stage(course.id) }
             Dim((if (course.tracks.isEmpty()) "" else "Stage $stage  ·  ") +
                 tr("已学习 {count}/{total} 单元", "count" to count, "total" to total), Modifier.padding(top = 6.dp))
@@ -574,7 +636,7 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                       store: CourseProgressStore, turns: List<JSONObject>, refresh: () -> Unit, go: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val comm = OitApp.instance.core.comm
-    val history = turns.filter { it.optString("track") == track && it.optString("unit") == unit }
+    val history = turns.filter { it.optString("source") != "practice" && it.optString("track") == track && it.optString("unit") == unit }
     var input by rememberSaveable { mutableStateOf("") }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
     var busy by remember { mutableStateOf(false) }

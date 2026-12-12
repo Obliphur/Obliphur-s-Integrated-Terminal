@@ -1,0 +1,234 @@
+package com.obliphur.oit.core
+
+import com.obliphur.oit.ai.ToolProtocol
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDateTime
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.round
+
+/** 判分只接受结构化结果，等级和解锁由本地规则计算。 */
+data class CourseMark(val score: Double, val feedback: String, val gates: List<String> = emptyList(),
+                      val excellentEligible: Boolean = true) {
+    init { require(score.isFinite() && score in 0.0..100.0 && feedback.isNotBlank()) }
+    val grade get() = when {
+        gates.isNotEmpty() || score < 75 -> "fail"
+        score >= 90 && excellentEligible -> "excellent"
+        else -> "pass"
+    }
+
+    companion object {
+        fun parse(text: String): CourseMark {
+            val raw = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+            val obj = JSONObject(raw)
+            val score = (obj.get("score") as Number).toDouble()
+            val gates = obj.getJSONArray("hard_gate_failed")
+            return CourseMark(score, (obj.get("feedback") as String).trim(),
+                List(gates.length()) { (gates.get(it) as String).trim() }.filter { it.isNotEmpty() })
+        }
+    }
+}
+
+private fun JSONObject.child(key: String) = optJSONObject(key) ?: JSONObject().also { put(key, it) }
+private fun JSONObject.rows(key: String) = optJSONArray(key) ?: JSONArray().also { put(key, it) }
+
+/** 课堂队列按单元和方向持久化。课程正式成绩使用与桌面相同的字段。 */
+class CoursePractice(private val dir: File, val course: CourseDefinition, val track: String,
+                     val topic: CourseTopic, val mode: String) {
+    init {
+        require(track in course.tracks.ifEmpty { listOf("study") })
+        require(mode in listOf("practice", "lesson", "exam"))
+        require(mode == "practice" || topic.stage != null)
+        require(mode != "exam" || topic.id.endsWith(".4"))
+    }
+    val formal = mode != "practice"
+    val performance = course.id == "music" && track == "performance"
+    val unit = if (mode == "exam") "${topic.stage}.exam" else topic.id
+    private val stateFile = File(dir, "course/course_state.json")
+    private val queueFile = File(dir, "course/android_practice/${course.id}_${track}_${unit}_$mode.json")
+
+    fun load(): JSONObject? = Store.readObj(queueFile)
+
+    fun discard(current: JSONObject): Boolean {
+        val saved = load() ?: return false
+        return saved.optString("id") == current.optString("id") &&
+            saved.optInt("revision") == current.optInt("revision") && !saved.has("result") && queueFile.delete()
+    }
+
+    fun start(stems: List<String>, difficulty: String): JSONObject {
+        require(stems.size in 1..5 && stems.all { it.isNotBlank() } && stems.distinct().size == stems.size)
+        val batch = JSONObject().put("id", UUID.randomUUID().toString()).put("index", 0)
+            .put("questions", JSONArray(stems.map { JSONObject().put("stem", it) }))
+            .put("difficulty", difficulty).put("started", System.currentTimeMillis())
+        check(Store.write(queueFile, batch))
+        return batch
+    }
+
+    fun update(current: JSONObject, change: (JSONObject, JSONObject) -> Unit): JSONObject {
+        val batch = checkNotNull(load())
+        check(batch.getString("id") == current.getString("id") && batch.getInt("index") == current.getInt("index")
+            && batch.optInt("revision") == current.optInt("revision")) { tr("题目已更新，请重新进入") }
+        val row = batch.getJSONArray("questions").getJSONObject(batch.getInt("index"))
+        change(batch, row)
+        batch.put("revision", batch.optInt("revision") + 1)
+        check(Store.write(queueFile, batch))
+        return batch
+    }
+
+    fun answer(current: JSONObject, input: String, mark: CourseMark): JSONObject = update(current) { batch, row ->
+        check(!row.optBoolean("ready") && !batch.has("result"))
+        row.put("answer", input).put("feedback", mark.feedback).put("score", mark.score)
+            .put("grade", mark.grade).put("gates", JSONArray(mark.gates)).put("excellent", mark.excellentEligible)
+            .put("ready", formal || mark.grade != "fail")
+        val questions = batch.getJSONArray("questions").objects()
+        if (questions.all { it.optBoolean("ready") }) {
+            val final = CourseMark(round(questions.map { it.getDouble("score") }.average() * 10) / 10,
+                questions.joinToString("\n") { it.getString("feedback") },
+                questions.flatMap { it.getJSONArray("gates").strings() }, questions.all { it.getBoolean("excellent") })
+            batch.put("result", final.grade).put("score", final.score)
+            if (formal) record(batch, final)
+        }
+    }
+
+    fun next(current: JSONObject) = update(current) { batch, row ->
+        val index = batch.getInt("index") + 1
+        check(row.optBoolean("ready") && index < batch.getJSONArray("questions").length())
+        batch.put("index", index)
+    }
+
+    fun canExam(): Boolean = eligible(Store.readObj(stateFile)?.optJSONObject("courses")?.optJSONObject(course.id))
+
+    private fun eligible(data: JSONObject?): Boolean {
+        if (data == null || topic.stage != data.optInt("stage", 0) || !topic.id.endsWith(".4")) return false
+        val tracks = data.optJSONObject("tracks") ?: return false
+        return course.tracks.all {
+            tracks.optJSONObject(it)?.optJSONObject("unit_best_scores")?.optJSONObject(topic.id)
+                ?.optString("grade") in listOf("pass", "excellent")
+        }
+    }
+
+    private fun record(batch: JSONObject, mark: CourseMark) {
+        val root = if (stateFile.exists()) checkNotNull(Store.readObj(stateFile)) else JSONObject()
+        val data = root.child("courses").child(course.id)
+        val sessions = data.rows("sessions")
+        val id = "ses_" + batch.getString("id")
+        check(sessions.objects().none { it.optString("id") == id }) { tr("本次考核已记录") }
+        val tracks = data.child("tracks")
+        for (name in course.tracks) {
+            val state = tracks.child(name)
+            if (!state.has("unlocked_units")) state.put("unlocked_units", JSONArray().put("0.1"))
+            state.child("unit_best_scores")
+            state.child("skill_mastery")
+        }
+        val state = tracks.getJSONObject(track)
+        val unlocked = state.getJSONArray("unlocked_units")
+        val now = LocalDateTime.now()
+        val stage = checkNotNull(topic.stage)
+        check(topic.id in unlocked.strings())
+        state.put("last_practiced_at", now.toString())
+        if (mode == "exam") {
+            check(eligible(data))
+            if (mark.grade != "fail") {
+                state.put("exam_passed", true)
+                val passed = state.rows("exams_passed")
+                if ((0 until passed.length()).none { passed.optInt(it) == stage }) passed.put(stage)
+                if (stage < 4) {
+                    data.put("stage", stage + 1)
+                    course.tracks.forEach {
+                        val units = tracks.getJSONObject(it).getJSONArray("unlocked_units")
+                        val first = "${stage + 1}.1"
+                        if (first !in units.strings()) units.put(first)
+                    }
+                }
+            }
+        } else {
+            val best = state.child("unit_best_scores")
+            if (mark.score >= (best.optJSONObject(unit)?.optDouble("score", -1.0) ?: -1.0)) {
+                best.put(unit, JSONObject().put("score", mark.score).put("grade", mark.grade).put("ts", now.toString()))
+            }
+            val number = unit.substringAfter('.').toInt()
+            val next = "$stage.${number + 1}"
+            if (mark.grade != "fail" && number < 4 && next !in unlocked.strings()) unlocked.put(next)
+        }
+        sessions.put(JSONObject().put("id", id).put("course", course.id).put("unit", unit).put("track", track)
+            .put("mode", mode).put("date", now.toLocalDate().toString()).put("ts", now.toString())
+            .put("score", mark.score).put("grade", mark.grade).put("hard_gate_failed", JSONArray(mark.gates))
+            .put("duration_sec", ((System.currentTimeMillis() - batch.getLong("started")) / 1000).coerceAtLeast(0))
+            .put("breakdown", JSONObject()).put("highlights", JSONArray()).put("weaknesses", JSONArray(mark.gates))
+            .put("meta", JSONObject().put("feedback", mark.feedback.take(2000))))
+        while (sessions.length() > 400) sessions.remove(0)
+        check(Store.write(stateFile, root))
+    }
+}
+
+/** 来自桌面生成器的固定谱例。按同拍音高匹配，分别计算音准、节奏和触键。 */
+object CoursePerformance {
+    private val sheets by lazy { JSONObject(ToolProtocol.resource("course_performance.json")) }
+    fun exercises(unit: String) = sheets.getJSONArray(unit).objects()
+
+    private val names = "C C♯ D D♯ E F F♯ G G♯ A A♯ B".split(" ")
+    fun notation(piece: JSONObject): String = piece.getJSONArray("notes").objects()
+        .groupBy { it.getDouble("beat") }.toSortedMap().entries.joinToString("\n") { (beat, notes) ->
+            "${beat + 1}   " + notes.joinToString("   +   ") {
+                val midi = it.getInt("midi")
+                it.optString("hand") + " " + names[midi % 12] + (midi / 12 - 1) + " × " + it.getDouble("dur")
+            }
+        }
+
+    fun evaluate(piece: JSONObject, take: List<MusicMidi.Note>): CourseMark {
+        val played = take.sortedWith(compareBy({ it.on }, { it.pitch }))
+        require(played.isNotEmpty()) { tr("尚未收到 MIDI 音符，请重新录制") }
+        val notes = piece.getJSONArray("notes").objects()
+            .sortedWith(compareBy({ it.getDouble("beat") }, { it.getInt("midi") }))
+        val target = piece.getDouble("target_bpm")
+        val sight = piece.optString("kind") == "sight_reading"
+        val used = mutableSetOf<Int>()
+        var cursor = 0
+        val pairs = notes.mapNotNull { note ->
+            val i = (maxOf(0, cursor - 2) until minOf(played.size, cursor + 5)).firstOrNull {
+                it !in used && played[it].pitch == note.getInt("midi")
+            } ?: return@mapNotNull null
+            used.add(i)
+            cursor = maxOf(cursor, i + 1)
+            note to played[i]
+        }
+        val accuracy = pairs.size.toDouble() / notes.size
+        val extra = minOf(0.25, (played.size - pairs.size) * 0.35 / notes.size)
+        val pitch = maxOf(0.0, 40 * (accuracy - extra))
+        val gaps = pairs.zipWithNext { a, b ->
+            (b.first.getDouble("beat") - a.first.getDouble("beat")) to (b.second.on - a.second.on)
+        }
+        val tempos = gaps.filter { it.first > 0.1 && it.second > 0 }.map { it.second / it.first }.sorted()
+        val beat = if (tempos.isEmpty()) 60 / target
+            else (tempos[tempos.size / 2] + tempos[(tempos.size - 1) / 2]) / 2
+        val bpm = if (pairs.isEmpty()) 0.0 else round(600 / maxOf(0.15, beat)) / 10
+        val ratio = bpm / target
+        val pauses = gaps.count { it.second / maxOf(0.15, beat) - it.first > 2 }
+        val drift = pairs.map { (expected, actual) ->
+            abs(actual.on - played.first().on - (expected.getDouble("beat") - notes.first().getDouble("beat")) * beat) /
+                maxOf(0.15, beat)
+        }.average().takeIf { it.isFinite() } ?: 1.0
+        val rhythm = maxOf(0.0, 45 * (1 - drift / 0.55) * minOf(1.0, accuracy / 0.6) - pauses * 8)
+        var overlap = 0
+        val touches = pairs.zipWithNext().filter { it.second.first.getDouble("beat") > it.first.first.getDouble("beat") }
+        val clean = touches.count { (a, b) ->
+            // 另一声部提前起音时，谱面要求保留的长音不算粘连。
+            val end = maxOf(b.second.on, a.second.on + a.first.getDouble("dur") * beat)
+            if (a.second.on + a.second.duration - end > 0.26 && piece.optString("articulation") != "legato_staccato") overlap++
+            a.second.duration / (beat * a.first.getDouble("dur")) in 0.35..1.65
+        }
+        val touch = if (touches.isEmpty()) (if (accuracy == 1.0) 12.0 else 8 * accuracy)
+            else 15 * (clean.toDouble() / touches.size - overlap * 0.12).coerceIn(0.0, 1.0)
+        val score = round((pitch + rhythm + touch) * 10) / 10
+        val gates = buildList {
+            if (1 - accuracy + extra * 0.5 > (if (sight) 0.20 else 0.25)) add(tr("错音率过高"))
+            if (sight && pauses >= 2) add(tr("视奏停顿过多"))
+            if ((!sight && ratio < 0.75) || (isEmpty() && score >= 75 && ratio < 0.85)) add(tr("未达到目标速度"))
+        }
+        return CourseMark(score, tr("命中 {hit}/{total} · {bpm} BPM", "hit" to pairs.size, "total" to notes.size,
+            "bpm" to bpm) + "\n" + tr("音准 {p}/40 · 节奏 {r}/45 · 触键 {t}/15",
+            "p" to round(pitch).toInt(), "r" to round(rhythm).toInt(), "t" to round(touch).toInt()), gates, ratio >= 1)
+    }
+}

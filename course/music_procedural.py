@@ -212,8 +212,10 @@ def generate_sight_reading(unit_id: str, seed: int | None = None) -> dict:
 
             end_pc = tonic_pc if bi == num_bars - 1 else third_pc
             walk = _melody_walk(rng, scale_rh, bar, end_pc)
+            right_beat = beat
             for m, d in walk:
-                notes.append({"midi": m, "beat": beat, "dur": d, "hand": "R"})
+                notes.append({"midi": m, "beat": right_beat, "dur": d, "hand": "R"})
+                right_beat += d
             beat += 4.0
 
         tips = f"{_KEY_LABELS.get(key_name, 'C大调')} · {num_bars} 小节随机生成视奏，先扫调号再开弹。"
