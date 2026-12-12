@@ -41,6 +41,7 @@ import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseTopic
 import com.obliphur.oit.core.tr
+import com.obliphur.oit.core.questionText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -625,7 +626,7 @@ private fun LessonTurn(row: JSONObject, title: String) {
         SelectionContainer {
             Column {
                 Text(row.optString("input"), color = palette.dim, modifier = Modifier.padding(vertical = 8.dp))
-                Text(row.optString("reply"), color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
+                Text(row.questionText(row.optString("reply")), color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
             }
         }
     }
@@ -644,9 +645,11 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
     var expanded by rememberSaveable { mutableStateOf(false) }
     val title = tr(if (unit == "external") "外部题目" else "教师对话")
     val label = trackLabel(course.id, track)
-    val exercise = history.lastOrNull { it.optString("action") == "generate" }?.optString("reply")
+    var note by rememberSaveable(course.id, track, unit) { mutableStateOf("") }
+    val exercise = history.lastOrNull { it.optString("action") == "generate" }?.let { it.questionText(it.optString("reply")) }
     fun request(action: String, text: String) {
         if (busy || text.isBlank()) return
+        val prompt = if (action == "generate") note.trim() else ""
         busy = true
         error = ""
         scope.launch {
@@ -677,14 +680,15 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                         }
                     }
                     val context = if (action == "ask") history.takeLast(5).flatMap {
-                        listOf("user" to it.optString("input"), "assistant" to it.optString("reply"))
+                        listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
-                    val reply = Ai.chatMessages(profile, system, context + ("user" to text),
+                    val reply = Ai.chatMessages(profile, system, context + ("user" to if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"),
                         maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2).trim()
                     check(reply.isNotEmpty()) { tr("教师未返回内容") }
-                    store.addTurn(course.id, track, unit, action, text, reply)
+                    store.addTurn(course.id, track, unit, action, text, reply, prompt)
                 }
                 if (saved) {
+                    if (action == "generate") note = ""
                     if (action == "ask" || action == "grade") input = ""
                     refresh()
                 } else error = tr("学习记录保存失败")
@@ -701,6 +705,7 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
         Text(topic.title, color = LocalOit.current.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Dim(topic.outline, Modifier.padding(vertical = 8.dp))
         Segmented(listOf("基础", "提高", "挑战").map { it to tr(it) }, difficulty) { if (!busy) difficulty = it }
+        QuestionPromptField(note, busy) { note = it }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PlainButton(tr("讲解本节"), !busy) { request("explain", tr("讲解本节")) }
             AccentButton(tr("出题"), !busy && input.isBlank()) { request("generate", tr("出题") + " · " + tr(difficulty)) }

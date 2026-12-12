@@ -19,6 +19,7 @@ from .course_ai import call_model_text
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer,
     extract_json_object, format_axis_rubric,
+    clean_question_prompt, question_text,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -419,7 +420,8 @@ class OEPMathStore(CourseSubjectStore):
             self._save()
         return self.snapshot()
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False) -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
+        question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in MODULE_MAP else "M01"
         if not profile:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
@@ -432,7 +434,7 @@ class OEPMathStore(CourseSubjectStore):
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
             cov = planned_coverage(self._state, mid)
-            dedup_hint = practice_hint(self._state, mid)
+            dedup_hint = practice_hint(self._state, mid, question_prompt)
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
         mod = MODULE_MAP[mid]
@@ -489,6 +491,7 @@ class OEPMathStore(CourseSubjectStore):
             "teacher_confirmed": False,
             "basic_mode": basic_mode,
             "basic_target_id": basic_target_id,
+            "question_prompt": question_prompt,
         }
 
         with self._lock:
@@ -552,7 +555,7 @@ class OEPMathStore(CourseSubjectStore):
                         "你是新高考数学过程评估教师。请结合学生作答过程，按“信息提取 → 特征识别与 Trigger → 方法选择（是否多想少算）→ "
                         "策略落实与运算推导 → 定义域/边界/分类讨论严谨性”简明点评亮点与卡点（220字以内），明确区分学生原文证据与你的推断。"
                     )
-                usr_p = f"题干：{ex['stem']}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
+                usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
                 feedback = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
             except Exception:
                 feedback = ""

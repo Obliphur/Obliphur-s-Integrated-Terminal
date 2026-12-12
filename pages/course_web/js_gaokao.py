@@ -3,6 +3,26 @@
 
 JS_GAOKAO = r"""// 页面重绘或切换模块时，按题号保留未提交的答案和过程。
 const practiceDrafts = new Map();
+const questionPrompts = new Map();
+function promptField(mid) {
+  const label = state.question_prompt_label || '出题提示词（选填）';
+  return '<input class="input" style="width:190px;max-width:100%" maxlength="120" data-question-prompt="' +
+    esc(mid) + '" aria-label="' + esc(label) + '" placeholder="' + esc(label) +
+    '" value="' + esc(questionPrompts.get(mid) || '') + '">';
+}
+function promptBadge(ex) {
+  return ex && ex.question_prompt ? '<div class="dim" style="overflow-wrap:anywhere;margin-bottom:6px">' + esc(state.question_prompt_title || '出题提示词') + ' · ' + esc(ex.question_prompt) + '</div>' : '';
+}
+function questionContext(ex) {
+  return (ex.question_prompt ? '【原出题提示词】' + ex.question_prompt + '\n' : '') + (ex.stem || '');
+}
+function clearPrompt(mid, value) {
+  if (questionPrompts.get(mid) !== value) return;
+  questionPrompts.delete(mid);
+  document.querySelectorAll('[data-question-prompt]').forEach(el => {
+    if (el.dataset.questionPrompt === mid) el.value = '';
+  });
+}
 function bindPracticeDrafts(ex, ...fields) {
   if (!ex || !ex.id) return;
   fields.forEach(id => {
@@ -37,7 +57,7 @@ function renderScienceModuleView(area, subjectKey) {
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
-        '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' +
       '</div>' +
     '</div>' +
     '<div class="row" style="gap:4px">' +
@@ -135,6 +155,9 @@ function _basicModeCtrlHtml(subjKey, obj, modId) {
 }
 function _bindBasicModeToggles(rootEl) {
   const root = rootEl || document;
+  root.querySelectorAll('[data-question-prompt]').forEach(el => {
+    el.oninput = () => questionPrompts.set(el.dataset.questionPrompt, el.value);
+  });
   root.querySelectorAll('[data-basic-mode-subj]').forEach(chk => {
     chk.addEventListener('change', async () => {
       const subj = chk.getAttribute('data-basic-mode-subj');
@@ -188,7 +211,7 @@ function renderGaokaoEnglishModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
-        '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnGkeAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -231,7 +254,7 @@ function renderGaokaoEnglishModuleView(area) {
     '</div></div>';
 
   if (ex) {
-    html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+    html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
       '<textarea id="gkeAnswerInput" class="lit-input" rows="5" placeholder="在此写下你的答案或英文作文...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
         '<button class="btn btn-primary" id="btnGkeSubmit">提交五档阅卷</button>' +
@@ -298,7 +321,7 @@ function renderGaokaoEnglishModuleView(area) {
     });
   });
   if ($('btnGkeAskEx') && ex) $('btnGkeAskEx').addEventListener('click', () => {
-    askTeacherWithContext('gaokao_english', '正在讨论高考英语 ' + curMod.id + ' 题目：\n' + (ex.stem || ''));
+    askTeacherWithContext('gaokao_english', '正在讨论高考英语 ' + curMod.id + ' 题目：\n' + questionContext(ex));
   });
 }
 
@@ -321,7 +344,7 @@ function renderBiologyModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
-        '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnBioAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -367,7 +390,7 @@ function renderBiologyModuleView(area) {
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
-    html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+    html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
       '<textarea id="bioAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的答案与长句因果推理...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
         '<button class="btn btn-primary" id="btnBioSubmit">提交因果链阅卷</button>' +
@@ -434,7 +457,7 @@ function renderBiologyModuleView(area) {
     });
   });
   if ($('btnBioAskEx') && ex) $('btnBioAskEx').addEventListener('click', () => {
-    askTeacherWithContext('biology', '正在讨论高考生物 ' + curMod.id + ' 题目：\n' + (ex.stem || ''));
+    askTeacherWithContext('biology', '正在讨论高考生物 ' + curMod.id + ' 题目：\n' + questionContext(ex));
   });
 }
 
@@ -457,7 +480,7 @@ function renderChemistryModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
-        '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnChemAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -503,7 +526,7 @@ function renderChemistryModuleView(area) {
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
-    html += '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+    html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
       '<textarea id="chemAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
         '<button class="btn btn-primary" id="btnChemSubmit">提交逐问阅卷</button>' +
@@ -573,7 +596,7 @@ function renderChemistryModuleView(area) {
     });
   });
   if ($('btnChemAskEx') && ex) $('btnChemAskEx').addEventListener('click', () => {
-    askTeacherWithContext('chemistry', '正在讨论高考化学 ' + curMod.id + ' 题目：\n' + (ex.stem || ''));
+    askTeacherWithContext('chemistry', '正在讨论高考化学 ' + curMod.id + ' 题目：\n' + questionContext(ex));
   });
 }
 
@@ -597,7 +620,7 @@ function renderPhysicsModuleView(area) {
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
-        '<button class="btn btn-primary" id="btnPhysEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnPhysEnterPractice">进入沉浸刷题</button>' +
         '<button class="btn" id="btnPhysAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -655,7 +678,7 @@ function renderPhysicsModuleView(area) {
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
-    html += '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>';
+    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>';
     html += '<div class="grid-2">' +
       '<input class="input" id="physAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入最终答案…" />' +
       '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx">提交答案</button>' +
@@ -728,7 +751,7 @@ function renderPhysicsModuleView(area) {
   }
   if ($('btnPhysAskEx') && ex) {
     $('btnPhysAskEx').onclick = () => {
-      askTeacherWithContext('physics', '我在做高考物理 ' + curMod.id + ' 这道题，请先帮我做模型识别并给轻提示：\n题干：' + (ex.stem || '') + '\n我的思路：' + ($('physProcInput').value || '（暂无）'));
+      askTeacherWithContext('physics', '我在做高考物理 ' + curMod.id + ' 这道题，请先帮我做模型识别并给轻提示：\n题干：' + questionContext(ex) + '\n我的思路：' + ($('physProcInput').value || '（暂无）'));
     };
   }
   if ($('btnPhysDispute')) {
@@ -781,7 +804,7 @@ function renderChineseModuleView(area) {
     '<div><div class="card-title">高考语文 · ' + (chnMode === 'classical' ? '课内文言文精读' : esc(curMod.id + ' ' + curMod.name)) + '</div>' +
     '<div class="dim">' + (chnMode === 'classical' ? '左侧点击高亮实词/虚词/句式查看简易注释，右侧与授课教师实时讨论概念与教考衔接。' : esc(curMod.scope || '')) + '</div></div>' +
     '<div class="row">' +
-      '<button class="btn btn-primary" id="btnChnEnterPractice">进入沉浸刷题</button>' +
+      promptField(sel) + '<button class="btn btn-primary" id="btnChnEnterPractice">进入沉浸刷题</button>' +
       '<button class="btn ' + (chnMode === 'classical' ? 'btn-primary' : '') + '" id="btnChnModeClassical">课内文言文精读</button>' +
       '<button class="btn ' + (chnMode === 'module' ? 'btn-primary' : '') + '" id="btnChnModeModule">高考板块与练题</button>' +
     '</div></div>' +
@@ -919,7 +942,7 @@ function renderChineseModuleView(area) {
   if (!ex) {
     html += '<div class="dim">点击上方按钮开始本模块练习。</div>';
   } else {
-    html += '<div class="exchange-prompt"><strong>题干</strong>\n' + esc(ex.stem || '') + '</div>' +
+    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + esc(ex.stem || '') + '</div>' +
       '<div class="grid-2"><input class="input" id="chnAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的核心答案…" />' +
       '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx">提交答案</button>' +
       '<button class="btn" id="btnChnAskEx">带题问教师</button>' +
@@ -955,7 +978,7 @@ function renderChineseModuleView(area) {
     chnStatusMsg = (r && r.error) || '';
     await fetchState();
   };
-  if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + (ex.stem || ''));
+  if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + questionContext(ex));
   if ($('btnChnDispute')) $('btnChnDispute').onclick = async () => { await postAction({ type: 'chn_dispute_exercise', module_id: sel }); await fetchState(); };
 }
 

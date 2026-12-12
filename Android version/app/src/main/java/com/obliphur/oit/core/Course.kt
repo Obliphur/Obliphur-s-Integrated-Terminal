@@ -36,6 +36,11 @@ data class CourseCurriculum(
     val topics: List<CourseTopic>,
 )
 
+fun JSONObject.questionText(text: String): String {
+    val note = optString("question_prompt").trim().take(120)
+    return if (note.isEmpty()) text else "【原出题提示词】$note\n$text"
+}
+
 object CourseCatalog {
     private val document by lazy { JSONObject(ToolProtocol.resource("course_catalog.json")) }
 
@@ -95,15 +100,22 @@ class CourseProgressStore(private val dataDir: File) {
     private val androidProgressFile = File(courseDir, "course_android_progress.json")
 
     /** 仅取同一模块的题干摘要，不携带作答、解析和评语。 */
-    fun recentQuestionStems(courseId: String, topicId: String): List<String> {
+    fun recentQuestionStems(courseId: String, topicId: String, includePrompts: Boolean = true): List<String> {
         val local = turns(courseId).asReversed()
             .filter { it.optString("unit") == topicId && it.optString("action") == "generate" }
-            .map { it.optString("reply").take(240) }
+            .map { row ->
+                val stem = row.optString("reply").take(240)
+                if (includePrompts) row.questionText(stem) else stem
+            }
         val records = Store.readObj(desktopStateFile)?.optJSONObject("courses")
             ?.optJSONObject(courseId)?.optJSONObject("recent_questions")?.optJSONArray(topicId)
             ?: JSONArray()
         return (local + (records.length() - 1 downTo maxOf(0, records.length() - 30))
-            .mapNotNull { records.optJSONObject(it)?.optString("stem")?.trim()?.take(240) }
+            .mapNotNull { index ->
+                val row = records.optJSONObject(index) ?: return@mapNotNull null
+                val stem = row.optString("stem").trim().take(240)
+                if (includePrompts) row.questionText(stem) else stem
+            }
         ).filter { it.isNotEmpty() }.distinct().take(30)
     }
 
@@ -282,24 +294,26 @@ class CourseProgressStore(private val dataDir: File) {
         Store.readObj(lessonFile(id))?.optJSONArray("turns")?.objects().orEmpty()
 
     @Synchronized
-    fun addTurn(id: String, track: String, unit: String, action: String, input: String, reply: String): Boolean {
+    fun addTurn(id: String, track: String, unit: String, action: String, input: String, reply: String, questionPrompt: String = ""): Boolean {
         if (reply.isBlank()) return false
         val file = lessonFile(id)
         val root = Store.readObj(file) ?: JSONObject()
         val rows = root.optJSONArray("turns") ?: JSONArray()
         rows.put(JSONObject().put("unit", unit).put("track", track).put("action", action)
+            .put("question_prompt", questionPrompt.trim().take(120))
             .put("input", input).put("reply", reply).put("date", LocalDate.now().toString()))
         while (rows.length() > 120) rows.remove(0)
         return Store.write(file, root.put("turns", rows))
     }
 
     @Synchronized
-    fun rememberPractice(id: String, track: String, unit: String, stems: List<String>): Boolean {
+    fun rememberPractice(id: String, track: String, unit: String, stems: List<String>, questionPrompt: String = ""): Boolean {
         val file = lessonFile(id)
         val root = Store.readObj(file) ?: JSONObject()
         val rows = root.optJSONArray("turns") ?: JSONArray()
         stems.forEach { stem ->
             rows.put(JSONObject().put("unit", unit).put("track", track).put("action", "generate")
+                .put("question_prompt", questionPrompt.trim().take(120))
                 .put("source", "practice").put("input", tr("沉浸练习")).put("reply", stem)
                 .put("date", LocalDate.now().toString()))
         }

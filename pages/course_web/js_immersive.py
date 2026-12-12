@@ -117,7 +117,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     const subObj = (state && state[jobSubject]) || {};
     const curEx = immersiveMode.currentExercise || subObj.current_exercise || (Array.isArray(subObj.exercises) && subObj.exercises[0]) || null;
     jobExId = (curEx && curEx.id) ? String(curEx.id) : '';
-    const stemText = (curEx && curEx.stem) || immersiveMode.refText || '';
+    const stemText = (curEx && questionContext(curEx)) || immersiveMode.refText || '';
     const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
     const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
     const studentText = q || '请查看我附上的手写草稿/作答图片并点评。';
@@ -354,7 +354,7 @@ function renderImmersiveOverlay() {
     const qCnt = m.queue.length;
     const batchVal = Number(m.batchCount || 1);
     headerRight =
-      _basicModeCtrlHtml(m.subject, sub, m.moduleId) +
+      _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
       (m.teacherConfirmed && qCnt > 0
         ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
         : '') +
@@ -390,7 +390,7 @@ function renderImmersiveOverlay() {
           '</div>' +
         '</div>' +
         (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '') +
-        '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
+        promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
       '</div>' +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +
@@ -686,6 +686,7 @@ function renderImmersiveOverlay() {
       if (m.genBusy || m.busy || m.advancing) return;
       const cnt = Math.max(1, Math.min(10, parseInt((document.getElementById('imBatchCount') && document.getElementById('imBatchCount').value) || '1', 10) || 1));
       m.batchCount = cnt;
+      const prompt = questionPrompts.get(m.moduleId) || '';
       if (!Array.isArray(m.queue)) m.queue = [];
       const curExNow = m.currentExercise || (state && state[m.subject] && state[m.subject].current_exercise) || null;
       const hadCurrent = !!(curExNow && curExNow.stem);
@@ -706,7 +707,7 @@ function renderImmersiveOverlay() {
         let r = null;
         try {
           r = await postAction({
-            type: actType,
+            type: actType, question_prompt: prompt,
             subject: m.subject,
             module_id: m.moduleId,
             use_ai: true,
@@ -719,7 +720,7 @@ function renderImmersiveOverlay() {
         if (immersiveMode !== m) { fetchState(); return; }
         const newEx = (r && r.exercise) || (r && r[m.subject] && r[m.subject].current_exercise) || null;
         if (r && r.ok && newEx) {
-          okCnt++;
+          if (++okCnt === 1) clearPrompt(m.moduleId, prompt);
           if (newEx.source && newEx.source !== 'ai') {
             fallbackCnt++;
             if (newEx.ai_error) lastAiErr = String(newEx.ai_error);

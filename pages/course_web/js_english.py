@@ -8,8 +8,10 @@ let engAddExprOpen = false;
 let engSpeechAccent = 'en-US';
 let engSpeechRate = 1.0;
 let engAudioSrc = null;
+let engSpeechRequest = 0;
 
 function stopEnglishAudio() {
+  engSpeechRequest++;
   if (engAudioSrc) {
     try { engAudioSrc.stop(); } catch (_) {}
     try { engAudioSrc.disconnect(); } catch (_) {}
@@ -26,6 +28,7 @@ async function speakEnglish(text, lang, rate) {
   const targetLang = lang || engSpeechAccent || 'en-US';
   const targetRate = Number(rate || engSpeechRate || 1.0);
   stopEnglishAudio();
+  const request = engSpeechRequest;
   try {
     const res = await postAction({type: 'eng_speak', text: clean, lang: targetLang, rate: targetRate});
     if (res && res.ok && res.audio_b64) {
@@ -37,6 +40,7 @@ async function speakEnglish(text, lang, rate) {
       const buf = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
       const audioBuf = await ctx.decodeAudioData(buf.buffer);
+      if (request !== engSpeechRequest) return;
       const src = ctx.createBufferSource();
       src.buffer = audioBuf;
       src.connect(ctx.destination);
@@ -51,6 +55,7 @@ async function speakEnglish(text, lang, rate) {
     if (!window.speechSynthesis) return;
     setTimeout(() => {
       try {
+        if (request !== engSpeechRequest) return;
         const u = new SpeechSynthesisUtterance(clean);
         u.lang = targetLang;
         u.rate = targetRate;

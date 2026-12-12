@@ -17,6 +17,7 @@ from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, extract_index_items, extract_json_object,
     format_axis_rubric,
+    clean_question_prompt, question_text,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -419,7 +420,8 @@ class GaokaoBiologyStore(CourseSubjectStore):
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False) -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
+        question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
         with self._lock:
@@ -458,7 +460,7 @@ class GaokaoBiologyStore(CourseSubjectStore):
         if not prof:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
-            dedup_hint = practice_hint(self._state, mid)
+            dedup_hint = practice_hint(self._state, mid, question_prompt)
         raw_text = call_model_text(
             prof,
             "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。",
@@ -492,6 +494,7 @@ class GaokaoBiologyStore(CourseSubjectStore):
             "status": "open",
             "basic_mode": basic_mode,
             "basic_target_id": basic_target_id,
+            "question_prompt": question_prompt,
             "user_answer": "",
             "process_feedback": "",
             **ex_data,
@@ -573,7 +576,7 @@ class GaokaoBiologyStore(CourseSubjectStore):
                     [{
                         "role": "user",
                         "content": (
-                            f"题目：{target.get('stem')}\n\n"
+                            f"题目：{question_text(target)}\n\n"
                             f"参考答案：{target.get('answer')}\n"
                             f"参考解析：{target.get('solution')}\n\n"
                             f"学生作答：{ans}"

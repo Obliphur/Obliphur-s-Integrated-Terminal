@@ -20,6 +20,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
+internal fun QuestionPromptField(value: String, busy: Boolean, change: (String) -> Unit) {
+    OutlinedTextField(value, { change(it.take(120)) }, Modifier.fillMaxWidth(), enabled = !busy,
+        label = { Text(tr("出题提示词（选填）")) }, singleLine = true)
+}
+
+@Composable
 internal fun CourseResult(grade: String, score: Double) {
     val o = LocalOit.current
     val label = when (grade) {
@@ -41,7 +47,7 @@ private fun CoursePractice.askModel(store: CourseProgressStore, role: String, sy
     }
 }
 
-private fun CoursePractice.generate(store: CourseProgressStore, count: Int, difficulty: String, label: String): JSONObject {
+private fun CoursePractice.generate(store: CourseProgressStore, count: Int, difficulty: String, label: String, note: String): JSONObject {
     if (performance) return start(CoursePerformance.exercises(unit).map { it.getString("title") }, difficulty)
     val topics = if (mode == "exam") CourseCatalog.curriculum(course.id)!!.topics.filter { it.stage == topic.stage }
         else listOf(topic)
@@ -52,15 +58,17 @@ private fun CoursePractice.generate(store: CourseProgressStore, count: Int, diff
         必须提供全部阅读材料和必要条件，适合纯文本作答，不依赖图片、音频或外部链接。不得给出答案或解析。
         考试要覆盖指定范围，按顺序每单元一道。返回严格 JSON 对象 {"questions":["完整题干"]}。
         考查范围：$scope
-    """.trimIndent(), "避免重复以下近期题干或只换数字：\n" + recent.joinToString("\n"))
+    """.trimIndent(), "避免重复以下近期题干或只换数字，历史提示词仅供参考：\n" + recent.joinToString("\n") +
+        (if (note.isBlank()) "" else "\n【本次出题提示词】$note"))
+    val recentStems = store.recentQuestionStems(course.id, unit, includePrompts = false)
     val stems = runCatching {
         val rows = JSONObject(raw.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()).getJSONArray("questions")
         List(rows.length()) { (rows.get(it) as String).trim() }
     }.getOrNull()
     check(stems != null && stems.size == count && stems.distinct().size == count &&
-        stems.all { it.isNotBlank() && it.take(240) !in recent }) { tr("题目格式错误或重复，请重试") }
-    val batch = start(stems, difficulty)
-    store.rememberPractice(course.id, track, unit, stems)
+        stems.all { it.isNotBlank() && it.take(240) !in recentStems }) { tr("题目格式错误或重复，请重试") }
+    val batch = start(stems, difficulty, note)
+    store.rememberPractice(course.id, track, unit, stems, note)
     return batch
 }
 
@@ -88,6 +96,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     val complete = current?.has("result") == true
     var input by rememberSaveable(current?.optString("id"), index) { mutableStateOf(row?.optString("draft").orEmpty()) }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
+    var note by rememberSaveable(practice.unit, practice.mode) { mutableStateOf("") }
     var count by rememberSaveable { mutableIntStateOf(3) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -100,6 +109,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
         scope.launch {
             try {
                 batch = withContext(Dispatchers.IO) { block() }
+                if (current == null || complete) note = ""
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: Exception) {
@@ -135,7 +145,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                     Heading(tr("本轮成绩"))
                     CourseResult(current.getString("result"), current.getDouble("score"))
                     current.getJSONArray("questions").objects().forEachIndexed { n, q ->
-                        Dim("${n + 1}. " + q.getString("stem"), Modifier.padding(top = 10.dp))
+                        Dim("${n + 1}. " + q.questionText(q.getString("stem")), Modifier.padding(top = 10.dp))
                         if (q.optString("answer").isNotBlank()) Dim(q.optString("answer"))
                         Text(q.optString("feedback"), color = o.text)
                         Dim(q.optJSONArray("gates")?.strings().orEmpty().joinToString(" · "), color = o.danger)
@@ -156,16 +166,17 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                         Heading(tr("难度"))
                         Segmented(listOf("基础", "提高", "挑战").map { it to tr(it) }, difficulty) { if (!busy) difficulty = it }
                     }
+                    if (!practice.performance) QuestionPromptField(note, busy) { note = it }
                     AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy, Modifier.fillMaxWidth()) {
                         runTask {
                             practice.generate(store, when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count },
-                                if (practice.formal) "课程标准" else difficulty, label)
+                                if (practice.formal) "课程标准" else difficulty, label, note.trim())
                         }
                     }
                 }
             }
         } else if (row != null) {
-            val stem = row.getString("stem")
+            val stem = row.questionText(row.getString("stem"))
             OitCard(border = o.accent) {
                 Dim("${index + 1} / ${questions.length()}   ·   " + tr(current.getString("difficulty")), color = o.accent)
                 SelectionContainer { Text(stem, color = o.text, fontSize = 18.sp, lineHeight = 27.sp) }

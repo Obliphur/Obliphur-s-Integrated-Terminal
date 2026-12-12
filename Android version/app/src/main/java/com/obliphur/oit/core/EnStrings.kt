@@ -14,6 +14,7 @@ object EnStrings {
         "操作失败" to "Operation failed",
         "本轮成绩" to "Round result",
         "题目数量" to "Questions",
+        "出题提示词（选填）" to "Question prompt (optional)",
         "难度" to "Difficulty",
         "开始" to "Start",
         "再来一轮" to "New round",

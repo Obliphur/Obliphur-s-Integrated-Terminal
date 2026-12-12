@@ -227,7 +227,7 @@ class CoursePage(tk.Frame):
         bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_", "practice_")
         is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
         t0 = time.monotonic()
-        if atype.startswith(bg_prefixes) or atype in ("set_basic_mode", "set_module_targets", "set_course_enabled", "add_trigger", "remove_trigger"):
+        if atype.startswith(bg_prefixes) or atype in ("eng_speak", "set_basic_mode", "set_module_targets", "set_course_enabled", "add_trigger", "remove_trigger"):
             res = self._handle_web_action(body)
         else:
             res = self._call_on_ui(lambda: self._handle_web_action(body), timeout=15.0)
@@ -605,6 +605,8 @@ class CoursePage(tk.Frame):
                 "accent_fill": COLORS.get("accent_fill", "#243d33"),
                 "on_accent_fill": COLORS.get("on_accent_fill", "#fffdf3"),
             },
+            "question_prompt_title": tr("出题提示词"),
+            "question_prompt_label": tr("出题提示词（选填）"),
             "practice_changed": tr("题目或队列已变化，请重新进入刷题。"),
             "active_course": snap.get("active_course", "music"),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
@@ -1500,6 +1502,7 @@ class CoursePage(tk.Frame):
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
+                    question_prompt=body.get("question_prompt") or "",
                 )
                 ex = self._verify_exercise(ex, "oep")
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
@@ -1557,6 +1560,7 @@ class CoursePage(tk.Frame):
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
+                    question_prompt=body.get("question_prompt") or "",
                 )
                 ex = self._verify_exercise(ex, "physics")
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
@@ -1612,6 +1616,7 @@ class CoursePage(tk.Frame):
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
+                    question_prompt=body.get("question_prompt") or "",
                 )
                 ex = self._verify_exercise(ex, "chinese")
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
@@ -1681,6 +1686,7 @@ class CoursePage(tk.Frame):
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
+                    question_prompt=body.get("question_prompt") or "",
                 )
                 ex = self._verify_exercise(ex, "chemistry")
                 return {"ok": True, "exercise": ex, "chemistry": self.gaokao_chemistry.snapshot()}
@@ -1735,6 +1741,7 @@ class CoursePage(tk.Frame):
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
+                    question_prompt=body.get("question_prompt") or "",
                 )
                 ex = self._verify_exercise(ex, "biology")
                 return {"ok": True, "exercise": ex, "biology": self.gaokao_biology.snapshot()}
@@ -1789,6 +1796,7 @@ class CoursePage(tk.Frame):
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
+                    question_prompt=body.get("question_prompt") or "",
                 )
                 ex = self._verify_exercise(ex, "gaokao_english")
                 return {"ok": True, "exercise": ex, "gaokao_english": self.gaokao_english.snapshot()}
@@ -2108,7 +2116,6 @@ class CoursePage(tk.Frame):
 
         if atype == "camera_capture":
             try:
-                import base64
                 cam = str(body.get("camera") or "").strip()
                 if cam.startswith("phone|"):
                     if self.sync is None:

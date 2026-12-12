@@ -359,6 +359,7 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
         return exercise
     payload = {
         "stem": str(exercise.get("stem") or ""),
+        "question_prompt": str(exercise.get("question_prompt") or ""),
         "answer": str(exercise.get("expected_answer") or exercise.get("answer") or ""),
         "solution": str(exercise.get("solution") or ""),
     }

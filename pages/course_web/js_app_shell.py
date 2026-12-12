@@ -198,12 +198,16 @@ function playClick(accent = false, delaySec = 0) {
 }
 
 async function postAction(payload) {
+  const single = payload && /_generate_exercise$/.test(payload.type) && payload.question_prompt == null;
+  if (single) payload.question_prompt = questionPrompts.get(payload.module_id) || '';
   const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(payload || {})
   });
-  return await res.json();
+  const result = await res.json();
+  if (single && result.ok) clearPrompt(payload.module_id, payload.question_prompt);
+  return result;
 }
 function sendAction(type, payload) {
   return postAction(Object.assign({ type }, payload || {}));

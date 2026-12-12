@@ -116,9 +116,9 @@ def _check_practice_history(subjects):
             def reload_store():
                 return cls(folder, course_store=CourseStore(folder))
 
-            def ask(topic, keep=False):
+            def ask(topic, keep=False, note=""):
                 args = (None, topic) if hasattr(st, "submit_attempt") else (topic,)
-                return st.generate_exercise(*args, profile={"model": "mock"}, keep_current=keep)
+                return st.generate_exercise(*args, profile={"model": "mock"}, keep_current=keep, question_prompt=note)
 
             st = reload_store()
             if hasattr(st, "set_active_module"):
@@ -127,16 +127,21 @@ def _check_practice_history(subjects):
                 st.set_module(mid)
             assert st.set_targets(difficulty=51)["module_targets"][mid]["difficulty_target"] == 51
             for i in range(32):
-                ex = ask(mid, i >= 30)
+                ex = ask(mid, i >= 30, "  侧重推理  " if i == 30 else "")
+                if i == 30:
+                    assert ex["question_prompt"] == "侧重推理"
+                    assert "【本次出题提示词】侧重推理" in prompts[-1]
                 assert ex["expected_answer"] == "0"
             assert "防重复约束" not in prompts[0]
             st = reload_store()
             snap = st.snapshot()
             assert snap["current_exercise"]["stem"] == "Q030!"
             assert [q["stem"] for q in snap["exercise_queue"]] == ["Q031!", "Q032!"]
+            assert snap["exercise_queue"][0]["question_prompt"] == "侧重推理"
             assert st.next_exercise(mid)["stem"] == "Q031!"
             ask(mid, True)
             prompt = prompts[-1]
+            assert "【原出题提示词】侧重推理 Q031!" in prompt and "【本次出题提示词】" not in prompt
             assert all(prompt.count(f"Q{i:03d}!") == 1 for i in range(3, 33)), mid
             assert "Q001!" not in prompt and "Q002!" not in prompt and "私有解析" not in prompt
             assert prompt.index("Q032!") < prompt.index("Q031!") < prompt.index("Q003!")
@@ -730,13 +735,24 @@ def main():
                 assert rows_after["X"][4] is True and "已通过 3/3 门" in rows_after["X"][2]
 
             # 英语 SAPI TTS、真钢琴采样状态、自动生成标记与前端乐理/循环/自动播放检查
-            from course.english_tts import _cache_path, synthesize_english_wav
+            import base64
+            import io
+            import wave
+            from course.english_tts import _cache_path, _offline_wav, synthesize_english_wav
             speech_file = _cache_path("Practice makes perfect.", "en-US", 1.0)
             assert not os.path.isdir(speech_file)
             wav_data = synthesize_english_wav("Practice makes perfect.", "en-US", 1.0)
             assert wav_data[:4] == b"RIFF" and len(wav_data) > 1000, "英语 TTS 必须生成有效 WAV 音频"
-            assert os.path.isfile(speech_file)
+            assert os.path.isfile(speech_file) or os.path.isfile(speech_file + ".offline.wav")
             assert synthesize_english_wav("Practice makes perfect.", "en-US", 1.0) == wav_data
+            spoken = page._dispatch_web_action({"type": "eng_speak", "text": "Practice makes perfect."})
+            assert spoken["ok"] and base64.b64decode(spoken["audio_b64"]) == wav_data, spoken.get("error")
+            durations = []
+            for speed in (0.8, 1.2):
+                with wave.open(io.BytesIO(_offline_wav("Practice makes perfect.", speed)), "rb") as audio:
+                    assert any(audio.readframes(audio.getnframes()))
+                    durations.append(audio.getnframes() / audio.getframerate())
+            assert durations[0] > durations[1] > 0.5
 
             import music_piano_samples
             ps_st = music_piano_samples.piano_samples_status()
@@ -1225,8 +1241,9 @@ console.log('JS_MATH_OK');
         assert proc.returncode == 0 and "JS_MATH_OK" in proc.stdout, f"前端公式渲染自检失败: {proc.stdout}\n{proc.stderr}"
 
         # 失败及重复点击都不能越过待练队列，教师忙碌时不能清空草稿。
-        from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_GAOKAO
+        from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_GAOKAO, JS_APP_SHELL
         practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_IMMERSIVE + JS_GAOKAO
+        practice_js += JS_APP_SHELL[JS_APP_SHELL.index("async function postAction("):JS_APP_SHELL.index("function sendAction(")]
         practice_js += r"""
 const assert = require('node:assert/strict');
 const el = {};
@@ -1239,6 +1256,19 @@ async function run() {
   const one = {id:'one', stem:'1', teacher_confirmed:true}, two = {id:'two', stem:'2'};
   state = {oep: {selected_module:'M01', current_exercise:one, exercise_queue:[two]}};
   const area = document.getElementById('mainArea');
+  questionPrompts.set('M01', '侧重推理');
+  let sent;
+  global.fetch = async (_, options) => {
+    sent = JSON.parse(options.body);
+    return { json: async () => ({ok:true}) };
+  };
+  await postAction({type:'oep_generate_exercise', module_id:'M01'});
+  assert.equal(sent.question_prompt, '侧重推理');
+  assert(!questionPrompts.has('M01'));
+  one.question_prompt = '<test>';
+  assert(promptBadge(one).includes('&lt;test&gt;'));
+  assert(questionContext(one).includes('<test>'));
+  assert.equal(promptBadge(two), '');
   renderChineseModuleView(area);
   chnMode = 'module';
   state.chinese = {current_exercise:one};

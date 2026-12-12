@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
-"""英语课程离线 TTS 合成：使用 Windows 内置 SAPI 生成 WAV 并缓存到 tempstore。"""
+"""英语课程优先使用 Windows SAPI，系统语音不可用时使用随附的离线合成器。"""
 
 from __future__ import annotations
 
 import hashlib
+import io
+import re
+import textwrap
+import time
+import unicodedata
+import wave
 import os
 import subprocess
 import sys
@@ -12,6 +18,7 @@ import threading
 import tempstore
 
 _TTS_LOCK = threading.Lock()
+_SAPI_RETRY_AT = 0.0
 
 
 def _cache_path(text: str, lang: str, rate: float) -> str:
@@ -22,11 +29,12 @@ def _cache_path(text: str, lang: str, rate: float) -> str:
 
 def _has_audio(path: str) -> bool:
     """排除合成失败后只剩文件头的空 WAV。"""
-    if not os.path.isfile(path) or os.path.getsize(path) <= 46:
+    try:
+        with wave.open(path, "rb") as audio:
+            frames = audio.getnframes()
+            return frames > 0 and len(audio.readframes(frames)) == frames * audio.getnchannels() * audio.getsampwidth()
+    except (OSError, EOFError, wave.Error):
         return False
-    with open(path, "rb") as fh:
-        header = fh.read(12)
-    return header[:4] == b"RIFF" and header[8:] == b"WAVE"
 
 
 def _sapi_rate(rate: float) -> int:
@@ -70,8 +78,9 @@ def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
     try:
         speaker = win32com.client.Dispatch("SAPI.SpVoice")
         voice = _pick_com_voice(speaker, lang)
-        if voice is not None:
-            speaker.Voice = voice
+        if voice is None:
+            return False
+        speaker.Voice = voice
         speaker.Rate = _sapi_rate(rate)
         stream = win32com.client.Dispatch("SAPI.SpFileStream")
         stream.Open(out_path, 3, False)  # SSFMCreateForWrite = 3
@@ -105,7 +114,7 @@ def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> b
     if sys.platform != "win32":
         return False
     ps_script = (
-        "Add-Type -AssemblyName System.Speech; "
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
         "$lang = $env:OIT_TTS_LANG; "
         "$rate = [int]$env:OIT_TTS_RATE; "
@@ -114,7 +123,7 @@ def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> b
         "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; "
         "$pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -ieq $lang } | Select-Object -First 1; "
         "if (-not $pick) { $pick = $voices | Where-Object { $_.VoiceInfo.Culture.TwoLetterISOLanguageName -ieq 'en' } | Select-Object -First 1 }; "
-        "if ($pick) { $s.SelectVoice($pick.VoiceInfo.Name) }; "
+        "if (-not $pick) { exit 2 }; $s.SelectVoice($pick.VoiceInfo.Name); "
         "$s.Rate = $rate; "
         "$s.SetOutputToWaveFile($out); "
         "$s.Speak($text); "
@@ -139,37 +148,71 @@ def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> b
         return False
 
 
+def _offline_wav(text: str, rate: float) -> bytes:
+    """无可用系统语音时，使用本地英语共振峰合成器。"""
+    text = unicodedata.normalize("NFKD", text.replace("’", "'"))
+    text = re.sub(r"[^a-zA-Z0-9.,?!'\- ]", " ", text)
+    text = re.sub(r"\d{10,}", lambda m: " ".join(m.group()), text)
+    if not re.search("[a-zA-Z0-9]", text):
+        raise ValueError("No English text to speak")
+    lines = textwrap.wrap(text, width=240, break_on_hyphens=False)
+    exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "third_party", "speech", "english.exe")
+    speed = max(60, min(160, round(100 * rate)))
+    result = subprocess.run(
+        [exe, str(speed)], input="\n".join(lines).encode("ascii"),
+        capture_output=True, timeout=15, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if not result.stdout or not any(result.stdout):
+        raise RuntimeError("Empty offline speech")
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, 11025, 0, "NONE", "not compressed"))
+        wav.writeframes(result.stdout)
+    return output.getvalue()
+
+
 def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) -> bytes:
-    """将英文文本合成为 WAV 字节流（带磁盘缓存）；非 Windows 或无语音引擎时抛出 RuntimeError。"""
-    clean = " ".join(str(text or "").split()).strip()
+    """优先系统人声。系统语音暂不可用时单独缓存备用音色，稍后自动重试。"""
+    global _SAPI_RETRY_AT
+    clean = " ".join(str(text or "").split())
     if not clean:
         raise ValueError("empty text")
     if sys.platform != "win32":
-        raise RuntimeError("Windows SAPI TTS is unavailable on this platform")
-    out_path = _cache_path(clean, lang or "en-US", float(rate or 1.0))
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        raise RuntimeError("Windows speech is unavailable on this platform")
+    rate = float(rate or 1.0)
+    path = _cache_path(clean, lang or "en-US", rate)
     with _TTS_LOCK:
-        if _has_audio(out_path):
-            with open(out_path, "rb") as f:
-                return f.read()
-        tmp_path = f"{out_path}.{os.getpid()}.part"
-        ok = _synth_via_powershell(clean, lang, rate, tmp_path)
-        if not ok:
-            ok = _synth_via_com(clean, lang, rate, tmp_path)
-        if not ok:
+        if _has_audio(path):
+            with open(path, "rb") as fh:
+                return fh.read()
+        tmp = f"{path}.{os.getpid()}.part"
+        try:
+            data = None
+            if time.monotonic() >= _SAPI_RETRY_AT:
+                for synth in (_synth_via_powershell, _synth_via_com):
+                    if synth(clean, lang, rate, tmp):
+                        with open(tmp, "rb") as fh:
+                            data = fh.read()
+                        break
+                else:
+                    _SAPI_RETRY_AT = time.monotonic() + 60
+            if data is None:
+                path = path + ".offline.wav"
+                if _has_audio(path):
+                    with open(path, "rb") as fh:
+                        return fh.read()
+                data = _offline_wav(clean, rate)
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
             try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
+                os.replace(tmp, path)
+            except OSError:
+                pass  # 缓存被占用仍可播放已合成的音频。
+            return data
+        finally:
+            try:
+                os.remove(tmp)
             except OSError:
                 pass
-            raise RuntimeError("SAPI speech synthesis failed")
-        with open(tmp_path, "rb") as f:
-            data = f.read()
-        for _ in range(5):
-            try:
-                os.replace(tmp_path, out_path)
-                break
-            except PermissionError:
-                import time
-                time.sleep(0.05)
-        return data

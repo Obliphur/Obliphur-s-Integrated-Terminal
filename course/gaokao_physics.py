@@ -20,6 +20,7 @@ from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer,
     extract_json_object, format_axis_rubric,
+    clean_question_prompt, question_text,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -598,7 +599,8 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             self._save()
         return self.snapshot()
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False) -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
+        question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         if not profile:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
@@ -611,7 +613,7 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
             cov = planned_coverage(self._state, mid)
-            dedup_hint = practice_hint(self._state, mid)
+            dedup_hint = practice_hint(self._state, mid, question_prompt)
         basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
 
         mod = PHYSICS_MODULE_MAP[mid]
@@ -656,6 +658,7 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             "teacher_confirmed": False,
             "basic_mode": basic_mode,
             "basic_target_id": basic_target_id,
+            "question_prompt": question_prompt,
         }
 
         with self._lock:
@@ -712,7 +715,7 @@ class GaokaoPhysicsStore(CourseSubjectStore):
         if process.strip() and evaluator_profile:
             try:
                 sys_p = "你是高考物理过程评估教师。请结合学生解题过程，简明点评模型识别、受力/能量/动量规律选择、临界条件与易错点（200字以内）。"
-                usr_p = f"题干：{ex['stem']}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
+                usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
                 feedback = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
             except Exception:
                 feedback = ""

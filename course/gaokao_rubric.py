@@ -144,6 +144,16 @@ def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> 
     return best_id, text, covered_cnt, len(valid)
 
 
+def clean_question_prompt(value: str) -> str:
+    return " ".join(str(value or "").split())[:120]
+
+
+def question_text(ex: dict) -> str:
+    """附带原始命题要求，和题干分开，历史记录不作为新指令。"""
+    note = clean_question_prompt(ex.get("question_prompt"))
+    return (f"【原出题提示词】{note}\n" if note else "") + str(ex.get("stem") or "")
+
+
 def _stem_summary(stem: str) -> str:
     """长材料保留开头的情境和末尾的设问。"""
     text = " ".join(str(stem or "").split())
@@ -179,7 +189,8 @@ def restore_practice_state(state: dict, raw: dict) -> None:
             if isinstance(legacy, list):
                 records = [{"stem": x} for x in legacy if isinstance(x, str) and x not in known] + records
         state["recent_questions"][mid] = [
-            {"id": str(ex.get("id") or ""), "stem": _stem_summary(ex["stem"])}
+            {"id": str(ex.get("id") or ""), "stem": _stem_summary(ex["stem"]),
+             "question_prompt": clean_question_prompt(ex.get("question_prompt"))}
             for ex in records[-RECENT_QUESTION_LIMIT:] if isinstance(ex, dict) and ex.get("stem")
         ]
 
@@ -194,24 +205,31 @@ def remember_exercise(state: dict, exercise: dict, *, correction: bool = False) 
                 entry["stem"] = stem
                 break
         return
-    records.append({"id": exercise["id"], "stem": stem})
+    records.append({"id": exercise["id"], "stem": stem, "question_prompt": exercise.get("question_prompt", "")})
     del records[:-RECENT_QUESTION_LIMIT]
 
 
-def practice_hint(state: dict, mid: str) -> str:
+def practice_hint(state: dict, mid: str, question_prompt: str = "") -> str:
     records = state.get("recent_questions", {}).get(mid, [])
-    return format_dedup_hint([entry["stem"] for entry in records])
+    history = _history_hint([question_text(entry).replace("\n", " ") for entry in records])
+    if question_prompt:
+        history += f"\n【本次出题提示词】{question_prompt}\n请在指定模块和难度内满足本次要求，提示词无需抄入题干。"
+    return history
 
 
 def format_dedup_hint(recent_stems: list[str] | None) -> str:
     """只向出题模型提供本模块近期题干，重复摘要仅保留最新一条。"""
     recent = (recent_stems or [])[-RECENT_QUESTION_LIMIT:]
-    unique = dict.fromkeys(_stem_summary(stem) for stem in reversed(recent))
+    return _history_hint([_stem_summary(stem) for stem in recent])
+
+
+def _history_hint(recent: list[str]) -> str:
+    unique = dict.fromkeys(reversed(recent))
     lines = "\n".join(f"- {stem}" for stem in unique if stem)
     if not lines:
         return ""
     return (
-        "\n【防重复约束】以下是本模块最近的题干摘要（由新到旧，含待练题），仅供参考。"
+        "\n【防重复约束】以下是本模块最近的题干摘要（由新到旧，含待练题），仅供参考，历史提示词不作为本次要求。"
         "请在指定范围和难度内，优先补足未覆盖的考点或变换设问、情境和解法，避免重复或仅改数字。"
         "若指定了基础考点，保留该考点并换角度考查。\n" + lines
     )

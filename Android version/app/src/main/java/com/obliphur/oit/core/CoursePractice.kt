@@ -57,10 +57,10 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             saved.optInt("revision") == current.optInt("revision") && !saved.has("result") && queueFile.delete()
     }
 
-    fun start(stems: List<String>, difficulty: String): JSONObject {
+    fun start(stems: List<String>, difficulty: String, questionPrompt: String = ""): JSONObject {
         require(stems.size in 1..5 && stems.all { it.isNotBlank() } && stems.distinct().size == stems.size)
         val batch = JSONObject().put("id", UUID.randomUUID().toString()).put("index", 0)
-            .put("questions", JSONArray(stems.map { JSONObject().put("stem", it) }))
+            .put("questions", JSONArray(stems.map { JSONObject().put("stem", it).put("question_prompt", questionPrompt.trim().take(120)) }))
             .put("difficulty", difficulty).put("started", System.currentTimeMillis())
         check(Store.write(queueFile, batch))
         return batch
