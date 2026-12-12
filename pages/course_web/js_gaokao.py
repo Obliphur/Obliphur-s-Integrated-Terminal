@@ -1,84 +1,23 @@
 # -*- coding: utf-8 -*-
 """长期课程高考六科（数/理/化/生/语/英）模块视图与基础模式控件。"""
 
-JS_GAOKAO = r"""async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen) {
-  const labelMap = {
-    oep: '高考数学',
-    physics: '高考物理',
-    chinese: '高考语文',
-    chemistry: '高考化学',
-    biology: '高考生物',
-    gaokao_english: '高考英语',
-  };
-  const genActionMap = {
-    oep: 'oep_generate_exercise',
-    physics: 'phys_generate_exercise',
-    chinese: 'chn_generate_exercise',
-    chemistry: 'chem_generate_exercise',
-    biology: 'bio_generate_exercise',
-    gaokao_english: 'gke_generate_exercise',
-  };
-  const setStatus = (msg) => {
-    if (subjectKey === 'oep') oepStatusMsg = msg;
-    else if (subjectKey === 'physics') physStatusMsg = msg;
-    else if (subjectKey === 'chinese') chnStatusMsg = msg;
-    else if (subjectKey === 'chemistry') chemStatusMsg = msg;
-    else if (subjectKey === 'biology') bioStatusMsg = msg;
-    else if (subjectKey === 'gaokao_english') gkeStatusMsg = msg;
-  };
-  const getSub = () => (state && state[subjectKey]) || {};
-  const pickEx = (s) => (s && (s.current_exercise || (Array.isArray(s.exercises) && s.exercises[0]))) || null;
-  let curEx = pickEx(getSub());
-  let genErr = '';
-  if (!curEx && autoGen) {
-    setStatus('正在生成首道题目…'); renderMain();
-    const r = await postAction({
-      type: genActionMap[subjectKey] || 'oep_generate_exercise',
-      subject: subjectKey,
-      module_id: moduleId,
-      use_ai: true,
-    });
-    if (r && r.ok) {
-      setStatus('');
-      if (r[subjectKey]) state[subjectKey] = r[subjectKey];
-      if (r.oep) state.oep = r.oep;
-      if (r.physics) state.physics = r.physics;
-      curEx = r.exercise || pickEx(getSub());
-    } else {
-      genErr = '出题失败：' + ((r && r.error) || '未知错误');
-      setStatus(genErr);
-    }
-  }
-  const subObj = getSub();
-  const subjLabel = subObj.label || labelMap[subjectKey] || subjectKey;
-  const modId = (curMod && curMod.id) || moduleId || subObj.selected_module || subObj.active_module_id || '';
-  const modName = (curMod && curMod.name) || '';
-  const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
-  const confirmed = !!(curEx && curEx.teacher_confirmed);
-  const initMsgs = [];
-  if (confirmed) {
-    initMsgs.push({
-      role: 'ai',
-      text: curQueue.length > 0
-        ? '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + curQueue.length + ' 题）。'
-        : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
-    });
-  }
-  immersiveMode = {
-    kind: 'practice',
-    subject: subjectKey,
-    moduleId: modId,
-    title: subjLabel + ' · ' + modId + (modName ? (' ' + modName) : '') + ' · 刷题',
-    refText: (curEx && curEx.stem) || '',
-    currentExercise: curEx,
-    queue: curQueue,
-    sentRefKey: null,
-    teacherConfirmed: confirmed,
-    messages: initMsgs,
-    busy: false,
-    error: genErr,
-  };
-  renderImmersiveOverlay();
+JS_GAOKAO = r"""// 页面重绘或切换模块时，按题号保留未提交的答案和过程。
+const practiceDrafts = new Map();
+function bindPracticeDrafts(ex, ...fields) {
+  if (!ex || !ex.id) return;
+  fields.forEach(id => {
+    const input = $(id);
+    if (!input) return;
+    const key = ex.id + ':' + id;
+    const saved = id.endsWith('ProcInput') ? ex.user_process : ex.user_answer;
+    if (practiceDrafts.get(key) === saved) practiceDrafts.delete(key);
+    if (practiceDrafts.has(key)) input.value = practiceDrafts.get(key);
+    input.oninput = () => {
+      practiceDrafts.delete(key);
+      if (input.value !== (saved || '')) practiceDrafts.set(key, input.value);
+      if (practiceDrafts.size > 60) practiceDrafts.delete(practiceDrafts.keys().next().value);
+    };
+  });
 }
 
 function renderScienceModuleView(area, subjectKey) {
@@ -181,13 +120,13 @@ function _basicModeCtrlHtml(subjKey, obj, modId) {
     '<span>基础模式</span></label>' +
     '<span class="pill" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">' +
       '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">难度' +
-        '<input type="range" min="0" max="' + maxD + '" step="5" value="' + d + '" style="width:72px" ' +
+        '<input type="range" min="0" max="' + maxD + '" step="1" value="' + d + '" style="width:72px" ' +
           'data-target-axis="difficulty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
         '<span data-target-val="difficulty" style="min-width:22px;text-align:right">' + d + '</span>' +
       '</label>' +
       '<span style="opacity:.45">·</span>' +
       '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">创新度' +
-        '<input type="range" min="0" max="' + maxN + '" step="5" value="' + n + '" style="width:72px" ' +
+        '<input type="range" min="0" max="' + maxN + '" step="1" value="' + n + '" style="width:72px" ' +
           'data-target-axis="novelty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
         '<span data-target-val="novelty" style="min-width:22px;text-align:right">' + n + '</span>' +
       '</label>' +
@@ -310,6 +249,7 @@ function renderGaokaoEnglishModuleView(area) {
   html += '</div>';
 
   area.innerHTML = html;
+  bindPracticeDrafts(ex, 'gkeAnswerInput');
 
   area.querySelectorAll('[data-gke-mod]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -445,6 +385,7 @@ function renderBiologyModuleView(area) {
   html += '</div>';
 
   area.innerHTML = html;
+  bindPracticeDrafts(ex, 'bioAnswerInput');
 
   area.querySelectorAll('[data-bio-mod]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -580,6 +521,7 @@ function renderChemistryModuleView(area) {
   html += '</div>';
 
   area.innerHTML = html;
+  bindPracticeDrafts(ex, 'chemAnswerInput');
 
   area.querySelectorAll('[data-chem-mod]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -730,6 +672,7 @@ function renderPhysicsModuleView(area) {
   }
   html += '</div>';
   area.innerHTML = html;
+  bindPracticeDrafts(ex, 'physAnsInput', 'physProcInput');
 
   document.querySelectorAll('[data-phys-mod]').forEach(btn => {
     btn.onclick = async () => {
@@ -774,6 +717,7 @@ function renderPhysicsModuleView(area) {
     $('btnPhysSubmitEx').onclick = async () => {
       const r = await postAction({
         type: 'phys_submit_exercise',
+        exercise_id: ex.id,
         module_id: sel,
         answer: $('physAnsInput').value || '',
         process: $('physProcInput').value || '',
@@ -990,6 +934,7 @@ function renderChineseModuleView(area) {
   }
   html += '</div>';
   area.innerHTML = html;
+  bindPracticeDrafts(ex, 'chnAnsInput', 'chnProcInput');
 
   if ($('btnChnEnterPractice')) $('btnChnEnterPractice').onclick = () => openImmersivePractice('chinese', sel, curMod, true);
   $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };
@@ -1002,7 +947,14 @@ function renderChineseModuleView(area) {
     btn.onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 知识点：' + btn.getAttribute('data-chn-teach'));
   });
   $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); const r = await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('出题失败：' + (r.error || '未知错误')) : ''; await fetchState(); };
-  if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => { await postAction({ type: 'chn_submit_exercise', module_id: sel, answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '' }); await fetchState(); };
+  if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => {
+    const r = await postAction({
+      type: 'chn_submit_exercise', module_id: sel, exercise_id: ex.id,
+      answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '',
+    });
+    chnStatusMsg = (r && r.error) || '';
+    await fetchState();
+  };
   if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + (ex.stem || ''));
   if ($('btnChnDispute')) $('btnChnDispute').onclick = async () => { await postAction({ type: 'chn_dispute_exercise', module_id: sel }); await fetchState(); };
 }

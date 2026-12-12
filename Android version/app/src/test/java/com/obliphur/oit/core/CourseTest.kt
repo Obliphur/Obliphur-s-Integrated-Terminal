@@ -24,6 +24,23 @@ class CourseTest {
     }
 
     @Test
+    fun recentQuestionsFollowModuleAndGenerationOrder() {
+        val dir = tmpDir()
+        try {
+            val store = CourseProgressStore(dir)
+            val rows = JSONArray()
+            for (i in 1..32) rows.put(JSONObject().put("stem", "Q$i").put("answer", "private"))
+            val math = JSONObject().put("recent_questions", JSONObject().put("M01", rows))
+            val root = JSONObject().put("courses", JSONObject().put("oep", math))
+            assertTrue(Store.write(File(dir, "course/course_state.json"), root))
+            assertEquals((32 downTo 3).map { "Q$it" }, store.recentQuestionStems("oep", "M01"))
+            assertTrue(store.recentQuestionStems("oep", "M02").isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun studyLogPreservesOfficialProgressAndReportStatus() {
         val dir = tmpDir()
         try {

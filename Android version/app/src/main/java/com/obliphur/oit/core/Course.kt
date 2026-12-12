@@ -94,6 +94,16 @@ class CourseProgressStore(private val dataDir: File) {
     private val desktopStateFile = File(courseDir, "course_state.json")
     private val androidProgressFile = File(courseDir, "course_android_progress.json")
 
+    /** 仅取同一模块的题干摘要，不携带作答、解析和评语。 */
+    fun recentQuestionStems(courseId: String, topicId: String): List<String> {
+        val records = Store.readObj(desktopStateFile)?.optJSONObject("courses")
+            ?.optJSONObject(courseId)?.optJSONObject("recent_questions")?.optJSONArray(topicId)
+            ?: return emptyList()
+        return (records.length() - 1 downTo maxOf(0, records.length() - 30))
+            .mapNotNull { records.optJSONObject(it)?.optString("stem")?.trim()?.take(240) }
+            .filter { it.isNotEmpty() }.distinct()
+    }
+
     @Synchronized
     fun activeCourse(): String {
         val stored = Store.readObj(desktopStateFile)?.optString("active_course").orEmpty()

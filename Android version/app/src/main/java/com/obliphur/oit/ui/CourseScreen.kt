@@ -152,9 +152,11 @@ fun CourseScreen(go: (String) -> Unit) {
                     sending = true
                     status = ""
                     scope.launch {
-                        val prompt = courseTeacherPrompt(course, selectedTopic, question)
                         val error = try {
-                            withContext(Dispatchers.IO) { core.comm.send(prompt) }
+                            withContext(Dispatchers.IO) {
+                                val stems = store.recentQuestionStems(course.id, selectedTopic.id)
+                                core.comm.send(courseTeacherPrompt(course, selectedTopic, question, stems))
+                            }
                         } catch (failure: Exception) {
                             failure.message ?: tr("消息发送失败")
                         }
@@ -453,8 +455,16 @@ private fun trackLabel(courseId: String, track: String): String = when (courseId
     else -> tr("综合学习")
 }
 
-private fun courseTeacherPrompt(course: CourseDefinition, topic: CourseTopic, question: String): String =
-    "我正在学习「${course.name}」的「${topic.title}」。请围绕本节课程内容回应我的问题，必要时给一道练习并根据我的作答反馈。\n\n${question.take(4000)}"
+private fun courseTeacherPrompt(
+    course: CourseDefinition, topic: CourseTopic, question: String, stems: List<String>,
+): String = buildString {
+    appendLine("我正在学习「${course.name}」的「${topic.title}」。请围绕本节课程内容回应我的问题，必要时给一道练习并根据我的作答反馈。")
+    if (stems.isNotEmpty()) {
+        appendLine("若要出题，请参考本模块近期题干摘要（由新到旧），变换考查角度，避免重复或只改数字。")
+        stems.forEach { appendLine("- $it") }
+    }
+    append("\n${question.take(4000)}")
+}
 
 private fun dailyReport(course: CourseDefinition, date: String, sessions: List<org.json.JSONObject>): String = buildString {
     appendLine("课程学习日报")

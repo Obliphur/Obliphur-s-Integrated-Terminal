@@ -855,6 +855,8 @@ EN = {
     "返回": "Back",
     "正在请求 {p}…": "Asking {p}…",
     "请求失败.": "Request failed.",
+    "题目或队列已变化，请重新进入刷题。": "The exercise or queue has changed. Reopen practice.",
+    "当前题目已切换，请重新作答。": "The exercise has changed. Please answer the new question.",
     "模型没有给出可采纳的条目.": "The model returned nothing to adopt.",
     "关闭": "Close",
     "黑名单": "blacklist",

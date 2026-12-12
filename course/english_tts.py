@@ -16,7 +16,17 @@ _TTS_LOCK = threading.Lock()
 
 def _cache_path(text: str, lang: str, rate: float) -> str:
     key = hashlib.sha256(f"{lang}|{rate:.2f}|{text}".encode("utf-8")).hexdigest()[:24]
-    return tempstore.path("eng_tts", f"{key}.wav")
+    # tempstore.path 会创建目录，不能把 WAV 文件名交给它；避开旧版同名目录。
+    return os.path.join(tempstore.path("eng_tts"), f"speech_{key}.wav")
+
+
+def _has_audio(path: str) -> bool:
+    """排除合成失败后只剩文件头的空 WAV。"""
+    if not os.path.isfile(path) or os.path.getsize(path) <= 46:
+        return False
+    with open(path, "rb") as fh:
+        header = fh.read(12)
+    return header[:4] == b"RIFF" and header[8:] == b"WAVE"
 
 
 def _sapi_rate(rate: float) -> int:
@@ -81,7 +91,7 @@ def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
             speaker = None
             import gc
             gc.collect()
-        return os.path.isfile(out_path) and os.path.getsize(out_path) > 44
+        return _has_audio(out_path)
     except Exception:
         return False
     finally:
@@ -124,7 +134,7 @@ def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> b
             timeout=15,
             creationflags=flags,
         )
-        return res.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 44
+        return res.returncode == 0 and _has_audio(out_path)
     except Exception:
         return False
 
@@ -139,10 +149,10 @@ def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) ->
     out_path = _cache_path(clean, lang or "en-US", float(rate or 1.0))
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with _TTS_LOCK:
-        if os.path.isfile(out_path) and os.path.getsize(out_path) > 44:
+        if _has_audio(out_path):
             with open(out_path, "rb") as f:
                 return f.read()
-        tmp_path = out_path + ".part"
+        tmp_path = f"{out_path}.{os.getpid()}.part"
         ok = _synth_via_powershell(clean, lang, rate, tmp_path)
         if not ok:
             ok = _synth_via_com(clean, lang, rate, tmp_path)

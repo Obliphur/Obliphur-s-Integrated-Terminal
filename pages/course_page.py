@@ -19,6 +19,7 @@ import config
 import music_midi_input
 import music_piano_samples
 from config import COLORS
+from course.gaokao_rubric import remember_exercise
 from course import (
     ALL_UNITS,
     CourseAIStore,
@@ -604,6 +605,7 @@ class CoursePage(tk.Frame):
                 "accent_fill": COLORS.get("accent_fill", "#243d33"),
                 "on_accent_fill": COLORS.get("on_accent_fill", "#fffdf3"),
             },
+            "practice_changed": tr("题目或队列已变化，请重新进入刷题。"),
             "active_course": snap.get("active_course", "music"),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
@@ -784,30 +786,20 @@ class CoursePage(tk.Frame):
         if self._reply_poll_ticks < 30:
             self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
 
+    def _practice_store(self, subject: str):
+        return {
+            "oep": self.oep_math, "physics": self.gaokao_physics,
+            "chinese": self.gaokao_chinese, "chemistry": self.gaokao_chemistry,
+            "biology": self.gaokao_biology, "gaokao_english": self.gaokao_english,
+        }.get(subject)
+
     def _confirm_practice_exercise(self, course: str, module_id: str, exercise_id: str = "") -> dict | None:
-        """持久化标记沉浸刷题当前题已通过教师确认，供前端切回界面时恢复「下一题」按钮。"""
-        if course == "chinese":
-            m = module_id or self.gaokao_chinese.snapshot().get("selected_module") or "C03"
-            return self.gaokao_chinese.confirm_exercise(m, exercise_id=exercise_id)
-        if course == "physics":
-            m = module_id or self.gaokao_physics.snapshot().get("selected_module") or "P03"
-            confirmed = self.gaokao_physics.confirm_exercise(m, exercise_id=exercise_id)
-            if confirmed is not None:
-                return confirmed
-            return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
-        if course == "chemistry":
-            m = module_id or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06"
-            return self.gaokao_chemistry.confirm_exercise(m, exercise_id=exercise_id)
-        if course == "biology":
-            m = module_id or self.gaokao_biology.snapshot().get("active_module_id") or "B04"
-            return self.gaokao_biology.confirm_exercise(m, exercise_id=exercise_id)
-        if course == "gaokao_english":
-            m = module_id or self.gaokao_english.snapshot().get("active_module_id") or "E03"
-            return self.gaokao_english.confirm_exercise(m, exercise_id=exercise_id)
-        if course == "oep":
-            m = module_id or self.oep_math.snapshot("oep").get("selected_module") or "M01"
-            return self.oep_math.confirm_exercise(m, exercise_id=exercise_id)
-        return None
+        """仅确认原请求所属的题目，避免迟到的回复推进另一题。"""
+        store = self._practice_store(course)
+        if store is None or not exercise_id:
+            return None
+        mid = module_id or store.snapshot().get("selected_module")
+        return store.confirm_exercise(mid, exercise_id=exercise_id)
 
     def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
         """用独立验证模型核对并修正新生成的题目。"""
@@ -816,32 +808,26 @@ class CoursePage(tk.Frame):
         try:
             from course.course_ai import verify_and_correct_exercise
             corrected = verify_and_correct_exercise(self._ai_profile("verifier"), exercise, subject=subject)
-            if corrected != exercise:
-                # 验证模型的修正必须持久化到对应学科题目状态。
-                module_id = str(corrected.get("module_id") or "")
-                store = {
-                    "oep": self.oep_math, "physics": self.gaokao_physics,
-                    "chinese": self.gaokao_chinese, "chemistry": self.gaokao_chemistry,
-                    "biology": self.gaokao_biology, "gaokao_english": self.gaokao_english,
-                }.get(subject)
-                if store is not None and module_id:
-                    with store._lock:
-                        current = (store._state.get("exercises") or {}).get(module_id)
-                        if isinstance(current, dict):
-                            if current.get("id") == corrected.get("id"):
-                                store._state["exercises"][module_id] = dict(corrected)
-                        elif isinstance(current, list):
-                            for idx, item in enumerate(current):
-                                if isinstance(item, dict) and item.get("id") == corrected.get("id"):
-                                    current[idx] = dict(corrected)
-                        queue = (store._state.get("exercise_queue") or {}).get(module_id) or []
-                        for idx, item in enumerate(queue):
-                            if isinstance(item, dict) and item.get("id") == corrected.get("id"):
-                                queue[idx] = dict(corrected)
-                        store._save()
-            return corrected
         except Exception:
             return exercise
+        store = self._practice_store(subject)
+        mid = exercise.get("module_id")
+        if corrected == exercise or store is None or not mid:
+            return exercise
+        with store._lock:
+            current = store._state["exercises"].get(mid)
+            candidates = list(current) if isinstance(current, list) else [current]
+            candidates.extend(store._state.get("exercise_queue", {}).get(mid, []))
+            for item in candidates:
+                if not item or item.get("id") != exercise["id"]:
+                    continue
+                # 校验期间也可能收到提交、异议或教师确认，不能用旧快照覆盖。
+                if not (item.get("submitted") or item.get("evaluated_at") or item.get("teacher_confirmed")):
+                    item.update({k: v for k, v in corrected.items() if v != exercise.get(k)})
+                    remember_exercise(store._state, item, correction=True)
+                    store._save()
+                return dict(item)
+        return exercise
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str(body.get("type") or "")
@@ -1484,7 +1470,7 @@ class CoursePage(tk.Frame):
         if atype == "oep_select_module":
             subj = str(body.get("subject") or ("physics" if str(body.get("module_id") or "").startswith("P") else "oep"))
             st = self.oep_math.set_module(str(body.get("module_id") or ""), subject=subj)
-            return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics"), "subject_state": st}
+            return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot(), "subject_state": st}
 
         if atype == "oep_set_targets":
             subj = str(body.get("subject") or "oep")
@@ -1493,14 +1479,14 @@ class CoursePage(tk.Frame):
                 novelty=body.get("novelty"),
                 subject=subj,
             )
-            return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics"), "subject_state": st}
+            return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot(), "subject_state": st}
 
         if atype == "oep_generate_index":
             subj = str(body.get("subject") or "oep")
             mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or ("P01" if subj == "physics" else "M01"))
             try:
                 idx = self.oep_math.generate_index(mid, profile=self._ai_profile("generator"))
-                return {"ok": True, "index": idx, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
+                return {"ok": True, "index": idx, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1516,7 +1502,7 @@ class CoursePage(tk.Frame):
                     keep_current=bool(body.get("keep_current")),
                 )
                 ex = self._verify_exercise(ex, "oep")
-                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1526,11 +1512,12 @@ class CoursePage(tk.Frame):
             try:
                 ex = self.oep_math.submit_exercise(
                     mid,
+                    exercise_id=str(body.get("exercise_id") or ""),
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                 )
-                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1539,7 +1526,7 @@ class CoursePage(tk.Frame):
             mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or ("P01" if subj == "physics" else "M01"))
             try:
                 ex = self.oep_math.dispute_exercise(mid)
-                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
+                return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1581,6 +1568,7 @@ class CoursePage(tk.Frame):
             try:
                 ex = self.gaokao_physics.submit_exercise(
                     mid,
+                    exercise_id=str(body.get("exercise_id") or ""),
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
@@ -1632,39 +1620,25 @@ class CoursePage(tk.Frame):
 
         if atype == "practice_next_exercise":
             subj = str(body.get("subject") or "oep")
-            mid = str(body.get("module_id") or "")
-            if subj == "chinese":
-                m = mid or self.gaokao_chinese.snapshot().get("selected_module") or "C03"
-                nxt = self.gaokao_chinese.next_exercise(m)
-                return {"ok": True, "exercise": nxt, "chinese": self.gaokao_chinese.snapshot()}
-            if subj == "physics":
-                m = mid or self.gaokao_physics.snapshot().get("selected_module") or "P03"
-                nxt = self.gaokao_physics.next_exercise(m)
-                if nxt is not None:
-                    return {"ok": True, "exercise": nxt, "physics": self.gaokao_physics.snapshot()}
-                nxt_oep = self.oep_math.next_exercise(m)
-                return {"ok": True, "exercise": nxt_oep, "physics": self.oep_math.snapshot("physics") if nxt_oep is not None else self.gaokao_physics.snapshot()}
-            if subj == "chemistry":
-                m = mid or self.gaokao_chemistry.snapshot().get("active_module_id") or "H06"
-                nxt = self.gaokao_chemistry.next_exercise(m)
-                return {"ok": True, "exercise": nxt, "chemistry": self.gaokao_chemistry.snapshot()}
-            if subj == "biology":
-                m = mid or self.gaokao_biology.snapshot().get("active_module_id") or "B04"
-                nxt = self.gaokao_biology.next_exercise(m)
-                return {"ok": True, "exercise": nxt, "biology": self.gaokao_biology.snapshot()}
-            if subj == "gaokao_english":
-                m = mid or self.gaokao_english.snapshot().get("active_module_id") or "E03"
-                nxt = self.gaokao_english.next_exercise(m)
-                return {"ok": True, "exercise": nxt, "gaokao_english": self.gaokao_english.snapshot()}
-            m = mid or self.oep_math.snapshot(subj).get("selected_module") or "M01"
-            nxt = self.oep_math.next_exercise(m)
-            return {"ok": True, "exercise": nxt, "oep": self.oep_math.snapshot("oep"), "physics": self.oep_math.snapshot("physics")}
+            store = self._practice_store(subj)
+            if store is None:
+                return {"ok": False, "error": "unknown_subject"}
+            with store._lock:
+                snap = store.snapshot()
+                mid = str(body.get("module_id") or snap["selected_module"])
+                expected_id = str(body.get("exercise_id") or "")
+                current = snap.get("current_exercise") or {}
+                if mid != snap["selected_module"] or (expected_id and current.get("id") != expected_id):
+                    return {"ok": False, "error": tr("题目或队列已变化，请重新进入刷题。"), subj: snap}
+                nxt = store.next_exercise(mid)
+                return {"ok": True, "exercise": nxt, subj: store.snapshot()}
 
         if atype == "chn_submit_exercise":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
                 ex = self.gaokao_chinese.submit_exercise(
                     mid,
+                    exercise_id=str(body.get("exercise_id") or ""),
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
@@ -2005,9 +1979,11 @@ class CoursePage(tk.Frame):
                         fallback_profile=fallback,
                     )
                     reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")
-                    teacher_confirmed = bool(re.search(r"\[NEXT_READY\]", reply_text, re.IGNORECASE))
-                    if teacher_confirmed and course in ("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english"):
-                        self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
+                    teacher_confirmed = bool(
+                        exercise_id and body.get("practice_mode", True)
+                        and re.search(r"\[NEXT_READY\]\s*$", reply_text, re.IGNORECASE)
+                        and self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
+                    )
                     payload = {"status": "done", **res, "teacher_confirmed": teacher_confirmed}
                     with self._teacher_jobs_lock:
                         self._teacher_jobs[job_id] = payload
