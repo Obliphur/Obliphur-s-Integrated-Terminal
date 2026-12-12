@@ -275,6 +275,9 @@ class CourseProgressStore(private val dataDir: File) {
     /** 本机课堂记录独立于桌面正式考核和日报。 */
     private fun lessonFile(id: String) = File(courseDir, "android_lesson_$id.json")
 
+    fun assessments(id: String): List<JSONObject> = Store.readObj(desktopStateFile)
+        ?.optJSONObject("courses")?.optJSONObject(id)?.optJSONArray("sessions")?.objects().orEmpty()
+
     fun turns(id: String): List<JSONObject> =
         Store.readObj(lessonFile(id))?.optJSONArray("turns")?.objects().orEmpty()
 
@@ -286,6 +289,20 @@ class CourseProgressStore(private val dataDir: File) {
         val rows = root.optJSONArray("turns") ?: JSONArray()
         rows.put(JSONObject().put("unit", unit).put("track", track).put("action", action)
             .put("input", input).put("reply", reply).put("date", LocalDate.now().toString()))
+        while (rows.length() > 120) rows.remove(0)
+        return Store.write(file, root.put("turns", rows))
+    }
+
+    @Synchronized
+    fun rememberPractice(id: String, track: String, unit: String, stems: List<String>): Boolean {
+        val file = lessonFile(id)
+        val root = Store.readObj(file) ?: JSONObject()
+        val rows = root.optJSONArray("turns") ?: JSONArray()
+        stems.forEach { stem ->
+            rows.put(JSONObject().put("unit", unit).put("track", track).put("action", "generate")
+                .put("source", "practice").put("input", tr("沉浸练习")).put("reply", stem)
+                .put("date", LocalDate.now().toString()))
+        }
         while (rows.length() > 120) rows.remove(0)
         return Store.write(file, root.put("turns", rows))
     }

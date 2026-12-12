@@ -1,0 +1,11356 @@
+{
+ "0.1": [
+  {
+   "id": "p01_warmup",
+   "title": "热身 · 右手 C 五指位落键",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 60,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "右手 1–5 指轻放 C4–G4，四分音符每拍干脆落键、前音不粘连。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_0_1_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 60,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "右手五指位（C4–G4），看准节奏后稳拍推进，错音不停车。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p01_rep",
+   "title": "乐段 · 启蒙小步行",
+   "kind": "repertoire",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 64,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "注意第 2、4 小节二分音符要按满两拍再抬手。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "0.2": [
+  {
+   "id": "p02_warmup",
+   "title": "热身 · 连奏与断奏对比",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 64,
+   "prep_sec": 10,
+   "articulation": "legato_staccato",
+   "tips": "前两小节连奏（按满时值平滑过渡），后两小节断奏（干脆短促）。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_0_2_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 66,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "高音谱表视奏（4/4），遇到八分音符均匀分成半拍。",
+   "notes": [
+    {
+     "midi": 62,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 8.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p02_rep",
+   "title": "乐段 · 晨光圆舞曲片段 (3/4)",
+   "kind": "repertoire",
+   "clef": "treble",
+   "time_sig": "3/4",
+   "target_bpm": 68,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "3/4 拍每小节 3 拍，第 1 拍略重、2-3 拍轻巧流动。",
+   "notes": [
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "0.3": [
+  {
+   "id": "p03_warmup",
+   "title": "热身 · C 大调单手音阶（一八度）",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 60,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "右手 1-2-3 穿指 1-2-3-4-5 上行再下行，穿指时手腕平稳不甩手。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 71,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 72,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 71,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_0_3_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 66,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "低音谱号与交替声部视奏，注意锚点 C3/F3/C4。",
+   "notes": [
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 52,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 48,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 52,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 48,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p03_rep",
+   "title": "乐段 · 双手交替对话",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 66,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "第 1、3 小节右手唱，第 2、4 小节左手接，换手时节拍不能掉。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 53,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 52,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 50,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    }
+   ]
+  }
+ ],
+ "0.4": [
+  {
+   "id": "p04_warmup",
+   "title": "热身 · 左手和弦骨架 + 右手五指",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 68,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "左手每小节第 1 拍稳稳按住二分/全音符，右手流畅走完旋律。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_0_4_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 68,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "左手每小节第 1 拍稳住长音，右手流畅跟进。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 71,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 5.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 5.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 10.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 10.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p04_rep",
+   "title": "代表乐段 · 欢乐颂双手启蒙版",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 20,
+   "articulation": "normal",
+   "tips": "Stage 0 结业代表作：右手旋律歌唱感突出，左手托底保持均匀柔和。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 12.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 13.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 16.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 16.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 20.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 21.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 25.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 48,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 29.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "1.1": [
+  {
+   "id": "p11_warmup",
+   "title": "热身 · G 大调单手音阶",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 70,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "注意第 7 音升高 F#4，穿指平稳。",
+   "notes": [
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 72,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 74,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 76,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 78,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 79,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    }
+   ]
+  },
+  {
+   "id": "sr_1_1_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "C大调 · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 76,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 6.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 8.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 69,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 12.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 71,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 16.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 21.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p11_rep",
+   "title": "乐段 · G 调阳光小曲",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "右手记得弹 F#4，左手半分解保持轻巧。",
+   "notes": [
+    {
+     "midi": 55,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 74,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 71,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 66,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "1.2": [
+  {
+   "id": "p12_warmup",
+   "title": "热身 · F 大调五指与 Bb",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 70,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "四指自然落在黑键 Bb4 上。",
+   "notes": [
+    {
+     "midi": 65,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 70,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 72,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 70,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_1_2_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "C大调 · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 76,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 6.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 8.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 69,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 12.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 71,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 16.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 21.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p12_rep",
+   "title": "乐段 · D 大调春之歌片段",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 74,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "全曲含 F#，保持明亮流畅。",
+   "notes": [
+    {
+     "midi": 50,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 62,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 66,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 57,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 66,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 57,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 50,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 62,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "1.3": [
+  {
+   "id": "p13_warmup",
+   "title": "热身 · I–IV–V–I 柱式连接",
+   "kind": "warmup",
+   "clef": "bass",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "左手稳健连接根音，指尖贴键。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    }
+   ]
+  },
+  {
+   "id": "sr_1_3_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "C大调 · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 76,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 6.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 8.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 69,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 12.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 71,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 16.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 21.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p13_rep",
+   "title": "乐段 · 古典小步舞曲片段 (3/4)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "3/4",
+   "target_bpm": 76,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "3/4 拍第一拍稳重，二三拍轻盈。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 3.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 53,
+     "beat": 3.0,
+     "dur": 3.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 3.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 62,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 9.0,
+     "dur": 3.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 9.0,
+     "dur": 3.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "1.4": [
+  {
+   "id": "p14_warmup",
+   "title": "热身 · 双手反向五指",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 74,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "双手对称反向扩展再收回。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 47,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 45,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 43,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_1_4_42",
+   "title": "视奏 · 随机新谱 (C大调)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "C大调 · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 76,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 6.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 8.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 69,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 12.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 71,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 16.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 21.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 64,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p14_rep",
+   "title": "代表乐段 · 摇篮小曲",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 76,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "注意连贯呼吸，左手柔和。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "2.1": [
+  {
+   "id": "p21_warmup",
+   "title": "热身 · 附点节奏单手稳拍",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 76,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "心里默数 1 & 2 &，附点拉足 1.5 拍。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 3.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 5
+    }
+   ]
+  },
+  {
+   "id": "sr_2_1_42",
+   "title": "视奏 · 随机新谱 (Eb大调(3b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 78,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Eb大调(3b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 51,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 75,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 5.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 56,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 9.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 10.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 16.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 68,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 21.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 56,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 70,
+     "beat": 20.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 20.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 25.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p21_rep",
+   "title": "乐段 · 附点进行曲",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 78,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "附点干脆有力，不要拖泥带水。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 2.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 3.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "2.2": [
+  {
+   "id": "p22_warmup",
+   "title": "热身 · Bb 大调上行骨架",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 76,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "盯住 Bb4 与 Eb5 两个降号。",
+   "notes": [
+    {
+     "midi": 70,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 72,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 74,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 75,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 77,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 70,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_2_2_42",
+   "title": "视奏 · 随机新谱 (Eb大调(3b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 78,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Eb大调(3b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 51,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 75,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 5.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 56,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 9.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 10.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 16.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 68,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 21.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 56,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 70,
+     "beat": 20.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 20.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 25.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p22_rep",
+   "title": "乐段 · Eb 调夜风小品",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 80,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "Eb、Ab、Bb 三个黑键位置提前摆好手型。",
+   "notes": [
+    {
+     "midi": 51,
+     "beat": 0.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 63,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 70,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 56,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 68,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 51,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 63,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "2.3": [
+  {
+   "id": "p23_warmup",
+   "title": "热身 · 三和弦原位与转位跳转",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 78,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "依次按出原位与第一转位分解。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 67,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 72,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_2_3_42",
+   "title": "视奏 · 随机新谱 (Eb大调(3b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 78,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Eb大调(3b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 51,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 75,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 5.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 56,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 9.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 10.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 16.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 68,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 21.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 56,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 70,
+     "beat": 20.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 20.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 25.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p23_rep",
+   "title": "乐段 · 柔板终止式练习",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 80,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "体会第 4 小节正格终止的圆满落定。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 3
+    }
+   ]
+  }
+ ],
+ "2.4": [
+  {
+   "id": "p24_warmup",
+   "title": "热身 · 左右手交替对话",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 80,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两手保持相同音色与稳定拍点。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    }
+   ]
+  },
+  {
+   "id": "sr_2_4_42",
+   "title": "视奏 · 随机新谱 (Eb大调(3b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 78,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Eb大调(3b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 51,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 75,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 5.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 56,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 9.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 10.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 16.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 68,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 21.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 56,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 70,
+     "beat": 20.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 20.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 68,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 25.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 65,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p24_rep",
+   "title": "代表乐段 · Stage 2 小奏鸣曲主题",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 82,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "粒粒清楚，强弱分明。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "3.1": [
+  {
+   "id": "p31_warmup",
+   "title": "热身 · Stage 3 声部独立 (3.1)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 82,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两声部各自清晰呼吸，右手突出声部轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_3_1_42",
+   "title": "视奏 · 随机新谱 (Bb大调(2b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 84,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Bb大调(2b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 58,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 63,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p31_rep",
+   "title": "乐段 · Stage 3 复调与歌唱 (3.1)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 82,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "左手稳健连贯，右手体现乐句呼吸与ABA轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "3.2": [
+  {
+   "id": "p32_warmup",
+   "title": "热身 · Stage 3 声部独立 (3.2)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 84,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两声部各自清晰呼吸，右手突出声部轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_3_2_42",
+   "title": "视奏 · 随机新谱 (Bb大调(2b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 84,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Bb大调(2b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 58,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 63,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p32_rep",
+   "title": "乐段 · Stage 3 复调与歌唱 (3.2)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 84,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "左手稳健连贯，右手体现乐句呼吸与ABA轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "3.3": [
+  {
+   "id": "p33_warmup",
+   "title": "热身 · Stage 3 声部独立 (3.3)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 86,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两声部各自清晰呼吸，右手突出声部轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_3_3_42",
+   "title": "视奏 · 随机新谱 (Bb大调(2b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 84,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Bb大调(2b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 58,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 63,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p33_rep",
+   "title": "乐段 · Stage 3 复调与歌唱 (3.3)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 86,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "左手稳健连贯，右手体现乐句呼吸与ABA轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "3.4": [
+  {
+   "id": "p34_warmup",
+   "title": "热身 · Stage 3 声部独立 (3.4)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两声部各自清晰呼吸，右手突出声部轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "sr_3_4_42",
+   "title": "视奏 · 随机新谱 (Bb大调(2b))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 84,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "Bb大调(2b) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 58,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 51,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 58,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 51,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 63,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 65,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 63,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 53,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 57,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 77,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 75,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 58,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 70,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p34_rep",
+   "title": "乐段 · Stage 3 复调与歌唱 (3.4)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "左手稳健连贯，右手体现乐句呼吸与ABA轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "4.1": [
+  {
+   "id": "p41_warmup",
+   "title": "热身 · ii7–V7–I 和声骨架 (4.1)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "感受二级到属七再到主和弦的流畅解决。",
+   "notes": [
+    {
+     "midi": 50,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 3
+    }
+   ]
+  },
+  {
+   "id": "sr_4_1_42",
+   "title": "视奏 · 随机新谱 (G大调(1#))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 90,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "G大调(1#) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 55,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 52,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 64,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p41_rep",
+   "title": "代表乐段 · Stage 4 风格演绎 (4.1)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "兼顾风格触键、和声色彩与完整乐句张力。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 57,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "4.2": [
+  {
+   "id": "p42_warmup",
+   "title": "热身 · ii7–V7–I 和声骨架 (4.2)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 90,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "感受二级到属七再到主和弦的流畅解决。",
+   "notes": [
+    {
+     "midi": 50,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 3
+    }
+   ]
+  },
+  {
+   "id": "sr_4_2_42",
+   "title": "视奏 · 随机新谱 (G大调(1#))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 90,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "G大调(1#) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 55,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 52,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 64,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p42_rep",
+   "title": "代表乐段 · Stage 4 风格演绎 (4.2)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 90,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "兼顾风格触键、和声色彩与完整乐句张力。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 57,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "4.3": [
+  {
+   "id": "p43_warmup",
+   "title": "热身 · ii7–V7–I 和声骨架 (4.3)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 92,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "感受二级到属七再到主和弦的流畅解决。",
+   "notes": [
+    {
+     "midi": 50,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 3
+    }
+   ]
+  },
+  {
+   "id": "sr_4_3_42",
+   "title": "视奏 · 随机新谱 (G大调(1#))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 90,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "G大调(1#) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 55,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 52,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 64,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p43_rep",
+   "title": "代表乐段 · Stage 4 风格演绎 (4.3)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 92,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "兼顾风格触键、和声色彩与完整乐句张力。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 57,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "4.4": [
+  {
+   "id": "p44_warmup",
+   "title": "热身 · ii7–V7–I 和声骨架 (4.4)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 96,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "感受二级到属七再到主和弦的流畅解决。",
+   "notes": [
+    {
+     "midi": 50,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 3
+    }
+   ]
+  },
+  {
+   "id": "sr_4_4_42",
+   "title": "视奏 · 随机新谱 (G大调(1#))",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 90,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "G大调(1#) · 8 小节随机生成视奏，先扫调号再开弹。",
+   "notes": [
+    {
+     "midi": 55,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 6.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 52,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 72,
+     "beat": 8.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 74,
+     "beat": 8.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 12.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 12.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 79,
+     "beat": 12.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 14.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 15.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 16.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 18.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 74,
+     "beat": 16.0,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 72,
+     "beat": 16.5,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 71,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 57,
+     "beat": 20.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 59,
+     "beat": 22.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 64,
+     "beat": 20.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 21.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 66,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 60,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 50,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 54,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L"
+    },
+    {
+     "midi": 79,
+     "beat": 24.0,
+     "dur": 1.5,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 25.5,
+     "dur": 0.5,
+     "hand": "R"
+    },
+    {
+     "midi": 76,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 78,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R"
+    },
+    {
+     "midi": 55,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L"
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 2.0,
+     "hand": "R"
+    },
+    {
+     "midi": 67,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R"
+    }
+   ],
+   "seed": 42,
+   "auto_generated": true
+  },
+  {
+   "id": "p44_rep",
+   "title": "代表乐段 · Stage 4 风格演绎 (4.4)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 96,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "兼顾风格触键、和声色彩与完整乐句张力。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 57,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "0.exam": [
+  {
+   "id": "p03_warmup",
+   "title": "热身 · C 大调单手音阶（一八度）",
+   "kind": "warmup",
+   "clef": "treble",
+   "time_sig": "4/4",
+   "target_bpm": 60,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "右手 1-2-3 穿指 1-2-3-4-5 上行再下行，穿指时手腕平稳不甩手。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 71,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 72,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 71,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 12.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 13.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p04_sr",
+   "title": "视奏 · 极简双手同时配合",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 68,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "眼睛同时扫上下两行第 1 拍对齐点，遇到错音继续往下走。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 48,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p04_rep",
+   "title": "代表乐段 · 欢乐颂双手启蒙版",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 72,
+   "prep_sec": 20,
+   "articulation": "normal",
+   "tips": "Stage 0 结业代表作：右手旋律歌唱感突出，左手托底保持均匀柔和。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 12.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 13.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 14.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 16.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 16.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 17.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 18.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 67,
+     "beat": 19.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 20.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 20.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 21.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 22.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 23.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 24.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 24.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 25.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 26.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 26.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 64,
+     "beat": 27.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 48,
+     "beat": 28.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 62,
+     "beat": 28.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 29.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 30.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "1.exam": [
+  {
+   "id": "p14_warmup",
+   "title": "热身 · 双手反向五指",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 74,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "双手对称反向扩展再收回。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 47,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 45,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 43,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p14_sr",
+   "title": "视奏 · Stage 1 综合 8 小节",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 74,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "错音不停车，把呼吸留在第 4 和第 8 小节尾。",
+   "notes": [
+    {
+     "midi": 55,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 71,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 74,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 71,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p14_rep",
+   "title": "代表乐段 · 摇篮小曲",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 76,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "注意连贯呼吸，左手柔和。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 60,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "2.exam": [
+  {
+   "id": "p24_warmup",
+   "title": "热身 · 左右手交替对话",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 80,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两手保持相同音色与稳定拍点。",
+   "notes": [
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    }
+   ]
+  },
+  {
+   "id": "p24_sr",
+   "title": "视奏 · 独立声部 8 小节",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 80,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "不要被左手的反向运动带偏右手。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 50,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 52,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 53,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 53,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p24_rep",
+   "title": "代表乐段 · Stage 2 小奏鸣曲主题",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 82,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "粒粒清楚，强弱分明。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 53,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "3.exam": [
+  {
+   "id": "p34_warmup",
+   "title": "热身 · Stage 3 声部独立 (3.4)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "两声部各自清晰呼吸，右手突出声部轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 67,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 52,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 60,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p34_sr",
+   "title": "视奏 · 二声部/属七综合 (3.4)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "保持稳拍推进，留意属七色彩与两手对位。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 52,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "L",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 59,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 64,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p34_rep",
+   "title": "乐段 · Stage 3 复调与歌唱 (3.4)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 88,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "左手稳健连贯，右手体现乐句呼吸与ABA轮廓。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 53,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 65,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 62,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 64,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 62,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ],
+ "4.exam": [
+  {
+   "id": "p44_warmup",
+   "title": "热身 · ii7–V7–I 和声骨架 (4.4)",
+   "kind": "warmup",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 96,
+   "prep_sec": 10,
+   "articulation": "normal",
+   "tips": "感受二级到属七再到主和弦的流畅解决。",
+   "notes": [
+    {
+     "midi": 50,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 65,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 62,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 1
+    },
+    {
+     "midi": 48,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 4.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 3
+    }
+   ]
+  },
+  {
+   "id": "p44_sr",
+   "title": "视奏 · 多升降号转调片段 (4.4)",
+   "kind": "sight_reading",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 96,
+   "prep_sec": 30,
+   "articulation": "normal",
+   "tips": "提前扫视下一小节升降号，节奏不断拍。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 50,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 66,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 8.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  },
+  {
+   "id": "p44_rep",
+   "title": "代表乐段 · Stage 4 风格演绎 (4.4)",
+   "kind": "repertoire",
+   "clef": "grand",
+   "time_sig": "4/4",
+   "target_bpm": 96,
+   "prep_sec": 15,
+   "articulation": "normal",
+   "tips": "兼顾风格触键、和声色彩与完整乐句张力。",
+   "notes": [
+    {
+     "midi": 48,
+     "beat": 0.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 0.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 1.0,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 72,
+     "beat": 1.5,
+     "dur": 0.5,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 57,
+     "beat": 2.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 2
+    },
+    {
+     "midi": 71,
+     "beat": 2.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 69,
+     "beat": 3.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 50,
+     "beat": 4.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 4
+    },
+    {
+     "midi": 65,
+     "beat": 4.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 69,
+     "beat": 5.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 55,
+     "beat": 6.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 67,
+     "beat": 6.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 65,
+     "beat": 7.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 48,
+     "beat": 8.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 64,
+     "beat": 8.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 3
+    },
+    {
+     "midi": 67,
+     "beat": 9.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 5
+    },
+    {
+     "midi": 55,
+     "beat": 10.0,
+     "dur": 2.0,
+     "hand": "L",
+     "finger": 1
+    },
+    {
+     "midi": 62,
+     "beat": 10.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 2
+    },
+    {
+     "midi": 65,
+     "beat": 11.0,
+     "dur": 1.0,
+     "hand": "R",
+     "finger": 4
+    },
+    {
+     "midi": 48,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "L",
+     "finger": 5
+    },
+    {
+     "midi": 60,
+     "beat": 12.0,
+     "dur": 4.0,
+     "hand": "R",
+     "finger": 1
+    }
+   ]
+  }
+ ]
+}

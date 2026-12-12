@@ -245,6 +245,15 @@ def main():
         sr_b = generate_sight_reading("1.2", seed=101)
         sr_c = generate_sight_reading("1.2", seed=202)
         assert sr_a == sr_b and sr_a["notes"] != sr_c["notes"]
+        for stage in range(1, 5):
+            for unit in range(1, 5):
+                sr = generate_sight_reading(f"{stage}.{unit}", seed=42)
+                melody = [note for note in sr["notes"] if note["hand"] == "R"]
+                assert len(melody) > 1
+                take = _synth_events(sr["notes"], bpm=sr["target_bpm"])
+                result = grade_performance_take(sr["notes"], take, target_bpm=sr["target_bpm"], kind="sight_reading")
+                assert result["grade"] == "excellent", (stage, unit, result)
+                assert all(abs(a["beat"] + a["dur"] - b["beat"]) < 1e-6 for a, b in zip(melody, melody[1:]))
         dt_a = generate_dynamic_theory_session("2.2", seed=101)
         dt_b = generate_dynamic_theory_session("2.2", seed=202)
         assert dt_a["drills"] != dt_b["drills"]
