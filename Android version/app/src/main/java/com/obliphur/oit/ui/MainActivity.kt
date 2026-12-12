@@ -636,7 +636,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                 "log" -> HourLogScreen { go(it) }
                                 "cal" -> CalendarScreen()
                                 "stats" -> StatsScreen()
-                                "course" -> CourseScreen { go(it) }
+                                "course" -> CourseScreen(scroll) { go(it) }
                                 "contract" -> {
                                     // 合约页主题是都市之意: 合约页换成像素字体 (没下载好之前用系统字体)
                                     val px = if (core.settings.str("CONTRACT_THEME") == "urban") PixelFont.family.value else null

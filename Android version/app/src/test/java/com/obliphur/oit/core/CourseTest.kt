@@ -15,6 +15,48 @@ class CourseTest {
     private fun tmpDir(): File = Files.createTempDirectory("oit_course_test").toFile()
 
     @Test
+    fun classroomHistoryIsLocalAndFiltered() {
+        val dir = tmpDir()
+        try {
+            val store = CourseProgressStore(dir)
+            repeat(33) {
+                assertTrue(store.addTurn("oep", "study", "M01", "generate", "出题", "题干 $it"))
+            }
+            assertTrue(store.addTurn("oep", "study", "M01", "grade", "作答", "评语"))
+            assertTrue(store.addTurn("oep", "study", "M02", "generate", "出题", "另一题"))
+            assertFalse(store.addTurn("oep", "study", "M01", "ask", "问题", " "))
+            assertTrue(store.saveTeacher(JSONObject().put("style", "精简").put("grade", "model")))
+            val reopened = CourseProgressStore(dir)
+            assertEquals((32 downTo 3).map { "题干 $it" }, reopened.recentQuestionStems("oep", "M01"))
+            assertEquals("精简", reopened.teacherSettings().optString("style"))
+            assertTrue(reopened.turns("music").isEmpty())
+            assertTrue(reopened.sessions("oep").isEmpty())
+            assertFalse(File(dir, "course/course_state.json").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun removalBeforeFirstSelectionAndLockedUnits() {
+        val dir = tmpDir()
+        try {
+            val store = CourseProgressStore(dir)
+            assertTrue(store.setCourseEnabled("music", false))
+            assertFalse(store.activeCourse() == "music")
+            val topic = CourseCatalog.curriculum("literature")!!.topics.first()
+            assertTrue(topic.outline.isNotBlank())
+            assertTrue(topic.teachingFocus.isNotBlank())
+            assertFalse(store.recordStudy("literature", "文学", "reading", topic.copy(id = "1.1"), 5, ""))
+            assertTrue(store.recordStudy("literature", "文学", "reading", topic, 5, ""))
+            assertEquals(topic.id, store.activeTopic("literature", "reading"))
+            assertEquals("reading", store.activeTrack("literature"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun catalogIncludesAllDesktopCurricula() {
         val courses = CourseCatalog.courses()
         assertEquals(9, courses.size)

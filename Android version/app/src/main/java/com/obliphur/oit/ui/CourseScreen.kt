@@ -1,19 +1,22 @@
 package com.obliphur.oit.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +32,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obliphur.oit.OitApp
+import com.obliphur.oit.ai.Ai
+import org.json.JSONObject
+import kotlinx.coroutines.delay
 import com.obliphur.oit.core.CourseCatalog
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
@@ -39,14 +45,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CourseScreen(go: (String) -> Unit) {
+fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -> Unit) {
     val core = OitApp.instance.core
     val store = remember(core.dir) { CourseProgressStore(core.dir) }
     val courses = remember { CourseCatalog.courses() }
     var activeCourseId by remember { mutableStateOf(store.activeCourse()) }
-    var section by remember { mutableStateOf("today") }
+    var section by rememberSaveable { mutableStateOf("overview") }
     var refresh by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
@@ -55,161 +60,161 @@ fun CourseScreen(go: (String) -> Unit) {
     val course = courses.firstOrNull { it.id == activeCourseId } ?: courses.first()
     val curriculum = remember(course.id) { CourseCatalog.curriculum(course.id) }
     val tracks = course.tracks.ifEmpty { listOf("study") }
-    var activeTrack by remember(course.id) {
+    var activeTrack by rememberSaveable(course.id) {
         mutableStateOf(store.activeTrack(course.id).takeIf { it in tracks } ?: tracks.first())
     }
-    var activeTopicId by remember(course.id, activeTrack) { mutableStateOf(store.activeTopic(course.id, activeTrack)) }
-    var selectedStage by remember(course.id) { mutableIntStateOf(store.stage(course.id)) }
+    var activeTopicId by rememberSaveable(course.id, activeTrack) { mutableStateOf("") }
+    var selectedStage by rememberSaveable(course.id) { mutableIntStateOf(store.stage(course.id)) }
     val topics = curriculum?.topics.orEmpty()
     val selectedTopic = topics.firstOrNull { it.id == activeTopicId }
-    val today = LocalDate.now().toString()
+    var today by remember { mutableStateOf(LocalDate.now().toString()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15000)
+            today = LocalDate.now().toString()
+        }
+    }
+    val drafts = rememberSaveableStateHolder()
+    val stage = remember(course.id, refresh) { store.stage(course.id) }
+    val unlocked = remember(course.id, activeTrack, refresh) {
+        if (activeTrack == "study") topics.map { it.id }.toSet() else store.unlockedUnits(course.id, activeTrack)
+    }
+    val needsHistory = selectedTopic != null || section in listOf("teacher", "external", "archive")
+    val turns = remember(course.id, refresh, needsHistory) { if (needsHistory) store.turns(course.id) else emptyList() }
     val allSessions = remember(course.id, refresh) { store.sessions(course.id) }
     val todaySessions = allSessions.filter { it.optString("date") == today }
     val totalTodayMinutes = todaySessions.sumOf { it.optInt("minutes") }
     val enabledCourses = remember(refresh, activeCourseId) { store.enabledCourses() }
-    val reportSubmitted = remember(refresh, course.id) { store.reportSubmitted(course.id) }
+    val reportSubmitted = remember(refresh, course.id, today) { store.reportSubmitted(course.id, today) }
     val palette = LocalOit.current
 
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Heading(tr("长期课程"))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            courses.forEach { item ->
-                val selected = item.id == course.id
-                Surface(
-                    color = if (selected) palette.accent else palette.card,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.clickable {
-                        if (store.selectCourse(item.id)) {
-                            activeCourseId = item.id
-                            section = "today"
-                            status = ""
-                            refresh += 1
-                        } else status = tr("课程设置保存失败")
-                    },
-                ) {
-                    Text(
-                        text = item.name,
-                        color = if (selected) palette.onAccent else palette.text,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
+    val enabled = courses.filter { it.id in enabledCourses }
+    val studied = allSessions.filter { it.optString("track") == activeTrack }.map { it.optString("unit") }.toSet()
+    val workspace = section in listOf("overview", "modules", "settings")
+    fun navigate(next: String) {
+        section = next
+        activeTopicId = ""
+        status = ""
+    }
+    fun openCourse(id: String) {
+        if (store.selectCourse(id)) {
+            activeCourseId = id
+            navigate("today")
+            refresh++
+        } else status = tr("课程设置保存失败")
+    }
+    BackHandler(selectedTopic != null || section != "overview") {
+        navigate(if (selectedTopic != null) section else "overview")
+    }
+    LaunchedEffect(section, course.id, activeTrack, activeTopicId) { scroll.scrollTo(0) }
 
-        OitCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(course.name, color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = if (course.optional) tr("可选课程") else tr("内置课程"),
-                        color = palette.dim,
-                        fontSize = 13.sp,
-                    )
-                }
-                val enabled = course.id in enabledCourses
-                PlainButton(
-                    text = tr(if (enabled) "移除课程" else "添加课程"),
-                    enabled = !enabled || enabledCourses.size > 1,
-                ) {
-                    val ok = store.setCourseEnabled(course.id, !enabled)
-                    if (ok) {
-                        activeCourseId = store.activeCourse()
-                        status = ""
-                        refresh += 1
-                    } else status = tr("至少保留一门课程")
-                }
-            }
-            if (course.description.isNotBlank()) Dim(course.description, Modifier.padding(top = 8.dp), size = 13)
-            if (course.tracks.isNotEmpty()) {
-                Segmented(course.tracks.map { it to trackLabel(course.id, it) }, activeTrack) { next ->
-                    activeTrack = next
-                    selectedStage = store.stage(course.id)
-                    status = ""
-                }
-            }
-            Segmented(
-                options = listOf("today" to tr("今日学习"), "outline" to tr("课程目录"), "archive" to tr("学习档案")),
-                selected = section,
-                onSelect = { section = it; status = "" },
-            )
+    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("OIT  /  " + tr("学习工作区"), Modifier.weight(1f), color = palette.text, fontWeight = FontWeight.Bold)
+            Dim(if (workspace) today else course.shortLabel + if (course.tracks.isEmpty()) "" else " · Stage $stage",
+                color = palette.accent, size = 13)
         }
-
-        if (selectedTopic != null) {
-            CourseTopicDetail(
-                course = course,
-                topic = selectedTopic,
-                track = activeTrack,
-                locked = !store.isUnlocked(course.id, activeTrack, selectedTopic.id),
-                studied = store.isStudied(course.id, selectedTopic.id, activeTrack),
-                onBack = { activeTopicId = ""; status = "" },
-                onSaveStudy = { minutes, note ->
-                    val ok = store.recordStudy(course.id, course.name, activeTrack, selectedTopic, minutes, note)
-                    status = tr(if (ok) "学习记录已保存" else "学习记录保存失败")
-                    if (ok) refresh += 1
-                },
-                onAskTeacher = { question ->
-                    sending = true
-                    status = ""
-                    scope.launch {
-                        val error = try {
-                            withContext(Dispatchers.IO) {
-                                val stems = store.recentQuestionStems(course.id, selectedTopic.id)
-                                core.comm.send(courseTeacherPrompt(course, selectedTopic, question, stems))
+        CourseNav(listOf("overview" to tr("学习总览"), "external" to tr("外部题目"),
+            "settings" to tr("授课教师"), "modules" to tr("课程管理")), section, ::navigate)
+        CourseNav(enabled.map { it.id to it.name }, if (workspace) "" else course.id, ::openCourse)
+        if (workspace) {
+            when (section) {
+                "overview" -> CourseOverview(enabled, store, today, refresh, ::openCourse)
+                "settings" -> TeacherSettings(store)
+                else -> courses.forEach { item ->
+                    val added = item.id in enabledCourses
+                    OitCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(item.name, Modifier.weight(1f), fontWeight = FontWeight.Bold, color = palette.text)
+                            PlainButton(tr(if (added) "移除课程" else "添加课程"), !added || enabled.size > 1) {
+                                if (store.setCourseEnabled(item.id, !added)) {
+                                    activeCourseId = store.activeCourse()
+                                    refresh++
+                                    status = ""
+                                } else status = tr("课程设置保存失败")
                             }
-                        } catch (failure: Exception) {
-                            failure.message ?: tr("消息发送失败")
                         }
-                        sending = false
-                        if (error.isEmpty()) go("comm") else status = error
+                        Dim(item.description, size = 13)
                     }
-                },
-                sending = sending,
-            )
+                }
+            }
+            if (status.isNotEmpty()) Dim(status, color = palette.danger)
+            return@Column
+        }
+        if (course.tracks.size > 1) {
+            Segmented(course.tracks.map { it to trackLabel(course.id, it) }, activeTrack) {
+                navigate(section)
+                activeTrack = it
+                selectedStage = stage
+            }
+        }
+        CourseNav(listOf("today" to tr("今日"), "teacher" to tr("教师对话"),
+            "outline" to tr("大纲"), "archive" to tr("档案")), section, ::navigate)
+
+        if (selectedTopic != null || section == "teacher" || section == "external") {
+            val unit = selectedTopic?.id ?: section
+            drafts.SaveableStateProvider("${course.id}:$activeTrack:$unit") {
+                val locked = selectedTopic != null && unit !in unlocked
+                if (selectedTopic != null) PlainButton(tr("← 返回课程")) { navigate(section) }
+                if (!locked) Classroom(course, activeTrack, selectedTopic, unit, store, turns, { refresh++ }, go)
+                if (selectedTopic != null) {
+                    CourseTopicDetail(
+                        course = course, topic = selectedTopic,
+                        locked = locked, studied = unit in studied,
+                        onSaveStudy = { minutes, note ->
+                            val ok = store.recordStudy(course.id, course.name, activeTrack, selectedTopic, minutes, note)
+                            status = tr(if (ok) "学习记录已保存" else "学习记录保存失败")
+                            if (ok) refresh++
+                            ok
+                        },
+                    )
+                }
+            }
         } else when (section) {
             "outline" -> CourseOutline(
-                course = course,
                 topics = topics,
                 stages = curriculum?.stages.orEmpty(),
-                stage = store.stage(course.id),
+                stage = stage,
                 selectedStage = selectedStage,
-                track = activeTrack,
-                store = store,
+                unlocked = unlocked,
+                studiedIds = studied,
                 onStage = { selectedStage = it },
                 onOpen = { topic ->
                     activeTopicId = topic.id
-                    if (store.isUnlocked(course.id, activeTrack, topic.id)) store.setActiveTopic(course.id, activeTrack, topic.id)
+                    if (topic.id in unlocked) store.setActiveTopic(course.id, activeTrack, topic.id)
                     refresh += 1
                 },
             )
-            "archive" -> CourseArchive(course, allSessions)
+            "archive" -> CourseArchive(course, allSessions, turns)
             else -> CourseToday(
                 course = course,
                 track = activeTrack,
-                stage = store.stage(course.id),
+                stage = stage,
                 topics = topics,
                 sessions = todaySessions,
                 totalMinutes = totalTodayMinutes,
                 reportSubmitted = reportSubmitted,
                 onContinue = {
                     val resumeId = store.activeTopic(course.id, activeTrack)
-                    val resume = topics.firstOrNull { it.id == resumeId && store.isUnlocked(course.id, activeTrack, it.id) }
-                        ?: topics.firstOrNull { store.isUnlocked(course.id, activeTrack, it.id) }
+                    val resume = topics.firstOrNull { it.id == resumeId && it.id in unlocked }
+                        ?: topics.firstOrNull { it.id in unlocked }
                     if (resume != null) {
                         activeTopicId = resume.id
                         store.setActiveTopic(course.id, activeTrack, resume.id)
                     } else section = "outline"
                 },
-                onSendReport = {
+                onSendReport = { scope.launch {
                     if (todaySessions.isNotEmpty() && !sending && !reportSubmitted) {
-                        val summary = dailyReport(course, today, todaySessions)
+                        sending = true
+                        val date = today
+                        val summary = dailyReport(course, date, todaySessions)
                         val reportId = withContext(Dispatchers.IO) {
-                            store.beginReport(course.id, course.name, today, summary)
+                            store.beginReport(course.id, course.name, date, summary)
                         }
                         if (reportId == null) {
+                            sending = false
                             status = tr("日报保存失败")
                         } else {
-                            sending = true
                             val prompt = "请根据这份课程学习日报反馈实际学习情况，指出一项值得保持的做法和一项可执行的下一步。只依据记录，不推断未记录的成绩或完成情况。\n\n$summary"
                             val error = try {
                                 withContext(Dispatchers.IO) { core.comm.setCourseReviewDraft(prompt); core.comm.send("") }
@@ -223,11 +228,11 @@ fun CourseScreen(go: (String) -> Unit) {
                             else {
                                 status = tr("日报已发送")
                                 refresh += 1
-                                go("comm")
+                                if (activeCourseId == course.id && section == "today" && activeTopicId.isEmpty()) go("comm")
                             }
                         }
                     }
-                },
+                } },
                 sending = sending,
             )
         }
@@ -237,13 +242,12 @@ fun CourseScreen(go: (String) -> Unit) {
 
 @Composable
 private fun CourseOutline(
-    course: CourseDefinition,
     topics: List<CourseTopic>,
     stages: List<com.obliphur.oit.core.CourseStage>,
     stage: Int,
     selectedStage: Int,
-    track: String,
-    store: CourseProgressStore,
+    unlocked: Set<String>,
+    studiedIds: Set<String>,
     onStage: (Int) -> Unit,
     onOpen: (CourseTopic) -> Unit,
 ) {
@@ -260,10 +264,14 @@ private fun CourseOutline(
             }
         }
     }
-    val visibleTopics = if (stages.isEmpty()) topics else topics.filter { it.stage == selectedStage }
+    var query by rememberSaveable { mutableStateOf("") }
+    OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth(),
+        label = { Text(tr("搜索单元")) }, singleLine = true)
+    val visibleTopics = if (query.isBlank()) topics.filter { stages.isEmpty() || it.stage == selectedStage }
+        else topics.filter { "${it.id} ${it.title} ${it.outline}".contains(query.trim(), ignoreCase = true) }
     visibleTopics.forEach { topic ->
-        val locked = !store.isUnlocked(course.id, track, topic.id)
-        val studied = store.isStudied(course.id, topic.id, track)
+        val locked = topic.id !in unlocked
+        val studied = topic.id in studiedIds
         OitCard(modifier = Modifier.clickable { onOpen(topic) }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -283,32 +291,27 @@ private fun CourseOutline(
             }
         }
     }
-    if (visibleTopics.isEmpty()) Dim(tr("暂无课程单元"))
+    if (visibleTopics.isEmpty()) Dim(tr(if (query.isBlank()) "暂无课程单元" else "没有匹配的单元"))
 }
 
 @Composable
 private fun CourseTopicDetail(
     course: CourseDefinition,
     topic: CourseTopic,
-    track: String,
     locked: Boolean,
     studied: Boolean,
-    onBack: () -> Unit,
-    onSaveStudy: (Int, String) -> Unit,
-    onAskTeacher: (String) -> Unit,
-    sending: Boolean,
+    onSaveStudy: (Int, String) -> Boolean,
 ) {
     val palette = LocalOit.current
-    var minutes by remember(course.id, topic.id) { mutableStateOf("25") }
-    var note by remember(course.id, topic.id) { mutableStateOf("") }
-    var question by remember(course.id, topic.id) { mutableStateOf("") }
+    var minutes by rememberSaveable { mutableStateOf("25") }
+    var note by rememberSaveable { mutableStateOf("") }
     var inputError by remember(course.id, topic.id) { mutableStateOf("") }
 
-    PlainButton(tr("← 返回课程"), onClick = onBack)
-    OitCard {
-        Text(topic.title, color = palette.text, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-        if (topic.stage != null) Dim(tr("Stage {stage}", "stage" to topic.stage), Modifier.padding(top = 4.dp), size = 12)
-        Dim(topic.outline, Modifier.padding(top = 10.dp))
+    if (locked || topic.teachingFocus.isNotBlank() || topic.prerequisites.isNotEmpty()) OitCard {
+        if (locked) {
+            Text(topic.title, color = palette.text, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+            Dim(topic.outline, Modifier.padding(top = 10.dp))
+        }
         if (topic.teachingFocus.isNotBlank()) {
             Heading(tr("学习重点"))
             Dim(topic.teachingFocus)
@@ -326,24 +329,6 @@ private fun CourseTopicDetail(
                 Text("${index + 1}. $item", color = palette.text, fontSize = 14.sp, modifier = Modifier.padding(top = 7.dp))
             }
         }
-    }
-
-    OitCard {
-        Heading(tr("课堂提问"))
-        Dim(tr("可以请老师讲解本节内容、出题，或检查你的作答。"), size = 13)
-        OutlinedTextField(
-            value = question,
-            onValueChange = { question = it.take(4000) },
-            label = { Text(tr("问题或作答")) },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            minLines = 3,
-            maxLines = 7,
-        )
-        AccentButton(
-            text = tr(if (sending) "正在发送" else "向老师提问"),
-            enabled = !sending && question.isNotBlank(),
-            modifier = Modifier.padding(top = 8.dp),
-        ) { onAskTeacher(question.trim()) }
     }
 
     OitCard {
@@ -373,8 +358,7 @@ private fun CourseTopicDetail(
                 if (amount == null || amount !in 1..720) inputError = tr("请输入 1 到 720 之间的分钟数")
                 else {
                     inputError = ""
-                    onSaveStudy(amount, note.trim())
-                    note = ""
+                    if (onSaveStudy(amount, note.trim())) note = ""
                 }
             }
         }
@@ -391,15 +375,14 @@ private fun CourseToday(
     totalMinutes: Int,
     reportSubmitted: Boolean,
     onContinue: () -> Unit,
-    onSendReport: suspend () -> Unit,
+    onSendReport: () -> Unit,
     sending: Boolean,
 ) {
     val palette = LocalOit.current
-    val scope = rememberCoroutineScope()
     OitCard {
         Heading(tr("今日学习"))
         Text(tr("已记录 {count} 次，共 {minutes} 分钟", "count" to sessions.size, "minutes" to totalMinutes), color = palette.text)
-        Dim(tr("课程阶段：Stage {stage}", "stage" to stage), Modifier.padding(top = 4.dp), size = 13)
+        if (course.tracks.isNotEmpty()) Dim(tr("课程阶段：Stage {stage}", "stage" to stage), Modifier.padding(top = 4.dp), size = 13)
         if (topics.isNotEmpty()) PlainButton(tr("继续上课"), modifier = Modifier.padding(top = 8.dp), onClick = onContinue)
     }
     if (sessions.isEmpty()) {
@@ -415,24 +398,56 @@ private fun CourseToday(
         if (reportSubmitted) {
             OitCard { Dim(tr("今日学习日报已提交"), color = palette.accent) }
         } else {
+            var preview by remember { mutableStateOf(false) }
+            PlainButton(tr("日报预览")) { preview = true }
+            if (preview) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { preview = false },
+                title = { Text(tr("日报预览")) },
+                text = {
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        item { Text(dailyReport(course, sessions.first().optString("date"), sessions)) }
+                    }
+                },
+                confirmButton = {
+                    AccentButton(tr("提交今日学习日报"), !sending) {
+                        preview = false
+                        onSendReport()
+                    }
+                },
+                dismissButton = { PlainButton(tr("取消")) { preview = false } },
+            )
             AccentButton(
                 text = tr(if (sending) "正在提交日报" else "提交今日学习日报"),
                 enabled = !sending,
                 modifier = Modifier.fillMaxWidth(),
-            ) { scope.launch { onSendReport() } }
+            ) { onSendReport() }
         }
     }
 }
 
 @Composable
-private fun CourseArchive(course: CourseDefinition, sessions: List<org.json.JSONObject>) {
+private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, turns: List<JSONObject>) {
     val palette = LocalOit.current
     val totalMinutes = sessions.sumOf { it.optInt("minutes") }
     OitCard {
         Heading(tr("学习档案"))
         Text(tr("共记录 {count} 次学习，累计 {minutes} 分钟", "count" to sessions.size, "minutes" to totalMinutes), color = palette.text)
     }
-    sessions.asReversed().take(60).forEach { session ->
+    var mode by remember { mutableStateOf("notes") }
+    var turnLimit by remember(course.id) { mutableIntStateOf(10) }
+    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录")), mode) { mode = it }
+    if (mode == "practice") {
+        val titles = remember(course.id) { CourseCatalog.curriculum(course.id)?.topics?.associate { it.id to it.title }.orEmpty() }
+        turns.asReversed().take(turnLimit).forEach { row ->
+            val unit = row.optString("unit")
+            LessonTurn(row, titles[unit] ?: tr(if (unit == "external") "外部题目" else "教师对话"))
+        }
+        if (turnLimit < turns.size) PlainButton(tr("加载更多")) { turnLimit += 10 }
+        if (turns.isEmpty()) Dim(tr("暂无课堂记录"))
+        return
+    }
+    var limit by remember(course.id) { mutableIntStateOf(20) }
+    sessions.asReversed().take(limit).forEach { session ->
         OitCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(session.optString("date"), color = palette.dim, fontSize = 12.sp)
@@ -443,6 +458,7 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<org.json.JSON
             if (session.optString("note").isNotBlank()) Dim(session.optString("note"), Modifier.padding(top = 6.dp), size = 13)
         }
     }
+    if (limit < sessions.size) PlainButton(tr("加载更多")) { limit += 20 }
     if (sessions.isEmpty()) OitCard { Dim(tr("学习记录会显示在这里。")) }
 }
 
@@ -455,17 +471,6 @@ private fun trackLabel(courseId: String, track: String): String = when (courseId
     else -> tr("综合学习")
 }
 
-private fun courseTeacherPrompt(
-    course: CourseDefinition, topic: CourseTopic, question: String, stems: List<String>,
-): String = buildString {
-    appendLine("我正在学习「${course.name}」的「${topic.title}」。请围绕本节课程内容回应我的问题，必要时给一道练习并根据我的作答反馈。")
-    if (stems.isNotEmpty()) {
-        appendLine("若要出题，请参考本模块近期题干摘要（由新到旧），变换考查角度，避免重复或只改数字。")
-        stems.forEach { appendLine("- $it") }
-    }
-    append("\n${question.take(4000)}")
-}
-
 private fun dailyReport(course: CourseDefinition, date: String, sessions: List<org.json.JSONObject>): String = buildString {
     appendLine("课程学习日报")
     appendLine("日期：$date")
@@ -475,5 +480,208 @@ private fun dailyReport(course: CourseDefinition, date: String, sessions: List<o
     sessions.forEachIndexed { index, session ->
         appendLine("${index + 1}. ${session.optString("unit_title", session.optString("unit"))} · ${session.optInt("minutes")} 分钟")
         session.optString("note").takeIf { it.isNotBlank() }?.let { appendLine("学习笔记：$it") }
+    }
+}
+
+@Composable
+private fun CourseNav(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { (id, label) ->
+            if (id == selected) AccentButton(label) { onSelect(id) }
+            else PlainButton(label) { onSelect(id) }
+        }
+    }
+}
+
+@Composable
+private fun CourseOverview(courses: List<CourseDefinition>, store: CourseProgressStore, day: String,
+                           refresh: Int, open: (String) -> Unit) {
+    val palette = LocalOit.current
+    val progress = remember(courses, day, refresh) { courses.associateWith { store.sessions(it.id) } }
+    val today = progress.values.flatten().filter { it.optString("date") == day }
+    OitCard(border = palette.accent) {
+        Dim(tr("今日学习"), color = palette.accent)
+        Text(tr("已记录 {count} 次，共 {minutes} 分钟", "count" to today.size,
+            "minutes" to today.sumOf { it.optInt("minutes") }), color = palette.text,
+            fontWeight = FontWeight.Bold, fontSize = 20.sp)
+    }
+    progress.forEach { (course, rows) ->
+        OitCard(Modifier.clickable { open(course.id) }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(course.name, Modifier.weight(1f), color = palette.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                val minutes = rows.filter { it.optString("date") == day }.sumOf { it.optInt("minutes") }
+                Dim(tr("今日 {minutes} 分钟", "minutes" to minutes), color = palette.accent, size = 13)
+            }
+            val total = remember(course.id) { CourseCatalog.curriculum(course.id)?.topics.orEmpty().size }
+            val count = rows.map { it.optString("unit") }.distinct().size
+            val stage = remember(course.id, refresh) { store.stage(course.id) }
+            Dim((if (course.tracks.isEmpty()) "" else "Stage $stage  ·  ") +
+                tr("已学习 {count}/{total} 单元", "count" to count, "total" to total), Modifier.padding(top = 6.dp))
+            Dim(rows.lastOrNull()?.optString("unit_title") ?: course.description, Modifier.padding(top = 6.dp), size = 13)
+        }
+    }
+}
+
+@Composable
+private fun TeacherSettings(store: CourseProgressStore) {
+    val config = remember { OitApp.instance.core.comm.aiConfig() }
+    val settings = remember { store.teacherSettings() }
+    var style by rememberSaveable { mutableStateOf(settings.optString("style")) }
+    var message by remember { mutableStateOf("") }
+    OitCard {
+        Heading(tr("教师风格"))
+        OutlinedTextField(style, { style = it.take(1200); message = "" }, Modifier.fillMaxWidth(),
+            label = { Text(tr("授课偏好")) }, minLines = 3)
+        Heading(tr("模型配置"))
+        val options = listOf("" to tr("默认")) + config.configs().map { it.id to it.name }
+        val roles = listOf("teacher" to tr("授课教师"), "generate" to tr("出题"), "grade" to tr("批改"))
+        var selected by rememberSaveable {
+            mutableStateOf(ArrayList(roles.map { (role, _) ->
+                settings.optString(role).takeIf { id -> options.any { it.first == id } }.orEmpty()
+            }))
+        }
+        roles.forEachIndexed { index, (_, title) ->
+            Dim(title, Modifier.padding(vertical = 8.dp))
+            Segmented(options, selected[index]) { id ->
+                selected = ArrayList(selected).apply { set(index, id) }
+                message = ""
+            }
+        }
+        AccentButton(tr("保存"), modifier = Modifier.padding(top = 12.dp)) {
+            roles.forEachIndexed { index, (role, _) -> settings.put(role, selected[index]) }
+            message = tr(if (store.saveTeacher(settings.put("style", style.trim()))) "已保存" else "课程设置保存失败")
+        }
+        Dim(message)
+    }
+}
+
+@Composable
+private fun LessonTurn(row: JSONObject, title: String) {
+    val palette = LocalOit.current
+    OitCard {
+        Dim(row.optString("date") + "  ·  " + title, size = 12, color = palette.accent)
+        SelectionContainer {
+            Column {
+                Text(row.optString("input"), color = palette.dim, modifier = Modifier.padding(vertical = 8.dp))
+                Text(row.optString("reply"), color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopic?, unit: String,
+                      store: CourseProgressStore, turns: List<JSONObject>, refresh: () -> Unit, go: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val comm = OitApp.instance.core.comm
+    val history = turns.filter { it.optString("track") == track && it.optString("unit") == unit }
+    var input by rememberSaveable { mutableStateOf("") }
+    var difficulty by rememberSaveable { mutableStateOf("基础") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val title = tr(if (unit == "external") "外部题目" else "教师对话")
+    val label = trackLabel(course.id, track)
+    val exercise = history.lastOrNull { it.optString("action") == "generate" }?.optString("reply")
+    fun request(action: String, text: String) {
+        if (busy || text.isBlank()) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    val settings = store.teacherSettings()
+                    val config = comm.aiConfig()
+                    val role = if (action in listOf("grade", "generate")) action else "teacher"
+                    val profile = settings.optString(role).takeIf { id -> config.configs().any { it.id == id } }
+                        ?.let { config.profile(it) } ?: config.profile()
+                    val system = buildString {
+                        appendLine("你是${course.name}的授课教师。方向：$label。请用纯文本，跟随学习者的语言。")
+                        appendLine(settings.optString("style"))
+                        if (topic != null) {
+                            appendLine("${topic.title}：${topic.outline}")
+                            appendLine(topic.teachingFocus)
+                            appendLine(topic.mustMemorize.joinToString("；").take(2000))
+                        }
+                        when (action) {
+                            "generate" -> {
+                                appendLine("出一道$difficulty 难度的完整练习，提供必要材料。只输出题干，不给答案、提示或解析。")
+                                appendLine("以下为近期题干摘要，请更换考点或情境，避免重复或只换数字。")
+                                appendLine(store.recentQuestionStems(course.id, unit).joinToString("\n"))
+                            }
+                            "grade" -> appendLine("根据下列题目批改本次作答，指出得分点、错误原因和订正建议。\n$exercise")
+                            "explain" -> appendLine("结合具体例子讲解本节重点，最后留一个思考问题。")
+                            else -> if (unit == "external") appendLine("分析用户提供的题目，解释思路和易错点。")
+                        }
+                    }
+                    val context = if (action == "ask") history.takeLast(5).flatMap {
+                        listOf("user" to it.optString("input"), "assistant" to it.optString("reply"))
+                    } else emptyList()
+                    val reply = Ai.chatMessages(profile, system, context + ("user" to text),
+                        maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2).trim()
+                    check(reply.isNotEmpty()) { tr("教师未返回内容") }
+                    store.addTurn(course.id, track, unit, action, text, reply)
+                }
+                if (saved) {
+                    if (action == "ask" || action == "grade") input = ""
+                    refresh()
+                } else error = tr("学习记录保存失败")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: tr("消息发送失败")
+            } finally {
+                busy = false
+            }
+        }
+    }
+    if (topic != null) OitCard {
+        Text(topic.title, color = LocalOit.current.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Dim(topic.outline, Modifier.padding(vertical = 8.dp))
+        Segmented(listOf("基础", "提高", "挑战").map { it to tr(it) }, difficulty) { if (!busy) difficulty = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PlainButton(tr("讲解本节"), !busy) { request("explain", tr("讲解本节")) }
+            AccentButton(tr("出题"), !busy && input.isBlank()) { request("generate", tr("出题") + " · " + tr(difficulty)) }
+        }
+    }
+    if (history.size > 1) {
+        PlainButton(tr(if (expanded) "收起对话" else "查看前文")) { expanded = !expanded }
+        if (expanded) history.dropLast(1).forEach { LessonTurn(it, title) }
+    }
+    history.lastOrNull()?.let { LessonTurn(it, title) }
+    OitCard {
+        if (exercise != null && history.last().optString("action") != "generate") {
+            Heading(tr("当前题目"))
+            Dim(exercise)
+        }
+        OutlinedTextField(input, { input = it.take(4000) }, Modifier.fillMaxWidth(), enabled = !busy,
+            label = { Text(if (unit == "external") tr("题目或追问") else tr("问题或作答")) }, minLines = 3, maxLines = 9)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AccentButton(tr(if (busy) "正在发送" else "提问"), !busy && input.isNotBlank()) { request("ask", input.trim()) }
+            if (exercise != null) PlainButton(tr("提交批改"), !busy && input.isNotBlank()) { request("grade", input.trim()) }
+        }
+        if (topic != null) PlainButton(tr("发送到沟通"), !busy && input.isNotBlank()) {
+            val text = input.trim()
+            busy = true
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val stems = store.recentQuestionStems(course.id, unit)
+                        val prompt = buildString {
+                            appendLine("我正在学习「${course.name}」的「${topic.title}」· $label。")
+                            if (stems.isNotEmpty()) appendLine("若要出题，请避免重复以下题干：" + stems.joinToString("\n"))
+                            append(text)
+                        }
+                        comm.send(prompt)
+                    }
+                    if (result.isEmpty()) go("comm") else error = result
+                } catch (failure: Exception) {
+                    error = failure.message ?: tr("消息发送失败")
+                } finally {
+                    busy = false
+                }
+            }
+        }
+        if (error.isNotEmpty()) Dim(error, color = LocalOit.current.danger)
     }
 }
