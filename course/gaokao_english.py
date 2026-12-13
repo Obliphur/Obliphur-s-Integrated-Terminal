@@ -14,7 +14,7 @@ from typing import Any
 
 from .course_ai import call_model_text
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer, extract_index_items, extract_json_object,
+    EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
     format_axis_rubric,
     clean_question_prompt, question_text,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
@@ -439,6 +439,10 @@ class GaokaoEnglishStore(CourseSubjectStore):
         used_model = str(prof.get("model") or prof.get("label") or "ai")
         parsed = _extract_json(raw_text)
         ans_text = exercise_answer(parsed)
+        try:
+            qmeta = question_metadata(parsed)
+        except ValueError as exc:
+            raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
         if not (ans_text and str(parsed.get("stem") or "").strip() and str(parsed.get("solution") or "").strip()):
             raise RuntimeError("模型返回内容无法解析为合法的英语题目 JSON，请重试。")
         ex_data = {
@@ -450,6 +454,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
             "novelty": eff_nov,
             "difficulty_level": difficulty,
             "verified": False,
+            **qmeta,
             "source": "ai",
             "disputed": False,
             "teacher_confirmed": False,

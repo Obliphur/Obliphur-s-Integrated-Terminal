@@ -380,17 +380,24 @@ function renderImmersiveOverlay() {
           ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）')
           : (ex.difficulty != null ? ('（难度 ' + ex.difficulty + '）') : ''))
       : '';
+    const typeLabels = { choice: '选择题', fill_blank: '填空题', open_ended: '解答题' };
+    const typeBadge = ex ? '<span class="badge">' + esc(typeLabels[ex.question_type] || typeLabels.open_ended) + '</span>' : '';
+    const choiceOptions = ex && ex.question_type === 'choice' && Array.isArray(ex.options)
+      ? '<div style="margin-top:8px;display:grid;gap:5px">' + ex.options.map(option =>
+          '<div class="dim"><strong>' + esc(option.label || '') + '.</strong> ' + esc(option.text || '') + '</div>'
+        ).join('') + '</div>'
+      : '';
     bodyHtml = '<div class="immersive-stack">' +
       '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
         '<div class="card-hdr">' +
-          '<div class="card-title">' + esc(m.title) + exMeta + '</div>' +
+          '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + '</div>' +
           '<div class="row">' +
             (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
             (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
           '</div>' +
         '</div>' +
         (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '') +
-        promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' +
+        promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
       '</div>' +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +

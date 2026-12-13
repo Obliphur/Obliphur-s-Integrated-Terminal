@@ -90,7 +90,18 @@ def _check_practice_history(subjects):
     """从磁盘重新加载六科，检查实际发送的出题提示、队列与计分。"""
     import json
     from unittest.mock import patch
-    from course.gaokao_rubric import format_dedup_hint, restore_practice_state, update_module_targets
+    from course.gaokao_rubric import format_dedup_hint, question_metadata, restore_practice_state, update_module_targets
+
+    assert question_metadata({"question_type": "choice", "options": ["x", "y"]}) == {
+        "question_type": "choice", "options": [{"label": "A", "text": "x"}, {"label": "B", "text": "y"}],
+    }
+    assert question_metadata({"question_type": "fill_blank"}) == {"question_type": "fill_blank"}
+    assert question_metadata({}) == {"question_type": "open_ended"}
+    try:
+        question_metadata({"question_type": "choice", "options": ["only one"]})
+        assert False, "选择题至少需要两个选项"
+    except ValueError:
+        pass
 
     legacy = {"exercises": {"M01": {"stem": "旧题", "id": "one"}},
               "recent_stems": {"M01": ["更早的题", "旧题"]},
@@ -110,7 +121,7 @@ def _check_practice_history(subjects):
 
         def generate(_profile, _system, messages, **kwargs):
             prompts.append(messages[-1]["content"])
-            return json.dumps({"stem": f"Q{len(prompts):03d}!", "answer": 0, "solution": "私有解析"})
+            return json.dumps({"stem": f"Q{len(prompts):03d}!", "question_type": "fill_blank", "answer": 0, "solution": "私有解析"})
 
         with tempfile.TemporaryDirectory() as folder, patch.object(module, "call_model_text", generate):
             def reload_store():
@@ -130,6 +141,7 @@ def _check_practice_history(subjects):
                 ex = ask(mid, i >= 30, "  侧重推理  " if i == 30 else "")
                 if i == 30:
                     assert ex["question_prompt"] == "侧重推理"
+                    assert ex["question_type"] == "fill_blank"
                     assert "【本次出题提示词】侧重推理" in prompts[-1]
                 assert ex["expected_answer"] == "0"
             assert "防重复约束" not in prompts[0]
@@ -904,7 +916,7 @@ def main():
                     return '{"entries":[{"id":"K1","kind":"knowledge","name":"核心概念1"},{"id":"T1","kind":"technique","name":"核心技巧1"},{"id":"M1","kind":"memory","name":"必背结论1"}]}'
                 if "items 数组" in _sys:
                     return '[{"kind":"knowledge","title":"要点1","summary":"摘要1","pitfall":"易错1"}]'
-                return '{"stem":"AI生成测试题干（含 $x^2+1$）","answer":"42","solution":"完整解析步骤"}'
+                return '{"stem":"AI生成测试题干（含 $x^2+1$）","question_type":"fill_blank","answer":"42","solution":"完整解析步骤"}'
 
             try:
                 om = OEPMathStore(tmp)
@@ -923,6 +935,7 @@ def main():
                 assert idx["source"] == "ai" and len(idx["entries"]) >= 2
                 ex_math = om.generate_exercise("M09", profile=_mock_prof, difficulty=60, novelty=50)
                 assert ex_math["source"] == "ai" and ex_math["stem"]
+                assert ex_math["question_type"] == "fill_blank"
                 sub_math = om.submit_exercise("M09", answer=ex_math["expected_answer"])
                 assert sub_math["is_correct"] is True
                 assert om.dispute_exercise("M09")["disputed"] is True

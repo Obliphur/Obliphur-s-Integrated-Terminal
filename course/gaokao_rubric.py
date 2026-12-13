@@ -11,10 +11,41 @@ DEFAULT_DIFFICULTY_TARGET = 25
 DEFAULT_NOVELTY_TARGET = 20
 
 
-EXERCISE_JSON_RULE = ("Return exactly one JSON object with stem, answer, and solution. "
+EXERCISE_JSON_RULE = ("Return exactly one JSON object with question_type, stem, answer, and solution. "
+    "Choose question_type as choice, fill_blank, or open_ended to best fit the learning objective. "
+    "For choice, include options as an array of labeled choices such as [{\"label\":\"A\",\"text\":\"...\"}]. "
+    "For fill_blank, mark each blank clearly in stem and provide the answer in order. "
+    "For open_ended, require a reasoned response or derivation. "
     "For visual questions, diagram_spec and diagram_svg are optional. "
     "Do not include markdown fences or text outside the JSON object."
 )
+
+
+def question_metadata(payload: dict) -> dict:
+    """规范化 AI 题型属性，并校验选择题选项。"""
+    if not isinstance(payload, dict):
+        raise ValueError("题目内容必须是 JSON 对象")
+    question_type = str(payload.get("question_type") or "open_ended").strip().lower()
+    if question_type not in {"choice", "fill_blank", "open_ended"}:
+        raise ValueError("question_type 必须是 choice、fill_blank 或 open_ended")
+    result = {"question_type": question_type}
+    if question_type == "choice":
+        options = payload.get("options")
+        if not isinstance(options, list):
+            raise ValueError("选择题必须提供 options 数组")
+        normalized = []
+        for index, option in enumerate(options):
+            if isinstance(option, dict):
+                label = str(option.get("label") or chr(65 + index)).strip()
+                text = str(option.get("text") or "").strip()
+            else:
+                label, text = chr(65 + index), str(option or "").strip()
+            if text:
+                normalized.append({"label": label, "text": text})
+        if len(normalized) < 2:
+            raise ValueError("选择题至少需要两个有效选项")
+        result["options"] = normalized
+    return result
 
 
 def module_targets(state: dict, module_id: str) -> tuple[int, int]:

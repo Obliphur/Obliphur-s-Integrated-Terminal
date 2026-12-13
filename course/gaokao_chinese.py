@@ -17,7 +17,7 @@ from i18n import tr
 
 from .course_ai import call_model_text
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer,
+    EXERCISE_JSON_RULE, exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
@@ -444,6 +444,10 @@ class GaokaoChineseStore(CourseSubjectStore):
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         answer = exercise_answer(obj)
+        try:
+            qmeta = question_metadata(obj)
+        except ValueError as exc:
+            raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
         if not (obj and str(obj.get("stem") or "").strip() and answer):
             raise RuntimeError("模型返回内容无法解析为合法语文题目 JSON，请重试。")
         ex = {
@@ -453,6 +457,7 @@ class GaokaoChineseStore(CourseSubjectStore):
             "novelty": nov,
             "verified": False,
             "source": "ai",
+            **qmeta,
             "stem": str(obj["stem"]).strip(),
             "expected_answer": answer,
             "solution": str(obj.get("solution") or "").strip(),

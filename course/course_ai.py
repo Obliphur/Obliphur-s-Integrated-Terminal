@@ -359,6 +359,8 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
         return exercise
     payload = {
         "stem": str(exercise.get("stem") or ""),
+        "question_type": str(exercise.get("question_type") or "open_ended"),
+        "options": exercise.get("options") or [],
         "question_prompt": str(exercise.get("question_prompt") or ""),
         "answer": str(exercise.get("expected_answer") or exercise.get("answer") or ""),
         "solution": str(exercise.get("solution") or ""),
@@ -366,6 +368,7 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
     system = (
         "你是课程系统的独立验证模型。请核对给定题目的条件、设问、答案和解析是否一致、完整且无事实或计算错误。"
         "你有权直接修正题目中的错误。只输出 JSON 对象，字段为 valid、stem、answer、solution。"
+        "不得改变原题的 question_type 或 options。"
         "若题干有错误，必须在 stem 中给出修正后的完整题干，并同步修正 answer 和 solution。"
         "若没有错误，原样返回三个文本字段。不要添加解释或 Markdown。"
     )
