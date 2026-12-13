@@ -17,6 +17,24 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 class CoreTest {
+    @Test
+    fun focusCheckSkipsOuting() {
+        val core = Core(tmp(), NoHost) { 1000.0 }
+        val now = LocalDateTime.now()
+        val start = now.minusSeconds((Cfg.FOCUS_CHECK_EVERY + Cfg.FOCUS_CHECK_GRACE + 60).toLong())
+        core.timer.adopt(JSONObject().put("state", "running").put("owner", "")
+            .put("start", start.iso()).put("checks", 0).put("ok", 0))
+        assertEquals("", core.behavior.start(3, "", start.plusMinutes(10)))
+        core.timer.check()
+        assertEquals(TState.RUNNING, core.timer.state)
+        assertTrue(core.notices.none { it.tag == "check" })
+        core.behavior.stop({ false }, now)
+        core.timer.check()
+        assertEquals(TState.RUNNING, core.timer.state)
+        assertTrue(core.timer.nextDeadline()!! > 0)
+        assertTrue(core.notices.none { it.tag == "check" })
+    }
+
     /** 提醒只在焦点显示, 焦点转移不确认, 手动确认同步后不重弹。 */
     @Test
     fun focusCheckFollowsFocus() {

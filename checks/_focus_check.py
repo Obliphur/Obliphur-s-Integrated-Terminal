@@ -151,6 +151,7 @@ def test_focus_check_follows_focus():
         a._focus_saved = 0
         a.sync = SimpleNamespace(peers=lambda: ["peer"], is_latest_active=lambda: focused[0])
         a.contract = SimpleNamespace(focus_tag=lambda start: False)
+        a.behavior = SimpleNamespace(current=lambda: None)
         a._end_rewound_focus = lambda: False
         a._offline_secs = lambda start: 0
         a._timer_auto_ok = lambda: True
@@ -203,6 +204,19 @@ def test_focus_check_follows_focus():
         phone._check_focus()
         phone._auto_end_focus.assert_called_once_with(120 + float(config.FOCUS_CHECK_GRACE))
         assert notice.call_count == 2
+
+        outside = make_app([True])
+        outside._check_focus()
+        previous = outside._check_win
+        outside.behavior.current = lambda: object()
+        outside._check_focus()
+        assert not previous.alive() and outside._check_win is None
+        outside._save_timer_state.reset_mock()
+        outside._focus_elapsed = lambda: 60 + float(config.FOCUS_CHECK_GRACE)
+        outside._check_focus()
+        outside._auto_end_focus.assert_not_called()
+        outside._save_timer_state.assert_called_once()
+        assert outside._focus_checks == 0 and notice.call_count == 3
 
 
 test_system_idle()

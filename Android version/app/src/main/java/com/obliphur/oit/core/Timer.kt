@@ -881,7 +881,9 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
 
     /** 第 n 次"还在吗"提醒在开始专注后多少秒: 合约专注每次随机 40 ~ 60 分钟 (Contract.checkMark). */
     private fun checkMark(n: Int, start: LocalDateTime? = startWall): Double =
-        Contract.checkMark(n, start, core.contract.focusTag(start) != 0L, Cfg.FOCUS_CHECK_EVERY)
+        Contract.checkMark(n, start, core.contract.focusTag(start) != 0L, Cfg.FOCUS_CHECK_EVERY) +
+            (if (start == null) 0.0 else core.behavior.awaySpans(ms(start), ms(LocalDateTime.now()), freeOnly = false)
+                .sumOf { (begin, end) -> end - begin } / 1000.0)
 
     private fun checkFocus() {
         if (state != TState.RUNNING) {
@@ -895,8 +897,9 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
             offlineEndFocus(elapsed); return
         }
         val focused = core.isLatestActive()
-        if (!focused) closeCheck()              // 焦点转移只撤窗, 不算用户确认, 不改提醒期限
-        if (focusPaused) {
+        val outing = core.behavior.current() != null
+        if (!focused || outing) closeCheck()
+        if (focusPaused || outing) {
             if (mono() - focusSaved >= Cfg.FOCUS_ALIVE_EVERY) saveState()
             return
         }
@@ -1015,7 +1018,7 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
     fun nextDeadline(): Double? = when (state) {
         TState.ON_BREAK -> countdown
         TState.RUNNING -> {
-            if (focusPaused) elapsed / (rewindFactor - 1.0) else {
+            if (focusPaused) elapsed / (rewindFactor - 1.0) else if (core.behavior.current() != null) null else {
                 val mark = checkMark(focusChecks + 1)
                 val el = elapsed
                 if (el < mark) mark - el else maxOf(0.0, mark + Cfg.FOCUS_CHECK_GRACE - el)

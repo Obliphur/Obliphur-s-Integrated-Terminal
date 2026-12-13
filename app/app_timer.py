@@ -739,6 +739,9 @@ class TimerMixin:
             self._close_focus_pause()
             self._offline_end_focus(self._focus_elapsed())
             return
+        outing = self.behavior.current() is not None
+        if outing:
+            self._close_check_win()
         if self._check_win is not None and not self._check_win.alive():
             self._check_win = None             # 被手动关掉了 = 人还在
             self._mine()
@@ -748,8 +751,7 @@ class TimerMixin:
         focused = self.sync.is_latest_active()
         if not focused:
             self._close_check_win()            # 焦点转移只撤窗, 不算用户确认, 不改提醒期限
-        if self._pause_mono is not None:
-            # 暂停中: 不弹"还在吗", 专注时间按倍率倒退着走 (MECHANICS 6.9)
+        if outing or self._pause_mono is not None:
             every = float(config.FOCUS_ALIVE_EVERY if self.sync.peers() else config.FOCUS_SAVE_EVERY)
             if time.monotonic() - self._focus_saved >= every:
                 self._save_timer_state()
@@ -783,8 +785,10 @@ class TimerMixin:
     def _check_mark(self, n: int, start: datetime = None) -> float:
         """第 n 次"还在吗"提醒在开始专注后多少秒: 合约专注每次随机 40 ~ 60 分钟 (contract.check_mark)."""
         start = start or self.start_wall
-        return contract_mod.check_mark(n, start, bool(self.contract.focus_tag(start)),
-                                       float(config.FOCUS_CHECK_EVERY))
+        spans = self.behavior.away_spans(start, datetime.now(), free_only=False)
+        delay = sum((end - begin).total_seconds() for begin, end in spans)
+        return delay + contract_mod.check_mark(n, start, bool(self.contract.focus_tag(start)),
+                                               float(config.FOCUS_CHECK_EVERY))
 
     def _end_from_check(self):
         if self.state == RUNNING:
