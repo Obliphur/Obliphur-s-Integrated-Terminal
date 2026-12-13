@@ -204,12 +204,12 @@ def main():
         assert "[#E2]" in c1.cfg["mem_live"] and "[#E1]" not in c1.cfg["mem_live"]
         assert c1._dream_due() is False, "同一天已完成 Dreaming 后不得重复触发"
 
-        # 5b. 验证次日热记忆替换冷 mem_auto、生活线预排与主动开口池消费
+        # 5b. 验证次日热记忆与完整 mem_auto 同时注入、生活线预排与主动开口池消费
         from comm.comm_memory import dream_life_plan_line, pop_dream_proactive
         mb_dream = c1.memory_block()
         assert "【今日热记忆】" in mb_dream and "【昨日收尾摘要】" in mb_dream
         assert "【今日复习预热】" in mb_dream and "【今日专注防线】" in mb_dream
-        assert "喜欢喝燕麦拿铁" not in mb_dream, "有今日热记忆时应省去整段冷 mem_auto 注入"
+        assert "喜欢喝燕麦拿铁" in mb_dream, "有今日热记忆时仍应注入完整 mem_auto"
         lp_line = dream_life_plan_line(c1.cfg.get("dream_notes"), "2026-11-28", 9)
         assert "整理书房书架" in lp_line, lp_line
         pro_1 = pop_dream_proactive(c1.cfg.get("dream_notes"), "2026-11-28", 9)

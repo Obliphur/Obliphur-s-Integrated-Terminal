@@ -159,18 +159,14 @@ class FlowMixin:
         self._request(kind, (body, api))
 
     def memory_block_of(self, st: dict, include_live=True, pid: str = "") -> str:
-        """长期记忆: 模型整理的摘要 (可能不精确), 附在 system 里。若有昨日/今日 Dreaming 产出的今日热记忆卡片，优先注入紧凑热卡片并提示冷记忆可按需检索。"""
+        """长期记忆: 模型整理的摘要 (可能不精确), 附在 system 里，并始终展示完整记忆。"""
         from comm.comm_memory import archive_summary_line, format_dream_brief_block
         st = st or {}
         today = self.now().date().isoformat()
         dream_notes = st.get("dream_notes") if isinstance(st.get("dream_notes"), dict) else {}
         dream_block = format_dream_brief_block(dream_notes, today) if include_live else ""
         raw_auto = str(st.get("mem_auto") or "").strip()[:MEM_MAX]
-        # 有今日热记忆卡片时，省去整段冷 mem_auto 注入（仅保留极简提示），显著节省每轮 input token
-        if dream_block and str(dream_notes.get("today_brief") or "").strip():
-            auto = ""
-        else:
-            auto = raw_auto
+        auto = raw_auto
         live = str(st.get("mem_live") or "").strip()[:MEM_MAX] if include_live else ""
         rel = love_line(st)                                  # 亲密关系由 OIT 记录, 总是写在最前面 (不管模型有没有整理过)
         from comm.comm_persona import sleep_delay_line
