@@ -1,0 +1,299 @@
+# -*- coding: utf-8 -*-
+"""课程 AI 模型配置、授课教师对话、思维触发点、外部题目、相机拍题与档案导出处理器。"""
+
+from __future__ import annotations
+
+import base64
+import re
+import threading
+import uuid
+
+
+class _AIHandlersMixin:
+    """AI 教师、上下文、外部题目、摄像头与导出动作。"""
+
+    def _handle_ai_action(self, atype: str, body: dict) -> dict | None:
+        if atype == "ai_save_profile":
+            try:
+                cfg = self.ai_store.save_profile(
+                    label=str(body.get("label") or ""),
+                    protocol=str(body.get("protocol") or "openai"),
+                    base_url=str(body.get("base_url") or ""),
+                    model=str(body.get("model") or ""),
+                    api_key=str(body.get("api_key") or ""),
+                    profile_id=body.get("profile_id"),
+                )
+                return {"ok": True, "ai_models": cfg}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_delete_profile":
+            try:
+                cfg = self.ai_store.delete_profile(str(body.get("profile_id") or ""))
+                return {"ok": True, "ai_models": cfg}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_assign_role":
+            role = str(body.get("role") or "")
+            pid = str(body.get("profile_id") or "").strip() or None
+            if role not in ("teacher", "generator", "verifier", "evaluator", "compressor"):
+                return {"ok": False, "error": f"未知角色：{role}"}
+            with self.ai_store._lock:
+                self.ai_store._state["models"]["roles"][role] = pid
+                self.ai_store._save()
+            return {"ok": True, "ai_models": self._oit_public_model_config()}
+
+        if atype == "open_oit_ai_settings":
+            if callable(self.show_page):
+                try:
+                    self.show_page("settings")
+                except Exception:
+                    pass
+            return {"ok": True}
+
+        if atype == "ai_discover_models":
+            try:
+                models = self.ai_store.discover_models(
+                    base_url=str(body.get("base_url") or ""),
+                    protocol=str(body.get("protocol") or "openai"),
+                    api_key=str(body.get("api_key") or ""),
+                    profile_id=str(body.get("profile_id") or ""),
+                )
+                return {"ok": True, "models": models}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_save_teacher_style":
+            preset_val = body.get("preset")
+            req_course = str(body.get("course") or "").strip() or None
+            st = self.ai_store.save_teacher_style(
+                str(body.get("custom") or ""),
+                course=req_course,
+                preset=str(preset_val).strip() if preset_val is not None else None,
+            )
+            return {"ok": True, "teacher_style": st}
+
+        if atype == "ai_save_context_settings":
+            try:
+                ctx = self.ai_store.save_context_settings(
+                    auto_compress=bool(body.get("auto_compress", True)),
+                    compress_ratio_pct=body.get("compress_ratio_pct"),
+                    estimated_token_threshold=body.get("estimated_token_threshold"),
+                )
+                return {"ok": True, "ai_context": ctx}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_edit_live_memory":
+            try:
+                mems = self.ai_store.upsert_live_memory(
+                    body=str(body.get("body") or ""),
+                    memory_id=body.get("memory_id"),
+                    active=bool(body.get("active", True)),
+                )
+                active_cid = str(body.get("course") or self.store.snapshot().get("active_course") or "").strip() or None
+                return {"ok": True, "live_memories": mems, "ai_context": self.ai_store.context_snapshot(course=active_cid)}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_compress_context":
+            try:
+                course = str(body.get("course") or self.store.snapshot().get("active_course") or "").strip() or None
+                res = self.ai_store.compress_context(course=course, fallback_profile=self._ai_profile("compressor"))
+                return {"ok": True, **res}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ai_teacher_ask":
+            course = str(body.get("course") or self.store.snapshot().get("active_course") or "music")
+            desc = self.registry.get(course)
+            course_label = desc.name if desc else course
+            prompt = str(body.get("prompt") or "").strip()
+            image_data = str(body.get("image") or "").strip()
+            unit = str(body.get("unit") or "")
+            unit_info = str(body.get("unit_info") or "")
+            exercise_id = str(body.get("exercise_id") or "")
+            req_id = str(body.get("request_id") or uuid.uuid4().hex)
+            if not prompt and not image_data:
+                return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
+            fallback = self._ai_profile("teacher")
+            job_id = f"tjob_{uuid.uuid4().hex[:10]}"
+            with self._teacher_jobs_lock:
+                self._teacher_jobs[job_id] = {"status": "running"}
+                self._prune_jobs(self._teacher_jobs)
+
+            learner_summary = self._build_learner_summary(course)
+
+            def _run_teacher():
+                try:
+                    res = self.ai_store.ask_teacher(
+                        course=course,
+                        course_label=course_label,
+                        prompt=prompt,
+                        unit=unit,
+                        unit_info=unit_info,
+                        learner_summary=learner_summary,
+                        request_id=req_id,
+                        image_data=image_data,
+                        fallback_profile=fallback,
+                    )
+                    reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")
+                    teacher_confirmed = bool(
+                        exercise_id and body.get("practice_mode", True)
+                        and re.search(r"\[NEXT_READY\]\s*$", reply_text, re.IGNORECASE)
+                        and self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
+                    )
+                    payload = {"status": "done", **res, "teacher_confirmed": teacher_confirmed}
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = payload
+                        self._prune_jobs(self._teacher_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, **payload})
+                        if teacher_confirmed:
+                            srv.notify("update", {})
+                except Exception as exc:
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "error", "error": str(exc)}
+                        self._prune_jobs(self._teacher_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "error", "error": str(exc)})
+
+            threading.Thread(target=_run_teacher, daemon=True, name="OIT-course-teacher").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "ai_teacher_job_status":
+            jid = str(body.get("job_id") or "")
+            with self._teacher_jobs_lock:
+                job = self._teacher_jobs.get(jid)
+            if not job:
+                return {"ok": False, "error": "job_not_found"}
+            return {"ok": True, **job}
+
+        if atype == "add_trigger":
+            try:
+                item = self.store.add_trigger(
+                    course=str(body.get("course") or self.store.snapshot().get("active_course") or "music"),
+                    cue=str(body.get("cue") or ""),
+                    strategy=str(body.get("strategy") or ""),
+                    unit=str(body.get("unit") or ""),
+                )
+                return {"ok": True, "trigger": item, "triggers": self.store.list_triggers()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "remove_trigger":
+            ok = self.store.remove_trigger(str(body.get("id") or ""))
+            return {"ok": ok, "triggers": self.store.list_triggers()}
+
+        if atype == "ai_search_exchanges":
+            hits = self.ai_store.search_exchanges(
+                query=str(body.get("query") or ""),
+                course=str(body.get("course") or ""),
+                limit=int(body.get("limit") or 20),
+            )
+            return {"ok": True, "hits": hits}
+
+        if atype == "ext_add_problem":
+            try:
+                prob = self.ai_store.add_external_problem(
+                    title=str(body.get("title") or ""),
+                    content=str(body.get("content") or ""),
+                    image=str(body.get("image") or ""),
+                    course=str(body.get("course") or "external"),
+                )
+                return {"ok": True, "problem": prob, "external_problems": self.ai_store.list_external_problems()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "ext_get_problem":
+            prob = self.ai_store.get_external_problem(str(body.get("id") or ""))
+            if not prob:
+                return {"ok": False, "error": "找不到该外部题目。"}
+            return {"ok": True, "problem": prob}
+
+        if atype == "ext_remove_problem":
+            ok = self.ai_store.remove_external_problem(str(body.get("id") or ""))
+            return {"ok": ok, "external_problems": self.ai_store.list_external_problems()}
+
+        if atype == "ext_ask_problem":
+            pid = str(body.get("id") or "")
+            prompt = str(body.get("prompt") or "").strip()
+            if not pid or not prompt:
+                return {"ok": False, "error": "请选择题目并输入提问内容。"}
+            fallback = self._ai_profile("teacher")
+            job_id = f"ejob_{uuid.uuid4().hex[:10]}"
+            with self._teacher_jobs_lock:
+                self._teacher_jobs[job_id] = {"status": "running"}
+                self._prune_jobs(self._teacher_jobs)
+
+            def _run_ext():
+                try:
+                    prob = self.ai_store.ask_external_problem(problem_id=pid, prompt=prompt, fallback_profile=fallback)
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "done", "problem": prob}
+                        self._prune_jobs(self._teacher_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "done", "problem": prob})
+                except Exception as exc:
+                    with self._teacher_jobs_lock:
+                        self._teacher_jobs[job_id] = {"status": "error", "error": str(exc)}
+                        self._prune_jobs(self._teacher_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("teacher_job", {"job_id": job_id, "status": "error", "error": str(exc)})
+
+            threading.Thread(target=_run_ext, daemon=True, name="OIT-ext-ask").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
+
+        if atype == "camera_devices":
+            devs = []
+            try:
+                from recorder import camera_devices
+                for d in (camera_devices() or []):
+                    devs.append({"id": f"pc|{d.get('id') or ''}", "name": f"本机 · {d.get('name') or '摄像头'}"})
+            except Exception:
+                pass
+            if self.sync is not None:
+                try:
+                    plat = self.sync.peers()
+                    for s in self.sync.device_states():
+                        if not s.get("online"):
+                            continue
+                        p = plat.get(s["id"]) or {}
+                        if str(p.get("platform", "")).lower().startswith("android"):
+                            pname = str(s.get("name") or p.get("name") or "手机")
+                            devs.append({"id": f"phone|{s['id']}", "name": f"手机相机 · {pname}"})
+                except Exception:
+                    pass
+            return {"ok": True, "devices": devs}
+
+        if atype == "camera_capture":
+            try:
+                cam = str(body.get("camera") or "").strip()
+                if cam.startswith("phone|"):
+                    if self.sync is None:
+                        return {"ok": False, "error": "设备同步未就绪，无法调用手机相机。"}
+                    pid = cam[6:]
+                    raw = self.sync.request_phone_photo(pid)
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
+                    return {"ok": True, "image": f"data:{mime};base64,{b64}"}
+                from camera_capture import capture
+                local_cam = cam[3:] if cam.startswith("pc|") else cam
+                raw = capture(camera=local_cam)
+                if not raw:
+                    return {"ok": False, "error": "没有找到可用的摄像头或拍照失败。"}
+                b64 = base64.b64encode(raw).decode("ascii")
+                return {"ok": True, "image": f"data:image/png;base64,{b64}"}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "export_course_archive":
+            data = self.ai_store.export_archive_data(self.store)
+            return {"ok": True, "archive": data}
+
+        return None

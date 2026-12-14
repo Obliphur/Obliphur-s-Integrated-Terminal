@@ -7,30 +7,98 @@ import copy
 import json
 import os
 import threading
+import time
 from typing import Any
 
 
-def read_json(path: str) -> dict[str, Any] | None:
-    """安全读取 JSON 字典文件；文件不存在或解析失败时返回 None。"""
+def _is_valid_json_dict(raw: bytes) -> bool:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        return isinstance(data, dict)
+    except Exception:
+        return False
+
+
+def _load_one_json(path: str) -> tuple[dict[str, Any] | None, bool]:
+    """读取单个 JSON 文件，返回 (dict_or_none, corrupted_flag)。"""
     if not path or not os.path.isfile(path):
-        return None
+        return None, False
+    try:
+        import securefile
+
+        if securefile.managed(path):
+            with securefile.open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return (data, False) if isinstance(data, dict) else (None, True)
+    except (ValueError, UnicodeDecodeError):
+        return None, True
+    except Exception:
+        pass
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else None
+        return (data, False) if isinstance(data, dict) else (None, True)
+    except (ValueError, UnicodeDecodeError):
+        return None, True
     except Exception:
+        return None, False
+
+
+def read_json(path: str) -> dict[str, Any] | None:
+    """安全读取 JSON 字典文件：若主文件因断电/异常损坏，隔离坏文件并自动从 .bak 恢复。"""
+    if not path:
         return None
+    data, corrupt = _load_one_json(path)
+    if data is not None:
+        return data
+    if corrupt and os.path.isfile(path):
+        try:
+            os.replace(path, f"{path}.corrupt.{int(time.time())}")
+        except OSError:
+            pass
+    bak = path + ".bak"
+    bak_data, _ = _load_one_json(bak)
+    return bak_data
 
 
 def atomic_write_json(path: str, payload: Any) -> None:
-    """原子写入 JSON 文件（同目录临时文件 + os.replace）。"""
+    """持久化写入 JSON：发布版走 securefile 加密信封，开发版走 continuity.durable_write（fsync + .bak + WRITE_THROUGH）。"""
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    try:
+        import securefile
+
+        if securefile.managed(path):
+            with securefile.open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            return
+    except Exception:
+        pass
+    try:
+        import continuity
+
+        continuity.durable_write(path, text.encode("utf-8"), bak=_is_valid_json_dict)
+        return
+    except Exception:
+        pass
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 class CourseSubjectStore:

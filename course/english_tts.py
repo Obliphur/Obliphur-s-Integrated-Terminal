@@ -19,12 +19,37 @@ import tempstore
 
 _TTS_LOCK = threading.Lock()
 _SAPI_RETRY_AT = 0.0
+_MAX_TTS_CHARS = 1000
+_MAX_CACHE_FILES = 120
+
+
+def _cache_dir() -> str:
+    # 放在 tempstore 的 misc/eng_tts（归属标准 SUBDIRS，享 24h 清理策略）
+    return tempstore.path("misc", "eng_tts")
+
+
+def _prune_cache(directory: str) -> None:
+    try:
+        entries = [
+            os.path.join(directory, fn)
+            for fn in os.listdir(directory)
+            if fn.endswith(".wav")
+        ]
+        if len(entries) <= _MAX_CACHE_FILES:
+            return
+        entries.sort(key=lambda p: os.path.getmtime(p))
+        for old in entries[:-_MAX_CACHE_FILES]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def _cache_path(text: str, lang: str, rate: float) -> str:
     key = hashlib.sha256(f"{lang}|{rate:.2f}|{text}".encode("utf-8")).hexdigest()[:24]
-    # tempstore.path 会创建目录，不能把 WAV 文件名交给它；避开旧版同名目录。
-    return os.path.join(tempstore.path("eng_tts"), f"speech_{key}.wav")
+    return os.path.join(_cache_dir(), f"speech_{key}.wav")
 
 
 def _has_audio(path: str) -> bool:
@@ -158,6 +183,8 @@ def _offline_wav(text: str, rate: float) -> bytes:
     lines = textwrap.wrap(text, width=240, break_on_hyphens=False)
     exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "third_party", "speech", "english.exe")
+    if not os.path.isfile(exe):
+        raise RuntimeError("系统语音不可用且本地离线语音组件缺失，请检查 Windows 英语语音包设置。")
     speed = max(60, min(160, round(100 * rate)))
     result = subprocess.run(
         [exe, str(speed)], input="\n".join(lines).encode("ascii"),
@@ -176,7 +203,7 @@ def _offline_wav(text: str, rate: float) -> bytes:
 def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) -> bytes:
     """优先系统人声。系统语音暂不可用时单独缓存备用音色，稍后自动重试。"""
     global _SAPI_RETRY_AT
-    clean = " ".join(str(text or "").split())
+    clean = " ".join(str(text or "").split())[:_MAX_TTS_CHARS]
     if not clean:
         raise ValueError("empty text")
     if sys.platform != "win32":
@@ -191,7 +218,8 @@ def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) ->
         try:
             data = None
             if time.monotonic() >= _SAPI_RETRY_AT:
-                for synth in (_synth_via_powershell, _synth_via_com):
+                # 优先进程内 COM（避免每次缓存未命中都冷启动 PowerShell），不可用时再回退 PowerShell
+                for synth in (_synth_via_com, _synth_via_powershell):
                     if synth(clean, lang, rate, tmp):
                         with open(tmp, "rb") as fh:
                             data = fh.read()
@@ -208,6 +236,7 @@ def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) ->
                     fh.write(data)
             try:
                 os.replace(tmp, path)
+                _prune_cache(os.path.dirname(path))
             except OSError:
                 pass  # 缓存被占用仍可播放已合成的音频。
             return data

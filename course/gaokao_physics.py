@@ -25,7 +25,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
-from .storage import CourseSubjectStore
+from .gaokao_base import GaokaoSingleSubjectStore
 
 
 # 依据《普通高中物理课程标准（2017年版2020年修订）》必修1-3 + 选择性必修1-3 + 高考教研高频实验与模型体系
@@ -230,207 +230,6 @@ def _extract_json(text: str) -> dict | None:
     return extract_json_object(text)
 
 
-def _local_physics_index(module_id: str) -> list[dict[str, Any]]:
-    mod = PHYSICS_MODULE_MAP.get(module_id) or GAOKAO_PHYSICS_MODULES[0]
-    topics = [t.strip() for t in re.split(r"[、，,与及和/]", mod["scope"]) if t.strip()]
-    entries: list[dict[str, Any]] = []
-    for idx, topic in enumerate(topics[:4], 1):
-        entries.append({
-            "id": f"{module_id}-K-{idx:02d}",
-            "module_id": module_id,
-            "kind": "knowledge",
-            "name": f"{topic}基本概念、公式与适用条件",
-            "prerequisites": [],
-        })
-    for idx, topic in enumerate(topics[:3], 1):
-        entries.append({
-            "id": f"{module_id}-T-{idx:02d}",
-            "module_id": module_id,
-            "kind": "technique",
-            "name": f"{topic}模型识别与临界分析方法",
-            "prerequisites": [f"{module_id}-K-{min(idx, len(topics[:4])):02d}"],
-        })
-    for idx, memo in enumerate(mod.get("must_memorize") or [], 1):
-        entries.append({
-            "id": f"{module_id}-M-{idx:02d}",
-            "module_id": module_id,
-            "kind": "memory",
-            "name": memo,
-            "prerequisites": [],
-        })
-    return entries
-
-
-def _sanitize_svg(svg: str) -> str:
-    s = str(svg or "").strip()
-    if not s or "<svg" not in s.lower():
-        return ""
-    s = re.sub(r"<script[\s\S]*?</script>", "", s, flags=re.I)
-    s = re.sub(r"<foreignObject[\s\S]*?</foreignObject>", "", s, flags=re.I)
-    s = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
-    s = re.sub(r"javascript:", "", s, flags=re.I)
-    return s
-
-
-def _phys_svg_braking(v0: int, a: int, t_stop: int, t_ask: int) -> str:
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 190" style="width:100%;max-width:460px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
-        '<defs><marker id="pArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1f302b"/></marker></defs>'
-        f'<text x="230" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">汽车刹车 v–t 示意图（v₀={v0} m/s，a={a} m/s²）</text>'
-        '<line x1="56" y1="154" x2="418" y2="154" stroke="#1f302b" stroke-width="1.5" marker-end="url(#pArr)"/>'
-        '<line x1="56" y1="154" x2="56" y2="34" stroke="#1f302b" stroke-width="1.5" marker-end="url(#pArr)"/>'
-        '<text x="424" y="158" font-size="11.5" fill="#1f302b">t/s</text>'
-        '<text x="50" y="42" text-anchor="end" font-size="11.5" fill="#1f302b">v</text>'
-        '<polygon points="56,56 260,154 56,154" fill="#dcebdd" opacity="0.65"/>'
-        '<line x1="56" y1="56" x2="260" y2="154" stroke="#243d33" stroke-width="2.4"/>'
-        '<line x1="260" y1="154" x2="355" y2="154" stroke="#882d21" stroke-width="2.4" stroke-dasharray="5 3"/>'
-        f'<text x="50" y="60" text-anchor="end" font-size="11" fill="#1f302b">{v0}</text>'
-        f'<text x="260" y="170" text-anchor="middle" font-size="11" fill="#243d33">t_停={t_stop}s</text>'
-        f'<text x="355" y="170" text-anchor="middle" font-size="11" fill="#882d21">t={t_ask}s</text>'
-        '<text x="135" y="128" font-size="11" fill="#243d33">阴影面积 = 实际位移 x</text>'
-        '</svg>'
-    )
-
-
-def _phys_svg_collision(m1: int, v1: int, m2: int) -> str:
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 155" style="width:100%;max-width:480px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
-        '<defs><marker id="cArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/></marker></defs>'
-        '<text x="240" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">光滑水平面一维完全非弹性碰撞示意图</text>'
-        '<line x1="30" y1="120" x2="450" y2="120" stroke="#1f302b" stroke-width="1.8"/>'
-        '<rect x="78" y="76" width="64" height="44" rx="4" fill="#dcebdd" stroke="#243d33" stroke-width="1.6"/>'
-        f'<text x="110" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">m₁={m1}kg</text>'
-        '<line x1="146" y1="98" x2="212" y2="98" stroke="#243d33" stroke-width="2" marker-end="url(#cArr)"/>'
-        f'<text x="179" y="90" text-anchor="middle" font-size="11.5" fill="#243d33">v₁={v1} m/s</text>'
-        '<rect x="290" y="76" width="64" height="44" rx="4" fill="#eff2e9" stroke="#365344" stroke-width="1.6"/>'
-        f'<text x="322" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">m₂={m2}kg</text>'
-        '<text x="322" y="66" text-anchor="middle" font-size="11" fill="#526459">静止 (v₂=0)</text>'
-        '<text x="240" y="142" text-anchor="middle" font-size="11" fill="#526459">光滑水平面（动量守恒，碰后共速）</text>'
-        '</svg>'
-    )
-
-
-def _phys_svg_circuit(E: int, r: int) -> str:
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 175" style="width:100%;max-width:420px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
-        '<text x="210" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">闭合电路最大输出功率示意图</text>'
-        '<rect x="95" y="46" width="230" height="96" fill="none" stroke="#1f302b" stroke-width="1.6"/>'
-        '<!-- 电源 -->'
-        '<rect x="86" y="76" width="18" height="36" fill="#fffef9"/>'
-        '<line x1="80" y1="86" x2="110" y2="86" stroke="#243d33" stroke-width="2.2"/>'
-        '<line x1="87" y1="100" x2="103" y2="100" stroke="#243d33" stroke-width="3.2"/>'
-        f'<text x="48" y="96" font-size="11.5" font-weight="700" fill="#243d33">E={E}V</text>'
-        f'<text x="48" y="112" font-size="11" fill="#526459">r={r}Ω</text>'
-        '<!-- 可变电阻 R -->'
-        '<rect x="295" y="74" width="60" height="36" fill="#fffef9"/>'
-        '<rect x="309" y="72" width="32" height="44" rx="2" fill="#eff2e9" stroke="#243d33" stroke-width="1.6"/>'
-        '<line x1="298" y1="112" x2="352" y2="74" stroke="#882d21" stroke-width="1.6"/>'
-        '<text x="360" y="98" font-size="12" font-weight="700" fill="#882d21">R (可变)</text>'
-        '<text x="210" y="160" text-anchor="middle" font-size="11" fill="#526459">外电阻 R 连续可调，求电源最大输出功率 P_m</text>'
-        '</svg>'
-    )
-
-
-def _phys_svg_projectile(h: int, v0: int) -> str:
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 185" style="width:100%;max-width:460px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">'
-        '<defs><marker id="jArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/></marker></defs>'
-        '<text x="230" y="20" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f302b">平抛运动轨迹示意图（g = 10 m/s²）</text>'
-        '<rect x="36" y="64" width="64" height="90" fill="#eff2e9" stroke="#365344" stroke-width="1.4"/>'
-        '<line x1="36" y1="154" x2="425" y2="154" stroke="#1f302b" stroke-width="1.8"/>'
-        '<circle cx="100" cy="58" r="6" fill="#243d33"/>'
-        '<line x1="106" y1="58" x2="174" y2="58" stroke="#243d33" stroke-width="2" marker-end="url(#jArr)"/>'
-        f'<text x="142" y="50" text-anchor="middle" font-size="11.5" font-weight="700" fill="#243d33">v₀={v0} m/s</text>'
-        '<path d="M 100 58 Q 250 62, 348 154" fill="none" stroke="#882d21" stroke-width="2.2" stroke-dasharray="5 3"/>'
-        '<circle cx="348" cy="154" r="4" fill="#882d21"/>'
-        f'<text x="68" y="112" text-anchor="middle" font-size="11.5" fill="#1f302b">h={h}m</text>'
-        '<line x1="100" y1="168" x2="348" y2="168" stroke="#526459" stroke-dasharray="3 2"/>'
-        '<text x="224" y="180" text-anchor="middle" font-size="11.5" fill="#882d21">水平射程 x = ?</text>'
-        '</svg>'
-    )
-
-
-def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty: int) -> dict[str, Any]:
-    """确定性可验算的高考物理经典模型数值题（g 取 10 m/s²，附动态 SVG 模型图）。"""
-    rng = random.Random()
-    diagram_svg = ""
-    if module_id in ("P01", "P03"):
-        # 刹车陷阱题：刻意让给定时间大于停止时间
-        a = rng.choice([2, 4, 5])
-        t_stop = rng.choice([3, 4, 5])
-        v0 = a * t_stop
-        t_ask = t_stop + rng.choice([1, 2, 3])
-        ans = v0 * t_stop // 2
-        diagram_svg = _phys_svg_braking(v0, a, t_stop, t_ask)
-        stem = f"一辆汽车以初速度 v0 = {v0} m/s 沿平直公路行驶，突然刹车做匀减速直线运动，加速度大小为 a = {a} m/s²。求刹车后 t = {t_ask} s 内汽车的位移大小（单位：m，只填数字）。"
-        solution = (
-            f"1. 先判刹车停止时间：t_停 = v0 / a = {v0} / {a} = {t_stop} s。\n"
-            f"2. 因为 {t_ask} s > {t_stop} s，汽车在 {t_stop} s 时已停下，后续静止。\n"
-            f"3. 实际位移 x = v0² / (2a) = {v0}² / (2×{a}) = {ans} m。"
-        )
-    elif module_id in ("P06", "P07"):
-        # 一维完全非弹性碰撞动能损失
-        m1 = rng.choice([2, 4])
-        m2 = rng.choice([2, 4])
-        v1 = rng.choice([6, 8, 12])
-        # 确保结果是整数
-        while (m1 * m2 * v1 * v1) % (2 * (m1 + m2)) != 0:
-            v1 += 2
-        loss = (m1 * m2 * v1 * v1) // (2 * (m1 + m2))
-        diagram_svg = _phys_svg_collision(m1, v1, m2)
-        stem = f"光滑水平面上，质量 m1 = {m1} kg 的物块以 v1 = {v1} m/s 撞向静止的质量 m2 = {m2} kg 的物块，碰后粘在一起共同运动。求碰撞过程中系统损失的机械能（单位：J，只填数字）。"
-        solution = (
-            f"1. 动量守恒：m1v1 = (m1+m2)v_共。\n"
-            f"2. 运用完全非弹性碰撞二级结论：ΔEk = ½ · (m1m2/(m1+m2)) · v1² = ½ × ({m1}×{m2}/{m1+m2}) × {v1}² = {loss} J。"
-        )
-        ans = loss
-    elif module_id in ("P09", "P10", "P11", "P12"):
-        # 电源最大输出功率
-        r = rng.choice([1, 2, 3, 4])
-        k = rng.choice([2, 3, 4])
-        E = 2 * r * k
-        ans = (E * E) // (4 * r)
-        diagram_svg = _phys_svg_circuit(E, r)
-        stem = f"一电源电动势 E = {E} V，内阻 r = {r} Ω，外接可变纯电阻 R。求该电源能获得的最大输出功率（单位：W，只填数字）。"
-        solution = (
-            f"1. 电源最大输出功率条件：当外电阻 R = r = {r} Ω 时输出功率最大。\n"
-            f"2. P_m = E² / (4r) = {E}² / (4×{r}) = {ans} W。"
-        )
-    else:
-        # 平抛水平射程（g = 10 m/s²）
-        t = rng.choice([2, 3, 4])
-        h = 5 * t * t
-        v0 = rng.choice([6, 8, 10, 12, 15])
-        ans = v0 * t
-        diagram_svg = _phys_svg_projectile(h, v0)
-        stem = f"从距水平地面高度 h = {h} m 处以初速度 v0 = {v0} m/s 水平抛出一小球（不计空气阻力，取 g = 10 m/s²）。求小球落地点与抛出点的水平距离（单位：m，只填数字）。"
-        solution = (
-            f"1. 竖直方向自由落体：h = ½gt² ⇒ t = √(2×{h}/10) = {t} s。\n"
-            f"2. 水平方向匀速：x = v0·t = {v0} × {t} = {ans} m。"
-        )
-
-    return {
-        "id": f"pex_{uuid.uuid4().hex[:10]}",
-        "module_id": module_id,
-        "difficulty": int(difficulty),
-        "novelty": int(novelty),
-        "verified": True,
-        "source": "verified_local",
-        "stem": stem,
-        "diagram_svg": diagram_svg,
-        "expected_answer": str(ans),
-        "solution": solution,
-        "created_at": _now_iso(),
-        "submitted": False,
-        "user_answer": "",
-        "user_process": "",
-        "is_correct": None,
-        "process_feedback": "",
-        "disputed": False,
-        "teacher_confirmed": False,
-    }
-
-
 _PHYS_UNIT_RE = re.compile(
     r"(?:kg[·\*\.]m/s|m/s(?:²|\^?2)|km/h|rad/s|m/s|kW[·\*\.]h|N[·\*\.]s|N[·\*\.]m|"
     r"MHz|kHz|Hz|MeV|keV|eV|MPa|kPa|Pa|Wb|mol|kJ|kW|kV|mA|μA|uA|mV|cm|mm|km|nm|μm|um|kg|°|"
@@ -449,11 +248,14 @@ def _norm_phys_answer(s: str) -> str:
     return t.lower()
 
 
-class GaokaoPhysicsStore(CourseSubjectStore):
+class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
     """高考物理持久化存储：P01–P16 索引、必背掌握状态、双轴练题与过程评估。"""
 
     course_id = "physics"
     legacy_filename = "gaokao_physics_state.json"
+    modules_tuple = GAOKAO_PHYSICS_MODULES
+    default_module_id = "P03"
+    subject_label = "高考物理"
 
     @staticmethod
     def _default_state() -> dict[str, Any]:
@@ -469,6 +271,7 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             "memorized_ids": [],
             "exercises": {},
             "history": [],
+            "wrong_book": [],
         }
 
     def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -493,6 +296,7 @@ class GaokaoPhysicsStore(CourseSubjectStore):
         restore_practice_state(st, raw)
         if isinstance(raw.get("history"), list):
             st["history"] = copy.deepcopy(raw["history"][-200:])
+        self._normalize_wrong_book(st, raw)
         return st
 
     def set_module(self, module_id: str) -> dict[str, Any]:
@@ -529,6 +333,7 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             if cur_idx is None:
                 cur_idx = {"module_id": sel, "version": "", "source": "none", "entries": []}
             cur_d, cur_n = module_targets(self._state, sel)
+            wb_cnt, wb_due, wb_list = self._wrong_book_stats()
             return {
                 "selected_module": sel,
                 "difficulty_target": cur_d,
@@ -548,7 +353,10 @@ class GaokaoPhysicsStore(CourseSubjectStore):
                     "module_attempts": total_cnt,
                     "module_correct": correct_cnt,
                     "total_attempts": len(hist),
+                    "wrong_book_count": wb_cnt,
+                    "wrong_book_due": wb_due,
                 },
+                "wrong_book": wb_list,
             }
 
     def generate_index(self, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
@@ -593,21 +401,6 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             self._state["indexes"][mid] = idx_obj
             self._save()
         return copy.deepcopy(idx_obj)
-
-    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
-        with self._lock:
-            self._state["basic_mode"] = bool(enabled)
-            self._save()
-        return self.snapshot()
-
-    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            mid = module_id if (module_id in PHYSICS_MODULE_MAP) else (self._state.get("selected_module") or "P03")
-            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
-            self._state["difficulty_target"] = d
-            self._state["novelty_target"] = n
-            self._save()
-        return self.snapshot()
 
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
@@ -686,32 +479,6 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             self._save()
         return copy.deepcopy(ex)
 
-    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
-        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
-        mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
-        with self._lock:
-            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
-            if not q:
-                return None
-            next_ex = q.pop(0)
-            self._state["exercises"][mid] = next_ex
-            self._save()
-            return copy.deepcopy(next_ex)
-
-    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
-        """持久化标记当前题已由教师确认通过，避免切换界面后丢失「下一题」状态。"""
-        mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
-        with self._lock:
-            ex = (self._state.get("exercises") or {}).get(mid)
-            if not isinstance(ex, dict):
-                return None
-            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
-                return None
-            record_practice_result(self._state, mid, ex, True)
-            ex["teacher_confirmed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         with self._lock:
@@ -747,20 +514,8 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
             record_practice_result(self._state, mid, current, is_ok)
+            self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
             current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
                            is_correct=is_ok, process_feedback=feedback)
             self._save()
             return copy.deepcopy(current)
-
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
-        mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
-        with self._lock:
-            ex = self._state["exercises"].get(mid)
-            if not ex:
-                raise ValueError("没有可标记异议的题目。")
-            ex["disputed"] = True
-            for h in self._state["history"]:
-                if h.get("id") == ex.get("id"):
-                    h["disputed"] = True
-            self._save()
-            return copy.deepcopy(ex)

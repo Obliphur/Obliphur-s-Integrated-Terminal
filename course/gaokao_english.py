@@ -21,7 +21,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
-from .storage import CourseSubjectStore
+from .gaokao_base import GaokaoListSubjectStore
 
 
 # 依据《普通高中英语课程标准（2017年版2020年修订）》及新高考全国卷五大核心题型
@@ -107,239 +107,18 @@ def _extract_json(text: str) -> Any:
     return extract_json_object(text)
 
 
-def _verified_local_exercise(module_id: str, difficulty: str) -> dict[str, Any]:
-    """当未配置模型或模型不可用时，提供新高考英语标准兜底题。"""
-    if module_id == "E03":
-        return {
-            "stem": (
-                "【新高考语法填空专项 · 5 空精练】\n"
-                "阅读下面短文，在空白处填入 1 个适当的单词或括号内单词的正确形式：\n\n"
-                "Traditional Chinese paper-cutting, (1)________ has a history of over 1,500 years, is widely admired for its delicate designs. "
-                "Usually (2)________ (make) of red paper, the artworks are pasted on windows during festivals (3)________ (bring) good luck. "
-                "In recent years, young designers (4)________ (combine) this ancient craft with modern fashion, making it far more (5)________ (appeal) to global audiences."
-            ),
-            "solution": (
-                "(1) **which**：非限制性定语从句，先行词为 Traditional Chinese paper-cutting，从句缺主语，不能用 that。\n"
-                "(2) **made**：句中已有谓语 is admired，paper-cutting 与 make 为被动关系，用过去分词作状语。\n"
-                "(3) **to bring**：不定式作目的状语，意为「为了带来好运」。\n"
-                "(4) **have combined**：时间状语 In recent years 提示现在完成时，主语 young designers 为复数。\n"
-                "(5) **appealing**：make sth. + adj.，此处用形容词 appealing（有吸引力的）作宾补。"
-            ),
-            "answer": "1. which; 2. made; 3. to bring; 4. have combined; 5. appealing",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    if module_id == "E05":
-        return {
-            "stem": (
-                "【新高考读后续写 · 150 词左右】\n"
-                "阅读下面材料，根据其内容和所给段落开头语续写两段，使之构成一篇完整的短文：\n\n"
-                "Mia had practiced her violin solo for months, dreaming of performing at the school autumn concert. "
-                "However, ten minutes before going on stage, a string snapped with a sharp sound. Panic froze her in place—her spare strings were left at home. "
-                "Noticing her trembling hands, Leo, a quiet freshman who also played the violin backstage, hesitated for a second and walked over.\n\n"
-                "**Paragraph 1:**\n"
-                "*Without saying much, Leo opened his own violin case and handed Mia his instrument.*\n\n"
-                "**Paragraph 2:**\n"
-                "*When the final note faded away, thunderous applause filled the hall.*"
-            ),
-            "solution": (
-                "**高分构思与采分点：**\n"
-                "- **第一段**：承接 Leo 递琴动作 → 描写 Mia 的惊讶、试音/确认与感激（情绪动作化）→ 深吸一口气走上舞台，音乐流畅响起，自然过渡到第二段「最后一个音符落下」。\n"
-                "- **第二段**：掌声响起后的神态与鞠躬 → 下台第一时间把琴还给 Leo 并真诚致谢 → 伏笔回收（从独自逐梦转向彼此成全的温暖友谊）。\n"
-                "**参考范文节选：**\n"
-                "Without saying much, Leo opened his own violin case and handed Mia his instrument. \"Take mine—it's already tuned,\" he whispered with a reassuring smile. "
-                "A wave of warmth surged through Mia. Gripping the violin carefully, she stepped onto the stage, took a deep breath, and drew the bow across the strings. "
-                "Soon, the melody flowed effortlessly, carrying away every trace of her nervousness.\n\n"
-                "When the final note faded away, thunderous applause filled the hall. Mia bowed deeply, her eyes shining with relief. "
-                "Rushing backstage, she returned the violin to Leo with heartfelt gratitude. \"You saved my night,\" she said softly. "
-                "That evening, Mia realized the sweetest harmony wasn't just in the music, but in the quiet kindness shared between strangers."
-            ),
-            "answer": "续写需紧扣两段首句，完成借琴登台→演出成功→致谢升华闭环",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    if module_id == "E06":
-        return {
-            "stem": (
-                "【新高考概要写作 · 60 词左右】\n"
-                "阅读下面短文，根据其内容写一篇 60 词左右的内容概要（严禁直接抄袭原文原句，不添加个人评论）：\n\n"
-                "Urban vertical farming—growing crops in stacked layers indoors—has gained worldwide attention as cities expand and farmland shrinks. "
-                "Unlike traditional agriculture, vertical farms rely on controlled environments where light, temperature, and humidity are precisely regulated.\n\n"
-                "This method brings notable environmental advantages. Because water is recycled in closed loops, vertical farms use up to 90 percent less water than open fields. "
-                "Moreover, crops are grown close to consumers, drastically cutting transportation emissions and food spoilage.\n\n"
-                "However, high energy consumption remains a major obstacle. Artificial LED lighting and climate control systems require substantial electricity, making operational costs far higher than those of conventional farms. "
-                "As a result, many vertical farms currently struggle to make a profit unless powered by affordable renewable energy.\n\n"
-                "Despite these hurdles, researchers believe technological breakthroughs in solar power and energy-efficient LEDs will gradually lower costs, allowing vertical farming to serve as a vital supplement to traditional agriculture."
-            ),
-            "solution": (
-                "**4 个核心采分要点：**\n"
-                "1. 垂直农业在室内可控环境中多层种植，因城市扩张和耕地减少而受关注；\n"
-                "2. 环保优势显著：大幅节水，且贴近消费者从而减少运输排放与损耗；\n"
-                "3. 主要瓶颈：人工照明和温控耗电量大、运营成本高导致盈利困难；\n"
-                "4. 未来前景：随着清洁能源与节能照明进步，有望成为传统农业的重要补充。\n\n"
-                "**参考范文（61 词）：**\n"
-                "Driven by urbanization and shrinking farmland, indoor vertical farming grows crops under precisely controlled conditions. "
-                "It offers remarkable eco-benefits by conserving water and minimizing transport emissions and waste. "
-                "Nevertheless, heavy electricity demands for lighting and climate control result in steep costs and profitability challenges. "
-                "Still, advances in renewable energy and efficient lighting are expected to make it a valuable complement to conventional farming."
-            ),
-            "answer": "覆盖定义背景+节水减排优势+高能耗成本瓶颈+技术降本前景，60词左右且同义改写",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    return {
-        "stem": (
-            f"【新高考英语应用文写作 · {module_id}】\n"
-            "假定你是李华，你校英语社将举办主题为「Green Campus, Bright Future」的环保创意展。请你给交换生朋友 Chris 写一封邮件，邀请他参加并投稿一件环保小作品。\n"
-            "内容包括：\n"
-            "1. 活动时间与地点；\n"
-            "2. 展览主要内容与作品要求；\n"
-            "3. 期待回复。\n"
-            "注意：词数 80 左右，开头和结尾已为你写好，不计入总词数。"
-        ),
-        "solution": (
-            "**采分点：**① 明确写清时间地点与活动主题；② 具体说明展览内容与作品要求（如废旧材料再利用、附简短英文说明）；③ 语气自然得体、句式丰富无中式英语。\n\n"
-            "**参考范文：**\n"
-            "Dear Chris,\n"
-            "Knowing that you are passionate about environmental protection, I'm writing to invite you to our English Club's creative exhibition themed \"Green Campus, Bright Future.\"\n"
-            "Scheduled for next Friday afternoon in the school hall, the event will showcase eco-friendly crafts and posters made by students. "
-            "We would be thrilled if you could submit a small piece created from recycled materials, along with a brief English introduction explaining your inspiration.\n"
-            "I'm sure your creativity will add a special touch to the exhibition. Looking forward to your early reply!\n"
-            "Yours,\nLi Hua"
-        ),
-        "answer": "覆盖时间地点+展览内容与作品要求+得体邀请，80-110词",
-        "difficulty": difficulty,
-        "verified": True,
-    }
-
-
-class GaokaoEnglishStore(CourseSubjectStore):
+class GaokaoEnglishStore(GaokaoListSubjectStore):
     """高考英语原生状态管理与 AI 索引/出题/新高考评分细则阅卷服务。"""
 
     course_id = "gaokao_english"
     legacy_filename = "gaokao_english_state.json"
-
-    def _default_state(self) -> dict[str, Any]:
-        return {
-            "active_module_id": "E03",
-            "difficulty_target": 25,
-            "novelty_target": 20,
-            "module_targets": {},
-            "basic_mode": False,
-            "basic_coverage": {},
-            "index_items": {},
-            "memorized_ids": [],
-            "exercises": {},
-        }
-
-    def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
-        base = self._default_state()
-        if isinstance(raw, dict):
-            base.update(copy.deepcopy(raw))
-            restore_practice_state(base, raw)
-        self._ensure_builtin_memory_cards(base)
-        return base
-
-    def _ensure_builtin_memory_cards(self, state: dict[str, Any]) -> None:
-        idx_map = state.setdefault("index_items", {})
-        for mod in GAOKAO_ENGLISH_MODULES:
-            mid = mod["id"]
-            items = idx_map.setdefault(mid, [])
-            existing_titles = {it.get("title") for it in items if isinstance(it, dict)}
-            for i, tip in enumerate(mod.get("must_memorize") or [], 1):
-                title = f"必背技巧/高频表达 {i}"
-                if title not in existing_titles:
-                    items.append({
-                        "id": f"emem_{mid}_{i}",
-                        "kind": "memory",
-                        "title": title,
-                        "summary": tip,
-                        "pitfall": "新高考英语重语篇逻辑与地道表达，避免机械套模板。",
-                        "builtin": True,
-                    })
-
-    def get_module(self, module_id: str) -> dict[str, Any]:
-        mid = str(module_id or "E03").strip().upper()
-        for m in GAOKAO_ENGLISH_MODULES:
-            if m["id"] == mid:
-                return dict(m)
-        return dict(GAOKAO_ENGLISH_MODULES[0])
-
-    def set_active_module(self, module_id: str) -> dict[str, Any]:
-        with self._lock:
-            mod = self.get_module(module_id)
-            self._state["active_module_id"] = mod["id"]
-            self._save()
-            return mod
-
-    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
-        with self._lock:
-            self._state["basic_mode"] = bool(enabled)
-            self._save()
-        return self.snapshot()
-
-    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            mid = self.get_module(module_id or self._state.get("active_module_id") or "E03")["id"]
-            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
-            self._state["difficulty_target"] = d
-            self._state["novelty_target"] = n
-            self._save()
-        return self.snapshot()
-
-    def toggle_memorized(self, item_id: str) -> dict[str, Any]:
-        with self._lock:
-            iid = str(item_id or "").strip()
-            mem = list(self._state.get("memorized_ids") or [])
-            if iid in mem:
-                mem.remove(iid)
-                memorized = False
-            elif iid:
-                mem.append(iid)
-                memorized = True
-            else:
-                memorized = False
-            self._state["memorized_ids"] = mem
-            self._save()
-            return {"item_id": iid, "memorized": memorized}
-
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            active_id = self._state.get("active_module_id") or "E03"
-            mem_set = set(self._state.get("memorized_ids") or [])
-            modules = []
-            for m in GAOKAO_ENGLISH_MODULES:
-                mid = m["id"]
-                items = list((self._state.get("index_items") or {}).get(mid) or [])
-                exs = list((self._state.get("exercises") or {}).get(mid) or [])
-                mem_total = sum(1 for it in items if it.get("kind") == "memory")
-                mem_done = sum(1 for it in items if it.get("kind") == "memory" and it.get("id") in mem_set)
-                modules.append({
-                    **m,
-                    "index_count": len(items),
-                    "exercise_count": len(exs),
-                    "done_count": sum(1 for e in exs if e.get("teacher_confirmed") or e.get("status") in ("passed", "evaluated")),
-                    "memory_total": mem_total,
-                    "memory_done": mem_done,
-                })
-            cur_d, cur_n = module_targets(self._state, active_id)
-            cur_exs = list((self._state.get("exercises") or {}).get(active_id) or [])
-            return {
-                "active_module_id": active_id,
-                "selected_module": active_id,
-                "active_module": self.get_module(active_id),
-                "difficulty_target": cur_d,
-                "novelty_target": cur_n,
-                "module_targets": copy.deepcopy(self._state.get("module_targets") or {}),
-                "basic_mode": bool(self._state.get("basic_mode", False)),
-                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
-                "modules": modules,
-                "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
-                "memorized_ids": list(mem_set),
-                "exercises": copy.deepcopy(cur_exs),
-                "current_exercise": copy.deepcopy(cur_exs[0]) if cur_exs else None,
-                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(active_id) or []),
-            }
+    modules_tuple = GAOKAO_ENGLISH_MODULES
+    default_module_id = "E03"
+    subject_label = "高考英语"
+    memory_id_prefix = "emem"
+    memory_title_prefix = "必背技巧/高频表达"
+    memory_pitfall = "新高考英语重语篇逻辑与地道表达，避免机械套模板。"
+    not_found_label = "英语题目"
 
     def generate_index(self, ai_store: Any, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
         mod = self.get_module(module_id)
@@ -484,47 +263,6 @@ class GaokaoEnglishStore(CourseSubjectStore):
             self._save()
             return copy.deepcopy(item)
 
-    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
-        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
-            if not q:
-                return None
-            next_ex = q.pop(0)
-            cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
-            cur_list.insert(0, next_ex)
-            self._state["exercises"][mid] = cur_list[:30]
-            self._save()
-            return copy.deepcopy(next_ex)
-
-    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
-        """持久化标记当前题已由教师确认通过，便于沉浸刷题切回后恢复「下一题」按钮。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            cur_list = (self._state.get("exercises") or {}).get(mid) or []
-            if not cur_list or not isinstance(cur_list[0], dict):
-                return None
-            ex = cur_list[0]
-            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
-                return None
-            record_practice_result(self._state, mid, ex, True)
-            ex["teacher_confirmed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
-        """标记当前题目存在异议。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            cur_list = (self._state.get("exercises") or {}).get(mid) or []
-            if not cur_list or not isinstance(cur_list[0], dict):
-                raise ValueError("当前模块没有可标记异议的题目。")
-            ex = cur_list[0]
-            ex["disputed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
     def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
@@ -574,6 +312,7 @@ class GaokaoEnglishStore(CourseSubjectStore):
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     record_practice_result(self._state, mid, e, passed)
+                    self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
                     e["user_answer"] = ans
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"

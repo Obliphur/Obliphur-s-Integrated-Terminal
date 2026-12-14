@@ -25,7 +25,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
-from .storage import CourseSubjectStore
+from .gaokao_base import GaokaoSingleSubjectStore
 
 
 # 依据《普通高中数学课程标准（2017年版2020年修订）》及 2024–2026 新高考 19 题新结构教研趋势：
@@ -51,35 +51,15 @@ GAOKAO_MATH_MODULES: tuple[dict[str, Any], ...] = (
     {"id": "M18", "name": "跨模块综合训练", "scope": "多知识点融合与综合能力考查", "prerequisites": [], "teaching_focus": "打破章节壁垒：函数+数列+不等式、解析几何+三角/向量、概率+递推数列综合迁移与多解比较"},
 )
 
-GAOKAO_PHYSICS_MODULES: tuple[dict[str, Any], ...] = (
-    {"id": "P01", "name": "匀变速直线运动", "scope": "位移、速度、加速度公式与 v-t 图像分析", "prerequisites": []},
-    {"id": "P02", "name": "相互作用与平衡", "scope": "重力、弹力、摩擦力、受力分析与共点力平衡", "prerequisites": ["P01"]},
-    {"id": "P03", "name": "牛顿运动定律", "scope": "牛顿第二定律、超重失重、连接体与动力学图像", "prerequisites": ["P01", "P02"]},
-    {"id": "P04", "name": "曲线运动与万有引力", "scope": "平抛运动、圆周运动、开普勒定律与天体运动", "prerequisites": ["P03"]},
-    {"id": "P05", "name": "机械能守恒定律", "scope": "功与功率、动能定理、机械能守恒与功能关系", "prerequisites": ["P03", "P04"]},
-    {"id": "P06", "name": "动量守恒定律", "scope": "动量定理、动量守恒、弹性碰撞与反冲模型", "prerequisites": ["P03", "P05"]},
-    {"id": "P07", "name": "静电场", "scope": "库仑定律、电场强度、电势能、等势面与带电粒子偏转", "prerequisites": ["P05"]},
-    {"id": "P08", "name": "恒定电流与电路", "scope": "欧姆定律、闭合电路欧姆定律、动态电路与电学实验", "prerequisites": ["P07"]},
-    {"id": "P09", "name": "磁场与洛伦兹力", "scope": "安培力、洛伦兹力、带电粒子在匀强磁场中的圆周运动", "prerequisites": ["P04", "P07"]},
-    {"id": "P10", "name": "电磁感应", "scope": "法拉第电磁感应定律、楞次定律、导体棒切割与能量转化", "prerequisites": ["P05", "P09"]},
-    {"id": "P11", "name": "热学与光学", "scope": "理想气体状态方程、热力学定律、折射全反射与干涉衍射", "prerequisites": []},
-    {"id": "P12", "name": "原子物理与实验综合", "scope": "光电效应、能级跃迁、核反应方程与力电综合实验", "prerequisites": ["P05", "P11"]},
-)
-
 SUBJECT_CONFIG: dict[str, dict[str, Any]] = {
     "oep": {
         "label": "高考数学",
         "default_module": "M01",
         "modules": GAOKAO_MATH_MODULES,
     },
-    "physics": {
-        "label": "高考物理",
-        "default_module": "P01",
-        "modules": GAOKAO_PHYSICS_MODULES,
-    },
 }
 
-MODULE_MAP = {m["id"]: m for cfg in SUBJECT_CONFIG.values() for m in cfg["modules"]}
+MODULE_MAP = {m["id"]: m for m in GAOKAO_MATH_MODULES}
 
 
 def _now_iso() -> str:
@@ -90,175 +70,21 @@ def _extract_json(text: str) -> dict | None:
     return extract_json_object(text)
 
 
-def _fmt_poly(a: int, b: int, c: int, d: int) -> str:
-    parts = []
-    for coef, deg in ((a, 3), (b, 2), (c, 1), (d, 0)):
-        if coef == 0:
-            continue
-        sign = "+" if coef > 0 else "-"
-        mag = abs(coef)
-        if deg == 0:
-            term = str(mag)
-        elif deg == 1:
-            term = "x" if mag == 1 else f"{mag}x"
-        else:
-            term = f"x^{deg}" if mag == 1 else f"{mag}x^{deg}"
-        if not parts:
-            parts.append(term if coef > 0 else f"-{term}")
-        else:
-            parts.append(f" {sign} {term}")
-    return "".join(parts) or "0"
-
-
-def _local_chapter_index(module_id: str) -> list[dict[str, Any]]:
-    mod = MODULE_MAP.get(module_id) or GAOKAO_MATH_MODULES[0]
-    topics = [t.strip() for t in re.split(r"[、，,与及和]", mod["scope"]) if t.strip()]
-    entries: list[dict[str, Any]] = []
-    for idx, topic in enumerate(topics[:5], 1):
-        entries.append({
-            "id": f"{module_id}-K-{idx:02d}",
-            "module_id": module_id,
-            "kind": "knowledge",
-            "name": f"{topic}核心定义与性质",
-            "prerequisites": [],
-        })
-    for idx, topic in enumerate(topics[:4], 1):
-        entries.append({
-            "id": f"{module_id}-T-{idx:02d}",
-            "module_id": module_id,
-            "kind": "technique",
-            "name": f"{topic}典型特征识别与解题策略",
-            "prerequisites": [f"{module_id}-K-{min(idx, len(topics[:5])):02d}"],
-        })
-    return entries
-
-
-def _generate_verified_exercise(module_id: str, difficulty: int, novelty: int) -> dict[str, Any]:
-    """按具体模块生成确定性可验算题（数学 M01–M18 / 物理 P01–P12），保证题干与模块完全一致。"""
-    rng = random.Random()
-    mid = module_id if module_id in MODULE_MAP else "M01"
-    mod = MODULE_MAP[mid]
-
-    if mid == "M01":
-        a_start = rng.randint(-3, 2)
-        a_end = a_start + rng.randint(4, 6)
-        b_start = a_start + rng.randint(1, 3)
-        b_end = a_end + rng.randint(1, 3)
-        inter = list(range(max(a_start, b_start), min(a_end, b_end) + 1))
-        stem = f"已知集合 $A = \\{{x \\in \\mathbb{{Z}} \\mid {a_start} \\le x \\le {a_end}\\}}$，$B = \\{{x \\in \\mathbb{{Z}} \\mid {b_start} \\le x \\le {b_end}\\}}$，求 $A \\cap B$ 中元素的个数。"
-        answer = str(len(inter))
-        solution = f"1. 列出满足条件的整数交集区间：$[{max(a_start, b_start)}, {min(a_end, b_end)}]$。\n2. 交集元素为 ${{{', '.join(map(str, inter))}}}$，共有 {len(inter)} 个元素。"
-    elif mid == "M02":
-        k = rng.choice([4, 9, 16, 25])
-        rt = int(k ** 0.5)
-        ans = 2 * rt
-        stem = f"已知 $x > 0$，求函数 $y = x + \\frac{{{k}}}{{x}}$ 的最小值。"
-        answer = str(ans)
-        solution = f"由基本不等式，$x + \\frac{{{k}}}{{x}} \\ge 2\\sqrt{{x \\cdot \\frac{{{k}}}{{x}}}} = {ans}$，当且仅当 $x = {rt}$ 时取等号，故最小值为 {ans}。"
-    elif mid == "M03":
-        k = rng.choice([2, 3, 4])
-        b = rng.randint(-5, 5)
-        x0 = rng.randint(1, 4)
-        val = k * x0 * x0 + b
-        stem = f"已知函数 $f(x) = {k}x^2 {'+' if b >= 0 else '-'} {abs(b)}$，求 $f({x0})$ 的值。"
-        answer = str(val)
-        solution = f"将 $x = {x0}$ 代入解析式得 $f({x0}) = {k} \\times {x0}^2 {'+' if b >= 0 else '-'} {abs(b)} = {val}$。"
-    elif mid == "M05":
-        x1, y1 = rng.randint(-4, 4), rng.randint(-4, 4)
-        x2, y2 = rng.randint(-4, 4), rng.randint(-4, 4)
-        dot = x1 * x2 + y1 * y2
-        stem = f"已知平面向量 $\\vec{{a}} = ({x1}, {y1})$，$\\vec{{b}} = ({x2}, {y2})$，求数量积 $\\vec{{a}} \\cdot \\vec{{b}}$。"
-        answer = str(dot)
-        solution = f"由向量数量积坐标公式：$\\vec{{a}} \\cdot \\vec{{b}} = ({x1})({x2}) + ({y1})({y2}) = {dot}$。"
-    elif mid == "M08":
-        a1 = rng.randint(1, 6)
-        d = rng.randint(2, 5)
-        n = rng.randint(4, 8)
-        sn = n * a1 + n * (n - 1) * d // 2
-        stem = f"已知等差数列 $\\{{a_n\\}}$ 的首项 $a_1 = {a1}$，公差 $d = {d}$，求前 {n} 项和 $S_{n}$。"
-        answer = str(sn)
-        solution = f"由等差数列求和公式：$S_{n} = {n} \\times {a1} + \\frac{{{n} \\times {n - 1}}}{{2}} \\times {d} = {sn}$。"
-    elif mid == "M09":
-        a = rng.choice([-2, -1, 1, 2])
-        b = rng.randint(-3, 3)
-        c = rng.randint(-4, 4)
-        d = rng.randint(-5, 5)
-        x0 = rng.randint(-2, 2)
-        fx = _fmt_poly(a, b, c, d)
-        fp_x0 = 3 * a * (x0 ** 2) + 2 * b * x0 + c
-        stem = f"已知函数 $f(x) = {fx}$，求曲线 $y = f(x)$ 在 $x = {x0}$ 处的导数值 $f'({x0})$。"
-        answer = str(fp_x0)
-        solution = f"1. 求导得 $f'(x) = {_fmt_poly(0, 3 * a, 2 * b, c)}$。\n2. 代入 $x = {x0}$ 得 $f'({x0}) = {fp_x0}$。"
-    elif mid == "P01":
-        v0 = rng.randint(2, 8)
-        acc = rng.randint(2, 5)
-        t = rng.randint(3, 6)
-        s_val = v0 * t + (acc * t * t) // 2 if (acc * t * t) % 2 == 0 else v0 * t + (acc * t * t) / 2
-        ans_str = str(int(s_val)) if float(s_val).is_integer() else str(s_val)
-        stem = f"一物体做匀加速直线运动，初速度 $v_0 = {v0}\\ \\text{{m/s}}$，加速度 $a = {acc}\\ \\text{{m/s}}^2$，求前 $t = {t}\\ \\text{{s}}$ 内的位移大小（单位：m，只填数值）。"
-        answer = ans_str
-        solution = f"由匀变速直线运动位移公式 $x = v_0 t + \\frac{{1}}{{2}} a t^2 = {v0} \\times {t} + \\frac{{1}}{{2}} \\times {acc} \\times {t}^2 = {ans_str}\\ \\text{{m}}$。"
-    elif mid in ("P02", "P03"):
-        m = rng.randint(2, 6)
-        acc = rng.randint(2, 5)
-        f_net = m * acc
-        stem = f"质量为 $m = {m}\\ \\text{{kg}}$ 的物块在光滑水平面上受水平恒力 $F$ 作用，产生 $a = {acc}\\ \\text{{m/s}}^2$ 的加速度，求恒力 $F$ 的大小（单位：N，只填数值）。"
-        answer = str(f_net)
-        solution = f"由牛顿第二定律 $F = ma = {m} \\times {acc} = {f_net}\\ \\text{{N}}$。"
-    elif mid in ("P05", "P06"):
-        m = rng.choice([2, 4, 6])
-        v = rng.randint(3, 8)
-        ek = m * v * v // 2
-        stem = f"质量为 $m = {m}\\ \\text{{kg}}$ 的物体以速度 $v = {v}\\ \\text{{m/s}}$ 运动，求其动能 $E_k$（单位：J，只填数值）。"
-        answer = str(ek)
-        solution = f"由动能公式 $E_k = \\frac{{1}}{{2}}mv^2 = \\frac{{1}}{{2}} \\times {m} \\times {v}^2 = {ek}\\ \\text{{J}}$。"
-    elif mid in ("P07", "P08", "P09", "P10"):
-        u = rng.choice([6, 12, 18, 24])
-        r = rng.choice([2, 3, 6])
-        i_val = u // r
-        stem = f"在纯电阻电路中，定值电阻 $R = {r}\\ \\Omega$ 两端电压为 $U = {u}\\ \\text{{V}}$，求通过电阻的电流 $I$（单位：A，只填数值）。"
-        answer = str(i_val)
-        solution = f"由欧姆定律 $I = \\frac{{U}}{{R}} = \\frac{{{u}}}{{{r}}} = {i_val}\\ \\text{{A}}$。"
-    else:
-        # 其余模块兜底：生成与当前模块强相关的基础概念检验题
-        k1 = rng.randint(2, 6)
-        k2 = rng.randint(3, 8)
-        ans = k1 * k2
-        stem = f"【{mid} {mod['name']}】基础运算热身：已知某物理/数学量满足线性比例关系 $y = {k1}x$，当 $x = {k2}$ 时，求 $y$ 的值（点击「AI 出题」可生成本模块高阶综合题）。"
-        answer = str(ans)
-        solution = f"代入 $x = {k2}$ 得 $y = {k1} \\times {k2} = {ans}$。"
-
-    return {
-        "id": f"ex_{uuid.uuid4().hex[:10]}",
-        "module_id": mid,
-        "family": f"verified_{mid.lower()}",
-        "difficulty": int(difficulty),
-        "novelty": int(novelty),
-        "verified": True,
-        "source": "verified_local",
-        "stem": stem,
-        "expected_answer": answer,
-        "solution": solution,
-        "created_at": _now_iso(),
-        "submitted": False,
-        "user_answer": "",
-        "user_process": "",
-        "is_correct": None,
-        "process_feedback": "",
-        "disputed": False,
-        "teacher_confirmed": False,
-    }
-
-
 def _norm_math_answer(s: str) -> str:
     return re.sub(r"\s+", "", str(s or "")).replace("，", ",").replace("；", ";").rstrip("。").lower()
 
 
-class OEPMathStore(CourseSubjectStore):
-    """OIT 内置理科课程（高考数学 + 高考物理）持久化存储。"""
+class OEPMathStore(GaokaoSingleSubjectStore):
+    """OIT 内置高考数学（M01–M18）持久化存储。"""
 
     course_id = "oep"
     legacy_filename = "oep_math_state.json"
+    modules_tuple = GAOKAO_MATH_MODULES
+    default_module_id = "M01"
+    subject_label = "高考数学"
+
+    def _current_module_id(self) -> str:
+        return str((self._state.get("selected_modules") or {}).get("oep") or "M01")
 
     @staticmethod
     def _default_state() -> dict[str, Any]:
@@ -274,6 +100,7 @@ class OEPMathStore(CourseSubjectStore):
             "indexes": {},
             "exercises": {},
             "history": [],
+            "wrong_book": [],
         }
 
     def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -302,6 +129,7 @@ class OEPMathStore(CourseSubjectStore):
         restore_practice_state(st, raw)
         if isinstance(raw.get("history"), list):
             st["history"] = copy.deepcopy(raw["history"][-200:])
+        self._normalize_wrong_book(st, raw)
         return st
 
     def is_enabled(self) -> bool:
@@ -347,6 +175,7 @@ class OEPMathStore(CourseSubjectStore):
             correct_cnt = sum(1 for h in mod_hist if h.get("is_correct") is True and not h.get("disputed"))
             total_cnt = sum(1 for h in mod_hist if not h.get("disputed"))
             cur_d, cur_n = module_targets(self._state, sel)
+            wb_cnt, wb_due, wb_list = self._wrong_book_stats()
             return {
                 "subject": subj,
                 "label": cfg["label"],
@@ -365,7 +194,10 @@ class OEPMathStore(CourseSubjectStore):
                     "module_attempts": total_cnt,
                     "module_correct": correct_cnt,
                     "total_attempts": len(hist),
+                    "wrong_book_count": wb_cnt,
+                    "wrong_book_due": wb_due,
                 },
+                "wrong_book": wb_list,
             }
 
     def generate_index(self, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
@@ -513,32 +345,6 @@ class OEPMathStore(CourseSubjectStore):
             self._save()
         return copy.deepcopy(ex)
 
-    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
-        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
-        mid = module_id if module_id in MODULE_MAP else "M01"
-        with self._lock:
-            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
-            if not q:
-                return None
-            next_ex = q.pop(0)
-            self._state["exercises"][mid] = next_ex
-            self._save()
-            return copy.deepcopy(next_ex)
-
-    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
-        """持久化标记当前题已由教师确认通过，避免切换界面后丢失「下一题」状态。"""
-        mid = module_id if module_id in MODULE_MAP else "M01"
-        with self._lock:
-            ex = (self._state.get("exercises") or {}).get(mid)
-            if not isinstance(ex, dict):
-                return None
-            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
-                return None
-            record_practice_result(self._state, mid, ex, True)
-            ex["teacher_confirmed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in MODULE_MAP else "M01"
         with self._lock:
@@ -556,17 +362,11 @@ class OEPMathStore(CourseSubjectStore):
         feedback = ""
         if (process.strip() or not is_ok or ex.get("question_type") == "open_ended") and evaluator_profile:
             try:
-                if mid.startswith("P"):
-                    sys_p = (
-                        "你是高考物理过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，等价数值/表达亦判 PASS），"
-                        "再结合学生作答过程，简明指出信息提取、特征识别、Trigger、方法选择与运算推导中的亮点或卡点（200字以内）。"
-                    )
-                else:
-                    sys_p = (
-                        "你是新高考数学过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，数学等价表达如 0.5 与 1/2、区间与不等式等价均判 PASS），"
-                        "再按“信息提取 → 特征识别与 Trigger → 方法选择（是否多想少算）→ "
-                        "策略落实与运算推导 → 定义域/边界/分类讨论严谨性”简明点评亮点与卡点（220字以内），明确区分学生原文证据与你的推断。"
-                    )
+                sys_p = (
+                    "你是新高考数学过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，数学等价表达如 0.5 与 1/2、区间与不等式等价均判 PASS），"
+                    "再按“信息提取 → 特征识别与 Trigger → 方法选择（是否多想少算）→ "
+                    "策略落实与运算推导 → 定义域/边界/分类讨论严谨性”简明点评亮点与卡点（220字以内），明确区分学生原文证据与你的推断。"
+                )
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
                 raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
                 verdict, feedback = parse_eval_verdict(raw_fb)
@@ -581,20 +381,8 @@ class OEPMathStore(CourseSubjectStore):
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
             record_practice_result(self._state, mid, current, is_ok)
+            self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
             current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
                            is_correct=is_ok, process_feedback=feedback)
             self._save()
             return copy.deepcopy(current)
-
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
-        mid = module_id if module_id in MODULE_MAP else "M01"
-        with self._lock:
-            ex = self._state["exercises"].get(mid)
-            if not ex:
-                raise ValueError("没有可标记异议的题目。")
-            ex["disputed"] = True
-            for h in self._state["history"]:
-                if h.get("id") == ex.get("id"):
-                    h["disputed"] = True
-            self._save()
-            return copy.deepcopy(ex)

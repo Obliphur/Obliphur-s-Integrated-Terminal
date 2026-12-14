@@ -41,7 +41,7 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
   .app { display: flex; flex-direction: column; width: 100%; height: 100%; padding: 0; gap: 0; }
   /* OEP 顶栏 */
   .site-header {
-    background: #243d33; color: #fffdf3;
+    background: var(--accent-fill); color: var(--on-accent-fill);
     padding: 0.85rem max(2.2vw, 1.25rem);
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     flex-shrink: 0;

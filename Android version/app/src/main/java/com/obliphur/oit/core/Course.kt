@@ -359,6 +359,236 @@ class CourseProgressStore(private val dataDir: File) {
     fun saveTeacher(settings: JSONObject): Boolean =
         Store.write(androidProgressFile, progressRoot().put("teacher", settings))
 
+    /** 导出与桌面端 CourseStore.sync_doc() 同构的跨设备同步文档。 */
+    @Synchronized
+    fun syncDoc(): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        val root = Store.readObj(desktopStateFile)
+        out["meta"] = JSONObject()
+            .put("active_course", activeCourse())
+            .put("enabled_courses", JSONArray(CourseCatalog.courses().map { it.id }.filter { it in enabledCourses() }))
+        val courses = root?.optJSONObject("courses") ?: return out
+        for (cid in listOf("music", "literature", "english")) {
+            val cobj = courses.optJSONObject(cid) ?: continue
+            val tracksOut = JSONObject()
+            val tracks = cobj.optJSONObject("tracks")
+            tracks?.keys()?.forEach { tname ->
+                val ts = tracks.optJSONObject(tname) ?: return@forEach
+                tracksOut.put(tname, JSONObject()
+                    .put("unlocked_units", ts.optJSONArray("unlocked_units") ?: JSONArray().put("0.1"))
+                    .put("exams_passed", ts.optJSONArray("exams_passed") ?: JSONArray())
+                    .put("exam_passed", ts.optBoolean("exam_passed", false))
+                    .put("unit_best_scores", ts.optJSONObject("unit_best_scores") ?: JSONObject())
+                    .put("last_practiced_at", ts.optString("last_practiced_at")))
+            }
+            val prog = JSONObject()
+                .put("stage", cobj.optInt("stage", 0).coerceIn(0, 4))
+                .put("tracks", tracksOut)
+            if (cid == "literature") prog.put("preferred_genre", cobj.optString("preferred_genre", "free"))
+            if (cid == "english") {
+                prog.put("placement_done", cobj.optBoolean("placement_done", false))
+                prog.put("placement_stage", cobj.optInt("placement_stage", 0).coerceIn(0, 4))
+            }
+            out["prog:$cid"] = prog
+            val sesList = cobj.optJSONArray("sessions")?.objects().orEmpty().takeLast(30)
+            for (s in sesList) {
+                val sid = s.optString("id")
+                if (sid.isBlank()) continue
+                val copy = JSONObject(s.toString())
+                copy.optJSONObject("meta")?.let { m ->
+                    listOf("excerpt", "draft", "review", "source_excerpt").forEach { m.remove(it) }
+                }
+                out["ses:$cid:$sid"] = copy
+            }
+            val repList = cobj.optJSONArray("reports")?.objects().orEmpty().takeLast(15)
+            for (r in repList) {
+                val rid = r.optString("id")
+                if (rid.isBlank()) continue
+                out["rep:$cid:$rid"] = JSONObject()
+                    .put("id", rid)
+                    .put("date", r.optString("date"))
+                    .put("ts", r.optString("ts"))
+                    .put("course", cid)
+                    .put("session_ids", r.optJSONArray("session_ids") ?: JSONArray())
+                    .put("overall_score", r.optDouble("overall_score", 0.0))
+                    .put("overall_grade", r.optString("overall_grade", "fail"))
+                    .put("hard_gate_failed", r.optJSONArray("hard_gate_failed") ?: JSONArray())
+                    .put("highlights", r.optJSONArray("highlights") ?: JSONArray())
+                    .put("top_weakness", r.optString("top_weakness"))
+                    .put("summary_text", r.optString("summary_text"))
+                    .put("persona", r.optString("persona"))
+                    .put("inspection_reply", r.optString("inspection_reply"))
+                    .put("inspection_at", r.optString("inspection_at"))
+            }
+        }
+        for (gid in listOf("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")) {
+            val gobj = courses.optJSONObject(gid) ?: continue
+            val sel = when (gid) {
+                "oep" -> gobj.optJSONObject("selected_modules")?.optString("oep").orEmpty()
+                else -> gobj.optString("selected_module")
+            }.ifBlank { gobj.optString("active_module_id") }
+            out["gaokao:$gid"] = JSONObject()
+                .put("selected_module", sel)
+                .put("basic_mode", gobj.optBoolean("basic_mode", false))
+                .put("difficulty_target", gobj.optInt("difficulty_target", 25))
+                .put("novelty_target", gobj.optInt("novelty_target", 20))
+                .put("memorized_ids", gobj.optJSONArray("memorized_ids") ?: JSONArray())
+                .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
+        }
+        return out
+    }
+
+    /** 将远端同步来的 course 文档单调合并到本地 course_state.json。 */
+    @Synchronized
+    fun applySyncDoc(changes: Map<String, Any?>): Boolean {
+        if (changes.isEmpty()) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val courses = root.optJSONObject("courses") ?: JSONObject().also { root.put("courses", it) }
+        val gradeRank = mapOf("fail" to 0, "pass" to 1, "excellent" to 2)
+        var changed = false
+        for ((key, rawVal) in changes) {
+            val value = rawVal as? JSONObject ?: continue
+            when {
+                key == "meta" -> {
+                    val en = value.optJSONArray("enabled_courses")?.strings()?.filter { CourseCatalog.course(it) != null }.orEmpty()
+                    if (en.isNotEmpty()) {
+                        root.put("enabled_courses", JSONArray(en))
+                        changed = true
+                    }
+                    val ac = value.optString("active_course")
+                    if (ac.isNotBlank() && CourseCatalog.course(ac) != null) {
+                        root.put("active_course", ac)
+                        changed = true
+                    }
+                }
+                key.startsWith("prog:") -> {
+                    val cid = key.removePrefix("prog:")
+                    if (cid !in listOf("music", "literature", "english")) continue
+                    val cobj = courses.optJSONObject(cid) ?: JSONObject().also { courses.put(cid, it) }
+                    val rStage = value.optInt("stage", 0).coerceIn(0, 4)
+                    if (rStage > cobj.optInt("stage", 0)) {
+                        cobj.put("stage", rStage)
+                        changed = true
+                    }
+                    if (cid == "literature" && value.optString("preferred_genre").isNotBlank()) {
+                        cobj.put("preferred_genre", value.optString("preferred_genre"))
+                        changed = true
+                    } else if (cid == "english" && value.optBoolean("placement_done", false)) {
+                        cobj.put("placement_done", true)
+                        cobj.put("placement_stage", maxOf(cobj.optInt("placement_stage", 0), value.optInt("placement_stage", 0)))
+                        changed = true
+                    }
+                    val lTracks = cobj.optJSONObject("tracks") ?: JSONObject().also { cobj.put("tracks", it) }
+                    val rTracks = value.optJSONObject("tracks") ?: JSONObject()
+                    rTracks.keys().forEach { tname ->
+                        val rt = rTracks.optJSONObject(tname) ?: return@forEach
+                        val lt = lTracks.optJSONObject(tname) ?: JSONObject().also { lTracks.put(tname, it) }
+                        val curU = (lt.optJSONArray("unlocked_units")?.strings().orEmpty().ifEmpty { listOf("0.1") }).toMutableList()
+                        for (u in rt.optJSONArray("unlocked_units")?.strings().orEmpty()) {
+                            if (u.isNotBlank() && u !in curU) { curU.add(u); changed = true }
+                        }
+                        lt.put("unlocked_units", JSONArray(curU))
+                        val curEp = mutableSetOf<Int>()
+                        lt.optJSONArray("exams_passed")?.let { a -> for (i in 0 until a.length()) curEp.add(a.optInt(i)) }
+                        val beforeSize = curEp.size
+                        rt.optJSONArray("exams_passed")?.let { a -> for (i in 0 until a.length()) curEp.add(a.optInt(i)) }
+                        if (curEp.size > beforeSize) changed = true
+                        lt.put("exams_passed", JSONArray(curEp.sorted()))
+                        if (rt.optBoolean("exam_passed", false) && !lt.optBoolean("exam_passed", false)) {
+                            lt.put("exam_passed", true)
+                            changed = true
+                        }
+                        val lBest = lt.optJSONObject("unit_best_scores") ?: JSONObject().also { lt.put("unit_best_scores", it) }
+                        val rBest = rt.optJSONObject("unit_best_scores") ?: JSONObject()
+                        rBest.keys().forEach { u ->
+                            val rb = rBest.optJSONObject(u) ?: return@forEach
+                            val lb = lBest.optJSONObject(u)
+                            val rr = gradeRank[rb.optString("grade")] ?: 0
+                            val lr = if (lb != null) (gradeRank[lb.optString("grade")] ?: 0) else -1
+                            val rs = rb.optDouble("score", 0.0)
+                            val ls = lb?.optDouble("score", -1.0) ?: -1.0
+                            if (rr > lr || (rr == lr && rs > ls)) {
+                                lBest.put(u, JSONObject(rb.toString()))
+                                changed = true
+                            }
+                        }
+                        val rLp = rt.optString("last_practiced_at")
+                        if (rLp > lt.optString("last_practiced_at")) {
+                            lt.put("last_practiced_at", rLp)
+                            changed = true
+                        }
+                    }
+                }
+                key.startsWith("ses:") -> {
+                    val parts = key.split(":", limit = 3)
+                    if (parts.size != 3) continue
+                    val cid = parts[1]; val sid = parts[2]
+                    if (cid !in listOf("music", "literature", "english")) continue
+                    val cobj = courses.optJSONObject(cid) ?: JSONObject().also { courses.put(cid, it) }
+                    val list = cobj.optJSONArray("sessions") ?: JSONArray().also { cobj.put("sessions", it) }
+                    if (list.objects().none { it.optString("id") == sid }) {
+                        val row = JSONObject(value.toString()).apply { if (optString("id").isBlank()) put("id", sid) }
+                        list.put(row)
+                        while (list.length() > 400) list.remove(0)
+                        changed = true
+                    }
+                }
+                key.startsWith("rep:") -> {
+                    val parts = key.split(":", limit = 3)
+                    if (parts.size != 3) continue
+                    val cid = parts[1]; val rid = parts[2]
+                    if (cid !in listOf("music", "literature", "english")) continue
+                    val cobj = courses.optJSONObject(cid) ?: JSONObject().also { courses.put(cid, it) }
+                    val list = cobj.optJSONArray("reports") ?: JSONArray().also { cobj.put("reports", it) }
+                    val existing = list.objects().firstOrNull { it.optString("id") == rid }
+                    if (existing == null) {
+                        val row = JSONObject(value.toString()).apply { if (optString("id").isBlank()) put("id", rid) }
+                        list.put(row)
+                        while (list.length() > 180) list.remove(0)
+                        changed = true
+                    } else if (value.optString("inspection_reply").isNotBlank() && existing.optString("inspection_reply").isBlank()) {
+                        existing.put("inspection_reply", value.optString("inspection_reply"))
+                        existing.put("persona", value.optString("persona"))
+                        existing.put("inspection_at", value.optString("inspection_at"))
+                        changed = true
+                    }
+                }
+                key.startsWith("gaokao:") -> {
+                    val gid = key.removePrefix("gaokao:")
+                    if (gid !in listOf("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")) continue
+                    val gobj = courses.optJSONObject(gid) ?: JSONObject().also { courses.put(gid, it) }
+                    val sel = value.optString("selected_module")
+                    if (sel.isNotBlank()) {
+                        when (gid) {
+                            "oep" -> (gobj.optJSONObject("selected_modules") ?: JSONObject().also { gobj.put("selected_modules", it) }).put("oep", sel)
+                            "physics", "chinese" -> gobj.put("selected_module", sel)
+                            else -> gobj.put("active_module_id", sel)
+                        }
+                        changed = true
+                    }
+                    if (value.has("basic_mode")) { gobj.put("basic_mode", value.optBoolean("basic_mode")); changed = true }
+                    if (value.has("difficulty_target")) { gobj.put("difficulty_target", value.optInt("difficulty_target", 25).coerceIn(0, 100)); changed = true }
+                    if (value.has("novelty_target")) { gobj.put("novelty_target", value.optInt("novelty_target", 20).coerceIn(0, 100)); changed = true }
+                    val remMem = value.optJSONArray("memorized_ids")?.strings().orEmpty().filter { it.isNotBlank() }.toSet()
+                    if (remMem.isNotEmpty()) {
+                        val curMem = gobj.optJSONArray("memorized_ids")?.strings().orEmpty().filter { it.isNotBlank() }.toSet()
+                        if ((remMem - curMem).isNotEmpty()) {
+                            gobj.put("memorized_ids", JSONArray((curMem + remMem).sorted()))
+                            changed = true
+                        }
+                    }
+                    value.optJSONObject("module_targets")?.let { mt ->
+                        val dst = gobj.optJSONObject("module_targets") ?: JSONObject().also { gobj.put("module_targets", it) }
+                        mt.keys().forEach { mk ->
+                            mt.optJSONObject(mk)?.let { dst.put(mk, JSONObject(it.toString())); changed = true }
+                        }
+                    }
+                }
+            }
+        }
+        return if (changed) Store.write(desktopStateFile, root) else false
+    }
+
     private fun progressRoot(): JSONObject = Store.readObj(androidProgressFile) ?: JSONObject().put("courses", JSONObject())
 
     private fun courseProgress(root: JSONObject, courseId: String): JSONObject {

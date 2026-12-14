@@ -1096,7 +1096,7 @@ def main():
             assert "exercise_id" in _COURSE_HTML and "curEx.teacher_confirmed" in _COURSE_HTML
             store.set_active_course("oep")
             out_oep = store.outline_snapshot()
-            assert out_oep["course"] == "oep" and out_oep["chapters"] == []
+            assert out_oep["course"] == "oep" and len(out_oep["chapters"]) == 1 and out_oep["chapters"][0]["track"] == "study"
 
             # 回归检查：keep_current=True 不覆盖当前题，待练队列持久化且仅在 practice_next_exercise 时推进
             import course.oep_math as oep_mod
@@ -1593,6 +1593,101 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _ai1.save_teacher_style("", preset="family_tutor")
         _ai2.add_teacher_notes([{"course": "math", "message": "圆锥曲线联立先算判别式。", "visibility": "shareable"}])
         assert any("圆锥曲线" in n["message"] for n in _ai1.get_teacher_notes(course="oep"))
+
+    # 10h. 2/3/4 包回归验证（防损 .bak 恢复、DPAPI 密钥与外图落盘、跨天日报/硬门槛修订、devsync 同步、安卓资源漂移、高考错题本/画像、乐理和弦/弱项、/api/meta 与前端标记）
+    from course.export_android_resources import verify_android_resources
+    from course.music_stage0 import _weak_to_drill as _wtd
+    from course.storage import atomic_write_json as _awj, read_json as _rj
+    from datetime import datetime as _dt, timedelta as _td
+
+    # 1) 损坏主 JSON 隔离并从 .bak 自动恢复
+    with tempfile.TemporaryDirectory() as _bak_tmp:
+        _jp = os.path.join(_bak_tmp, "state.json")
+        _awj(_jp, {"v": 1})
+        _awj(_jp, {"v": 2})  # 生成 state.json.bak = {"v": 1}
+        with open(_jp, "w", encoding="utf-8") as _fh:
+            _fh.write("{corrupt")
+        _rec = _rj(_jp)
+        assert _rec == {"v": 1}
+        assert any(fn.startswith("state.json.corrupt.") for fn in os.listdir(_bak_tmp))
+
+    # 2) CourseAIStore DPAPI 加密本地 Key + 外部题图片拆到 ext_images/
+    with tempfile.TemporaryDirectory() as _sec_tmp:
+        _ais = CourseAIStore(_sec_tmp)
+        _ais.save_profile(label="T", protocol="openai", base_url="https://api.example.com/v1", model="m1", api_key="sk-secret-xyz-999")
+        _png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        _ep = _ais.add_external_problem(title="图题", content="求值", image=_png1x1)
+        _raw_disk = open(_ais.path, encoding="utf-8").read()
+        if sys.platform == "win32":
+            assert "sk-secret-xyz-999" not in _raw_disk
+        assert "iVBORw0KGgo" not in _raw_disk
+        assert os.path.isdir(os.path.join(_sec_tmp, "course", "ext_images"))
+        _ais_re = CourseAIStore(_sec_tmp)
+        assert _ais_re.resolve_role_profile("teacher")["api_key"] == "sk-secret-xyz-999"
+        _ep_re = _ais_re.get_external_problem(_ep["id"])
+        assert _ep_re and _ep_re["image"].startswith("data:image/png;base64,")
+
+    # 3) 跨零点昨日未提交兜底 + 同单元重做通过解除硬门槛连坐 + 归档瘦身
+    with tempfile.TemporaryDirectory() as _rep_tmp:
+        _rs = CourseStore(_rep_tmp)
+        _yday = (_dt.now() - _td(days=1)).strftime("%Y-%m-%d")
+        _rs.record_session("theory", "0.1", 50.0, "fail", hard_gate_failed=["核心错题过多"], day=_yday)
+        _rs.record_session("theory", "0.1", 92.0, "excellent", day=_yday)
+        _rep_y = _rs.build_daily_report()
+        assert _rep_y is not None and _rep_y["date"] == _yday and _rep_y["hard_gate_failed"] == []
+        _sub_y = _rs.submit_daily_report(persona="Claudia")
+        assert _sub_y is not None
+
+    # 4) 双端 devsync "course" 文档单调合并
+    with tempfile.TemporaryDirectory() as _sync_a, tempfile.TemporaryDirectory() as _sync_b:
+        _sa = CourseStore(_sync_a)
+        _sb = CourseStore(_sync_b)
+        _sa.record_session("theory", "0.1", 88.0, "pass", day="2026-12-03")
+        _sa.record_session("performance", "0.exam", 90.0, "excellent", mode="exam", day="2026-12-03")
+        _sa.set_course_enabled("chemistry", True)
+        _doc_a = _sa.sync_doc()
+        assert _sb.apply_sync_doc(_doc_a) is True
+        assert _sb.snapshot()["stage"] == 1 and "1.1" in _sb.snapshot()["tracks"]["theory"]["unlocked_units"]
+        assert "chemistry" in _sb.enabled_courses()
+
+    # 5) 安卓课程资源零漂移自检
+    _drift = verify_android_resources()
+    assert not _drift, f"Android 课程资源漂移: {_drift}"
+
+    # 6) 高考错题本 SRS + learner_summary_text + 弱项 3 次答对自动毕业 + 音乐弱项多题型支持
+    with tempfile.TemporaryDirectory() as _gk_tmp:
+        _cs_gk = CourseStore(_gk_tmp)
+        _bio = GaokaoBiologyStore(_gk_tmp, course_store=_cs_gk)
+        _bio._state["exercises"]["B04"] = [{
+            "id": "bio_ex1", "module_id": "B04", "stem": "遗传系谱判断", "answer": "A", "expected_answer": "A",
+            "solution": "解析", "status": "pending",
+        }]
+        _bio.submit_attempt(None, "B04", "bio_ex1", "B")
+        _bsnap = _bio.snapshot()
+        assert _bsnap["stats"]["wrong_book_count"] == 1 and _bsnap["modules"][3]["done_count"] == 0
+        assert "B04" in _bio.learner_summary_text()
+        _wk = _cs_gk.record_weak_item("theory", "0.1", "rhythm_tap", "打拍子", {"beats": [0.0, 1.0], "bpm": 60})
+        assert _wtd(_wk, 0) is not None
+        for _ in range(3):
+            _cs_gk.mark_weak_item_reviewed(_wk["id"], hit=True, course="music")
+        assert not any(x["id"] == _wk["id"] for x in _cs_gk.snapshot()["weak_items"])
+
+    # 7) pages/course_page 包拆分 + /api/meta 与轻量 /api/state + 前端总览/主题标记
+    import json as _json_p
+    assert "ensureStaticMeta" in _COURSE_HTML and "data-enable-course" in _COURSE_HTML
+    with tempfile.TemporaryDirectory() as _pg_tmp:
+        _root_pg = tk.Tk()
+        _root_pg.withdraw()
+        try:
+            _pg = CoursePage(_root_pg, _pg_tmp)
+            _full_sz = len(_json_p.dumps(_pg._build_web_state(), ensure_ascii=False))
+            _live_sz = len(_json_p.dumps(_pg._build_live_web_state(), ensure_ascii=False))
+            assert _live_sz < _full_sz and "lit_meta" not in _pg._build_live_web_state()
+            _code_m, _bytes_m, _ = _pg._serve_extra_get("/api/meta")
+            assert _code_m == 200 and b"lit_meta" in _bytes_m
+            assert "P03" in _pg._build_learner_summary("physics")
+        finally:
+            _root_pg.destroy()
 
     print("_course_check OK")
 

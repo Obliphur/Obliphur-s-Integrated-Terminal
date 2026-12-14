@@ -289,7 +289,9 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
         // 行为模式的外出: 每一项单独比较, 计时 / 统计跟着它走 (MECHANICS 21)
         return mapOf("settings" to settings, "hours" to hours, "timer" to timer, "achievements" to core.ach.doc(),
             "contract" to core.contract.doc(), "behavior" to core.behavior.doc(),
-            "prescript" to core.prescript.syncDoc(), "comm" to core.comm.syncDoc(), "personas" to personas(),
+            "prescript" to core.prescript.syncDoc(), "comm" to core.comm.syncDoc(),
+            "course" to com.obliphur.oit.core.CourseProgressStore(core.dir).syncDoc(),
+            "personas" to personas(),
             "persona_profiles" to personas(true),
             "ai" to aiDoc())
     }
@@ -410,6 +412,7 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
                 aiDocCache = null
             }
             "comm" -> core.comm.applyDoc(changes)
+            "course" -> com.obliphur.oit.core.CourseProgressStore(core.dir).applySyncDoc(changes)
             "personas", "persona_profiles" -> {
                 val profiles = doc == "persona_profiles"
                 core.comm.applyPersonaDoc(changes, profiles)

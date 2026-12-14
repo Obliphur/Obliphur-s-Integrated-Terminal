@@ -127,9 +127,23 @@ def ensure_key() -> bool:
                         raw = f.read()
                     if not raw.startswith(MAGIC):
                         _commit(os.path.join(_dir, name), name, raw)
+            for sub in _MANAGED_SUBDIRS:
+                sdir = os.path.join(_dir, sub)
+                if not os.path.isdir(sdir):
+                    continue
+                for fn in sorted(os.listdir(sdir)):
+                    if _managed_name(fn) and os.path.isfile(os.path.join(sdir, fn)):
+                        rel = f"{sub}/{fn}"
+                        with builtins.open(os.path.join(sdir, fn), "rb") as f:
+                            raw = f.read()
+                        if not raw.startswith(MAGIC):
+                            _commit(os.path.join(sdir, fn), rel, raw)
         finally:
             _strict = True
         return True
+
+
+_MANAGED_SUBDIRS = ("course",)
 
 
 def _managed_name(name: str) -> bool:
@@ -150,16 +164,22 @@ def reset():
 
 
 def _name_of(path: str):
-    """受管理的文件返回 (文件名), 其他返回 None. 写到 xxx.json.tmp 再改名的, 算 xxx.json 的."""
+    """受管理的文件返回 (相对文件名), 其他返回 None. 写到 xxx.json.tmp 再改名的, 算 xxx.json 的."""
     if _dir is None:
         return None
     p = os.path.abspath(path)
     if p.endswith(".tmp"):
         p = p[:-4]
-    if os.path.normcase(os.path.dirname(p)) != os.path.normcase(_dir):
-        return None
+    parent = os.path.dirname(p)
     name = os.path.basename(p)
-    return name if _managed_name(name) else None
+    if not _managed_name(name):
+        return None
+    if os.path.normcase(parent) == os.path.normcase(_dir):
+        return name
+    for sub in _MANAGED_SUBDIRS:
+        if os.path.normcase(parent) == os.path.normcase(os.path.join(_dir, sub)):
+            return f"{sub}/{name}"
+    return None
 
 
 # ---- 信封 ----
@@ -274,6 +294,20 @@ def _rebuild_idx() -> dict:
                     out[name] = ctr
                 except (OSError, ValueError):
                     pass
+        for sub in _MANAGED_SUBDIRS:
+            sdir = os.path.join(_dir, sub)
+            if not os.path.isdir(sdir):
+                continue
+            for fn in os.listdir(sdir):
+                if _managed_name(fn):
+                    rel = f"{sub}/{fn}"
+                    try:
+                        with builtins.open(os.path.join(sdir, fn), "rb") as f:
+                            raw = f.read()
+                        ctr, _ = unseal(rel, raw)
+                        out[rel] = ctr
+                    except (OSError, ValueError):
+                        pass
     except OSError:
         pass
     return out

@@ -482,7 +482,7 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
     if corrected.get("stem") and (corrected.get("expected_answer") or corrected.get("answer")):
         corrected["verified_by"] = "verifier"
         corrected["verification_valid"] = checked["valid"]
-        corrected["verified"] = checked["valid"]
+        corrected["verified"] = True
     return corrected
 
 
@@ -494,6 +494,7 @@ class CourseAIStore:
         self.course_dir = os.path.join(self.data_dir, "course")
         self.path = os.path.join(self.course_dir, "course_ai_state.json")
         self._lock = threading.RLock()
+        self._compress_inflight: set[str] = set()
         self._state = self._load()
 
     def _load(self) -> dict[str, Any]:
@@ -512,13 +513,20 @@ class CourseAIStore:
                 if not isinstance(p, dict) or not p.get("id"):
                     continue
                 proto = str(p.get("protocol") or "openai")
+                raw_key = str(p.get("api_key") or "").strip()
+                if not raw_key and p.get("api_key_enc"):
+                    try:
+                        from ai_assist.ai_key import decrypt_key
+                        raw_key = decrypt_key(str(p.get("api_key_enc") or ""))
+                    except Exception:
+                        raw_key = ""
                 profiles.append({
                     "id": str(p["id"]),
                     "label": str(p.get("label") or "未命名配置")[:60],
                     "protocol": proto if proto in AI_PROTOCOLS else "openai",
                     "base_url": str(p.get("base_url") or "").strip(),
                     "model": str(p.get("model") or "").strip(),
-                    "api_key": str(p.get("api_key") or "").strip(),
+                    "api_key": raw_key,
                     "updated_at": str(p.get("updated_at") or ""),
                 })
             st["models"]["profiles"] = profiles
@@ -646,14 +654,93 @@ class CourseAIStore:
                     "course": str(p.get("course") or "external")[:32],
                     "content": str(p.get("content") or "")[:24000],
                     "image": str(p.get("image") or "") if p.get("image") else "",
+                    "image_path": str(p.get("image_path") or "").strip(),
                     "history": list(p.get("history") or [])[-40:],
                     "created_at": str(p.get("created_at") or _now_iso()),
                 })
         st["external_problems"] = ext_list[:60]
         return st
 
+    def _ext_img_dir(self) -> str:
+        return os.path.join(self.course_dir, "ext_images")
+
+    def _offload_ext_image(self, pid: str, data_url: str) -> str:
+        """将外部题目 base64 图片落盘到 course/ext_images/<id>.<ext>，返回相对文件名。"""
+        if not data_url or not data_url.startswith("data:image/") or "," not in data_url:
+            return ""
+        head, encoded = data_url.split(",", 1)
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except Exception:
+            return ""
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            return ""
+        mime = head[5:].split(";", 1)[0].lower()
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}.get(mime, "png")
+        img_dir = self._ext_img_dir()
+        os.makedirs(img_dir, exist_ok=True)
+        fname = f"{pid}.{ext}"
+        fpath = os.path.join(img_dir, fname)
+        with open(fpath, "wb") as fh:
+            fh.write(raw)
+        return fname
+
+    def _load_ext_image(self, image_path: str) -> str:
+        if not image_path:
+            return ""
+        safe_name = os.path.basename(str(image_path))
+        fpath = os.path.join(self._ext_img_dir(), safe_name)
+        if not os.path.isfile(fpath):
+            return ""
+        try:
+            with open(fpath, "rb") as fh:
+                raw = fh.read()
+            ext = os.path.splitext(safe_name)[1].lower().lstrip(".")
+            mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/png")
+            return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+        except Exception:
+            return ""
+
+    def _delete_ext_image(self, image_path: str) -> None:
+        if not image_path:
+            return
+        safe_name = os.path.basename(str(image_path))
+        fpath = os.path.join(self._ext_img_dir(), safe_name)
+        if os.path.isfile(fpath):
+            try:
+                os.remove(fpath)
+            except OSError:
+                pass
+
     def _save(self):
-        atomic_write_json(self.path, self._state)
+        # 落盘前：对本地 api_key 做 DPAPI 加密，并将外部题目大体积 base64 图片拆到 ext_images/
+        disk = copy.deepcopy(self._state)
+        try:
+            from ai_assist.ai_key import can_encrypt, encrypt_key
+            can_enc = can_encrypt()
+        except Exception:
+            can_enc = False
+            encrypt_key = None  # type: ignore[assignment]
+        for p in (disk.get("models") or {}).get("profiles") or []:
+            key = str(p.get("api_key") or "").strip()
+            if key and can_enc and encrypt_key is not None:
+                try:
+                    p["api_key_enc"] = encrypt_key(key)
+                    p["api_key"] = ""
+                except Exception:
+                    pass
+        for idx, ep in enumerate(disk.get("external_problems") or []):
+            inline_img = str(ep.get("image") or "")
+            if inline_img.startswith("data:image/"):
+                fname = self._offload_ext_image(str(ep.get("id") or f"ext_{idx}"), inline_img)
+                if fname:
+                    ep["image_path"] = fname
+                    ep["image"] = ""
+                    # 同步内存条目，避免后续重复写入
+                    if idx < len(self._state.get("external_problems") or []):
+                        self._state["external_problems"][idx]["image_path"] = fname
+                        self._state["external_problems"][idx]["image"] = ""
+        atomic_write_json(self.path, disk)
 
     # ---- 模型配置（脱敏导出，密钥不泄露给前端） ----
 
@@ -1251,19 +1338,33 @@ class CourseAIStore:
             ctx["exchanges"] = ctx["exchanges"][-400:]
             self._save()
 
-        # 若启用自动压缩且达到触发比例，自动后台压缩（失败不阻断当前答复）
+        # 若启用自动压缩且达到触发比例，交由去重后台线程异步压缩（不再阻塞本轮答复）
         snap = self.context_snapshot(course=course)
         if snap["auto_compress"] and (
             snap["usage_pct"] >= snap["compress_ratio_pct"]
             or snap["estimated_tokens"] >= snap["estimated_token_threshold"]
         ):
+            self._schedule_bg_compress(course=course, fallback_profile=fallback_profile)
+
+        return {"exchange": entry, "context": snap}
+
+    def _schedule_bg_compress(self, *, course: str | None = None, fallback_profile: dict[str, Any] | None = None) -> None:
+        key = str(course or "__global__")
+        with self._lock:
+            if key in self._compress_inflight:
+                return
+            self._compress_inflight.add(key)
+
+        def _worker():
             try:
                 self.compress_context(course=course, fallback_profile=fallback_profile)
             except Exception:
                 pass
-            snap = self.context_snapshot(course=course)
+            finally:
+                with self._lock:
+                    self._compress_inflight.discard(key)
 
-        return {"exchange": entry, "context": snap}
+        threading.Thread(target=_worker, daemon=True, name="OIT-course-compress").start()
 
     def compress_context(self, *, course: str | None = None, fallback_profile: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1309,10 +1410,15 @@ class CourseAIStore:
             ctx = self._state["context"]
             if course:
                 slot = self._course_ctx(course)
+                # CAS 防并发覆盖：若其他线程已推进到更新位置，则丢弃旧摘要
+                if int(slot.get("summary_through_id") or 0) >= new_through:
+                    return {"compressed": False, "context": self.context_snapshot(course=course)}
                 slot["summary"] = new_summary
                 slot["summary_through_id"] = new_through
                 slot["summary_updated_at"] = _now_iso()
             else:
+                if int(ctx.get("summary_through_id") or 0) >= new_through:
+                    return {"compressed": False, "context": self.context_snapshot(course=course)}
                 ctx["summary"] = new_summary
                 ctx["summary_through_id"] = new_through
                 ctx["summary_updated_at"] = _now_iso()
@@ -1347,7 +1453,7 @@ class CourseAIStore:
                     "id": p["id"],
                     "title": p["title"],
                     "course": p.get("course") or "external",
-                    "has_image": bool(p.get("image")),
+                    "has_image": bool(p.get("image") or p.get("image_path")),
                     "turns": len(p.get("history") or []),
                     "created_at": p.get("created_at") or "",
                 }
@@ -1359,7 +1465,10 @@ class CourseAIStore:
         with self._lock:
             for p in self._state.get("external_problems") or []:
                 if p["id"] == pid:
-                    return copy.deepcopy(p)
+                    out = copy.deepcopy(p)
+                    if not out.get("image") and out.get("image_path"):
+                        out["image"] = self._load_ext_image(out["image_path"])
+                    return out
         return None
 
     def add_external_problem(self, *, title: str = "", content: str = "", image: str = "", course: str = "external") -> dict[str, Any]:
@@ -1368,30 +1477,42 @@ class CourseAIStore:
         if not clean_content and not clean_image:
             raise ValueError("请输入题目文字或上传题目图片。")
         clean_title = str(title or "").strip()[:120] or (clean_content.splitlines()[0][:36] if clean_content else "图片题目")
+        pid = f"ext_{uuid.uuid4().hex[:8]}"
+        img_path = self._offload_ext_image(pid, clean_image) if clean_image.startswith("data:image/") else ""
         entry = {
-            "id": f"ext_{uuid.uuid4().hex[:8]}",
+            "id": pid,
             "title": clean_title,
             "course": str(course or "external")[:32],
             "content": clean_content,
-            "image": clean_image,
+            "image": "" if img_path else clean_image,
+            "image_path": img_path,
             "history": [],
             "created_at": _now_iso(),
         }
         with self._lock:
             lst = self._state.setdefault("external_problems", [])
             lst.insert(0, entry)
+            evicted = lst[60:]
             self._state["external_problems"] = lst[:60]
+            for ev in evicted:
+                self._delete_ext_image(str(ev.get("image_path") or ""))
             self._save()
-            return copy.deepcopy(entry)
+            out = copy.deepcopy(entry)
+            if img_path and not out.get("image"):
+                out["image"] = clean_image
+            return out
 
     def remove_external_problem(self, problem_id: str) -> bool:
         pid = str(problem_id or "")
         with self._lock:
             lst = list(self._state.get("external_problems") or [])
+            removed = [p for p in lst if p["id"] == pid]
             nxt = [p for p in lst if p["id"] != pid]
             if len(nxt) == len(lst):
                 return False
             self._state["external_problems"] = nxt
+            for p in removed:
+                self._delete_ext_image(str(p.get("image_path") or ""))
             self._save()
             return True
 

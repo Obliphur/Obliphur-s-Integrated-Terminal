@@ -180,6 +180,7 @@ def generate_sight_reading(unit_id: str, seed: int | None = None) -> dict:
         bars = _rhythm_bars(rng, num_bars, 4, rhythm_mode)
 
         scale_lh = _scale_pitches(key_name, 43, 59)
+        scale_lh_roots = _scale_pitches(key_name, 43, 52) or scale_lh
         scale_rh = _scale_pitches(key_name, 60, 79)
         tonic_pc = _SCALES[key_name][0]
         # 构造和声根音进行（I, IV, V, vi, ii）
@@ -189,11 +190,17 @@ def generate_sight_reading(unit_id: str, seed: int | None = None) -> dict:
         for bi, bar in enumerate(bars):
             deg = deg_offsets[bi % len(deg_offsets)]
             root_pc = _SCALES[key_name][deg % 7]
-            fifth_pc = _SCALES[key_name][(deg + 4) % 7]
             third_pc = _SCALES[key_name][(deg + 2) % 7]
-            r_note = _nearest_in_scale(48 + (root_pc % 12), scale_lh)
-            t_note = _nearest_in_scale(r_note + 4, scale_lh)
-            f_note = _nearest_in_scale(r_note + 7, scale_lh)
+            fifth_pc = _SCALES[key_name][(deg + 4) % 7]
+            # 根音限定在低音区 [43, 52]，并严格按调内三度/五度半音距离构和弦（避免小三和弦变大三或高位夹顶塌缩）
+            root_cands = [p for p in scale_lh_roots if p % 12 == root_pc]
+            r_note = root_cands[0] if root_cands else _nearest_in_scale(45 + (root_pc % 7), scale_lh_roots)
+            t_note = r_note + ((third_pc - root_pc) % 12)
+            f_note = r_note + ((fifth_pc - root_pc) % 12)
+            if f_note > 59:
+                r_note -= 12
+                t_note -= 12
+                f_note -= 12
 
             if bi == num_bars - 1:
                 notes.append({"midi": r_note, "beat": beat, "dur": 4.0, "hand": "L"})

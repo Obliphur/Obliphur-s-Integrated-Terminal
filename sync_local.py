@@ -271,6 +271,11 @@ class PcLocal:
     def voice_received(self, key, source):
         self.app.comm.voice_received(key, source)
 
+    def _course_store(self):
+        from course import get_course_store
+        data_dir = getattr(getattr(self.app, "comm", None), "dir", None) or getattr(self.app, "data_dir", None) or config.DATA_DIR
+        return get_course_store(data_dir)
+
     def docs(self) -> dict:
         a = self.app
         s = a.settings
@@ -311,6 +316,7 @@ class PcLocal:
         return {"settings": settings, "hours": hours, "timer": timer, "achievements": a.ach.doc(),
                 "contract": a.contract.doc(), "behavior": a.behavior.doc(),
                 "prescript": a.prescripts.sync_doc(), "comm": a.comm.sync_doc(),
+                "course": self._course_store().sync_doc(),
                 "personas": self._personas(), "persona_profiles": self._personas(True), "ai": self._ai_doc()}
 
     def apply(self, doc: str, changes: dict):
@@ -445,6 +451,15 @@ class PcLocal:
                     continue          # 空值不覆盖已有的: 没配置过的设备不会把另一台的型号 / Key 冲掉
                 cfg.set_profile(cid, **{field: text})
             cfg.save()
+        elif doc == "course":
+            if self._course_store().apply_sync_doc(changes):
+                cp = getattr(a, "course_page", None) or (getattr(a, "pages", {}) or {}).get("course")
+                srv = getattr(cp, "_web_server", None) if cp is not None else None
+                if srv is not None:
+                    try:
+                        srv.notify("update")
+                    except Exception:
+                        pass
         elif doc in ("personas", "persona_profiles"):
             profiles = doc == "persona_profiles"
             try:

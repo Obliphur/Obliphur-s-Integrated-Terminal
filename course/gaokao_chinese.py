@@ -24,7 +24,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
-from .storage import CourseSubjectStore
+from .gaokao_base import GaokaoSingleSubjectStore
 
 
 # 依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考语文教考衔接命题趋势
@@ -207,62 +207,14 @@ def _extract_json(text: str) -> dict | None:
     return extract_json_object(text)
 
 
-def _local_chinese_index(module_id: str) -> list[dict[str, Any]]:
-    mod = CHINESE_MODULE_MAP.get(module_id) or GAOKAO_CHINESE_MODULES[0]
-    topics = [t.strip() for t in re.split(r"[、，,与及和/]", mod["scope"]) if t.strip()]
-    entries: list[dict[str, Any]] = []
-    for idx, topic in enumerate(topics[:4], 1):
-        entries.append({
-            "id": f"{module_id}-K-{idx:02d}",
-            "module_id": module_id,
-            "kind": "knowledge",
-            "name": f"{topic}核心素养要点与概念界定",
-            "prerequisites": [],
-        })
-    for idx, topic in enumerate(topics[:3], 1):
-        entries.append({
-            "id": f"{module_id}-T-{idx:02d}",
-            "module_id": module_id,
-            "kind": "technique",
-            "name": f"{topic}情境审题与文本证据落点策略",
-            "prerequisites": [f"{module_id}-K-{min(idx, len(topics[:4])):02d}"],
-        })
-    return entries
-
-
-_LOCAL_CHINESE_QS: tuple[dict[str, str], ...] = (
-    {
-        "module_id": "C03",
-        "stem": "《师说》中“古之学者必有师”与“师者，所以传道受业解惑也”两句里，“学者”与“所以”均为古今异义词。请写出“学者”在文中的准确意思（不超过6字）。",
-        "expected_answer": "求学的人",
-        "solution": "“学者”古义为“求学的人”，今义指在学术上有一定成就的人；“所以”古义为“用来……的/……的凭借”，今义表因果连词。",
-    },
-    {
-        "module_id": "C03",
-        "stem": "《劝学》中“假舟楫者，非能水也，而绝江河”一句里，“绝”的准确含义是什么（不超过4字）？",
-        "expected_answer": "横渡",
-        "solution": "“绝”在《劝学》此处意为“横渡”；“假”意为“借助、利用”，“水”为名词作动词“游泳”。",
-    },
-    {
-        "module_id": "C03",
-        "stem": "《六国论》中“较秦之所得，与战胜而得者，其实百倍”一句里，“其实”在文中的准确意思是什么（不超过6字）？",
-        "expected_answer": "那实际情况",
-        "solution": "“其实”是古今异义词，古义为两个词“其（那）+ 实（实际情况）”，切忌按现代汉语副词翻译。",
-    },
-    {
-        "module_id": "C01",
-        "stem": "信息类文本阅读中，若选项把原文的“可能引发某种趋势”改写为“必然导致该结果”，这属于哪类经典设错类型（不超过6字）？",
-        "expected_answer": "过于绝对",
-        "solution": "将或然（可能）偷换为必然（一定/必然），属于典型的“过于绝对 / 混淆或然与必然”设错陷阱。",
-    },
-)
-
-
-class GaokaoChineseStore(CourseSubjectStore):
+class GaokaoChineseStore(GaokaoSingleSubjectStore):
     """高考语文持久化存储：C01–C06 索引、课内文言文精读选中态、双轴练题与过程评估。"""
 
     course_id = "chinese"
     legacy_filename = "gaokao_chinese_state.json"
+    modules_tuple = GAOKAO_CHINESE_MODULES
+    default_module_id = "C03"
+    subject_label = "高考语文"
 
     @staticmethod
     def _default_state() -> dict[str, Any]:
@@ -278,6 +230,7 @@ class GaokaoChineseStore(CourseSubjectStore):
             "indexes": {},
             "exercises": {},
             "history": [],
+            "wrong_book": [],
         }
 
     def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -302,6 +255,7 @@ class GaokaoChineseStore(CourseSubjectStore):
         restore_practice_state(st, raw)
         if isinstance(raw.get("history"), list):
             st["history"] = copy.deepcopy(raw["history"][-200:])
+        self._normalize_wrong_book(st, raw)
         return st
 
     def set_module(self, module_id: str) -> dict[str, Any]:
@@ -334,6 +288,7 @@ class GaokaoChineseStore(CourseSubjectStore):
             if cur_idx is None:
                 cur_idx = {"module_id": sel, "version": "", "source": "none", "entries": []}
             cur_d, cur_n = module_targets(self._state, sel)
+            wb_cnt, wb_due, wb_list = self._wrong_book_stats()
             return {
                 "selected_module": sel,
                 "selected_classical": cls,
@@ -358,7 +313,10 @@ class GaokaoChineseStore(CourseSubjectStore):
                     "module_attempts": total_cnt,
                     "module_correct": correct_cnt,
                     "total_attempts": len(hist),
+                    "wrong_book_count": wb_cnt,
+                    "wrong_book_due": wb_due,
                 },
+                "wrong_book": wb_list,
             }
 
     def generate_index(self, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
@@ -395,21 +353,6 @@ class GaokaoChineseStore(CourseSubjectStore):
             self._state["indexes"][mid] = idx_obj
             self._save()
         return copy.deepcopy(idx_obj)
-
-    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
-        with self._lock:
-            self._state["basic_mode"] = bool(enabled)
-            self._save()
-        return self.snapshot()
-
-    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            mid = module_id if (module_id in CHINESE_MODULE_MAP) else (self._state.get("selected_module") or "C03")
-            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
-            self._state["difficulty_target"] = d
-            self._state["novelty_target"] = n
-            self._save()
-        return self.snapshot()
 
     def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
@@ -485,32 +428,6 @@ class GaokaoChineseStore(CourseSubjectStore):
             self._save()
         return copy.deepcopy(ex)
 
-    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
-        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
-        mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
-        with self._lock:
-            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
-            if not q:
-                return None
-            next_ex = q.pop(0)
-            self._state["exercises"][mid] = next_ex
-            self._save()
-            return copy.deepcopy(next_ex)
-
-    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
-        """持久化标记当前题已由教师确认通过，避免切换界面后丢失「下一题」状态。"""
-        mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
-        with self._lock:
-            ex = (self._state.get("exercises") or {}).get(mid)
-            if not isinstance(ex, dict):
-                return None
-            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
-                return None
-            record_practice_result(self._state, mid, ex, True)
-            ex["teacher_confirmed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         with self._lock:
@@ -551,20 +468,8 @@ class GaokaoChineseStore(CourseSubjectStore):
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
             record_practice_result(self._state, mid, current, is_ok)
+            self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
             current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
                            is_correct=is_ok, process_feedback=feedback)
             self._save()
             return copy.deepcopy(current)
-
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
-        mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
-        with self._lock:
-            ex = self._state["exercises"].get(mid)
-            if not ex:
-                raise ValueError("没有可标记异议的题目。")
-            ex["disputed"] = True
-            for h in self._state["history"]:
-                if h.get("id") == ex.get("id"):
-                    h["disputed"] = True
-            self._save()
-            return copy.deepcopy(ex)

@@ -2473,5 +2473,11 @@ EN = {
     "走不到「{room}」：中间没有相连的门。": "Cannot reach \"{room}\": no connecting doors on the way.",
     "「{a}」和「{b}」之间没有门，只能先经过相连的房间。": "There is no door between \"{a}\" and \"{b}\"; you must pass through connected rooms.",
     "{who} 被这一声吼得皱起眉，手上的{act}停了一下。": "{who} frowns at the shout and pauses mid-{act}.",
+    "正在加载长期课程…": "Loading long-term courses…",
+    "🎓 长期课程 · 音乐素养 Stage 0": "Long-Term Courses · Music Literacy Stage 0",
+    "当前环境未启用 WebView2，已切换为简版视图。": "WebView2 is not available here; switched to the simplified view.",
+    "刷新课程状态": "Refresh Course Status",
+    "今日已完成 {n} 次课，最近报告：{r}": "Completed {n} sessions today, latest report: {r}",
+    "无": "None",
 }
 

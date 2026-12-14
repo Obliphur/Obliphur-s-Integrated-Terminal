@@ -237,20 +237,39 @@ def _make_ear_melody(idx: int, midis: list[int]) -> dict:
 
 
 def _weak_to_drill(wk: dict, idx: int) -> dict | None:
-    kind = wk.get("kind")
+    kind = str(wk.get("kind") or "")
     tgt = wk.get("target") or {}
+    if not kind or not isinstance(tgt, dict):
+        return None
+    base = {
+        "id": f"d_wk_{idx}_{wk.get('id', '')}",
+        "kind": kind,
+        "prompt": f"[错题巩固] {wk.get('prompt') or '请完成目标练习'}",
+        "hint": "来自你最近的错题记录",
+        "target": copy.deepcopy(tgt),
+        "weak_item_id": wk.get("id"),
+    }
     midis = tgt.get("midis") or []
     if kind in ("note_name_to_key", "staff_to_key") and midis:
-        return {
-            "id": f"d_wk_{idx}_{wk.get('id', '')}",
-            "kind": kind,
-            "clef": "bass" if midis[0] < 60 else "treble",
-            "prompt": f"[错题巩固] {wk.get('prompt') or '请按出目标音高'}",
-            "hint": "来自你最近的错题记录",
-            "target": copy.deepcopy(tgt),
-            "is_core_staff": True,
-            "weak_item_id": wk.get("id"),
-        }
+        base["clef"] = "bass" if int(midis[0]) < 60 else "treble"
+        base["is_core_staff"] = True
+        return base
+    if kind == "chord_to_keys" and midis:
+        base["clef"] = "bass" if int(midis[0]) < 60 else "treble"
+        base["is_core_staff"] = True
+        return base
+    if kind == "rhythm_tap" and tgt.get("beats"):
+        base["bpm"] = int(tgt.get("bpm") or 60)
+        base["is_core_staff"] = False
+        return base
+    if kind == "ear_melody_playback" and tgt.get("play"):
+        base["is_core_staff"] = False
+        return base
+    if kind in ("ear_interval_choice", "ear_chord_choice", "ear_choice", "choice") and (tgt.get("answer") is not None):
+        base["is_core_staff"] = False
+        if tgt.get("options"):
+            base["options"] = list(tgt["options"])
+        return base
     return None
 
 

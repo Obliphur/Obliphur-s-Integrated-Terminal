@@ -212,12 +212,25 @@ async function postAction(payload) {
 function sendAction(type, payload) {
   return postAction(Object.assign({ type }, payload || {}));
 }
+let staticMeta = null;
+async function ensureStaticMeta() {
+  if (staticMeta) return staticMeta;
+  try {
+    const res = await fetch('/api/meta?token=' + encodeURIComponent(TOKEN));
+    const j = await res.json();
+    if (j && j.ok && j.meta) staticMeta = j.meta;
+  } catch (_) {}
+  return staticMeta || {};
+}
 async function fetchState() {
   try {
-    const res = await fetch('/api/state?token=' + encodeURIComponent(TOKEN));
+    const [meta, res] = await Promise.all([
+      ensureStaticMeta(),
+      fetch('/api/state?token=' + encodeURIComponent(TOKEN)),
+    ]);
     const j = await res.json();
     if (j && j.ok) {
-      state = j.state;
+      state = Object.assign({}, meta || {}, j.state || {});
       applyTheme(state.theme || {});
       renderTopMidi();
       // 沉浸模式下不要被后台 SSE update 反复整页重建 DOM，否则输入法/打字会频繁卡顿掉字
@@ -251,8 +264,51 @@ async function fetchState() {
     }
   } catch (_) {}
 }
-function applyTheme(_t) {
-  // 长期课程页面统一采用 OEP 暖纸深森绿排版风格，不再被暗色主题覆盖
+function _hexLum(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return 1;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+function applyTheme(t) {
+  if (!t || !t.bg) return;
+  const root = document.documentElement;
+  const isDark = _hexLum(t.bg) < 0.42;
+  if (!isDark) {
+    // 浅色模式保留暖纸深森绿基调，仅温和同步主背景/卡片/边框变量
+    root.style.setProperty('--bg', t.bg || '#f5f4ed');
+    root.style.setProperty('--bg-card', t.bg_card || '#fffef9');
+    root.style.setProperty('--border', t.border || '#d8ded0');
+    root.style.setProperty('--text', t.text || '#1f302b');
+    root.style.setProperty('--text-dim', t.text_dim || '#526459');
+    root.style.setProperty('--accent', t.accent || '#365344');
+    root.style.setProperty('--accent-fill', t.accent_fill || '#243d33');
+    root.style.setProperty('--on-accent-fill', t.on_accent_fill || '#fffdf3');
+    root.style.setProperty('--bg-sub', '#f7f7f1');
+    root.style.setProperty('--bg-hover', '#e3eadc');
+    root.style.setProperty('--ok-bg', '#dcebdd');
+    root.style.setProperty('--warn-bg', '#f5ead2');
+    root.style.setProperty('--err-bg', '#f8e4dc');
+    return;
+  }
+  root.style.setProperty('--bg', t.bg);
+  root.style.setProperty('--bg-card', t.bg_card || '#1c2127');
+  root.style.setProperty('--bg-sub', t.bg || '#15191e');
+  root.style.setProperty('--bg-hover', 'rgba(255,255,255,0.08)');
+  root.style.setProperty('--border', t.border || '#2e3742');
+  root.style.setProperty('--border-strong', t.text_dim || '#6c7a89');
+  root.style.setProperty('--text', t.text || '#e6edf3');
+  root.style.setProperty('--text-dim', t.text_dim || '#9aa7b4');
+  root.style.setProperty('--accent', t.accent || '#68b684');
+  root.style.setProperty('--accent-fill', t.accent_fill || '#27463a');
+  root.style.setProperty('--on-accent-fill', t.on_accent_fill || '#f4f8f5');
+  root.style.setProperty('--ok', '#78d39a');
+  root.style.setProperty('--ok-bg', 'rgba(46,160,92,0.18)');
+  root.style.setProperty('--warn', '#f0c674');
+  root.style.setProperty('--warn-bg', 'rgba(218,165,32,0.18)');
+  root.style.setProperty('--err', '#f28b82');
+  root.style.setProperty('--err-bg', 'rgba(220,76,65,0.18)');
 }
 
 function renderSidebarNav() {

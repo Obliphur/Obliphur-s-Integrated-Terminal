@@ -11,7 +11,7 @@ import re
 import threading
 from typing import Any, Callable
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .english_grader import ENG_RUBRIC_DIMS, build_english_ephemeral_context
 from .grading import classify_grade
@@ -402,7 +402,7 @@ class CourseStore:
                     continue
                 if cid == "music":
                     mc = _default_music_course()
-                    mc["stage"] = int(cdata.get("stage") or 0)
+                    mc["stage"] = max(0, min(4, int(cdata.get("stage") or 0)))
                     tracks = cdata.get("tracks")
                     if isinstance(tracks, dict):
                         for tname in ("theory", "performance"):
@@ -665,11 +665,18 @@ class CourseStore:
             ec = self._eng()
             for item in ec.get("expression_bank") or []:
                 if item.get("id") in id_set:
+                    rc = int(item.get("review_count") or 0)
                     lvl = int(item.get("srs_level") or 0)
-                    lvl = min(len(intervals) - 1, lvl + 1) if hit else 0
-                    item["srs_level"] = lvl
-                    item["review_count"] = int(item.get("review_count") or 0) + 1
-                    item["next_review_day"] = (today_dt + timedelta(days=intervals[lvl])).strftime("%Y-%m-%d")
+                    if hit:
+                        # 首次命中先走 intervals[0]=1 天，后续依次推进 3 → 7 → 14 → 30 天
+                        sched_idx = 0 if rc == 0 else min(len(intervals) - 1, lvl + 1)
+                        item["srs_level"] = min(len(intervals) - 1, sched_idx + 1)
+                        days = intervals[sched_idx]
+                    else:
+                        item["srs_level"] = 0
+                        days = intervals[0]
+                    item["review_count"] = rc + 1
+                    item["next_review_day"] = (today_dt + timedelta(days=days)).strftime("%Y-%m-%d")
                     item["updated_at"] = _now_iso()
                     updated += 1
             if updated:
@@ -994,6 +1001,9 @@ class CourseStore:
                     item["last_ts"] = now_iso
                     item["unit"] = str(unit)
                     item["target"] = copy.deepcopy(target)
+                    item["srs_level"] = 0
+                    item["correct_streak"] = 0
+                    item["next_review_day"] = _today_str()
                     self._save()
                     return copy.deepcopy(item)
             entry = {
@@ -1004,6 +1014,9 @@ class CourseStore:
                 "prompt": key_prompt,
                 "target": copy.deepcopy(target),
                 "wrong_count": 1,
+                "srs_level": 0,
+                "correct_streak": 0,
+                "next_review_day": _today_str(),
                 "last_ts": now_iso,
             }
             cobj["weak_items"].append(entry)
@@ -1012,6 +1025,36 @@ class CourseStore:
                 cobj["weak_items"] = cobj["weak_items"][-MAX_WEAK_ITEMS:]
             self._save()
             return copy.deepcopy(entry)
+
+    def mark_weak_item_reviewed(self, item_id: str, *, hit: bool = True, course: str = "music", day: str | None = None) -> bool:
+        """更新错题短板的 SRS 复习进度；连续答对 3 次自动毕业移出短板列表。"""
+        cid = _norm_course(course)
+        intervals = (1, 3, 7, 14)
+        today_dt = datetime.strptime(_today_str(day), "%Y-%m-%d")
+        with self._lock:
+            cobj = self._course(cid)
+            items = cobj["weak_items"]
+            for idx, item in enumerate(items):
+                if item.get("id") != item_id:
+                    continue
+                if hit:
+                    streak = int(item.get("correct_streak") or 0) + 1
+                    if streak >= 3:
+                        items.pop(idx)
+                    else:
+                        lvl = min(len(intervals) - 1, int(item.get("srs_level") or 0) + 1)
+                        item["correct_streak"] = streak
+                        item["srs_level"] = lvl
+                        item["next_review_day"] = (today_dt + timedelta(days=intervals[lvl - 1])).strftime("%Y-%m-%d")
+                else:
+                    item["correct_streak"] = 0
+                    item["srs_level"] = 0
+                    item["wrong_count"] = int(item.get("wrong_count") or 1) + 1
+                    item["next_review_day"] = _today_str(day)
+                item["last_ts"] = _now_iso()
+                self._save()
+                return True
+        return False
 
     def clear_weak_item(self, item_id: str, course: str = "music") -> bool:
         cid = _norm_course(course)
@@ -1024,10 +1067,14 @@ class CourseStore:
                 self._save()
             return changed
 
-    def due_weak_items(self, track: str, limit: int = 6, course: str = "music") -> list[dict]:
+    def due_weak_items(self, track: str, limit: int = 6, course: str = "music", day: str | None = None) -> list[dict]:
         cid = _norm_course(course)
+        today = _today_str(day)
         with self._lock:
-            items = [x for x in self._course(cid)["weak_items"] if x.get("track") == track]
+            items = [
+                x for x in self._course(cid)["weak_items"]
+                if x.get("track") == track and (not x.get("next_review_day") or str(x.get("next_review_day")) <= today)
+            ]
             items.sort(key=lambda x: (-int(x.get("wrong_count", 1)), str(x.get("last_ts", ""))))
             return copy.deepcopy(items[:max(0, int(limit))])
 
@@ -1057,18 +1104,39 @@ class CourseStore:
         cid = _norm_course(course)
         spec = get_course_session_spec(cid)
         with self._lock:
-            sessions = [s for s in self._course(cid).get("sessions", []) if s.get("date") == date_str]
+            cobj = self._course(cid)
+            all_sessions = cobj.get("sessions", [])
+            sessions = [s for s in all_sessions if s.get("date") == date_str]
+            # 跨零点兜底：未显式指定日期且今日尚无练习时，自动检查昨日是否有未提交的练习记录
+            if not sessions and day is None:
+                yday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+                has_yday_rep = any(r.get("date") == yday for r in (cobj.get("reports") or []))
+                if not has_yday_rep:
+                    y_sessions = [s for s in all_sessions if s.get("date") == yday]
+                    if y_sessions:
+                        date_str = yday
+                        sessions = y_sessions
             if not sessions:
                 return None
             formal = [s for s in sessions if s.get("mode") != "fun"]
             eval_set = formal if formal else sessions
             avg_score = round(sum(float(s.get("score", 0)) for s in eval_set) / len(eval_set), 1)
+            # 按 (track, unit) 追踪最终是否已通过：同日复盘/订正通过后，不再被较早失败次的硬门槛一票否决
+            unit_later_passed: set[tuple[str, str]] = {
+                (str(s.get("track") or ""), str(s.get("unit") or ""))
+                for s in formal
+                if s.get("grade") in ("pass", "excellent")
+            }
             gates: list[str] = []
             highlights: list[str] = []
             weaknesses: list[str] = []
             for s in eval_set:
                 if s.get("mode") != "fun":
-                    gates.extend(s.get("hard_gate_failed") or [])
+                    key = (str(s.get("track") or ""), str(s.get("unit") or ""))
+                    if s.get("grade") == "fail" and key in unit_later_passed:
+                        pass
+                    else:
+                        gates.extend(s.get("hard_gate_failed") or [])
                 highlights.extend(s.get("highlights") or [])
                 weaknesses.extend(s.get("weaknesses") or [])
             gates = list(dict.fromkeys(gates))
@@ -1077,11 +1145,15 @@ class CourseStore:
             if not formal:
                 overall_grade = "pass"
             else:
+                # 若同一单元多次提交，以各单元最新一次成绩判断 excellent_extra
+                latest_by_unit: dict[tuple[str, str], dict] = {}
+                for s in formal:
+                    latest_by_unit[(str(s.get("track") or ""), str(s.get("unit") or ""))] = s
                 overall_grade = classify_grade(
                     avg_score,
                     gates,
                     course=cid,
-                    excellent_extra=all(s.get("grade") == "excellent" for s in formal),
+                    excellent_extra=all(s.get("grade") == "excellent" for s in latest_by_unit.values()),
                 )
             top_weakness = weaknesses[0] if weaknesses else "暂无明显短板"
 
@@ -1137,6 +1209,12 @@ class CourseStore:
         report["persona"] = str(persona or "")
         stored = copy.deepcopy(report)
         stored.pop("ephemeral_context", None)  # 原文不重复冗余存进报告列表，仅临时贴入上下文
+        # 报告归档中剔除大段摘录/草稿正文，避免 course_state.json 随报告累积无限膨胀
+        for s in stored.get("sessions") or []:
+            meta = s.get("meta")
+            if isinstance(meta, dict):
+                for bulky in ("excerpt", "draft", "review", "source_excerpt"):
+                    meta.pop(bulky, None)
         with self._lock:
             cobj = self._course(cid)
             cobj["reports"].append(stored)
@@ -1245,14 +1323,47 @@ class CourseStore:
             if course_id not in ("music", "literature", "english"):
                 from .course_registry import get_course_registry
                 desc = get_course_registry().get(course_id)
+                gobj = (self._state.get("courses") or {}).get(course_id) or {}
+                chapters = []
+                daily_done = False
+                if course_id in self._SYNC_GAOKAO_IDS:
+                    mod_loaders = {
+                        "oep": ("course.oep_math", "GAOKAO_MATH_MODULES", "M01"),
+                        "physics": ("course.gaokao_physics", "GAOKAO_PHYSICS_MODULES", "P03"),
+                        "chinese": ("course.gaokao_chinese", "GAOKAO_CHINESE_MODULES", "C03"),
+                        "chemistry": ("course.gaokao_chemistry", "GAOKAO_CHEMISTRY_MODULES", "H06"),
+                        "biology": ("course.gaokao_biology", "GAOKAO_BIOLOGY_MODULES", "B04"),
+                        "gaokao_english": ("course.gaokao_english", "GAOKAO_ENGLISH_MODULES", "E03"),
+                    }
+                    mod_pkg, mod_attr, def_mid = mod_loaders[course_id]
+                    sel = ""
+                    if course_id == "oep":
+                        sm = gobj.get("selected_modules")
+                        if isinstance(sm, dict):
+                            sel = str(sm.get("oep") or "")
+                    sel = sel or str(gobj.get("selected_module") or gobj.get("active_module_id") or def_mid)
+                    try:
+                        import importlib
+                        mods = getattr(importlib.import_module(mod_pkg), mod_attr)
+                        m = next((x for x in mods if x.get("id") == sel), mods[0])
+                        chapters.append({
+                            "track": "study",
+                            "unit": str(m.get("id") or sel),
+                            "title": str(m.get("name") or sel),
+                            "outline": str(m.get("scope") or ""),
+                        })
+                    except Exception:
+                        pass
+                    hist = gobj.get("history") or []
+                    daily_done = any(str(h.get("ts") or h.get("created_at") or "").startswith(date_str) for h in hist if isinstance(h, dict))
                 return {
                     "course": course_id,
                     "course_name": desc.name if desc else course_id,
                     "stage": 0,
                     "stage_title": desc.name if desc else course_id,
-                    "chapters": [],
+                    "chapters": chapters,
                     "today": date_str,
-                    "daily_done": False,
+                    "daily_done": daily_done,
                 }
             course = self._course(course_id)
             stage = max(0, min(4, int(course.get("stage") or 0)))
@@ -1356,6 +1467,259 @@ class CourseStore:
                 "total_count": total_count,
                 "courses": detail,
             }
+
+    # ---- 双端设备同步文档（devsync "course" 文档，单调合并 + 原地更新内存态） ----
+
+    _SYNC_GAOKAO_IDS = ("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")
+
+    def sync_doc(self) -> dict[str, Any]:
+        """导出紧凑的跨设备同步文档（单调进度、选修模块配置、近期正式课次与日报）。"""
+        with self._lock:
+            out: dict[str, Any] = {
+                "meta": {
+                    "active_course": str(self._state.get("active_course") or "music"),
+                    "enabled_courses": list(self._state.get("enabled_courses") or list(DEFAULT_ENABLED_COURSES)),
+                }
+            }
+            courses = self._state.get("courses") or {}
+            for cid in ("music", "literature", "english"):
+                cobj = courses.get(cid)
+                if not isinstance(cobj, dict):
+                    continue
+                tracks_out: dict[str, Any] = {}
+                for tname, tstate in (cobj.get("tracks") or {}).items():
+                    if not isinstance(tstate, dict):
+                        continue
+                    tracks_out[tname] = {
+                        "unlocked_units": list(tstate.get("unlocked_units") or ["0.1"]),
+                        "exams_passed": sorted(set(int(x) for x in (tstate.get("exams_passed") or []) if str(x).isdigit())),
+                        "exam_passed": bool(tstate.get("exam_passed", False)),
+                        "unit_best_scores": copy.deepcopy(tstate.get("unit_best_scores") or {}),
+                        "last_practiced_at": str(tstate.get("last_practiced_at") or ""),
+                    }
+                prog: dict[str, Any] = {
+                    "stage": max(0, min(4, int(cobj.get("stage") or 0))),
+                    "tracks": tracks_out,
+                }
+                if cid == "literature":
+                    prog["preferred_genre"] = str(cobj.get("preferred_genre") or "free")
+                elif cid == "english":
+                    prog["placement_done"] = bool(cobj.get("placement_done", False))
+                    prog["placement_stage"] = max(0, min(4, int(cobj.get("placement_stage") or 0)))
+                out[f"prog:{cid}"] = prog
+
+                for s in (cobj.get("sessions") or [])[-30:]:
+                    sid = str(s.get("id") or "")
+                    if not sid:
+                        continue
+                    compact_s = copy.deepcopy(s)
+                    meta = compact_s.get("meta")
+                    if isinstance(meta, dict):
+                        for bulky in ("excerpt", "draft", "review", "source_excerpt"):
+                            meta.pop(bulky, None)
+                    out[f"ses:{cid}:{sid}"] = compact_s
+
+                for r in (cobj.get("reports") or [])[-15:]:
+                    rid = str(r.get("id") or "")
+                    if not rid:
+                        continue
+                    compact_r = {
+                        "id": rid,
+                        "date": str(r.get("date") or ""),
+                        "ts": str(r.get("ts") or ""),
+                        "course": cid,
+                        "session_ids": list(r.get("session_ids") or []),
+                        "overall_score": float(r.get("overall_score") or 0.0),
+                        "overall_grade": str(r.get("overall_grade") or "fail"),
+                        "hard_gate_failed": list(r.get("hard_gate_failed") or []),
+                        "highlights": list(r.get("highlights") or []),
+                        "top_weakness": str(r.get("top_weakness") or ""),
+                        "summary_text": str(r.get("summary_text") or ""),
+                        "persona": str(r.get("persona") or ""),
+                        "inspection_reply": str(r.get("inspection_reply") or ""),
+                        "inspection_at": str(r.get("inspection_at") or ""),
+                    }
+                    out[f"rep:{cid}:{rid}"] = compact_r
+
+            for gid in self._SYNC_GAOKAO_IDS:
+                gobj = courses.get(gid)
+                if not isinstance(gobj, dict):
+                    continue
+                sel_mod = ""
+                if gid == "oep":
+                    sm = gobj.get("selected_modules")
+                    if isinstance(sm, dict):
+                        sel_mod = str(sm.get("oep") or "")
+                sel_mod = sel_mod or str(gobj.get("selected_module") or gobj.get("active_module_id") or "")
+                out[f"gaokao:{gid}"] = {
+                    "selected_module": sel_mod,
+                    "basic_mode": bool(gobj.get("basic_mode", False)),
+                    "difficulty_target": int(gobj.get("difficulty_target") or 25),
+                    "novelty_target": int(gobj.get("novelty_target") or 20),
+                    "memorized_ids": sorted(set(str(x) for x in (gobj.get("memorized_ids") or []) if str(x).strip())),
+                    "module_targets": copy.deepcopy(gobj.get("module_targets") or {}),
+                }
+            return out
+
+    def apply_sync_doc(self, changes: dict[str, Any]) -> bool:
+        """将远端设备同步来的 course 文档单调合并到本机状态（原地更新，不破坏子存储引用）。"""
+        if not isinstance(changes, dict) or not changes:
+            return False
+        changed = False
+        with self._lock:
+            courses = self._state.setdefault("courses", {})
+            for key, val in changes.items():
+                if not isinstance(val, dict):
+                    continue
+                if key == "meta":
+                    en = val.get("enabled_courses")
+                    if isinstance(en, list) and en:
+                        cleaned = [str(x).strip() for x in en if str(x).strip()]
+                        if cleaned and cleaned != self._state.get("enabled_courses"):
+                            self._state["enabled_courses"] = cleaned
+                            changed = True
+                    ac = str(val.get("active_course") or "").strip()
+                    if ac and ac != self._state.get("active_course"):
+                        self._state["active_course"] = ac
+                        changed = True
+                elif key.startswith("prog:"):
+                    cid = key.split(":", 1)[1]
+                    if cid not in ("music", "literature", "english"):
+                        continue
+                    cobj = self._course(cid)
+                    r_stage = max(0, min(4, int(val.get("stage") or 0)))
+                    if r_stage > int(cobj.get("stage") or 0):
+                        cobj["stage"] = r_stage
+                        changed = True
+                    if cid == "literature" and val.get("preferred_genre"):
+                        pg = str(val.get("preferred_genre") or "free")
+                        if pg != cobj.get("preferred_genre"):
+                            cobj["preferred_genre"] = pg
+                            changed = True
+                    elif cid == "english":
+                        if val.get("placement_done") and not cobj.get("placement_done"):
+                            cobj["placement_done"] = True
+                            cobj["placement_stage"] = max(int(cobj.get("placement_stage") or 0), int(val.get("placement_stage") or 0))
+                            changed = True
+                    r_tracks = val.get("tracks") or {}
+                    l_tracks = cobj.setdefault("tracks", {})
+                    for tname, rt in r_tracks.items():
+                        if not isinstance(rt, dict):
+                            continue
+                        lt = l_tracks.setdefault(tname, _default_track_state())
+                        cur_u = list(lt.get("unlocked_units") or ["0.1"])
+                        for u in rt.get("unlocked_units") or []:
+                            su = str(u)
+                            if su and su not in cur_u:
+                                cur_u.append(su)
+                                changed = True
+                        lt["unlocked_units"] = cur_u
+                        cur_ep = set(int(x) for x in (lt.get("exams_passed") or []) if str(x).isdigit())
+                        rem_ep = set(int(x) for x in (rt.get("exams_passed") or []) if str(x).isdigit())
+                        if rem_ep - cur_ep:
+                            lt["exams_passed"] = sorted(cur_ep | rem_ep)
+                            changed = True
+                        if rt.get("exam_passed") and not lt.get("exam_passed"):
+                            lt["exam_passed"] = True
+                            changed = True
+                        l_best = lt.setdefault("unit_best_scores", {})
+                        for u, rb in (rt.get("unit_best_scores") or {}).items():
+                            if not isinstance(rb, dict):
+                                continue
+                            lb = l_best.get(u)
+                            r_rank = GRADE_RANK.get(str(rb.get("grade") or "fail"), 0)
+                            l_rank = GRADE_RANK.get(str((lb or {}).get("grade") or "fail"), -1) if isinstance(lb, dict) else -1
+                            r_sc = float(rb.get("score") or 0.0)
+                            l_sc = float((lb or {}).get("score") or -1.0) if isinstance(lb, dict) else -1.0
+                            if (r_rank, r_sc) > (l_rank, l_sc):
+                                l_best[str(u)] = copy.deepcopy(rb)
+                                changed = True
+                        r_lp = str(rt.get("last_practiced_at") or "")
+                        if r_lp > str(lt.get("last_practiced_at") or ""):
+                            lt["last_practiced_at"] = r_lp
+                            changed = True
+                elif key.startswith("ses:"):
+                    parts = key.split(":", 2)
+                    if len(parts) != 3:
+                        continue
+                    _, cid, sid = parts
+                    if cid not in ("music", "literature", "english"):
+                        continue
+                    cobj = self._course(cid)
+                    sessions = cobj.setdefault("sessions", [])
+                    if not any(str(s.get("id") or "") == sid for s in sessions):
+                        row = copy.deepcopy(val)
+                        row.setdefault("id", sid)
+                        sessions.append(row)
+                        sessions.sort(key=lambda x: str(x.get("ts") or x.get("date") or ""))
+                        if len(sessions) > MAX_SESSIONS:
+                            cobj["sessions"] = sessions[-MAX_SESSIONS:]
+                        changed = True
+                elif key.startswith("rep:"):
+                    parts = key.split(":", 2)
+                    if len(parts) != 3:
+                        continue
+                    _, cid, rid = parts
+                    if cid not in ("music", "literature", "english"):
+                        continue
+                    cobj = self._course(cid)
+                    reports = cobj.setdefault("reports", [])
+                    existing = next((r for r in reports if str(r.get("id") or "") == rid), None)
+                    if existing is None:
+                        row = copy.deepcopy(val)
+                        row.setdefault("id", rid)
+                        row.setdefault("sessions", [])
+                        reports.append(row)
+                        reports.sort(key=lambda x: str(x.get("ts") or x.get("date") or ""))
+                        if len(reports) > MAX_REPORTS:
+                            cobj["reports"] = reports[-MAX_REPORTS:]
+                        changed = True
+                    elif val.get("inspection_reply") and not existing.get("inspection_reply"):
+                        existing["inspection_reply"] = str(val.get("inspection_reply") or "")
+                        existing["persona"] = str(val.get("persona") or existing.get("persona") or "")
+                        existing["inspection_at"] = str(val.get("inspection_at") or _now_iso())
+                        changed = True
+                elif key.startswith("gaokao:"):
+                    gid = key.split(":", 1)[1]
+                    if gid not in self._SYNC_GAOKAO_IDS:
+                        continue
+                    gobj = courses.get(gid)
+                    if not isinstance(gobj, dict):
+                        gobj = {}
+                        courses[gid] = gobj
+                    sel = str(val.get("selected_module") or "").strip()
+                    if sel:
+                        if gid == "oep":
+                            gobj.setdefault("selected_modules", {})["oep"] = sel
+                        elif gid in ("physics", "chinese"):
+                            gobj["selected_module"] = sel
+                        else:
+                            gobj["active_module_id"] = sel
+                        changed = True
+                    if "basic_mode" in val:
+                        gobj["basic_mode"] = bool(val["basic_mode"])
+                        changed = True
+                    if "difficulty_target" in val:
+                        gobj["difficulty_target"] = max(0, min(100, int(val["difficulty_target"])))
+                        changed = True
+                    if "novelty_target" in val:
+                        gobj["novelty_target"] = max(0, min(100, int(val["novelty_target"])))
+                        changed = True
+                    if isinstance(val.get("memorized_ids"), list):
+                        cur_m = set(str(x) for x in (gobj.get("memorized_ids") or []) if str(x).strip())
+                        rem_m = set(str(x) for x in val["memorized_ids"] if str(x).strip())
+                        if rem_m - cur_m:
+                            gobj["memorized_ids"] = sorted(cur_m | rem_m)
+                            changed = True
+                    if isinstance(val.get("module_targets"), dict):
+                        mt = gobj.setdefault("module_targets", {})
+                        for mk, mv in val["module_targets"].items():
+                            if isinstance(mv, dict):
+                                mt[str(mk)] = copy.deepcopy(mv)
+                                changed = True
+            if changed:
+                self._save()
+        return changed
 
 
 def get_course_store(data_dir: str) -> CourseStore:

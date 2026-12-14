@@ -22,7 +22,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
-from .storage import CourseSubjectStore
+from .gaokao_base import GaokaoListSubjectStore
 
 
 # 依据《普通高中化学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考化学命题趋势
@@ -181,327 +181,19 @@ def _now_iso() -> str:
 def _extract_json(text: str) -> Any:
     return extract_json_object(text)
 
-_H06_BALANCE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 240" style="width:100%;max-width:540px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">
-  <defs>
-    <marker id="axArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1f302b"/>
-    </marker>
-  </defs>
-  <text x="270" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">CO₂ 平衡转化率与 CH₃OH 选择性随温度变化曲线（p₀ = 5.0 MPa）</text>
-  <!-- 坐标轴 -->
-  <line x1="62" y1="196" x2="480" y2="196" stroke="#1f302b" stroke-width="1.5" marker-end="url(#axArrow)"/>
-  <line x1="62" y1="196" x2="62" y2="34" stroke="#1f302b" stroke-width="1.5" marker-end="url(#axArrow)"/>
-  <text x="488" y="200" font-size="12" fill="#1f302b">T / K</text>
-  <text x="56" y="42" text-anchor="end" font-size="11" fill="#1f302b">百分率/%</text>
-  <!-- 网格与刻度 -->
-  <g stroke="#e3eadc" stroke-dasharray="3 3" stroke-width="1">
-    <line x1="62" y1="156" x2="465" y2="156"/><line x1="62" y1="116" x2="465" y2="116"/><line x1="62" y1="76" x2="465" y2="76"/>
-  </g>
-  <g font-size="11" fill="#526459" text-anchor="end">
-    <text x="56" y="199">0</text><text x="56" y="160">25</text><text x="56" y="120">50</text><text x="56" y="80">75</text>
-  </g>
-  <g font-size="11" fill="#526459" text-anchor="middle">
-    <text x="120" y="213">500</text><text x="220" y="213">550</text><text x="320" y="213">600</text><text x="420" y="213">650</text>
-  </g>
-  <!-- 曲线 a：CH3OH 选择性（随温度升高单调下降） -->
-  <path d="M 90 58 Q 180 78, 220 100 T 435 174" fill="none" stroke="#243d33" stroke-width="2.4"/>
-  <text x="108" y="54" font-size="11.5" font-weight="700" fill="#243d33">曲线 a：CH₃OH 选择性</text>
-  <!-- 曲线 b：CO2 平衡转化率（先降后升） -->
-  <path d="M 90 92 Q 200 118, 260 122 T 435 90" fill="none" stroke="#882d21" stroke-width="2.4" stroke-dasharray="6 3"/>
-  <text x="330" y="84" font-size="11.5" font-weight="700" fill="#882d21">曲线 b：CO₂ 平衡转化率</text>
-  <!-- 标注关键平衡点 T=550K (50%, 60%) -->
-  <line x1="220" y1="196" x2="220" y2="100" stroke="#829384" stroke-dasharray="3 3"/>
-  <circle cx="220" cy="100" r="4" fill="#243d33"/><text x="228" y="96" font-size="11" fill="#243d33">P(550K, 60%)</text>
-  <circle cx="220" cy="116" r="4" fill="#882d21"/><text x="228" y="132" font-size="11" fill="#882d21">Q(550K, 50%)</text>
-</svg>"""
 
-_H11_ORGANIC_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 215" style="width:100%;max-width:680px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">
-  <defs>
-    <marker id="orgArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#243d33"/>
-    </marker>
-  </defs>
-  <text x="340" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">化合物 G 合成路线图（键线式与关键步骤）</text>
-  <!-- 第一行：A -> B -> C -> D -->
-  <!-- A 甲苯 -->
-  <g transform="translate(26,48)" stroke="#1f302b" stroke-width="1.6" fill="none">
-    <polygon points="18,0 34,9 34,27 18,36 2,27 2,9"/>
-    <circle cx="18" cy="18" r="9.5"/>
-    <line x1="34" y1="9" x2="48" y2="2"/>
-    <text x="50" y="6" font-size="11" stroke="none" fill="#1f302b">CH₃</text>
-    <text x="18" y="52" text-anchor="middle" font-size="11" font-weight="700" stroke="none" fill="#243d33">A (甲苯)</text>
-  </g>
-  <line x1="100" y1="66" x2="178" y2="66" stroke="#243d33" stroke-width="1.5" marker-end="url(#orgArr)"/>
-  <text x="139" y="59" text-anchor="middle" font-size="10.5" fill="#526459">Cl₂ / 光照</text>
-
-  <!-- B 框 -->
-  <rect x="184" y="48" width="76" height="36" rx="6" fill="#eff2e9" stroke="#365344" stroke-width="1.4"/>
-  <text x="222" y="64" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">B</text>
-  <text x="222" y="78" text-anchor="middle" font-size="10.5" fill="#526459">C₇H₇Cl</text>
-
-  <line x1="264" y1="66" x2="352" y2="66" stroke="#243d33" stroke-width="1.5" marker-end="url(#orgArr)"/>
-  <text x="308" y="59" text-anchor="middle" font-size="10" fill="#526459">NaOH/H₂O, Δ</text>
-
-  <!-- C 框 -->
-  <rect x="358" y="48" width="66" height="36" rx="6" fill="#eff2e9" stroke="#365344" stroke-width="1.4"/>
-  <text x="391" y="70" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">C</text>
-
-  <line x1="428" y1="66" x2="516" y2="66" stroke="#243d33" stroke-width="1.5" marker-end="url(#orgArr)"/>
-  <text x="472" y="59" text-anchor="middle" font-size="10" fill="#526459">O₂ / Cu, Δ</text>
-
-  <!-- D 苯甲醛 -->
-  <g transform="translate(524,48)" stroke="#1f302b" stroke-width="1.6" fill="none">
-    <polygon points="18,0 34,9 34,27 18,36 2,27 2,9"/>
-    <circle cx="18" cy="18" r="9.5"/>
-    <line x1="34" y1="9" x2="48" y2="2"/>
-    <text x="50" y="6" font-size="11" stroke="none" fill="#1f302b">CHO</text>
-    <text x="22" y="52" text-anchor="middle" font-size="11" font-weight="700" stroke="none" fill="#243d33">D (苯甲醛)</text>
-  </g>
-
-  <!-- 折返箭头 D -> E -->
-  <path d="M 556 105 L 556 122 L 105 122 L 105 138" fill="none" stroke="#243d33" stroke-width="1.4" marker-end="url(#orgArr)"/>
-  <text x="330" y="117" text-anchor="middle" font-size="10.5" fill="#526459">CH₃CHO，稀 NaOH / Δ（羟醛缩合）</text>
-
-  <!-- 第二行：E -> F -> G -->
-  <!-- E 肉桂醛 -->
-  <rect x="48" y="144" width="114" height="40" rx="6" fill="#eff2e9" stroke="#365344" stroke-width="1.4"/>
-  <text x="105" y="161" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">E (肉桂醛)</text>
-  <text x="105" y="176" text-anchor="middle" font-size="10.5" fill="#526459">C₉H₈O</text>
-
-  <line x1="166" y1="164" x2="294" y2="164" stroke="#243d33" stroke-width="1.5" marker-end="url(#orgArr)"/>
-  <text x="230" y="156" text-anchor="middle" font-size="10" fill="#526459">1. 新制 Cu(OH)₂/Δ</text>
-  <text x="230" y="177" text-anchor="middle" font-size="10" fill="#526459">2. H⁺ 酸化</text>
-
-  <!-- F 肉桂酸 -->
-  <rect x="300" y="144" width="114" height="40" rx="6" fill="#eff2e9" stroke="#365344" stroke-width="1.4"/>
-  <text x="357" y="161" text-anchor="middle" font-size="12" font-weight="700" fill="#1f302b">F (肉桂酸)</text>
-  <text x="357" y="176" text-anchor="middle" font-size="10.5" fill="#526459">C₉H₈O₂</text>
-
-  <line x1="418" y1="164" x2="532" y2="164" stroke="#243d33" stroke-width="1.5" marker-end="url(#orgArr)"/>
-  <text x="475" y="156" text-anchor="middle" font-size="10" fill="#526459">C₂H₅OH / 浓 H₂SO₄, Δ</text>
-
-  <!-- G 目标产物 -->
-  <rect x="538" y="144" width="104" height="40" rx="6" fill="#dcebdd" stroke="#243d33" stroke-width="1.6"/>
-  <text x="590" y="161" text-anchor="middle" font-size="12" font-weight="700" fill="#243d33">G (目标产物)</text>
-  <text x="590" y="176" text-anchor="middle" font-size="10.5" fill="#526459">肉桂酸乙酯</text>
-</svg>"""
-
-
-def _sanitize_svg(svg: str) -> str:
-    """仅保留安全的基础 SVG 图形，剔除 script / foreignObject / 事件属性。"""
-    s = str(svg or "").strip()
-    if not s or "<svg" not in s.lower():
-        return ""
-    s = re.sub(r"<script[\s\S]*?</script>", "", s, flags=re.I)
-    s = re.sub(r"<foreignObject[\s\S]*?</foreignObject>", "", s, flags=re.I)
-    s = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
-    s = re.sub(r"javascript:", "", s, flags=re.I)
-    return s
-
-
-def _verified_local_exercise(module_id: str, difficulty: str) -> dict[str, Any]:
-    """当未配置模型或模型不可用时，提供高质量高考化学兜底大题。"""
-    if module_id == "H06":
-        return {
-            "stem": (
-                "【反应原理与化学平衡大题 · 二氧化碳加氢制甲醇】\n"
-                "为实现「碳达峰、碳中和」，工业上利用 $CO_2$ 和 $H_2$ 催化合成甲醇，主要涉及以下两个竞争反应：\n"
-                "主反应Ⅰ：$CO_2(g) + 3H_2(g) \\rightleftharpoons CH_3OH(g) + H_2O(g) \\quad \\Delta H_1 = -49.0\\ \\mathrm{kJ\\cdot mol^{-1}}$\n"
-                "副反应Ⅱ：$CO_2(g) + H_2(g) \\rightleftharpoons CO(g) + H_2O(g) \\quad \\Delta H_2 = +41.2\\ \\mathrm{kJ\\cdot mol^{-1}}$\n\n"
-                "在恒压 $p_0 = 5.0\\ \\mathrm{MPa}$ 条件下，向密闭容器中按 $n(CO_2):n(H_2)=1:3$ 充入 $1\\ \\mathrm{mol}\\ CO_2$ 和 $3\\ \\mathrm{mol}\\ H_2$，测得 $CO_2$ 平衡转化率与 $CH_3OH$ 选择性随温度变化如上图所示。\n"
-                "在 $T = 550\\ \\mathrm{K}$ 达到平衡时（图中 $P、Q$ 点），$CO_2$ 的平衡转化率为 $50\\%$，$CH_3OH$ 的选择性为 $60\\%$（选择性 $= \\frac{n(CH_3OH)}{n_{\\text{转化}}(CO_2)} \\times 100\\%$）。\n\n"
-                "请回答：\n"
-                "(1) 写出 $CO(g)$ 与 $H_2(g)$ 合成 $CH_3OH(g)$ 的热化学方程式并计算其 $\\Delta H_3$。\n"
-                "(2) 结合图像解释：为何温度高于 $600\\ \\mathrm{K}$ 后，曲线 b（$CO_2$ 平衡转化率）反而随温度升高而增大？\n"
-                "(3) 列出 $550\\ \\mathrm{K}$ 平衡时各气体物质的量，并计算副反应Ⅱ的分压平衡常数 $K_{p2}$（保留 2 位有效数字）。"
-            ),
-            "diagram_svg": _H06_BALANCE_SVG,
-            "solution": (
-                "(1) 由盖斯定律，主反应Ⅰ $-$ 副反应Ⅱ 得：\n"
-                "$CO(g) + 2H_2(g) \\rightleftharpoons CH_3OH(g) \\quad \\Delta H_3 = \\Delta H_1 - \\Delta H_2 = -49.0 - (+41.2) = -90.2\\ \\mathrm{kJ\\cdot mol^{-1}}$。\n"
-                "(2) 主反应Ⅰ为放热反应（$\\Delta H_1 < 0$），升高温度平衡逆向移动，$K_1$ 减小。低温有利于提高主反应平衡转化率并抑制吸热的副反应Ⅱ，高压有利于气体分子数减少的主反应Ⅰ正向移动；高选择性催化剂可降低主反应活化能，在较低温度下保持足够速率。\n"
-                "(3) 平衡时转化 $CO_2$：$1\\times 50\\% = 0.5\\ \\mathrm{mol}$；\n"
-                "- 生成 $CH_3OH$：$0.5\\times 60\\% = 0.3\\ \\mathrm{mol}$（主反应Ⅰ消耗 $H_2\\ 0.9\\ \\mathrm{mol}$，生成 $H_2O\\ 0.3\\ \\mathrm{mol}$）；\n"
-                "- 生成 $CO$：$0.5 - 0.3 = 0.2\\ \\mathrm{mol}$（副反应Ⅱ消耗 $H_2\\ 0.2\\ \\mathrm{mol}$，生成 $H_2O\\ 0.2\\ \\mathrm{mol}$）；\n"
-                "- 平衡各组分物质的量：$n(CO_2)=0.5\\ \\mathrm{mol}$，$n(H_2)=3-0.9-0.2=1.9\\ \\mathrm{mol}$，$n(CH_3OH)=0.3\\ \\mathrm{mol}$，$n(CO)=0.2\\ \\mathrm{mol}$，$n(H_2O)=0.5\\ \\mathrm{mol}$；\n"
-                "- 副反应Ⅱ前后气体分子数不变，总压 $p_0$ 与总物质的量 $n_{\\text{总}}$ 均约去：\n"
-                "$K_{p2} = \\frac{p(CO)\\cdot p(H_2O)}{p(CO_2)\\cdot p(H_2)} = \\frac{0.2 \\times 0.5}{0.5 \\times 1.9} = \\frac{2}{19} \\approx 0.11$。"
-            ),
-            "answer": "ΔH3=-90.2 kJ/mol; K1减小; Kp2≈0.11",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    if module_id == "H11":
-        return {
-            "stem": (
-                "【有机推断与逆合成大题 · 医药中间体路线】\n"
-                "化合物 G 是一种抗炎药物的关键中间体，其合成路线如上图所示：\n"
-                "已知信息（羟醛缩合）：$R\\text{-}CHO + CH_3CHO \\xrightarrow{\\text{稀 NaOH},\\ \\Delta} R\\text{-}CH=CH\\text{-}CHO + H_2O$\n\n"
-                "请回答：\n"
-                "(1) 写出 B → C 的化学方程式及反应类型。\n"
-                "(2) 写出 E（肉桂醛）的结构简式，并计算其不饱和度 $\\Omega$。\n"
-                "(3) 写出 F 的所有同时满足下列条件的同分异构体数目：① 含有苯环；② 能发生银镜反应；③ 苯环上只有两个取代基且能与 $FeCl_3$ 溶液显色（任写一种结构简式）。\n"
-                "(4) 以苯甲醛和丙醛为原料（无机试剂任选），设计合成 $C_6H_5\\text{-}CH=C(CH_3)\\text{-}COOH$ 的路线。"
-            ),
-            "diagram_svg": _H11_ORGANIC_SVG,
-            "solution": (
-                "(1) $C_6H_5CH_2Cl + NaOH \\xrightarrow{H_2O,\\ \\Delta} C_6H_5CH_2OH + NaCl$，反应类型为取代反应（水解反应）。\n"
-                "(2) E 为 $C_6H_5\\text{-}CH=CH\\text{-}CHO$；分子式 $C_9H_8O$，不饱和度 $\\Omega = (2\\times 9 + 2 - 8)/2 = 6$（苯环 4 + 碳碳双键 1 + 醛基 1）。\n"
-                "(3) F 为 $C_9H_8O_2$（$\\Omega=6$）。含苯环（4）+ 酚羟基（-OH）+ 另一取代基需含 -CHO 且多 1 个不饱和度，即 $-CH=CHCHO$（顺反算 2 种）或 $-C(=CH_2)CHO$（1 种），或含甲酸酯基 $-OOCH$ 等（若仅限定醛基与碳碳双键组合，邻间对 3 位 × 结构组合，注意核对氧原子数为 2：酚羟基占 1 个 O，醛基占 1 个 O，故另一取代基只能为 $-CH=CHCHO$ 或 $-C(=CH_2)CHO$，不含顺反时共 $2\\times 3=6$ 种；如对位 $HO\\text{-}C_6H_4\\text{-}CH=CHCHO$）。\n"
-                "(4) $C_6H_5CHO + CH_3CH_2CHO \\xrightarrow{\\text{稀 NaOH},\\ \\Delta} C_6H_5\\text{-}CH=C(CH_3)\\text{-}CHO \\xrightarrow{\\text{1. 银氨溶液}/\\Delta\\ \\text{2. }H^+} C_6H_5\\text{-}CH=C(CH_3)\\text{-}COOH$。"
-            ),
-            "answer": "取代反应; C6H5-CH=CH-CHO (Ω=6); 6种(不计顺反)",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    return {
-        "stem": (
-            f"【高考化学情境综合 · {module_id}】\n"
-            "在常温下，用 $0.1000\\ \\mathrm{mol\\cdot L^{-1}}$ 的 $NaOH$ 溶液滴定 $20.00\\ \\mathrm{mL}$ 浓度为 $0.1000\\ \\mathrm{mol\\cdot L^{-1}}$ 的一元弱酸 $HA$（$K_a = 1.0\\times 10^{-5}$）。\n"
-            "(1) 当加入 $NaOH$ 溶液 $10.00\\ \\mathrm{mL}$ 时，溶液中 $c(HA)$ 与 $c(A^-)$ 近似相等，估算此时溶液的 $pH$。\n"
-            "(2) 滴定至终点时应选用酚酞还是甲基橙作指示剂？简述理由。\n"
-            "(3) 写出恰好完全中和时溶液中离子浓度的电荷守恒表达式。"
-        ),
-        "solution": (
-            "(1) $c(HA)\\approx c(A^-)$ 时，$c(H^+) \\approx K_a = 1.0\\times 10^{-5}\\ \\mathrm{mol\\cdot L^{-1}}$，故 $pH \\approx 5.0$。\n"
-            "(2) 选用酚酞。恰好完全中和生成强碱弱酸盐 $NaA$，水解使溶液呈碱性，酚酞变色范围（8.2~10.0）与滴定突跃匹配。\n"
-            "(3) $c(Na^+) + c(H^+) = c(A^-) + c(OH^-)$。"
-        ),
-        "answer": "pH≈5.0; 酚酞; c(Na+)+c(H+)=c(A-)+c(OH-)",
-        "difficulty": difficulty,
-        "verified": True,
-    }
-
-
-class GaokaoChemistryStore(CourseSubjectStore):
+class GaokaoChemistryStore(GaokaoListSubjectStore):
     """高考化学原生状态管理与 AI 索引/大题生成/评估服务。"""
 
     course_id = "chemistry"
     legacy_filename = "gaokao_chemistry_state.json"
-
-    def _default_state(self) -> dict[str, Any]:
-        return {
-            "active_module_id": "H06",
-            "difficulty_target": 25,
-            "novelty_target": 20,
-            "module_targets": {},
-            "basic_mode": False,
-            "basic_coverage": {},
-            "index_items": {},      # module_id -> list[item]
-            "memorized_ids": [],    # 已背熟的必背条目 id
-            "exercises": {},        # module_id -> list[exercise]
-            "disputes": [],
-        }
-
-    def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
-        base = self._default_state()
-        if isinstance(raw, dict):
-            base.update(copy.deepcopy(raw))
-            restore_practice_state(base, raw)
-        self._ensure_builtin_memory_cards(base)
-        return base
-
-    def _ensure_builtin_memory_cards(self, state: dict[str, Any]) -> None:
-        idx_map = state.setdefault("index_items", {})
-        for mod in GAOKAO_CHEMISTRY_MODULES:
-            mid = mod["id"]
-            items = idx_map.setdefault(mid, [])
-            existing_titles = {it.get("title") for it in items if isinstance(it, dict)}
-            for i, tip in enumerate(mod.get("must_memorize") or [], 1):
-                title = f"必背规律 {i}"
-                if title not in existing_titles:
-                    items.append({
-                        "id": f"mem_{mid}_{i}",
-                        "kind": "memory",
-                        "title": title,
-                        "summary": tip,
-                        "pitfall": "高考高频易错点，建议结合真题大题条件反复核对。",
-                        "builtin": True,
-                    })
-
-    def get_module(self, module_id: str) -> dict[str, Any]:
-        mid = str(module_id or "H06").strip().upper()
-        for m in GAOKAO_CHEMISTRY_MODULES:
-            if m["id"] == mid:
-                return dict(m)
-        return dict(GAOKAO_CHEMISTRY_MODULES[0])
-
-    def set_active_module(self, module_id: str) -> dict[str, Any]:
-        with self._lock:
-            mod = self.get_module(module_id)
-            self._state["active_module_id"] = mod["id"]
-            self._save()
-            return mod
-
-    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
-        with self._lock:
-            self._state["basic_mode"] = bool(enabled)
-            self._save()
-        return self.snapshot()
-
-    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            mid = self.get_module(module_id or self._state.get("active_module_id") or "H01")["id"]
-            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
-            self._state["difficulty_target"] = d
-            self._state["novelty_target"] = n
-            self._save()
-        return self.snapshot()
-
-    def toggle_memorized(self, item_id: str) -> dict[str, Any]:
-        with self._lock:
-            iid = str(item_id or "").strip()
-            mem = list(self._state.get("memorized_ids") or [])
-            if iid in mem:
-                mem.remove(iid)
-                memorized = False
-            elif iid:
-                mem.append(iid)
-                memorized = True
-            else:
-                memorized = False
-            self._state["memorized_ids"] = mem
-            self._save()
-            return {"item_id": iid, "memorized": memorized}
-
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            active_id = self._state.get("active_module_id") or "H06"
-            mem_set = set(self._state.get("memorized_ids") or [])
-            modules = []
-            for m in GAOKAO_CHEMISTRY_MODULES:
-                mid = m["id"]
-                items = list((self._state.get("index_items") or {}).get(mid) or [])
-                exs = list((self._state.get("exercises") or {}).get(mid) or [])
-                mem_total = sum(1 for it in items if it.get("kind") == "memory")
-                mem_done = sum(1 for it in items if it.get("kind") == "memory" and it.get("id") in mem_set)
-                modules.append({
-                    **m,
-                    "index_count": len(items),
-                    "exercise_count": len(exs),
-                    "done_count": sum(1 for e in exs if e.get("teacher_confirmed") or e.get("status") in ("passed", "evaluated")),
-                    "memory_total": mem_total,
-                    "memory_done": mem_done,
-                })
-            cur_d, cur_n = module_targets(self._state, active_id)
-            cur_exs = list((self._state.get("exercises") or {}).get(active_id) or [])
-            return {
-                "active_module_id": active_id,
-                "selected_module": active_id,
-                "active_module": self.get_module(active_id),
-                "difficulty_target": cur_d,
-                "novelty_target": cur_n,
-                "module_targets": copy.deepcopy(self._state.get("module_targets") or {}),
-                "basic_mode": bool(self._state.get("basic_mode", False)),
-                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
-                "modules": modules,
-                "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
-                "memorized_ids": list(mem_set),
-                "exercises": copy.deepcopy(cur_exs),
-                "current_exercise": copy.deepcopy(cur_exs[0]) if cur_exs else None,
-                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(active_id) or []),
-                "disputes": copy.deepcopy((self._state.get("disputes") or [])[-20:]),
-            }
+    modules_tuple = GAOKAO_CHEMISTRY_MODULES
+    default_module_id = "H06"
+    subject_label = "高考化学"
+    memory_id_prefix = "mem"
+    memory_title_prefix = "必背规律"
+    memory_pitfall = "高考高频易错点，建议结合真题大题条件反复核对。"
+    not_found_label = "化学题目"
 
     def generate_index(self, ai_store: Any, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
         mod = self.get_module(module_id)
@@ -669,48 +361,6 @@ class GaokaoChemistryStore(CourseSubjectStore):
             self._save()
             return copy.deepcopy(item)
 
-    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
-        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
-            if not q:
-                return None
-            next_ex = q.pop(0)
-            cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
-            cur_list.insert(0, next_ex)
-            self._state["exercises"][mid] = cur_list[:30]
-            self._save()
-            return copy.deepcopy(next_ex)
-
-    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
-        """持久化标记当前题已由教师确认通过，便于沉浸刷题切回后恢复「下一题」按钮。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            cur_list = (self._state.get("exercises") or {}).get(mid) or []
-            if not cur_list or not isinstance(cur_list[0], dict):
-                return None
-            ex = cur_list[0]
-            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
-                return None
-            record_practice_result(self._state, mid, ex, True)
-            ex["teacher_confirmed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
-        """标记当前题目存在异议。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            cur_list = (self._state.get("exercises") or {}).get(mid) or []
-            if not cur_list or not isinstance(cur_list[0], dict):
-                raise ValueError("当前模块没有可标记异议的题目。")
-            ex = cur_list[0]
-            ex["disputed"] = True
-            self._state.setdefault("disputes", []).append({"exercise_id": ex.get("id"), "module_id": mid, "at": _now_iso()})
-            self._save()
-            return copy.deepcopy(ex)
-
     def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
@@ -759,6 +409,7 @@ class GaokaoChemistryStore(CourseSubjectStore):
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     record_practice_result(self._state, mid, e, passed)
+                    self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
                     e["user_answer"] = ans
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"

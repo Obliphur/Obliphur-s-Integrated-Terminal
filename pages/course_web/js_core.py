@@ -145,10 +145,30 @@ function _prettyTex(tex) {
     let s = String(raw || '').trim();
     const parts = [];
     let i = 0;
+    const readOptCond = () => {
+      if (s[i] !== '[') return '';
+      let k = i + 1, d = 1;
+      while (k < s.length && d > 0) { if (s[k] === '[') d++; else if (s[k] === ']') d--; k++; }
+      const cond = s.slice(i + 1, d === 0 ? k - 1 : k).trim();
+      i = k;
+      return cond;
+    };
     while (i < s.length) {
-      if (s.slice(i, i + 3) === '<=>') { parts.push(' ⇌ '); i += 3; continue; }
-      if (s.slice(i, i + 2) === '->') { parts.push(' → '); i += 2; continue; }
-      if (s.slice(i, i + 2) === '<-') { parts.push(' ← '); i += 2; continue; }
+      const arrowHit = s.slice(i, i + 3) === '<=>' ? ['⇌', 3]
+        : s.slice(i, i + 2) === '->' ? ['→', 2]
+        : s.slice(i, i + 2) === '<-' ? ['←', 2] : null;
+      if (arrowHit) {
+        i += arrowHit[1];
+        const above = readOptCond();
+        const below = readOptCond();
+        if (above || below) {
+          parts.push(' <span class="math-over"><span>' + esc(above) + '</span><span>' + arrowHit[0] + '</span>' +
+            (below ? '<span style="font-size:.78em">' + esc(below) + '</span>' : '') + '</span> ');
+        } else {
+          parts.push(' ' + arrowHit[0] + ' ');
+        }
+        continue;
+      }
       if (s[i] === '^') {
         i++;
         let sup = '';
@@ -167,7 +187,11 @@ function _prettyTex(tex) {
         let ch = esc(s[i]); i++;
         let digits = '';
         while (i < s.length && /[0-9]/.test(s[i])) { digits += s[i]; i++; }
-        parts.push(ch + (digits ? '<sub>' + esc(digits) + '</sub>' : ''));
+        let charge = '';
+        if ((s[i] === '+' || s[i] === '-') && (i + 1 >= s.length || /[\s,;.)}\]]/.test(s[i + 1]))) {
+          charge = s[i]; i++;
+        }
+        parts.push(ch + (digits ? '<sub>' + esc(digits) + '</sub>' : '') + (charge ? '<sup>' + esc(charge) + '</sup>' : ''));
         continue;
       }
       if (s[i] === '{' || s[i] === '}') { i++; continue; }
@@ -335,7 +359,8 @@ function _prettyTex(tex) {
             if (opt) p = opt.pos;
             const a1 = readArg(p); p = a1.pos;
             const arrowMap = { xrightarrow:'→', xleftarrow:'←', xRightarrow:'⇒', xLeftarrow:'⇐', xleftrightarrow:'↔', xrightleftharpoons:'⇌' };
-            atom = '<span class="math-over"><span>' + _prettyTex(a1.raw) + '</span><span>' + (arrowMap[cmd] || '→') + '</span></span>';
+            atom = '<span class="math-over"><span>' + _prettyTex(a1.raw) + '</span><span>' + (arrowMap[cmd] || '→') + '</span>' +
+              (opt && opt.raw.trim() ? '<span style="font-size:.78em">' + _prettyTex(opt.raw) + '</span>' : '') + '</span>';
           } else if (cmd === 'overline' || cmd === 'bar') {
             const a1 = readArg(p); p = a1.pos;
             atom = '<span style="text-decoration:overline">' + _prettyTex(a1.raw) + '</span>';
@@ -487,12 +512,12 @@ function renderSimpleMd(text) {
     return '\u0000INLINE' + idx + '\u0000';
   };
 
-  // 1. 先保护 fenced 代码块与行内代码，防止其中的 $ 被误当成公式
-  s = s.replace(/```([\s\S]*?)```/g, (_, code) =>
+  // 1. 先保护 fenced 代码块与行内代码（剥离语言标签），防止其中的 $ 被误当成公式
+  s = s.replace(/```[a-zA-Z0-9_+\-]*[ \t]*\n?([\s\S]*?)```/g, (_, code) =>
     stashBlock('<pre class="report-pre" style="margin:6px 0"><code>' + esc(code.trim()) + '</code></pre>')
   );
   s = s.replace(/`([^`\n]+)`/g, (_, code) =>
-    stashInline('<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">' + esc(code) + '</code>')
+    stashInline('<code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">' + esc(code) + '</code>')
   );
 
   // 2. 逐字符扫描提取公式与转义 \$，避免 esc() 提前破坏 < > & '
@@ -599,6 +624,16 @@ function renderSimpleMd(text) {
   s = s.replace(/([A-Za-z0-9\)\]])_\{([^{}]+)\}/g, '$1<sub>$2</sub>');
   s = s.replace(/([A-Za-z0-9\)\]])_([0-9a-zA-Z])(?![0-9a-zA-Z_])/g, '$1<sub>$2</sub>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+  // 轻量 Markdown 表格渲染
+  s = s.replace(/(?:^\|.+\|\n^\|[\s:|\-]+\|\n(?:^\|.+\|(?:\n|$))+)/gm, (tbl) => {
+    const rows = tbl.trim().split('\n').filter(Boolean);
+    if (rows.length < 2) return tbl;
+    const parseCells = (r) => r.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+    const hdr = parseCells(rows[0]).map(c => '<th style="border:1px solid var(--border);padding:4px 8px;background:var(--bg-sub)">' + c + '</th>').join('');
+    const body = rows.slice(2).map(r => '<tr>' + parseCells(r).map(c => '<td style="border:1px solid var(--border);padding:4px 8px">' + c + '</td>').join('') + '</tr>').join('');
+    return stashBlock('<table style="border-collapse:collapse;width:100%;margin:6px 0;font-size:13px"><thead><tr>' + hdr + '</tr></thead><tbody>' + body + '</tbody></table>');
+  });
   s = s.replace(/^####\s+(.+)$/gm, '<div style="font-weight:700;margin:5px 0 2px">$1</div>');
   s = s.replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;margin:6px 0 2px">$1</div>');
   s = s.replace(/^##\s+(.+)$/gm, '<div style="font-weight:750;font-size:1.05em;margin:8px 0 3px">$1</div>');

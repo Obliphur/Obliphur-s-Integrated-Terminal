@@ -5,28 +5,45 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
   const mus = (state && state.snapshot) || {};
   const lit = (state && state.lit_snapshot) || {};
   const eng = (state && state.eng_snapshot) || {};
-  const oep = (state && state.oep) || {};
   const trgs = (state && state.triggers) || [];
   const ctx = (state && state.ai_context) || {};
   const dueExprs = (state && state.due_expressions_count) || 0;
+  const catalog = (state && state.courses_catalog) || [];
+
+  const cards = catalog.map(c => {
+    const cid = c.id;
+    const enabled = !!c.enabled;
+    let title = esc(c.name || cid);
+    let sub = '';
+    if (cid === 'music') {
+      title = '音乐素养 · Stage ' + (mus.stage || 0);
+      sub = '今日课次：' + (mus.today_sessions || []).length + ' · 待巩固短板：' + (mus.weak_items || []).length;
+    } else if (cid === 'literature') {
+      title = '文学素养 · Stage ' + (lit.stage || 0);
+      sub = '今日课次：' + (lit.today_sessions || []).length + ' · 书架书目：' + (lit.bookshelf || []).length;
+    } else if (cid === 'english') {
+      title = '英语素养 · Stage ' + (eng.stage || 0);
+      sub = '今日课次：' + (eng.today_sessions || []).length + ' · 到期 SRS 表达：' + dueExprs;
+    } else {
+      const subObj = (state && state[cid]) || {};
+      const selMod = subObj.selected_module || subObj.active_module_id || '—';
+      const st = subObj.stats || {};
+      const dueW = st.wrong_book_due || 0;
+      const totW = st.wrong_book_count || 0;
+      sub = '当前模块：' + esc(selMod) + ' · 状态：' + (enabled ? '已启用' : '未启用') +
+        (totW ? (' · 错题本：' + totW + (dueW ? ('（' + dueW + ' 到期）') : '')) : '');
+    }
+    const btnHtml = enabled
+      ? '<button class="btn" data-jump-course="' + esc(cid) + '">进入' + esc(c.name || cid) + '</button>'
+      : '<button class="btn" data-enable-course="' + esc(cid) + '">去启用' + esc(c.name || cid) + '</button>';
+    return '<div class="rec-card"><strong>[' + esc(c.short_label || cid) + '] ' + title + '</strong>' +
+      '<div class="dim">' + sub + '</div>' + btnHtml + '</div>';
+  }).join('');
 
   let html = '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">跨学科学习总览</div><div class="dim">一屏查看全部学科进度、待复习表达、短板与思维触发点。</div></div>' +
+    '<div><div class="card-title">跨学科学习总览</div><div class="dim">一屏查看全部 ' + catalog.length + ' 门学科进度、错题本、待复习表达与思维触发点。</div></div>' +
     '<button class="btn btn-primary" id="btnExportArchive">导出学习档案 (JSON)</button></div>' +
-    '<div class="grid-2">' +
-      '<div class="rec-card"><strong>🎹 音乐素养 · Stage ' + (mus.stage || 0) + '</strong>' +
-        '<div class="dim">今日课次：' + (mus.today_sessions || []).length + ' · 待巩固短板：' + (mus.weak_items || []).length + '</div>' +
-        '<button class="btn" data-jump-course="music">进入音乐素养</button></div>' +
-      '<div class="rec-card"><strong>📚 文学素养 · Stage ' + (lit.stage || 0) + '</strong>' +
-        '<div class="dim">今日课次：' + (lit.today_sessions || []).length + ' · 书架书目：' + (lit.bookshelf || []).length + '</div>' +
-        '<button class="btn" data-jump-course="literature">进入文学素养</button></div>' +
-      '<div class="rec-card"><strong>🔤 英语素养 · Stage ' + (eng.stage || 0) + '</strong>' +
-        '<div class="dim">今日课次：' + (eng.today_sessions || []).length + ' · 到期 SRS 表达：' + dueExprs + '</div>' +
-        '<button class="btn" data-jump-course="english">进入英语素养</button></div>' +
-      '<div class="rec-card"><strong>📐 高考数学</strong>' +
-        '<div class="dim">当前模块：' + esc(oep.selected_module || 'M09') + ' · 状态：' + (oep.enabled ? '已启用' : '未启用') + '</div>' +
-        '<button class="btn" id="btnJumpOep">' + (oep.enabled ? '进入高考数学' : '去启用高考数学') + '</button></div>' +
-    '</div>' +
+    '<div class="grid-2">' + cards + '</div>' +
     '<div class="row" style="margin-top:4px">' +
       '<span class="pill">统一教师对话：' + (ctx.total_exchanges || 0) + ' 轮</span>' +
       '<span class="pill">实时记忆：' + (ctx.live_memories || []).length + ' 条</span>' +
@@ -42,16 +59,12 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
       await fetchState();
     };
   });
-  $('btnJumpOep').onclick = async () => {
-    if (oep.enabled) {
-      currentView = 'course';
-      await postAction({ type: 'set_active_course', course: 'oep' });
-      await fetchState();
-    } else {
+  document.querySelectorAll('[data-enable-course]').forEach(btn => {
+    btn.onclick = () => {
       currentView = 'modules';
       renderTopMidi(); renderMain();
-    }
-  };
+    };
+  });
   $('btnExportArchive').onclick = async () => {
     const r = await postAction({ type: 'export_course_archive' });
     if (r && r.ok && r.archive) {
@@ -100,7 +113,7 @@ function renderExternalView(area) {
         '<div><div class="exchange-meta"><strong>你</strong><span>' + esc(h.created_at || '') + '</span></div>' +
         '<div class="exchange-prompt">' + esc(h.prompt || '') + '</div>' +
         '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(h.model || '') + '</span></div>' +
-        '<div class="exchange-reply">' + renderSimpleMd(h.reply || '') + '</div></div>'
+        '<div class="exchange-reply">' + (typeof OitVisual !== 'undefined' ? OitVisual.message(h.reply || '', renderSimpleMd) : renderSimpleMd(h.reply || '')) + '</div></div>'
       ).join('') +
       '</div>' +
       '<textarea class="textarea" id="extAskInput" rows="3" placeholder="向授课教师提问（可要求轻提示、关键突破口或完整解析）…"></textarea>' +

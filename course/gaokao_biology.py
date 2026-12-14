@@ -22,7 +22,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
-from .storage import CourseSubjectStore
+from .gaokao_base import GaokaoListSubjectStore
 
 
 # 依据《普通高中生物学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考生物命题趋势
@@ -132,232 +132,18 @@ def _extract_json(text: str) -> Any:
     return extract_json_object(text)
 
 
-def _verified_local_exercise(module_id: str, difficulty: str) -> dict[str, Any]:
-    """当未配置模型或模型不可用时，提供带结构化图表的 2026 新高考生物兜底大题。"""
-    if module_id == "B04":
-        spec = {
-            "type": "gel_electrophoresis",
-            "title": "某单基因遗传病家系 PCR 电泳条带图（A/a 基因）",
-            "band_labels": ["条带1 (正常基因)", "条带2 (致病基因)"],
-            "lanes": [
-                {"name": "Ⅰ-1(男,正常)", "bands": [0]},
-                {"name": "Ⅰ-2(女,正常)", "bands": [0, 1]},
-                {"name": "Ⅱ-1(男,患病)", "bands": [1]},
-                {"name": "Ⅱ-2(女,正常)", "bands": [0, 1]},
-            ],
-        }
-        return {
-            "stem": (
-                "【遗传规律与分子电泳定位大题】\n"
-                "某单基因遗传病由等位基因 A/a 控制。研究人员对某家系 4 名成员（Ⅰ-1 正常男性、Ⅰ-2 正常女性、Ⅱ-1 患病男性、Ⅱ-2 正常女性）的相关基因进行 PCR 扩增与电泳检测，结果如上图所示。\n\n"
-                "请回答：\n"
-                "(1) 据图判断该遗传病的遗传方式为__________（常染色体隐性 / 伴 X 染色体隐性），并写出你的判断依据（长句因果表述）。\n"
-                "(2) Ⅱ-2 的基因型为__________；若 Ⅱ-2 与一名表型正常的男性婚配，生育患病男孩的概率为__________。\n"
-                "(3) 若要通过一次杂交实验在果蝇中验证某隐性突变性状（红眼/白眼）位于常染色体还是 X 染色体上，请写出亲本杂交组合及预期结果结论。"
-            ),
-            "diagram_svg": render_diagram(spec),
-            "solution": (
-                "(1) **伴 X 染色体隐性遗传**。判断依据：Ⅰ-1 与 Ⅰ-2 均表型正常却生出患病儿子 Ⅱ-1，说明该病为隐性遗传病；且电泳结果显示 Ⅰ-1 仅含正常基因（条带 1），不含致病基因（条带 2），若为常染色体隐性遗传则 Ⅰ-1 必为携带者（应有两条带），故致病基因只能位于 X 染色体上。\n"
-                "(2) Ⅱ-2 基因型为 $X^A X^a$；正常男性基因型为 $X^A Y$，生育患病男孩（$X^a Y$）的概率为 $\\frac{1}{4}$。\n"
-                "(3) 杂交组合：**白眼雌果蝇 × 红眼雄果蝇**。若子代雌果蝇全为红眼、雄果蝇全为白眼，则该基因位于 X 染色体上；若子代雌雄果蝇全为红眼（或雌雄表型比例一致），则该基因位于常染色体上。"
-            ),
-            "answer": "伴X染色体隐性遗传; X^A X^a; 1/4",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    if module_id == "B06":
-        spec = {
-            "type": "bar_chart",
-            "title": "PD-1 抗体与工程菌联合治疗对小鼠肿瘤体积的影响（第 14 天）",
-            "y_label": "肿瘤体积 / mm³",
-            "bars": [
-                {"label": "生理盐水对照", "value": 980, "color": "#526459"},
-                {"label": "单独工程菌", "value": 640, "color": "#72531c"},
-                {"label": "单独PD-1抗体", "value": 590, "color": "#355c7d"},
-                {"label": "联合治疗组", "value": 210, "color": "#243d33"},
-            ],
-        }
-        return {
-            "stem": (
-                "【免疫调节与实验探究大题 · 肿瘤免疫治疗】\n"
-                "肿瘤细胞表面高表达的 PD-L1 可与细胞毒性 T 细胞表面的 PD-1 结合，抑制 T 细胞活化，导致免疫逃逸。科研团队利用改造工程菌与 PD-1 抗体对荷瘤小鼠进行分组干预，第 14 天测得各组平均肿瘤体积如上图所示。\n\n"
-                "请回答：\n"
-                "(1) 正常情况下，机体清除肿瘤细胞主要依赖__________免疫中的__________细胞直接裂解靶细胞。\n"
-                "(2) 结合柱状图数据，说明联合治疗组效果显著优于单独用药组的实验结论。\n"
-                "(3) 请用规范生物学长句解释：注射 PD-1 抗体为何能够抑制肿瘤生长？"
-            ),
-            "diagram_svg": render_diagram(spec),
-            "solution": (
-                "(1) 细胞；细胞毒性 T。\n"
-                "(2) 与生理盐水对照组（980 mm³）相比，单独工程菌（640 mm³）和单独 PD-1 抗体（590 mm³）均能显著减小肿瘤体积，而联合治疗组肿瘤体积最小（210 mm³），说明二者联合使用具有协同抗肿瘤效应。\n"
-                "(3) PD-1 抗体与细胞毒性 T 细胞表面的 PD-1 特异性结合，阻断了肿瘤细胞表面 PD-L1 与 PD-1 的结合，解除对细胞毒性 T 细胞活化和增殖的抑制，增强细胞免疫对肿瘤细胞的识别与裂解作用。"
-            ),
-            "answer": "细胞; 细胞毒性T; 阻断PD-1/PD-L1结合解除T细胞抑制",
-            "difficulty": difficulty,
-            "verified": True,
-        }
-    spec = {
-        "type": "xy_plot",
-        "title": "不同光照强度下甲、乙两种植物的净光合速率曲线",
-        "x_label": "光照强度 / klx",
-        "y_label": "净光合速率",
-        "series": [
-            {"name": "植物甲(阳生)", "points": [[0, -4], [2, 0], [6, 8], [10, 14], [14, 15], [16, 15]]},
-            {"name": "植物乙(阴生)", "points": [[0, -1.5], [0.8, 0], [3, 4.5], [6, 6], [10, 6], [16, 6]], "dashed": True},
-        ],
-        "markers": [
-            {"x": 2, "y": 0, "label": "甲光补偿点(2,0)"},
-            {"x": 14, "y": 15, "label": "甲光饱和点"},
-        ],
-    }
-    return {
-        "stem": (
-            f"【细胞代谢与曲线分析大题 · {module_id}】\n"
-            "研究人员在适宜温度与 CO2 浓度下，测定了甲、乙两种植物净光合速率随光照强度的变化，结果如上图所示。\n\n"
-            "请回答：\n"
-            "(1) 当光照强度为 2 klx 时，植物甲的真正光合速率为__________（单位同纵轴）；此时其叶肉细胞中消耗 CO2 的场所是__________。\n"
-            "(2) 若在果树林下间作套种，应优先选择植物__________，请结合图中光补偿点与光饱和点数据说明理由。\n"
-            "(3) 光照强度超过 14 klx 后，限制植物甲净光合速率进一步提高的主要环境因素是__________。"
-        ),
-        "diagram_svg": render_diagram(spec),
-        "solution": (
-            "(1) 4（真正光合 = 净光合 0 + 呼吸速率 4 = 4）；叶绿体基质。\n"
-            "(2) 乙。林下光照强度较弱，植物乙的光补偿点（0.8 klx）和光饱和点（6 klx）均明显低于植物甲，且呼吸消耗更低，在弱光下仍能积累较多有机物。\n"
-            "(3) CO2 浓度（题干已给定适宜温度，且已达光饱和点）。"
-        ),
-        "answer": "4; 叶绿体基质; 乙; CO2浓度",
-        "difficulty": difficulty,
-        "verified": True,
-    }
-
-
-class GaokaoBiologyStore(CourseSubjectStore):
+class GaokaoBiologyStore(GaokaoListSubjectStore):
     """高考生物原生状态管理与 AI 索引/大题生成/长句因果链阅卷服务。"""
 
     course_id = "biology"
     legacy_filename = "gaokao_biology_state.json"
-
-    def _default_state(self) -> dict[str, Any]:
-        return {
-            "active_module_id": "B04",
-            "difficulty_target": 25,
-            "novelty_target": 20,
-            "module_targets": {},
-            "basic_mode": False,
-            "basic_coverage": {},
-            "index_items": {},
-            "memorized_ids": [],
-            "exercises": {},
-        }
-
-    def _normalize_state(self, raw: dict[str, Any]) -> dict[str, Any]:
-        base = self._default_state()
-        if isinstance(raw, dict):
-            base.update(copy.deepcopy(raw))
-            restore_practice_state(base, raw)
-        self._ensure_builtin_memory_cards(base)
-        return base
-
-    def _ensure_builtin_memory_cards(self, state: dict[str, Any]) -> None:
-        idx_map = state.setdefault("index_items", {})
-        for mod in GAOKAO_BIOLOGY_MODULES:
-            mid = mod["id"]
-            items = idx_map.setdefault(mid, [])
-            existing_titles = {it.get("title") for it in items if isinstance(it, dict)}
-            for i, tip in enumerate(mod.get("must_memorize") or [], 1):
-                title = f"必背长句/概念边界 {i}"
-                if title not in existing_titles:
-                    items.append({
-                        "id": f"bmem_{mid}_{i}",
-                        "kind": "memory",
-                        "title": title,
-                        "summary": tip,
-                        "pitfall": "高考生物长句表达重因果链与专业术语，切忌口语化跳步。",
-                        "builtin": True,
-                    })
-
-    def get_module(self, module_id: str) -> dict[str, Any]:
-        mid = str(module_id or "B04").strip().upper()
-        for m in GAOKAO_BIOLOGY_MODULES:
-            if m["id"] == mid:
-                return dict(m)
-        return dict(GAOKAO_BIOLOGY_MODULES[0])
-
-    def set_active_module(self, module_id: str) -> dict[str, Any]:
-        with self._lock:
-            mod = self.get_module(module_id)
-            self._state["active_module_id"] = mod["id"]
-            self._save()
-            return mod
-
-    def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
-        with self._lock:
-            self._state["basic_mode"] = bool(enabled)
-            self._save()
-        return self.snapshot()
-
-    def set_targets(self, *, difficulty: int | None = None, novelty: int | None = None, module_id: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            mid = self.get_module(module_id or self._state.get("active_module_id") or "B01")["id"]
-            d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
-            self._state["difficulty_target"] = d
-            self._state["novelty_target"] = n
-            self._save()
-        return self.snapshot()
-
-    def toggle_memorized(self, item_id: str) -> dict[str, Any]:
-        with self._lock:
-            iid = str(item_id or "").strip()
-            mem = list(self._state.get("memorized_ids") or [])
-            if iid in mem:
-                mem.remove(iid)
-                memorized = False
-            elif iid:
-                mem.append(iid)
-                memorized = True
-            else:
-                memorized = False
-            self._state["memorized_ids"] = mem
-            self._save()
-            return {"item_id": iid, "memorized": memorized}
-
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            active_id = self._state.get("active_module_id") or "B04"
-            mem_set = set(self._state.get("memorized_ids") or [])
-            modules = []
-            for m in GAOKAO_BIOLOGY_MODULES:
-                mid = m["id"]
-                items = list((self._state.get("index_items") or {}).get(mid) or [])
-                exs = list((self._state.get("exercises") or {}).get(mid) or [])
-                mem_total = sum(1 for it in items if it.get("kind") == "memory")
-                mem_done = sum(1 for it in items if it.get("kind") == "memory" and it.get("id") in mem_set)
-                modules.append({
-                    **m,
-                    "index_count": len(items),
-                    "exercise_count": len(exs),
-                    "done_count": sum(1 for e in exs if e.get("teacher_confirmed") or e.get("status") in ("passed", "evaluated")),
-                    "memory_total": mem_total,
-                    "memory_done": mem_done,
-                })
-            cur_d, cur_n = module_targets(self._state, active_id)
-            cur_exs = list((self._state.get("exercises") or {}).get(active_id) or [])
-            return {
-                "active_module_id": active_id,
-                "selected_module": active_id,
-                "active_module": self.get_module(active_id),
-                "difficulty_target": cur_d,
-                "novelty_target": cur_n,
-                "module_targets": copy.deepcopy(self._state.get("module_targets") or {}),
-                "basic_mode": bool(self._state.get("basic_mode", False)),
-                "basic_coverage": dict(self._state.get("basic_coverage") or {}),
-                "modules": modules,
-                "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
-                "memorized_ids": list(mem_set),
-                "exercises": copy.deepcopy(cur_exs),
-                "current_exercise": copy.deepcopy(cur_exs[0]) if cur_exs else None,
-                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(active_id) or []),
-            }
+    modules_tuple = GAOKAO_BIOLOGY_MODULES
+    default_module_id = "B04"
+    subject_label = "高考生物"
+    memory_id_prefix = "bmem"
+    memory_title_prefix = "必背长句/概念边界"
+    memory_pitfall = "高考生物长句表达重因果链与专业术语，切忌口语化跳步。"
+    not_found_label = "生物题目"
 
     def generate_index(self, ai_store: Any, module_id: str, *, profile: dict | None = None) -> dict[str, Any]:
         mod = self.get_module(module_id)
@@ -516,47 +302,6 @@ class GaokaoBiologyStore(CourseSubjectStore):
             self._save()
             return copy.deepcopy(item)
 
-    def next_exercise(self, module_id: str) -> dict[str, Any] | None:
-        """从待练队列取出下一题并设为当前题；队列为空时返回 None。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            q = self._state.setdefault("exercise_queue", {}).setdefault(mid, [])
-            if not q:
-                return None
-            next_ex = q.pop(0)
-            cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
-            cur_list.insert(0, next_ex)
-            self._state["exercises"][mid] = cur_list[:30]
-            self._save()
-            return copy.deepcopy(next_ex)
-
-    def confirm_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any] | None:
-        """持久化标记当前题已由教师确认通过，便于沉浸刷题切回后恢复「下一题」按钮。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            cur_list = (self._state.get("exercises") or {}).get(mid) or []
-            if not cur_list or not isinstance(cur_list[0], dict):
-                return None
-            ex = cur_list[0]
-            if exercise_id and str(ex.get("id") or "") != str(exercise_id):
-                return None
-            record_practice_result(self._state, mid, ex, True)
-            ex["teacher_confirmed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
-        """标记当前题目存在异议。"""
-        mid = self.get_module(module_id)["id"]
-        with self._lock:
-            cur_list = (self._state.get("exercises") or {}).get(mid) or []
-            if not cur_list or not isinstance(cur_list[0], dict):
-                raise ValueError("当前模块没有可标记异议的题目。")
-            ex = cur_list[0]
-            ex["disputed"] = True
-            self._save()
-            return copy.deepcopy(ex)
-
     def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
@@ -605,6 +350,7 @@ class GaokaoBiologyStore(CourseSubjectStore):
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     record_practice_result(self._state, mid, e, passed)
+                    self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
                     e["user_answer"] = ans
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
