@@ -78,3 +78,6 @@ test_*.py
 .tmp_*/
 .tmp_*.py
 *.selftest.tmp
+
+# 剧本解码后的本地明文不提交
+personas/scenarios/色色/Decoded_*.txt
