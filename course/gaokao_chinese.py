@@ -228,6 +228,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             "basic_mode": False,
             "basic_coverage": {},
             "indexes": {},
+            "lesson_progress": {},
             "exercises": {},
             "history": [],
             "wrong_book": [],
@@ -256,6 +257,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
         if isinstance(raw.get("history"), list):
             st["history"] = copy.deepcopy(raw["history"][-200:])
         self._normalize_wrong_book(st, raw)
+        self._normalize_lesson_progress(st, raw)
         return st
 
     def set_module(self, module_id: str) -> dict[str, Any]:
@@ -307,6 +309,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
                 ],
                 "current_classical": copy.deepcopy(CLASSICAL_MAP.get(cls) or CLASSICAL_TEXTS[0]),
                 "current_index": copy.deepcopy(cur_idx),
+                "course_track": self._course_track_unlocked(sel),
                 "current_exercise": copy.deepcopy(self._state["exercises"].get(sel)),
                 "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(sel) or []),
                 "stats": {
@@ -326,9 +329,9 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         sys_p = (
             "你是资深新高考语文教研员。请依据《普通高中语文课程标准（2017年版2020/2025年修订）》与新高考素养立意导向"
-            "（情境任务、教考衔接、反机械答题模板、多文本整合与思辨），为指定模块输出 JSON："
-            f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","prerequisites":[]}}]}}。'
-            "要求：至少包含 4 条 knowledge 和 4 条 technique，聚焦真实语境分析与思维路径，不堆砌万能套话模板。"
+            "（情境任务、教考衔接、反机械答题模板、多文本整合与思辨），按「由浅入深、前后衔接的连续课时」顺序为指定模块输出 JSON："
+            f'{{"entries":[{{"id":"{mid}-K-01","module_id":"{mid}","kind":"knowledge","name":"...","goal":"本节学习目标(15-30字)","pitfall":"常见审题/答题误区","prerequisites":[]}}]}}。'
+            "要求：按教学推进顺序排列共 6–8 节（至少 3 条 knowledge 和 3 条 technique），聚焦真实语境分析与思维路径，不堆砌万能套话模板。"
         )
         usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}\n教研焦点：{mod.get('teaching_focus', '')}"
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
@@ -343,6 +346,8 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
                         "module_id": mid,
                         "kind": k,
                         "name": str(e["name"]).strip()[:160],
+                        "goal": str(e.get("goal") or "").strip()[:160],
+                        "pitfall": str(e.get("pitfall") or "").strip()[:240],
                         "prerequisites": list(e.get("prerequisites") or []),
                     })
         if not entries:
@@ -369,7 +374,10 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
             cov = planned_coverage(self._state, mid)
             dedup_hint = practice_hint(self._state, mid, question_prompt)
-        basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
+        pref_ids = self.completed_lesson_item_ids(mid) if basic_mode else None
+        basic_target_id, basic_target_text, cov_done, cov_total = (
+            pick_next_basic_item(idx_entries, cov, preferred_ids=pref_ids) if basic_mode else ("", "", 0, 0)
+        )
 
         mod = CHINESE_MODULE_MAP[mid]
         sys_p = (

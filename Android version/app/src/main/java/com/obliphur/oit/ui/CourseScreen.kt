@@ -42,6 +42,9 @@ import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseTopic
+import com.obliphur.oit.core.GaokaoLesson
+import com.obliphur.oit.core.GaokaoTrack
+import com.obliphur.oit.core.parseLessonMarkers
 import com.obliphur.oit.core.tr
 import com.obliphur.oit.core.questionText
 import com.obliphur.oit.core.strings
@@ -209,7 +212,34 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                         Dim(tr("完成全部方向第 4 单元后开放阶段考试"))
                     }
                 }
-                if (!locked) Classroom(course, activeTrack, selectedTopic, unit, store, turns, { refresh++ }, go)
+                val gaokaoTrack = remember(course.id, selectedTopic?.id, refresh) {
+                    if (selectedTopic != null && activeTrack == "study" && store.isGaokao(course.id)) {
+                        store.gaokaoTrack(course.id, selectedTopic)
+                    } else null
+                }
+                var activeLessonId by rememberSaveable(course.id, selectedTopic?.id) {
+                    mutableStateOf(gaokaoTrack?.nextLessonId.orEmpty())
+                }
+                if (gaokaoTrack != null && activeLessonId !in gaokaoTrack.lessons.map { it.id }) {
+                    activeLessonId = gaokaoTrack.nextLessonId
+                }
+                if (!locked) Classroom(
+                    course = course,
+                    track = activeTrack,
+                    topic = selectedTopic,
+                    unit = unit,
+                    store = store,
+                    turns = turns,
+                    gaokaoTrack = gaokaoTrack,
+                    activeLessonId = activeLessonId,
+                    onSelectLesson = { lid ->
+                        activeLessonId = lid
+                        if (selectedTopic != null) store.startGaokaoLesson(course.id, selectedTopic.id, lid)
+                        refresh++
+                    },
+                    refresh = { refresh++ },
+                    go = go,
+                )
                 if (selectedTopic != null) {
                     CourseTopicDetail(
                         course = course, topic = selectedTopic,
@@ -708,8 +738,19 @@ private fun LessonTurn(row: JSONObject, title: String) {
 }
 
 @Composable
-private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopic?, unit: String,
-                      store: CourseProgressStore, turns: List<JSONObject>, refresh: () -> Unit, go: (String) -> Unit) {
+private fun Classroom(
+    course: CourseDefinition,
+    track: String,
+    topic: CourseTopic?,
+    unit: String,
+    store: CourseProgressStore,
+    turns: List<JSONObject>,
+    gaokaoTrack: GaokaoTrack? = null,
+    activeLessonId: String = "",
+    onSelectLesson: (String) -> Unit = {},
+    refresh: () -> Unit,
+    go: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val comm = OitApp.instance.core.comm
     val history = turns.filter { it.optString("source") != "practice" && it.optString("track") == track && it.optString("unit") == unit }
@@ -723,8 +764,14 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
     var note by rememberSaveable(course.id, track, unit) { mutableStateOf("") }
     val targets = remember(course.id, unit) { if (track == "study" && topic != null) CourseTargets(course.id, unit) else null }
     val exercise = history.lastOrNull { it.optString("action") == "generate" }?.let { it.questionText(it.optString("reply")) }
-    fun request(action: String, text: String) {
+    val activeLesson = gaokaoTrack?.lessons?.firstOrNull { it.id == activeLessonId } ?: gaokaoTrack?.lessons?.firstOrNull()
+    val activeIdx = if (gaokaoTrack != null && activeLesson != null) gaokaoTrack.lessons.indexOfFirst { it.id == activeLesson.id } else -1
+    val prevLesson = if (gaokaoTrack != null && activeIdx > 0) gaokaoTrack.lessons[activeIdx - 1] else null
+    val nextLesson = if (gaokaoTrack != null && activeIdx >= 0 && activeIdx + 1 < gaokaoTrack.lessons.size) gaokaoTrack.lessons[activeIdx + 1] else null
+
+    fun request(action: String, text: String, lessonOverride: GaokaoLesson? = null) {
         if (busy || text.isBlank()) return
+        val curLesson = lessonOverride ?: activeLesson
         val prompt = if (action == "generate") note.trim() else ""
         busy = true
         error = ""
@@ -745,6 +792,17 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                             appendLine(topic.teachingFocus)
                             appendLine(topic.mustMemorize.joinToString("；").take(2000))
                         }
+                        if (curLesson != null && action in listOf("lesson_start", "ask")) {
+                            appendLine("【当前连续微课】第 ${curLesson.index}/${curLesson.total} 节《${curLesson.title}》")
+                            if (curLesson.goal.isNotBlank()) appendLine("学习目标：${curLesson.goal}")
+                            if (curLesson.summary.isNotBlank()) appendLine("本节要点：\n${curLesson.summary}")
+                            if (curLesson.pitfall.isNotBlank()) appendLine("易错边界：${curLesson.pitfall}")
+                            if (prevLesson != null) {
+                                appendLine("上一节衔接：第 ${prevLesson.index} 节《${prevLesson.title}》" +
+                                    if (prevLesson.note.isNotBlank()) "，板书：${prevLesson.note}" else "")
+                            }
+                            appendLine("授课规范：1) 若开讲，先承接上一节简要导入，再讲透本节要点与易错边界，最后给 1-2 道轻量当堂微检验；2) 确认学生掌握微检验后，在末尾用 [LESSON_NOTE]...[/LESSON_NOTE] 附上 2-4 条板书结论，并以 [LESSON_PASS] 结尾。")
+                        }
                         when (action) {
                             "generate" -> {
                                 appendLine("出一道${targets?.label ?: difficulty}的完整练习，提供必要材料。只输出题干，不给答案、提示或解析。")
@@ -754,16 +812,30 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                             }
                             "grade" -> appendLine("根据下列题目批改本次作答，指出得分点、错误原因和订正建议。\n$exercise")
                             "explain" -> appendLine("结合具体例子讲解本节重点，最后留一个思考问题。")
+                            "lesson_start" -> appendLine("按连续微课规范正式开讲本节并抛出 1-2 道当堂微检验。")
                             else -> if (unit == "external") appendLine("分析用户提供的题目，解释思路和易错点。")
                         }
                     }
                     val context = if (action == "ask") history.takeLast(5).flatMap {
                         listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
-                    val reply = Ai.chatMessages(profile, system, context + ("user" to if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"),
+                    val rawReply = Ai.chatMessages(profile, system, context + ("user" to if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"),
                         maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2).trim()
-                    check(reply.isNotEmpty()) { tr("教师未返回内容") }
-                    store.addTurn(course.id, track, unit, action, text, reply, prompt)
+                    check(rawReply.isNotEmpty()) { tr("教师未返回内容") }
+                    var displayReply = rawReply
+                    if (curLesson != null && topic != null && action in listOf("lesson_start", "ask")) {
+                        val parsed = parseLessonMarkers(rawReply)
+                        displayReply = parsed.reply.ifBlank { rawReply }
+                        if (parsed.passed) {
+                            val nxtId = gaokaoTrack?.lessons?.drop(activeIdx + 1)?.firstOrNull { it.status != "done" }?.id
+                                ?: gaokaoTrack?.lessons?.firstOrNull { it.id != curLesson.id && it.status != "done" }?.id
+                                ?: curLesson.id
+                            store.completeGaokaoLesson(course.id, topic.id, curLesson.id, "teacher", parsed.note, curLesson.memoryIds, nxtId)
+                        } else if (parsed.note.isNotBlank()) {
+                            store.saveGaokaoLessonNote(course.id, topic.id, curLesson.id, parsed.note)
+                        }
+                    }
+                    store.addTurn(course.id, track, unit, action, text, displayReply, prompt)
                 }
                 if (saved) {
                     if (action == "generate") note = ""
@@ -776,6 +848,65 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                 error = failure.message ?: tr("消息发送失败")
             } finally {
                 busy = false
+            }
+        }
+    }
+    if (gaokaoTrack != null && topic != null && gaokaoTrack.lessons.isNotEmpty()) {
+        val palette = LocalOit.current
+        OitCard {
+            Heading(tr("本章连续微课（已完成 {done}/{total} 节）", "done" to gaokaoTrack.completed, "total" to gaokaoTrack.total))
+            if (activeLesson != null) {
+                Dim(tr("当前课时：第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), color = palette.text)
+                if (activeLesson.goal.isNotBlank()) Dim(activeLesson.goal, Modifier.padding(top = 4.dp), size = 12)
+                if (activeLesson.note.isNotBlank()) {
+                    Dim(tr("已存板书：") + activeLesson.note, Modifier.padding(top = 6.dp), size = 12)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    AccentButton(tr(if (activeLesson.status == "done") "复习本节" else "开始上课"), !busy) {
+                        store.startGaokaoLesson(course.id, topic.id, activeLesson.id)
+                        refresh()
+                        request("lesson_start", tr("开始第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), activeLesson)
+                    }
+                    PlainButton(tr(if (activeLesson.status == "done") "取消完成" else "标记掌握"), !busy) {
+                        if (activeLesson.status == "done") {
+                            store.resetGaokaoLesson(course.id, topic.id, activeLesson.id)
+                        } else {
+                            val nxtId = nextLesson?.id ?: activeLesson.id
+                            store.completeGaokaoLesson(course.id, topic.id, activeLesson.id, "manual", "", activeLesson.memoryIds, nxtId)
+                        }
+                        refresh()
+                    }
+                    if (nextLesson != null) {
+                        PlainButton(tr("下一节"), !busy) {
+                            onSelectLesson(nextLesson.id)
+                            request("lesson_start", tr("开始第 {idx} 节《{title}》", "idx" to nextLesson.index, "title" to nextLesson.title), nextLesson)
+                        }
+                    }
+                }
+            }
+            gaokaoTrack.lessons.forEach { ls ->
+                val isCur = ls.id == activeLesson?.id
+                val statusLabel = when (ls.status) {
+                    "done" -> tr("已掌握")
+                    "in_progress" -> tr("学习中")
+                    else -> tr("未开始")
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy) { onSelectLesson(ls.id) }.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "第 ${ls.index} 节 · ${ls.title}",
+                            color = if (isCur) palette.accent else palette.text,
+                            fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 14.sp,
+                        )
+                        if (ls.goal.isNotBlank()) Dim(ls.goal, size = 12)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Dim(statusLabel, color = if (ls.status == "done") palette.accent else palette.dim, size = 12)
+                }
             }
         }
     }

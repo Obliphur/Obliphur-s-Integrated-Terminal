@@ -230,7 +230,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def _dispatch_web_action(self, body: dict) -> dict:
         """纯数据/网络/模型/IO 类操作直接在 HTTP 工作线程执行，避免阻塞 Tkinter UI 线程。"""
         atype = str((body or {}).get("type") or "")
-        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_", "practice_")
+        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_", "practice_", "lesson_")
         bg_actions = (
             "eng_speak", "set_basic_mode", "set_module_targets", "set_course_enabled",
             "add_trigger", "remove_trigger", "lit_list_coread_books", "lit_fetch_coread_page",
@@ -828,6 +828,25 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             return None
         mid = module_id or store.snapshot().get("selected_module")
         return store.confirm_exercise(mid, exercise_id=exercise_id)
+
+    def _apply_lesson_teacher_outcome(
+        self,
+        course: str,
+        module_id: str,
+        lesson_id: str,
+        *,
+        passed: bool,
+        note: str = "",
+    ) -> dict | None:
+        store = self._practice_store(course)
+        if store is None or not lesson_id:
+            return None
+        mid = module_id or store.snapshot().get("selected_module")
+        if passed:
+            return store.complete_lesson(mid, lesson_id, passed_by="teacher", note=note)
+        if note:
+            return store.save_lesson_note(mid, lesson_id, note)
+        return None
 
     def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
         if not isinstance(exercise, dict):

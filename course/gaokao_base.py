@@ -22,6 +22,59 @@ from .storage import CourseSubjectStore
 
 SRS_WRONG_INTERVALS = (1, 3, 7, 14, 30)
 MAX_WRONG_BOOK = 120
+LESSON_STATUS_RANK = {"todo": 0, "in_progress": 1, "done": 2}
+
+
+def _pack_memory_chunks(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """将必背条目按每组 3–5 条均衡打包为专门课时，避免一章拆得过碎。"""
+    n = len(items)
+    if n == 0:
+        return []
+    if n <= 5:
+        return [list(items)]
+    k = (n + 4) // 5
+    base, rem = divmod(n, k)
+    chunks: list[list[dict[str, Any]]] = []
+    pos = 0
+    for i in range(k):
+        sz = base + (1 if i < rem else 0)
+        chunks.append(list(items[pos:pos + sz]))
+        pos += sz
+    return chunks
+
+
+def normalize_lesson_progress(raw: Any) -> dict[str, dict[str, Any]]:
+    """规范化各章连续课程学习进度。"""
+    out: dict[str, dict[str, Any]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for mid, mdata in raw.items():
+        smid = str(mid or "").strip()
+        if not smid or not isinstance(mdata, dict):
+            continue
+        lessons_in = mdata.get("lessons")
+        lessons_out: dict[str, dict[str, Any]] = {}
+        if isinstance(lessons_in, dict):
+            for lid, ldata in lessons_in.items():
+                slid = str(lid or "").strip()
+                if not slid or not isinstance(ldata, dict):
+                    continue
+                status = str(ldata.get("status") or "todo").strip().lower()
+                if status not in LESSON_STATUS_RANK:
+                    status = "todo"
+                lessons_out[slid] = {
+                    "status": status,
+                    "note": str(ldata.get("note") or "")[:2000],
+                    "completed_at": str(ldata.get("completed_at") or ""),
+                    "passed_by": str(ldata.get("passed_by") or ""),
+                    "review_count": max(0, int(ldata.get("review_count") or 0)),
+                    "updated_at": str(ldata.get("updated_at") or ""),
+                }
+        out[smid] = {
+            "current_lesson_id": str(mdata.get("current_lesson_id") or "").strip(),
+            "lessons": lessons_out,
+        }
+    return out
 
 
 def _now_iso() -> str:
@@ -165,6 +218,426 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     return True
         return False
 
+    # ---- 连续课程流（由章节知识与必背索引编译为有序课时） ----
+
+    def _normalize_lesson_progress(self, st: dict[str, Any], raw: dict[str, Any]) -> None:
+        lp = raw.get("lesson_progress") if isinstance(raw, dict) else None
+        st["lesson_progress"] = normalize_lesson_progress(lp)
+
+    def _module_raw_entries(self, module_id: str) -> list[dict[str, Any]]:
+        """统一读取指定模块的原始知识点/技巧/必背条目（兼容列表式与单题槽位式存储）。"""
+        mid = self.get_module(module_id)["id"]
+        mod = self.get_module(mid)
+        entries: list[dict[str, Any]] = []
+        if isinstance(self._state.get("index_items"), dict):
+            raw_list = self._state["index_items"].get(mid) or []
+            for idx, it in enumerate(raw_list, 1):
+                if not isinstance(it, dict):
+                    continue
+                kind = str(it.get("kind") or "knowledge").strip().lower()
+                if kind not in ("knowledge", "technique", "memory"):
+                    kind = "knowledge"
+                title = str(it.get("title") or it.get("name") or "").strip()
+                summary = str(it.get("summary") or "").strip()
+                if not title and not summary:
+                    continue
+                entries.append({
+                    "id": str(it.get("id") or f"{mid}-{kind[0].upper()}-{idx:02d}"),
+                    "kind": kind,
+                    "title": title or summary[:32],
+                    "summary": summary or title,
+                    "goal": str(it.get("goal") or "").strip(),
+                    "pitfall": str(it.get("pitfall") or "").strip(),
+                    "prerequisites": list(it.get("prerequisites") or []),
+                    "builtin": bool(it.get("builtin", False)),
+                })
+        else:
+            idx_obj = (self._state.get("indexes") or {}).get(mid) or {}
+            raw_list = idx_obj.get("entries") if isinstance(idx_obj, dict) else []
+            for idx, it in enumerate(raw_list or [], 1):
+                if not isinstance(it, dict):
+                    continue
+                kind = str(it.get("kind") or "knowledge").strip().lower()
+                if kind not in ("knowledge", "technique", "memory"):
+                    kind = "knowledge"
+                name = str(it.get("name") or it.get("title") or "").strip()
+                if not name:
+                    continue
+                entries.append({
+                    "id": str(it.get("id") or f"{mid}-{kind[0].upper()}-{idx:02d}"),
+                    "kind": kind,
+                    "title": name,
+                    "summary": str(it.get("summary") or name).strip(),
+                    "goal": str(it.get("goal") or "").strip(),
+                    "pitfall": str(it.get("pitfall") or "").strip(),
+                    "prerequisites": list(it.get("prerequisites") or []),
+                    "builtin": bool(it.get("builtin", False)),
+                })
+            # 若模块自带必背清单且索引里尚未包含 memory 条目，则自动补入打包课时
+            if mod.get("must_memorize") and not any(e["kind"] == "memory" for e in entries):
+                for i, tip in enumerate(mod.get("must_memorize") or [], 1):
+                    text = str(tip or "").strip()
+                    if not text:
+                        continue
+                    entries.append({
+                        "id": f"{mid}-M-{i:02d}",
+                        "kind": "memory",
+                        "title": f"必背要点 {i}",
+                        "summary": text,
+                        "goal": "",
+                        "pitfall": "",
+                        "prerequisites": [],
+                        "builtin": True,
+                    })
+        return entries
+
+    def _compile_lessons_unlocked(self, module_id: str) -> list[dict[str, Any]]:
+        """将模块的原始条目编译为连续微课列表（调用方需持锁）。"""
+        mid = self.get_module(module_id)["id"]
+        raw_entries = self._module_raw_entries(mid)
+        mem_set = set(self._state.get("memorized_ids") or [])
+        mod_prog = (self._state.get("lesson_progress") or {}).get(mid) or {}
+        saved_map = mod_prog.get("lessons") if isinstance(mod_prog.get("lessons"), dict) else {}
+
+        kt_items = [e for e in raw_entries if e["kind"] != "memory"]
+        mem_items = [e for e in raw_entries if e["kind"] == "memory"]
+
+        compiled: list[dict[str, Any]] = []
+        for e in kt_items:
+            lid = e["id"]
+            st_row = saved_map.get(lid) or {}
+            status = str(st_row.get("status") or "todo")
+            if status not in LESSON_STATUS_RANK:
+                status = "todo"
+            default_goal = (
+                "掌握核心概念边界、适用前提与直觉理解"
+                if e["kind"] == "knowledge"
+                else "识别题型触发信号、熟练拆解模型并规避易错点"
+            )
+            compiled.append({
+                "id": lid,
+                "module_id": mid,
+                "kind": e["kind"],
+                "title": e["title"],
+                "goal": e["goal"] or default_goal,
+                "summary": e["summary"],
+                "pitfall": e["pitfall"],
+                "prerequisites": list(e["prerequisites"]),
+                "memory_ids": [],
+                "items": [],
+                "source_item_ids": [lid],
+                "status": status,
+                "note": str(st_row.get("note") or ""),
+                "completed_at": str(st_row.get("completed_at") or ""),
+                "passed_by": str(st_row.get("passed_by") or ""),
+                "review_count": int(st_row.get("review_count") or 0),
+                "updated_at": str(st_row.get("updated_at") or ""),
+            })
+
+        chunks = _pack_memory_chunks(mem_items)
+        total_chunks = len(chunks)
+        for ci, chunk in enumerate(chunks, 1):
+            lid = f"{mid}-MEM-L{ci:02d}"
+            mids = [c["id"] for c in chunk]
+            st_row = saved_map.get(lid)
+            if isinstance(st_row, dict):
+                status = str(st_row.get("status") or "todo")
+                if status not in LESSON_STATUS_RANK:
+                    status = "todo"
+            else:
+                # 兼容旧版：若该组必背条目已全部手动勾选，则自动视为已掌握
+                status = "done" if (mids and all(x in mem_set for x in mids)) else "todo"
+                st_row = {}
+            chunk_title = "核心必背与防坑" if total_chunks == 1 else f"核心必背与防坑（{ci}/{total_chunks}）"
+            sub_items = [
+                {
+                    "id": c["id"],
+                    "title": c["title"],
+                    "summary": c["summary"],
+                    "pitfall": c["pitfall"],
+                    "memorized": c["id"] in mem_set,
+                }
+                for c in chunk
+            ]
+            summary_lines = "\n".join(f"- {c['summary']}" for c in chunk)
+            compiled.append({
+                "id": lid,
+                "module_id": mid,
+                "kind": "memory",
+                "title": chunk_title,
+                "goal": f"准确复述并辨析本组 {len(chunk)} 条核心必背结论及常见避坑边界",
+                "summary": summary_lines,
+                "pitfall": chunk[0]["pitfall"] if chunk else "",
+                "prerequisites": [],
+                "memory_ids": mids,
+                "items": sub_items,
+                "source_item_ids": list(mids),
+                "status": status,
+                "note": str(st_row.get("note") or ""),
+                "completed_at": str(st_row.get("completed_at") or ""),
+                "passed_by": str(st_row.get("passed_by") or ""),
+                "review_count": int(st_row.get("review_count") or 0),
+                "updated_at": str(st_row.get("updated_at") or ""),
+            })
+
+        total = len(compiled)
+        for idx, row in enumerate(compiled, 1):
+            row["index"] = idx
+            row["total"] = total
+        return compiled
+
+    def _course_track_unlocked(
+        self,
+        module_id: str | None = None,
+        *,
+        modules: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """构建连续课程轨道快照（调用方需持锁）。"""
+        mid = self.get_module(module_id or self._current_module_id())["id"]
+        mod = self.get_module(mid)
+        lessons = self._compile_lessons_unlocked(mid)
+        total = len(lessons)
+        completed = sum(1 for x in lessons if x["status"] == "done")
+        in_progress = sum(1 for x in lessons if x["status"] == "in_progress")
+        has_ai_lessons = any(x["kind"] != "memory" for x in lessons)
+
+        mod_prog = (self._state.get("lesson_progress") or {}).get(mid) or {}
+        saved_cur = str(mod_prog.get("current_lesson_id") or "")
+        lesson_ids = {x["id"] for x in lessons}
+        first_in_prog = next((x["id"] for x in lessons if x["status"] == "in_progress"), "")
+        first_todo = next((x["id"] for x in lessons if x["status"] != "done"), "")
+        next_lid = first_in_prog or first_todo or (lessons[-1]["id"] if lessons else "")
+        cur_lid = saved_cur if (saved_cur in lesson_ids) else next_lid
+
+        mods_iter = modules if modules is not None else self.modules_tuple
+        modules_progress: dict[str, dict[str, int]] = {}
+        for m in mods_iter:
+            m_id = m["id"]
+            if m_id == mid:
+                modules_progress[m_id] = {"done": completed, "total": total}
+            else:
+                ml = self._compile_lessons_unlocked(m_id)
+                modules_progress[m_id] = {
+                    "done": sum(1 for x in ml if x["status"] == "done"),
+                    "total": len(ml),
+                }
+
+        return {
+            "module_id": mid,
+            "module_name": str(mod.get("name") or mid),
+            "lessons": lessons,
+            "total": total,
+            "completed": completed,
+            "in_progress": in_progress,
+            "current_lesson_id": cur_lid,
+            "next_lesson_id": next_lid,
+            "all_done": bool(total > 0 and completed == total),
+            "has_ai_lessons": has_ai_lessons,
+            "modules_progress": modules_progress,
+        }
+
+    def course_track_snapshot(
+        self,
+        module_id: str | None = None,
+        *,
+        modules: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            return self._course_track_unlocked(module_id, modules=modules)
+
+    def completed_lesson_item_ids(self, module_id: str) -> set[str]:
+        """返回该模块已学完课时对应的原始条目 ID 集合，用于基础模式优先定向巩固。"""
+        with self._lock:
+            lessons = self._compile_lessons_unlocked(module_id)
+            out: set[str] = set()
+            for lsn in lessons:
+                if lsn["status"] == "done":
+                    for sid in lsn.get("source_item_ids") or []:
+                        if sid:
+                            out.add(str(sid))
+            return out
+
+    def start_lesson(self, module_id: str, lesson_id: str) -> dict[str, Any]:
+        """进入指定课时学习：记录断点，未学课时标记为学习中，已完成课时累加复习次数。"""
+        mid = self.get_module(module_id)["id"]
+        lid = str(lesson_id or "").strip()
+        if not lid:
+            raise ValueError("lesson_id 不能为空")
+        with self._lock:
+            lessons = self._compile_lessons_unlocked(mid)
+            target = next((x for x in lessons if x["id"] == lid), None)
+            if target is None:
+                raise ValueError(f"未找到课时：{lid}")
+            lp = self._state.setdefault("lesson_progress", {})
+            mp = lp.setdefault(mid, {"current_lesson_id": lid, "lessons": {}})
+            mp["current_lesson_id"] = lid
+            row = mp.setdefault("lessons", {}).setdefault(lid, {
+                "status": target["status"],
+                "note": target["note"],
+                "completed_at": target["completed_at"],
+                "passed_by": target["passed_by"],
+                "review_count": target["review_count"],
+                "updated_at": "",
+            })
+            if row["status"] == "done":
+                row["review_count"] = int(row.get("review_count") or 0) + 1
+            else:
+                row["status"] = "in_progress"
+            row["updated_at"] = _now_iso()
+            self._save()
+            track = self._course_track_unlocked(mid)
+            cur = next((x for x in track["lessons"] if x["id"] == lid), None)
+            return {"lesson": cur, "course_track": track}
+
+    def complete_lesson(
+        self,
+        module_id: str,
+        lesson_id: str,
+        *,
+        passed_by: str = "manual",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """标记课时完成（支持教师 [LESSON_PASS] 或手动兜底），同步必背条目并推进断点到下一节。"""
+        mid = self.get_module(module_id)["id"]
+        lid = str(lesson_id or "").strip()
+        if not lid:
+            raise ValueError("lesson_id 不能为空")
+        now_s = _now_iso()
+        with self._lock:
+            lessons = self._compile_lessons_unlocked(mid)
+            idx_pos = next((i for i, x in enumerate(lessons) if x["id"] == lid), -1)
+            if idx_pos < 0:
+                raise ValueError(f"未找到课时：{lid}")
+            target = lessons[idx_pos]
+            lp = self._state.setdefault("lesson_progress", {})
+            mp = lp.setdefault(mid, {"current_lesson_id": lid, "lessons": {}})
+            row = mp.setdefault("lessons", {}).setdefault(lid, {
+                "status": "done",
+                "note": "",
+                "completed_at": "",
+                "passed_by": "",
+                "review_count": 0,
+                "updated_at": "",
+            })
+            row["status"] = "done"
+            row["passed_by"] = "teacher" if passed_by == "teacher" else "manual"
+            if not row.get("completed_at"):
+                row["completed_at"] = now_s
+            clean_note = str(note or "").strip()[:2000]
+            if clean_note:
+                row["note"] = clean_note
+            row["updated_at"] = now_s
+
+            # 必背课时完成后，自动同步勾选该组必背条目
+            mids = target.get("memory_ids") or []
+            if mids:
+                mem = list(self._state.get("memorized_ids") or [])
+                for m_id in mids:
+                    if m_id not in mem:
+                        mem.append(m_id)
+                self._state["memorized_ids"] = mem
+
+            # 推进断点到下一个未完成课时（优先往后找，再回绕检查）
+            after_lessons = self._compile_lessons_unlocked(mid)
+            nxt = next((x for x in after_lessons[idx_pos + 1:] if x["status"] != "done"), None)
+            if nxt is None:
+                nxt = next((x for x in after_lessons if x["status"] != "done"), None)
+            mp["current_lesson_id"] = nxt["id"] if nxt else lid
+            self._save()
+            track = self._course_track_unlocked(mid)
+            cur = next((x for x in track["lessons"] if x["id"] == lid), None)
+            return {
+                "lesson": cur,
+                "next_lesson": copy.deepcopy(nxt) if nxt else None,
+                "all_done": track["all_done"],
+                "course_track": track,
+            }
+
+    def reset_lesson(self, module_id: str, lesson_id: str) -> dict[str, Any]:
+        """将指定课时重置为未开始（保留已有笔记便于回看）。"""
+        mid = self.get_module(module_id)["id"]
+        lid = str(lesson_id or "").strip()
+        if not lid:
+            raise ValueError("lesson_id 不能为空")
+        with self._lock:
+            lessons = self._compile_lessons_unlocked(mid)
+            target = next((x for x in lessons if x["id"] == lid), None)
+            if target is None:
+                raise ValueError(f"未找到课时：{lid}")
+            lp = self._state.setdefault("lesson_progress", {})
+            mp = lp.setdefault(mid, {"current_lesson_id": lid, "lessons": {}})
+            row = mp.setdefault("lessons", {}).setdefault(lid, {
+                "status": "todo",
+                "note": target["note"],
+                "completed_at": "",
+                "passed_by": "",
+                "review_count": target["review_count"],
+                "updated_at": "",
+            })
+            row["status"] = "todo"
+            row["completed_at"] = ""
+            row["passed_by"] = ""
+            row["updated_at"] = _now_iso()
+            mp["current_lesson_id"] = lid
+            self._save()
+            return {"course_track": self._course_track_unlocked(mid)}
+
+    def save_lesson_note(self, module_id: str, lesson_id: str, note: str) -> dict[str, Any]:
+        """保存或更新指定课时的浓缩板书笔记。"""
+        mid = self.get_module(module_id)["id"]
+        lid = str(lesson_id or "").strip()
+        if not lid:
+            raise ValueError("lesson_id 不能为空")
+        clean_note = str(note or "").strip()[:2000]
+        with self._lock:
+            lessons = self._compile_lessons_unlocked(mid)
+            target = next((x for x in lessons if x["id"] == lid), None)
+            if target is None:
+                raise ValueError(f"未找到课时：{lid}")
+            lp = self._state.setdefault("lesson_progress", {})
+            mp = lp.setdefault(mid, {"current_lesson_id": lid, "lessons": {}})
+            row = mp.setdefault("lessons", {}).setdefault(lid, {
+                "status": target["status"],
+                "note": "",
+                "completed_at": target["completed_at"],
+                "passed_by": target["passed_by"],
+                "review_count": target["review_count"],
+                "updated_at": "",
+            })
+            row["note"] = clean_note
+            row["updated_at"] = _now_iso()
+            self._save()
+            track = self._course_track_unlocked(mid)
+            cur = next((x for x in track["lessons"] if x["id"] == lid), None)
+            return {"lesson": cur, "course_track": track}
+
+    def record_lesson_wrong(
+        self,
+        module_id: str,
+        lesson_id: str,
+        *,
+        title: str = "",
+        detail: str = "",
+    ) -> dict[str, Any]:
+        """将当堂微检验踩坑记录写入本学科 SRS 错题本，安排次日复刷。"""
+        mid = self.get_module(module_id)["id"]
+        lid = str(lesson_id or "").strip()
+        with self._lock:
+            lessons = self._compile_lessons_unlocked(mid)
+            target = next((x for x in lessons if x["id"] == lid), None)
+            lesson_title = str(title or (target or {}).get("title") or lid or mid).strip()
+            stem = f"【当堂微检验复盘】{lesson_title}" + (f"\n{detail.strip()}" if str(detail or "").strip() else "")
+            ex_stub = {
+                "id": f"lsn_wrong_{mid}_{lid or 'x'}",
+                "question_type": "open_ended",
+                "stem": stem[:3000],
+                "solution": str((target or {}).get("note") or (target or {}).get("summary") or "")[:3000],
+                "expected_answer": str((target or {}).get("goal") or "")[:500],
+            }
+            self._record_wrong_book(mid, ex_stub, False, feedback=str(detail or "").strip()[:2000])
+            self._save()
+            return {"id": ex_stub["id"], "module_id": mid}
+
     def learner_summary_text(self) -> str:
         """为授课教师与伴侣提供该高考学科的实时学习画像摘要。"""
         with self._lock:
@@ -181,10 +654,15 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 w for w in (self._state.get("wrong_book") or [])
                 if isinstance(w, dict) and not w.get("mastered") and str(w.get("next_review_day") or "") <= _today_str()
             ]
+            track = self._course_track_unlocked(mid)
             lines = [
                 f"当前模块：{mid}《{mod.get('name', mid)}》（难度目标 {d} / 创新度 {n}{'，基础扫盲模式' if self._state.get('basic_mode') else ''}）",
                 f"累计做题：{total} 题（正确 {correct}，正确率 {round(correct * 100 / total)}%）" if total else "累计做题：0 题（刚开始练习）",
             ]
+            if track["total"]:
+                cur_l = next((x for x in track["lessons"] if x["id"] == track["current_lesson_id"]), None)
+                cur_part = f"，当前停在第 {cur_l['index']} 节《{cur_l['title']}》" if cur_l else ""
+                lines.append(f"连续课程进度：本模块已完成 {track['completed']}/{track['total']} 节{cur_part}")
             if mod_hist:
                 lines.append(f"本模块已练：{len(mod_hist)} 题（正确 {mod_ok}）")
             if mem_cnt:
@@ -213,6 +691,7 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             "basic_coverage": {},
             "index_items": {},
             "memorized_ids": [],
+            "lesson_progress": {},
             "exercises": {},
             "history": [],
             "wrong_book": [],
@@ -236,6 +715,7 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             else:
                 base["disputes"] = base["disputes"][-100:]
             restore_practice_state(base, raw)
+            self._normalize_lesson_progress(base, raw)
         self._ensure_builtin_memory_cards(base)
         return base
 
@@ -332,6 +812,7 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                 "modules": modules,
                 "index_items": copy.deepcopy((self._state.get("index_items") or {}).get(active_id) or []),
                 "memorized_ids": list(mem_set),
+                "course_track": self._course_track_unlocked(active_id),
                 "exercises": copy.deepcopy(cur_exs),
                 "current_exercise": copy.deepcopy(cur_exs[0]) if cur_exs else None,
                 "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(active_id) or []),

@@ -330,4 +330,53 @@ class CourseTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun gaokaoContinuousLessonTrackAndSync() {
+        val dirA = tmpDir()
+        val dirB = tmpDir()
+        try {
+            val parsed = parseLessonMarkers("很好！\n[LESSON_NOTE]- 要点A\n- 要点B[/LESSON_NOTE]\n[LESSON_PASS]")
+            assertTrue(parsed.passed)
+            assertTrue(parsed.note.contains("要点A"))
+            assertFalse(parsed.reply.contains("[LESSON_PASS]"))
+            assertFalse(parsed.reply.contains("[LESSON_NOTE]"))
+
+            val storeA = CourseProgressStore(dirA)
+            val topic = CourseTopic(
+                id = "H06",
+                title = "化学平衡",
+                stage = null,
+                outline = "反应速率、平衡移动、Kp计算",
+                teachingFocus = "三段式与分压",
+                prerequisites = emptyList(),
+                mustMemorize = (1..7).map { "必背规律 $it" },
+            )
+            val track0 = storeA.gaokaoTrack("chemistry", topic)
+            assertEquals(2, track0.total)
+            assertEquals("memory", track0.lessons[0].kind)
+            assertEquals(4, track0.lessons[0].memoryIds.size)
+            assertEquals(3, track0.lessons[1].memoryIds.size)
+
+            val firstId = track0.lessons[0].id
+            assertTrue(storeA.startGaokaoLesson("chemistry", "H06", firstId))
+            assertEquals("in_progress", storeA.gaokaoTrack("chemistry", topic).lessons[0].status)
+            assertTrue(storeA.completeGaokaoLesson("chemistry", "H06", firstId, "teacher", "必背板书", track0.lessons[0].memoryIds, track0.lessons[1].id))
+            val track1 = storeA.gaokaoTrack("chemistry", topic)
+            assertEquals(1, track1.completed)
+            assertEquals("done", track1.lessons[0].status)
+            assertEquals("必背板书", track1.lessons[0].note)
+            assertEquals(track0.lessons[1].id, track1.nextLessonId)
+
+            val storeB = CourseProgressStore(dirB)
+            val docA = storeA.syncDoc()
+            assertTrue(storeB.applySyncDoc(docA))
+            val trackB = storeB.gaokaoTrack("chemistry", topic)
+            assertEquals(1, trackB.completed)
+            assertEquals("必背板书", trackB.lessons[0].note)
+        } finally {
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
+    }
 }

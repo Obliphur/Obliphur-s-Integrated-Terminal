@@ -269,6 +269,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             "basic_coverage": {},
             "indexes": {},
             "memorized_ids": [],
+            "lesson_progress": {},
             "exercises": {},
             "history": [],
             "wrong_book": [],
@@ -297,6 +298,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         if isinstance(raw.get("history"), list):
             st["history"] = copy.deepcopy(raw["history"][-200:])
         self._normalize_wrong_book(st, raw)
+        self._normalize_lesson_progress(st, raw)
         return st
 
     def set_module(self, module_id: str) -> dict[str, Any]:
@@ -347,6 +349,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
                 ],
                 "current_index": copy.deepcopy(cur_idx),
                 "memorized_ids": list(self._state.get("memorized_ids") or []),
+                "course_track": self._course_track_unlocked(sel),
                 "current_exercise": copy.deepcopy(self._state["exercises"].get(sel)),
                 "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(sel) or []),
                 "stats": {
@@ -365,12 +368,11 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         if not profile:
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         sys_p = (
-            "你是资深高考物理教研员。请依据《普通高中物理课程标准（2017年版2020年修订）》为指定模块生成 JSON："
-            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","prerequisites":[]}],"expressions":["Δ","θ","μ","ω","π","√","±","≤","≥","→","∝","⊥"]}。'
-            "要求：1) knowledge 至少 4 条（核心概念/公式与适用条件）；"
-            "2) technique 至少 3 条（典型物理模型与分析方法）；"
-            "3) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界）；"
-            "4) expressions 提供 8–14 个本章节解题最常用的纯符号（仅输出纯符号本身，如 Δ、θ、μ、ω、λ、Ω、√、±、≤、≥、→，严禁带具体变量字母或完整公式，如不要写 F=ma 或 ΔE_k）。"
+            "你是资深高考物理教研员。请依据《普通高中物理课程标准（2017年版2020年修订）》按「由浅入深、前后衔接的连续课时」顺序为指定模块生成 JSON："
+            '{"entries":[{"id":"P03-K-01","module_id":"P03","kind":"knowledge|technique|memory","name":"...","goal":"本节学习目标(15-30字)","pitfall":"常见易错边界","prerequisites":[]}],"expressions":["Δ","θ","μ","ω","π","√","±","≤","≥","→","∝","⊥"]}。'
+            "要求：1) knowledge 与 technique 按教学先后顺序排列（前置核心规律 → 经典物理模型与分析方法），knowledge 至少 3 条、technique 至少 3 条；"
+            "2) memory 至少 4 条（必须背熟的二级结论、临界条件、口诀或易错警示，必须写清适用边界，系统会自动将其打包为专门必背课时）；"
+            "3) expressions 提供 8–14 个本章节解题最常用的纯符号（仅输出纯符号本身，如 Δ、θ、μ、ω、λ、Ω、√、±、≤、≥、→，严禁带具体变量字母或完整公式，如不要写 F=ma 或 ΔE_k）。"
         )
         usr_p = f"模块：{mid} {mod['name']}\n范围：{mod['scope']}"
         raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
@@ -389,6 +391,8 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
                         "module_id": mid,
                         "kind": k,
                         "name": str(e["name"]).strip()[:200],
+                        "goal": str(e.get("goal") or "").strip()[:160],
+                        "pitfall": str(e.get("pitfall") or "").strip()[:240],
                         "prerequisites": list(e.get("prerequisites") or []),
                     })
         if obj and isinstance(obj.get("expressions"), list):
@@ -417,7 +421,10 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
             cov = planned_coverage(self._state, mid)
             dedup_hint = practice_hint(self._state, mid, question_prompt)
-        basic_target_id, basic_target_text, cov_done, cov_total = pick_next_basic_item(idx_entries, cov) if basic_mode else ("", "", 0, 0)
+        pref_ids = self.completed_lesson_item_ids(mid) if basic_mode else None
+        basic_target_id, basic_target_text, cov_done, cov_total = (
+            pick_next_basic_item(idx_entries, cov, preferred_ids=pref_ids) if basic_mode else ("", "", 0, 0)
+        )
 
         mod = PHYSICS_MODULE_MAP[mid]
         sys_p = (

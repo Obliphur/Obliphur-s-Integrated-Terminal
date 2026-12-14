@@ -158,9 +158,15 @@ def format_axis_rubric(diff: int, nov: int, *, basic_mode: bool = False) -> str:
     )
 
 
-def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> tuple[str, str, int, int]:
-    """基础模式轮转选点：优先选覆盖次数最少（未练过优先）的基础知识/技巧条目，避免随机出题不均。"""
+def pick_next_basic_item(
+    items: list[dict],
+    coverage: dict[str, int] | None,
+    *,
+    preferred_ids: set[str] | list[str] | None = None,
+) -> tuple[str, str, int, int]:
+    """基础模式轮转选点：优先巩固刚学完的课时条目，再按覆盖次数最少（未练过优先）轮转。"""
     cov = coverage if isinstance(coverage, dict) else {}
+    pref = {str(x) for x in (preferred_ids or ()) if str(x or "").strip()}
     valid = [it for it in (items or []) if isinstance(it, dict) and (it.get("id") or it.get("title") or it.get("name"))]
     if not valid:
         return "", "", 0, 0
@@ -168,12 +174,30 @@ def pick_next_basic_item(items: list[dict], coverage: dict[str, int] | None) -> 
     for idx, it in enumerate(valid):
         iid = str(it.get("id") or f"item_{idx}")
         cnt = int(cov.get(iid, 0) or 0)
-        scored.append((cnt, idx, iid, it))
-    scored.sort(key=lambda x: (x[0], x[1]))
-    _, _, best_id, best_it = scored[0]
+        in_pref = iid in pref
+        # 已学完且尚未练过的条目最优先；其次按覆盖次数升序，同次数优先已学课时
+        tier = 0 if (in_pref and cnt == 0) else 1
+        scored.append((tier, cnt, 0 if in_pref else 1, idx, iid, it))
+    scored.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    _, _, _, _, best_id, best_it = scored[0]
     text = str(best_it.get("summary") or best_it.get("title") or best_it.get("name") or "").strip()
-    covered_cnt = sum(1 for _, _, iid, _ in scored if int(cov.get(iid, 0) or 0) > 0)
+    covered_cnt = sum(1 for _, _, _, _, iid, _ in scored if int(cov.get(iid, 0) or 0) > 0)
     return best_id, text, covered_cnt, len(valid)
+
+
+_LESSON_NOTE_RE = re.compile(r"\[LESSON_NOTE\]([\s\S]*?)\[/LESSON_NOTE\]", re.IGNORECASE)
+_LESSON_PASS_RE = re.compile(r"\[LESSON_PASS\]", re.IGNORECASE)
+
+
+def parse_lesson_markers(text: str) -> tuple[str, bool, str]:
+    """解析授课教师回复中的 [LESSON_NOTE]...[/LESSON_NOTE] 与 [LESSON_PASS] 标记。"""
+    raw = str(text or "")
+    notes = [m.group(1).strip() for m in _LESSON_NOTE_RE.finditer(raw) if m.group(1).strip()]
+    note = "\n".join(notes).strip()[:2000]
+    passed = bool(_LESSON_PASS_RE.search(raw))
+    cleaned = _LESSON_NOTE_RE.sub("", raw)
+    cleaned = _LESSON_PASS_RE.sub("", cleaned).strip()
+    return cleaned, passed, note
 
 
 def clean_question_prompt(value: str) -> str:

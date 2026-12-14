@@ -321,6 +321,52 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
   .math-cal { font-family: "Segoe Script", "Brush Script MT", cursive, serif; }
   .math-bb { font-weight: 600; font-style: normal; }
   .math-tt { font-family: Consolas, "Courier New", monospace; font-size: 0.92em; }
+  /* 连续微课轨道与沉浸课堂侧栏 */
+  .mod-prog-tag {
+    display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 999px;
+    font-size: 10.5px; background: rgba(54,83,68,0.12); color: inherit; opacity: 0.88;
+  }
+  .btn-primary .mod-prog-tag { background: rgba(255,253,243,0.22); color: #fffdf3; }
+  .lesson-resume-bar {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 12px 14px; border-radius: 0.6rem;
+    background: var(--bg-sub); border: 1px solid var(--border-strong);
+  }
+  .lesson-track {
+    position: relative; display: flex; flex-direction: column; gap: 8px;
+    padding-left: 22px; margin-top: 6px;
+  }
+  .lesson-track::before {
+    content: ""; position: absolute; left: 8px; top: 14px; bottom: 14px;
+    width: 2px; background: var(--border-strong);
+  }
+  .lesson-item {
+    position: relative; padding: 10px 12px; border-radius: 0.55rem;
+    border: 1px solid var(--border); background: var(--bg-card);
+    display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, background .15s;
+  }
+  .lesson-item.active { border-color: #365344; background: var(--bg-hover); }
+  .lesson-item.done { border-color: #b7d3ba; }
+  .lesson-node {
+    position: absolute; left: -21px; top: 14px; width: 14px; height: 14px;
+    border-radius: 50%; border: 2px solid #94a398; background: var(--bg-card);
+    display: flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 700;
+  }
+  .lesson-item.active .lesson-node { border-color: #365344; background: #365344; color: #fffdf3; }
+  .lesson-item.done .lesson-node { border-color: #2e7d4b; background: #2e7d4b; color: #fffdf3; }
+  .lesson-rail { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+  .lesson-rail-item {
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 0.4rem;
+    border: 1px solid var(--border); background: var(--bg-sub); color: var(--text);
+    cursor: pointer; font-size: 12px; text-align: left; font-family: inherit;
+  }
+  .lesson-rail-item:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .lesson-rail-item.current { background: #365344; border-color: #365344; color: #fffdf3; font-weight: 600; }
+  .lesson-rail-item.done:not(.current) { border-color: #b7d3ba; }
+  .lesson-note-box {
+    margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
   @media (max-width: 820px) {
     .workspace-shell { grid-template-columns: 1fr; width: calc(100% - 1.5rem); gap: 1rem; }
     .sidebar { max-height: 11rem; }

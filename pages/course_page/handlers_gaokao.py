@@ -297,4 +297,37 @@ class _GaokaoHandlersMixin:
             ok = store.resolve_wrong_item(str(body.get("exercise_id") or ""))
             return {"ok": ok, subj: store.snapshot()}
 
+        # ---- 连续微课流通用动作（覆盖全部六门高考学科） ----
+        if atype in ("lesson_start", "lesson_complete", "lesson_reset", "lesson_save_note", "lesson_record_wrong"):
+            subj = str(body.get("subject") or "").strip().lower()
+            store = self._practice_store(subj)
+            if store is None:
+                return {"ok": False, "error": f"不支持的学科：{subj}"}
+            mid = str(body.get("module_id") or store.snapshot().get("selected_module") or "")
+            lid = str(body.get("lesson_id") or "").strip()
+            try:
+                if atype == "lesson_start":
+                    res = store.start_lesson(mid, lid)
+                elif atype == "lesson_complete":
+                    res = store.complete_lesson(
+                        mid,
+                        lid,
+                        passed_by=str(body.get("passed_by") or "manual"),
+                        note=str(body.get("note") or ""),
+                    )
+                elif atype == "lesson_reset":
+                    res = store.reset_lesson(mid, lid)
+                elif atype == "lesson_save_note":
+                    res = store.save_lesson_note(mid, lid, str(body.get("note") or ""))
+                else:
+                    res = store.record_lesson_wrong(
+                        mid,
+                        lid,
+                        title=str(body.get("title") or ""),
+                        detail=str(body.get("detail") or ""),
+                    )
+                return {"ok": True, **res, subj: store.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         return None

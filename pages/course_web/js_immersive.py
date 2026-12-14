@@ -112,6 +112,7 @@ function _sendImmersiveMessage(promptText, imageData) {
   const jobKind = immersiveMode.kind;
   const jobSubject = immersiveMode.subject;
   const jobModuleId = immersiveMode.moduleId;
+  const jobLessonId = jobKind === 'lesson' ? String(immersiveMode.lessonId || '') : '';
   let jobExId = '';
   if (jobKind === 'practice') {
     const subObj = (state && state[jobSubject]) || {};
@@ -131,6 +132,35 @@ function _sendImmersiveMessage(promptText, imageData) {
     } else {
       ctxPrefix = studentText + guide;
     }
+  } else if (jobKind === 'lesson') {
+    const lsn = immersiveMode.lesson || {};
+    const prevL = immersiveMode.prevLesson;
+    const allLs = Array.isArray(immersiveMode.lessons) ? immersiveMode.lessons : [];
+    const outlineStr = allLs.map(x =>
+      '第' + x.index + '节 [' + _lessonKindLabel(x.kind) + '] ' + x.title + (x.id === jobLessonId ? '（当前节）' : (x.status === 'done' ? '（已学）' : ''))
+    ).join('\n');
+    const lessonKey = 'lesson:' + jobModuleId + ':' + jobLessonId;
+    const needLessonCtx = (immersiveMode.sentRefKey !== lessonKey);
+    const studentText = q || '请查看我附上的图片或草稿。';
+    const lessonGuide =
+      '\n\n（【连续微课授课规范】请保持 5–8 分钟轻快节奏，不要一次倾倒过长教科书：\n' +
+      '1. 若为开讲：先用 1–2 句自然衔接上一节，再分段讲透本节核心概念/模型/必背条目与易错边界（数学/化学公式请用标准 LaTeX），最后立刻给出 1–2 道极轻量的当堂微检验（概念辨析、一步关键推导或口头复述），等待学生作答；\n' +
+      '2. 若学生在回答微检验或追问：明确判断对错并纠正卡点；\n' +
+      '3. 当且仅当你确认学生已真正掌握本节微检验、可以通关进入下一节时：在回复末尾附上 2–4 条精炼板书结论，包裹在 [LESSON_NOTE]...[/LESSON_NOTE] 中，并在最末尾单独输出标记 [LESSON_PASS]。）';
+    if (needLessonCtx) {
+      pendingRefKey = lessonKey;
+      ctxPrefix =
+        '【连续微课上下文】\n' +
+        '学科模块：' + (immersiveMode.title || '') + '\n' +
+        '学习目标：' + (lsn.goal || '') + '\n' +
+        (lsn.summary ? ('本节要点：\n' + lsn.summary + '\n') : '') +
+        (lsn.pitfall ? ('易错边界：' + lsn.pitfall + '\n') : '') +
+        (prevL ? ('上一节衔接：第' + prevL.index + '节《' + prevL.title + '》' + (prevL.note ? ('，板书要点：' + prevL.note) : '') + '\n') : '本节为本章第 1 节。\n') +
+        '本章课表：\n' + outlineStr +
+        '\n\n【学生发言】\n' + studentText + lessonGuide;
+    } else {
+      ctxPrefix = studentText + lessonGuide;
+    }
   } else {
     const teachKey = (immersiveMode.title || '') + '\n' + (immersiveMode.refText || '');
     const needTeachCtx = !!(immersiveMode.refText && immersiveMode.sentRefKey !== teachKey);
@@ -148,6 +178,9 @@ function _sendImmersiveMessage(promptText, imageData) {
     if (immersiveMode.kind !== jobKind || immersiveMode.subject !== jobSubject || immersiveMode.moduleId !== jobModuleId) {
       return false;
     }
+    if (jobKind === 'lesson' && jobLessonId && String(immersiveMode.lessonId || '') !== jobLessonId) {
+      return false;
+    }
     if (jobKind === 'practice' && jobExId) {
       const curNow = immersiveMode.currentExercise || (state && state[jobSubject] && state[jobSubject].current_exercise) || null;
       const curExId = (curNow && curNow.id) ? String(curNow.id) : '';
@@ -163,6 +196,8 @@ function _sendImmersiveMessage(promptText, imageData) {
     prompt: ctxPrefix,
     image: img,
     practice_mode: jobKind === 'practice',
+    lesson_mode: jobKind === 'lesson',
+    lesson_id: jobLessonId,
     exercise_id: jobExId,
   }).then(r => {
     if (!r || !r.ok) {
@@ -198,8 +233,38 @@ function _sendImmersiveMessage(promptText, imageData) {
         if (pendingRefKey !== null) {
           immersiveMode.sentRefKey = pendingRefKey;
         }
-        const reply = rawReply.replace(/\[NEXT_READY\]/gi, '').trim();
+        const reply = rawReply
+          .replace(/\[LESSON_NOTE\][\s\S]*?\[\/LESSON_NOTE\]/gi, '')
+          .replace(/\[LESSON_PASS\]/gi, '')
+          .replace(/\[NEXT_READY\]/gi, '')
+          .trim();
         immersiveMode.messages.push({ role: 'ai', text: reply });
+        if (jobKind === 'lesson' && res) {
+          if (res.lesson_note) {
+            immersiveMode.noteDraft = res.lesson_note;
+            immersiveMode.noteStatus = '已自动沉淀教师板书笔记';
+            if (immersiveMode.lesson) immersiveMode.lesson.note = res.lesson_note;
+          }
+          if (res.lesson_passed) {
+            immersiveMode.lessonPassed = true;
+            if (immersiveMode.lesson) immersiveMode.lesson.status = 'done';
+            if (Array.isArray(immersiveMode.lessons)) {
+              const curRow = immersiveMode.lessons.find(x => x.id === jobLessonId);
+              if (curRow) {
+                curRow.status = 'done';
+                if (res.lesson_note) curRow.note = res.lesson_note;
+              }
+            }
+            const nxt = immersiveMode.nextLesson;
+            immersiveMode.messages.push({
+              role: 'ai',
+              text: nxt
+                ? ('本节微检验已通关！板书笔记已自动保存到左栏，点击右上角即可无缝进入第 ' + nxt.index + ' 节《' + nxt.title + '》。')
+                : '恭喜！本章所有连续微课已全部通关，点击右上角即可直接进入沉浸刷题巩固！',
+            });
+            fetchState();
+          }
+        }
         if (jobKind === 'practice' && isConfirmed) {
           immersiveMode.teacherConfirmed = true;
           if (immersiveMode.currentExercise) {
@@ -252,6 +317,10 @@ function _sendImmersiveMessage(promptText, imageData) {
 function renderImmersiveOverlay() {
   if (!immersiveMode) return;
   // 重绘前先保留输入框草稿与光标位置，避免后台出题/状态刷新清掉用户正在写的内容
+  const prevNote = document.getElementById('imLessonNoteInput');
+  if (prevNote && immersiveMode && immersiveMode.kind === 'lesson') {
+    immersiveMode.noteDraft = prevNote.value;
+  }
   const prevInp = document.getElementById('imChatInput');
   const hadFocus = !!(prevInp && document.activeElement === prevInp);
   const prevSelStart = prevInp ? prevInp.selectionStart : null;
@@ -269,6 +338,7 @@ function renderImmersiveOverlay() {
   const sub = (state && state[m.subject]) || {};
   const ex = m.currentExercise || sub.current_exercise || (Array.isArray(sub.exercises) && sub.exercises[0]) || null;
   const isPractice = (m.kind === 'practice');
+  const isLesson = (m.kind === 'lesson');
   const sendOnCtrlEnter = !!m.ctrlEnterSend;
 
   const symMap = {
@@ -283,7 +353,9 @@ function renderImmersiveOverlay() {
   const syms = chapExprs || symMap[m.subject] || ['√', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '⊆', '∪', '∩', '→'];
   const quickPrompts = isPractice
     ? ['给个轻提示', '检查我这一步', '思路卡住了', '讲讲更简解法']
-    : ['举个例题', '这部分易错点是什么', '帮我画个记忆框架'];
+    : (isLesson
+        ? ['开始微检验', '再举个直观例子', '这里没懂，慢一点', '帮我总结本节板书']
+        : ['举个例题', '这部分易错点是什么', '帮我画个记忆框架']);
 
   const curInputH = Number(m.inputHeight || 0);
   const composerHtml =
@@ -363,6 +435,16 @@ function renderImmersiveOverlay() {
       '<button class="btn btn-primary" id="btnImNextAI" ' + (m.genBusy ? 'disabled' : '') + '>' +
         (m.genBusy ? ('生成中…') : ('AI 生成题目' + (qCnt ? '（待练 ' + qCnt + '）' : ''))) +
       '</button>';
+  } else if (isLesson) {
+    const nxtL = m.nextLesson;
+    headerRight =
+      '<button class="btn" id="btnImLessonWrong" title="将本节微检验卡点记入错题本安排次日复刷">' + (m.wrongLogged ? '已记错题本' : '记入错题本') + '</button>' +
+      '<button class="btn ' + (m.lessonPassed ? '' : '') + '" id="btnImLessonToggleDone" title="手动标记本节完成或取消完成">' +
+        (m.lessonPassed ? '已完成（取消标记）' : '我已掌握，手动完成') +
+      '</button>' +
+      (nxtL
+        ? '<button class="btn ' + (m.lessonPassed ? 'btn-ok' : 'btn-primary') + '" id="btnImNextLesson">下一节 → 第 ' + nxtL.index + ' 节</button>'
+        : '<button class="btn btn-ok" id="btnImLessonToPractice">本章学完 → 去刷题巩固</button>');
   }
 
   const msgHtml = (m.messages || []).map(msg =>
@@ -402,6 +484,55 @@ function renderImmersiveOverlay() {
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +
         '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；授课教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
+        composerHtml +
+      '</div>' +
+    '</div>';
+  } else if (isLesson) {
+    // 连续微课模式：左侧章节课表轨道 + 当前节资料 + 持久板书笔记，右侧沉浸互动课堂
+    const allLs = Array.isArray(m.lessons) ? m.lessons : [];
+    const curL = m.lesson || {};
+    const railHtml = '<div class="lesson-rail">' +
+      allLs.map(ls => {
+        const isCur = ls.id === m.lessonId;
+        const isDone = ls.status === 'done';
+        const mark = isDone ? '✓' : (isCur ? '●' : String(ls.index));
+        return '<button type="button" class="lesson-rail-item ' + (isCur ? 'current' : '') + (isDone ? ' done' : '') + '" data-im-jump-lesson="' + esc(ls.id) + '">' +
+          '<span style="min-width:16px;text-align:center">' + esc(mark) + '</span>' +
+          '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">第 ' + ls.index + ' 节 · ' + esc(ls.title) + '</span>' +
+        '</button>';
+      }).join('') +
+    '</div>';
+    const memBox = (curL.kind === 'memory' && Array.isArray(curL.items) && curL.items.length)
+      ? '<div style="margin-top:8px;padding:8px;border-radius:6px;background:var(--bg-sub);border:1px solid var(--border)">' +
+          '<div style="font-size:12px;font-weight:700;margin-bottom:4px">本节必背条目（' + curL.items.length + ' 条）</div>' +
+          curL.items.map((it, i) => '<div style="font-size:12.5px;line-height:1.55;padding:3px 0;border-top:' + (i ? '1px solid var(--border)' : 'none') + '">' + renderSimpleMd(it.summary || it.title || '') + '</div>').join('') +
+        '</div>'
+      : '';
+    bodyHtml = '<div class="immersive-split">' +
+      '<div class="card" style="overflow-y:auto">' +
+        '<div class="card-hdr"><div class="card-title" style="font-size:0.95rem">本章连续课表（' + allLs.filter(x => x.status === 'done').length + '/' + allLs.length + '）</div></div>' +
+        railHtml +
+        '<div style="border-top:1px solid var(--border);padding-top:8px">' +
+          '<div class="row" style="gap:6px;margin-bottom:4px">' +
+            '<span class="badge ' + (m.lessonPassed ? 'badge-pass' : '') + '">' + esc(_lessonKindLabel(curL.kind)) + '</span>' +
+            '<strong style="font-size:13.5px">' + esc(curL.title || '') + '</strong>' +
+          '</div>' +
+          (curL.goal ? '<div class="dim" style="font-size:12.5px"><strong>学习目标：</strong>' + esc(curL.goal) + '</div>' : '') +
+          (curL.summary && curL.kind !== 'memory' && curL.summary !== curL.title ? '<div class="dim" style="font-size:12.5px;margin-top:4px">' + renderSimpleMd(curL.summary) + '</div>' : '') +
+          (curL.pitfall ? '<div class="dim" style="font-size:12px;margin-top:4px;color:var(--err)"><strong>易错边界：</strong>' + renderSimpleMd(curL.pitfall) + '</div>' : '') +
+          memBox +
+        '</div>' +
+        '<div class="lesson-note-box">' +
+          '<div class="row"><strong style="font-size:12.5px">本节板书笔记</strong><div class="spacer"></div>' +
+            '<button class="btn" type="button" id="btnImSaveNote" style="padding:2px 8px;font-size:11.5px">保存笔记</button>' +
+          '</div>' +
+          '<textarea class="textarea" id="imLessonNoteInput" rows="4" placeholder="通关时教师会自动提炼核心板书到这里，也可随时手动补充你的理解…">' + esc(m.noteDraft || '') + '</textarea>' +
+          (m.noteStatus ? '<div class="dim" style="font-size:11.5px;color:var(--ok)">' + esc(m.noteStatus) + '</div>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="im-chat-col">' +
+        (m.error ? '<div class="err-banner" style="margin:10px">' + esc(m.error) + '</div>' : '') +
+        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">正在为你开启本节微课，稍候教师将承接上一节要点开讲…</div>') + '</div>' +
         composerHtml +
       '</div>' +
     '</div>';
@@ -631,6 +762,83 @@ function renderImmersiveOverlay() {
       try { inpEl.setSelectionRange(pos, pos); } catch (_) {}
     };
   });
+
+  if (isLesson) {
+    const noteInp = document.getElementById('imLessonNoteInput');
+    if (noteInp) {
+      noteInp.oninput = () => { m.noteDraft = noteInp.value; };
+    }
+    const btnSaveNote = document.getElementById('btnImSaveNote');
+    if (btnSaveNote) {
+      btnSaveNote.onclick = async () => {
+        const text = (noteInp ? noteInp.value : m.noteDraft) || '';
+        const r = await postAction({
+          type: 'lesson_save_note', subject: m.subject, module_id: m.moduleId, lesson_id: m.lessonId, note: text,
+        });
+        if (r && r.ok) {
+          if (r[m.subject]) state[m.subject] = r[m.subject];
+          m.noteDraft = text;
+          m.noteStatus = '笔记已保存';
+          if (m.lesson) m.lesson.note = text;
+        } else {
+          m.error = (r && r.error) || '保存笔记失败';
+        }
+        renderImmersiveOverlay();
+      };
+    }
+    const btnToggleDone = document.getElementById('btnImLessonToggleDone');
+    if (btnToggleDone) {
+      btnToggleDone.onclick = async () => {
+        const actionType = m.lessonPassed ? 'lesson_reset' : 'lesson_complete';
+        const r = await postAction({
+          type: actionType, subject: m.subject, module_id: m.moduleId, lesson_id: m.lessonId,
+          passed_by: 'manual', note: (noteInp ? noteInp.value : m.noteDraft) || '',
+        });
+        if (r && r.ok) {
+          if (r[m.subject]) state[m.subject] = r[m.subject];
+          m.lessonPassed = !m.lessonPassed;
+          if (m.lesson) m.lesson.status = m.lessonPassed ? 'done' : 'todo';
+          if (Array.isArray(m.lessons)) {
+            const curRow = m.lessons.find(x => x.id === m.lessonId);
+            if (curRow) curRow.status = m.lessonPassed ? 'done' : 'todo';
+          }
+          renderImmersiveOverlay();
+        }
+      };
+    }
+    const btnWrong = document.getElementById('btnImLessonWrong');
+    if (btnWrong) {
+      btnWrong.onclick = async () => {
+        const lastAi = [...(m.messages || [])].reverse().find(x => x.role === 'ai');
+        const detail = lastAi ? String(lastAi.text || '').slice(0, 400) : '';
+        const r = await postAction({
+          type: 'lesson_record_wrong', subject: m.subject, module_id: m.moduleId, lesson_id: m.lessonId,
+          title: (m.lesson && m.lesson.title) || m.lessonId, detail,
+        });
+        if (r && r.ok) {
+          if (r[m.subject]) state[m.subject] = r[m.subject];
+          m.wrongLogged = true;
+          renderImmersiveOverlay();
+        }
+      };
+    }
+    const btnNextL = document.getElementById('btnImNextLesson');
+    if (btnNextL && m.nextLesson) {
+      btnNextL.onclick = () => openImmersiveLesson(m.subject, m.moduleId, m.nextLesson.id, { curMod: m.curMod, autoStart: true });
+    }
+    const btnToPrac = document.getElementById('btnImLessonToPractice');
+    if (btnToPrac) {
+      btnToPrac.onclick = () => openImmersivePractice(m.subject, m.moduleId, m.curMod, true);
+    }
+    root.querySelectorAll('[data-im-jump-lesson]').forEach(btn => {
+      btn.onclick = () => {
+        const targetId = btn.getAttribute('data-im-jump-lesson') || '';
+        if (targetId && targetId !== m.lessonId) {
+          openImmersiveLesson(m.subject, m.moduleId, targetId, { curMod: m.curMod, autoStart: true });
+        }
+      };
+    });
+  }
 
   if (isPractice) {
     _bindBasicModeToggles(root);

@@ -62,31 +62,17 @@ function renderScienceModuleView(area, subjectKey) {
     '</div>' +
     '<div class="row" style="gap:4px">' +
       modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-oep-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-oep-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, sub.course_track) + '</button>'
       ).join('') +
     '</div>' +
     (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
   '</div>';
 
-  // 按章知识与技巧索引
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">本章知识与技巧索引</div>' +
-    '<div class="row">' +
-      '<button class="btn btn-primary" id="btnOepGenIdxAI">AI 生成本章索引</button>' +
-    '</div></div>';
-  if (!idx || !(idx.entries || []).length) {
-    html += '<div class="dim">尚未生成本章索引，可点击上方按钮按章生成。</div>';
-  } else {
-    html += '<div class="dim">版本：' + esc(idx.version || '') + ' · 来源：' + (idx.source === 'ai' ? 'AI' : '本地') + '</div>';
-    (idx.entries || []).forEach(e => {
-      html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
-        '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
-        '<span>' + esc(e.name) + '</span>' +
-        '<div class="spacer"></div>' +
-        '<button class="btn" style="padding:3px 9px;font-size:12px" data-oep-teach="' + esc(e.name) + '">请教师精讲</button>' +
-      '</div>';
-    });
-  }
-  html += '</div>';
+  // 按章连续微课流
+  html += _renderGaokaoCourseTrackCard(subjectKey, sub, curMod, {
+    genBtnId: 'btnOepGenIdxAI',
+    subtitle: '沿用新高考数学模块大纲，按「前置概念 → 核心方法与思维触发点 → 易错边界」连续推进。',
+  });
   area.innerHTML = html;
 
   const openPractice = (autoGen) => openImmersivePractice(subjectKey, sel, curMod, autoGen);
@@ -99,29 +85,19 @@ function renderScienceModuleView(area, subjectKey) {
     };
   });
   $('btnEnterPractice').onclick = () => openPractice(true);
-  $('btnOepGenIdxAI').onclick = async () => {
-    oepStatusMsg = '正在生成本章索引…'; renderMain();
-    const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
-    oepStatusMsg = (r && r.ok) ? '本章索引已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
-    await fetchState();
-  };
-  document.querySelectorAll('[data-oep-teach]').forEach(btn => {
-    btn.onclick = () => {
-      const name = btn.getAttribute('data-oep-teach');
-      const entriesText = (idx && idx.entries ? idx.entries.map(x => '- [' + (x.kind === 'technique' ? '技巧' : '知识') + '] ' + x.name).join('\n') : '');
-      immersiveMode = {
-        kind: 'teach',
-        subject: subjectKey,
-        moduleId: sel,
-        title: subjLabel + ' · ' + curMod.id + ' · ' + name,
-        refText: '**所属模块**：' + curMod.id + ' ' + curMod.name + '\n\n**考查范围**：' + (curMod.scope || '') + '\n\n**本章知识与技巧脉络**：\n' + entriesText,
-        messages: [],
-        busy: false,
-        error: '',
-      };
-      renderImmersiveOverlay();
-      _sendImmersiveMessage('请系统讲解「' + name + '」的核心概念、常见题型、思维触发点与易错点，并给一道典型例题。');
-    };
+  _bindGaokaoCourseTrack(area, subjectKey, sub, curMod, {
+    genBtnId: 'btnOepGenIdxAI',
+    onGenerate: async (autoOpen) => {
+      oepStatusMsg = '正在按模块大纲编排本章连续课表…'; renderMain();
+      const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
+      oepStatusMsg = (r && r.ok) ? '本章连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+      await fetchState();
+      if (autoOpen && r && r.ok) {
+        const fresh = (state && state[subjectKey]) || {};
+        const firstId = fresh.course_track && fresh.course_track.next_lesson_id;
+        if (firstId) openImmersiveLesson(subjectKey, sel, firstId, { curMod, autoStart: true });
+      }
+    },
   });
 }
 
@@ -217,33 +193,16 @@ function renderGaokaoEnglishModuleView(area) {
     '</div>' +
     '<div class="row" style="gap:4px">' +
       modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-gke-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-gke-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, gke.course_track) + '</button>'
       ).join('') +
     '</div>' +
     (gkeStatusMsg ? '<div class="ok-banner">' + esc(gkeStatusMsg) + '</div>' : '') +
   '</div>';
 
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">必背高频表达与避坑铁律（已掌握 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
-    '<div class="dim">勾选标记已掌握，随时可向授课教师追问同义替换与长难句拆解。</div></div>' +
-    '<div class="row"><button class="btn btn-primary" id="btnGkeGenIdx">AI 生成/刷新本题型技巧索引</button></div></div>';
-  memEntries.forEach(e => {
-    const done = memSet.has(e.id);
-    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
-      '<input type="checkbox" data-gke-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
-      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
-      '<div style="flex:1;line-height:1.55">' + renderSimpleMd(e.summary || '') + '</div>' +
-    '</div>';
+  html += _renderGaokaoCourseTrackCard('gaokao_english', gke, curMod, {
+    genBtnId: 'btnGkeGenIdx',
+    subtitle: '高频考点、语篇技巧与必背避坑铁律自动编排为连续微课，学完自动同步必背勾选。',
   });
-  if (ktEntries.length) {
-    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">';
-    ktEntries.forEach(e => {
-      html += '<div style="padding:5px 0"><strong>[' + (e.kind === 'technique' ? '技巧' : '考点') + '] ' + esc(e.title || '') + '</strong>：' + renderSimpleMd(e.summary || '') +
-        (e.pitfall ? '<div class="dim" style="font-size:12px">易错：' + renderSimpleMd(e.pitfall) + '</div>' : '') + '</div>';
-    });
-    html += '</div>';
-  }
-  html += '</div>';
 
   html += '<div class="card"><div class="card-hdr">' +
     '<div><div class="card-title">新高考英语专项训练</div>' +
@@ -282,22 +241,23 @@ function renderGaokaoEnglishModuleView(area) {
       });
     });
   });
-  area.querySelectorAll('[data-gke-mem]').forEach(chk => {
-    chk.addEventListener('change', () => {
-      sendAction('gke_toggle_memorized', { item_id: chk.getAttribute('data-gke-mem') }).then(r => {
-        if (r && r.gaokao_english) { state.gaokao_english = r.gaokao_english; renderMain(); }
-      });
-    });
-  });
   if ($('btnGkeEnterPractice')) $('btnGkeEnterPractice').addEventListener('click', () => openImmersivePractice('gaokao_english', sel, curMod, true));
   if ($('btnGkeAskTeacher')) $('btnGkeAskTeacher').addEventListener('click', () => askTeacherWithContext('gaokao_english', '当前学习高考英语题型：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
-  if ($('btnGkeGenIdx')) $('btnGkeGenIdx').addEventListener('click', () => {
-    gkeStatusMsg = '正在生成本题型考点与技巧索引...'; renderMain();
-    sendAction('gke_generate_index', { module_id: sel }).then(r => {
-      gkeStatusMsg = (r && r.ok) ? ('已更新索引（' + ((r.index && r.index.model) || 'local') + '）') : '索引生成失败';
+  _bindGaokaoCourseTrack(area, 'gaokao_english', gke, curMod, {
+    genBtnId: 'btnGkeGenIdx',
+    memToggleAction: 'gke_toggle_memorized',
+    memToggleField: 'item_id',
+    onGenerate: async (autoOpen) => {
+      gkeStatusMsg = '正在编排本题型连续微课课表...'; renderMain();
+      const r = await sendAction('gke_generate_index', { module_id: sel });
+      gkeStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : '课表生成失败';
       if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
       renderMain();
-    });
+      if (autoOpen && r && r.ok) {
+        const firstId = state.gaokao_english && state.gaokao_english.course_track && state.gaokao_english.course_track.next_lesson_id;
+        if (firstId) openImmersiveLesson('gaokao_english', sel, firstId, { curMod, autoStart: true });
+      }
+    },
   });
   const genEx = (difficulty) => {
     gkeStatusMsg = '正在命制新高考英语专项题...'; renderMain();
@@ -350,33 +310,16 @@ function renderBiologyModuleView(area) {
     '</div>' +
     '<div class="row" style="gap:4px">' +
       modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-bio-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-bio-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, bio.course_track) + '</button>'
       ).join('') +
     '</div>' +
     (bioStatusMsg ? '<div class="ok-banner">' + esc(bioStatusMsg) + '</div>' : '') +
   '</div>';
 
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">必背长句表述与概念边界（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
-    '<div class="dim">2026 新高考生物核心失分点：长句因果链与专业术语边界。</div></div>' +
-    '<div class="row"><button class="btn btn-primary" id="btnBioGenIdx">AI 生成/刷新本章知识索引</button></div></div>';
-  memEntries.forEach(e => {
-    const done = memSet.has(e.id);
-    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
-      '<input type="checkbox" data-bio-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
-      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
-      '<div style="flex:1;line-height:1.55">' + renderSimpleMd(e.summary || '') + '</div>' +
-    '</div>';
+  html += _renderGaokaoCourseTrackCard('biology', bio, curMod, {
+    genBtnId: 'btnBioGenIdx',
+    subtitle: '概念边界、实验探究与必背长句因果链编排为连续微课，学完自动勾选必背条目。',
   });
-  if (ktEntries.length) {
-    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">';
-    ktEntries.forEach(e => {
-      html += '<div style="padding:5px 0"><strong>[' + (e.kind === 'technique' ? '模型' : '概念') + '] ' + esc(e.title || '') + '</strong>：' + renderSimpleMd(e.summary || '') +
-        (e.pitfall ? '<div class="dim" style="font-size:12px">易错：' + renderSimpleMd(e.pitfall) + '</div>' : '') + '</div>';
-    });
-    html += '</div>';
-  }
-  html += '</div>';
 
   html += '<div class="card"><div class="card-hdr">' +
     '<div><div class="card-title">高考生物情境大题训练（电泳 / 系谱 / 对照柱状 / 光合曲线）</div>' +
@@ -418,22 +361,23 @@ function renderBiologyModuleView(area) {
       });
     });
   });
-  area.querySelectorAll('[data-bio-mem]').forEach(chk => {
-    chk.addEventListener('change', () => {
-      sendAction('bio_toggle_memorized', { item_id: chk.getAttribute('data-bio-mem') }).then(r => {
-        if (r && r.biology) { state.biology = r.biology; renderMain(); }
-      });
-    });
-  });
   if ($('btnBioEnterPractice')) $('btnBioEnterPractice').addEventListener('click', () => openImmersivePractice('biology', sel, curMod, true));
   if ($('btnBioAskTeacher')) $('btnBioAskTeacher').addEventListener('click', () => askTeacherWithContext('biology', '当前学习高考生物模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
-  if ($('btnBioGenIdx')) $('btnBioGenIdx').addEventListener('click', () => {
-    bioStatusMsg = '正在生成本章知识与长句表达索引...'; renderMain();
-    sendAction('bio_generate_index', { module_id: sel }).then(r => {
-      bioStatusMsg = (r && r.ok) ? ('已更新索引（' + ((r.index && r.index.model) || 'local') + '）') : '索引生成失败';
+  _bindGaokaoCourseTrack(area, 'biology', bio, curMod, {
+    genBtnId: 'btnBioGenIdx',
+    memToggleAction: 'bio_toggle_memorized',
+    memToggleField: 'item_id',
+    onGenerate: async (autoOpen) => {
+      bioStatusMsg = '正在编排本章生物连续微课课表...'; renderMain();
+      const r = await sendAction('bio_generate_index', { module_id: sel });
+      bioStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : '课表生成失败';
       if (r && r.biology) state.biology = r.biology;
       renderMain();
-    });
+      if (autoOpen && r && r.ok) {
+        const firstId = state.biology && state.biology.course_track && state.biology.course_track.next_lesson_id;
+        if (firstId) openImmersiveLesson('biology', sel, firstId, { curMod, autoStart: true });
+      }
+    },
   });
   const genEx = (difficulty) => {
     bioStatusMsg = '正在命制高考生物大题...'; renderMain();
@@ -486,33 +430,16 @@ function renderChemistryModuleView(area) {
     '</div>' +
     '<div class="row" style="gap:4px">' +
       modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chem-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chem-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, chem.course_track) + '</button>'
       ).join('') +
     '</div>' +
     (chemStatusMsg ? '<div class="ok-banner">' + esc(chemStatusMsg) + '</div>' : '') +
   '</div>';
 
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">必背核心规律与高频坑点（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
-    '<div class="dim">勾选标记已掌握，也可一键让授课教师举反例或深入拆解。</div></div>' +
-    '<div class="row"><button class="btn btn-primary" id="btnChemGenIdx">AI 生成/刷新本章知识索引</button></div></div>';
-  memEntries.forEach(e => {
-    const done = memSet.has(e.id);
-    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
-      '<input type="checkbox" data-chem-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
-      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
-      '<div style="flex:1;line-height:1.55">' + renderSimpleMd(e.summary || '') + '</div>' +
-    '</div>';
+  html += _renderGaokaoCourseTrackCard('chemistry', chem, curMod, {
+    genBtnId: 'btnChemGenIdx',
+    subtitle: '核心原理、大题解题模型与必背规律坑点编排为连续微课，学完自动同步必背勾选。',
   });
-  if (ktEntries.length) {
-    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">';
-    ktEntries.forEach(e => {
-      html += '<div style="padding:5px 0"><strong>[' + (e.kind === 'technique' ? '模型' : '知识') + '] ' + esc(e.title || '') + '</strong>：' + renderSimpleMd(e.summary || '') +
-        (e.pitfall ? '<div class="dim" style="font-size:12px">易错：' + renderSimpleMd(e.pitfall) + '</div>' : '') + '</div>';
-    });
-    html += '</div>';
-  }
-  html += '</div>';
 
   html += '<div class="card"><div class="card-hdr">' +
     '<div><div class="card-title">高考化学综合大题训练</div>' +
@@ -554,25 +481,25 @@ function renderChemistryModuleView(area) {
       });
     });
   });
-  area.querySelectorAll('[data-chem-mem]').forEach(chk => {
-    chk.addEventListener('change', () => {
-      sendAction('chem_toggle_memorized', { item_id: chk.getAttribute('data-chem-mem') }).then(r => {
-        if (r && r.chemistry) { state.chemistry = r.chemistry; renderMain(); }
-      });
-    });
-  });
   const btnChemPrac = $('btnChemEnterPractice');
   if (btnChemPrac) btnChemPrac.addEventListener('click', () => openImmersivePractice('chemistry', sel, curMod, true));
   const btnAsk = $('btnChemAskTeacher');
   if (btnAsk) btnAsk.addEventListener('click', () => askTeacherWithContext('chemistry', '当前学习高考化学模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
-  const btnIdx = $('btnChemGenIdx');
-  if (btnIdx) btnIdx.addEventListener('click', () => {
-    chemStatusMsg = '正在生成本章知识与解题模型索引...'; renderMain();
-    sendAction('chem_generate_index', { module_id: sel }).then(r => {
-      chemStatusMsg = (r && r.ok) ? ('已更新索引（' + ((r.index && r.index.model) || 'local') + '）') : '索引生成失败';
+  _bindGaokaoCourseTrack(area, 'chemistry', chem, curMod, {
+    genBtnId: 'btnChemGenIdx',
+    memToggleAction: 'chem_toggle_memorized',
+    memToggleField: 'item_id',
+    onGenerate: async (autoOpen) => {
+      chemStatusMsg = '正在编排本章化学连续微课课表...'; renderMain();
+      const r = await sendAction('chem_generate_index', { module_id: sel });
+      chemStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : '课表生成失败';
       if (r && r.chemistry) state.chemistry = r.chemistry;
       renderMain();
-    });
+      if (autoOpen && r && r.ok) {
+        const firstId = state.chemistry && state.chemistry.course_track && state.chemistry.course_track.next_lesson_id;
+        if (firstId) openImmersiveLesson('chemistry', sel, firstId, { curMod, autoStart: true });
+      }
+    },
   });
   const genEx = (difficulty) => {
     chemStatusMsg = '正在命制高考化学大题...'; renderMain();
@@ -626,44 +553,17 @@ function renderPhysicsModuleView(area) {
     '</div>' +
     '<div class="row" style="gap:4px">' +
       modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-phys-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-phys-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, phy.course_track) + '</button>'
       ).join('') +
     '</div>' +
     (physStatusMsg ? '<div class="ok-banner">' + esc(physStatusMsg) + '</div>' : '') +
   '</div>';
 
-  // 必背二级结论 / 临界条件 / 口诀背诵清单（物理高频痛点）
-  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">必背二级结论与临界口诀（已背熟 ' + masteredCnt + '/' + memEntries.length + '）</div>' +
-    '<div class="dim">考场秒杀结论与易错边界，勾选标记已背熟，也可以一键让教师出反例或推导验证。</div></div>' +
-    '<div class="row">' +
-      '<button class="btn btn-primary" id="btnPhysGenIdxAI">AI 生成本章索引与必背</button>' +
-    '</div></div>';
-  memEntries.forEach(e => {
-    const done = memSet.has(e.id);
-    html += '<div class="row" style="padding:6px 0;border-top:1px solid var(--border)">' +
-      '<input type="checkbox" data-phys-mem="' + esc(e.id) + '" ' + (done ? 'checked' : '') + ' style="cursor:pointer" />' +
-      '<span class="badge ' + (done ? 'badge-pass' : '') + '">必背</span>' +
-      '<span style="flex:1;' + (done ? 'opacity:0.75' : '') + '">' + esc(e.name) + '</span>' +
-      '<button class="btn" style="padding:2px 8px;font-size:12px" data-phys-teach="' + esc(e.name) + '">推导/防坑</button>' +
-    '</div>';
+  // 物理连续微课流（概念规律 + 典型模型 + 必背二级结论打包课）
+  html += _renderGaokaoCourseTrackCard('physics', phy, curMod, {
+    genBtnId: 'btnPhysGenIdxAI',
+    subtitle: '概念规律、经典物理模型与必背二级结论口诀自动编排为连续微课，支持推导验证与防坑微检验。',
   });
-  html += '</div>';
-
-  // 基础概念与模型方法索引
-  html += '<details class="card lit-details" open>' +
-    '<summary>本章基础知识与模型方法（' + ktEntries.length + ' 条 · 来源：' + esc((idx && idx.source) || 'preset') + '）</summary>' +
-    '<div style="margin-top:8px">' +
-    ktEntries.map(e =>
-      '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
-        '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
-        '<span>' + esc(e.name) + '</span>' +
-        '<div class="spacer"></div>' +
-        '<button class="btn" style="padding:2px 8px;font-size:12px" data-phys-teach="' + esc(e.name) + '">请教师精讲</button>' +
-      '</div>'
-    ).join('') +
-    '</div></details>';
 
   // 双轴自适应练习与过程评估
   html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴自适应练习（难度 / 创新度）</div>' +
@@ -704,27 +604,24 @@ function renderPhysicsModuleView(area) {
       await fetchState();
     };
   });
-  document.querySelectorAll('[data-phys-mem]').forEach(chk => {
-    chk.onchange = async () => {
-      await postAction({ type: 'phys_toggle_memorized', entry_id: chk.getAttribute('data-phys-mem') });
-      await fetchState();
-    };
-  });
   if ($('btnPhysEnterPractice')) $('btnPhysEnterPractice').onclick = () => openImmersivePractice('physics', sel, curMod, true);
   $('btnPhysAskTeacher').onclick = () => {
     askTeacherWithContext('physics', '我正在复习高考物理 ' + curMod.id + '「' + curMod.name + '」（' + curMod.scope + '），请帮我梳理核心物理模型、临界条件与高频易错点。');
   };
-  $('btnPhysGenIdxAI').onclick = async () => {
-    physStatusMsg = '正在依据课标与教研要点生成本章索引与必背清单…'; renderMain();
-    const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: true });
-    physStatusMsg = (r && r.ok) ? '本章物理索引与必背清单已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
-    await fetchState();
-  };
-  document.querySelectorAll('[data-phys-teach]').forEach(btn => {
-    btn.onclick = () => {
-      const name = btn.getAttribute('data-phys-teach');
-      askTeacherWithContext('physics', '请针对高考物理 ' + curMod.id + ' 的这条内容「' + name + '」给出简洁推导、适用边界（什么情况下会失效）以及一道经典防坑例题。');
-    };
+  _bindGaokaoCourseTrack(area, 'physics', phy, curMod, {
+    genBtnId: 'btnPhysGenIdxAI',
+    memToggleAction: 'phys_toggle_memorized',
+    memToggleField: 'entry_id',
+    onGenerate: async (autoOpen) => {
+      physStatusMsg = '正在依据课标与教研要点编排本章物理连续课表…'; renderMain();
+      const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: true });
+      physStatusMsg = (r && r.ok) ? '本章物理连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+      await fetchState();
+      if (autoOpen && r && r.ok) {
+        const firstId = state.physics && state.physics.course_track && state.physics.course_track.next_lesson_id;
+        if (firstId) openImmersiveLesson('physics', sel, firstId, { curMod, autoStart: true });
+      }
+    },
   });
   $('btnPhysGenExAI').onclick = async () => {
     physStatusMsg = '正在出题…'; renderMain();
@@ -920,21 +817,15 @@ function renderChineseModuleView(area) {
   const stats = chn.stats || {};
   html += '<div class="card"><div class="row" style="gap:4px">' +
     modules.map(m =>
-      '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chn-mod="' + esc(m.id) + '">' + esc(m.id + ' ' + m.name) + '</button>'
+      '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chn-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, chn.course_track) + '</button>'
     ).join('') +
     '<div class="spacer"></div><span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
   '</div></div>';
 
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">本章知识与素养技巧</div>' +
-    '<div class="row">' +
-    '<button class="btn btn-primary" id="btnChnGenIdxAI">AI 生成本章索引</button></div></div>';
-  ((idx && idx.entries) || []).forEach(e => {
-    html += '<div class="row" style="padding:5px 0;border-top:1px solid var(--border)">' +
-      '<span class="badge">' + (e.kind === 'technique' ? '技巧' : '知识') + '</span>' +
-      '<span>' + esc(e.name) + '</span><div class="spacer"></div>' +
-      '<button class="btn" style="padding:2px 8px;font-size:12px" data-chn-teach="' + esc(e.name) + '">请教师精讲</button></div>';
+  html += _renderGaokaoCourseTrackCard('chinese', chn, curMod, {
+    genBtnId: 'btnChnGenIdxAI',
+    subtitle: '围绕真实语境分析与思维路径，将本章素养要点编排为连续微课。',
   });
-  html += '</div>';
 
   html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴情境练题</div>' +
     '<div class="row">' + _basicModeCtrlHtml('chinese', chn) +
@@ -965,9 +856,18 @@ function renderChineseModuleView(area) {
   document.querySelectorAll('[data-chn-mod]').forEach(btn => {
     btn.onclick = async () => { chnStatusMsg = ''; await postAction({ type: 'chn_select_module', module_id: btn.getAttribute('data-chn-mod') }); await fetchState(); };
   });
-  $('btnChnGenIdxAI').onclick = async () => { chnStatusMsg = '正在生成本章索引…'; renderMain(); const r = await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : ''; await fetchState(); };
-  document.querySelectorAll('[data-chn-teach]').forEach(btn => {
-    btn.onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 知识点：' + btn.getAttribute('data-chn-teach'));
+  _bindGaokaoCourseTrack(area, 'chinese', chn, curMod, {
+    genBtnId: 'btnChnGenIdxAI',
+    onGenerate: async (autoOpen) => {
+      chnStatusMsg = '正在编排本章语文连续课表…'; renderMain();
+      const r = await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true });
+      chnStatusMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : '';
+      await fetchState();
+      if (autoOpen && r && r.ok) {
+        const firstId = state.chinese && state.chinese.course_track && state.chinese.course_track.next_lesson_id;
+        if (firstId) openImmersiveLesson('chinese', sel, firstId, { curMod, autoStart: true });
+      }
+    },
   });
   $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); const r = await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('出题失败：' + (r.error || '未知错误')) : ''; await fetchState(); };
   if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => {

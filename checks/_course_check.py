@@ -1254,8 +1254,8 @@ console.log('JS_MATH_OK');
         assert proc.returncode == 0 and "JS_MATH_OK" in proc.stdout, f"前端公式渲染自检失败: {proc.stdout}\n{proc.stderr}"
 
         # 失败及重复点击都不能越过待练队列，教师忙碌时不能清空草稿。
-        from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_GAOKAO, JS_APP_SHELL
-        practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_IMMERSIVE + JS_GAOKAO
+        from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_LESSON_TRACK, JS_GAOKAO, JS_APP_SHELL
+        practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_IMMERSIVE + JS_LESSON_TRACK + JS_GAOKAO
         practice_js += JS_APP_SHELL[JS_APP_SHELL.index("async function postAction("):JS_APP_SHELL.index("function sendAction(")]
         practice_js += r"""
 const assert = require('node:assert/strict');
@@ -1688,6 +1688,77 @@ run().catch(e=>{console.error(e);process.exitCode=1});
             assert "P03" in _pg._build_learner_summary("physics")
         finally:
             _root_pg.destroy()
+
+    # 8) 连续微课流（6 科课表编译、必背 3-5 条打包同步、顺序续学/跳节/手动兜底、教师 [LESSON_PASS]+[LESSON_NOTE]、基础模式联动与跨端同步）
+    from course.gaokao_rubric import parse_lesson_markers, pick_next_basic_item as _pick_basic
+    _cleaned, _passed, _lnote = parse_lesson_markers(
+        "讲解很清楚！\n[LESSON_NOTE]- 结论一：临界条件\n- 结论二：适用边界[/LESSON_NOTE]\n[LESSON_PASS]"
+    )
+    assert _passed is True and "结论一" in _lnote and "[LESSON_PASS]" not in _cleaned and "[LESSON_NOTE]" not in _cleaned
+
+    with tempfile.TemporaryDirectory() as _lc_a, tempfile.TemporaryDirectory() as _lc_b:
+        _cs_a = CourseStore(_lc_a)
+        _chem_a = GaokaoChemistryStore(_lc_a, course_store=_cs_a)
+        # 注入 2 条概念 + 1 条模型 + 7 条必背 -> 应编译为 2+1+2=5 节（必背打包成 4+3）
+        _chem_a._state["index_items"]["H06"] = [
+            {"id": "idx_H06_1", "kind": "knowledge", "title": "反应速率本质", "summary": "有效碰撞与活化能", "goal": "理解速率决定因素"},
+            {"id": "idx_H06_2", "kind": "technique", "title": "三段式与Kp计算", "summary": "分压平衡常数计算模型", "pitfall": "注意总压恒定与恒容区别"},
+        ] + [
+            {"id": f"mem_H06_{i}", "kind": "memory", "title": f"必背规律 {i}", "summary": f"规律条目 {i}", "builtin": True}
+            for i in range(1, 8)
+        ]
+        _chem_a._save()
+        _trk = _chem_a.snapshot()["course_track"]
+        assert _trk["total"] == 4 and _trk["completed"] == 0 and _trk["next_lesson_id"] == "idx_H06_1"
+        _mem_lsns = [x for x in _trk["lessons"] if x["kind"] == "memory"]
+        assert len(_mem_lsns) == 2 and [len(x["items"]) for x in _mem_lsns] == [4, 3]
+
+        # 自由跳节学习 + 教师过关自动沉淀笔记 + 推进断点
+        _chem_a.start_lesson("H06", "idx_H06_1")
+        assert _chem_a.snapshot()["course_track"]["lessons"][0]["status"] == "in_progress"
+        _cres = _chem_a.complete_lesson("H06", "idx_H06_1", passed_by="teacher", note="速率只看活化分子浓度")
+        assert _cres["next_lesson"]["id"] == "idx_H06_2"
+        assert _chem_a.snapshot()["course_track"]["lessons"][0]["note"] == "速率只看活化分子浓度"
+
+        # 基础模式优先巩固刚学完课时的条目
+        _pref = _chem_a.completed_lesson_item_ids("H06")
+        assert "idx_H06_1" in _pref
+        _bid, _, _, _ = _pick_basic(_chem_a._state["index_items"]["H06"], {}, preferred_ids=_pref)
+        assert _bid == "idx_H06_1"
+
+        # 完成必背打包课时自动同步勾选 memorized_ids
+        _mem_l1 = _mem_lsns[0]["id"]
+        _chem_a.complete_lesson("H06", _mem_l1, passed_by="manual")
+        _mems_now = set(_chem_a.snapshot()["memorized_ids"])
+        assert all(f"mem_H06_{i}" in _mems_now for i in range(1, 5))
+
+        # 取消完成重置回未开始但保留笔记
+        _chem_a.reset_lesson("H06", "idx_H06_1")
+        _after_reset = _chem_a.snapshot()["course_track"]["lessons"][0]
+        assert _after_reset["status"] == "todo" and _after_reset["note"] == "速率只看活化分子浓度"
+        _chem_a.complete_lesson("H06", "idx_H06_1", passed_by="teacher", note="速率只看活化分子浓度")
+
+        # 记录微检验错题进入错题本
+        _wres = _chem_a.record_lesson_wrong("H06", "idx_H06_2", detail="Kp 分压换算漏乘物质的量分数")
+        assert _wres["id"].startswith("lsn_wrong_H06_") and _chem_a.snapshot()["stats"]["wrong_book_count"] >= 1
+
+        # 物理模块即使未生成 AI 索引也会把内置必背打包成连续课时
+        _phy_a = GaokaoPhysicsStore(_lc_a, course_store=_cs_a)
+        _ptrk = _phy_a.snapshot()["course_track"]
+        assert _ptrk["total"] >= 1 and _ptrk["lessons"][0]["kind"] == "memory"
+
+        # 跨端 sync_doc / apply_sync_doc 同步 lesson_progress 与 lesson_catalog
+        _cs_b = CourseStore(_lc_b)
+        _doc_lc = _cs_a.sync_doc()
+        assert "lesson_progress" in _doc_lc["gaokao:chemistry"] and "H06" in _doc_lc["gaokao:chemistry"]["lesson_catalog"]
+        assert _cs_b.apply_sync_doc(_doc_lc) is True
+        _chem_b = GaokaoChemistryStore(_lc_b, course_store=_cs_b)
+        _b_lp = (_chem_b._state.get("lesson_progress") or {}).get("H06", {}).get("lessons", {})
+        assert _b_lp.get("idx_H06_1", {}).get("status") == "done"
+        assert _b_lp.get("idx_H06_1", {}).get("note") == "速率只看活化分子浓度"
+
+        # Web 前端 HTML 包含连续微课轨道与沉浸上课流入口
+        assert "openImmersiveLesson" in _COURSE_HTML and "_renderGaokaoCourseTrackCard" in _COURSE_HTML
 
     print("_course_check OK")
 

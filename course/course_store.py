@@ -1478,7 +1478,7 @@ class CourseStore:
             out: dict[str, Any] = {
                 "meta": {
                     "active_course": str(self._state.get("active_course") or "music"),
-                    "enabled_courses": list(self._state.get("enabled_courses") or list(DEFAULT_ENABLED_COURSES)),
+                    "enabled_courses": list(self._state.get("enabled_courses") or ["music", "literature", "english"]),
                 }
             }
             courses = self._state.get("courses") or {}
@@ -1551,6 +1551,46 @@ class CourseStore:
                     if isinstance(sm, dict):
                         sel_mod = str(sm.get("oep") or "")
                 sel_mod = sel_mod or str(gobj.get("selected_module") or gobj.get("active_module_id") or "")
+                # 导出精简课时目录（便于安卓端无缝衔接电脑端 AI 生成的章节课时）
+                catalog: dict[str, list[dict[str, Any]]] = {}
+                if isinstance(gobj.get("index_items"), dict):
+                    for cmid, clist in gobj["index_items"].items():
+                        if not isinstance(clist, list):
+                            continue
+                        non_mem = [
+                            {
+                                "id": str(it.get("id") or ""),
+                                "kind": str(it.get("kind") or "knowledge"),
+                                "title": str(it.get("title") or it.get("name") or "")[:120],
+                                "goal": str(it.get("goal") or "")[:160],
+                                "summary": str(it.get("summary") or "")[:240],
+                                "pitfall": str(it.get("pitfall") or "")[:200],
+                            }
+                            for it in clist[:16]
+                            if isinstance(it, dict) and str(it.get("kind") or "") != "memory"
+                            and (it.get("title") or it.get("name"))
+                        ]
+                        if non_mem:
+                            catalog[str(cmid)] = non_mem
+                elif isinstance(gobj.get("indexes"), dict):
+                    for cmid, cidx in gobj["indexes"].items():
+                        entries = cidx.get("entries") if isinstance(cidx, dict) else None
+                        if not isinstance(entries, list):
+                            continue
+                        compact = [
+                            {
+                                "id": str(it.get("id") or ""),
+                                "kind": str(it.get("kind") or "knowledge"),
+                                "title": str(it.get("name") or it.get("title") or "")[:160],
+                                "goal": str(it.get("goal") or "")[:160],
+                                "summary": str(it.get("summary") or it.get("name") or "")[:240],
+                                "pitfall": str(it.get("pitfall") or "")[:200],
+                            }
+                            for it in entries[:20]
+                            if isinstance(it, dict) and (it.get("name") or it.get("title"))
+                        ]
+                        if compact:
+                            catalog[str(cmid)] = compact
                 out[f"gaokao:{gid}"] = {
                     "selected_module": sel_mod,
                     "basic_mode": bool(gobj.get("basic_mode", False)),
@@ -1558,6 +1598,8 @@ class CourseStore:
                     "novelty_target": int(gobj.get("novelty_target") or 20),
                     "memorized_ids": sorted(set(str(x) for x in (gobj.get("memorized_ids") or []) if str(x).strip())),
                     "module_targets": copy.deepcopy(gobj.get("module_targets") or {}),
+                    "lesson_progress": copy.deepcopy(gobj.get("lesson_progress") or {}),
+                    "lesson_catalog": catalog,
                 }
             return out
 
@@ -1717,6 +1759,55 @@ class CourseStore:
                             if isinstance(mv, dict):
                                 mt[str(mk)] = copy.deepcopy(mv)
                                 changed = True
+                    if isinstance(val.get("lesson_progress"), dict):
+                        status_rank = {"todo": 0, "in_progress": 1, "done": 2}
+                        dst_lp = gobj.setdefault("lesson_progress", {})
+                        for lmid, rmp in val["lesson_progress"].items():
+                            if not isinstance(rmp, dict):
+                                continue
+                            lmp = dst_lp.setdefault(str(lmid), {"current_lesson_id": "", "lessons": {}})
+                            if not isinstance(lmp.get("lessons"), dict):
+                                lmp["lessons"] = {}
+                            r_cur = str(rmp.get("current_lesson_id") or "").strip()
+                            if r_cur and not lmp.get("current_lesson_id"):
+                                lmp["current_lesson_id"] = r_cur
+                                changed = True
+                            r_lessons = rmp.get("lessons") if isinstance(rmp.get("lessons"), dict) else {}
+                            for lid, rrow in r_lessons.items():
+                                if not isinstance(rrow, dict):
+                                    continue
+                                slid = str(lid)
+                                lrow = lmp["lessons"].get(slid)
+                                if not isinstance(lrow, dict):
+                                    lmp["lessons"][slid] = copy.deepcopy(rrow)
+                                    if r_cur:
+                                        lmp["current_lesson_id"] = r_cur
+                                    changed = True
+                                    continue
+                                r_st = str(rrow.get("status") or "todo")
+                                l_st = str(lrow.get("status") or "todo")
+                                r_ts = str(rrow.get("updated_at") or "")
+                                l_ts = str(lrow.get("updated_at") or "")
+                                if status_rank.get(r_st, 0) > status_rank.get(l_st, 0):
+                                    lrow["status"] = r_st
+                                    if rrow.get("completed_at"):
+                                        lrow["completed_at"] = str(rrow["completed_at"])
+                                    if rrow.get("passed_by"):
+                                        lrow["passed_by"] = str(rrow["passed_by"])
+                                    changed = True
+                                if int(rrow.get("review_count") or 0) > int(lrow.get("review_count") or 0):
+                                    lrow["review_count"] = int(rrow["review_count"])
+                                    changed = True
+                                if r_ts > l_ts:
+                                    lrow["updated_at"] = r_ts
+                                    if str(rrow.get("note") or "").strip():
+                                        lrow["note"] = str(rrow["note"])[:2000]
+                                    if r_cur:
+                                        lmp["current_lesson_id"] = r_cur
+                                    changed = True
+                                elif str(rrow.get("note") or "").strip() and not str(lrow.get("note") or "").strip():
+                                    lrow["note"] = str(rrow["note"])[:2000]
+                                    changed = True
             if changed:
                 self._save()
         return changed

@@ -2479,5 +2479,17 @@ EN = {
     "刷新课程状态": "Refresh Course Status",
     "今日已完成 {n} 次课，最近报告：{r}": "Completed {n} sessions today, latest report: {r}",
     "无": "None",
+    "本章连续微课（已完成 {done}/{total} 节）": "Continuous Lessons ({done}/{total} done)",
+    "当前课时：第 {idx} 节《{title}》": "Current lesson: Lesson {idx} — {title}",
+    "已存板书：": "Saved notes: ",
+    "开始上课": "Start lesson",
+    "复习本节": "Review lesson",
+    "开始第 {idx} 节《{title}》": "Start Lesson {idx}: {title}",
+    "标记掌握": "Mark mastered",
+    "取消完成": "Undo done",
+    "下一节": "Next lesson",
+    "已掌握": "Mastered",
+    "学习中": "In progress",
+    "未开始": "Not started",
 }
 

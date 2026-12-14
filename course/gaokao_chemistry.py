@@ -199,10 +199,10 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         mod = self.get_module(module_id)
         mid = mod["id"]
         prompt = (
-            f"请为高考化学模块 {mid}《{mod['name']}》（范围：{mod['scope']}）生成结构化知识与高频解题模型索引。\n"
+            f"请为高考化学模块 {mid}《{mod['name']}》（范围：{mod['scope']}）按「由浅入深、前后衔接的连续课时」顺序生成结构化课程大纲。\n"
             f"【2026新高考教研重点】{mod.get('teaching_focus', '')}\n"
-            "仅输出含 items 数组的 JSON 对象，数组每项包含字段：kind（'knowledge' 或 'technique'）、title、summary、pitfall。"
-            "生成 4 条核心知识点 + 4 条高频大题解题模型/易错规避技巧。"
+            "仅输出含 items 数组的 JSON 对象，数组每项包含字段：kind（'knowledge' 或 'technique'）、title、goal（本节学完能掌握什么，15-30字）、summary、pitfall。"
+            "按教学推进顺序生成 3–4 条核心概念与反应原理 + 3–4 条高频大题解题模型/易错规避技巧。"
             "化学式与公式请使用标准 LaTeX（如 $CO_2$、$\\Delta H$、$K_p$）。"
         )
         items: list[dict[str, Any]] = []
@@ -225,6 +225,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
                                 "id": f"idx_{mid}_{idx + 1}",
                                 "kind": "technique" if str(it.get("kind")) == "technique" else "knowledge",
                                 "title": str(it.get("title")).strip(),
+                                "goal": str(it.get("goal") or "").strip()[:160],
                                 "summary": str(it.get("summary") or "").strip(),
                                 "pitfall": str(it.get("pitfall") or "").strip(),
                             })
@@ -273,7 +274,8 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
             with self._lock:
                 mod_items = list((self._state.get("index_items") or {}).get(mid) or [])
                 cov = planned_coverage(self._state, mid)
-            basic_target_id, target_text, cov_done, cov_total = pick_next_basic_item(mod_items, cov)
+            pref_ids = self.completed_lesson_item_ids(mid)
+            basic_target_id, target_text, cov_done, cov_total = pick_next_basic_item(mod_items, cov, preferred_ids=pref_ids)
             if target_text:
                 focus = (focus + "\n" if focus else "") + (
                     f"【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】"

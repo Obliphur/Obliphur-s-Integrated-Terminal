@@ -36,6 +36,68 @@ data class CourseCurriculum(
     val topics: List<CourseTopic>,
 )
 
+data class GaokaoLesson(
+    val index: Int,
+    val total: Int,
+    val id: String,
+    val moduleId: String,
+    val kind: String,
+    val title: String,
+    val goal: String,
+    val summary: String,
+    val pitfall: String,
+    val memoryIds: List<String>,
+    val status: String,
+    val note: String,
+    val completedAt: String,
+    val passedBy: String,
+    val reviewCount: Int,
+)
+
+data class GaokaoTrack(
+    val moduleId: String,
+    val lessons: List<GaokaoLesson>,
+    val completed: Int,
+    val total: Int,
+    val currentLessonId: String,
+    val nextLessonId: String,
+    val allDone: Boolean,
+)
+
+data class ParsedLessonMarkers(
+    val reply: String,
+    val passed: Boolean,
+    val note: String,
+)
+
+private val LESSON_NOTE_RE = Regex("\\[LESSON_NOTE]([\\s\\S]*?)\\[/LESSON_NOTE]", RegexOption.IGNORE_CASE)
+private val LESSON_PASS_RE = Regex("\\[LESSON_PASS]", RegexOption.IGNORE_CASE)
+
+fun parseLessonMarkers(text: String): ParsedLessonMarkers {
+    val notes = LESSON_NOTE_RE.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+    val note = notes.joinToString("\n").trim().take(2000)
+    val passed = LESSON_PASS_RE.containsMatchIn(text)
+    val cleaned = LESSON_PASS_RE.replace(LESSON_NOTE_RE.replace(text, ""), "").trim()
+    return ParsedLessonMarkers(cleaned, passed, note)
+}
+
+private fun <T> packMemoryChunks(items: List<T>): List<List<T>> {
+    val n = items.size
+    if (n == 0) return emptyList()
+    if (n <= 5) return listOf(items)
+    val k = (n + 4) / 5
+    val base = n / k
+    val rem = n % k
+    val out = ArrayList<List<T>>(k)
+    var pos = 0
+    for (i in 0 until k) {
+        val sz = base + if (i < rem) 1 else 0
+        out.add(items.subList(pos, pos + sz))
+        pos += sz
+    }
+    return out
+}
+
 fun JSONObject.questionText(text: String): String {
     val note = optString("question_prompt").trim().take(120)
     return if (note.isEmpty()) text else "【原出题提示词】$note\n$text"
@@ -359,6 +421,205 @@ class CourseProgressStore(private val dataDir: File) {
     fun saveTeacher(settings: JSONObject): Boolean =
         Store.write(androidProgressFile, progressRoot().put("teacher", settings))
 
+    fun isGaokao(courseId: String): Boolean = courseId in GAOKAO_IDS
+
+    private fun gaokaoObj(root: JSONObject, courseId: String): JSONObject {
+        val courses = root.optJSONObject("courses") ?: JSONObject().also { root.put("courses", it) }
+        return courses.optJSONObject(courseId) ?: JSONObject().also { courses.put(courseId, it) }
+    }
+
+    /** 将高考模块大纲与同步课表编译为连续微课轨道（与桌面端算法一致）。 */
+    @Synchronized
+    fun gaokaoTrack(courseId: String, topic: CourseTopic): GaokaoTrack {
+        val mid = topic.id
+        val root = Store.readObj(desktopStateFile)
+        val gobj = root?.optJSONObject("courses")?.optJSONObject(courseId)
+        val memSet = gobj?.optJSONArray("memorized_ids")?.strings()?.toSet().orEmpty()
+        val lpRoot = gobj?.optJSONObject("lesson_progress")?.optJSONObject(mid)
+        val savedLessons = lpRoot?.optJSONObject("lessons")
+
+        data class RawItem(val id: String, val kind: String, val title: String, val goal: String, val summary: String, val pitfall: String)
+        val ktList = mutableListOf<RawItem>()
+        val memList = mutableListOf<RawItem>()
+
+        val catalogArr = gobj?.optJSONObject("lesson_catalog")?.optJSONArray(mid)
+        val idxItemsArr = gobj?.optJSONObject("index_items")?.optJSONArray(mid)
+        val idxEntriesArr = gobj?.optJSONObject("indexes")?.optJSONObject(mid)?.optJSONArray("entries")
+        val rawArr = idxItemsArr ?: idxEntriesArr ?: catalogArr
+        if (rawArr != null) {
+            for (i in 0 until rawArr.length()) {
+                val it = rawArr.optJSONObject(i) ?: continue
+                val kind = it.optString("kind", "knowledge").lowercase().let { k ->
+                    if (k in listOf("knowledge", "technique", "memory")) k else "knowledge"
+                }
+                val title = it.optString("title").ifBlank { it.optString("name") }.trim()
+                val summary = it.optString("summary").ifBlank { title }.trim()
+                if (title.isBlank() && summary.isBlank()) continue
+                val id = it.optString("id").ifBlank { "$mid-${kind.first().uppercaseChar()}-${(i + 1).toString().padStart(2, '0')}" }
+                val raw = RawItem(id, kind, title.ifBlank { summary.take(32) }, it.optString("goal").trim(), summary, it.optString("pitfall").trim())
+                if (kind == "memory") memList.add(raw) else ktList.add(raw)
+            }
+        }
+        if (memList.isEmpty() && topic.mustMemorize.isNotEmpty()) {
+            val memPrefix = when (courseId) {
+                "chemistry" -> "mem"
+                "biology" -> "bmem"
+                "gaokao_english" -> "emem"
+                else -> ""
+            }
+            topic.mustMemorize.forEachIndexed { i, tip ->
+                val text = tip.trim()
+                if (text.isNotEmpty()) {
+                    val cid = if (memPrefix.isNotEmpty()) "${memPrefix}_${mid}_${i + 1}" else "$mid-M-${(i + 1).toString().padStart(2, '0')}"
+                    memList.add(RawItem(cid, "memory", "必背要点 ${i + 1}", "", text, ""))
+                }
+            }
+        }
+        if (ktList.isEmpty() && memList.isEmpty()) {
+            val parts = topic.outline.split('、', '，', '；').map { it.trim() }.filter { it.isNotEmpty() }.take(6)
+            if (parts.isEmpty()) {
+                ktList.add(RawItem("$mid-K-01", "knowledge", topic.title, "掌握本模块核心概念与方法", topic.outline, topic.teachingFocus))
+            } else {
+                parts.forEachIndexed { idx, part ->
+                    ktList.add(RawItem("$mid-K-${(idx + 1).toString().padStart(2, '0')}", "knowledge", part, "理解并掌握「$part」的核心要点与易错边界", part, topic.teachingFocus))
+                }
+            }
+        }
+
+        val draft = mutableListOf<GaokaoLesson>()
+        ktList.forEach { raw ->
+            val stRow = savedLessons?.optJSONObject(raw.id)
+            val status = stRow?.optString("status", "todo").orEmpty().let { s ->
+                if (s in LESSON_STATUS_RANK) s else "todo"
+            }
+            val goal = raw.goal.ifBlank {
+                if (raw.kind == "technique") "识别题型触发信号、熟练拆解模型并规避易错点" else "掌握核心概念边界、适用前提与直觉理解"
+            }
+            draft.add(GaokaoLesson(
+                index = 0, total = 0, id = raw.id, moduleId = mid, kind = raw.kind,
+                title = raw.title, goal = goal, summary = raw.summary, pitfall = raw.pitfall,
+                memoryIds = emptyList(), status = status, note = stRow?.optString("note").orEmpty(),
+                completedAt = stRow?.optString("completed_at").orEmpty(),
+                passedBy = stRow?.optString("passed_by").orEmpty(),
+                reviewCount = stRow?.optInt("review_count", 0) ?: 0,
+            ))
+        }
+        val chunks = packMemoryChunks(memList)
+        chunks.forEachIndexed { ci, chunk ->
+            val lid = "$mid-MEM-L${(ci + 1).toString().padStart(2, '0')}"
+            val mids = chunk.map { it.id }
+            val stRow = savedLessons?.optJSONObject(lid)
+            val status = if (stRow != null) {
+                stRow.optString("status", "todo").let { s -> if (s in LESSON_STATUS_RANK) s else "todo" }
+            } else {
+                if (mids.isNotEmpty() && mids.all { it in memSet }) "done" else "todo"
+            }
+            val title = if (chunks.size == 1) "核心必背与防坑" else "核心必背与防坑（${ci + 1}/${chunks.size}）"
+            draft.add(GaokaoLesson(
+                index = 0, total = 0, id = lid, moduleId = mid, kind = "memory",
+                title = title, goal = "准确复述并辨析本组 ${chunk.size} 条核心必背结论及避坑边界",
+                summary = chunk.joinToString("\n") { "- ${it.summary}" },
+                pitfall = chunk.firstOrNull()?.pitfall.orEmpty(),
+                memoryIds = mids, status = status, note = stRow?.optString("note").orEmpty(),
+                completedAt = stRow?.optString("completed_at").orEmpty(),
+                passedBy = stRow?.optString("passed_by").orEmpty(),
+                reviewCount = stRow?.optInt("review_count", 0) ?: 0,
+            ))
+        }
+        val total = draft.size
+        val lessons = draft.mapIndexed { idx, l -> l.copy(index = idx + 1, total = total) }
+        val completed = lessons.count { it.status == "done" }
+        val savedCur = lpRoot?.optString("current_lesson_id").orEmpty()
+        val ids = lessons.map { it.id }.toSet()
+        val nextId = lessons.firstOrNull { it.status == "in_progress" }?.id
+            ?: lessons.firstOrNull { it.status != "done" }?.id
+            ?: lessons.lastOrNull()?.id.orEmpty()
+        val curId = if (savedCur in ids) savedCur else nextId
+        return GaokaoTrack(mid, lessons, completed, total, curId, nextId, total > 0 && completed == total)
+    }
+
+    @Synchronized
+    fun startGaokaoLesson(courseId: String, moduleId: String, lessonId: String): Boolean {
+        if (!isGaokao(courseId) || lessonId.isBlank()) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        val lp = gobj.optJSONObject("lesson_progress") ?: JSONObject().also { gobj.put("lesson_progress", it) }
+        val mp = lp.optJSONObject(moduleId) ?: JSONObject().also { lp.put(moduleId, it) }
+        mp.put("current_lesson_id", lessonId)
+        val lmap = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
+        val row = lmap.optJSONObject(lessonId) ?: JSONObject().also { lmap.put(lessonId, it) }
+        if (row.optString("status") == "done") {
+            row.put("review_count", row.optInt("review_count", 0) + 1)
+        } else {
+            row.put("status", "in_progress")
+        }
+        row.put("updated_at", LocalDateTime.now().withNano(0).toString())
+        return Store.write(desktopStateFile, root)
+    }
+
+    @Synchronized
+    fun completeGaokaoLesson(
+        courseId: String,
+        moduleId: String,
+        lessonId: String,
+        passedBy: String = "manual",
+        note: String = "",
+        memoryIds: List<String> = emptyList(),
+        nextLessonId: String = "",
+    ): Boolean {
+        if (!isGaokao(courseId) || lessonId.isBlank()) return false
+        val now = LocalDateTime.now().withNano(0).toString()
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        val lp = gobj.optJSONObject("lesson_progress") ?: JSONObject().also { gobj.put("lesson_progress", it) }
+        val mp = lp.optJSONObject(moduleId) ?: JSONObject().also { lp.put(moduleId, it) }
+        val lmap = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
+        val row = lmap.optJSONObject(lessonId) ?: JSONObject().also { lmap.put(lessonId, it) }
+        row.put("status", "done")
+        row.put("passed_by", if (passedBy == "teacher") "teacher" else "manual")
+        if (row.optString("completed_at").isBlank()) row.put("completed_at", now)
+        if (note.isNotBlank()) row.put("note", note.trim().take(2000))
+        row.put("updated_at", now)
+        if (nextLessonId.isNotBlank()) mp.put("current_lesson_id", nextLessonId)
+        if (memoryIds.isNotEmpty()) {
+            val cur = gobj.optJSONArray("memorized_ids")?.strings().orEmpty().toMutableSet()
+            cur.addAll(memoryIds.filter { it.isNotBlank() })
+            gobj.put("memorized_ids", JSONArray(cur.sorted()))
+        }
+        return Store.write(desktopStateFile, root)
+    }
+
+    @Synchronized
+    fun resetGaokaoLesson(courseId: String, moduleId: String, lessonId: String): Boolean {
+        if (!isGaokao(courseId) || lessonId.isBlank()) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        val lp = gobj.optJSONObject("lesson_progress") ?: JSONObject().also { gobj.put("lesson_progress", it) }
+        val mp = lp.optJSONObject(moduleId) ?: JSONObject().also { lp.put(moduleId, it) }
+        mp.put("current_lesson_id", lessonId)
+        val lmap = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
+        val row = lmap.optJSONObject(lessonId) ?: JSONObject().also { lmap.put(lessonId, it) }
+        row.put("status", "todo")
+        row.put("completed_at", "")
+        row.put("passed_by", "")
+        row.put("updated_at", LocalDateTime.now().withNano(0).toString())
+        return Store.write(desktopStateFile, root)
+    }
+
+    @Synchronized
+    fun saveGaokaoLessonNote(courseId: String, moduleId: String, lessonId: String, note: String): Boolean {
+        if (!isGaokao(courseId) || lessonId.isBlank()) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        val lp = gobj.optJSONObject("lesson_progress") ?: JSONObject().also { gobj.put("lesson_progress", it) }
+        val mp = lp.optJSONObject(moduleId) ?: JSONObject().also { lp.put(moduleId, it) }
+        val lmap = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
+        val row = lmap.optJSONObject(lessonId) ?: JSONObject().also { lmap.put(lessonId, it) }
+        row.put("note", note.trim().take(2000))
+        row.put("updated_at", LocalDateTime.now().withNano(0).toString())
+        return Store.write(desktopStateFile, root)
+    }
+
     /** 导出与桌面端 CourseStore.sync_doc() 同构的跨设备同步文档。 */
     @Synchronized
     fun syncDoc(): Map<String, Any?> {
@@ -434,6 +695,8 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("novelty_target", gobj.optInt("novelty_target", 20))
                 .put("memorized_ids", gobj.optJSONArray("memorized_ids") ?: JSONArray())
                 .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
+                .put("lesson_progress", gobj.optJSONObject("lesson_progress") ?: JSONObject())
+                .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
         }
         return out
     }
@@ -583,6 +846,64 @@ class CourseProgressStore(private val dataDir: File) {
                             mt.optJSONObject(mk)?.let { dst.put(mk, JSONObject(it.toString())); changed = true }
                         }
                     }
+                    value.optJSONObject("lesson_catalog")?.let { cat ->
+                        val dstCat = gobj.optJSONObject("lesson_catalog") ?: JSONObject().also { gobj.put("lesson_catalog", it) }
+                        cat.keys().forEach { cmid ->
+                            cat.optJSONArray(cmid)?.let { arr ->
+                                if (arr.length() > 0) {
+                                    dstCat.put(cmid, JSONArray(arr.toString()))
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                    value.optJSONObject("lesson_progress")?.let { rlp ->
+                        val dstLp = gobj.optJSONObject("lesson_progress") ?: JSONObject().also { gobj.put("lesson_progress", it) }
+                        rlp.keys().forEach { lmid ->
+                            val rmp = rlp.optJSONObject(lmid) ?: return@forEach
+                            val lmp = dstLp.optJSONObject(lmid) ?: JSONObject().also { dstLp.put(lmid, it) }
+                            val lLessons = lmp.optJSONObject("lessons") ?: JSONObject().also { lmp.put("lessons", it) }
+                            val rCur = rmp.optString("current_lesson_id")
+                            if (rCur.isNotBlank() && lmp.optString("current_lesson_id").isBlank()) {
+                                lmp.put("current_lesson_id", rCur)
+                                changed = true
+                            }
+                            val rLessons = rmp.optJSONObject("lessons") ?: return@forEach
+                            rLessons.keys().forEach { lid ->
+                                val rrow = rLessons.optJSONObject(lid) ?: return@forEach
+                                val lrow = lLessons.optJSONObject(lid)
+                                if (lrow == null) {
+                                    lLessons.put(lid, JSONObject(rrow.toString()))
+                                    if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
+                                    changed = true
+                                } else {
+                                    val rSt = rrow.optString("status", "todo")
+                                    val lSt = lrow.optString("status", "todo")
+                                    if ((LESSON_STATUS_RANK[rSt] ?: 0) > (LESSON_STATUS_RANK[lSt] ?: 0)) {
+                                        lrow.put("status", rSt)
+                                        if (rrow.optString("completed_at").isNotBlank()) lrow.put("completed_at", rrow.optString("completed_at"))
+                                        if (rrow.optString("passed_by").isNotBlank()) lrow.put("passed_by", rrow.optString("passed_by"))
+                                        changed = true
+                                    }
+                                    if (rrow.optInt("review_count", 0) > lrow.optInt("review_count", 0)) {
+                                        lrow.put("review_count", rrow.optInt("review_count", 0))
+                                        changed = true
+                                    }
+                                    val rTs = rrow.optString("updated_at")
+                                    val lTs = lrow.optString("updated_at")
+                                    if (rTs > lTs) {
+                                        lrow.put("updated_at", rTs)
+                                        if (rrow.optString("note").isNotBlank()) lrow.put("note", rrow.optString("note").take(2000))
+                                        if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
+                                        changed = true
+                                    } else if (rrow.optString("note").isNotBlank() && lrow.optString("note").isBlank()) {
+                                        lrow.put("note", rrow.optString("note").take(2000))
+                                        changed = true
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -600,5 +921,7 @@ class CourseProgressStore(private val dataDir: File) {
         const val PROGRESS_FILE = "course_android_progress.json"
         private const val MAX_SESSIONS = 500
         private const val MAX_REPORTS = 100
+        private val GAOKAO_IDS = setOf("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")
+        private val LESSON_STATUS_RANK = mapOf("todo" to 0, "in_progress" to 1, "done" to 2)
     }
 }

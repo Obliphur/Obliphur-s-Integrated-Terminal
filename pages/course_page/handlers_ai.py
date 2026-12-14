@@ -8,6 +8,8 @@ import re
 import threading
 import uuid
 
+from course.gaokao_rubric import parse_lesson_markers
+
 
 class _AIHandlersMixin:
     """AI 教师、上下文、外部题目、摄像头与导出动作。"""
@@ -114,6 +116,8 @@ class _AIHandlersMixin:
             unit = str(body.get("unit") or "")
             unit_info = str(body.get("unit_info") or "")
             exercise_id = str(body.get("exercise_id") or "")
+            lesson_mode = bool(body.get("lesson_mode", False))
+            lesson_id = str(body.get("lesson_id") or "").strip()
             req_id = str(body.get("request_id") or uuid.uuid4().hex)
             if not prompt and not image_data:
                 return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
@@ -144,14 +148,47 @@ class _AIHandlersMixin:
                         and re.search(r"\[NEXT_READY\]\s*$", reply_text, re.IGNORECASE)
                         and self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
                     )
-                    payload = {"status": "done", **res, "teacher_confirmed": teacher_confirmed}
+                    lesson_passed = False
+                    lesson_note = ""
+                    next_lesson = None
+                    lesson_updated = False
+                    if lesson_mode and lesson_id:
+                        cleaned_reply, parsed_pass, parsed_note = parse_lesson_markers(reply_text)
+                        if parsed_pass or parsed_note:
+                            try:
+                                lres = self._apply_lesson_teacher_outcome(
+                                    course,
+                                    unit,
+                                    lesson_id,
+                                    passed=parsed_pass,
+                                    note=parsed_note,
+                                )
+                                if isinstance(lres, dict):
+                                    lesson_passed = bool(parsed_pass)
+                                    lesson_note = parsed_note
+                                    next_lesson = lres.get("next_lesson")
+                                    lesson_updated = True
+                            except Exception:
+                                pass
+                        if cleaned_reply != reply_text:
+                            if isinstance(res.get("exchange"), dict):
+                                res["exchange"]["reply"] = cleaned_reply
+                            res["reply"] = cleaned_reply
+                    payload = {
+                        "status": "done",
+                        **res,
+                        "teacher_confirmed": teacher_confirmed,
+                        "lesson_passed": lesson_passed,
+                        "lesson_note": lesson_note,
+                        "next_lesson": next_lesson,
+                    }
                     with self._teacher_jobs_lock:
                         self._teacher_jobs[job_id] = payload
                         self._prune_jobs(self._teacher_jobs)
                     srv = self._web_server
                     if srv is not None and not self._destroyed:
                         srv.notify("teacher_job", {"job_id": job_id, **payload})
-                        if teacher_confirmed:
+                        if teacher_confirmed or lesson_updated:
                             srv.notify("update", {})
                 except Exception as exc:
                     with self._teacher_jobs_lock:
