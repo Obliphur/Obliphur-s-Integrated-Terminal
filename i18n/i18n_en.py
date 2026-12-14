@@ -2,6 +2,7 @@
 
 
 EN = {
+    "展开展示": "Open visual",
     "优秀": "Excellent",
     "合格": "Pass",
     "未通过": "Not passed",

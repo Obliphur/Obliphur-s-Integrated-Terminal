@@ -1328,10 +1328,11 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert proc.returncode == 0 and "PRACTICE_UI_OK" in proc.stdout, proc.stderr
 
         # 完整 <script> JS 语法检查
-        s_js = _COURSE_HTML.index("<script>") + len("<script>")
-        e_js = _COURSE_HTML.rindex("</script>")
+        # 图表控件和课程主脚本分开加载，检查时仅拼接脚本正文。
+        scripts = _COURSE_HTML.split("<script>")[1:]
+        assert scripts and all("</script>" in script for script in scripts)
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
-            tf.write(_COURSE_HTML[s_js:e_js])
+            tf.write("\n".join(script.split("</script>", 1)[0] for script in scripts))
             js_tmp = tf.name
         try:
             chk_js = subprocess.run([node_bin, "--check", js_tmp], capture_output=True, text=True, encoding="utf-8", timeout=15)

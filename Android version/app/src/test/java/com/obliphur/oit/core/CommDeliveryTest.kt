@@ -16,6 +16,16 @@ import java.util.concurrent.TimeUnit
 
 /** 分隔符完整气泡、字数延时、插话改写和本机待发存档。 */
 class CommDeliveryTest {
+    @Test fun visualDataSurvivesReplyCleanup() {
+        val block = """```oit
+{"type":"bar","title":"“周报”","labels":["甲","乙"],"values":[1,2]}
+```"""
+        val message = "好。\n$block\n结束"
+        assertEquals(message to 3.0, CommText.cleanReply(message + "[waiting for reply]:[3]"))
+        assertEquals("好.\n$block\n结束", CommText.toHalfWidth(message))
+        assertEquals(listOf(message), ReplyParts.split(message))
+    }
+
     @Test fun imageUsesTheChatModelDirectly() {
         val root = Files.createTempDirectory("oit").toFile()
         val dir = File(root, "d").also { it.mkdirs() }

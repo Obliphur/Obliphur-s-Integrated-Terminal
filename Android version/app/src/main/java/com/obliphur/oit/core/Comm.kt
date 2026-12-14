@@ -2144,6 +2144,8 @@ object CommText {
     ): String {
         val low = userText.lowercase()
         val notes = ArrayList<String>()
+        if (listOf("图表", "画图", "绘图", "柱状图", "折线图", "表格", "关系图", "流程图", "函数图", "可视化", "测验", "3d", "chart", "plot", "diagram", "table", "quiz").any { it in low } &&
+            com.obliphur.oit.OitApp.isInitialized()) notes.add(visualGuide)
         if (hasSchedule && (nearSleep || sleepDelayActive || musicPlaying || burstActive || tension >= 50.0 || SLEEP_WORDS.any { it in low })) {
             notes.add("睡眠延后：演奏、激烈互动等重要活动若可能在睡眠开始时被突兀打断，可不等用户要求，由你自主决定是否延后本次睡眠，最多30分钟且每个睡眠段至多一次；活动结束后的回复中须明确说明这次已延后、不能再继续拖延睡眠并需要休息。次日起床只延后延迟量的四分之一。")
         }
@@ -2412,12 +2414,16 @@ object CommText {
             val (text, _) = stripIrony(ToolProtocol.text(reply))
             return text to ToolProtocol.args(reply).optDouble("wait_minutes", 0.0)
         }
-        val n = WAIT_RE.find(reply)?.groupValues?.let { it[1].ifEmpty { it[2] }.toDoubleOrNull() } ?: 0.0
+        val n = WAIT_RE.find(visualBlock.replace(reply, ""))?.groupValues?.let { it[1].ifEmpty { it[2] }.toDoubleOrNull() } ?: 0.0
+        val clean = outsideVisuals(reply, ::cleanPlain).trim()
+        return stripIrony(clean).first to (if (n > 0 && n <= WAIT_MAX_MIN) n else 0.0)
+    }
+
+    private fun cleanPlain(reply: String): String {
         var raw = BRACKET_RE.replace(WAIT_RE.replace(reply, ""), "")
         while (true) { val n2 = EMPTY_WRAP_RE.replace(raw, ""); if (n2 == raw) break; raw = n2 }       // 一层一层剥 (括号里的空代码 ...)
-        val cleaned = raw.replace(Regex("[ \\t]+\\n"), "\n").replace(Regex("\\n{3,}"), "\n\n").trim()
-        val (text, _) = stripIrony(cleaned)
-        return text to (if (n > 0 && n <= WAIT_MAX_MIN) n else 0.0)
+        val cleaned = raw.replace(Regex("[ \\t]+\\n"), "\n").replace(Regex("\\n{3,}"), "\n\n")
+        return cleaned
     }
 
     /** 全角符号 → 半角符号 (名字是 Claudia 的人设显示前自动转, 1.0.408). */
@@ -2431,7 +2437,9 @@ object CommText {
     )
 
     /** 全角 ASCII (U+FF01-FF5E) 按码位换; 全角空格换半角; 中文标点按表换. */
-    fun toHalfWidth(text: String): String {
+    fun toHalfWidth(text: String): String = outsideVisuals(text, ::halfWidthPlain)
+
+    private fun halfWidthPlain(text: String): String {
         if (text.isEmpty()) return text
         val s = text.replace("……", "...").replace("——", "--")          // 成对的先换 (…… 是两个 …)
         val sb = StringBuilder(s.length)

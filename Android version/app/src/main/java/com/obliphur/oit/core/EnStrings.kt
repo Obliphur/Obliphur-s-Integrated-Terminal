@@ -3,6 +3,7 @@ package com.obliphur.oit.core
 /** 英文界面文字. 由 gen_en.py 从桌面版 i18n.py 和补充的译文生成; 键是中文原文. */
 object EnStrings {
     val MAP: Map<String, String> = hashMapOf(
+        "展开展示" to "Open visual",
         "优秀" to "Excellent",
         "合格" to "Pass",
         "未通过" to "Not passed",

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """沟通页面本地 WebView2 服务与纯本地单页前端（零外部依赖，支持离线运行）。"""
 
+from visual_widgets import HEAD
 import http.server
 import json
 import mimetypes
@@ -453,6 +454,10 @@ _COMM_HTML = r"""<!DOCTYPE html>
     box-shadow: 0 18px 50px rgba(0,0,0,0.6); cursor: default;
   }
 
+  .lightbox nav { position:absolute; bottom:12px; display:flex; gap:14px; align-items:center;
+    background:#122537ee; padding:6px 14px; border-radius:24px; color:white; cursor:default }
+  .lightbox nav[hidden] { display:none }
+  .lightbox nav button { background:transparent; color:white; border:0; font-size:24px; cursor:pointer }
   /* Toast */
   .toast-wrap {
     position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
@@ -525,7 +530,7 @@ _COMM_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<div class="lightbox" id="lightbox"><img id="lightboxImg" alt="" /></div>
+<div class="lightbox" id="lightbox"><img id="lightboxImg" alt="" /><nav hidden><button>‹</button><span></span><button>›</button></nav></div>
 <div class="toast-wrap" id="toastWrap"></div>
 
 <script>
@@ -556,7 +561,18 @@ function showToast(msg, warn = false) {
   }, 2400);
 }
 
-function openLightbox(url) {
+const galleryNav = document.querySelector('#lightbox nav');
+function openLightbox(url, images = [url]) {
+  galleryNav.hidden = images.length < 2;
+  let index = images.indexOf(url);
+  function move(delta) {
+    index = (index + delta + images.length) % images.length;
+    document.getElementById("lightboxImg").src = images[index];
+    galleryNav.querySelector("span").textContent = (index + 1) + " / " + images.length;
+  }
+  galleryNav.firstElementChild.onclick = () => move(-1);
+  galleryNav.lastElementChild.onclick = () => move(1);
+  if (!galleryNav.hidden) move(0);
   if (!url) return;
   document.getElementById("lightboxImg").src = url;
   document.getElementById("lightbox").classList.add("open");
@@ -565,7 +581,11 @@ document.getElementById("lightbox").addEventListener("click", (e) => {
   if (e.target.id === "lightbox") document.getElementById("lightbox").classList.remove("open");
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") document.getElementById("lightbox").classList.remove("open");
+  const box = document.getElementById("lightbox");
+  if (!box.classList.contains("open")) return;
+  if (e.key === "Escape") box.classList.remove("open");
+  if (!galleryNav.hidden && e.key === "ArrowLeft") galleryNav.firstElementChild.click();
+  if (!galleryNav.hidden && e.key === "ArrowRight") galleryNav.lastElementChild.click();
 });
 
 async function fetchState() {
@@ -659,13 +679,14 @@ function buildMsgRow(m, st) {
     img.className = "bubble-img" + (m.text === "[图片]" ? " only" : "");
     img.src = m.img_url;
     img.loading = "lazy";
-    img.addEventListener("click", () => openLightbox(m.img_url));
+    img.addEventListener("click", () => openLightbox(img.src, Array.from(document.querySelectorAll("#chatWrap .bubble-img"), item => item.src)));
     bubble.appendChild(img);
   }
   if (!m.img_url || m.text !== "[图片]") {
     const txt = document.createElement("div");
     txt.className = "bubble-text";
-    txt.textContent = m.text || "";
+    if (mine) txt.textContent = m.text || "";
+    else OitVisual.message(txt, m.text || "");
     bubble.appendChild(txt);
   }
 
@@ -944,4 +965,4 @@ es.addEventListener("scroll_to", (ev) => {
 </script>
 </body>
 </html>
-"""
+""".replace("</head>", HEAD + "</head>")

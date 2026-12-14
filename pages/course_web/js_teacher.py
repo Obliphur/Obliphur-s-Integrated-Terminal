@@ -76,7 +76,7 @@ function renderTeacherView(area, scopedCourse) {
         '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span>' +
         '<div class="spacer"></div>' +
         '<button class="btn" style="padding:2px 7px;font-size:11.5px" data-save-ex-mem="' + ex.id + '">+ 存为实时记忆</button></div>' +
-        '<div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>' +
+        '<div class="exchange-reply"></div>' +
       '</div>';
     });
     html += '</div>';
@@ -88,6 +88,10 @@ function renderTeacherView(area, scopedCourse) {
     (teacherBusy ? '教师思考中…' : '发送提问') + '</button></div></div></div>';
 
   area.innerHTML = html;
+  area.querySelectorAll('.exchange-box .exchange-reply').forEach((node,i) => {
+    OitVisual.message(node, displayList[i].reply || '', (parent,text) =>
+      parent.insertAdjacentHTML('beforeend', renderSimpleMd(text)));
+  });
 
   if ($('btnExitTeacherToCourse')) {
     $('btnExitTeacherToCourse').onclick = () => {

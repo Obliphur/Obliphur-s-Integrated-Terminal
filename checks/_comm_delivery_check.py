@@ -13,10 +13,16 @@ import ai_assist
 import comm
 from ai_assist.ai_tools import pack
 from comm.comm_delivery import ReplyParts, reply_parts
-from comm.comm_reply import clean_reply, strip_irony
+from comm.comm_reply import clean_reply, strip_irony, to_halfwidth
 
 
 def main():
+    visual = '```oit\n{"type":"bar","title":"“周报”","labels":["甲","乙"],"values":[1,2]}\n```'
+    message = "好。\n" + visual + "\n结束"
+    assert clean_reply(message + "[waiting for reply]:[3]") == (message, 3)
+    assert clean_reply(pack(message, "oit_reply", {}))[0] == message
+    assert to_halfwidth(message) == "好.\n" + visual + "\n结束"
+    assert reply_parts(message) == [message]
     assert strip_irony("IRONY 这是反话 irony") == ("这是反话", True)
     assert strip_irony("正文中间 irony 不处理") == ("正文中间 irony 不处理", False)
     assert clean_reply("irony 这是反话 irony") == ("这是反话", None)

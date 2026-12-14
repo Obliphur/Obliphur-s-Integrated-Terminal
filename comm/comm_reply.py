@@ -75,25 +75,40 @@ def net_minutes(reply: str):
         minutes = float(NET_DEFAULT_MIN)
     return min(float(NET_MAX_MIN), max(1.0, minutes))
 
+_VISUAL = re.compile(r"^```oit[ \t]*\r?\n.*?^```[ \t]*\r?$", re.M | re.S)
+
+
+def _outside_visuals(text, transform):
+    """保留图表 JSON 的数组、引号和标点。"""
+    out, start = [], 0
+    for block in _VISUAL.finditer(text):
+        out.extend((transform(text[start:block.start()]), block.group()))
+        start = block.end()
+    return "".join(out) + transform(text[start:])
+
+
 def clean_reply(reply: str) -> tuple:
     """对方的回复 → (聊天里显示的文字, 等用户回复的分钟数 or None). 去掉 [waiting for reply]:[N] 和所有别的 [...]; N 不是 0 < N <= 1440 就当没写."""
     if unpack(reply) is not None:
         text, _ = strip_irony(text_of(reply))
         return text, args_of(reply).get("wait_minutes")
     reply = str(reply or "")
-    m = _WAIT_RE.search(reply)
+    m = _WAIT_RE.search(_VISUAL.sub("", reply))
     minutes = None
     if m and (m.group(1) or m.group(2)):
         n = float(m.group(1) or m.group(2))
         minutes = n if 0 < n <= WAIT_MAX_MIN else None
-    text = _BRACKET_RE.sub("", _WAIT_RE.sub("", reply))
+    return strip_irony(_outside_visuals(reply, _clean_plain).strip())[0], minutes
+
+
+def _clean_plain(text):
+    text = _BRACKET_RE.sub("", _WAIT_RE.sub("", text))
     prev = None
     while prev != text:                                   # 一层一层剥 (括号里的空代码 ...)
         prev, text = text, _EMPTY_WRAP_RE.sub("", text)
     text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    text, _ = strip_irony(text)
-    return text, minutes
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text
 
 # ---- 全角符号 → 半角符号 (1.0.408): 名字是 Claudia 的人设, 显示给用户前自动转 ----
 HALFWIDTH_SYMBOLS = {
@@ -106,7 +121,10 @@ HALFWIDTH_SYMBOLS = {
 
 def to_halfwidth(text: str) -> str:
     """全角符号 → 半角符号: 全角 ASCII (U+FF01-FF5E) 按码位换, 全角空格换成半角空格, 中文标点按表换."""
-    s = str(text or "")
+    return _outside_visuals(str(text or ""), _halfwidth_plain)
+
+
+def _halfwidth_plain(s):
     if not s:
         return s
     s = s.replace("……", "...").replace("——", "--")          # 成对的先换 (…… 是两个 …)

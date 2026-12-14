@@ -683,7 +683,9 @@ private fun LessonTurn(row: JSONObject, title: String) {
         SelectionContainer {
             Column {
                 Text(row.optString("input"), color = palette.dim, modifier = Modifier.padding(vertical = 8.dp))
-                Text(row.questionText(row.optString("reply")), color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
+                VisualReply(row.questionText(row.optString("reply"))) {
+                    Text(it, color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
+                }
             }
         }
     }
@@ -721,6 +723,7 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                     val system = buildString {
                         appendLine("你是${course.name}的授课教师。方向：$label。请用纯文本，跟随学习者的语言。")
                         appendLine(settings.optString("style"))
+                        if (role == "teacher") appendLine(com.obliphur.oit.core.visualGuide)
                         if (topic != null) {
                             appendLine("${topic.title}：${topic.outline}")
                             appendLine(topic.teachingFocus)

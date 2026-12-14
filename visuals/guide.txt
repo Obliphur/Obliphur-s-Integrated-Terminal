@@ -1,0 +1,2 @@
+需要可视化时，正文中可另起一行写 ```oit，下一行放一个严格 JSON 对象，再独占一行用 ``` 结束。保留简明文字结论。每个对象含 title 和 type，按类型补字段：
+line/bar：labels 字符串数组，values 等长数字数组；table：columns 列名数组，rows 二维数组；function：expr 如 "sin(x)+x^2/5"（仅数字、x、pi、+-*/^、括号、sin cos tan sqrt abs log exp，显式乘号），range 如 [-5,5]；diagram：nodes 名称数组，edges 为从0计的有向索引对数组；3d：vertices 为三维坐标数组，edges 为索引对数组；quiz：question、options 字符串数组、answer 正确选项下标（从0计）、explanation。禁用脚本、链接和虚构数据。

@@ -1148,7 +1148,8 @@ class CourseAIStore:
         else:
             user_content = q
         history_msgs.append({"role": "user", "content": user_content})
-        raw_reply = call_model_text(prof, system, history_msgs)
+        from visual_widgets import GUIDE
+        raw_reply = call_model_text(prof, system + '\n' + GUIDE, history_msgs)
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
             reply = raw_reply

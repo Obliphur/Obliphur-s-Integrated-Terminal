@@ -196,6 +196,9 @@ def conditional_protocol_note(
     """按本轮实际状态与用户输入，临时附加仅在对应场景生效的规则说明（不写入长期记录或静态 system）。"""
     low = str(user_text or "").lower()
     notes = []
+    if any(word in low for word in ("图表", "画图", "绘图", "柱状图", "折线图", "表格", "关系图", "流程图", "函数图", "可视化", "测验", "3d", "chart", "plot", "diagram", "table", "quiz")):
+        from visual_widgets import GUIDE
+        notes.append(GUIDE)
 
     if has_schedule and (
         near_sleep or sleep_delay_active or music_playing or burst_active or tension >= 50

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from visual_widgets import HEAD
 from .js_app_shell import JS_APP_SHELL
 from .js_bootstrap import JS_BOOTSTRAP
 from .js_core import JS_CORE
@@ -21,7 +22,7 @@ def build_course_html() -> str:
     """按固定顺序拼装长期课程完整单页 HTML。"""
     return "".join(
         (
-            COURSE_HEAD_CSS,
+            COURSE_HEAD_CSS.replace("</head>", HEAD + "</head>"),
             COURSE_BODY_HTML,
             JS_CORE,
             JS_APP_SHELL,
