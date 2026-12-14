@@ -96,9 +96,65 @@ class CourseTest {
                     MusicMidi.Note(it.getDouble("beat") * beat, it.getDouble("dur") * beat, it.getInt("midi"), 80, 0)
                 }.sortedBy { it.on }
                 assertTrue(CoursePerformance.notation(piece).isNotEmpty())
+                val score = CourseScore(piece)
+                val follow = CourseScore.Follower(score)
+                score.groups.forEach { chord ->
+                    follow.press(0)
+                    chord.reversed().forEach { follow.press(it.pitch) }
+                    assertEquals(chord.first().beat, follow.beat, 0.0)
+                    assertTrue(chord.all { it.pitch in score.keys.first()..score.keys.last() })
+                }
                 val mark = CoursePerformance.evaluate(piece, notes)
                 assertEquals("$id ${piece.getString("title")} $mark", "excellent", mark.grade)
                 assertEquals("fail", CoursePerformance.evaluate(piece, notes.map { it.copy(pitch = 0) }).grade)
+            }
+        }
+    }
+
+    @Test
+    fun theoryResumeAndCoreGate() {
+        val dir = tmpDir()
+        try {
+            val course = CourseCatalog.course("music")!!
+            val topic = CourseCatalog.curriculum("music")!!.topics.first()
+            fun open() = CoursePractice(dir, course, "theory", topic, "lesson")
+            val practice = open()
+            val initial = practice.start(emptyList(), "课程标准")
+            val rows = initial.getJSONArray("questions").objects()
+            assertTrue(rows.size > 5)
+            var batch = open().load()!!
+            for ((i, row) in rows.withIndex()) {
+                val drill = row.getJSONObject("drill")
+                assertEquals(drill.getString("kind"), batch.getJSONArray("questions")
+                    .getJSONObject(i).getJSONObject("drill").getString("kind"))
+                val ok = !drill.optBoolean("is_core_staff")
+                batch = practice.answer(batch, "", TheoryItem(drill).mark(ok, 1000, 0))
+                if (i < rows.lastIndex) batch = practice.next(batch)
+            }
+            assertEquals("fail", batch.getString("result"))
+            assertTrue(batch.getJSONArray("gates").length() > 0)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theoryBankAndLocalGrading() {
+        val ids = CourseCatalog.curriculum("music")!!.topics.map { it.id } + (0..4).map { "$it.exam" }
+        ids.forEach { id ->
+            for (formal in if (id.endsWith("exam")) listOf(true) else listOf(false, true)) {
+                val items = CourseTheory.items(id, formal)
+                assertTrue(items.isNotEmpty())
+                items.forEach { raw ->
+                    val item = TheoryItem(raw)
+                    val choice = raw.getJSONObject("target").optString("answer")
+                    assertTrue(item.answer.isNotBlank())
+                    assertTrue(item.correct(item.pitches, item.sound.map { it.first * 60 / item.bpm }, choice))
+                    assertFalse(item.correct(listOf(1), emptyList(), "?"))
+                    assertEquals(item.kind == "staff_to_key", item.staff() != null)
+                    assertEquals("excellent", item.mark(true, 1000, 0).grade)
+                    assertEquals("fail", item.mark(false, 1000, 0).grade)
+                }
             }
         }
     }

@@ -48,6 +48,7 @@ private fun CoursePractice.askModel(store: CourseProgressStore, role: String, sy
 }
 
 private fun CoursePractice.generate(store: CourseProgressStore, count: Int, difficulty: String, label: String, note: String): JSONObject {
+    if (theory) return start(emptyList(), difficulty)
     if (performance) return start(CoursePerformance.exercises(unit).map { it.getString("title") }, difficulty)
     val topics = if (mode == "exam") CourseCatalog.curriculum(course.id)!!.topics.filter { it.stage == topic.stage }
         else listOf(topic)
@@ -131,6 +132,12 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
         }
         onExit(false)
     }
+    val midi = if (current != null && !complete && (practice.performance || row?.has("drill") == true)) {
+        LandscapePractice()
+        val device = remember(practice) { MusicMidiInput(OitApp.instance) }
+        DisposableEffect(device) { onDispose { device.close() } }
+        device
+    } else null
     BackHandler { leave() }
     LaunchedEffect(current?.optString("id"), index, ready, complete) { scroll.scrollTo(0) }
     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -144,6 +151,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                 OitCard(border = o.accent) {
                     Heading(tr("本轮成绩"))
                     CourseResult(current.getString("result"), current.getDouble("score"))
+                    current.optJSONArray("gates")?.strings()?.distinct()?.forEach { Dim(it, color = o.danger) }
                     current.getJSONArray("questions").objects().forEachIndexed { n, q ->
                         Dim("${n + 1}. " + q.questionText(q.getString("stem")), Modifier.padding(top = 10.dp))
                         if (q.optString("answer").isNotBlank()) Dim(q.optString("answer"))
@@ -160,13 +168,19 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
             if (practice.mode != "exam" || practice.canExam()) {
                 OitCard {
                     Text(practice.topic.title, color = o.text, fontWeight = FontWeight.Bold)
-                    if (!practice.formal && !practice.performance) {
+                    if (practice.theory && practice.mode != "exam") {
+                        CourseTheory.cards(practice.unit).forEach { card ->
+                            Heading(card.getString("title"))
+                            Text(card.getString("body"), color = o.text)
+                        }
+                    }
+                    if (!practice.formal && !practice.performance && !practice.theory) {
                         Heading(tr("题目数量"))
                         Segmented(listOf("1", "3", "5").map { it to it }, count.toString()) { if (!busy) count = it.toInt() }
                         Heading(tr("难度"))
                         Segmented(listOf("基础", "提高", "挑战").map { it to tr(it) }, difficulty) { if (!busy) difficulty = it }
                     }
-                    if (!practice.performance) QuestionPromptField(note, busy) { note = it }
+                    if (!practice.performance && !practice.theory) QuestionPromptField(note, busy) { note = it }
                     AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy, Modifier.fillMaxWidth()) {
                         runTask {
                             practice.generate(store, when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count },
@@ -191,9 +205,12 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
             }
             if (ready) {
                 AccentButton(tr("下一题"), !busy, Modifier.fillMaxWidth()) { runTask { practice.next(current) } }
-            } else if (practice.performance) {
-                MidiExercise(CoursePerformance.exercises(practice.unit)[index], busy, { error = it }) { mark ->
-                    runTask { practice.answer(current, "", mark) }
+            } else if (midi != null) {
+                key(current.getString("id"), index) {
+                    val piece = row.optJSONObject("drill") ?: CoursePerformance.exercises(practice.unit)[index]
+                    MidiExercise(midi, piece, busy, error, row.has("grade"), practice.formal, { leave() }) { mark ->
+                        runTask { practice.answer(current, "", mark) }
+                    }
                 }
             } else {
                 Dim(row.optString("hint"), color = o.accent)
@@ -224,62 +241,5 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
             input = ""
             error = ""
         } else error = tr("题目已更新，请重新进入")
-    }
-}
-
-@Composable
-private fun MidiExercise(piece: JSONObject, busy: Boolean, onError: (String) -> Unit, onMark: (CourseMark) -> Unit) {
-    val input = remember { MusicMidiInput(OitApp.instance) }
-    var ports by remember { mutableStateOf(input.ports()) }
-    var selected by remember { mutableIntStateOf(0) }
-    var recording by remember { mutableStateOf(false) }
-    var notes by remember { mutableIntStateOf(0) }
-    DisposableEffect(input) { onDispose { input.close() } }
-    LaunchedEffect(recording) {
-        while (recording) {
-            delay(150)
-            notes = input.noteCount
-            if (!input.recording) {
-                recording = false
-                onError(input.error)
-            }
-        }
-    }
-    OitCard {
-        Heading(piece.optString("time_sig") + " · " + piece.getInt("target_bpm") + " BPM")
-        Dim(piece.optString("tips"))
-        Heading(tr("拍位 · 手别 音名 × 时值"))
-        Text(CoursePerformance.notation(piece), color = LocalOit.current.text, lineHeight = 23.sp)
-    }
-    if (!recording) {
-        if (ports.isEmpty()) Dim(tr("未连接 MIDI 设备"))
-        else Segmented(ports.mapIndexed { n, port -> n.toString() to port.name }, selected.toString()) {
-            selected = it.toInt()
-        }
-        PlainButton(tr("刷新设备"), !busy) { ports = input.ports(); selected = 0 }
-        AccentButton(tr("开始录制"), !busy && selected in ports.indices, Modifier.fillMaxWidth()) {
-            try {
-                onError("")
-                input.start(ports[selected])
-                recording = input.recording
-                notes = 0
-                if (!recording) onError(input.error)
-            } catch (e: Exception) {
-                input.cancel()
-                onError(e.message ?: tr("操作失败"))
-            }
-        }
-    } else {
-        Dim(tr("已录制 {count} 个音符", "count" to notes))
-        AccentButton(tr("结束录制并评分"), notes > 0, Modifier.fillMaxWidth()) {
-            recording = false
-            try {
-                val played = MusicMidi.notes(MusicMidi.read(input.stop()))
-                onMark(CoursePerformance.evaluate(piece, played))
-            } catch (e: Exception) {
-                onError(e.message ?: tr("操作失败"))
-            }
-        }
-        PlainButton(tr("取消录制")) { input.cancel(); recording = false }
     }
 }

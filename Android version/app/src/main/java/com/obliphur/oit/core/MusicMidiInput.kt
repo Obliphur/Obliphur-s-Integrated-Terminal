@@ -26,19 +26,48 @@ class MusicMidiInput(private val ctx: Context) {
     private val events = ArrayList<Pair<Double, ByteArray>>()
     private val bluetoothPorts = LinkedHashMap<String, MidiDevice>()
     private val openingBluetooth = HashSet<String>()
+    private val deviceCallback = object : MidiManager.DeviceCallback() {
+        override fun onDeviceRemoved(info: MidiDeviceInfo) {
+            synchronized(this@MusicMidiInput) {
+                if (device?.info?.id == info.id) {
+                    error = "MIDI 连接已断开"
+                    cancel()
+                }
+                val address = bluetoothPorts.entries.firstOrNull { it.value.info.id == info.id }?.key
+                if (address != null) runCatching { bluetoothPorts.remove(address)?.close() }
+            }
+        }
+    }
+    init {
+        runCatching { manager?.registerDeviceCallback(deviceCallback, Handler(Looper.getMainLooper())) }
+    }
     @Volatile private var scanningBluetooth = false
     @Volatile private var closed = false
     @Volatile var recording = false; private set
     @Volatile var error = ""; private set
     @Volatile var noteCount = 0; private set
-    fun ports(): List<Port> = manager?.devices.orEmpty().flatMap { info ->
-        info.ports.filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }.map { p ->
-            Port(info, p.portNumber, (info.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI") + " · " + p.name.ifEmpty { (p.portNumber + 1).toString() })
+    @Volatile var connected = false; private set
+    private val held = mutableSetOf<Int>()
+    @Synchronized fun keys() = held.toSet()
+    @Synchronized fun attacksSince(index: Int) = attacks.drop(index)
+    @Synchronized fun onsetTimes() = events.filter { (_, e) ->
+        e[0].toInt() and 240 == 144 && e[2] != 0.toByte()
+    }.map { it.first }
+    private val attacks = mutableListOf<Int>()
+    fun ports(): List<Port> {
+        val paired = synchronized(this) {
+            bluetoothPorts.flatMap { (address, opened) ->
+                val info = opened.info
+                val name = info.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: address
+                (0 until info.outputPortCount).map { number -> Port(info, number, "$name · ${number + 1}", opened) }
+            }
         }
-    } + synchronized(this) {
-        bluetoothPorts.flatMap { (name, opened) -> (0 until opened.info.outputPortCount).map { number ->
-            Port(opened.info, number, "$name · ${number + 1}", opened)
-        } }
+        val system = runCatching { manager?.devices }.getOrNull().orEmpty().flatMap { info ->
+            info.ports.filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }.map { p ->
+                Port(info, p.portNumber, (info.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI") + " · " + p.name.orEmpty().ifEmpty { (p.portNumber + 1).toString() })
+            }
+        }
+        return (paired + system).distinctBy { it.device.id to it.number }
     }
     @Suppress("MissingPermission")
     fun scanBluetooth(): Boolean {
@@ -48,17 +77,13 @@ class MusicMidiInput(private val ctx: Context) {
              androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)) return false
         val adapter = bluetooth.adapter ?: return false
         if (!adapter.isEnabled) return false
-        if (adapter.isDiscovering) adapter.cancelDiscovery()
+        error = ""
         closed = false
         // BLE MIDI 外设通常在广播中声明服务 UUID，不一定带 Service Data。
         val filter = android.bluetooth.le.ScanFilter.Builder().setServiceUuid(
             android.os.ParcelUuid.fromString("03b80e5a-ede8-4b33-a751-6ce34ec4c700")).build()
         stopBluetoothScan()
-        synchronized(this) {
-            bluetoothPorts.values.forEach { runCatching { it.close() } }
-            bluetoothPorts.clear()
-            openingBluetooth.clear()
-        }
+
         return runCatching {
             val scanner = adapter.bluetoothLeScanner ?: return false
             scanner.startScan(listOf(filter),
@@ -84,28 +109,48 @@ class MusicMidiInput(private val ctx: Context) {
             synchronized(this@MusicMidiInput) {
                 if (remote.address in bluetoothPorts || !openingBluetooth.add(remote.address)) return
             }
-            manager.openBluetoothDevice(remote, { opened ->
-                synchronized(this@MusicMidiInput) {
-                    openingBluetooth.remove(remote.address)
-                    if (opened == null) error = "无法连接蓝牙 MIDI 设备"
-                    else if (closed || !scanningBluetooth) runCatching { opened.close() }
-                    else if (remote.address in bluetoothPorts) runCatching { opened.close() }
-                    else bluetoothPorts[remote.address] = opened
-                }
-            }, Handler(Looper.getMainLooper()))
+            try {
+                manager.openBluetoothDevice(remote, { opened ->
+                    synchronized(this@MusicMidiInput) {
+                        openingBluetooth.remove(remote.address)
+                        if (opened == null) error = "无法连接蓝牙 MIDI 设备"
+                        else if (closed || !scanningBluetooth) runCatching { opened.close() }
+                        else if (remote.address in bluetoothPorts) runCatching { opened.close() }
+                        else bluetoothPorts[remote.address] = opened
+                    }
+                }, Handler(Looper.getMainLooper()))
+            } catch (_: Exception) {
+                synchronized(this@MusicMidiInput) { openingBluetooth.remove(remote.address) }
+                error = "无法连接蓝牙 MIDI 设备"
+            }
         }
         override fun onScanFailed(errorCode: Int) { scanningBluetooth = false; error = "蓝牙 MIDI 扫描失败 ($errorCode)" }
     }
+    // 倒计时结束时保留端口，清空试音事件，以第一下按键为零点。
+    @Synchronized fun resetTake() {
+        noteCount = 0; started = 0; last = 0
+        attacks.clear(); held.clear(); events.clear()
+    }
+    @Synchronized fun startVirtual() {
+        cancel()
+        resetTake()
+        status = 0; sysex = false; pending.clear(); error = ""
+        recording = true; connected = true
+    }
+    @Synchronized fun key(pitch: Int, down: Boolean) {
+        if (recording && device == null && connected && pitch in 0..127)
+            feed(byteArrayOf(0x90.toByte(), pitch.toByte(), if (down) 90 else 0), 0, 3, System.nanoTime())
+    }
     @Synchronized fun start(selected: Port) {
         stopBluetoothScan()
-        cancel(); error = ""; noteCount = 0; started = 0; last = 0; status = 0; sysex = false; pending.clear(); events.clear()
+        cancel(); error = ""; resetTake(); status = 0; sysex = false; pending.clear()
         recording = true; val ticket = generation
         if (selected.openedBluetooth != null) {
             try {
                 device = selected.openedBluetooth
                 port = checkNotNull(device!!.openOutputPort(selected.number))
-                port!!.connect(receiver(ticket))
-            } catch (e: Exception) { error = e.message.orEmpty(); cancel() }
+                port!!.connect(receiver(ticket)); connected = true
+            } catch (e: Exception) { error = e.message ?: "无法打开 MIDI 输入端口"; cancel() }
             return
         }
         manager?.openDevice(selected.device, { opened ->
@@ -114,8 +159,8 @@ class MusicMidiInput(private val ctx: Context) {
                 try {
                     device = checkNotNull(opened) { "无法打开 MIDI 设备" }
                     port = checkNotNull(opened.openOutputPort(selected.number)) { "无法打开 MIDI 输入端口" }
-                    port!!.connect(receiver(ticket))
-                } catch (e: Exception) { error = e.message.orEmpty(); cancel() }
+                    port!!.connect(receiver(ticket)); connected = true
+                } catch (e: Exception) { error = e.message ?: "无法打开 MIDI 输入端口"; cancel() }
             }
         }, Handler(Looper.getMainLooper())) ?: run { recording = false; error = "此设备不支持 MIDI 输入" }
     }
@@ -147,7 +192,13 @@ class MusicMidiInput(private val ctx: Context) {
                 last = max(last, clock)
                 if (events.size >= Cfg.MUSIC_MIDI_INPUT_MAX_EVENTS) { error = "MIDI 录制超过事件上限"; cancel(); return }
                 events.add(max(0.0, (clock - started) / 1e9) to event)
-                if (status and 240 == 144 && event[2] != 0.toByte()) noteCount++
+                val pitch = event[1].toInt()
+                when (status and 240) {
+                    144 -> if (event[2] != 0.toByte()) {
+                        held.add(pitch); attacks.add(pitch); noteCount++
+                    } else held.remove(pitch)
+                    128 -> held.remove(pitch)
+                }
             }
         }
     }
@@ -170,7 +221,7 @@ class MusicMidiInput(private val ctx: Context) {
         return MusicMidi.recording(events.sortedBy { it.first }, end)
     }
     @Synchronized fun cancel() {
-        recording = false; generation++
+        recording = false; connected = false; held.clear(); generation++
         runCatching { port?.close() }; port = null
         val active = device
         if (active != null && bluetoothPorts.values.none { it === active }) runCatching { active.close() }
@@ -179,6 +230,7 @@ class MusicMidiInput(private val ctx: Context) {
 
     @Synchronized fun close() {
         closed = true
+        runCatching { manager?.unregisterDeviceCallback(deviceCallback) }
         stopBluetoothScan()
         cancel()
         bluetoothPorts.values.forEach { runCatching { it.close() } }
