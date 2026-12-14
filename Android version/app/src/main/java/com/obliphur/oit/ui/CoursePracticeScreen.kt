@@ -33,11 +33,18 @@ internal fun CourseResult(grade: String, score: Double) {
         "pass" -> tr("合格")
         else -> tr("未通过")
     }
-    Text("$score / 100  ·  $label", fontWeight = FontWeight.Bold, fontSize = 19.sp,
-        color = if (grade == "fail") o.danger else o.accent)
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("$score / 100", fontWeight = FontWeight.Bold, fontSize = 19.sp, color = o.text)
+        Spacer(Modifier.width(10.dp))
+        androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+            color = if (grade == "fail") o.dangerBg else androidx.compose.ui.graphics.Color(0xffdcebdd)) {
+            Text(label, Modifier.padding(horizontal = 10.dp, vertical = 3.dp), fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp, color = if (grade == "fail") o.danger else o.success)
+        }
+    }
 }
 
-private fun CoursePractice.askModel(store: CourseProgressStore, role: String, system: String, input: String): String {
+internal fun CoursePractice.askModel(store: CourseProgressStore, role: String, system: String, input: String): String {
     val config = OitApp.instance.core.comm.aiConfig()
     val id = store.teacherSettings().optString(role)
     val profile = if (config.configs().any { it.id == id }) config.profile(id) else config.profile()
@@ -52,10 +59,12 @@ private fun CoursePractice.generate(store: CourseProgressStore, count: Int, diff
     if (performance) return start(CoursePerformance.exercises(unit).map { it.getString("title") }, difficulty)
     val topics = if (mode == "exam") CourseCatalog.curriculum(course.id)!!.topics.filter { it.stage == topic.stage }
         else listOf(topic)
-    val scope = topics.joinToString("\n") { "${it.title}：${it.outline} ${it.teachingFocus}" }
+    val scope = topics.joinToString("\n") { "${it.title}：${it.outline} ${it.teachingFocus} " +
+        it.mustMemorize.joinToString("；").take(2000) }
     val recent = store.recentQuestionStems(course.id, unit)
     val raw = askModel(store, "generate", """
         你是${course.name}的$label 出题教师。本次类型 $mode。只生成 $count 道互不重复、独立可答的题目，难度 $difficulty。
+        难度和创新度数值按百分制理解，基础模式优先检查必背清单和基本概念。
         必须提供全部阅读材料和必要条件，适合纯文本作答，不依赖图片、音频或外部链接。不得给出答案或解析。
         考试要覆盖指定范围，按顺序每单元一道。返回严格 JSON 对象 {"questions":["完整题干"]}。
         考查范围：$scope
@@ -96,8 +105,13 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     val ready = row?.optBoolean("ready") == true
     val complete = current?.has("result") == true
     var input by rememberSaveable(current?.optString("id"), index) { mutableStateOf(row?.optString("draft").orEmpty()) }
+    val targets = remember(practice) { if (practice.track == "study") CourseTargets(practice.course.id, practice.unit) else null }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
     var note by rememberSaveable(practice.unit, practice.mode) { mutableStateOf("") }
+    var custom by rememberSaveable(practice.unit, practice.track) { mutableStateOf(false) }
+    val builtIn = practice.language && (!custom || practice.formal)
+    var excerpt by rememberSaveable(practice.unit) { mutableStateOf("") }
+    var genre by rememberSaveable(practice.unit) { mutableStateOf("free") }
     var count by rememberSaveable { mutableIntStateOf(3) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -110,6 +124,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
         scope.launch {
             try {
                 batch = withContext(Dispatchers.IO) { block() }
+                if (batch?.optBoolean("archive_error") == true) error = tr("错题保存失败")
                 if (current == null || complete) note = ""
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -156,6 +171,16 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                         Dim("${n + 1}. " + q.questionText(q.getString("stem")), Modifier.padding(top = 10.dp))
                         if (q.optString("answer").isNotBlank()) Dim(q.optString("answer"))
                         Text(q.optString("feedback"), color = o.text)
+                        q.optJSONObject("writing")?.let { task ->
+                            var show by remember(current.optString("id")) { mutableStateOf(false) }
+                            PlainButton(tr(if (show) "收起范文" else "查看范文")) { show = !show }
+                            if (show) {
+                                Heading(tr("自然表达"))
+                                SelectionContainer { Text(task.optString("natural_exemplar"), color = o.text) }
+                                Heading(tr("进阶表达"))
+                                SelectionContainer { Text(task.optString("advanced_exemplar"), color = o.text) }
+                            }
+                        }
                         Dim(q.optJSONArray("gates")?.strings().orEmpty().joinToString(" · "), color = o.danger)
                     }
                 }
@@ -174,23 +199,42 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                             Text(card.getString("body"), color = o.text)
                         }
                     }
-                    if (!practice.formal && !practice.performance && !practice.theory) {
+                    if (practice.language && !practice.formal) {
+                        Segmented(listOf("book" to tr("课程题库"), "custom" to tr("自定义出题")),
+                            if (custom) "custom" else "book") { if (!busy) custom = it == "custom" }
+                    }
+                    if (builtIn && practice.track == "reading") {
+                        val genres = CourseLanguage.genres()
+                        Segmented(genres.map { it.getString("id") to it.getString("label") }, genre) {
+                            if (!busy) genre = it
+                        }
+                        Dim(genres.first { it.getString("id") == genre }.getString("focus_hint"))
+                        OutlinedTextField(excerpt, { excerpt = it.take(16000) }, Modifier.fillMaxWidth(),
+                            enabled = !busy, label = { Text(tr("原文节选（至少 50 字）")) }, minLines = 5, maxLines = 12)
+                    }
+                    if (!builtIn && !practice.formal && !practice.performance && !practice.theory) {
                         Heading(tr("题目数量"))
                         Segmented(listOf("1", "3", "5").map { it to it }, count.toString()) { if (!busy) count = it.toInt() }
-                        Heading(tr("难度"))
-                        Segmented(listOf("基础", "提高", "挑战").map { it to tr(it) }, difficulty) { if (!busy) difficulty = it }
+                        if (targets != null) TargetControls(targets, !busy)
+                        else {
+                            Heading(tr("难度"))
+                            Segmented(listOf("基础", "提高", "挑战").map { it to tr(it) }, difficulty) { if (!busy) difficulty = it }
+                        }
                     }
-                    if (!practice.performance && !practice.theory) QuestionPromptField(note, busy) { note = it }
-                    AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy, Modifier.fillMaxWidth()) {
+                    if (!builtIn && !practice.performance && !practice.theory) QuestionPromptField(note, busy) { note = it }
+                    AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy &&
+                        (!builtIn || practice.track != "reading" || CourseLanguage.length(excerpt) >= 50), Modifier.fillMaxWidth()) {
                         runTask {
-                            practice.generate(store, when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count },
-                                if (practice.formal) "课程标准" else difficulty, label, note.trim())
+                            if (builtIn) practice.startLanguage(genre, excerpt.trim())
+                            else practice.generate(store, when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count },
+                                if (practice.formal) "课程标准" else targets?.label ?: difficulty, label, note.trim())
                         }
                     }
                 }
             }
         } else if (row != null) {
             val stem = row.questionText(row.getString("stem"))
+            if (questions.length() > 1) CourseSteps(questions.length(), index)
             OitCard(border = o.accent) {
                 Dim("${index + 1} / ${questions.length()}   ·   " + tr(current.getString("difficulty")), color = o.accent)
                 SelectionContainer { Text(stem, color = o.text, fontSize = 18.sp, lineHeight = 27.sp) }
@@ -205,6 +249,17 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
             }
             if (ready) {
                 AccentButton(tr("下一题"), !busy, Modifier.fillMaxWidth()) { runTask { practice.next(current) } }
+            } else if (row.has("english")) {
+                key(current.getString("id"), index) {
+                    val item = row.getJSONObject("english")
+                    EnglishDrill(item, input, !busy, practice.formal, { input = it }) { answer ->
+                        runTask { practice.answer(current, answer, CourseLanguage.check(item, answer)) }
+                    }
+                }
+            } else if (row.has("reading") || row.has("writing")) {
+                LanguageAssignment(row, input, !busy, { input = it }) { answer ->
+                    runTask { practice.answer(current, answer, practice.reviewLanguage(store, row, answer)) }
+                }
             } else if (midi != null) {
                 key(current.getString("id"), index) {
                     val piece = row.optJSONObject("drill") ?: CoursePerformance.exercises(practice.unit)[index]

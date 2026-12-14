@@ -624,7 +624,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                             }
                         }
                         val scroll = rememberScrollState()
-                        val scrollable = page != "log" && page != "stats" && page != "contract" && page != "comm"
+                        val scrollable = page != "course" && page != "log" && page != "stats" && page != "contract" && page != "comm"
                         val showDock = shareUi.first && shareUi.second.isNotEmpty()
                         val shareAi = showDock && shareUi.second in Comm.SHARE_DATA_PAGES && core.comm.shareHasAi()
                         Box(Modifier.weight(1f).fillMaxWidth()) {

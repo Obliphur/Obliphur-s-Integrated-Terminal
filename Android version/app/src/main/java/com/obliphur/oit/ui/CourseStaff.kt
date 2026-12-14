@@ -13,9 +13,9 @@ import androidx.compose.ui.semantics.semantics
 import com.obliphur.oit.core.CourseScore
 import kotlin.math.roundToInt
 
-private val ink = 0xff192535.toInt()
-private val teal = 0xff007865.toInt()
-private val paper = 0xfffffcf3.toInt()
+private val ink = 0xff111827.toInt()
+private val teal = 0xff365344.toInt()
+private val paper = 0xfffffef9.toInt()
 
 // 自绘谱号，避免依赖手机是否安装了音乐字体。
 private fun Canvas.clef(bass: Boolean, top: Float, p: Paint) {
@@ -58,7 +58,7 @@ internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double
         val barWidth = (width - 56) / bars
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
         c.save()
-        c.drawColor(paper)
+        c.drawColor(0xffffffff.toInt())
         c.translate(0f, (size.height - scale * height) / 2)
         c.scale(scale, scale)
         val steps = intArrayOf(0,0,1,1,2,3,3,4,4,5,5,6)
@@ -174,9 +174,9 @@ internal fun CourseKeyboard(whites: List<Int>, held: Set<Int>, key: (Int, Boolea
         val c = drawContext.canvas.nativeCanvas
         val w = size.width / whites.size
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = minOf(w*.5f, size.height*.24f) }
-        c.drawColor(ink)
+        c.drawColor(0xff94a398.toInt())
         whites.forEachIndexed { i, pitch ->
-            p.color = if (pitch in held) teal else paper
+            p.color = if (pitch in held) 0xffb6ccae.toInt() else paper
             c.drawRect(i*w+1, 0f, (i+1)*w-1, size.height, p)
             if (pitch % 12 == 0) {
                 p.color = ink
@@ -185,7 +185,7 @@ internal fun CourseKeyboard(whites: List<Int>, held: Set<Int>, key: (Int, Boolea
         }
         whites.forEachIndexed { i, pitch ->
             if (i > 0 && pitch - whites[i-1] == 2) {
-                p.color = if (pitch-1 in held) teal else ink
+                p.color = if (pitch-1 in held) 0xff829384.toInt() else 0xff243d33.toInt()
                 c.drawRect((i-.3f)*w, 0f, (i+.3f)*w, size.height*.61f, p)
             }
         }

@@ -28,6 +28,11 @@ class CourseTest {
             assertTrue(store.recentQuestionStems(course.id, topic.id).first().contains("侧重推理"))
             assertEquals("第二题", store.recentQuestionStems(course.id, topic.id, false).first())
             val failed = practice.answer(first, "错误", CourseMark(91.0, "门槛未过", listOf("缺少推导")))
+            val missed = store.mistakes(course.id).single()
+            assertTrue(missed.getString("stem").contains("侧重推理"))
+            assertTrue(store.setReviewed(course.id, missed.getString("id"), true))
+            assertTrue(store.mistakes(course.id).single().getBoolean("reviewed"))
+            assertTrue(store.recentQuestionStems(course.id, topic.id).none { it.contains("缺少推导") })
             assertTrue(runCatching { practice.next(failed) }.isFailure)
             assertTrue(runCatching { practice.answer(first, "迟到", CourseMark(92.0, "正确")) }.isFailure)
             val passed = open().answer(open().load()!!, "修正", CourseMark(75.0, "正确"))
@@ -109,6 +114,58 @@ class CourseTest {
                 assertEquals("fail", CoursePerformance.evaluate(piece, notes.map { it.copy(pitch = 0) }).grade)
             }
         }
+    }
+
+    @Test
+    fun desktopLanguageUnitsAndExams() {
+        val dir = tmpDir()
+        try {
+            for (id in listOf("english", "literature")) {
+                val course = CourseCatalog.course(id)!!
+                for (topic in CourseCatalog.curriculum(id)!!.topics) for (track in course.tracks) {
+                    for (mode in if (topic.id.endsWith(".4")) listOf("lesson", "exam") else listOf("lesson")) {
+                        val p = CoursePractice(dir, course, track, topic, mode)
+                        val batch = p.startLanguage("free", "这是一段节选。".repeat(10))
+                        val items = batch.getJSONArray("questions").objects()
+                        assertEquals(batch.getString("id"), p.load()!!.getString("id"))
+                        when (track) {
+                            "drill" -> {
+                                assertEquals(if (mode == "lesson") 6 else 8, items.size)
+                                items.forEach {
+                                    val q = it.getJSONObject("english")
+                                    val answer = if (q.has("sentence")) q.getString("sentence")
+                                        else q.getJSONArray("options").getString(q.getInt("answer"))
+                                    assertEquals(100.0, CourseLanguage.check(q, answer).score, 0.01)
+                                    it.put("score", if (q.has("options")) 100 else 0).put("answer", answer)
+                                }
+                                assertEquals(65.0, CourseLanguage.total(items, mutableListOf()), 0.01)
+                            }
+                            "writing" -> {
+                                val task = items.single().getJSONObject("writing")
+                                assertTrue(task.getInt("min_words") > 0)
+                                assertTrue(CourseLanguage.copied(task.getString("natural_exemplar"), task))
+                            }
+                            "reading" -> CourseLanguage.genres().forEach {
+                                val row = CourseLanguage.readingRow(p.unit, it.getString("id"), "原文".repeat(30))
+                                assertTrue(row.getJSONObject("reading").getJSONArray("prompts").length() >= 2)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun dictationDiffAndExcerptAnchors() {
+        val q = JSONObject().put("sentence", "I’m sure you don't need it.")
+        assertEquals(100.0, CourseLanguage.check(q, "I am sure you do not need it").score, 0.01)
+        val wrong = CourseLanguage.check(q, "I am sure you do not see it")
+        assertTrue(wrong.score < 100 && wrong.feedback.contains("see → need"))
+        assertEquals(0.0, CourseLanguage.check(q, "").score, 0.01)
+        assertTrue(CourseLanguage.anchor("春天来了，白雪消融。", "春天……消融"))
+        assertFalse(CourseLanguage.anchor("春天来了，白雪消融。", "消融……春天"))
+        assertFalse(CourseLanguage.anchor("春天来了，白雪消融。", "……"))
     }
 
     @Test
