@@ -16,10 +16,12 @@ from typing import Any
 from i18n import tr
 
 from .course_ai import call_model_text
+from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
+    parse_eval_verdict,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -474,6 +476,7 @@ class OEPMathStore(CourseSubjectStore):
             raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
         if not (obj and str(obj.get("stem") or "").strip() and answer):
             raise RuntimeError("模型返回内容无法解析为合法题目 JSON，请重试。")
+        diagram_svg = render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or ""))
         ex = {
             "id": f"ex_{uuid.uuid4().hex[:10]}",
             "module_id": mid,
@@ -484,6 +487,7 @@ class OEPMathStore(CourseSubjectStore):
             "source": "ai",
             **qmeta,
             "stem": str(obj["stem"]).strip(),
+            "diagram_svg": diagram_svg,
             "expected_answer": answer,
             "solution": str(obj.get("solution") or "").strip(),
             "created_at": _now_iso(),
@@ -550,18 +554,24 @@ class OEPMathStore(CourseSubjectStore):
             raise ValueError("请输入答案。")
         is_ok = _norm_math_answer(ans_clean) == _norm_math_answer(ex.get("expected_answer", ""))
         feedback = ""
-        if process.strip() and evaluator_profile:
-            subj_label = "高考物理" if mid.startswith("P") else "高考数学"
+        if (process.strip() or not is_ok or ex.get("question_type") == "open_ended") and evaluator_profile:
             try:
                 if mid.startswith("P"):
-                    sys_p = "你是高考物理过程评估教师。请结合学生作答过程，简明指出信息提取、特征识别、Trigger、方法选择与运算推导中的亮点或卡点（200字以内）。"
+                    sys_p = (
+                        "你是高考物理过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，等价数值/表达亦判 PASS），"
+                        "再结合学生作答过程，简明指出信息提取、特征识别、Trigger、方法选择与运算推导中的亮点或卡点（200字以内）。"
+                    )
                 else:
                     sys_p = (
-                        "你是新高考数学过程评估教师。请结合学生作答过程，按“信息提取 → 特征识别与 Trigger → 方法选择（是否多想少算）→ "
+                        "你是新高考数学过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，数学等价表达如 0.5 与 1/2、区间与不等式等价均判 PASS），"
+                        "再按“信息提取 → 特征识别与 Trigger → 方法选择（是否多想少算）→ "
                         "策略落实与运算推导 → 定义域/边界/分类讨论严谨性”简明点评亮点与卡点（220字以内），明确区分学生原文证据与你的推断。"
                     )
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
-                feedback = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                verdict, feedback = parse_eval_verdict(raw_fb)
+                if verdict is not None:
+                    is_ok = verdict
             except Exception:
                 feedback = ""
 

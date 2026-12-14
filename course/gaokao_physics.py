@@ -21,6 +21,7 @@ from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
+    parse_eval_verdict,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -430,12 +431,21 @@ def _generate_verified_physics_exercise(module_id: str, difficulty: int, novelty
     }
 
 
+_PHYS_UNIT_RE = re.compile(
+    r"(?:kg[·\*\.]m/s|m/s(?:²|\^?2)|km/h|rad/s|m/s|kW[·\*\.]h|N[·\*\.]s|N[·\*\.]m|"
+    r"MHz|kHz|Hz|MeV|keV|eV|MPa|kPa|Pa|Wb|mol|kJ|kW|kV|mA|μA|uA|mV|cm|mm|km|nm|μm|um|kg|°|"
+    r"[NnJjWwVvAaΩsTKmgC])$"
+)
+
+
 def _norm_phys_answer(s: str) -> str:
-    """规范化物理答案：仅去除数值后的常见单位后缀与标点空格，不误删选择题选项或公式字母。"""
+    """规范化物理答案：按最长优先去除数值后的常见物理单位与标点空格，不误伤选择题字母。"""
     t = re.sub(r"\s+", "", str(s or "")).replace("，", ",").replace("；", ";").rstrip("。")
-    # 仅当以数字开头时，剥离末尾常见单位（如 10m/s, 5N, 20J, 3A, 4V, 2Ω, 6W）
-    if re.match(r"^[+-]?\d+(?:\.\d+)?", t):
-        t = re.sub(r"(?:m/s\^?2|m/s|km/h|rad/s|[NnJjWwVvAaΩs]|kg|m)$", "", t)
+    # 仅当以数字开头时，按最长单位优先剥离末尾常见单位（如 10m/s², 5cm, 50Hz, 20J）
+    if re.match(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", t):
+        t = _PHYS_UNIT_RE.sub("", t)
+    elif re.match(r"^[A-Ga-g]+[\.\)]?$", t):
+        t = t.rstrip(".)")
     return t.lower()
 
 
@@ -717,11 +727,17 @@ class GaokaoPhysicsStore(CourseSubjectStore):
             raise ValueError("请输入答案。")
         is_ok = _norm_phys_answer(ans_clean) == _norm_phys_answer(ex.get("expected_answer", ""))
         feedback = ""
-        if process.strip() and evaluator_profile:
+        if (process.strip() or not is_ok or ex.get("question_type") == "open_ended") and evaluator_profile:
             try:
-                sys_p = "你是高考物理过程评估教师。请结合学生解题过程，简明点评模型识别、受力/能量/动量规律选择、临界条件与易错点（200字以内）。"
+                sys_p = (
+                    "你是高考物理过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，数值/单位等价表达亦判 PASS），"
+                    "再结合学生解题过程，简明点评模型识别、受力/能量/动量规律选择、临界条件与易错点（200字以内）。"
+                )
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
-                feedback = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                verdict, feedback = parse_eval_verdict(raw_fb)
+                if verdict is not None:
+                    is_ok = verdict
             except Exception:
                 feedback = ""
 

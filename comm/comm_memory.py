@@ -90,7 +90,7 @@ DREAM_PROMPT = (
     '"life_plan": [{"slot": "morning|afternoon|evening", "activity": "角色明天该时段的生活线安排（不超过 60 字，最多 3 条）"}], '
     '"study_warmup": "结合今日学习/课程/练琴记录提炼的明日 1-2 个复习薄弱点（无依据则空字符串，不超过 120 字）", '
     '"focus_guard": "结合今日专注/作息情况提炼的一句明日防分心/作息注意点（无依据则空字符串，不超过 100 字）", '
-    '"teacher_notes": [{"course": "music|literature|english|math|physics|chemistry|biology|chinese 或空字符串表示通用", "message": "顺手发给家族家教的一两句简短嘱托（符合人设口吻，不超过80字）", "visibility": "shareable|confidential"}], '
+    '"teacher_notes": [{"course": "music|literature|english|oep|physics|chemistry|biology|chinese|gaokao_english 或空字符串表示通用", "message": "顺手发给家族家教的一两句简短嘱托（符合人设口吻，不超过80字）", "visibility": "shareable|confidential"}], '
     '"tomorrow_hook": "明天主动开口时可自然接续的一条待续话题或小目标（可选，无则空字符串，不超过60字）", '
     '"desk_item": {"title": "顺手留在对方书桌上的小物件/便签标题（可选，平淡之日留空 null）", "content": "物件说明或便签正文（不超过120字）", "kind": "note|letter|item"}, '
     '"observation": "对用户近期状态、作息或心境的一句话冷静观察（可选，无则空字符串，不超过60字）", '

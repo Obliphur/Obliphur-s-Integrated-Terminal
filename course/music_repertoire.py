@@ -111,6 +111,16 @@ def _parse_staff_measures(staff_elem: ET.Element, hand: str, start_measure: int,
             except Exception:
                 pass
         measure_beats = float(sig_n) * (4.0 / max(1, sig_d))
+        actual_measure_beats = measure_beats
+        len_attr = meas.attrib.get("len")
+        if len_attr and "/" in len_attr:
+            try:
+                ln_s, ld_s = len_attr.split("/", 1)
+                ln_v, ld_v = float(ln_s), float(ld_s)
+                if ln_v > 0 and ld_v > 0:
+                    actual_measure_beats = ln_v * (4.0 / ld_v)
+            except Exception:
+                actual_measure_beats = measure_beats
         if m_idx == start_measure and first_sig is None:
             first_sig = f"{sig_n}/{sig_d}"
 
@@ -139,26 +149,30 @@ def _parse_staff_measures(staff_elem: ET.Element, hand: str, start_measure: int,
                 elif tag == "endTuplet":
                     tuplet_ratio = 1.0
                 elif tag == "Rest":
-                    cursor += _chord_dur_beats(child, measure_beats, tuplet_ratio)
+                    cursor += _chord_dur_beats(child, actual_measure_beats, tuplet_ratio)
                 elif tag == "Chord":
                     if child.find("acciaccatura") is not None or child.find("appoggiatura") is not None:
                         continue
-                    dur = _chord_dur_beats(child, measure_beats, tuplet_ratio)
+                    dur = _chord_dur_beats(child, actual_measure_beats, tuplet_ratio)
                     for note_el in child.findall("Note"):
-                        # 跳过连音线延续音符
-                        is_tied_cont = False
-                        for sp in note_el.findall("Spanner"):
-                            if sp.attrib.get("type") == "Tie" and sp.find("prev") is not None:
-                                is_tied_cont = True
-                                break
-                        if is_tied_cont:
-                            continue
                         p_txt = note_el.findtext("pitch")
                         if p_txt is None:
                             continue
                         try:
                             midi = int(p_txt)
                         except ValueError:
+                            continue
+                        # 连音线延续音符：将延音时值累加到前一相连同音高音符，不生成重复击键
+                        is_tied_cont = False
+                        for sp in note_el.findall("Spanner"):
+                            if sp.attrib.get("type") == "Tie" and sp.find("prev") is not None:
+                                is_tied_cont = True
+                                break
+                        if is_tied_cont:
+                            for prev_n in reversed(notes):
+                                if prev_n["midi"] == midi and prev_n["hand"] == hand:
+                                    prev_n["dur"] = round(float(prev_n["dur"]) + dur, 4)
+                                    break
                             continue
                         notes.append({
                             "midi": midi,
@@ -168,7 +182,7 @@ def _parse_staff_measures(staff_elem: ET.Element, hand: str, start_measure: int,
                         })
                     cursor += dur
 
-        measure_beat_origin += measure_beats
+        measure_beat_origin += actual_measure_beats
 
     return notes, (first_sig or f"{sig_n}/{sig_d}"), total_measures
 

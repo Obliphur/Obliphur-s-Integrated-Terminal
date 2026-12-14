@@ -1510,6 +1510,90 @@ run().catch(e=>{console.error(e);process.exitCode=1});
             with open(os.path.join(pkg_dir, fn), encoding="utf-8") as fh:
                 assert len(fh.readlines()) < 1050, f"子模块过大: {fn}"
 
+    # 10g. P0 修复回归验证（英语 AI 签名、JSON 叠加修复、物理单位与主观题 verdict、SVG 白名单与系谱连线、音乐弱起/拍号/LCS/视奏、文学体裁、英语双轨晋级、CourseAIStore 单例与别名）
+    from course.course_ai import get_course_ai_store
+    from course.diagram_renderer import render_diagram as _rd_p0, sanitize_svg as _san_p0
+    from course.gaokao_physics import _norm_phys_answer as _npa_p0
+    from course.gaokao_rubric import extract_json_object as _ejo_p0, parse_eval_verdict as _pev_p0
+    from course.music_grader import _beats_per_measure as _bpm_p0
+
+    # 1) 英语写作 AI 批改与范文兼容 ai_assist.chat_messages(profile, system, messages, ...) -> str
+    def _mock_ai_assist_chat(prof, system, messages, **_kw):
+        assert isinstance(system, str) and isinstance(messages, list)
+        if "breakdown" in system:
+            return '{"breakdown":{"accuracy":22,"naturalness":22,"precision":22,"coherence":22},"chinglish_notes":[],"highlights":["ok"],"weaknesses":[],"feedback":"good"}'
+        return '{"natural":"Clear natural version.","advanced":"Polished advanced version.","key_upgrades":["u1"],"rewrite_tips":["t1"]}'
+
+    _eng_p0_payload = {
+        "unit": "0.1",
+        "stage": 0,
+        "scenario_zh": "日常邮件",
+        "prompt_en": "Write a short reply.",
+        "min_words": 20,
+        "required_points": ["confirm time"],
+        "draft": "Thank you for the invitation. I would be happy to join the meeting tomorrow afternoon at three and share my draft notes with everyone.",
+    }
+    _eng_p0_res = grade_english_writing_with_ai({"provider": "test"}, _eng_p0_payload, chat_fn=_mock_ai_assist_chat)
+    assert _eng_p0_res["evaluator"] == "ai" and _eng_p0_res["score"] >= 80
+    _eng_p0_ex, _eng_p0_src = generate_english_exemplar_with_ai({"provider": "test"}, _eng_p0_payload, _eng_p0_res, chat_fn=_mock_ai_assist_chat)
+    assert _eng_p0_src == "ai" and _eng_p0_ex["natural"] == "Clear natural version."
+
+    # 2) extract_json_object 叠加修复 LaTeX 反斜杠 + 字符串裸换行 + 嵌套 options 控制字符
+    _both_json = '{"stem":"求 \\Delta H 与 \\frac{1}{2}","options":[{"label":"A","text":"\\frac{1}{3}"}],"answer":"A","solution":"第一行\n第二行 \\theta"}'
+    _parsed_both = _ejo_p0(_both_json)
+    assert _parsed_both and "\\frac{1}{2}" in _parsed_both["stem"] and "\n" in _parsed_both["solution"]
+    assert _parsed_both["options"][0]["text"] == "\\frac{1}{3}"
+
+    # 3) parse_eval_verdict & 物理单位清洗
+    assert _pev_p0("**结论：** PASS\n分析清晰。")[0] is True
+    assert _pev_p0("【结论】NEEDS_WORK\n缺少边界讨论。")[0] is False
+    assert _pev_p0('{"passed": true, "feedback": "完全等价"}') == (True, "完全等价")
+    assert _npa_p0("10m/s²") == "10" and _npa_p0("5cm") == "5" and _npa_p0("10km") == "10" and _npa_p0("50Hz") == "50"
+
+    # 4) SVG XML 白名单阻断 XSS 绕过 & 系谱图含婚配/亲子连线
+    assert "onload" not in _san_p0('<svg/onload="alert(1)"><rect width="10" height="10"/></svg>').lower()
+    assert "<script" not in _san_p0('<svg><scr<script></script>ipt>alert(1)</script></svg>').lower()
+    assert "<style" not in _san_p0('<svg><style>@import url(http://evil.test)</style><rect width="10" height="10"/></svg>').lower()
+    assert "<image" not in _san_p0('<svg><image href="http://evil.test/x.png"/></svg>').lower()
+    _ped_svg = _rd_p0({
+        "type": "pedigree",
+        "title": "系谱",
+        "generations": [
+            [{"id": "I-1", "sex": "M", "affected": False}, {"id": "I-2", "sex": "F", "affected": False}],
+            [{"id": "II-1", "sex": "F", "affected": True, "parents": ["I-1", "I-2"]}],
+        ],
+    })
+    assert "<line" in _ped_svg
+
+    # 5) 音乐弱起小节、复拍子小节拍数、旋律 LCS、视奏 80% 速度
+    _br_ex = load_repertoire_exercise("brahms-wiegenlied", start_measure=1, num_measures=4)
+    assert _br_ex is not None and len(_br_ex["notes"]) >= 3
+    assert _br_ex["notes"][0]["beat"] == 5.5  # 首小节 len="1/8" 弱起（0.5 拍），不再误按整小节 3 拍累加
+    assert _bpm_p0("6/8") == 3.0 and _bpm_p0("2/2") == 4.0
+    assert grade_melody_playback([60, 62, 64, 65], [62, 64, 65])["matched"] == 3
+    _sr_80_notes = [{"midi": 60 + i, "beat": float(i), "dur": 1.0} for i in range(6)]
+    _sr_80_ev = _synth_events(_sr_80_notes, bpm=48.0)  # 80% of 60 BPM
+    assert grade_performance_take(_sr_80_notes, _sr_80_ev, target_bpm=60.0, kind="sight_reading")["grade"] == "pass"
+
+    # 6) 文学体裁脚手架对齐 & 英语双轨考核不可单轨跳级
+    _lit_doc = generate_literature_session("0.1", book={"title": "城记", "genre": "documentary"})
+    _lit_free = generate_literature_session("0.1", book={"title": "随笔", "genre": "free"})
+    assert _lit_doc["genre_scaffold"] != _lit_free["genre_scaffold"]
+    with tempfile.TemporaryDirectory() as _p0_tmp:
+        _st_p0 = CourseStore(_p0_tmp)
+        _st_p0.record_session("drill", "0.exam", 88.0, "pass", mode="exam", course="english")
+        assert _st_p0.english_snapshot()["stage"] == 0
+        _st_p0.record_session("writing", "0.exam", 86.0, "pass", mode="exam", course="english")
+        assert _st_p0.english_snapshot()["stage"] == 1
+
+        # 7) CourseAIStore 单例与 math -> oep 别名映射
+        _ai1 = get_course_ai_store(_p0_tmp)
+        _ai2 = get_course_ai_store(_p0_tmp)
+        assert _ai1 is _ai2
+        _ai1.save_teacher_style("", preset="family_tutor")
+        _ai2.add_teacher_notes([{"course": "math", "message": "圆锥曲线联立先算判别式。", "visibility": "shareable"}])
+        assert any("圆锥曲线" in n["message"] for n in _ai1.get_teacher_notes(course="oep"))
+
     print("_course_check OK")
 
 

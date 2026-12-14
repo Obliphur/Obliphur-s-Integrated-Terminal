@@ -6333,7 +6333,9 @@ class Comm(
                     "oep" -> selectedModules?.optString("oep")
                     "physics" -> course.optString("selected_module")
                     else -> course.optString("selected_module")
-                }.orEmpty().ifBlank { course.optString("active_module") }
+                }.orEmpty()
+                    .ifBlank { course.optString("active_module_id") }
+                    .ifBlank { course.optString("active_module") }
                 val recentSession = androidCourse.optJSONArray("sessions")?.objects()?.lastOrNull()
                 val defaultTrack = JSONObject(ToolProtocol.resource("course_catalog.json"))
                     .optJSONArray("courses")?.objects()?.firstOrNull { it.optString("id") == active }

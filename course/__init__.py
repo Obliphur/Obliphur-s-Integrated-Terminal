@@ -9,6 +9,7 @@ from .course_ai import (
     DEFAULT_TEACHER_PRESET,
     DEFAULT_TEACHER_STYLE,
     TEACHER_STYLE_PRESETS,
+    get_course_ai_store,
     make_chat_fn,
 )
 from .course_registry import (

@@ -59,6 +59,7 @@ from course import (
     generate_placement_test,
     generate_sight_reading,
     generate_stage_exam,
+    get_course_ai_store,
     get_course_registry,
     get_course_store,
     get_eng_unit_meta,
@@ -98,7 +99,7 @@ class CoursePage(tk.Frame):
         self.sync = sync
         self.store = get_course_store(self.data_dir)
         self.registry = get_course_registry()
-        self.ai_store = CourseAIStore(self.data_dir)
+        self.ai_store = get_course_ai_store(self.data_dir)
         self.oep_math = OEPMathStore(self.data_dir, course_store=self.store)
         self.gaokao_physics = GaokaoPhysicsStore(self.data_dir, course_store=self.store)
         self.gaokao_chinese = GaokaoChineseStore(self.data_dir, course_store=self.store)
@@ -107,6 +108,7 @@ class CoursePage(tk.Frame):
         self.gaokao_english = GaokaoEnglishStore(self.data_dir, course_store=self.store)
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
+        self._inspection_lock = threading.Lock()
 
         self._destroyed = False
         self._visible = False
@@ -316,6 +318,12 @@ class CoursePage(tk.Frame):
             except Exception:
                 pass
             self._web_server = None
+        if self._ui_poll_job is not None:
+            try:
+                self.after_cancel(self._ui_poll_job)
+            except Exception:
+                pass
+            self._ui_poll_job = None
         if not self._tk_built:
             self._build_tk()
         if self._visible:
@@ -490,9 +498,20 @@ class CoursePage(tk.Frame):
         if self.comm is not None and getattr(self.comm, "ai", None) is not None:
             return self.comm.ai
         try:
-            return ai_assist.AIConfig(self.data_dir)
+            return ai_assist.AIConfig(os.path.join(self.data_dir, "ai_config.json"))
         except Exception:
             return None
+
+    @staticmethod
+    def _prune_jobs(jobs: dict[str, dict], max_size: int = 40) -> None:
+        """限制内存任务表上限，优先淘汰已完成/出错的旧任务，避免长期运行内存泄漏。"""
+        if len(jobs) <= max_size:
+            return
+        finished = [k for k, v in jobs.items() if (v or {}).get("status") != "running"]
+        for k in finished[:max(0, len(jobs) - max_size)]:
+            jobs.pop(k, None)
+        while len(jobs) > max_size:
+            jobs.pop(next(iter(jobs)), None)
 
     def _oit_public_model_config(self) -> dict:
         """读取 OIT 全局 AIConfig 配置列表，叠加课程内角色分配（不再单独维护 API Key）。"""
@@ -594,6 +613,17 @@ class CoursePage(tk.Frame):
         enabled_set = set(self.store.enabled_courses())
         if oep_st.get("enabled"):
             enabled_set.add("oep")
+        with self._midi_lock:
+            midi_info = {
+                "connected": self._midi_input is not None,
+                "active_key": self._midi_active_key,
+                "active_name": self._midi_active_name,
+                "error": self._midi_error,
+                "devices": [
+                    {"key": self._dev_key(d), "name": d.name, "backend": d.backend}
+                    for d in list(self._midi_devices)
+                ],
+            }
         return {
             "theme": {
                 "bg": COLORS.get("bg", "#f5f4ed"),
@@ -648,16 +678,7 @@ class CoursePage(tk.Frame):
             "has_ai": self._ai_profile() is not None,
             "coread_ready": self._coread_service() is not None,
             "piano_samples": music_piano_samples.piano_samples_status(),
-            "midi": {
-                "connected": self._midi_input is not None,
-                "active_key": self._midi_active_key,
-                "active_name": self._midi_active_name,
-                "error": self._midi_error,
-                "devices": [
-                    {"key": self._dev_key(d), "name": d.name, "backend": d.backend}
-                    for d in self._midi_devices
-                ],
-            },
+            "midi": midi_info,
         }
 
     def _persona_name(self) -> str:
@@ -669,18 +690,25 @@ class CoursePage(tk.Frame):
         return "Claudia"
 
     def _sync_inspection_from_comm(self):
-        if not self._pending_report_id or self.comm is None:
-            return
-        msgs = getattr(self.comm, "messages", None) or []
-        for m in msgs[self._pending_msg_len:]:
-            if m.get("role") == "ai" and str(m.get("text") or "").strip():
-                self.store.attach_inspection_reply(
-                    self._pending_report_id,
-                    str(m.get("text") or "").strip(),
-                    persona=self._persona_name(),
-                )
-                self._pending_report_id = None
+        with self._inspection_lock:
+            rep_id = self._pending_report_id
+            start_idx = self._pending_msg_len
+            if not rep_id or self.comm is None:
                 return
+            msgs = list(getattr(self.comm, "messages", None) or [])
+            found_text = ""
+            for m in msgs[start_idx:]:
+                if isinstance(m, dict) and m.get("role") == "ai" and str(m.get("text") or "").strip():
+                    found_text = str(m.get("text") or "").strip()
+                    break
+            if not found_text:
+                return
+            self._pending_report_id = None
+        self.store.attach_inspection_reply(
+            rep_id,
+            found_text,
+            persona=self._persona_name(),
+        )
 
     def _build_learner_summary(self, course: str) -> str:
         """汇总当前学科的阶段、薄弱短板与最近课次，自动注入授课教师上下文。"""
@@ -725,8 +753,9 @@ class CoursePage(tk.Frame):
         """优先投递给主聊天人设；若未连接 comm，则回退由课程统一授课教师模型生成点评并存档。"""
         if self.comm is not None and hasattr(self.comm, "send"):
             try:
-                self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
-                self._pending_report_id = rep["id"]
+                with self._inspection_lock:
+                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
+                    self._pending_report_id = rep["id"]
                 try:
                     attachment = str(prompt_text or "").strip()
                     if ephemeral_ctx:
@@ -1073,19 +1102,29 @@ class CoursePage(tk.Frame):
             job_id = f"job_{uuid.uuid4().hex[:10]}"
             with self._lit_jobs_lock:
                 self._lit_jobs[job_id] = {"status": "running", "kind": "recommend"}
+                self._prune_jobs(self._lit_jobs)
 
             def _run_rec():
-                items, src = recommend_books_with_ai(
-                    profile, shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4,
-                    chat_fn=make_chat_fn(profile),
-                )
-                self.store.save_recommendations(items, source=src)
-                with self._lit_jobs_lock:
-                    self._lit_jobs[job_id] = {"status": "done", "kind": "recommend", "items": items, "source": src}
-                srv = self._web_server
-                if srv is not None and not self._destroyed:
-                    srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "recommend", "items": items, "source": src})
-                    srv.notify("update")
+                try:
+                    items, src = recommend_books_with_ai(
+                        profile, shelf, stage=stage, preferred_genre=pref, exclude_titles=exclude, limit=4,
+                        chat_fn=make_chat_fn(profile),
+                    )
+                    self.store.save_recommendations(items, source=src)
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "done", "kind": "recommend", "items": items, "source": src}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "recommend", "items": items, "source": src})
+                        srv.notify("update")
+                except Exception as exc:
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "error", "kind": "recommend", "error": str(exc)}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "error", "kind": "recommend", "error": str(exc)})
 
             threading.Thread(target=_run_rec, daemon=True, name="OIT-lit-rec").start()
             return {"ok": True, "status": "running", "job_id": job_id}
@@ -1160,16 +1199,26 @@ class CoursePage(tk.Frame):
             job_id = f"job_{uuid.uuid4().hex[:10]}"
             with self._lit_jobs_lock:
                 self._lit_jobs[job_id] = {"status": "running", "kind": "grade"}
+                self._prune_jobs(self._lit_jobs)
 
             def _run_grade():
-                res = grade_literature_with_ai(profile, payload, chat_fn=make_chat_fn(profile))
-                ses = _commit_lit_result(res)
-                with self._lit_jobs_lock:
-                    self._lit_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
-                srv = self._web_server
-                if srv is not None and not self._destroyed:
-                    srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "grade", "result": res, "session": ses})
-                    srv.notify("update")
+                try:
+                    res = grade_literature_with_ai(profile, payload, chat_fn=make_chat_fn(profile))
+                    ses = _commit_lit_result(res)
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "grade", "result": res, "session": ses})
+                        srv.notify("update")
+                except Exception as exc:
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "error", "kind": "grade", "error": str(exc)}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "error", "kind": "grade", "error": str(exc)})
 
             threading.Thread(target=_run_grade, daemon=True, name="OIT-lit-grade").start()
             return {"ok": True, "status": "running", "job_id": job_id}
@@ -1185,14 +1234,24 @@ class CoursePage(tk.Frame):
             job_id = f"job_{uuid.uuid4().hex[:10]}"
             with self._lit_jobs_lock:
                 self._lit_jobs[job_id] = {"status": "running", "kind": "exemplar"}
+                self._prune_jobs(self._lit_jobs)
 
             def _run_ex():
-                ex, src = generate_exemplar_with_ai(profile, payload, grade_result, chat_fn=make_chat_fn(profile))
-                with self._lit_jobs_lock:
-                    self._lit_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
-                srv = self._web_server
-                if srv is not None and not self._destroyed:
-                    srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "exemplar", "exemplar": ex, "source": src})
+                try:
+                    ex, src = generate_exemplar_with_ai(profile, payload, grade_result, chat_fn=make_chat_fn(profile))
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "exemplar", "exemplar": ex, "source": src})
+                except Exception as exc:
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "error", "kind": "exemplar", "error": str(exc)}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "error", "kind": "exemplar", "error": str(exc)})
 
             threading.Thread(target=_run_ex, daemon=True, name="OIT-lit-ex").start()
             return {"ok": True, "status": "running", "job_id": job_id}
@@ -1362,16 +1421,26 @@ class CoursePage(tk.Frame):
             job_id = f"job_{uuid.uuid4().hex[:10]}"
             with self._eng_jobs_lock:
                 self._eng_jobs[job_id] = {"status": "running", "kind": "grade"}
+                self._prune_jobs(self._eng_jobs)
 
             def _run_eng_grade():
-                res = grade_english_writing_with_ai(profile, payload, chat_fn=make_chat_fn(profile))
-                ses = _commit_eng_result(res)
-                with self._eng_jobs_lock:
-                    self._eng_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
-                srv = self._web_server
-                if srv is not None and not self._destroyed:
-                    srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "grade", "result": res, "session": ses})
-                    srv.notify("update")
+                try:
+                    res = grade_english_writing_with_ai(profile, payload, chat_fn=make_chat_fn(profile))
+                    ses = _commit_eng_result(res)
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "done", "kind": "grade", "result": res, "session": ses}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "grade", "result": res, "session": ses})
+                        srv.notify("update")
+                except Exception as exc:
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "error", "kind": "grade", "error": str(exc)}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "error", "kind": "grade", "error": str(exc)})
 
             threading.Thread(target=_run_eng_grade, daemon=True, name="OIT-eng-grade").start()
             return {"ok": True, "status": "running", "job_id": job_id}
@@ -1387,14 +1456,24 @@ class CoursePage(tk.Frame):
             job_id = f"job_{uuid.uuid4().hex[:10]}"
             with self._eng_jobs_lock:
                 self._eng_jobs[job_id] = {"status": "running", "kind": "exemplar"}
+                self._prune_jobs(self._eng_jobs)
 
             def _run_eng_ex():
-                ex, src = generate_english_exemplar_with_ai(profile, payload, grade_result, chat_fn=make_chat_fn(profile))
-                with self._eng_jobs_lock:
-                    self._eng_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
-                srv = self._web_server
-                if srv is not None and not self._destroyed:
-                    srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "exemplar", "exemplar": ex, "source": src})
+                try:
+                    ex, src = generate_english_exemplar_with_ai(profile, payload, grade_result, chat_fn=make_chat_fn(profile))
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "done", "kind": "exemplar", "exemplar": ex, "source": src}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "exemplar", "exemplar": ex, "source": src})
+                except Exception as exc:
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "error", "kind": "exemplar", "error": str(exc)}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "error", "kind": "exemplar", "error": str(exc)})
 
             threading.Thread(target=_run_eng_ex, daemon=True, name="OIT-eng-ex").start()
             return {"ok": True, "status": "running", "job_id": job_id}
@@ -1970,6 +2049,7 @@ class CoursePage(tk.Frame):
             job_id = f"tjob_{uuid.uuid4().hex[:10]}"
             with self._teacher_jobs_lock:
                 self._teacher_jobs[job_id] = {"status": "running"}
+                self._prune_jobs(self._teacher_jobs)
 
             learner_summary = self._build_learner_summary(course)
 
@@ -2073,6 +2153,7 @@ class CoursePage(tk.Frame):
             job_id = f"ejob_{uuid.uuid4().hex[:10]}"
             with self._teacher_jobs_lock:
                 self._teacher_jobs[job_id] = {"status": "running"}
+                self._prune_jobs(self._teacher_jobs)
 
             def _run_ext():
                 try:

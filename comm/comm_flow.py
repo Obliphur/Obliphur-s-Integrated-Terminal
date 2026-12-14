@@ -453,8 +453,8 @@ class FlowMixin:
         notes = parsed.get("teacher_notes") or []
         if notes:
             try:
-                from course.course_ai import CourseAIStore
-                ai_store = CourseAIStore(self.dir)
+                from course.course_ai import get_course_ai_store
+                ai_store = get_course_ai_store(self.dir)
                 added = ai_store.add_teacher_notes(notes, sender=sender)
                 if added:
                     self.log(f"DREAM delivered {added} teacher note(s) from {sender}")

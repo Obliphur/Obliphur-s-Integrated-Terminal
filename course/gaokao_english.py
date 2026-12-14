@@ -17,6 +17,7 @@ from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
     format_axis_rubric,
     clean_question_prompt, question_text,
+    norm_objective_answer, parse_eval_verdict,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -539,13 +540,13 @@ class GaokaoEnglishStore(CourseSubjectStore):
         prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
         if prof:
             try:
-                feedback = call_model_text(
+                raw_fb = call_model_text(
                     prof,
                     (
                         "你是新高考英语资深阅卷老师。客观题逐题核对并点明语法/语篇依据；"
                         "写作题（应用文 15 分 / 读后续写 25 分 / 概要写作 25 分·60词左右）按新高考五档标准给预估分；"
                         "概要写作重点核查要点覆盖率、是否照抄原句、字数控制与客观中立性，并给出 2–3 句地道润色示范。"
-                        "开头标明 PASS 或 NEEDS_WORK。"
+                        "先在第一行标明 PASS 或 NEEDS_WORK。"
                     ),
                     [{
                         "role": "user",
@@ -557,13 +558,17 @@ class GaokaoEnglishStore(CourseSubjectStore):
                         ),
                     }],
                 ).strip()
-                passed = bool(re.match(r"^[\s*#]*(?:结论[：:]\s*)?[*]*PASS(?![A-Z_])", feedback, re.I))
+                verdict, feedback = parse_eval_verdict(raw_fb)
+                if verdict is not None:
+                    passed = verdict
+                else:
+                    ref = exercise_answer(target)
+                    passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
             except Exception:
                 feedback = ""
         if not feedback:
             ref = exercise_answer(target)
-            al, rl = ans.lower(), ref.lower()
-            passed = bool(rl and al == rl)
+            passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
             feedback = "已与参考答案完成本地比对，请对照下方解析/范文核对得分点（配置 AI 模型后可启用新高考五档作文批改与地道润色）。"
         with self._lock:
             for e in self._state.get("exercises", {}).get(mid, []):

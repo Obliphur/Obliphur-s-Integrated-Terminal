@@ -929,7 +929,18 @@ class CourseStore:
                     if exam_stage not in passed:
                         passed.append(exam_stage)
                     tstate["exams_passed"] = sorted(set(passed))
-                    if exam_stage < 4:
+                    # 英语双轨独立考核（drill + writing）须两轨均过关才晋级；音乐合并大考挂在 performance 轨上
+                    if cid == "music":
+                        can_promote = (track == "performance") or all(
+                            exam_stage in (tracks_map[tn].get("exams_passed") or [])
+                            for tn in tracks_map
+                        )
+                    else:
+                        can_promote = all(
+                            exam_stage in (tracks_map[tn].get("exams_passed") or [])
+                            for tn in tracks_map
+                        )
+                    if can_promote and exam_stage < 4:
                         next_stage = exam_stage + 1
                         cobj["stage"] = max(int(cobj.get("stage") or 0), next_stage)
                         first_next = f"{next_stage}.1"

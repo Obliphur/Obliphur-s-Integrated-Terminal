@@ -816,6 +816,31 @@ def _extract_json_obj(raw: str) -> dict | None:
         return None
 
 
+def _call_english_chat(
+    chat_fn,
+    profile: dict | None,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    timeout: int,
+) -> str:
+    """统一兼容 ai_assist.chat_messages、make_chat_fn 与自定义测试桩。"""
+    messages = [{"role": "user", "content": user_prompt}]
+    res = chat_fn(
+        profile,
+        system_prompt,
+        messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    if isinstance(res, tuple):
+        return str(res[0] or "")
+    return str(res or "")
+
+
 def grade_english_writing_with_ai(
     profile: dict | None,
     payload: dict,
@@ -847,10 +872,11 @@ def grade_english_writing_with_ai(
     )
 
     try:
-        raw, _ = chat_fn(
+        raw = _call_english_chat(
+            chat_fn,
             profile,
-            [{"role": "user", "content": user_prompt}],
-            system=_ENG_GRADER_SYSTEM,
+            _ENG_GRADER_SYSTEM,
+            user_prompt,
             temperature=0.2,
             max_tokens=750,
             timeout=45,
@@ -978,10 +1004,11 @@ def generate_english_exemplar_with_ai(
         f"当前短板：{', '.join((grade_result or {}).get('weaknesses') or [])}"
     )
     try:
-        raw, _ = chat_fn(
+        raw = _call_english_chat(
+            chat_fn,
             profile,
-            [{"role": "user", "content": user_prompt}],
-            system=_ENG_EXEMPLAR_SYSTEM,
+            _ENG_EXEMPLAR_SYSTEM,
+            user_prompt,
             temperature=0.4,
             max_tokens=800,
             timeout=45,

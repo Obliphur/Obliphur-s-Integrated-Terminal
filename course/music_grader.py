@@ -16,8 +16,10 @@ from .grading import (
 
 def _beats_per_measure(time_sig: str) -> float:
     try:
-        num = int(str(time_sig or "4/4").split("/")[0])
-        return float(max(1, num))
+        parts = str(time_sig or "4/4").split("/")
+        num = int(parts[0])
+        den = int(parts[1]) if len(parts) > 1 else 4
+        return max(0.5, float(num) * (4.0 / max(1, den)))
     except Exception:
         return 4.0
 
@@ -166,15 +168,28 @@ def grade_melody_playback(expected_midis: list[int], played_midis: list[int]) ->
         return {"score": 100.0, "passed": True, "matched": 0, "total": 0}
     if not played_midis:
         return {"score": 0.0, "passed": False, "matched": 0, "total": len(expected_midis)}
-    matched = sum(1 for a, b in zip(expected_midis, played_midis) if int(a) == int(b))
-    extra_penalty = max(0, len(played_midis) - len(expected_midis)) * 10.0
-    score = round(max(0.0, (matched / len(expected_midis)) * 100.0 - extra_penalty), 1)
+    exp_seq = [int(x) for x in expected_midis]
+    ply_seq = [int(x) for x in played_midis]
+    m, n = len(exp_seq), len(ply_seq)
+    dp = [0] * (n + 1)
+    for i in range(1, m + 1):
+        prev = 0
+        for j in range(1, n + 1):
+            cur = dp[j]
+            if exp_seq[i - 1] == ply_seq[j - 1]:
+                dp[j] = prev + 1
+            else:
+                dp[j] = max(dp[j], dp[j - 1])
+            prev = cur
+    matched = dp[n]
+    extra_penalty = max(0, len(ply_seq) - len(exp_seq)) * 10.0
+    score = round(max(0.0, (matched / len(exp_seq)) * 100.0 - extra_penalty), 1)
     pass_line, _ = get_grade_thresholds("music")
     return {
         "score": score,
-        "passed": score >= pass_line and matched >= len(expected_midis) - 1,
+        "passed": score >= pass_line and matched >= len(exp_seq) - 1,
         "matched": matched,
-        "total": len(expected_midis),
+        "total": len(exp_seq),
     }
 
 
@@ -262,9 +277,7 @@ def grade_performance_take(
     pitch_error_rate = max(0.0, 1.0 - pitch_acc + extra_penalty * 0.5)
     pitch_score = max(0.0, 40.0 * (pitch_acc - extra_penalty))
 
-    # 2. 估算实际速度 & 节奏稳度 & 停顿检测（用相邻音符局部速度，避免累计停顿拉歪节拍估算）
-    t0 = float(notes_on[0]["ts_ms"])
-    b0 = float(exp_sorted[0]["beat"])
+    # 2. 估算实际速度 & 节奏稳度 & 停顿检测（用相邻音符局部时距评估，避免单次停顿或首音错弹导致后续小节连片飘红）
     beat_ms_estimates: list[float] = []
     for k in range(1, len(matched_pairs)):
         pei, pri = matched_pairs[k - 1]
@@ -287,22 +300,23 @@ def grade_performance_take(
     timing_errors: list[float] = []
     long_pauses = 0
     prev_pair = None
+    denom_ms = max(150.0, est_beat_ms)
     for ei, ri in matched_pairs:
-        exp_t = (float(exp_sorted[ei]["beat"]) - b0) * est_beat_ms
-        act_t = float(notes_on[ri]["ts_ms"]) - t0
-        err_beats = abs(act_t - exp_t) / max(150.0, est_beat_ms)
-        timing_errors.append(err_beats)
-        if err_beats > 0.45:
-            measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
-            red_measures_set.add(measure_no)
         if prev_pair is not None:
             pei, pri = prev_pair
             exp_gap_beats = float(exp_sorted[ei]["beat"]) - float(exp_sorted[pei]["beat"])
-            act_gap_beats = (float(notes_on[ri]["ts_ms"]) - float(notes_on[pri]["ts_ms"])) / max(150.0, est_beat_ms)
+            act_gap_beats = (float(notes_on[ri]["ts_ms"]) - float(notes_on[pri]["ts_ms"])) / denom_ms
+            err_beats = abs(act_gap_beats - exp_gap_beats)
+            timing_errors.append(min(err_beats, 2.5))
+            if err_beats > 0.45:
+                measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
+                red_measures_set.add(measure_no)
             if act_gap_beats - exp_gap_beats > 2.0:
                 long_pauses += 1
                 measure_no = int(float(exp_sorted[ei]["beat"]) // bpm_measures) + 1
                 red_measures_set.add(measure_no)
+        else:
+            timing_errors.append(0.0)
         prev_pair = (ei, ri)
 
     if timing_errors:
@@ -314,12 +328,11 @@ def grade_performance_take(
     rhythm_score = max(0.0, 45.0 * rhythm_ratio * min(1.0, matched_count / max(1, total_exp * 0.6)) - pause_penalty)
 
     # 3. 时值与粘连干净度（15 分）
-    off_map: dict[tuple[int, float], float] = {}
+    off_by_midi: dict[int, list[float]] = {}
     for off in notes_off:
-        m = int(off["midi"])
-        ts = float(off["ts_ms"])
-        # 记录每个 pitch 的后续 off
-        off_map.setdefault((m, ts), ts)
+        off_by_midi.setdefault(int(off["midi"]), []).append(float(off["ts_ms"]))
+    for ts_list in off_by_midi.values():
+        ts_list.sort()
 
     overlap_issues = 0
     dur_matches = 0
@@ -332,13 +345,14 @@ def grade_performance_take(
         on_t = float(notes_on[ri]["ts_ms"])
         next_on_t = float(notes_on[nri]["ts_ms"])
         m = int(notes_on[ri]["midi"])
-        offs = sorted(float(o["ts_ms"]) for o in notes_off if int(o["midi"]) == m and float(o["ts_ms"]) >= on_t)
-        if offs:
+        cand_offs = off_by_midi.get(m) or []
+        off_t = next((t for t in cand_offs if t >= on_t), None)
+        if off_t is not None:
             dur_checked += 1
-            actual_dur = offs[0] - on_t
+            actual_dur = off_t - on_t
             exp_dur_ms = float(exp_sorted[ei]["dur"]) * est_beat_ms
             # 另一声部提前起音时，谱面要求保留的长音不算粘连。
-            if offs[0] - max(next_on_t, on_t + exp_dur_ms) > 260.0 and articulation != "legato_staccato":
+            if off_t - max(next_on_t, on_t + exp_dur_ms) > 260.0 and articulation != "legato_staccato":
                 overlap_issues += 1
             if 0.35 * exp_dur_ms <= actual_dur <= 1.65 * exp_dur_ms:
                 dur_matches += 1
@@ -365,7 +379,7 @@ def grade_performance_take(
             hard_gates.append(f"演奏速度仅达目标速度 {round(speed_ratio * 100)}%（低于 75%）")
 
     pass_line, _ = get_grade_thresholds("music")
-    if not hard_gates and total_score >= pass_line and speed_ratio < 0.85:
+    if kind != "sight_reading" and not hard_gates and total_score >= pass_line and speed_ratio < 0.85:
         hard_gates.append(f"速度 {achieved_bpm} BPM 未达目标速度 85% 合格线")
     grade = classify_grade(total_score, hard_gates, course="music", excellent_extra=(speed_ratio >= 1.0))
 

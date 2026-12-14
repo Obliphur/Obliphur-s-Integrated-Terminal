@@ -64,6 +64,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     var section by rememberSaveable { mutableStateOf("overview") }
     var refresh by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
+    var statusIsError by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -109,13 +110,17 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         section = next
         activeTopicId = ""
         status = ""
+        statusIsError = false
     }
     fun openCourse(id: String) {
         if (store.selectCourse(id)) {
             activeCourseId = id
             navigate("today")
             refresh++
-        } else status = tr("课程设置保存失败")
+        } else {
+            status = tr("课程设置保存失败")
+            statusIsError = true
+        }
     }
     BackHandler(selectedTopic != null || section != "overview") {
         navigate(if (selectedTopic != null) section else "overview")
@@ -160,7 +165,11 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                                     activeCourseId = store.activeCourse()
                                     refresh++
                                     status = ""
-                                } else status = tr("课程设置保存失败")
+                                    statusIsError = false
+                                } else {
+                                    status = tr("课程设置保存失败")
+                                    statusIsError = true
+                                }
                             }
                         }
                         Dim(item.description, size = 13)
@@ -208,6 +217,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                         onSaveStudy = { minutes, note ->
                             val ok = store.recordStudy(course.id, course.name, activeTrack, selectedTopic, minutes, note)
                             status = tr(if (ok) "学习记录已保存" else "学习记录保存失败")
+                            statusIsError = !ok
                             if (ok) refresh++
                             ok
                         },
@@ -259,6 +269,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                         if (reportId == null) {
                             sending = false
                             status = tr("日报保存失败")
+                            statusIsError = true
                         } else {
                             val prompt = "请根据这份课程学习日报反馈实际学习情况，指出一项值得保持的做法和一项可执行的下一步。只依据记录，不推断未记录的成绩或完成情况。\n\n$summary"
                             val error = try {
@@ -268,10 +279,15 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                             }
                             val saved = withContext(Dispatchers.IO) { store.finishReport(course.id, reportId, error.isEmpty()) }
                             sending = false
-                            if (error.isNotEmpty()) status = error
-                            else if (!saved) status = tr("日报已发送，但状态保存失败")
-                            else {
+                            if (error.isNotEmpty()) {
+                                status = error
+                                statusIsError = true
+                            } else if (!saved) {
+                                status = tr("日报已发送，但状态保存失败")
+                                statusIsError = true
+                            } else {
                                 status = tr("日报已发送")
+                                statusIsError = false
                                 refresh += 1
                                 if (activeCourseId == course.id && section == "today" && activeTopicId.isEmpty()) go("comm")
                             }
@@ -281,7 +297,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 sending = sending,
             )
         }
-        if (status.isNotEmpty()) Dim(status, color = if (status.contains("失败") || status.contains("无法")) palette.danger else palette.accent)
+        if (status.isNotEmpty()) Dim(status, color = if (statusIsError) palette.danger else palette.accent)
     }
 }
 

@@ -18,6 +18,7 @@ from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
     format_axis_rubric,
     clean_question_prompt, question_text,
+    norm_objective_answer, parse_eval_verdict,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -451,7 +452,7 @@ class GaokaoBiologyStore(CourseSubjectStore):
             "1) `xy_plot`（光合/呼吸/种群/电位曲线）；\n"
             "2) `bar_chart`（多组对照实验柱状图：`{type:'bar_chart',title,y_label,bars:[{label,value}]}`）；\n"
             "3) `gel_electrophoresis`（PCR 电泳条带图：`{type:'gel_electrophoresis',title,band_labels:[...],lanes:[{name,bands:[0,1]}]}`）；\n"
-            "4) `pedigree`（遗传系谱图：`{type:'pedigree',title,generations:[[{id,sex:'M'|'F',affected:true|false}]]}`）；\n"
+            "4) `pedigree`（遗传系谱图：`{type:'pedigree',title,generations:[[{id,sex:'M'|'F',affected:true|false,carrier?:true|false,parents?:[p1,p2]}]],couples?:[[p1,p2]]}`）；\n"
             "5) `flow_scheme`（信号通路/代谢途径/基因工程流程图）。\n"
             "同时必须包含至少 1 问长句因果表述或实验设计题。\n"
             "仅输出 JSON 对象，包含字段：stem、diagram_spec、solution（含长句采分关键词）、answer。"
@@ -571,12 +572,12 @@ class GaokaoBiologyStore(CourseSubjectStore):
         prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
         if prof:
             try:
-                feedback = call_model_text(
+                raw_fb = call_model_text(
                     prof,
                     (
                         "你是严谨的新高考生物阅卷老师，重点审查：① 专业术语是否规范（无错别字、不口语化）；"
                         "② 长句因果逻辑链是否完整（不跳步）；③ 实验设计是否满足对照与单一变量原则。"
-                        "先给结论（PASS 或 NEEDS_WORK），再逐问列出采分关键词与修改示范。"
+                        "先在第一行给出结论（PASS 或 NEEDS_WORK），再逐问列出采分关键词与修改示范。"
                     ),
                     [{
                         "role": "user",
@@ -588,13 +589,17 @@ class GaokaoBiologyStore(CourseSubjectStore):
                         ),
                     }],
                 ).strip()
-                passed = bool(re.match(r"^[\s*#]*(?:结论[：:]\s*)?[*]*PASS(?![A-Z_])", feedback, re.I))
+                verdict, feedback = parse_eval_verdict(raw_fb)
+                if verdict is not None:
+                    passed = verdict
+                else:
+                    ref = exercise_answer(target)
+                    passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
             except Exception:
                 feedback = ""
         if not feedback:
             ref = exercise_answer(target)
-            al, rl = ans.lower(), ref.lower()
-            passed = bool(rl and al == rl)
+            passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
             feedback = "已与参考答案完成本地比对，请对照下方参考解析核对长句采分关键词（配置 AI 模型后可启用因果链逐问阅卷）。"
         with self._lock:
             for e in self._state.get("exercises", {}).get(mid, []):

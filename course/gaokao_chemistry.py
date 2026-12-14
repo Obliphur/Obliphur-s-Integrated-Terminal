@@ -18,6 +18,7 @@ from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
     format_axis_rubric,
     clean_question_prompt, question_text,
+    norm_objective_answer, parse_eval_verdict,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -725,12 +726,12 @@ class GaokaoChemistryStore(CourseSubjectStore):
         prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
         if prof:
             try:
-                feedback = call_model_text(
+                raw_fb = call_model_text(
                     prof,
                     (
                         "你是严谨的高考化学阅卷老师，按新高考采分细则逐问批改学生作答："
                         "严格核查化学用语规范（状态、条件、可逆号、ΔH 正负号、有机结构简式价键与氢原子数）、计算过程与原理表述。"
-                        "先给结论（PASS 或 NEEDS_WORK），再逐问列出得分点与失分修正。"
+                        "先在第一行给出结论（PASS 或 NEEDS_WORK），再逐问列出得分点与失分修正。"
                     ),
                     [{
                         "role": "user",
@@ -742,13 +743,17 @@ class GaokaoChemistryStore(CourseSubjectStore):
                         ),
                     }],
                 ).strip()
-                passed = bool(re.match(r"^[\s*#]*(?:结论[：:]\s*)?[*]*PASS(?![A-Z_])", feedback, re.I))
+                verdict, feedback = parse_eval_verdict(raw_fb)
+                if verdict is not None:
+                    passed = verdict
+                else:
+                    ref = exercise_answer(target)
+                    passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
             except Exception:
                 feedback = ""
         if not feedback:
             ref = exercise_answer(target)
-            al, rl = ans.lower(), ref.lower()
-            passed = bool(rl and al == rl)
+            passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
             feedback = "已与参考答案完成本地比对，请对照下方参考解析逐问核对采分点（配置 AI 模型后可启用逐问过程阅卷）。"
         with self._lock:
             for e in self._state.get("exercises", {}).get(mid, []):

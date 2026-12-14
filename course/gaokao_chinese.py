@@ -20,6 +20,7 @@ from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
+    norm_objective_answer, parse_eval_verdict,
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
@@ -524,13 +525,23 @@ class GaokaoChineseStore(CourseSubjectStore):
         if not ans_clean:
             raise ValueError("请输入答案。")
         exp_clean = str(ex.get("expected_answer") or "").strip()
-        is_ok = ans_clean == exp_clean
+        is_ok = bool(exp_clean and norm_objective_answer(ans_clean) == norm_objective_answer(exp_clean))
         feedback = ""
-        if (process.strip() or len(ans_clean) > 8) and evaluator_profile:
+        need_eval = bool(
+            evaluator_profile
+            and (process.strip() or ex.get("question_type") == "open_ended" or (not is_ok and len(ans_clean) > 4))
+        )
+        if need_eval:
             try:
-                sys_p = "你是新高考语文阅卷与过程评估教师。请结合参考答案与学生作答，点评文本依据抓准度、概念界定与表述精准度（200字以内），指出空泛套话。"
+                sys_p = (
+                    "你是新高考语文阅卷与过程评估教师。请结合参考答案与学生作答，先在第一行给出结论（PASS 或 NEEDS_WORK），"
+                    "再点评文本依据抓准度、概念界定与表述精准度（200字以内），指出空泛套话。"
+                )
                 usr_p = f"题干：{question_text(ex)}\n参考答案：{exp_clean}\n学生答案：{ans_clean}\n作答思路：{process[:2000]}"
-                feedback = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                verdict, feedback = parse_eval_verdict(raw_fb)
+                if verdict is not None:
+                    is_ok = verdict
             except Exception:
                 feedback = ""
 

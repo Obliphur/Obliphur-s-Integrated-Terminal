@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 
 
 RECENT_QUESTION_LIMIT = 30
@@ -347,38 +348,19 @@ def extract_json_object(text: str) -> dict | None:
         except (TypeError, ValueError):
             parsed_raw = None
         if isinstance(parsed_raw, dict):
-            if any(ord(char) in (8, 9, 12, 13) for value in parsed_raw.values()
-                   if isinstance(value, str) for char in value):
-                try:
-                    parsed_repaired = json.loads(repaired)
-                except (TypeError, ValueError):
-                    parsed_repaired = None
-                if isinstance(parsed_repaired, dict):
-                    return parsed_repaired
+            if _has_mangled_control(parsed_raw):
+                for rep_cand in (repaired, _escape_string_controls(repaired)):
+                    try:
+                        parsed_repaired = json.loads(rep_cand)
+                    except (TypeError, ValueError):
+                        parsed_repaired = None
+                    if isinstance(parsed_repaired, dict):
+                        return parsed_repaired
             return parsed_raw
 
-        cleaned = []
-        in_string = False
-        escaped = False
-        for current in raw:
-            if in_string and ord(current) < 0x20:
-                cleaned.append({'\n': r'\n', '\r': r'\r', '\t': r'\t'}.get(
-                    current, f'\\u{ord(current):04x}'
-                ))
-                continue
-            cleaned.append(current)
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif current == '\\':
-                    escaped = True
-                elif current == '"':
-                    in_string = False
-            elif current == '"':
-                in_string = True
-        cleaned_raw = ''.join(cleaned)
-        candidates = [repaired, cleaned_raw]
-        for candidate in candidates:
+        cleaned_raw = _escape_string_controls(raw)
+        cleaned_repaired = _escape_string_controls(repaired)
+        for candidate in (repaired, cleaned_repaired, cleaned_raw):
             try:
                 result = json.loads(candidate)
             except (TypeError, ValueError):
@@ -386,6 +368,94 @@ def extract_json_object(text: str) -> dict | None:
             if isinstance(result, dict):
                 return result
     return None
+
+
+def _has_mangled_control(obj) -> bool:
+    """递归检测 JSON 字符串中是否被误解析出 LaTeX 控制字符（\\b/\\t/\\f/\\r）。"""
+    if isinstance(obj, str):
+        return any(ord(ch) in (8, 9, 12, 13) for ch in obj)
+    if isinstance(obj, dict):
+        return any(_has_mangled_control(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_has_mangled_control(v) for v in obj)
+    return False
+
+
+def _escape_string_controls(raw: str) -> str:
+    """将 JSON 字符串字面量内部的裸控制字符（换行/制表等）转义为合法 JSON 序列。"""
+    cleaned = []
+    in_string = False
+    escaped = False
+    for current in raw:
+        if in_string and ord(current) < 0x20:
+            cleaned.append({'\n': r'\n', '\r': r'\r', '\t': r'\t'}.get(
+                current, f'\\u{ord(current):04x}'
+            ))
+            continue
+        cleaned.append(current)
+        if in_string:
+            if escaped:
+                escaped = False
+            elif current == '\\':
+                escaped = True
+            elif current == '"':
+                in_string = False
+        elif current == '"':
+            in_string = True
+    return ''.join(cleaned)
+
+
+def norm_objective_answer(text: str) -> str:
+    """规范化客观题答案（忽略大小写、全角标点、末尾句点与多余空白）。"""
+    s = str(text or "").strip()
+    s = s.replace("，", ",").replace("；", ";").replace("。", ".").replace("、", ",")
+    s = re.sub(r"\s+", "", s)
+    if re.match(r"^[A-Ga-g]+[\.\)]?$", s):
+        s = s.rstrip(".)")
+    return s.rstrip(".").lower()
+
+
+def parse_eval_verdict(raw: str) -> tuple[bool | None, str]:
+    """从 AI 阅卷输出中稳健解析通过/未通过判定与展示评语（兼容 JSON 与自然语言格式）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None, ""
+    obj = extract_json_object(text)
+    if isinstance(obj, dict) and ("passed" in obj or "verdict" in obj):
+        val = obj.get("passed")
+        verdict: bool | None = None
+        if isinstance(val, bool):
+            verdict = val
+        elif isinstance(val, str):
+            vl = val.strip().upper()
+            if vl in ("TRUE", "PASS", "PASSED", "YES", "1"):
+                verdict = True
+            elif vl in ("FALSE", "FAIL", "FAILED", "NEEDS_WORK", "NO", "0"):
+                verdict = False
+        if verdict is None and "verdict" in obj:
+            vl = str(obj.get("verdict") or "").strip().upper()
+            if "NEEDS_WORK" in vl or "FAIL" in vl:
+                verdict = False
+            elif "PASS" in vl:
+                verdict = True
+        fb = str(obj.get("feedback") or "").strip() or text
+        if verdict is not None:
+            return verdict, fb
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()][:4]
+    for ln in lines:
+        cleaned = re.sub(r"^[\s*#>`【】\[\]()（）\-—·]+", "", ln)
+        cleaned = re.sub(
+            r"^(?:综合)?(?:阅卷)?(?:结论|评定|判定|结果)\s*(?:[*#】\]]+\s*[：:]?|[：:]|\s+)\s*[*#`【\[]*",
+            "",
+            cleaned,
+        )
+        cleaned = re.sub(r"^[\s*#`【\[]+", "", cleaned)
+        if re.match(r"^(?:NEEDS_WORK|FAIL(?:ED)?|NOT\s+PASS|未通过|不通过|错误|有误)\b", cleaned, re.I):
+            return False, text
+        if re.match(r"^(?:PASS(?:ED)?(?![A-Z_])|通过|正确)", cleaned, re.I):
+            return True, text
+    return None, text
 
 
 def extract_index_items(text: str) -> list:

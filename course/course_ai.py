@@ -183,6 +183,91 @@ def list_provider_models(base_url: str, api_key: str, protocol: str = "openai") 
     return sorted(m for m in models if m and m != api_key)
 
 
+def _extract_multimodal_parts(content: Any) -> list[dict[str, Any]]:
+    """将 ai_assist.image_content 产出的内容列表规范为通用多模态块列表（text / image）。"""
+    if not isinstance(content, list):
+        return [{"kind": "text", "text": str(content or "")}]
+    out: list[dict[str, Any]] = []
+    for blk in content:
+        if not isinstance(blk, dict):
+            out.append({"kind": "text", "text": str(blk)})
+            continue
+        btype = str(blk.get("type") or "")
+        if btype == "text" or "text" in blk:
+            out.append({"kind": "text", "text": str(blk.get("text") or "")})
+        elif btype == "image" and isinstance(blk.get("source"), dict):
+            src = blk["source"]
+            out.append({"kind": "image", "mime": str(src.get("media_type") or "image/png"), "data": str(src.get("data") or "")})
+        elif btype == "image_url" and isinstance(blk.get("image_url"), dict):
+            url = str(blk["image_url"].get("url") or "")
+            if url.startswith("data:") and "," in url:
+                head, b64 = url.split(",", 1)
+                mime = head[5:].split(";", 1)[0] or "image/png"
+                out.append({"kind": "image", "mime": mime, "data": b64})
+        elif isinstance(blk.get("inline_data"), dict):
+            inl = blk["inline_data"]
+            out.append({"kind": "image", "mime": str(inl.get("mime_type") or "image/png"), "data": str(inl.get("data") or "")})
+    return out or [{"kind": "text", "text": ""}]
+
+
+def _content_for_protocol(content: Any, proto: str) -> Any:
+    if not isinstance(content, list):
+        return str(content or "") if proto != "gemini" else [{"text": str(content or "")}]
+    parts = _extract_multimodal_parts(content)
+    if proto == "anthropic":
+        out = []
+        for p in parts:
+            if p["kind"] == "image" and p.get("data"):
+                out.append({"type": "image", "source": {"type": "base64", "media_type": p["mime"], "data": p["data"]}})
+            else:
+                out.append({"type": "text", "text": p.get("text") or ""})
+        return out
+    if proto == "gemini":
+        out = []
+        for p in parts:
+            if p["kind"] == "image" and p.get("data"):
+                out.append({"inline_data": {"mime_type": p["mime"], "data": p["data"]}})
+            else:
+                out.append({"text": p.get("text") or ""})
+        return out
+    out = []
+    for p in parts:
+        if p["kind"] == "image" and p.get("data"):
+            out.append({"type": "image_url", "image_url": {"url": f"data:{p['mime']};base64,{p['data']}"}})
+        else:
+            out.append({"type": "text", "text": p.get("text") or ""})
+    return out
+
+
+_COURSE_ID_ALIASES: dict[str, str] = {
+    "math": "oep",
+    "gaokao_math": "oep",
+    "gk_math": "oep",
+    "gk_english": "gaokao_english",
+    "gaokao_eng": "gaokao_english",
+}
+
+
+def _normalize_course_id(course: str) -> str:
+    cid = str(course or "").strip().lower()[:40]
+    return _COURSE_ID_ALIASES.get(cid, cid)
+
+
+def _build_image_user_content(prof: dict[str, Any], img_data_url: str, prompt_text: str) -> Any:
+    """将 data:image/... 解码并封装为多模态用户消息块。"""
+    import ai_assist
+
+    try:
+        _, encoded = img_data_url.split(",", 1)
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError("作答图片无效，请重新上传。") from None
+    mime = ai_assist.image_mime(image_bytes)
+    if not mime:
+        raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")
+    return [*ai_assist.image_content(prof, image_bytes, mime, prompt_text)]
+
+
 def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False) -> str:
     # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议、多模态图片与 CLI 配置）
     if isinstance(profile, dict) and ("config_id" in profile or "provider" in profile or "preset" in profile or "kind" in profile):
@@ -223,12 +308,12 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
 
     if proto == "anthropic":
         anth_msgs = [
-            {"role": "assistant" if m.get("role") == "assistant" else "user", "content": str(m.get("content") or "")}
+            {"role": "assistant" if m.get("role") == "assistant" else "user", "content": _content_for_protocol(m.get("content"), "anthropic")}
             for m in messages
         ]
         payload: dict[str, Any] = {
             "model": model_name,
-            "max_tokens": 2048,
+            "max_tokens": 4096 if json_output else 2048,
             "system": system,
             "messages": anth_msgs,
         }
@@ -247,7 +332,7 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
         contents = [
             {
                 "role": "model" if m.get("role") == "assistant" else "user",
-                "parts": [{"text": str(m.get("content") or "")}],
+                "parts": _content_for_protocol(m.get("content"), "gemini"),
             }
             for m in messages
         ]
@@ -276,7 +361,7 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
     for m in messages:
         oai_msgs.append({
             "role": "assistant" if m.get("role") == "assistant" else "user",
-            "content": str(m.get("content") or ""),
+            "content": _content_for_protocol(m.get("content"), "openai"),
         })
     payload = {"model": model_name, "messages": oai_msgs}
     if json_output:
@@ -799,11 +884,11 @@ class CourseAIStore:
                 msg = str(row.get("message") or "").strip()[:300]
                 if not msg:
                     continue
-                course_id = str(row.get("course") or "").strip().lower()[:40]
+                course_id = _normalize_course_id(row.get("course") or "")
                 vis = str(row.get("visibility") or "shareable").strip().lower()
                 if vis not in ("shareable", "confidential"):
                     vis = "shareable"
-                if any(n.get("message") == msg and n.get("course") == course_id for n in store[-6:]):
+                if any(n.get("message") == msg and _normalize_course_id(n.get("course") or "") == course_id for n in store[-6:]):
                     continue
                 store.append({
                     "id": uuid.uuid4().hex[:10],
@@ -824,11 +909,11 @@ class CourseAIStore:
         """读取教师收到的来信；若当前预设不接收来信则返回空列表。"""
         if not self.accepts_persona_notes():
             return []
-        cid = str(course or "").strip().lower()
+        cid = _normalize_course_id(course or "")
         with self._lock:
             out = []
             for n in self._state.get("teacher_notes") or []:
-                nc = str(n.get("course") or "").strip().lower()
+                nc = _normalize_course_id(n.get("course") or "")
                 if cid and nc and nc != cid:
                     continue
                 if pending_only and n.get("mentioned_at"):
@@ -1132,19 +1217,9 @@ class CourseAIStore:
             learner_summary=learner_summary,
         )
         if img and img.startswith("data:image/"):
-            import ai_assist
-
-            try:
-                _, encoded = img.split(",", 1)
-                image_bytes = base64.b64decode(encoded, validate=True)
-            except (ValueError, TypeError):
-                raise ValueError("作答图片无效，请重新上传。") from None
-            mime = ai_assist.image_mime(image_bytes)
-            if not mime:
-                raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")
-            user_content: Any = [
-                *ai_assist.image_content(prof, image_bytes, mime, q or "请看我附上的作答/草稿图片并点评。"),
-            ]
+            user_content: Any = _build_image_user_content(
+                prof, img, q or "请看我附上的作答/草稿图片并点评。"
+            )
         else:
             user_content = q
         history_msgs.append({"role": "user", "content": user_content})
@@ -1342,16 +1417,31 @@ class CourseAIStore:
             course_label=f"外部题目 · {prob['title']}",
             unit_info="用户导入的外部题目（连续问答）",
         )
-        msgs: list[dict[str, str]] = []
-        intro = f"【外部题目：{prob['title']}】\n{prob.get('content') or '（用户上传了题目图片，若无法查看请提示用户补充关键条件）'}"
-        msgs.append({"role": "user", "content": intro})
+        msgs: list[dict[str, Any]] = []
+        prob_img = str(prob.get("image") or "").strip()
+        intro_text = f"【外部题目：{prob['title']}】\n{prob.get('content') or '（见所附题目图片）'}"
+        if prob_img.startswith("data:image/"):
+            try:
+                intro_content: Any = _build_image_user_content(prof, prob_img, intro_text)
+            except ValueError:
+                intro_content = f"【外部题目：{prob['title']}】\n{prob.get('content') or '（图片解码失败，请提示用户补充关键条件）'}"
+        else:
+            intro_content = intro_text
+        msgs.append({"role": "user", "content": intro_content})
         msgs.append({"role": "assistant", "content": "已收到题目，请告诉我你的思路、卡点或希望获得的提示层级。"})
         for h in (prob.get("history") or [])[-8:]:
             msgs.append({"role": "user", "content": str(h.get("prompt") or "")})
             msgs.append({"role": "assistant", "content": str(h.get("reply") or "")})
         msgs.append({"role": "user", "content": q})
 
-        reply = call_model_text(prof, system, msgs)
+        from visual_widgets import GUIDE
+        raw_reply = call_model_text(prof, system + "\n" + GUIDE, msgs)
+        reply, extracted_notes = self._extract_shared_notes(raw_reply)
+        if not reply:
+            reply = raw_reply
+        ext_course = _normalize_course_id(prob.get("course") or "external") or "external"
+        for tid, note in extracted_notes:
+            self._add_shared_note(note, source_course=ext_course, target_id=tid)
         turn = {
             "id": uuid.uuid4().hex[:8],
             "prompt": q,
@@ -1388,3 +1478,18 @@ class CourseAIStore:
                 "english": course_store.english_snapshot(),
             },
         }
+
+
+_AI_STORES: dict[str, CourseAIStore] = {}
+_AI_STORES_LOCK = threading.Lock()
+
+
+def get_course_ai_store(data_dir: str) -> CourseAIStore:
+    """按 data_dir 返回全局唯一的 CourseAIStore 单例，避免多实例并发写盘覆盖。"""
+    key = os.path.normcase(os.path.abspath(str(data_dir)))
+    with _AI_STORES_LOCK:
+        inst = _AI_STORES.get(key)
+        if inst is None:
+            inst = CourseAIStore(data_dir)
+            _AI_STORES[key] = inst
+        return inst

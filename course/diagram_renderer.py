@@ -7,6 +7,78 @@ import html
 import math
 import re
 from typing import Any
+from xml.etree import ElementTree as ET
+
+_SVG_ALLOWED_TAGS = frozenset({
+    "svg", "g", "path", "rect", "circle", "ellipse", "line",
+    "polyline", "polygon", "text", "tspan", "defs", "marker",
+    "lineargradient", "radialgradient", "stop", "clippath", "title", "desc",
+})
+_SVG_ALLOWED_ATTRS = frozenset({
+    "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
+    "cx", "cy", "r", "rx", "ry", "d", "points", "fill", "fill-opacity",
+    "fill-rule", "stroke", "stroke-width", "stroke-dasharray",
+    "stroke-linecap", "stroke-linejoin", "stroke-opacity", "opacity",
+    "transform", "font-size", "font-weight", "font-family", "text-anchor",
+    "dominant-baseline", "dx", "dy", "id", "marker-start", "marker-mid",
+    "marker-end", "markerwidth", "markerheight", "refx", "refy", "orient",
+    "offset", "stop-color", "stop-opacity", "clip-path", "style",
+    "preserveaspectratio",
+})
+_SVG_ALLOWED_STYLE_PROPS = frozenset({
+    "width", "max-width", "height", "display", "background", "background-color",
+    "border", "border-radius", "font-size", "font-weight", "font-family",
+    "color", "fill", "stroke", "stroke-width", "opacity", "margin",
+})
+_DANGEROUS_VAL_RE = re.compile(r"(?:javascript|vbscript|data\s*:|expression\s*\(|@import|url\s*\(\s*['\"]?\s*(?!#))", re.I)
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _sanitize_style_attr(val: str) -> str:
+    safe_parts: list[str] = []
+    for decl in str(val or "").split(";"):
+        if ":" not in decl:
+            continue
+        k, v = decl.split(":", 1)
+        kl = k.strip().lower()
+        vs = v.strip()
+        if kl in _SVG_ALLOWED_STYLE_PROPS and vs and not _DANGEROUS_VAL_RE.search(html.unescape(vs)):
+            safe_parts.append(f"{kl}:{vs}")
+    return ";".join(safe_parts)
+
+
+def _sanitize_svg_elem(elem: ET.Element) -> ET.Element | None:
+    local = _strip_ns(elem.tag)
+    if local.lower() not in _SVG_ALLOWED_TAGS:
+        return None
+    clean = ET.Element(local)
+    for k, v in elem.attrib.items():
+        ak = _strip_ns(k)
+        akl = ak.lower()
+        if akl.startswith("on") or akl in ("href", "xlink:href"):
+            continue
+        if akl not in _SVG_ALLOWED_ATTRS:
+            continue
+        vs = str(v or "")
+        if akl == "style":
+            vs = _sanitize_style_attr(vs)
+            if not vs:
+                continue
+        elif _DANGEROUS_VAL_RE.search(html.unescape(vs)):
+            continue
+        clean.attrib[ak] = vs
+    if elem.text:
+        clean.text = elem.text
+    for child in elem:
+        c_clean = _sanitize_svg_elem(child)
+        if c_clean is not None:
+            if child.tail:
+                c_clean.tail = child.tail
+            clean.append(c_clean)
+    return clean
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -26,20 +98,25 @@ def _safe_int(val: Any, default: int = 0, lo: int = -10000, hi: int = 10000) -> 
 
 
 def sanitize_svg(svg: str) -> str:
-    """仅保留安全的基础 SVG 图形，剔除脚本、外链、动画注入与事件属性。"""
+    """使用严格 XML 白名单净化 SVG，仅保留安全几何与文本元素，防止脚本/样式/外链注入。"""
     s = str(svg or "").strip()
     if not s or "<svg" not in s.lower():
         return ""
-    for tag in ("script", "foreignObject", "iframe", "embed", "object", "animate", "animateTransform", "set"):
-        s = re.sub(rf"<{tag}\b[\s\S]*?</{tag}>", "", s, flags=re.I)
-        s = re.sub(rf"<{tag}\b[^>]*/>", "", s, flags=re.I)
-    s = re.sub(r"<use\b[^>]*>", "", s, flags=re.I)
-    s = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s, flags=re.I)
-    # 先解 HTML 实体检查危险协议，剔除 javascript:/data:text/html
-    s = re.sub(r"(?:javascript|vbscript)\s*:", "", s, flags=re.I)
-    s = re.sub(r"&#x?[0-9a-f]+;?", "", s, flags=re.I) if "javascript" in html.unescape(s).lower() else s
-    s = re.sub(r"data\s*:\s*text/html", "", s, flags=re.I)
-    return s
+    m = re.search(r"<svg\b[\s\S]*</svg>", s, flags=re.I)
+    if not m:
+        return ""
+    fragment = m.group(0)
+    try:
+        root = ET.fromstring(fragment)
+    except ET.ParseError:
+        return ""
+    if _strip_ns(root.tag).lower() != "svg":
+        return ""
+    clean_root = _sanitize_svg_elem(root)
+    if clean_root is None:
+        return ""
+    clean_root.attrib.setdefault("xmlns", "http://www.w3.org/2000/svg")
+    return ET.tostring(clean_root, encoding="unicode")
 
 
 def _e(text: Any) -> str:
@@ -135,7 +212,9 @@ def _render_xy_plot(spec: dict[str, Any]) -> str:
         for pt in pts_raw:
             if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 try:
-                    coords.append((sx(float(pt[0])), sy(float(pt[1]))))
+                    xv, yv = float(pt[0]), float(pt[1])
+                    if math.isfinite(xv) and math.isfinite(yv):
+                        coords.append((sx(xv), sy(yv)))
                 except Exception:
                     pass
         if len(coords) < 2:
@@ -149,15 +228,18 @@ def _render_xy_plot(spec: dict[str, Any]) -> str:
         parts.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2.3"{dash}/>')
         sname = _e(s.get("name") or "")
         if sname:
-            lx = pl + 12 + idx * 165
-            ly = pt_pad + 12
+            lx = pl + 12 + (idx % 3) * 150
+            ly = pt_pad + 12 + (idx // 3) * 16
             parts.append(f'<line x1="{lx}" y1="{ly - 4}" x2="{lx + 18}" y2="{ly - 4}" stroke="{color}" stroke-width="2.3"{dash}/>')
             parts.append(f'<text x="{lx + 24}" y="{ly}" font-size="11" font-weight="700" fill="{color}">{sname}</text>')
 
     # 关键标注点
     for m in markers:
         try:
-            mx, my = sx(float(m["x"])), sy(float(m["y"]))
+            xv, yv = float(m["x"]), float(m["y"])
+            if not (math.isfinite(xv) and math.isfinite(yv)):
+                continue
+            mx, my = sx(xv), sy(yv)
         except Exception:
             continue
         mlabel = _e(m.get("label") or "")
@@ -391,13 +473,13 @@ def _render_gel_electrophoresis(spec: dict[str, Any]) -> str:
 
 
 def _render_pedigree(spec: dict[str, Any]) -> str:
-    """渲染遗传系谱图（□ 正常男、■ 患病男、○ 正常女、● 患病女，按世代自动排布）。"""
+    """渲染遗传系谱图（□ 正常男、■ 患病男、○ 正常女、● 患病女，含婚配线与亲子/同胞连线）。"""
     title = _e(spec.get("title") or "遗传系谱图")
     gens = spec.get("generations") or []
     if not gens:
         return ""
     w = 540
-    row_h = 66
+    row_h = 74
     h = 56 + len(gens) * row_h
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
@@ -406,21 +488,92 @@ def _render_pedigree(spec: dict[str, Any]) -> str:
         '<text x="524" y="20" text-anchor="end" font-size="10" fill="#526459">□正常男 ■患病男 ○正常女 ●患病女</text>',
     ]
     roman = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]
+    pos: dict[str, tuple[float, float, int]] = {}
     for g_idx, gen in enumerate(gens):
         cy = 58 + g_idx * row_h
-        parts.append(f'<text x="26" y="{cy + 4}" font-size="12" font-weight="700" fill="#526459">{roman[g_idx] if g_idx < len(roman) else g_idx + 1}</text>')
         n = max(1, len(gen))
         span = (w - 90) / n
         for i, p in enumerate(gen):
+            pid = str((p or {}).get("id") or f"G{g_idx + 1}-{i + 1}")
             cx = 56 + (i + 0.5) * span
-            sex = str(p.get("sex") or "M").upper()
-            aff = bool(p.get("affected"))
+            pos[pid] = (cx, cy, g_idx)
+
+    # 收集婚配与亲子关系（显式 couples/marriages + 个体 parents 字段 + 经典两亲本自动兜底）
+    couples: list[tuple[str, str]] = []
+    seen_couples: set[tuple[str, str]] = set()
+    for pair in (spec.get("couples") or spec.get("marriages") or []):
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+            a, b = str(pair[0]), str(pair[1])
+            if a in pos and b in pos and (a, b) not in seen_couples and (b, a) not in seen_couples:
+                couples.append((a, b))
+                seen_couples.add((a, b))
+
+    children_by_couple: dict[tuple[str, str], list[str]] = {}
+    has_explicit_parents = False
+    for g_idx, gen in enumerate(gens):
+        for i, p in enumerate(gen):
+            pid = str((p or {}).get("id") or f"G{g_idx + 1}-{i + 1}")
+            pars = (p or {}).get("parents") or []
+            if isinstance(pars, (list, tuple)) and len(pars) >= 2:
+                a, b = str(pars[0]), str(pars[1])
+                if a in pos and b in pos:
+                    has_explicit_parents = True
+                    key = (a, b) if (a, b) in seen_couples else ((b, a) if (b, a) in seen_couples else (a, b))
+                    if key not in seen_couples:
+                        couples.append(key)
+                        seen_couples.add(key)
+                    children_by_couple.setdefault(key, []).append(pid)
+
+    # 兼容未提供 couples/parents 的旧结构：若第 0 代恰好 2 人且有第 1 代，默认连成经典双亲与子代
+    if not couples and not has_explicit_parents and len(gens) >= 2 and len(gens[0]) == 2:
+        p0 = str((gens[0][0] or {}).get("id") or "G1-1")
+        p1 = str((gens[0][1] or {}).get("id") or "G1-2")
+        if p0 in pos and p1 in pos:
+            couples.append((p0, p1))
+            seen_couples.add((p0, p1))
+            children_by_couple[(p0, p1)] = [
+                str((c or {}).get("id") or f"G2-{ci + 1}") for ci, c in enumerate(gens[1])
+            ]
+
+    # 1) 先绘制婚配横线与亲子/同胞连线（置底不遮挡图形）
+    for a, b in couples:
+        ax, ay, _ = pos[a]
+        bx, by, _ = pos[b]
+        if abs(ay - by) < 1.0:
+            x_lo, x_hi = min(ax, bx), max(ax, bx)
+            parts.append(f'<line x1="{x_lo + 11:.1f}" y1="{ay:.1f}" x2="{x_hi - 11:.1f}" y2="{by:.1f}" stroke="#1f302b" stroke-width="1.5"/>')
+            mid_x = (x_lo + x_hi) / 2.0
+            kids = [k for k in children_by_couple.get((a, b), []) if k in pos]
+            if kids:
+                kid_y = pos[kids[0]][1]
+                bar_y = ay + (kid_y - ay) * 0.56
+                parts.append(f'<line x1="{mid_x:.1f}" y1="{ay:.1f}" x2="{mid_x:.1f}" y2="{bar_y:.1f}" stroke="#1f302b" stroke-width="1.4"/>')
+                kxs = [pos[k][0] for k in kids]
+                lx, rx = min(min(kxs), mid_x), max(max(kxs), mid_x)
+                if rx - lx > 0.5:
+                    parts.append(f'<line x1="{lx:.1f}" y1="{bar_y:.1f}" x2="{rx:.1f}" y2="{bar_y:.1f}" stroke="#1f302b" stroke-width="1.4"/>')
+                for k in kids:
+                    kx, ky, _ = pos[k]
+                    parts.append(f'<line x1="{kx:.1f}" y1="{bar_y:.1f}" x2="{kx:.1f}" y2="{ky - 11:.1f}" stroke="#1f302b" stroke-width="1.4"/>')
+
+    # 2) 绘制各世代标签与个体符号
+    for g_idx, gen in enumerate(gens):
+        cy = 58 + g_idx * row_h
+        parts.append(f'<text x="26" y="{cy + 4}" font-size="12" font-weight="700" fill="#526459">{roman[g_idx] if g_idx < len(roman) else g_idx + 1}</text>')
+        for i, p in enumerate(gen):
+            pid = str((p or {}).get("id") or f"G{g_idx + 1}-{i + 1}")
+            cx, _, _ = pos[pid]
+            sex = str((p or {}).get("sex") or "M").upper()
+            aff = bool((p or {}).get("affected"))
+            carrier = bool((p or {}).get("carrier")) and not aff
             fill = "#243d33" if aff else "#fffef9"
             if sex == "M":
                 parts.append(f'<rect x="{cx - 11:.1f}" y="{cy - 11:.1f}" width="22" height="22" fill="{fill}" stroke="#1f302b" stroke-width="1.6"/>')
             else:
                 parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="11" fill="{fill}" stroke="#1f302b" stroke-width="1.6"/>')
-            parts.append(f'<text x="{cx:.1f}" y="{cy + 25:.1f}" text-anchor="middle" font-size="10.5" fill="#1f302b">{_e(p.get("id") or "")}</text>')
+            if carrier:
+                parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.2" fill="#243d33"/>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy + 25:.1f}" text-anchor="middle" font-size="10.5" fill="#1f302b">{_e((p or {}).get("id") or "")}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
