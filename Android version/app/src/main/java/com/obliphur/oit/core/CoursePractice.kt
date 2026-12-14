@@ -45,6 +45,8 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     }
     val formal = mode != "practice"
     val performance = course.id == "music" && track == "performance"
+    val theory = course.id == "music" && track == "theory"
+    val language = course.id in setOf("literature", "english")
     val unit = if (mode == "exam") "${topic.stage}.exam" else topic.id
     private val stateFile = File(dir, "course/course_state.json")
     private val queueFile = File(dir, "course/android_practice/${course.id}_${track}_${unit}_$mode.json")
@@ -58,9 +60,30 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     }
 
     fun start(stems: List<String>, difficulty: String, questionPrompt: String = ""): JSONObject {
-        require(stems.size in 1..5 && stems.all { it.isNotBlank() } && stems.distinct().size == stems.size)
+        val drills = if (theory && stems.isEmpty()) CourseTheory.items(unit, formal).shuffled() else emptyList()
+        val questions = if (drills.isNotEmpty()) drills.map {
+            JSONObject().put("stem", it.getString("prompt")).put("drill", it)
+        } else {
+            require(stems.size in 1..5 && stems.all { it.isNotBlank() } && stems.distinct().size == stems.size)
+            stems.map { JSONObject().put("stem", it).put("question_prompt", questionPrompt.trim().take(120)) }
+        }
+        return begin(questions, difficulty)
+    }
+
+    fun startLanguage(genre: String = "free", excerpt: String = ""): JSONObject {
+        require(language)
+        val items = when (track) {
+            "drill" -> CourseLanguage.drill(requireNotNull(topic.stage), mode == "exam")
+            "writing" -> listOf(CourseLanguage.writingRow(unit))
+            "reading" -> listOf(CourseLanguage.readingRow(unit, genre, excerpt))
+            else -> error(track)
+        }
+        return begin(items, "课程标准")
+    }
+
+    private fun begin(questions: List<JSONObject>, difficulty: String): JSONObject {
         val batch = JSONObject().put("id", UUID.randomUUID().toString()).put("index", 0)
-            .put("questions", JSONArray(stems.map { JSONObject().put("stem", it).put("question_prompt", questionPrompt.trim().take(120)) }))
+            .put("questions", JSONArray(questions))
             .put("difficulty", difficulty).put("started", System.currentTimeMillis())
         check(Store.write(queueFile, batch))
         return batch
@@ -84,11 +107,21 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             .put("ready", formal || mark.grade != "fail")
         val questions = batch.getJSONArray("questions").objects()
         if (questions.all { it.optBoolean("ready") }) {
-            val final = CourseMark(round(questions.map { it.getDouble("score") }.average() * 10) / 10,
+            val core = questions.filter { it.optJSONObject("drill")?.optBoolean("is_core_staff") == true }
+            val gates = questions.flatMap { it.getJSONArray("gates").strings() }.toMutableList()
+            if (core.count { it.getString("grade") == "fail" } * 4 > core.size) gates.add(tr("核心音区识谱错误率超过 25%"))
+            val total = if (questions.all { it.has("english") }) CourseLanguage.total(questions, gates)
+                else round(questions.map { it.getDouble("score") }.average() * 10) / 10
+            val final = CourseMark(total,
                 questions.joinToString("\n") { it.getString("feedback") },
-                questions.flatMap { it.getJSONArray("gates").strings() }, questions.all { it.getBoolean("excellent") })
-            batch.put("result", final.grade).put("score", final.score)
+                gates, questions.all { it.getBoolean("excellent") })
+            batch.put("result", final.grade).put("score", final.score).put("gates", JSONArray(gates))
             if (formal) record(batch, final)
+        }
+    }.also { saved ->
+        if (mark.grade == "fail") {
+            val item = saved.getJSONArray("questions").getJSONObject(saved.getInt("index"))
+            if (!CourseProgressStore(dir).addMistake(course.id, track, unit, item)) saved.put("archive_error", true)
         }
     }
 
@@ -145,7 +178,10 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             }
         } else {
             val best = state.child("unit_best_scores")
-            if (mark.score >= (best.optJSONObject(unit)?.optDouble("score", -1.0) ?: -1.0)) {
+            val previous = best.optJSONObject(unit)
+            val passed = previous?.optString("grade") in listOf("pass", "excellent")
+            if ((!passed && mark.grade != "fail") || (passed == (mark.grade != "fail") &&
+                    mark.score >= (previous?.optDouble("score", -1.0) ?: -1.0))) {
                 best.put(unit, JSONObject().put("score", mark.score).put("grade", mark.grade).put("ts", now.toString()))
             }
             val number = unit.substringAfter('.').toInt()
@@ -169,11 +205,12 @@ object CoursePerformance {
     fun exercises(unit: String) = sheets.getJSONArray(unit).objects()
 
     private val names = "C C♯ D D♯ E F F♯ G G♯ A A♯ B".split(" ")
+    fun name(pitch: Int) = names[pitch % 12] + (pitch / 12 - 1)
     fun notation(piece: JSONObject): String = piece.getJSONArray("notes").objects()
         .groupBy { it.getDouble("beat") }.toSortedMap().entries.joinToString("\n") { (beat, notes) ->
             "${beat + 1}   " + notes.joinToString("   +   ") {
                 val midi = it.getInt("midi")
-                it.optString("hand") + " " + names[midi % 12] + (midi / 12 - 1) + " × " + it.getDouble("dur")
+                it.optString("hand") + " " + name(midi) + " × " + it.getDouble("dur")
             }
         }
 
@@ -227,8 +264,12 @@ object CoursePerformance {
             if (sight && pauses >= 2) add(tr("视奏停顿过多"))
             if ((!sight && ratio < 0.75) || (isEmpty() && score >= 75 && ratio < 0.85)) add(tr("未达到目标速度"))
         }
+        val hits = pairs.mapTo(mutableSetOf()) { it.first }
+        val meter = piece.getString("time_sig").substringBefore('/').toInt()
+        val misses = notes.filterNot { it in hits }.map { it.getDouble("beat").toInt() / meter + 1 }.distinct()
+        val review = if (misses.isEmpty()) "" else "\n" + tr("漏音小节") + " · " + misses.joinToString(", ")
         return CourseMark(score, tr("命中 {hit}/{total} · {bpm} BPM", "hit" to pairs.size, "total" to notes.size,
             "bpm" to bpm) + "\n" + tr("音准 {p}/40 · 节奏 {r}/45 · 触键 {t}/15",
-            "p" to round(pitch).toInt(), "r" to round(rhythm).toInt(), "t" to round(touch).toInt()), gates, ratio >= 1)
+            "p" to round(pitch).toInt(), "r" to round(rhythm).toInt(), "t" to round(touch).toInt()) + review, gates, ratio >= 1)
     }
 }

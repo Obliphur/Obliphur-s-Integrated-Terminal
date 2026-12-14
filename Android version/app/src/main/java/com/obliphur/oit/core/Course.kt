@@ -285,6 +285,38 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     /** 本机课堂记录独立于桌面正式考核和日报。 */
+    private fun errorsFile(id: String) = File(courseDir, "android_errors_$id.json")
+
+    fun mistakes(id: String) = Store.readObj(errorsFile(id))?.optJSONArray("items")?.objects().orEmpty()
+
+    // 保留作答和评语，不将文学原文、参考答案或听写文本混入后续出题上下文。
+    fun addMistake(id: String, track: String, unit: String, row: JSONObject): Boolean {
+        val file = errorsFile(id)
+        val root = if (file.exists()) Store.readObj(file) ?: return false else JSONObject()
+        val items = root.optJSONArray("items") ?: JSONArray()
+        val stem = row.questionText(row.getString("stem"))
+        val detail = row.optJSONObject("english")?.optString("sentence").orEmpty()
+        val title = if (detail.isBlank()) stem else "$stem · $detail"
+        val old = items.objects().indexOfFirst {
+            it.optString("track") == track && it.optString("unit") == unit && it.optString("stem") == title
+        }
+        if (old >= 0) items.remove(old)
+        items.put(JSONObject().put("id", UUID.randomUUID().toString()).put("unit", unit).put("track", track)
+            .put("date", LocalDate.now().toString()).put("stem", title).put("answer", row.optString("answer").take(4000))
+            .put("feedback", row.optString("feedback")).put("score", row.getDouble("score"))
+            .put("gates", row.getJSONArray("gates")))
+        while (items.length() > 120) items.remove(0)
+        return Store.write(file, root.put("items", items))
+    }
+
+    fun setReviewed(id: String, itemId: String, reviewed: Boolean): Boolean {
+        val file = errorsFile(id)
+        val root = Store.readObj(file) ?: return false
+        val row = root.getJSONArray("items").objects().firstOrNull { it.optString("id") == itemId } ?: return false
+        row.put("reviewed", reviewed)
+        return Store.write(file, root)
+    }
+
     private fun lessonFile(id: String) = File(courseDir, "android_lesson_$id.json")
 
     fun assessments(id: String): List<JSONObject> = Store.readObj(desktopStateFile)
