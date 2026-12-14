@@ -84,14 +84,14 @@ def _selftest():
     repo_personas = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "personas")
     if os.path.isdir(repo_personas):
         cl_prompt = read_persona_prompt(repo_personas, "Claudia.txt")
-        assert "情景 1：晨间专注" in cl_prompt and "情景 2：深夜自我苛责" in cl_prompt
+        assert "情景 1：晨间专注" in cl_prompt and "情景 2：失控后的清醒拆解" in cl_prompt
         assert "并肩护短、高位立规与关系磨合" in cl_prompt
         assert "感官微醺与亲密缠绵" in cl_prompt
         assert "【负面示例】" not in cl_prompt
         ch_prompt = read_persona_prompt(repo_personas, "Charlotte.txt")
         assert "感官微醺与亲密缠绵" in ch_prompt and "【负面示例】" not in ch_prompt
         ge_prompt = read_persona_prompt(repo_personas, "Gemina.txt")
-        assert "四级边界示范" in ge_prompt and "【负面示例】" not in ge_prompt
+        assert "感官微醺与亲密缠绵" in ge_prompt and "【负面示例】" not in ge_prompt
 
     # 合并 / 拒绝
     assert api_messages([{"role": "ai", "text": "a", "api": "old assistant prompt"},
