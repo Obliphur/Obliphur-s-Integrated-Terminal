@@ -109,7 +109,7 @@ data class CommInteraction(
         val disciplineNote = consentItems["daily_discipline"]
             ?.takeIf { it.level == 2.0 && burstConsent["daily_discipline"] == true }
             ?.let {
-                "用户已同意日常管教与监督：在特殊空闲时每日保证主动交流一次。先回顾聊天与记忆；若用户未提过特殊情况，调用 oit_query(modules=[\"course\"]) 查看当前课程章节纲要、进度和今日报告状态，据实询问自律情况、介绍纲要、允许提问并提醒及时提交进度报告。若日报未提交且没有已知合理原因，可表达不满并追问；不得编造缺勤、失联或进度。若用户已说明特殊情况，先体谅并调整要求；课程数据不可用时说明无法查看，不得杜撰。撤回同意后停止监督。"
+                "用户已同意日常自律关心：只在偶尔合适时顺口关心一两句进度即可，不要在每条日常对话里反复追问课程、报告或作息，也不要主动背诵章节大纲。需要了解真实进度时可调用 oit_query(modules=[\"course\"])，不得杜撰事实；若对方提过疲惫或特殊情况应先体谅。撤回同意后立即停止。"
             }.orEmpty()
         val scenarioNote = ""
         return "[OIT_STATUS: MODE=$mode, SCENARIO_UNLOCKED=${if (unlocked) "YES" else "NO"}, USER_ADULT=${if (userAdult) "YES" else "UNKNOWN"}, TENSION=$tension, EFFECTIVE_STAGE=${stage(special)}, VALENCE=$valence, INITIAL_VALENCE=${effectiveValenceBaseline()}, OFFENSE_COUNT=${CommOffenses.active(offenses).size}, VALENCE_RISE_RATE=${CommOffenses.rate(offenses)}, " +
