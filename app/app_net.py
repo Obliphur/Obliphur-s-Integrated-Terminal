@@ -292,7 +292,8 @@ class NetMixin:
             self._net_view = mode
             return
 
-        if mode != self._net_view or force:
+        view_changed = mode != self._net_view or force
+        if view_changed:
             self._net_view = mode
             # 只在需要时才收起 / 显示 (重复 pack 会触发整页重新布局)
             if mode == "offline":
@@ -311,6 +312,7 @@ class NetMixin:
                 else:
                     hide_pack(self.btn_net_upgrade)
 
+        time_changed = False
         if mode == "offline":
             self._net_set_status(tr("离线"), COLORS["text_dim"])
             cfg(self.net_lbl_time, text=tr("离线"))
@@ -328,14 +330,14 @@ class NetMixin:
         elif mode == "pending":
             p = n.pending
             self._net_set_status(tr("冷静期中 —— 仍可取消"), COLORS["warn"])
-            cfg(self.net_lbl_time, text=fmt_ms(p["at"] - time.time()))
+            time_changed = cfg(self.net_lbl_time, text=fmt_ms(p["at"] - time.time()))
             start_at = datetime.fromtimestamp(p["at"]).strftime("%H:%M")
             cfg(self.net_lbl_sub,
                 text=tr("已申请 {m} 分钟 · {at} 联网").format(m=p['minutes'], at=start_at)
             )
         else:
             self._net_set_status(tr("联网中"), COLORS["success"])
-            cfg(self.net_lbl_time, text=fmt_ms(n.grant_left))
+            time_changed = cfg(self.net_lbl_time, text=fmt_ms(n.grant_left))
             if n.grant_quick:
                 cfg(self.net_lbl_sub,
                     text=tr("⚡ 快速访问 ×{a:g}").format(
@@ -369,6 +371,8 @@ class NetMixin:
         if n.gift_all > 0:
             bits.append(tr("今天合约奖励的联网额度 {t}", t=fmt_hm(n.gift_all)))
         cfg(self.net_lbl_debt, text="\n".join(bits))
+        if view_changed or time_changed:
+            self.pages["net"].notify_changed()
 
     def _safe_minutes(self):
         try:

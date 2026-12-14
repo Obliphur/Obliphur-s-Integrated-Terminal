@@ -270,6 +270,11 @@ class WebPageAdapter(tk.Frame):
         self._notify()
         return result
 
+    def notify_changed(self):
+        """外部直接更新了 Tk 控件时，通知可见的网页重新取值。"""
+        if self._visible:
+            self._notify()
+
     def _notify(self):
         if self._web_server is None or self._destroyed:
             return
