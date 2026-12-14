@@ -331,7 +331,8 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
         msg += "\n\n" + tr("这么想休息,也许是真的累了.休息不需要理由.")
         msg += "\n" + tr("不要勉强.")
         core.toast(msg, "success", long = true)
-        if (count == Cfg.BONUS_TIRED_TIMES) core.tiredNotice()
+        val warnLeft = Cfg.BONUS_TIRED_LEFT
+        if (left > warnLeft && left - add <= warnLeft) core.tiredNotice()
     }
 
     /** 1 分钟内没有点满: 次数清零. */

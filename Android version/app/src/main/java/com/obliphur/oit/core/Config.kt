@@ -99,10 +99,10 @@ object Cfg {
     // 连点领取休息时间
     const val BONUS_BREAK_CLICKS = 10
     const val BONUS_BREAK_WINDOW = 60.0
-    const val BONUS_BREAK_SECONDS = 20 * 60
+    const val BONUS_BREAK_SECONDS = 30 * 60
     const val BONUS_BREAK_WEEKLY = 4 * 3600
-    /** 一周内第 5 次领"我累了": 弹窗劝调休息时间倍率, 它的下一次修改免等待 (MECHANICS 6.5). */
-    const val BONUS_TIRED_TIMES = 5
+    /** 本周剩余额度降到只剩最后 30 分钟时: 弹窗劝调休息时间倍率, 它的下一次修改免等待 (MECHANICS 6.5). */
+    const val BONUS_TIRED_LEFT = 30 * 60
     /** 用户名最多几个字. */
     const val USERNAME_MAX = 24
     const val VIOLATION_KEEP = 15        // 违规记录只留最近这么多条 (MECHANICS 8.1)

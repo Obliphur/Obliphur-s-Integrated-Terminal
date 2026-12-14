@@ -113,17 +113,18 @@ class BreakMixin:
             self.lbl_sub.config(text=self._idle_sub_text())
         self._bonus_show(self._bonus_idle_text())
         self._sync_timer_buttons()
-        if count == int(config.BONUS_TIRED_TIMES):
+        warn_left = int(config.BONUS_TIRED_LEFT)
+        if left > warn_left >= left - add:
             self._tired_notice()
 
     def _tired_notice(self):
-        """一周内第 5 次领"我累了" (MECHANICS 6.5): 劝去调休息时间倍率, 它的下一次修改免等待
+        """本周"我累了"只剩最后 30 分钟 (MECHANICS 6.5): 劝去调休息时间倍率, 它的下一次修改免等待
         (已经有排队中的修改时, 那一项立即生效)."""
         if self.settings.make_due_now("BREAK_TIME_SCALE"):
-            self._log_notice("BREAK_TIME_SCALE pending change applied now — 5 bonus breaks this week")
+            self._log_notice("BREAK_TIME_SCALE pending change applied now — last 30m bonus break left this week")
             self.check_pending_settings()
         elif self.settings.grant_free_change("BREAK_TIME_SCALE"):
-            self._log_notice("BREAK_TIME_SCALE next change free — 5 bonus breaks this week")
+            self._log_notice("BREAK_TIME_SCALE next change free — last 30m bonus break left this week")
         self.update_settings_badge()
         if "settings" in self.pages:
             self.pages["settings"].refresh()

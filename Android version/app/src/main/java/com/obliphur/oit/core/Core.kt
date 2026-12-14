@@ -73,7 +73,7 @@ sealed class VpnPlan {
                    val blockApps: Set<String> = emptySet(), val blockDomains: Set<String> = emptySet()) : VpnPlan()
 }
 
-/** 一周内第 5 次领"我累了"时弹窗的文字 (MECHANICS 6.5). */
+/** 本周"我累了"只剩最后 30 分钟时弹窗的文字 (MECHANICS 6.5). */
 const val TIRED_TEXT = "主管{name}你好.我是Obliphur.\n你的休息时间不够吗?你可能暂时还无法做到长时间专注 导致休息效率低下.\n或者说,你处于低谷期,没有什么精力长时间专注.\n没关系.到设置调整休息时间倍率吧,请不要直接卸载,哪怕RESET也好..."
 
 class Core(val dir: File, val host: Host, val mono: () -> Double) {
@@ -1216,14 +1216,14 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         changed()
     }
 
-    /** 一周内第 5 次领"我累了" (MECHANICS 6.5): 劝去调休息时间倍率, 它的下一次修改免等待
+    /** 本周"我累了"只剩最后 30 分钟 (MECHANICS 6.5): 劝去调休息时间倍率, 它的下一次修改免等待
      *  (已经有排队中的修改时, 那一项立即生效). */
     fun tiredNotice() {
         if (settings.makeDueNow("BREAK_TIME_SCALE")) {
-            logNotice("BREAK_TIME_SCALE pending change applied now — 5 bonus breaks this week")
+            logNotice("BREAK_TIME_SCALE pending change applied now — last 30m bonus break left this week")
             checkPendingSettings()
         } else if (settings.grantFreeChange("BREAK_TIME_SCALE")) {
-            logNotice("BREAK_TIME_SCALE next change free — 5 bonus breaks this week")
+            logNotice("BREAK_TIME_SCALE next change free — last 30m bonus break left this week")
         }
         notice(tr("☕  来自 Obliphur"), tr(TIRED_TEXT, "name" to username), listOf(
             NoticeButton(tr("去设置"), "settings", true), NoticeButton(tr("知道了"), "ok", false))) {

@@ -44,7 +44,7 @@ TIRED_TEXT = ("主管{name}你好.我是Obliphur.\n"
 
 
 def tired_text(name: str) -> str:
-    """一周内第 5 次领"我累了"时弹窗的文字 (MECHANICS 6.5)."""
+    """本周"我累了"只剩最后 30 分钟时弹窗的文字 (MECHANICS 6.5)."""
     return tr(TIRED_TEXT, name=name or "")
 
 
