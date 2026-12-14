@@ -1078,6 +1078,7 @@ class CourseAIStore:
         if learner_summary:
             sys_parts.append(f"学习者近期证据：\n{learner_summary}")
         sys_parts.append(f"表达风格偏好：{style}")
+        sys_parts.append('需要展示定量关系时，可在正文独立段落使用 ```oit-chart 代码块，换行写 JSON，再换行以 ``` 结束。示例：{"type":"line","title":"位移","x":"t (s)","y":"s (m)","points":[[0,0],[1,1],[2,4]]}。type 可选 line、bar、scatter。最多80个数值点，折线至少两点，bar 横坐标也可为分类名。只使用已知或明确推导的数据。')
         if pending_notes:
             note_lines = []
             for n in pending_notes:

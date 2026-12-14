@@ -472,6 +472,50 @@ const _MATH_ENVS = new Set([
   'matrix','pmatrix','bmatrix','Bmatrix','vmatrix','Vmatrix','smallmatrix','array'
 ]);
 
+function courseChart(code) {
+  if (!/^oit-chart[ \t]*\n/.test(code) || code.length > 12000) return '';
+  try {
+    const {type,points:p,title='',x='x',y='y'} = JSON.parse(code.slice(9));
+    const bar = type === 'bar', line = type === 'line';
+    const label = v => typeof v === 'string' && v.length <= 120 && !/[\x00-\x1f]/.test(v);
+    const num = v => Number.isFinite(v) && Math.abs(v) <= 1e100;
+    if (!(line || bar || type === 'scatter') || ![title,x,y].every(label) ||
+        !Array.isArray(p) || p.length < (line ? 2 : 1) || p.length > 80 ||
+        !p.every(a => Array.isArray(a) && a.length === 2 && num(a[1]) &&
+          (num(a[0]) || (bar && label(a[0]))))) return '';
+    const xs = p.map(([v],i) => bar ? i : v), ys = p.map(a => a[1]);
+    if (bar) ys.push(0);
+    const left = Math.min(...xs), right = Math.max(...xs);
+    const lo = Math.min(...ys), hi = Math.max(...ys);
+    const X = i => 82 + 450 * (bar ? (i+.5)/p.length : left===right ? .5 : (xs[i]-left)/(right-left));
+    const Y = v => 204 - 180 * (hi===lo ? .5 : (v-lo)/(hi-lo));
+    const short = v => typeof v === 'number' ? String(+v.toPrecision(4)) : Array.from(v).slice(0,10).join('');
+    const tick = (a,b,v,anchor) => '<text x="'+a+'" y="'+b+'" text-anchor="'+anchor+'" fill="currentColor" font-size="13">'+esc(short(v))+'</text>';
+    let svg = '';
+    for (const t of hi===lo ? [.5] : [0,.25,.5,.75,1]) {
+      const py = 204-180*t;
+      svg += '<path d="M82 '+py+'h450" stroke="currentColor" opacity=".15"/>'+tick(74,py+4,lo+(hi-lo)*t,'end');
+    }
+    if (bar || left!==right) {
+      svg += tick(bar ? X(0) : 82,228,bar ? p[0][0] : left,'start');
+      if (p.length>1) svg += tick(bar ? X(p.length-1) : 532,228,bar ? p[p.length-1][0] : right,'end');
+    } else svg += tick(307,228,left,'middle');
+    if (line) svg += '<polyline fill="none" stroke="#318577" stroke-width="3" points="'+p.map((a,i)=>X(i)+','+Y(a[1])).join(' ')+'"/>';
+    if (bar) svg += '<path d="M82 '+Y(0)+'h450" stroke="currentColor" opacity=".5"/>';
+    let rows = '';
+    p.forEach(([a,b],i) => {
+      const w = Math.min(58,320/p.length);
+      const tip = '<title>'+esc(a)+' · '+esc(b)+'</title>';
+      svg += bar ? '<rect x="'+(X(i)-w/2)+'" y="'+Math.min(Y(0),Y(b))+'" width="'+w+'" height="'+Math.abs(Y(0)-Y(b))+'" rx="2" fill="'+(b<0?'#c16a49':'#318577')+'">'+tip+'</rect>'
+        : '<circle cx="'+X(i)+'" cy="'+Y(b)+'" r="4.5" stroke="white" fill="#318577">'+tip+'</circle>';
+      rows += '<tr><td>'+esc(a)+'</td><td>'+esc(b)+'</td></tr>';
+    });
+    return '<figure style="margin:12px 0;padding:12px;border:1px solid #80988855;border-radius:14px;overflow-wrap:anywhere"><b>'+esc(title)+'</b>'+
+      '<svg style="display:block;width:100%" viewBox="0 0 550 240" role="img" aria-label="'+esc(title || type)+'">'+svg+'</svg>'+
+      '<details><summary style="cursor:pointer">'+esc(x)+' · '+esc(y)+'</summary><div style="max-height:240px;overflow:auto"><table style="width:100%;text-align:left"><thead><tr><th>'+esc(x)+'</th><th>'+esc(y)+'</th></tr></thead><tbody>'+rows+'</tbody></table></div></details></figure>';
+  } catch (_) { return ''; }
+}
+
 function renderSimpleMd(text) {
   let s = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
   const blocks = [];
@@ -489,7 +533,7 @@ function renderSimpleMd(text) {
 
   // 1. 先保护 fenced 代码块与行内代码，防止其中的 $ 被误当成公式
   s = s.replace(/```([\s\S]*?)```/g, (_, code) =>
-    stashBlock('<pre class="report-pre" style="margin:6px 0"><code>' + esc(code.trim()) + '</code></pre>')
+    stashBlock(courseChart(code) || '<pre class="report-pre" style="margin:6px 0"><code>' + esc(code.trim()) + '</code></pre>')
   );
   s = s.replace(/`([^`\n]+)`/g, (_, code) =>
     stashInline('<code style="background:#e3eadc;padding:1px 4px;border-radius:3px">' + esc(code) + '</code>')

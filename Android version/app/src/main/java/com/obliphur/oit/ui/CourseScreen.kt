@@ -683,7 +683,7 @@ private fun LessonTurn(row: JSONObject, title: String) {
         SelectionContainer {
             Column {
                 Text(row.optString("input"), color = palette.dim, modifier = Modifier.padding(vertical = 8.dp))
-                Text(row.questionText(row.optString("reply")), color = palette.text, fontSize = 15.sp, lineHeight = 23.sp)
+                LessonReply(row.questionText(row.optString("reply")))
             }
         }
     }
@@ -720,6 +720,7 @@ private fun Classroom(course: CourseDefinition, track: String, topic: CourseTopi
                         ?.let { config.profile(it) } ?: config.profile()
                     val system = buildString {
                         appendLine("你是${course.name}的授课教师。方向：$label。请用纯文本，跟随学习者的语言。")
+                        if (role == "teacher") appendLine("需要展示定量关系时，可在正文独立段落使用 ```oit-chart 代码块，换行写 JSON，再换行以 ``` 结束。示例：{\"type\":\"line\",\"title\":\"位移\",\"x\":\"t (s)\",\"y\":\"s (m)\",\"points\":[[0,0],[1,1],[2,4]]}。type 可选 line、bar、scatter。最多80个数值点，折线至少两点，bar 横坐标也可为分类名。只使用已知或明确推导的数据。")
                         appendLine(settings.optString("style"))
                         if (topic != null) {
                             appendLine("${topic.title}：${topic.outline}")
