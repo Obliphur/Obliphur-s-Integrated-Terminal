@@ -114,6 +114,10 @@ SLEEP_DELAY_RULE = (
     "睡眠延后：演奏、激烈互动等重要活动若可能在睡眠开始时被突兀打断，可不等用户要求，由你自主决定是否延后本次睡眠，"
     "最多30分钟且每个睡眠段至多一次；活动结束后的回复中须明确说明这次已延后、不能再继续拖延睡眠并需要休息。次日起床只延后延迟量的四分之一。"
 )
+TIRED_BREAK_RULE = (
+    "我累了额外休息：用户要求或你目前确实需要休息时，可在oit_reply填tired_break=true延长30分钟休息时间"
+    "（每天至多一次）；该时间计入休息时间余额，处理方式与合约奖励的休息时间相同，使用后自动重新安排后续日程表。"
+)
 SERMON_RULE = (
     "说教用于用户想改的现实问题：可长回复不受常规字数限，按论点用<oit_message>分条，结合事实给可执行方案；"
     "遵循人设决定是否需先同意（V-且BURST=YES可直接发起）。按模板如实报告sermon_resistance/sermon_willingness；"
@@ -198,6 +202,9 @@ def conditional_protocol_note(
         or any(w in low for w in _SLEEP_WORDS)
     ):
         notes.append(SLEEP_DELAY_RULE)
+
+    if has_schedule:
+        notes.append(TIRED_BREAK_RULE)
 
     if has_sermon_rules and (
         has_sermon_memory or (burst_active and valence < 0)

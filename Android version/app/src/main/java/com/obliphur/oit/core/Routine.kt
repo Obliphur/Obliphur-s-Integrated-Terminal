@@ -426,7 +426,8 @@ object Routine {
     }
 
     fun rewardPlan(r: RoutineSpec, a: LocalDateTime, b: LocalDateTime, seed: String, now: LocalDateTime,
-                   joint: Collection<JSONObject>, busy: List<Pair<LocalDateTime, LocalDateTime>>): List<RtSeg> {
+                   joint: Collection<JSONObject>, busy: List<Pair<LocalDateTime, LocalDateTime>>,
+                   extraAwards: List<Pair<LocalDateTime, Long>> = emptyList()): List<RtSeg> {
         if (a >= b) return emptyList()
         var first = a.toLocalDate().minusDays(KEEP_DAYS.toLong())
         val awards = ArrayList<Pair<LocalDateTime, Long>>()
@@ -441,6 +442,12 @@ object Routine {
             continuations.add(RestContinuation(resume, maxOf(0L, rec.optLong("scheduled_reward")), rec.optString("result") == "completed"))
             windows.add(begin to resume)
             first = minOf(first, begin.toLocalDate())
+        }
+        for ((evAt, evSec) in extraAwards) {
+            if (!evAt.isAfter(now) && evSec > 0L) {
+                awards.add(evAt to evSec)
+                first = minOf(first, evAt.toLocalDate())
+            }
         }
         var d = first.minusDays(1)
         while (d <= minOf(b, now).toLocalDate()) {

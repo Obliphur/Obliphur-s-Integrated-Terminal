@@ -15,6 +15,7 @@ from .persona_codec import MAX_PERSONA, read_file, write_file, migrate_file
 SHIFT_LO, SHIFT_HI = 0, 24 * 60 - 1   # 存档只校验合法钟点；新请求的范围由人设模板决定
 SHIFT_KEEP = 30                       # 每个聊天对象最多留多少条平移记录
 SLEEP_DELAY_KEEP = 30                 # 每个聊天对象最多留多少条睡眠延迟记录
+TIRED_BREAK_KEEP = 30                 # 每个聊天对象最多留多少条"我累了"额外休息记录
 MEM_MAX = 2000                        # 记忆卡最多多少字
 REL_MAX = 24000                       # 亲密关系条件列表最多多少字
 PERSONA_EXT = (".txt", ".md")
@@ -196,6 +197,54 @@ def sleep_delay_line(st) -> str:
     return f"- 【系统记录】{day:%Y-%m-%d} 的睡眠延后 {mins} 分钟，次日起床相应延后 {mins * 0.25:g} 分钟。"
 
 
+def tired_break_norm(v) -> list:
+    """人设"我累了"额外休息记录 [{ts, d, at, s}]：每天最多保留最早一条，按 ts 排序留最近 TIRED_BREAK_KEEP 条。"""
+    parsed, seen_ts = [], set()
+    for e in (v if isinstance(v, (list, tuple)) else []):
+        try:
+            ts = int(e["ts"])
+            sec = int(e.get("s", config.BONUS_BREAK_SECONDS))
+            day = datetime.strptime(str(e["d"]), "%Y-%m-%d").strftime("%Y-%m-%d")
+            at_dt = datetime.fromisoformat(str(e["at"]))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+        if ts in seen_ts or sec <= 0 or sec > 3600:
+            continue
+        seen_ts.add(ts)
+        parsed.append({"ts": ts, "d": day, "at": at_dt.strftime("%Y-%m-%dT%H:%M:%S"), "s": sec})
+    parsed.sort(key=lambda e: e["ts"])
+    out, seen_days = [], set()
+    for e in parsed:
+        if e["d"] in seen_days:
+            continue
+        seen_days.add(e["d"])
+        out.append(e)
+    return out[-TIRED_BREAK_KEEP:]
+
+
+def tired_break_awards(v) -> list:
+    """额外休息记录 → reward_plan 要的 [(到账时间, 秒数)] 列表。"""
+    out = []
+    for e in tired_break_norm(v):
+        try:
+            out.append((datetime.fromisoformat(e["at"]), int(e["s"])))
+        except (TypeError, ValueError, KeyError):
+            continue
+    return out
+
+
+def tired_break_used_on(v, day: str) -> bool:
+    return any(e["d"] == day for e in tired_break_norm(v))
+
+
+def tired_break_line(st, today: str) -> str:
+    for e in reversed(tired_break_norm((st or {}).get("tired_break"))):
+        if e["d"] == today:
+            mins = max(1, round(int(e["s"]) / 60))
+            return f"- 【系统记录】{today} 已使用过「我累了」延长 {mins} 分钟休息时间（今日额度已用完，计入休息时间余额并已重排日程）。"
+    return ""
+
+
 def hm_text(mins: int) -> str:
     return f"{int(mins) // 60}:{int(mins) % 60:02d}"
 
@@ -253,6 +302,7 @@ def mem_fields(d) -> dict:
             "relationship": relationship_result_norm(d.get("relationship")),
             "shift": shift_norm(d.get("shift")),            # 起点平移记录 (1.0.402)
             "sleep_delay": sleep_delay_norm(d.get("sleep_delay")),
+            "tired_break": tired_break_norm(d.get("tired_break")),
             "msg_gone": max(0, int(d.get("msg_gone") or 0)),
             "subagents": agents}      # 短期子代理上下文, 每个会话最多五轮
 

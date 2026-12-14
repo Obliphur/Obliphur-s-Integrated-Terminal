@@ -33,7 +33,7 @@ from routine.routine_query import (
     generated_rest,
 )
 
-def reward_plan(r: Routine, a: datetime, b: datetime, seed: str, now: datetime, joint=(), busy=()) -> list:
+def reward_plan(r: Routine, a: datetime, b: datetime, seed: str, now: datetime, joint=(), busy=(), extra_awards=()) -> list:
     """回放保留的日程，包含跨午夜的循环与已到账的奖励。"""
     if a >= b:
         return []
@@ -53,6 +53,14 @@ def reward_plan(r: Routine, a: datetime, b: datetime, seed: str, now: datetime, 
             continuations.append((resume, max(0, seconds), rec.get("result") == "completed"))
             windows.append((start, resume))
             first = min(first, start.date())
+    for ev_at, ev_sec in (extra_awards or ()):
+        try:
+            sec = int(ev_sec)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(ev_at, datetime) and ev_at <= now and sec > 0:
+            awards.append((ev_at, sec))
+            first = min(first, ev_at.date())
     d = first - timedelta(days=1)
     while d <= min(b, now).date():
         event = generated_rest(r, d, seed)

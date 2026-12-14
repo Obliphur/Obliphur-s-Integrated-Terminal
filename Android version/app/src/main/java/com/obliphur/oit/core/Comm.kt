@@ -2147,6 +2147,9 @@ object CommText {
         if (hasSchedule && (nearSleep || sleepDelayActive || musicPlaying || burstActive || tension >= 50.0 || SLEEP_WORDS.any { it in low })) {
             notes.add("睡眠延后：演奏、激烈互动等重要活动若可能在睡眠开始时被突兀打断，可不等用户要求，由你自主决定是否延后本次睡眠，最多30分钟且每个睡眠段至多一次；活动结束后的回复中须明确说明这次已延后、不能再继续拖延睡眠并需要休息。次日起床只延后延迟量的四分之一。")
         }
+        if (hasSchedule) {
+            notes.add("我累了额外休息：用户要求或你目前确实需要休息时，可在oit_reply填tired_break=true延长30分钟休息时间（每天至多一次）；该时间计入休息时间余额，处理方式与合约奖励的休息时间相同，使用后自动重新安排后续日程表。")
+        }
         if (hasSermonRules && (hasSermonMemory || (burstActive && valence < 0.0) || SERMON_WORDS.any { it in low })) {
             notes.add("说教用于用户想改的现实问题：可长回复不受常规字数限，按论点用<oit_message>分条，结合事实给可执行方案；遵循人设决定是否需先同意（V-且BURST=YES可直接发起）。按模板如实报告sermon_resistance/sermon_willingness；提交时用oit_memory_edit以add/correct简记主题、目标与未完成状态，仅确实完成才remove（道歉/表态/跨天不算完成）。")
         }
@@ -2622,6 +2625,45 @@ object SleepDelay {
     fun pairs(v: List<SleepDelayRec>): List<Pair<LocalDate, Int>> = norm(v).map { LocalDate.parse(it.d) to it.m }
 }
 
+data class TiredBreakRec(val ts: Long, val d: String, val at: String, val s: Int) {
+    fun json(): JSONObject = JSONObject().put("ts", ts).put("d", d).put("at", at).put("s", s)
+}
+object TiredBreak {
+    const val KEEP = 30
+    private val FMT = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+    fun norm(v: List<TiredBreakRec>): List<TiredBreakRec> {
+        val parsed = v.mapNotNull { e ->
+            if (e.s <= 0 || e.s > 3600) return@mapNotNull null
+            val day = runCatching { LocalDate.parse(e.d).toString() }.getOrNull() ?: return@mapNotNull null
+            val at = runCatching { LocalDateTime.parse(e.at).format(FMT) }.getOrNull() ?: return@mapNotNull null
+            TiredBreakRec(e.ts, day, at, e.s)
+        }.distinctBy { it.ts }.sortedBy { it.ts }
+        val seenDays = HashSet<String>()
+        val out = ArrayList<TiredBreakRec>()
+        for (e in parsed) {
+            if (e.d in seenDays) continue
+            seenDays.add(e.d)
+            out.add(e)
+        }
+        return out.takeLast(KEEP)
+    }
+    fun parse(a: JSONArray?): List<TiredBreakRec> = norm((0 until (a?.length() ?: 0)).mapNotNull { i ->
+        a?.optJSONObject(i)?.let {
+            TiredBreakRec(it.optLong("ts"), it.optString("d"), it.optString("at"), it.optInt("s", Cfg.BONUS_BREAK_SECONDS))
+        }
+    })
+    fun json(v: List<TiredBreakRec>): JSONArray = JSONArray().also { a -> norm(v).forEach { a.put(it.json()) } }
+    fun awards(v: List<TiredBreakRec>): List<Pair<LocalDateTime, Long>> = norm(v).mapNotNull { e ->
+        runCatching { LocalDateTime.parse(e.at) to e.s.toLong() }.getOrNull()
+    }
+    fun usedOn(v: List<TiredBreakRec>, day: String): Boolean = norm(v).any { it.d == day }
+    fun line(v: List<TiredBreakRec>, today: String): String {
+        val hit = norm(v).lastOrNull { it.d == today } ?: return ""
+        val mins = maxOf(1, Math.round(hit.s / 60.0).toInt())
+        return "- 【系统记录】$today 已使用过「我累了」延长 $mins 分钟休息时间（今日额度已用完，计入休息时间余额并已重排日程）。"
+    }
+}
+
 object CommShift {
     const val LO = 0                 // 存档只校验合法钟点；新请求的范围由人设模板决定
     const val HI = 24 * 60 - 1
@@ -3089,6 +3131,7 @@ class Comm(
     /** 起点平移记录 (跟着聊天对象走, 同步; 不改人设文件): 见 CommShift. */
     private var shift: List<ShiftRec> = emptyList()
     private var sleepDelay: List<SleepDelayRec> = emptyList()
+    private var tiredBreak: List<TiredBreakRec> = emptyList()
     private var loveKey = ""
     /** 开发者模式下不受 [cut off] 限制 (Core 接上). */
     var cutExempt: () -> Boolean = { false }
@@ -3143,6 +3186,7 @@ class Comm(
         var msgGone = 0
         var shift: List<ShiftRec> = emptyList()
         var sleepDelay: List<SleepDelayRec> = emptyList()
+        var tiredBreak: List<TiredBreakRec> = emptyList()
     }
     private data class MemoryEdit(val action: String, val target: String, val text: String)
     private data class ToolOutcome(val plan: JointPlan?, val reply: String, val musicId: String, val memoryEdit: MemoryEdit?, val musicAction: JSONObject? = null, val coreadQuote: String = "", val coreadEnd: String = "")
@@ -3298,6 +3342,7 @@ class Comm(
         st.msgGone = o?.optInt("msg_gone", 0) ?: 0
         st.shift = CommShift.parse(o?.optJSONArray("shift"))
         st.sleepDelay = SleepDelay.parse(o?.optJSONArray("sleep_delay"))
+        st.tiredBreak = TiredBreak.parse(o?.optJSONArray("tired_break"))
         st.interaction = CommInteraction.parse(o?.optJSONObject("interaction"))
         return st
     }
@@ -3322,7 +3367,7 @@ class Comm(
             .put("relationship", st.relationship)
             .put("life_progress_day", st.lifeProgressDay)
             .put("mem_fixed", JSONArray(messageMilestones(st)))
-            .put("love", st.love.json()).put("msg_gone", st.msgGone).put("shift", CommShift.json(st.shift)).put("sleep_delay", SleepDelay.json(st.sleepDelay))
+            .put("love", st.love.json()).put("msg_gone", st.msgGone).put("shift", CommShift.json(st.shift)).put("sleep_delay", SleepDelay.json(st.sleepDelay)).put("tired_break", TiredBreak.json(st.tiredBreak))
     }
 
     private fun writeState(p: String, st: ChatState) {
@@ -3335,7 +3380,7 @@ class Comm(
         relationship = st.relationship
         messages.clear(); messages.addAll(st.messages)
         clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; retryUpstream = st.retryUpstream; proKey = st.proKey
-        memAuto = st.memAuto; memLive = st.memLive; memUpto = st.memUpto; memTs = st.memTs; memAutoTs = st.memAutoTs; memLiveTs = st.memLiveTs; cutUntil = st.cutUntil; love = st.love; msgGone = st.msgGone; shift = st.shift; sleepDelay = st.sleepDelay; lifeProgressDay = st.lifeProgressDay
+        memAuto = st.memAuto; memLive = st.memLive; memUpto = st.memUpto; memTs = st.memTs; memAutoTs = st.memAutoTs; memLiveTs = st.memLiveTs; cutUntil = st.cutUntil; love = st.love; msgGone = st.msgGone; shift = st.shift; sleepDelay = st.sleepDelay; tiredBreak = st.tiredBreak; lifeProgressDay = st.lifeProgressDay
         interaction = st.interaction
         memFixed = messageMilestones(st)
         nextId = (messages.maxOfOrNull { it.id } ?: 0) + 1
@@ -3345,7 +3390,7 @@ class Comm(
     private fun activeState() = ChatState().also {
         it.relationship = relationship
         it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.retryUpstream = retryUpstream; it.proKey = proKey
-        it.memAuto = memAuto; it.memLive = memLive; it.memUpto = memUpto; it.memTs = memTs; it.memAutoTs = memAutoTs; it.memLiveTs = memLiveTs; it.cutUntil = cutUntil; it.love = love; it.msgGone = msgGone; it.shift = shift; it.sleepDelay = sleepDelay; it.lifeProgressDay = lifeProgressDay
+        it.memAuto = memAuto; it.memLive = memLive; it.memUpto = memUpto; it.memTs = memTs; it.memAutoTs = memAutoTs; it.memLiveTs = memLiveTs; it.cutUntil = cutUntil; it.love = love; it.msgGone = msgGone; it.shift = shift; it.sleepDelay = sleepDelay; it.tiredBreak = tiredBreak; it.lifeProgressDay = lifeProgressDay
         it.interaction = interaction
         it.memFixed = memFixed
     }
@@ -3776,6 +3821,7 @@ class Comm(
             if (st.love.ts != 0L) doc["love:$p"] = st.love.json()                       // 亲密关系 / 告白: 后改的为准
             if (st.shift.isNotEmpty()) doc["shift:$p"] = CommShift.json(st.shift)       // 起点平移记录: 两边合起来 (按记下的时刻去重)
             if (st.sleepDelay.isNotEmpty()) doc["sleep_delay:$p"] = SleepDelay.json(st.sleepDelay)
+            if (st.tiredBreak.isNotEmpty()) doc["tired_break:$p"] = TiredBreak.json(st.tiredBreak)
             if (st.relationship.optLong("ts") > 0) doc["relationship:$p"] = st.relationship
             val memT = maxOf(st.memTs, st.memAutoTs, st.memLiveTs)
             if (memT > 0L)
@@ -3985,6 +4031,11 @@ class Comm(
                     val merged = SleepDelay.norm(tc.st.sleepDelay + SleepDelay.parse(v))
                     if (merged != SleepDelay.norm(tc.st.sleepDelay)) { tc.st.sleepDelay = merged; tc.dirty = true }
                 }
+                kind == "tired_break" && v is JSONArray -> {
+                    val tc = touch(rest)
+                    val merged = TiredBreak.norm(tc.st.tiredBreak + TiredBreak.parse(v))
+                    if (merged != TiredBreak.norm(tc.st.tiredBreak)) { tc.st.tiredBreak = merged; tc.dirty = true }
+                }
                 kind == "retry" -> {
                     val o = v as? JSONObject
                     val tc = touch(rest)
@@ -4179,10 +4230,11 @@ class Comm(
         val live = if (includeLive) st.memLive.trim().take(MEM_MAX) else ""
         val rel = loveLine(st)                                  // 亲密关系由 OIT 记录, 总是写在最前面 (不管模型有没有整理过)
         val shf = CommShift.line(st.shift)                      // 起点平移 (1.0.402) 同理
+        val tiredBrk = TiredBreak.line(st.tiredBreak, now().toLocalDate().toString())
         val offenses = CommOffenses.line(st.interaction.offenses)
         val fixed = messageMilestones(st).joinToString("\n") { tr("- 【系统记录】双方互相发送的信息总数已达到 {count} 条, 此消息数量条件已满足.", "count" to it.toString()) }
-        if (auto.isEmpty() && live.isEmpty() && rel.isEmpty() && shf.isEmpty() && fixed.isEmpty() && offenses.isEmpty()) return ""
-        return "\n\n以下是关于用户的长期记忆(自动摘要可能不精确；实时事件由你通过记忆工具维护；标着【系统记录】的是 OIT 记下的事实, 以它为准):\n" + listOf(rel, shf, fixed, offenses, auto, live).filter { it.isNotEmpty() }.joinToString("\n")
+        if (auto.isEmpty() && live.isEmpty() && rel.isEmpty() && shf.isEmpty() && tiredBrk.isEmpty() && fixed.isEmpty() && offenses.isEmpty()) return ""
+        return "\n\n以下是关于用户的长期记忆(自动摘要可能不精确；实时事件由你通过记忆工具维护；标着【系统记录】的是 OIT 记下的事实, 以它为准):\n" + listOf(rel, shf, tiredBrk, fixed, offenses, auto, live).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
     /** 固定记录与实时计数取并集；旧存档自动补记，模型重写只更新 memAuto。 */
@@ -5029,6 +5081,32 @@ class Comm(
         return ""
     }
 
+    fun tiredBreaks(): List<TiredBreakRec> = TiredBreak.norm(tiredBreak)
+
+    @Synchronized
+    fun applyTiredBreak(): String {
+        loadSchedule()
+        if (rt == null) return "没有持续时间日程，不能延长休息时间"
+        val t = now()
+        val today = t.toLocalDate().toString()
+        val current = tiredBreaks()
+        if (TiredBreak.usedOn(current, today)) return "今天已经使用过一次额外休息时间"
+        rtSyncSafe()
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+        val rec = TiredBreakRec(
+            maxOf(nowMs(), current.maxOfOrNull { it.ts } ?: 0L) + 1L,
+            today,
+            t.format(fmt),
+            Cfg.BONUS_BREAK_SECONDS
+        )
+        val merged = TiredBreak.norm(current + rec)
+        if (merged == current) return ""
+        tiredBreak = merged
+        rt?.restPlans?.clear()
+        loadSchedule(); saveChat(); changed(); push()
+        return ""
+    }
+
     /** d (默认明天) 这一天对方的初始起点 (分钟); 没有日程文件 = null. */
     fun shiftStart(d: LocalDate? = null): Int? {
         loadSchedule()
@@ -5374,7 +5452,8 @@ class Comm(
             val begin = parseIso(j?.began)
             val end = parseIso(j?.until)
             val busy = if (j?.state == "run" && begin != null && end != null) listOf(begin to end) else emptyList()
-            val segs = Routine.rewardPlan(r, a, b, seed, now(), records.values, busy)
+            val extraAwards = TiredBreak.awards(if (seed == pid) tiredBreak else stateOf(seed).tiredBreak)
+            val segs = Routine.rewardPlan(r, a, b, seed, now(), records.values, busy, extraAwards)
             return if (t != null) Routine.shiftForJoint(segs, t, now()) else segs
         }
         if (t == null) return Routine.planBetween(r, a, b, seed)
@@ -8396,6 +8475,10 @@ class Comm(
             if (ToolProtocol.unpack(r.reply) != null && ToolProtocol.args(r.reply).has("sleep_delay_minutes")) {
                 val delayErr = applySleepDelay(ToolProtocol.args(r.reply).optInt("sleep_delay_minutes", -1))
                 if (delayErr.isNotEmpty()) log("SLEEP_DELAY rejected: $delayErr")
+            }
+            if (ToolProtocol.unpack(r.reply) != null && ToolProtocol.args(r.reply).optBoolean("tired_break", false)) {
+                val tiredErr = applyTiredBreak()
+                if (tiredErr.isNotEmpty()) log("TIRED_BREAK rejected: $tiredErr")
             }
             r.op?.let { opApply(it, m) }
             if (r.coreadQuote.isNotEmpty()) coreadOfferApply(r.coreadQuote, m)

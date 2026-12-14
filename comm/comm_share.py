@@ -28,7 +28,7 @@ from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
 from comm.comm_prompt import (REFUSE, SHIFT_TAG, MSGS_TAG, CONSENT_TUTORIAL, THINK_LONG, THINK_WORDS,
                               THINK_TIME_RE, think_text_reason, JOINT_RULE, rest_function_text, prefix_prompt)
-from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, import_persona, sleep_delay_norm
+from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, import_persona, sleep_delay_norm, tired_break_norm, tired_break_used_on
 from comm.comm_util import (OIT_TAG, COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
                        is_claudia, is_refusal, stamp, urlsplit_host, info_tags, joint_answer, _joint_time, clip_message,
                        cache_layout, oit_text, first_turn, api_messages, sanitize_mem)
@@ -55,6 +55,36 @@ class ShareMixin:
         if merged == current:
             return ""
         self.cfg["sleep_delay"] = merged
+        self._load_schedule()
+        self.save_chat()
+        self._changed()
+        self._push()
+        return ""
+
+    def apply_tired_break(self) -> str:
+        """人设使用"我累了"延长 30 分钟休息时间（每天最多一次）：计入休息时间余额，处理方式同合约奖励休息时间，并重排后续日程表。"""
+        self._load_schedule()
+        if not self._rt:
+            return "没有持续时间日程，不能延长休息时间"
+        now = self.now()
+        today = f"{now:%Y-%m-%d}"
+        current = tired_break_norm(self.cfg.get("tired_break"))
+        if tired_break_used_on(current, today):
+            return "今天已经使用过一次额外休息时间"
+        self._rt_sync_safe()
+        sec = int(config.BONUS_BREAK_SECONDS)
+        rec = {
+            "ts": max(self._ms(), max([e["ts"] for e in current] + [0]) + 1),
+            "d": today,
+            "at": f"{now:%Y-%m-%dT%H:%M:%S}",
+            "s": sec,
+        }
+        merged = tired_break_norm(current + [rec])
+        if merged == current:
+            return ""
+        self.cfg["tired_break"] = merged
+        if self._rt is not None:
+            self._rt.__dict__.pop("_reward_plans", None)
         self._load_schedule()
         self.save_chat()
         self._changed()

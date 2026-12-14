@@ -68,7 +68,14 @@ class RtMixin:
                         busy.append((_joint_time(j["began"]), _joint_time(j["until"])))
                     except (KeyError, TypeError, ValueError):
                         pass
-            segs = routine.reward_plan(rt, a, b, seed, self.now(), records.values(), busy)
+            extra_awards = []
+            try:
+                from comm.comm_persona import tired_break_awards
+                st_cfg = self.cfg if seed == self.pid else self._state_of(seed)
+                extra_awards = tired_break_awards((st_cfg or {}).get("tired_break"))
+            except Exception:
+                extra_awards = []
+            segs = routine.reward_plan(rt, a, b, seed, self.now(), records.values(), busy, extra_awards)
             return routine.shift_for_joint(segs, t, self.now()) if t else segs
         if t is None:
             return routine.plan_between(rt, a, b, seed)
