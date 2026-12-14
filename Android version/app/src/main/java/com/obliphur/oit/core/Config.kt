@@ -100,7 +100,7 @@ object Cfg {
     const val BONUS_BREAK_CLICKS = 10
     const val BONUS_BREAK_WINDOW = 60.0
     const val BONUS_BREAK_SECONDS = 20 * 60
-    const val BONUS_BREAK_WEEKLY = 2 * 3600
+    const val BONUS_BREAK_WEEKLY = 4 * 3600
     /** 一周内第 5 次领"我累了": 弹窗劝调休息时间倍率, 它的下一次修改免等待 (MECHANICS 6.5). */
     const val BONUS_TIRED_TIMES = 5
     /** 用户名最多几个字. */
