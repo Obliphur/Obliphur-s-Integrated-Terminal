@@ -94,6 +94,19 @@ class CommSettingsMixin:
                  anchor="w").pack(side="left", padx=(12, 8))
         ttk.Button(self.row_restore, text=tr("还原"), command=self._comm_restore_claudia).pack(side="left")
 
+        fr, _head = self._card(body, "💞  主人设与伴侣设定")
+        prim_row = tk.Frame(fr, bg=card)
+        prim_row.pack(fill="x", padx=12, pady=(2, 8))
+        self._track(tk.Label(prim_row, text=tr("主人设"), bg=card, fg=COLORS["text"], font=config.font("body"),
+                             anchor="w"), "主人设").pack(side="left", padx=(0, 8))
+        self.comm_primary_persona = tk.StringVar()
+        self.cb_primary_persona = ttk.Combobox(prim_row, textvariable=self.comm_primary_persona, state="readonly", width=26)
+        self.cb_primary_persona.pack(side="left")
+        self.cb_primary_persona.bind("<<ComboboxSelected>>", lambda _e: self._comm_pick_primary_persona())
+        self.partner_cfg_box = tk.Frame(fr, bg=card)
+        self.partner_cfg_box.pack(fill="x", padx=12, pady=(0, 8))
+        self._partner_cfg_sig = None
+
         fr, _head = self._card(body, "🧑  我的身份背景")
         self.txt_profile = tk.Text(fr, height=6, wrap="word", font=config.font("body"), bg=card, fg=COLORS["text"],
                                    insertbackground=COLORS["text"], relief="flat", highlightthickness=1,
@@ -260,6 +273,119 @@ class CommSettingsMixin:
         from comm.comm_persona import read_profile
         from .. import persona_dialogs
         persona_dialogs.open_profile(self.winfo_toplevel(), read_profile(self.comm.personas, self.comm.persona_name()))
+
+    def _comm_open_partner_profile(self, name: str):
+        from comm.comm_persona import read_partner_profile
+        from .. import persona_dialogs
+        persona_dialogs.open_profile(self.winfo_toplevel(), read_partner_profile(self.comm.personas, name))
+
+    def _partner_mode_choices(self):
+        return [
+            ("unset", tr("未设定（默认）")),
+            ("single", tr("单身")),
+            ("partnered", tr("已有伴侣")),
+            ("natural", tr("自然发展")),
+        ]
+
+    def _partner_freq_choices(self):
+        return [
+            ("ask_only", tr("仅被询问时")),
+            ("occasional", tr("偶尔提及")),
+            ("natural", tr("自然分享")),
+        ]
+
+    def _comm_pick_primary_persona(self):
+        label = self.comm_primary_persona.get().strip()
+        if label == tr("无（纯友谊）"):
+            name = ""
+        else:
+            name = next((n for n, lab in getattr(self, "_primary_labels", []) if lab == label), "")
+        self.comm.set_primary_persona(name)
+        self._refresh_partner_settings()
+
+    def _refresh_partner_settings(self):
+        c = self.comm
+        if c is None or not hasattr(self, "cb_primary_persona"):
+            return
+        import comm as comm_mod
+        from comm.comm_persona import read_partner_profile
+        all_labels = [
+            (n, lab) for n, lab in getattr(self, "_persona_labels", [])
+            if comm_mod.persona_title(n).strip().casefold() != comm_mod.ASSISTANT_TITLE
+        ]
+        self._primary_labels = all_labels
+        none_label = tr("无（纯友谊）")
+        self.cb_primary_persona.config(values=[none_label] + [lab for _n, lab in all_labels])
+        prim = c.primary_persona()
+        prim_lab = next((lab for n, lab in all_labels if n == prim), none_label)
+        set_var(self.comm_primary_persona, prim_lab)
+
+        non_prim = [(n, lab) for n, lab in all_labels if n != prim]
+        mode_choices = self._partner_mode_choices()
+        freq_choices = self._partner_freq_choices()
+        sig = (
+            prim,
+            tuple(
+                (n, lab, c.partner_config(n)["mode"], c.partner_config(n)["freq"], bool(read_partner_profile(c.personas, n)))
+                for n, lab in non_prim
+            ),
+            tuple(mode_choices),
+            tuple(freq_choices),
+        )
+        if sig == getattr(self, "_partner_cfg_sig", None):
+            return
+        self._partner_cfg_sig = sig
+        for w in self.partner_cfg_box.winfo_children():
+            w.destroy()
+        card = COLORS["bg_card"]
+        small = config.font("small")
+        if not non_prim:
+            return
+        hdr = tk.Frame(self.partner_cfg_box, bg=card)
+        hdr.pack(fill="x", pady=(2, 4))
+        tk.Label(hdr, text=tr("非主人设"), bg=card, fg=COLORS["text_dim"], font=small, width=12, anchor="w").pack(side="left")
+        tk.Label(hdr, text=tr("伴侣状态"), bg=card, fg=COLORS["text_dim"], font=small, width=15, anchor="w").pack(side="left", padx=(6, 0))
+        tk.Label(hdr, text=tr("伴侣话题频率"), bg=card, fg=COLORS["text_dim"], font=small, width=14, anchor="w").pack(side="left", padx=(8, 0))
+        mode_map = dict(mode_choices)
+        mode_rev = {lab: key for key, lab in mode_choices}
+        freq_map = dict(freq_choices)
+        freq_rev = {lab: key for key, lab in freq_choices}
+        for name, lab in non_prim:
+            pcfg = c.partner_config(name)
+            row = tk.Frame(self.partner_cfg_box, bg=card)
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text=lab, bg=card, fg=COLORS["text"], font=config.font("body"), width=12, anchor="w").pack(side="left")
+            v_mode = tk.StringVar(value=mode_map.get(pcfg["mode"], mode_choices[0][1]))
+            cb_mode = ttk.Combobox(row, textvariable=v_mode, state="readonly", width=13,
+                                   values=[text for _k, text in mode_choices])
+            cb_mode.pack(side="left", padx=(6, 0))
+
+            def _on_mode(_e=None, target=name, var=v_mode):
+                key = mode_rev.get(var.get(), "unset")
+                self.comm.set_partner_config(target, mode=key)
+                self._refresh_partner_settings()
+
+            cb_mode.bind("<<ComboboxSelected>>", _on_mode)
+
+            v_freq = tk.StringVar(value=freq_map.get(pcfg["freq"], freq_choices[1][1]))
+            cb_freq = ttk.Combobox(row, textvariable=v_freq, state="readonly", width=12,
+                                   values=[text for _k, text in freq_choices])
+            cb_freq.pack(side="left", padx=(8, 0))
+            if pcfg["mode"] not in ("partnered", "natural"):
+                cb_freq.state(["disabled"])
+
+            def _on_freq(_e=None, target=name, var=v_freq):
+                key = freq_rev.get(var.get(), "occasional")
+                self.comm.set_partner_config(target, freq=key)
+                self._refresh_partner_settings()
+
+            cb_freq.bind("<<ComboboxSelected>>", _on_freq)
+
+            if read_partner_profile(c.personas, name):
+                ttk.Button(row, text=tr("伴侣档案"),
+                           command=lambda target=name: self._comm_open_partner_profile(target)).pack(side="left", padx=(8, 0))
+        if hasattr(self, "areas") and "comm" in self.areas:
+            self.areas["comm"].bind_children()
 
     def _comm_create_persona(self):
         from .. import persona_dialogs
@@ -475,6 +601,7 @@ class CommSettingsMixin:
             show_pack(self.row_restore, fill="x", pady=(0, 10))
         else:
             hide_pack(self.row_restore)
+        self._refresh_partner_settings()
         if focus_name(self.txt_profile) != str(self.txt_profile) \
                 and self.txt_profile.get("1.0", "end").strip() != str(c.cfg.get("user_profile") or ""):
             self.txt_profile.delete("1.0", "end")                       # 别的设备同步来了新的身份背景

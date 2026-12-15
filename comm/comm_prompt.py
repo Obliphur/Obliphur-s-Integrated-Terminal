@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 _LEGACY_CONTROLS = json.loads((Path(__file__).resolve().parent.parent / "defaults" / "comm_legacy_controls.json").read_text(encoding="utf-8"))
-_TEMPLATE_SECTION = re.compile(r"\s*\[/?(?:condition(?::strict)?|tension(?::(?:events|relationship))?|valence(?::(?:initial|events|burst))?|consent|burst:consent|scenario|typing|shift|life:arcs|trend|callback|anti_repeat)\]\s*")
+_TEMPLATE_SECTION = re.compile(r"\s*\[/?(?:condition(?::strict)?|tension(?::(?:events|relationship))?|valence(?::(?:initial|events|burst))?|consent|burst:consent|scenario|typing|shift|life:arcs|partner:arc|persona:clock|persona:milestones|trend|callback|anti_repeat)\]\s*")
 
 
 def native_persona_text(text: str) -> str:
@@ -187,6 +187,7 @@ def conditional_protocol_note(
     music_attached: bool = False,
     net_phase: str = "",
     related: bool = False,
+    allow_relationship: bool = True,
     relationship_pending: bool = False,
     reading_mode: bool = False,
     reading_context: str = "",
@@ -231,7 +232,7 @@ def conditional_protocol_note(
     if net_phase in ("wait", "on") or kind in ("net", "net_again") or any(w in low for w in _NET_WORDS):
         notes.append(NETWORK_RULE)
 
-    if not related and (
+    if allow_relationship and not related and (
         relationship_pending
         or (kind == "proactive" and any(w in low for w in ("告白", "关系", "喜欢")))
         or any(w in low for w in _REL_WORDS)

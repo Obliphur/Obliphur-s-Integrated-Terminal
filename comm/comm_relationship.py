@@ -55,6 +55,8 @@ class RelationshipMixin:
         return relationship_text(state["current"], state["previous"])
 
     def _relationship_accept_allowed(self, request_ts=None):
+        if hasattr(self, "is_primary_persona") and not self.is_primary_persona():
+            return False
         state = relationship_result_norm(self.cfg.get("relationship"))
         request = self._relationship_pending_user()
         return bool(request and (request_ts is None or int(request["ts"]) == int(request_ts))
@@ -79,7 +81,7 @@ class RelationshipMixin:
         return None
 
     def _relationship_user(self, kind, reading_context=""):
-        if self.related() or kind not in ("user", "retry"):
+        if (hasattr(self, "is_primary_persona") and not self.is_primary_persona()) or self.related() or kind not in ("user", "retry"):
             return False
         state = relationship_result_norm(self.cfg.get("relationship"))
         latest = next((message for message in reversed(self.messages) if message.get("role") == "me"), {})
@@ -209,6 +211,8 @@ class RelationshipMixin:
             self._trigger("relationship_talk", TALK + "。合适时只说你想和用户谈谈，等用户回应后再告白。本轮不要告白。若时机不合适，请拒绝回复。\n" + self.relationship_text())
 
     def _relationship_special_check(self, now, cur):
+        if hasattr(self, "is_primary_persona") and not self.is_primary_persona():
+            return False
         state = relationship_result_norm(self.cfg.get("relationship"))
         if self.related() or self.love_invite() or state["pending"] or self._ms() < state["special_cool"] or self.offense_blocked():
             return False

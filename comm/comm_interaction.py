@@ -586,7 +586,7 @@ class InteractionMixin:
         persona_text = read_persona_rules(self.personas, self.persona_name())
         rules = tension_rules(persona_text)
         rel_rules = tension_relationship_rules(persona_text)
-        is_related = bool(self.related()) if hasattr(self, "related") else False
+        is_related = bool(self.effective_related()) if hasattr(self, "effective_related") else (bool(self.related()) if hasattr(self, "related") else False)
         active_rules = {k: v for k, v in rules.items() if not (k in rel_rules and rel_rules[k][0] and not is_related)}
         e_rules = valence_rules(persona_text)
         burst_rules = valence_burst_rules(persona_text)
@@ -617,7 +617,7 @@ class InteractionMixin:
             if uid in d["pending"]:
                 sent = next((int(m["ts"]) for m in self.messages if m["uid"] == uid), -1)
                 offenses_apply(d, reply, i, uid, sent, self._ms())
-                is_related = bool(self.related()) if hasattr(self, "related") else False
+                is_related = bool(self.effective_related()) if hasattr(self, "effective_related") else (bool(self.related()) if hasattr(self, "related") else False)
                 rel_rules = getattr(self, "_interaction_relation_rules", None)
                 positive = tension_model_gain(reply, i, True, getattr(self, "_interaction_rules", {}), related=is_related, relation_rules=rel_rules) > 0
                 begin = d["last_special_begin"]
@@ -792,9 +792,14 @@ class InteractionMixin:
         share_on = bool(self.share_on()) if hasattr(self, "share_on") else False
         cond_days = self._cond_days(refresh=False) if hasattr(self, "_cond_days") else (self.cfg.get("cond_days") or {})
         now = self.now()
+        p_mode, p_freq, p_since = "", "", ""
+        if hasattr(self, "is_primary_persona") and not self.is_primary_persona(owner_name) and hasattr(self, "partner_config"):
+            pcfg = self.partner_config(target_pid)
+            p_mode, p_freq, p_since = pcfg["mode"], pcfg["freq"], pcfg["since"]
         note = build_realism_note(
             text, owner_name, now.date(), msgs, mem_live, cond_days, share_on,
             now=now, life_progress_day=str(st.get("life_progress_day") or ""),
+            partner_mode=p_mode, partner_freq=p_freq, partner_since=p_since,
         )
         if commit and "[OIT_DAILY_PROGRESS]" in note:
             self._commit_life_progress(now.date().isoformat(), target_pid)

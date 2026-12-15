@@ -45,14 +45,14 @@ from .comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEF
 from .persona_codec import read_file, write_file, migrate_folder, migrate_file, decode as decode_persona
 from .comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, DEFAULT_EXAMPLE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
 from .comm_builtin import (
-    DEFAULT_PROFILE, EXAMPLE_LEGACY_HASHES,
-    GEMINA_FILES, GEMINA_PERSONA, GEMINA_PROFILE,
-    CHARLOTTE_FILES, CHARLOTTE_PERSONA, CHARLOTTE_PROFILE,
+    DEFAULT_PROFILE, DEFAULT_PARTNER_PROFILE, EXAMPLE_LEGACY_HASHES,
+    GEMINA_FILES, GEMINA_PERSONA, GEMINA_PROFILE, GEMINA_PARTNER_PROFILE,
+    CHARLOTTE_FILES, CHARLOTTE_PERSONA, CHARLOTTE_PROFILE, CHARLOTTE_PARTNER_PROFILE,
     CLAUDIA_LEGACY_CRCS, EXTRA_BUILTIN_LEGACY_CRCS,
 )
 from .comm_persona import is_profile_name, profile_files, other_profiles_text
 from .comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, MENTAL_WORDS, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text
-from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, ROUTINE_OLD_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
+from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, ROUTINE_SUFFIX, ROUTINE_OLD_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
 from .comm_const import *
 from .comm_rules import typing_delay_rules
 
@@ -266,7 +266,9 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._upgrade_background()
         self._upgrade_example()
         self._upgrade_profile()
+        self._upgrade_partner_profile()
         self._upgrade_extra_builtins()
+        self._migrate_primary_persona()
         self._note_builtin_base()
         migrate_folder(self.personas)
         migrate_folder(self._persona_backup_dir)
@@ -673,6 +675,21 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             doc["user_adult"] = {"v": self.user_adult(), "t": ua_ts}
         elif self.user_adult():
             doc["user_adult"] = {"v": True, "t": 1}
+        pp_ts = int(self.cfg.get("primary_persona_ts") or 0)
+        if pp_ts > 0:
+            doc["primary_persona"] = {"v": self.primary_persona(), "t": pp_ts}
+        pcfg_map = self.cfg.get("partner_configs") if isinstance(self.cfg.get("partner_configs"), dict) else {}
+        for p_pid, p_item in pcfg_map.items():
+            if not isinstance(p_item, dict):
+                continue
+            p_ts = int(p_item.get("ts") or 0)
+            if p_ts > 0:
+                doc[f"partner_cfg:{p_pid}"] = {
+                    "mode": normalize_partner_mode(p_item.get("mode")),
+                    "freq": normalize_partner_freq(p_item.get("freq")),
+                    "since": str(p_item.get("since") or "")[:10],
+                    "t": p_ts,
+                }
         doc["think"] = self.think_auto()                # 自动开思考的开关: 同上
         doc["bgpro"] = self.bg_on()
         doc["sfollow"] = self.sf_on()                   # 日程跟随的开关: 提示在主端弹, 两台设备要一致
@@ -1056,6 +1073,37 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                     self.cfg["user_adult_ts"] = 1
                     self.save_cfg()
                     self._changed()
+            elif key == "primary_persona" and isinstance(val, dict):
+                local_ts = int(self.cfg.get("primary_persona_ts") or 0)
+                try:
+                    rem_t = int(val.get("t") or 0)
+                except (TypeError, ValueError):
+                    continue
+                rem_v = str(val.get("v") or "").strip()
+                if rem_t > local_ts:
+                    self.cfg["primary_persona"] = rem_v
+                    self.cfg["primary_persona_ts"] = rem_t
+                    self.save_cfg()
+                    self._changed()
+            elif kind == "partner_cfg" and isinstance(val, dict) and rest:
+                try:
+                    rem_t = int(val.get("t") or 0)
+                except (TypeError, ValueError):
+                    continue
+                pcfg = self.cfg.setdefault("partner_configs", {})
+                if not isinstance(pcfg, dict):
+                    pcfg = {}
+                    self.cfg["partner_configs"] = pcfg
+                cur = pcfg.get(rest) if isinstance(pcfg.get(rest), dict) else {}
+                if rem_t > int(cur.get("ts") or 0):
+                    pcfg[rest] = {
+                        "mode": normalize_partner_mode(val.get("mode")),
+                        "freq": normalize_partner_freq(val.get("freq")),
+                        "since": str(val.get("since") or "")[:10],
+                        "ts": rem_t,
+                    }
+                    self.save_cfg()
+                    self._changed()
             elif kind == "pro" and isinstance(val, str):             # 已经处理过的主动消息时间点: 两边合起来
                 st = st_of(rest)[0]
                 have = [k for k in st["pro_key"].split("|") if k]
@@ -1379,10 +1427,14 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             if force:
                 write_file(os.path.join(self.personas, DEFAULT_EXAMPLE), BUILTIN_PERSONAS[DEFAULT_EXAMPLE])
                 write_file(os.path.join(self.personas, DEFAULT_PROFILE), BUILTIN_PERSONAS[DEFAULT_PROFILE])
+                write_file(os.path.join(self.personas, DEFAULT_PARTNER_PROFILE), BUILTIN_PERSONAS[DEFAULT_PARTNER_PROFILE])
             else:
                 pcur = self._read_persona_raw(DEFAULT_PROFILE)
                 if pcur is None or not pcur.strip():
                     write_file(os.path.join(self.personas, DEFAULT_PROFILE), BUILTIN_PERSONAS[DEFAULT_PROFILE])
+                ppcur = self._read_persona_raw(DEFAULT_PARTNER_PROFILE)
+                if ppcur is None or not ppcur.strip():
+                    write_file(os.path.join(self.personas, DEFAULT_PARTNER_PROFILE), BUILTIN_PERSONAS[DEFAULT_PARTNER_PROFILE])
         except (OSError, ValueError):
             pass
 
@@ -1458,6 +1510,111 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         if current is not None and current.strip():
             return
         self._upgrade_companion(DEFAULT_PROFILE, (), "profile_base", "PROFILE 简介文件")
+
+    def _upgrade_partner_profile(self):
+        """补齐 Claudia 的内置伴侣档案（仅在缺失或空白时写入，绝不覆盖用户修改）。"""
+        if not os.path.isfile(self._claudia_path()):
+            return
+        current = self._read_persona_raw(DEFAULT_PARTNER_PROFILE)
+        if current is not None and current.strip():
+            return
+        self._upgrade_companion(DEFAULT_PARTNER_PROFILE, (), "partner_profile_base", "PARTNER_PROFILE 伴侣档案")
+
+    def _migrate_primary_persona(self):
+        """老存档若未配置主人设但恰好仅与一位角色确立过亲密关系，自动迁为该主人设以免破坏既有关系。"""
+        if int(self.cfg.get("primary_persona_ts") or 0) > 0:
+            return
+        if str(self.cfg.get("primary_persona") or "").strip():
+            return
+        related_names = []
+        for name in list_personas(self.personas):
+            if persona_title(name).strip().casefold() == ASSISTANT_TITLE:
+                continue
+            st = self._state_of(pid_of(name))
+            if love_norm(st.get("love"))["rel"]:
+                related_names.append(name)
+        if len(related_names) == 1:
+            self.cfg["primary_persona"] = related_names[0]
+            self.cfg["primary_persona_ts"] = 1
+            self.save_cfg()
+
+    def primary_persona(self) -> str:
+        """返回当前主人设文件名；空字符串表示不设置主人设（全员纯友谊交流）。"""
+        raw = str(self.cfg.get("primary_persona") or "").strip()
+        if not raw or persona_title(raw).strip().casefold() == ASSISTANT_TITLE:
+            return ""
+        return raw if raw in list_personas(self.personas) else ""
+
+    def set_primary_persona(self, name: str) -> bool:
+        """设置主人设（空字符串表示无主人设 / 纯友谊）；同步至已绑定设备。"""
+        raw = str(name or "").strip()
+        if raw and (raw not in list_personas(self.personas) or persona_title(raw).strip().casefold() == ASSISTANT_TITLE):
+            raw = ""
+        cur = str(self.cfg.get("primary_persona") or "").strip()
+        cur_ts = int(self.cfg.get("primary_persona_ts") or 0)
+        if cur == raw and cur_ts > 0:
+            return False
+        self.cfg["primary_persona"] = raw
+        self.cfg["primary_persona_ts"] = max(self._ms(), cur_ts + 1)
+        self.save_cfg()
+        self._changed()
+        self._push()
+        return True
+
+    def is_primary_persona(self, name: str = None) -> bool:
+        """判断给定人设（默认当前人设）是否为主人设。"""
+        target = self.persona_name() if name is None else str(name or "")
+        if not target or persona_title(target).strip().casefold() == ASSISTANT_TITLE:
+            return False
+        prim = self.primary_persona()
+        return bool(prim) and target == prim
+
+    def partner_config(self, pid_or_name: str = None) -> dict:
+        """读取指定非主人设的伴侣配置 {mode, freq, since, ts}。"""
+        if pid_or_name is None:
+            target_pid = self.pid
+        else:
+            raw = str(pid_or_name or "")
+            target_pid = pid_of(raw) if raw in list_personas(self.personas) or "." in raw else raw
+        pcfg = self.cfg.get("partner_configs") if isinstance(self.cfg.get("partner_configs"), dict) else {}
+        item = pcfg.get(target_pid) if isinstance(pcfg.get(target_pid), dict) else {}
+        return {
+            "mode": normalize_partner_mode(item.get("mode")),
+            "freq": normalize_partner_freq(item.get("freq")),
+            "since": str(item.get("since") or "")[:10],
+            "ts": int(item.get("ts") or 0),
+        }
+
+    def set_partner_config(self, pid_or_name: str, *, mode: str = None, freq: str = None) -> bool:
+        """设置指定非主人设的伴侣状态与话题频率；同步至已绑定设备。"""
+        raw = str(pid_or_name or "").strip()
+        if not raw:
+            return False
+        target_pid = pid_of(raw) if raw in list_personas(self.personas) or "." in raw else raw
+        pcfg = self.cfg.setdefault("partner_configs", {})
+        if not isinstance(pcfg, dict):
+            pcfg = {}
+            self.cfg["partner_configs"] = pcfg
+        cur = self.partner_config(target_pid)
+        new_mode = cur["mode"] if mode is None else normalize_partner_mode(mode)
+        new_freq = cur["freq"] if freq is None else normalize_partner_freq(freq)
+        new_since = cur["since"]
+        if new_mode == "natural" and (cur["mode"] != "natural" or not new_since):
+            new_since = self.now().date().isoformat()
+        elif new_mode != "natural":
+            new_since = cur["since"]
+        if new_mode == cur["mode"] and new_freq == cur["freq"] and new_since == cur["since"] and cur["ts"] > 0:
+            return False
+        pcfg[target_pid] = {
+            "mode": new_mode,
+            "freq": new_freq,
+            "since": new_since,
+            "ts": max(self._ms(), cur["ts"] + 1),
+        }
+        self.save_cfg()
+        self._changed()
+        self._push()
+        return True
 
     def _upgrade_companion(self, fname: str, legacies: tuple, key: str, label: str, legacy_hashes=()):
         """Claudia 的配套文件自己升级, 不看 Claudia.txt 有没有被改过: 缺 / 空白 → 补上当前内置版本;
@@ -1642,9 +1799,9 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             try:
                 if text is None:
                     if profiles and (
-                            (name == DEFAULT_PROFILE and os.path.isfile(self._claudia_path()))
-                            or (name == GEMINA_PROFILE and os.path.isfile(os.path.join(self.personas, GEMINA_PERSONA)))
-                            or (name == CHARLOTTE_PROFILE and os.path.isfile(os.path.join(self.personas, CHARLOTTE_PERSONA)))):
+                            (name in (DEFAULT_PROFILE, DEFAULT_PARTNER_PROFILE) and os.path.isfile(self._claudia_path()))
+                            or (name in (GEMINA_PROFILE, GEMINA_PARTNER_PROFILE) and os.path.isfile(os.path.join(self.personas, GEMINA_PERSONA)))
+                            or (name in (CHARLOTTE_PROFILE, CHARLOTTE_PARTNER_PROFILE) and os.path.isfile(os.path.join(self.personas, CHARLOTTE_PERSONA)))):
                         continue
                     if os.path.exists(path):
                         os.remove(path)
@@ -1865,7 +2022,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 text = tr("✓ 同意了起点平移") if shift_ans == "yes" else tr("✗ 拒绝了起点平移")
         asked_to_accept = bool(args_of(reply).get("accept_relationship")) if unpack(reply) is not None else bool(_ACCEPT_RE.search(reply))
         accepted_request = extra[2] if extra and len(extra) > 2 else 0
-        accept = bool(not err and not refused and not queried and asked_to_accept and not self.related()
+        accept = bool(not err and not refused and not queried and asked_to_accept and self.is_primary_persona()
+                      and not self.related()
                       and accepted_request and accepted_request == self.cfg["relationship"]["user_ts"]
                       and self._relationship_accept_allowed(accepted_request))
         if asked_to_accept and not accept and not (err or refused or queried):

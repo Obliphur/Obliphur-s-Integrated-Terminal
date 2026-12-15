@@ -31,6 +31,7 @@ MACHINE_TEMPLATE_BLOCKS = (
     "tension:events",
     "tension:relationship",
     "life:arcs",
+    "partner:arc",
     "persona:clock",
     "persona:milestones",
     "trend",

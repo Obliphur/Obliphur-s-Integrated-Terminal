@@ -360,6 +360,136 @@ object CommRealism {
         return "[OIT_ANTI_REPEAT: 近期高频表达(请换用其他说法，避免复读): $bodyText$forbidPart]"
     }
 
+    data class PartnerArcState(
+        val name: String,
+        val mode: String,
+        val activeStage: CommRules.PartnerStageSpec?,
+        val stageDay: Int,
+        val stageSpan: Int,
+        val nextStage: CommRules.PartnerStageSpec?,
+        val arcLines: List<String>
+    )
+
+    private fun renderArcLine(
+        owner: String,
+        dayOrd: Long,
+        spec: CommRules.LifeArcSpec,
+        mark: String = "",
+        seedPrefix: String = ""
+    ): String {
+        val arcId = spec.id
+        val seedId = "$seedPrefix$arcId"
+        val span = spec.minDays + (crc32("$owner:$seedId:span") % (spec.maxDays - spec.minDays + 1).toLong()).toInt()
+        val offset = (crc32("$owner:$seedId:off") % span.toLong()).toInt()
+        val total = dayOrd + offset.toLong()
+        val cycle = Math.floorDiv(total, span.toLong())
+        val pos = Math.floorMod(total, span.toLong()).toInt()
+        val stageIdx = minOf(spec.stages.size - 1, (pos * spec.stages.size) / span)
+        var stageText = spec.stages[stageIdx]
+        var transition = ""
+        if (spec.topics.isNotEmpty()) {
+            val curTopic = spec.topics[pickTopicIndex(owner, seedId, cycle, spec.topics.size)]
+            stageText = stageText.replace("{topic}", curTopic)
+            if (pos == 0) {
+                val prevTopic = spec.topics[pickTopicIndex(owner, seedId, cycle - 1L, spec.topics.size)]
+                transition = " [刚开启新项，上一项「$prevTopic」已收尾]"
+            } else if (pos == span - 1) {
+                transition = " [今日收尾，完成后将开启下一项]"
+            }
+        } else {
+            if (pos == 0) {
+                transition = " [新轮次开启，换新内容勿重复上轮]"
+            } else if (pos == span - 1) {
+                transition = " [今日收尾，完成后将开启下一项]"
+            }
+        }
+        return "- $mark$arcId(第${pos + 1}/${span}天): $stageText$transition"
+    }
+
+    fun partnerArcState(
+        text: String,
+        ownerName: String,
+        today: LocalDate,
+        partnerMode: String,
+        sinceDay: String = ""
+    ): PartnerArcState? {
+        val mode = partnerMode.trim().lowercase(Locale.ROOT)
+        if (mode != "partnered" && mode != "natural") return null
+        val spec = CommRules.partnerArc(text) ?: return null
+        val owner = ownerName.trim().lowercase(Locale.ROOT)
+        val stages = spec.stages
+        var activeStage: CommRules.PartnerStageSpec? = null
+        val reached = mutableSetOf<String>()
+        var stageDay = 0
+        var stageSpan = 0
+        var nextStage: CommRules.PartnerStageSpec? = null
+        if (stages.isNotEmpty()) {
+            if (mode == "partnered") {
+                activeStage = stages.last()
+                stages.forEach { reached.add(it.id) }
+            } else {
+                val anchor = runCatching { LocalDate.parse(sinceDay.trim()) }.getOrElse { today }
+                val elapsed = maxOf(0L, ChronoUnit.DAYS.between(anchor, today)).toInt()
+                var rem = elapsed
+                for ((idx, st) in stages.withIndex()) {
+                    reached.add(st.id)
+                    if (idx == stages.size - 1) {
+                        activeStage = st
+                        stageDay = rem + 1
+                        stageSpan = 0
+                        break
+                    }
+                    val span = st.minDays + (crc32("$owner:partner_stage:${st.id}:span") % (st.maxDays - st.minDays + 1).toLong()).toInt()
+                    if (rem < span) {
+                        activeStage = st
+                        stageDay = rem + 1
+                        stageSpan = span
+                        nextStage = stages[idx + 1]
+                        break
+                    }
+                    rem -= span
+                }
+            }
+        }
+        val activeId = activeStage?.id ?: ""
+        val dayOrd = ChronoUnit.DAYS.between(epoch2024, today)
+        val arcIds = spec.arcs.entries.filter { arcAllowed(it.value, activeId, reached) }.map { it.key }
+        val focusIdx = if (arcIds.isNotEmpty()) (crc32("$owner:$today:partner_focus") % arcIds.size.toLong()).toInt() else -1
+        val arcLines = arcIds.mapIndexed { idx, arcId ->
+            renderArcLine(owner, dayOrd, spec.arcs.getValue(arcId), if (idx == focusIdx) "★今日焦点 " else "", "partner:")
+        }
+        return PartnerArcState(spec.name, mode, activeStage, stageDay, stageSpan, nextStage, arcLines)
+    }
+
+    fun partnerArcNote(
+        text: String,
+        ownerName: String,
+        today: LocalDate,
+        partnerMode: String,
+        partnerFreq: String = "occasional",
+        sinceDay: String = ""
+    ): String {
+        val state = partnerArcState(text, ownerName, today, partnerMode, sinceDay) ?: return ""
+        val freq = partnerFreq.trim().lowercase(Locale.ROOT)
+        val freqHint = when (freq) {
+            "ask_only" -> "当前伴侣话题频率为「仅被询问时」：平时严禁主动提起伴侣，只有用户主动问起感情或伴侣近况时再依据以下事实自然回答。"
+            "occasional" -> "当前伴侣话题频率为「偶尔提及」：不要凭空转移话题硬聊伴侣，仅在当前对话刚好聊到相关兴趣或日常时顺口自然带出一句。"
+            "natural" -> "当前伴侣话题频率为「自然分享」：伴侣相关事件属于你的正常日常，可在合适时机自然参与闲聊与主动分享。"
+            else -> "仅在相关话题自然衔接时偶尔带出。"
+        }
+        val who = state.name.ifEmpty { "伴侣" }
+        val lines = mutableListOf("[OIT_PARTNER_ARC] 伴侣进展（对象：$who；与当前正在聊天的用户不是同一个人，勿透露机制或编号；$freqHint）:")
+        state.activeStage?.let { st ->
+            if (state.mode == "natural" && state.stageSpan > 0) {
+                lines.add("- 当前关系阶段: ${st.label}(第${state.stageDay}/${state.stageSpan}天) — ${st.summary}")
+            } else {
+                lines.add("- 当前关系阶段: ${st.label} — ${st.summary}")
+            }
+        }
+        lines.addAll(state.arcLines)
+        return lines.joinToString("\n")
+    }
+
     private fun dailyProgressNote(
         text: String,
         ownerName: String,
@@ -367,18 +497,31 @@ object CommRealism {
         hour: Int,
         lastDay: String,
         condDays: Map<String, Pair<Long, Long>>,
-        shareEnabled: Boolean
+        shareEnabled: Boolean,
+        partnerMode: String = "",
+        partnerFreq: String = "",
+        partnerSince: String = ""
     ): String {
         if (hour < 18 || lastDay == today.toString()) return ""
         val owner = ownerName.trim().lowercase(Locale.ROOT)
         if (crc32("$owner:$today:daily_progress") % 100L >= 30L) return ""
-        val blocks = listOf(
+        val blocks = mutableListOf(
             lifeArcsNote(text, ownerName, today),
             weeklyTrendNote(text, condDays, today, shareEnabled)
-        ).filter { it.isNotEmpty() }
-        if (blocks.isEmpty()) return ""
+        )
+        val pm = partnerMode.trim().lowercase(Locale.ROOT)
+        val pf = partnerFreq.trim().lowercase(Locale.ROOT)
+        if ((pm == "partnered" || pm == "natural") && pf == "natural") {
+            val pState = partnerArcState(text, ownerName, today, pm, partnerSince)
+            if (pState != null && pState.arcLines.isNotEmpty()) {
+                val who = pState.name.ifEmpty { "伴侣" }
+                blocks.add("[OIT_PARTNER_DAILY_ARC] 与${who}的近期日常（可作为普通生活进展自然分享）:\n" + pState.arcLines.joinToString("\n"))
+            }
+        }
+        val nonEmpty = blocks.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return ""
         return "[OIT_DAILY_PROGRESS] 今日唯一一次长期进程提及机会：若当前话题自然合适，用一两句话总结性地提及；" +
-            "不要逐项汇报，不要为此强行转移话题，今天之后也不要重复提及。\n" + blocks.joinToString("\n")
+            "不要逐项汇报，不要为此强行转移话题，今天之后也不要重复提及。\n" + nonEmpty.joinToString("\n")
     }
 
     fun realismNote(
@@ -390,10 +533,14 @@ object CommRealism {
         condDays: Map<String, Pair<Long, Long>>,
         shareEnabled: Boolean,
         hour: Int = 0,
-        lifeProgressDay: String = ""
+        lifeProgressDay: String = "",
+        partnerMode: String = "",
+        partnerFreq: String = "",
+        partnerSince: String = ""
     ): String = listOf(
         personaEvolutionNote(personaText, today),
-        dailyProgressNote(personaText, ownerName, today, hour, lifeProgressDay, condDays, shareEnabled),
+        partnerArcNote(personaText, ownerName, today, partnerMode, partnerFreq, partnerSince),
+        dailyProgressNote(personaText, ownerName, today, hour, lifeProgressDay, condDays, shareEnabled, partnerMode, partnerFreq, partnerSince),
         callbackNote(personaText, memLive, today),
         antiRepeatNote(personaText, aiTexts)
     ).filter { it.isNotEmpty() }.joinToString("\n")

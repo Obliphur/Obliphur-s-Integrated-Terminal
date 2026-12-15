@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
@@ -903,6 +904,89 @@ fun CommSettings() {
         if (comm.claudiaDiffers()) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {   // 选着 Claudia 而内容和默认人设不一样
             Text(tr("Claudia 的内容和默认人设不一样"), color = o.dim, fontSize = 12.sp, modifier = Modifier.weight(1f))
             PlainButton(tr("还原")) { comm.restoreClaudia(); core.toast(tr("已还原默认人设")) }
+        }
+    }
+
+    OitCard {
+        Text(tr("💞  主人设与伴侣设定"), fontWeight = FontWeight.Bold, color = o.text)
+        val candidates = comm.personaLabels().filter { !comm.personaTitle(it.first).trim().equals("assistant", true) }
+        val primary = comm.primaryPersona()
+        var primaryOpen by remember { mutableStateOf(false) }
+        val primaryLabel = candidates.firstOrNull { it.first == primary }?.second ?: tr("无（纯友谊）")
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("主人设"), color = o.text, modifier = Modifier.weight(1f))
+            Box {
+                TextButton({ primaryOpen = true }) { Text("▾  $primaryLabel", color = o.text) }
+                androidx.compose.material3.DropdownMenu(primaryOpen, { primaryOpen = false }) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(tr("无（纯友谊）"), color = if (primary.isEmpty()) o.accent else o.text) },
+                        onClick = { primaryOpen = false; comm.setPrimaryPersona("") }
+                    )
+                    for ((fname, lab) in candidates) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(lab, color = if (fname == primary) o.accent else o.text) },
+                            onClick = { primaryOpen = false; comm.setPrimaryPersona(fname) }
+                        )
+                    }
+                }
+            }
+        }
+        val modeChoices = listOf(
+            "unset" to tr("未设定（默认）"),
+            "single" to tr("单身"),
+            "partnered" to tr("已有伴侣"),
+            "natural" to tr("自然发展")
+        )
+        val freqChoices = listOf(
+            "ask_only" to tr("仅被询问时"),
+            "occasional" to tr("偶尔提及"),
+            "natural" to tr("自然分享")
+        )
+        val nonPrimary = candidates.filter { it.first != primary }
+        for ((fname, lab) in nonPrimary) {
+            val cfg = comm.partnerConfig(fname)
+            var modeOpen by remember(fname) { mutableStateOf(false) }
+            var freqOpen by remember(fname) { mutableStateOf(false) }
+            val modeLabel = modeChoices.firstOrNull { it.first == cfg.mode }?.second ?: tr("未设定（默认）")
+            val freqLabel = freqChoices.firstOrNull { it.first == cfg.freq }?.second ?: tr("偶尔提及")
+            val pProf = comm.readPartnerProfile(fname)
+            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(o.border))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(lab, color = o.text, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                if (pProf.isNotEmpty()) {
+                    PlainButton(tr("伴侣档案")) { personaProfile = pProf }
+                }
+            }
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("伴侣状态"), color = o.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Box {
+                    TextButton({ modeOpen = true }) { Text("▾  $modeLabel", color = o.text) }
+                    androidx.compose.material3.DropdownMenu(modeOpen, { modeOpen = false }) {
+                        for ((mKey, mText) in modeChoices) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(mText, color = if (mKey == cfg.mode) o.accent else o.text) },
+                                onClick = { modeOpen = false; comm.setPartnerConfig(fname, mode = mKey) }
+                            )
+                        }
+                    }
+                }
+            }
+            if (cfg.mode == "partnered" || cfg.mode == "natural") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("伴侣话题频率"), color = o.dim, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Box {
+                        TextButton({ freqOpen = true }) { Text("▾  $freqLabel", color = o.text) }
+                        androidx.compose.material3.DropdownMenu(freqOpen, { freqOpen = false }) {
+                            for ((fKey, fText) in freqChoices) {
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(fText, color = if (fKey == cfg.freq) o.accent else o.text) },
+                                    onClick = { freqOpen = false; comm.setPartnerConfig(fname, freq = fKey) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

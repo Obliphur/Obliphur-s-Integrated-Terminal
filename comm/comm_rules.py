@@ -329,6 +329,82 @@ def life_arcs_rules(text):
     }
 
 
+def partner_arc_rules(text):
+    """非主人设伴侣弧线配置 [partner:arc]：包含伴侣称呼、单向关系阶段与伴侣生活线；缺省或非法返回 None。"""
+    lines = rule_lines(text, "partner:arc")
+    if not lines:
+        return None
+    name = ""
+    stages = []
+    seen_stages = set()
+    arcs = {}
+    stage_pat = re.compile(
+        r"stage\s*[:：]\s*([a-z][a-z0-9_]{0,31})\s*[:：]\s*\[\s*(\d{1,3})\s*[,，]\s*(\d{1,3})\s*\]\s*(\S.*)"
+    )
+    arc_pat = re.compile(
+        r"arc\s*[:：]\s*([a-z_]{1,32})(?:\(\s*@(before|since|stage)\s*[:：]\s*([a-z0-9_,\s]+)\s*\))?\s*[:：]\s*"
+        r"\[\s*(\d{1,2})\s*[,，]\s*(\d{1,2})\s*\]\s*(\S.*)"
+    )
+    for line in lines:
+        if re.match(r"name\s*[:：]", line):
+            val = re.split(r"[:：]", line, maxsplit=1)[1].strip()
+            if not val or len(val) > 32:
+                return None
+            name = val
+            continue
+        ms = stage_pat.fullmatch(line)
+        if ms:
+            sid = ms[1]
+            lo, hi = int(ms[2]), int(ms[3])
+            parts = [p.strip() for p in ms[4].split("|", 1)]
+            if sid in seen_stages or not (1 <= lo <= hi <= 180) or len(parts) != 2 or not parts[0] or not parts[1]:
+                return None
+            seen_stages.add(sid)
+            stages.append({
+                "id": sid,
+                "min_days": lo,
+                "max_days": hi,
+                "label": parts[0][:40],
+                "summary": parts[1][:240],
+            })
+            continue
+        ma = arc_pat.fullmatch(line)
+        if ma:
+            arc_id = ma[1]
+            if arc_id in arcs:
+                return None
+            when_mode = ma[2] or ""
+            when_stages = tuple(s.strip() for s in (ma[3] or "").split(",") if s.strip()) if when_mode else ()
+            if when_mode and (not when_stages or (when_mode in ("before", "since") and len(when_stages) != 1)):
+                return None
+            lo, hi = int(ma[4]), int(ma[5])
+            body = ma[6].strip()
+            topics = ()
+            if ">>" in body:
+                t_raw, s_raw = body.split(">>", 1)
+                topics = tuple(t.strip() for t in re.split(r"[;；]", t_raw) if t.strip())
+                if not (2 <= len(topics) <= 24):
+                    return None
+                body = s_raw.strip()
+            arc_stages = tuple(part.strip() for part in body.split("|") if part.strip())
+            if not (1 <= lo <= hi <= 60) or not (2 <= len(arc_stages) <= 12):
+                return None
+            arcs[arc_id] = {
+                "id": arc_id,
+                "min_days": lo,
+                "max_days": hi,
+                "stages": arc_stages,
+                "topics": topics,
+                "when_mode": when_mode,
+                "when_stages": when_stages,
+            }
+            continue
+        return None
+    if not stages and not arcs:
+        return None
+    return {"name": name, "stages": stages, "arcs": arcs}
+
+
 def _int_section(text, section, bounds, defaults):
     """解析键值对整数区块；缺省返回 None，格式错误或重复键返回 None。"""
     lines = rule_lines(text, section)

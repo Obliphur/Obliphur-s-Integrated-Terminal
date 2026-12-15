@@ -234,6 +234,18 @@ object CommRules {
         val whenMode: String = "",
         val whenStages: List<String> = emptyList()
     )
+    data class PartnerStageSpec(
+        val id: String,
+        val minDays: Int,
+        val maxDays: Int,
+        val label: String,
+        val summary: String
+    )
+    data class PartnerArcConfig(
+        val name: String,
+        val stages: List<PartnerStageSpec>,
+        val arcs: Map<String, LifeArcSpec>
+    )
     data class TrendConfig(val window: Int = 7, val minDays: Int = 3, val deltaPct: Int = 15)
     data class CallbackConfig(val lookaheadDays: Int = 0, val expireDays: Int = 2, val maxDue: Int = 2)
     data class AntiRepeatConfig(val window: Int = 16, val minHits: Int = 3, val maxItems: Int = 6, val forbid: List<String> = emptyList())
@@ -316,6 +328,70 @@ object CommRules {
     /** 角色慢变量生活线兼容接口。 */
     fun lifeArcs(text: String): Map<String, LifeArc> =
         lifeArcSpecs(text).mapValues { (_, s) -> LifeArc(s.minDays, s.maxDays, s.stages) }
+
+    /** 非主人设伴侣弧线配置 [partner:arc]：伴侣称呼、单向关系阶段与伴侣生活线。 */
+    fun partnerArc(text: String): PartnerArcConfig? {
+        val entries = lines(text, "partner:arc")
+        if (entries.isEmpty()) return null
+        var name = ""
+        val stages = mutableListOf<PartnerStageSpec>()
+        val seenStages = mutableSetOf<String>()
+        val arcs = linkedMapOf<String, LifeArcSpec>()
+        val nameRe = Regex("""name\s*[:：]\s*(.*)""")
+        val stageRe = Regex("""stage\s*[:：]\s*([a-z][a-z0-9_]{0,31})\s*[:：]\s*\[\s*(\d{1,3})\s*[,，]\s*(\d{1,3})\s*\]\s*(\S.*)""")
+        val arcRe = Regex("""arc\s*[:：]\s*([a-z_]{1,32})(?:\(\s*@(before|since|stage)\s*[:：]\s*([a-z0-9_,\s]+)\s*\))?\s*[:：]\s*\[\s*(\d{1,2})\s*[,，]\s*(\d{1,2})\s*\]\s*(\S.*)""")
+        for (line in entries) {
+            val mn = nameRe.matchEntire(line)
+            if (mn != null) {
+                val v = mn.groupValues[1].trim()
+                if (v.isEmpty() || v.length > 32) return null
+                name = v
+                continue
+            }
+            val ms = stageRe.matchEntire(line)
+            if (ms != null) {
+                val sid = ms.groupValues[1]
+                val lo = ms.groupValues[2].toInt()
+                val hi = ms.groupValues[3].toInt()
+                val parts = ms.groupValues[4].split('|', limit = 2).map { it.trim() }
+                if (!seenStages.add(sid) || lo !in 1..180 || hi !in lo..180 || parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+                    return null
+                }
+                stages.add(PartnerStageSpec(sid, lo, hi, parts[0].take(40), parts[1].take(240)))
+                continue
+            }
+            val ma = arcRe.matchEntire(line)
+            if (ma != null) {
+                val id = ma.groupValues[1]
+                if (id in arcs) return null
+                val whenMode = ma.groupValues[2]
+                val whenStages = if (whenMode.isNotEmpty()) {
+                    ma.groupValues[3].split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                } else emptyList()
+                if (whenMode.isNotEmpty() && (whenStages.isEmpty() || ((whenMode == "before" || whenMode == "since") && whenStages.size != 1))) {
+                    return null
+                }
+                val lo = ma.groupValues[4].toInt()
+                val hi = ma.groupValues[5].toInt()
+                var body = ma.groupValues[6].trim()
+                var topics = emptyList<String>()
+                val sepIdx = body.indexOf(">>")
+                if (sepIdx >= 0) {
+                    val tRaw = body.substring(0, sepIdx)
+                    topics = tRaw.split(Regex("[;；]")).map { it.trim() }.filter { it.isNotEmpty() }
+                    if (topics.size !in 2..24) return null
+                    body = body.substring(sepIdx + 2).trim()
+                }
+                val arcStages = body.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                if (lo !in 1..60 || hi !in lo..60 || arcStages.size !in 2..12) return null
+                arcs[id] = LifeArcSpec(id, lo, hi, arcStages, topics, whenMode, whenStages)
+                continue
+            }
+            return null
+        }
+        if (stages.isEmpty() && arcs.isEmpty()) return null
+        return PartnerArcConfig(name, stages, arcs)
+    }
 
     private fun intSection(text: String, section: String, bounds: Map<String, IntRange>, defaults: Map<String, Int>): Map<String, Int>? {
         val entries = lines(text, section)

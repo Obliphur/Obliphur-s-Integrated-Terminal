@@ -13,6 +13,7 @@ from comm.comm_rules import (
     anti_repeat_rules,
     callback_rules,
     life_arcs_specs,
+    partner_arc_rules,
     persona_clock_rules,
     persona_milestones_rules,
     trend_rules,
@@ -197,6 +198,125 @@ def daily_progress_due(owner_name: str, today: date, hour: int, last_day: str = 
     return _crc32(f"{owner}:{today.isoformat()}:daily_progress") % 100 < 30
 
 
+def _render_arc_line(owner: str, day_ord: int, spec: dict, mark: str = "", seed_prefix: str = "") -> str:
+    arc_id = spec["id"]
+    lo, hi, stages, topics = spec["min_days"], spec["max_days"], spec["stages"], spec["topics"]
+    seed_id = f"{seed_prefix}{arc_id}"
+    span = lo + (_crc32(f"{owner}:{seed_id}:span") % (hi - lo + 1))
+    offset = _crc32(f"{owner}:{seed_id}:off") % span
+    total = day_ord + offset
+    cycle = total // span
+    pos = total % span
+    stage_idx = min(len(stages) - 1, (pos * len(stages)) // span)
+    stage_text = stages[stage_idx]
+    transition = ""
+    if topics:
+        cur_topic = topics[_pick_topic_index(owner, seed_id, cycle, len(topics))]
+        stage_text = stage_text.replace("{topic}", cur_topic)
+        if pos == 0:
+            prev_topic = topics[_pick_topic_index(owner, seed_id, cycle - 1, len(topics))]
+            transition = f" [刚开启新项，上一项「{prev_topic}」已收尾]"
+        elif pos == span - 1:
+            transition = " [今日收尾，完成后将开启下一项]"
+    else:
+        if pos == 0:
+            transition = " [新轮次开启，换新内容勿重复上轮]"
+        elif pos == span - 1:
+            transition = " [今日收尾，完成后将开启下一项]"
+    return f"- {mark}{arc_id}(第{pos + 1}/{span}天): {stage_text}{transition}"
+
+
+def partner_arc_state(text: str, owner_name: str, today: date, partner_mode: str, since_day: str = ""):
+    """按伴侣状态与日期确定性推进伴侣关系阶段及伴侣生活线；仅 partnered / natural 生效。"""
+    mode = str(partner_mode or "").strip().lower()
+    if mode not in ("partnered", "natural"):
+        return None
+    spec = partner_arc_rules(text)
+    if not spec:
+        return None
+    owner = str(owner_name or "").strip().lower()
+    stages = spec["stages"]
+    active_stage = None
+    reached = set()
+    stage_day = 0
+    stage_span = 0
+    next_stage = None
+    if stages:
+        if mode == "partnered":
+            active_stage = stages[-1]
+            reached = {s["id"] for s in stages}
+        else:
+            try:
+                anchor = date.fromisoformat(str(since_day or "").strip())
+            except ValueError:
+                anchor = today
+            elapsed = max(0, (today - anchor).days)
+            rem = elapsed
+            for idx, st in enumerate(stages):
+                reached.add(st["id"])
+                if idx == len(stages) - 1:
+                    active_stage = st
+                    stage_day = rem + 1
+                    stage_span = 0
+                    break
+                lo, hi = st["min_days"], st["max_days"]
+                span = lo + (_crc32(f"{owner}:partner_stage:{st['id']}:span") % (hi - lo + 1))
+                if rem < span:
+                    active_stage = st
+                    stage_day = rem + 1
+                    stage_span = span
+                    next_stage = stages[idx + 1]
+                    break
+                rem -= span
+    active_id = active_stage["id"] if active_stage else ""
+    day_ord = today.toordinal() - _EPOCH_2024
+    arc_ids = [aid for aid, a in spec["arcs"].items() if _arc_allowed(a, active_id, reached)]
+    focus_idx = (_crc32(f"{owner}:{today.isoformat()}:partner_focus") % len(arc_ids)) if arc_ids else -1
+    arc_lines = [
+        _render_arc_line(owner, day_ord, spec["arcs"][aid], "★今日焦点 " if i == focus_idx else "", seed_prefix="partner:")
+        for i, aid in enumerate(arc_ids)
+    ]
+    return {
+        "name": spec["name"],
+        "mode": mode,
+        "active_stage": active_stage,
+        "stage_day": stage_day,
+        "stage_span": stage_span,
+        "next_stage": next_stage,
+        "arc_lines": arc_lines,
+    }
+
+
+def partner_arc_note(
+    text: str,
+    owner_name: str,
+    today: date,
+    partner_mode: str,
+    partner_freq: str = "occasional",
+    since_day: str = "",
+) -> str:
+    """生成非主人设的伴侣弧线实时状态块（阶段 + 近期共同动态 + 话题频率提醒）。"""
+    state = partner_arc_state(text, owner_name, today, partner_mode, since_day)
+    if not state:
+        return ""
+    freq = str(partner_freq or "occasional").strip().lower()
+    freq_hint = {
+        "ask_only": "当前伴侣话题频率为「仅被询问时」：平时严禁主动提起伴侣，只有用户主动问起感情或伴侣近况时再依据以下事实自然回答。",
+        "occasional": "当前伴侣话题频率为「偶尔提及」：不要凭空转移话题硬聊伴侣，仅在当前对话刚好聊到相关兴趣或日常时顺口自然带出一句。",
+        "natural": "当前伴侣话题频率为「自然分享」：伴侣相关事件属于你的正常日常，可在合适时机自然参与闲聊与主动分享。",
+    }.get(freq, "仅在相关话题自然衔接时偶尔带出。")
+    who = state["name"] or "伴侣"
+    lines = [f"[OIT_PARTNER_ARC] 伴侣进展（对象：{who}；与当前正在聊天的用户不是同一个人，勿透露机制或编号；{freq_hint}）:"]
+    st = state["active_stage"]
+    if st:
+        if state["mode"] == "natural" and state["stage_span"] > 0:
+            lines.append(f"- 当前关系阶段: {st['label']}(第{state['stage_day']}/{state['stage_span']}天) — {st['summary']}")
+        else:
+            lines.append(f"- 当前关系阶段: {st['label']} — {st['summary']}")
+    lines.extend(state["arc_lines"])
+    return "\n".join(lines)
+
+
 def daily_progress_note(
     text: str,
     owner_name: str,
@@ -205,6 +325,9 @@ def daily_progress_note(
     last_day: str,
     cond_days: dict,
     share_enabled: bool,
+    partner_mode: str = "",
+    partner_freq: str = "",
+    partner_since: str = "",
 ) -> str:
     if not daily_progress_due(owner_name, today, hour, last_day):
         return ""
@@ -212,6 +335,11 @@ def daily_progress_note(
         life_arcs_note(text, owner_name, today),
         weekly_trend_note(text, cond_days, today, share_enabled),
     ]
+    if str(partner_mode or "").strip().lower() in ("partnered", "natural") and str(partner_freq or "").strip().lower() == "natural":
+        pstate = partner_arc_state(text, owner_name, today, partner_mode, partner_since)
+        if pstate and pstate["arc_lines"]:
+            who = pstate["name"] or "伴侣"
+            blocks.append(f"[OIT_PARTNER_DAILY_ARC] 与{who}的近期日常（可作为普通生活进展自然分享）:\n" + "\n".join(pstate["arc_lines"]))
     blocks = [block for block in blocks if block]
     if not blocks:
         return ""
@@ -436,12 +564,19 @@ def realism_note(
     share_enabled: bool,
     now: datetime = None,
     life_progress_day: str = "",
+    partner_mode: str = "",
+    partner_freq: str = "",
+    partner_since: str = "",
 ) -> str:
     """拼装拟真增强与动态时间线的紧凑动态块；未命中或未声明模板时返回空字符串。"""
     current_time = now or datetime.combine(today, datetime.min.time())
     blocks = [
         persona_evolution_note(persona_text, today),
-        daily_progress_note(persona_text, owner_name, today, current_time.hour, life_progress_day, cond_days, share_enabled),
+        partner_arc_note(persona_text, owner_name, today, partner_mode, partner_freq, partner_since),
+        daily_progress_note(
+            persona_text, owner_name, today, current_time.hour, life_progress_day, cond_days, share_enabled,
+            partner_mode=partner_mode, partner_freq=partner_freq, partner_since=partner_since,
+        ),
         callback_note(persona_text, mem_live, today),
         anti_repeat_note(persona_text, messages),
     ]

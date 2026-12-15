@@ -386,6 +386,7 @@ class CommTest {
         assertEquals(listOf("jealousy" to 100), CommInteraction.modelEvents("[tension:1:jealousy:40]", 1, true, conditions = keys, related = true, relationRules = relRules))
         File(c.personas, "亲密张力.txt").writeText(text)
         c.set(persona = "亲密张力.txt", splitSend = false)
+        c.setPrimaryPersona("亲密张力.txt")
         script.add("知道了.[tension:1:jealousy:40]")
         c.send("刚和别人聊得很开心"); wait(c)
         assertFalse("jealousy:[40]" in calls.last().second.last().second)
@@ -460,6 +461,7 @@ class CommTest {
         assertTrue("以每次附带的实际状态" in CommText.prefixPrompt() && "勿言AI" !in CommText.prefixPrompt())
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "personas"))
+        c.setPrimaryPersona(BuiltinPersonas.DEFAULT)
         val strict = c.conditionState(true)
         assertEquals(listOf("27 场", "专注>=480h, 空闲<=180h", "1000 条", "9h"), strict.take(4).map { it.need })
         assertEquals("500 条", c.conditionState()[2].need)
@@ -495,6 +497,43 @@ class CommTest {
         wait(c)
         assertTrue(c.related() && !c.loveInvite() && "「接受」" in calls.last().second.last().second)
         assertEquals(c.messages.count { (it.role == "me" || it.role == "ai") && !it.hold }, c.msgTotal())
+    }
+
+    @Test
+    fun primaryPersonaAndPartnerArcs() {
+        val td = Files.createTempDirectory("oit").toFile()
+        val c1 = comm(File(td, "d1").also { it.mkdirs() }, File(td, "p1"))
+        val c2 = comm(File(td, "d2").also { it.mkdirs() }, File(td, "p2"))
+        // 默认无主人设：纯友谊，不显示告白邀请、不注入亲密协议
+        assertEquals("", c1.primaryPersona())
+        assertFalse(c1.isPrimaryPersona(BuiltinPersonas.DEFAULT))
+        assertTrue("accept_relationship=true" !in CommText.conditionalProtocolNote(related = false, allowRelationship = false, userText = "我们在一起吧"))
+        assertTrue("非主人设" in c1.relationshipRolePrompt(BuiltinPersonas.CHARLOTTE))
+        assertTrue("未设定（默认）" in c1.relationshipRolePrompt(BuiltinPersonas.CHARLOTTE))
+        assertFalse("骑士｜人物档案与性格分析" in c1.relationshipRolePrompt(BuiltinPersonas.CHARLOTTE))
+
+        // 配置伴侣状态与频率并验证伴侣档案注入和跨设备同步
+        assertTrue(c1.setPrimaryPersona(BuiltinPersonas.DEFAULT))
+        assertTrue(c1.isPrimaryPersona(BuiltinPersonas.DEFAULT))
+        assertFalse(c1.isPrimaryPersona(BuiltinPersonas.CHARLOTTE))
+        assertTrue(c1.setPartnerConfig(BuiltinPersonas.CHARLOTTE, mode = "natural", freq = "natural"))
+        val chPrompt = c1.relationshipRolePrompt(BuiltinPersonas.CHARLOTTE)
+        assertTrue("感情状态：自然发展" in chPrompt && "骑士｜人物档案与性格分析" in chPrompt && "自然分享" in chPrompt)
+        c2.applyDoc(c1.syncDoc())
+        assertEquals(BuiltinPersonas.DEFAULT, c2.primaryPersona())
+        assertEquals("natural", c2.partnerConfig(BuiltinPersonas.CHARLOTTE).mode)
+        assertEquals("natural", c2.partnerConfig(BuiltinPersonas.CHARLOTTE).freq)
+
+        // 验证 [partner:arc] 解析与自然发展阶段推进
+        val chRules = BuiltinPersonas.ALL.getValue(BuiltinPersonas.CHARLOTTE_ROUTINE)
+        val spec = CommRules.partnerArc(chRules)!!
+        assertEquals("骑士", spec.name)
+        assertEquals(4, spec.stages.size)
+        val stEarly = CommRealism.partnerArcState(chRules, BuiltinPersonas.CHARLOTTE, java.time.LocalDate.of(2026, 12, 15), "natural", "2026-12-15")!!
+        assertEquals("acquaintance", stEarly.activeStage?.id)
+        val stLate = CommRealism.partnerArcState(chRules, BuiltinPersonas.CHARLOTTE, java.time.LocalDate.of(2027, 3, 15), "natural", "2026-12-15")!!
+        assertEquals("together", stLate.activeStage?.id)
+        c1.flush(); c2.flush(); c1.voice.close(); c2.voice.close()
     }
 
     @Test

@@ -168,7 +168,10 @@ class FlowMixin:
         raw_auto = str(st.get("mem_auto") or "").strip()[:MEM_MAX]
         auto = raw_auto
         live = str(st.get("mem_live") or "").strip()[:MEM_MAX] if include_live else ""
-        rel = love_line(st)                                  # 亲密关系由 OIT 记录, 总是写在最前面 (不管模型有没有整理过)
+        target_pid = pid or (self.pid if st is self._active_state() or not pid else "")
+        owner_name = next((name for name in list_personas(self.personas) if pid_of(name) == target_pid), self.persona_name())
+        is_primary = self.is_primary_persona(owner_name) if hasattr(self, "is_primary_persona") else True
+        rel = love_line(st) if is_primary else ""             # 亲密关系仅对主人设生效
         from comm.comm_persona import sleep_delay_line, tired_break_line
         sleep_delay = sleep_delay_line(st)
         tired_brk = tired_break_line(st, today)
@@ -177,7 +180,6 @@ class FlowMixin:
         offenses = offenses_line(st.get("interaction"))
         fixed = "\n".join(tr("- 【系统记录】双方互相发送的信息总数已达到 {count} 条, 此消息数量条件已满足.", count=n)
                           for n in mem_fields(st)["mem_fixed"])
-        target_pid = pid or (self.pid if st is self._active_state() or not pid else "")
         arch = archive_summary_line(self.dir, target_pid) if (include_live and target_pid) else ""
         if not auto and not dream_block and not live and not rel and not shf and not sleep_delay and not tired_brk and not fixed and not offenses and not arch:
             return ""
@@ -532,7 +534,11 @@ class FlowMixin:
         mem_live = str(st.get("mem_live") or "") if isinstance(st, dict) else ""
         has_sermon_mem = "说教" in mem_live or "未完成" in mem_live
         has_sermon = ("sermon_resistance" in persona_text) or bool(tension_rules(persona_text))
-        rel_pending = bool(self._relationship_pending_user()) if hasattr(self, "_relationship_pending_user") and target_pid == self.pid else False
+        is_primary = self.is_primary_persona(owner_name) if hasattr(self, "is_primary_persona") else True
+        rel_pending = bool(self._relationship_pending_user()) if is_primary and hasattr(self, "_relationship_pending_user") and target_pid == self.pid else False
+        eff_related = bool(self.effective_related(owner_name)) if hasattr(self, "effective_related") else (
+            bool(self.related()) if (target_pid == self.pid and hasattr(self, "related")) else bool((st or {}).get("love"))
+        )
         return conditional_protocol_note(
             user_text=user_text,
             kind=kind,
@@ -551,7 +557,8 @@ class FlowMixin:
             music_playing=bool(getattr(getattr(self, "music_player", None), "is_playing", False)),
             music_attached=music_attached,
             net_phase=self.net_phase() if hasattr(self, "net_phase") else "",
-            related=bool(self.related()) if (target_pid == self.pid and hasattr(self, "related")) else bool((st or {}).get("love")),
+            related=eff_related,
+            allow_relationship=is_primary,
             relationship_pending=rel_pending,
             reading_mode=bool(getattr(self, "reading_mode", False)) if target_pid == self.pid else False,
             reading_context=reading_context,
@@ -572,7 +579,13 @@ class FlowMixin:
                                         if m.get("role") == "me" and int(m.get("ts") or 0) <= self._req_ts), default=0)
         batch = self._reply_begin()
         profile = self.profile()
-        system = persona_system(self.personas, self.persona_name(), self.split_on())
+        cur_name = self.persona_name()
+        cur_primary = self.is_primary_persona(cur_name) if hasattr(self, "is_primary_persona") else False
+        cur_pcfg = self.partner_config(self.pid) if (not cur_primary and hasattr(self, "partner_config")) else {"mode": "unset", "freq": "occasional"}
+        system = persona_system(
+            self.personas, cur_name, self.split_on(),
+            is_primary=cur_primary, partner_mode=cur_pcfg["mode"], partner_freq=cur_pcfg["freq"],
+        )
         dynamic = self.memory_block() + self.joint_system_note()
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(self.messages):              # 身份背景: 只在这段对话的第一轮发一次

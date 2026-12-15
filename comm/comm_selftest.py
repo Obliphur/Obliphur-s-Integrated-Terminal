@@ -3552,6 +3552,7 @@ def _selftest():
     cr.cfg["msg_gone"] = 0
     cr.cfg["love"] = love_norm({})
     cr.cfg["pro_key"] = ""
+    cr.set_primary_persona(cr.persona_name())
     sp = [{"kind": "idle", "start": clock[0] - timedelta(seconds=30), "end": clock[0] + timedelta(hours=1), "label": "特殊", "gap": False}]
     real_cls, real_cs = routine.seg_class, cr.condition_state
     routine.seg_class = lambda s: "special"
@@ -4260,6 +4261,7 @@ def _selftest():
     rel_comm = Comm(os.path.join(td, "rel_tension"), folder, now=lambda: clock[0], chat_fn=fake)
     rel_comm.ai.set_profile("deepseek", api_key="k")
     rel_comm.set_cfg(persona="亲密张力.txt", split_send=False)
+    rel_comm.set_primary_persona("亲密张力.txt")
     script.append("知道了.[tension:1:jealousy:40]")
     rel_comm.send("刚和别人聊得很开心"); wait(rel_comm)
     prompt_before = "\n".join(str(m.get("content") or "") for m in calls[-1][1])

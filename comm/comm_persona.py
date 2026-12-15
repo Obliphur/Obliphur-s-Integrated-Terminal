@@ -406,13 +406,27 @@ def other_profiles_text(folder: str, name: str) -> str:
             + "\n".join(items))
 
 
-def persona_system(personas: str, name: str, split: bool = True) -> str:
-    """发给模型的 system：公共工具协议、人设文件前的固定一句、排除模板文件并剥离机读块后的人设正文与其他人设的公开简介。"""
+def persona_system(
+    personas: str,
+    name: str,
+    split: bool = True,
+    *,
+    is_primary=None,
+    partner_mode: str = "unset",
+    partner_freq: str = "occasional",
+) -> str:
+    """发给模型的 system：公共工具协议、人设文件前的固定一句、排除模板文件并剥离机读块后的人设正文、其他人设公开简介与关系定位约束。"""
     head = system_head(name, split)
     body = native_persona_text(read_persona_prompt(personas, name))
     others = other_profiles_text(personas, name)
     if others:
         body = (body + "\n\n" + others) if body else others
+    if is_primary is not None:
+        role_note = relationship_role_prompt(
+            personas, name, is_primary=bool(is_primary), partner_mode=partner_mode, partner_freq=partner_freq
+        )
+        if role_note:
+            body = (body + "\n\n" + role_note) if body else role_note
     return (head + "\n" if head else "") + PERSONA_HEAD + body
 
 
@@ -433,10 +447,27 @@ ROUTINE_SUFFIX = "_templates"         # 模板文件: 人设 X.txt 的配套文�
 ROUTINE_OLD_SUFFIX = "_routine"       # 旧版日程文件名, 读取时兼容
 COMPANION_SEP = "_"                    # 配套文件: 人设 X.txt 旁边的 X_名字.txt (不出现在人设列表里, 最后和 X.txt 合并成一份关于 X 的文件发给模型)
 PROFILE_SUFFIX = "_profile.txt"
+PARTNER_PROFILE_SUFFIX = "_partner_profile.txt"
+PARTNER_MODES = ("unset", "single", "partnered", "natural")
+PARTNER_FREQS = ("ask_only", "occasional", "natural")
+
+
+def normalize_partner_mode(mode: str) -> str:
+    val = str(mode or "").strip().lower()
+    return val if val in PARTNER_MODES else "unset"
+
+
+def normalize_partner_freq(freq: str) -> str:
+    val = str(freq or "").strip().lower()
+    return val if val in PARTNER_FREQS else "occasional"
 
 
 def is_profile_name(name: str) -> bool:
     return name.lower().endswith(PROFILE_SUFFIX)
+
+
+def is_partner_profile_name(name: str) -> bool:
+    return name.lower().endswith(PARTNER_PROFILE_SUFFIX)
 
 
 def read_profile(folder: str, name: str) -> str:
@@ -444,6 +475,62 @@ def read_profile(folder: str, name: str) -> str:
     if not name or name != os.path.basename(name) or is_profile_name(name):
         return ""
     return read_persona(folder, persona_title(name) + PROFILE_SUFFIX)
+
+
+def read_partner_profile(folder: str, name: str) -> str:
+    """读取非主人设的伴侣人物档案（<人设名>_partner_profile.txt）。"""
+    if not name or name != os.path.basename(name) or is_profile_name(name):
+        return ""
+    return read_persona(folder, persona_title(name) + PARTNER_PROFILE_SUFFIX)
+
+
+def relationship_role_prompt(
+    folder: str,
+    name: str,
+    *,
+    is_primary: bool,
+    partner_mode: str = "unset",
+    partner_freq: str = "occasional",
+) -> str:
+    """生成主人设 / 非主人设的关系定位与伴侣设定提示块（优先级高于人设正文中的亲密关系与范例搭档默认假设）。"""
+    if not name or persona_title(name).strip().casefold() == ASSISTANT_TITLE:
+        return ""
+    if is_primary:
+        return (
+            "【OIT 关系定位：主人设】\n"
+            "- 你是用户当前设定的主人设，允许与用户按人设规则与 OIT 系统条件自然发展关系。\n"
+            "- 对话范例库中的情节与搭档互动仅作语感与性格边界参考；凡未在真实对话或长期记忆中发生过的往事，不要直接当成你和用户已经经历过的既成事实。"
+        )
+    mode = normalize_partner_mode(partner_mode)
+    freq = normalize_partner_freq(partner_freq)
+    lines = [
+        "【OIT 关系定位：非主人设（最高优先级，覆盖人设正文及范例库中的恋爱/专属搭档前提）】",
+        "- 你与当前正在聊天的用户是纯粹的普通朋友 / OIT 同伴关系，不向恋爱或亲密关系发展。",
+        "- 对话范例库与背景中提到的搭档（如「青年」「骑士」等）绝不是当前正在和你聊天的用户；严禁把用户当作范例搭档，严禁套用恋人称谓、独占占有欲、吃醋审问或亲密关系专属互动。",
+        "- 绝不主动发起告白，也绝不接受用户的恋爱/确立亲密关系请求；若用户试探亲密关系或表白，按你的角色性格自然、体面而明确地守住朋友边界。",
+    ]
+    freq_line = {
+        "ask_only": "- 【伴侣话题频率：仅被询问时】日常聊天不要主动提起伴侣或感情生活，仅在用户主动问起时再自然回应。",
+        "occasional": "- 【伴侣话题频率：偶尔提及】不要凭空转移话题聊伴侣，仅在当前对话刚好聊到相关兴趣、习惯或日常事件时自然顺带提一句。",
+        "natural": "- 【伴侣话题频率：自然分享】伴侣相关事件属于你的正常生活日常，可以在合适时机自然参与日常闲聊与主动分享。",
+    }[freq]
+    if mode == "unset":
+        lines.append("- 【感情状态：未设定（默认）】日常聊天不要主动涉及感情生活；对话范例里的搭档仅作为角色语感与创作参考，不要当成现实中正在交往的伴侣来谈论，也不要把用户当成范例搭档。")
+    elif mode == "single":
+        lines.append("- 【感情状态：单身】你目前明确处于单身状态、没有伴侣；与用户维持自然坦荡的正常友谊，不向亲密关系发展。若被问起感情状况，如实自然地说明目前单身、重心在自己的学业、兴趣与日常即可。")
+    elif mode == "partnered":
+        lines.append("- 【感情状态：已有伴侣】对话范例里的搭档是你生活中真实存在的独立伴侣（与当前正在聊天的用户是完全不同的两个人），你们已确立伴侣关系并拥有相应的共同经历。")
+        lines.append(freq_line)
+        p_prof = read_partner_profile(folder, name)
+        if p_prof:
+            lines.append("【伴侣档案（独立于当前用户，仅用于理解你伴侣的性格与相处方式）】\n" + p_prof)
+    elif mode == "natural":
+        lines.append("- 【感情状态：自然发展】对话范例里的搭档是你生活中真实存在的独立人物（与当前正在聊天的用户是完全不同的两个人），你们的关系会随时间与日常经历自然发展。当前所处关系阶段以动态块 [OIT_PARTNER_ARC] 为准，尚未确立伴侣前不要提前以恋人相称。")
+        lines.append(freq_line)
+        p_prof = read_partner_profile(folder, name)
+        if p_prof:
+            lines.append("【范例搭档人物档案（独立于当前用户，供自然发展过程参考）】\n" + p_prof)
+    return "\n".join(lines)
 
 
 def profile_files(folder: str) -> list:

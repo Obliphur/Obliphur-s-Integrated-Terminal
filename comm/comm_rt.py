@@ -420,11 +420,23 @@ class RtMixin:
         return love_norm(self.cfg.get("love"))
 
     def related(self) -> bool:
-        """已经确立亲密关系了吗."""
+        """当前人设是否已经确立亲密关系（且仅主人设生效）。"""
         return bool(self.love()["rel"])
 
+    def effective_related(self, name: str = None) -> bool:
+        """生效的亲密关系状态：仅主人设才启用亲密关系系统效果与专属张力。"""
+        target = self.persona_name() if name is None else str(name or "")
+        if not target or (hasattr(self, "is_primary_persona") and not self.is_primary_persona(target)):
+            return False
+        if target == self.persona_name():
+            return self.related()
+        st = self._state_of(pid_of(target))
+        return bool(love_norm((st or {}).get("love"))["rel"])
+
     def love_invite(self) -> bool:
-        """对方告白了、等用户点 接受 / 拒绝 (聊天页上显示两个按钮)."""
+        """对方告白了、等用户点 接受 / 拒绝 (聊天页上显示两个按钮)；非主人设不显示。"""
+        if hasattr(self, "is_primary_persona") and not self.is_primary_persona():
+            return False
         d = self.love()
         return bool(d["inv"]) and not d["rel"]
 
@@ -436,7 +448,7 @@ class RtMixin:
 
     def _love_confirm(self, by: str):
         """亲密关系确立了 (by = user: 用户提出、对方 [accept]; ai: 对方告白、用户接受): 记入系统, 同步给别的设备."""
-        if self.related() or self.offense_blocked():
+        if (hasattr(self, "is_primary_persona") and not self.is_primary_persona()) or self.related() or self.offense_blocked():
             return
         self._love_set(rel=self._ms(), by=by, inv=0)
         if hasattr(self, "room_store"):
@@ -454,6 +466,8 @@ class RtMixin:
 
     def _love_check(self, now, segs, done) -> bool:
         """每次进入特殊空闲段 (有日程文件的人设): 按文件 [condition:strict] 判定; 全部通过 → 让对方向用户告白, 用户在聊天页上选 接受 / 拒绝. 返回 True = 发起了."""
+        if hasattr(self, "is_primary_persona") and not self.is_primary_persona():
+            return False
         d = self.love()
         if d["rel"] or d["inv"] or self._ms() < d["no"] or self.offense_blocked():
             return False
