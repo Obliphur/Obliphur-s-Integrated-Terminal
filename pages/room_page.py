@@ -76,11 +76,12 @@ class RoomPage(tk.Frame):
         self.on_coread = on_coread
         self.on_joint = on_joint
 
-        self.store = comm.room_store if (comm is not None and hasattr(comm, "room_store")) else RoomStore(data_dir)
-        if comm is not None:
-            comm.on_room_changed = lambda: self.after(0, self.refresh) if (not self._destroyed and self.winfo_exists()) else None
         self._visible = False
         self._destroyed = False
+        self._popup_menu = None
+        self.store = comm.room_store if (comm is not None and hasattr(comm, "room_store")) else RoomStore(data_dir)
+        if comm is not None:
+            comm.on_room_changed = lambda: self._schedule_ui(self.refresh)
         self._auto_job = None
         self._busy_actors: set[str] = set()
         self._actor_request_generation: dict[str, int] = {}
@@ -281,11 +282,34 @@ class RoomPage(tk.Frame):
             self._build()
         self.refresh()
 
+    def _schedule_ui(self, fn):
+        """安全地从后台线程向 Tk 主线程投递 UI 回调，销毁后直接忽略。"""
+        if self._destroyed:
+            return
+        try:
+            self.after(0, lambda: (None if self._destroyed else fn()))
+        except (tk.TclError, RuntimeError):
+            pass
+
     def _on_page_destroy(self, event=None):
         if event is not None and event.widget is not self:
             return
         self._destroyed = True
         self._visible = False
+        if self.comm is not None:
+            self.comm.on_room_changed = None
+        if self._popup_menu is not None:
+            try:
+                self._popup_menu.destroy()
+            except tk.TclError:
+                pass
+            self._popup_menu = None
+        if self._wv_show_job:
+            try:
+                self.after_cancel(self._wv_show_job)
+            except tk.TclError:
+                pass
+            self._wv_show_job = None
         if self._auto_job:
             try:
                 self.after_cancel(self._auto_job)
@@ -1684,6 +1708,7 @@ class RoomPage(tk.Frame):
                 toast.warn(tr(err))
                 return
             refresh()
+            self.refresh()
             self._notify_room_action_change()
 
         actions = tk.Frame(dlg.body, bg=bg)
@@ -1728,7 +1753,8 @@ class RoomPage(tk.Frame):
 
         def selected_destination():
             label = destination_box.get()
-            return next((rid for rid, text in destination_labels.items() if text == label), destinations[0]["room_id"])
+            default_rid = destinations[0]["room_id"] if destinations else ""
+            return next((rid for rid, text in destination_labels.items() if text == label), default_rid)
 
         def render():
             nonlocal destinations
@@ -1873,8 +1899,8 @@ class RoomPage(tk.Frame):
             item_var.set(item_labels.get(selected_id, ""))
             item = item_by_id.get(selected_id)
             current_modifiers = list(item.get("modifiers") or []) if item else []
-            coverage_label.configure(text=(tr("当前遮盖性：{value}", value=item.get("coverage") or "N") if item
-                                      else tr("当前没有选中的衣物。")))
+            coverage_var.set(tr("当前遮盖性：{value}", value=item.get("coverage") or "N") if item
+                             else tr("当前没有选中的衣物。"))
             modifier_list.delete(0, "end")
             if current_modifiers:
                 for value in current_modifiers:
@@ -2163,7 +2189,13 @@ class RoomPage(tk.Frame):
                 menu.add_command(label=label, command=action)
 
     def _show_facility_menu(self, items: list):
+        if self._popup_menu is not None:
+            try:
+                self._popup_menu.destroy()
+            except tk.TclError:
+                pass
         menu = tk.Menu(self, tearoff=0)
+        self._popup_menu = menu
         self._populate_tk_menu(menu, items)
         try:
             menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
@@ -2487,14 +2519,16 @@ class RoomPage(tk.Frame):
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
                 room = parse_generated_room(reply, fallback_theme=theme)
-                self.after(0, lambda: self._finish_generate_room(room, is_public, ""))
+                self._schedule_ui(lambda: self._finish_generate_room(room, is_public, ""))
             except Exception as exc:
-                self.after(0, lambda e=exc: self._finish_generate_room(None, is_public, str(e)))
+                self._schedule_ui(lambda e=exc: self._finish_generate_room(None, is_public, str(e)))
 
         threading.Thread(target=work, daemon=True, name="oit-room-map-gen").start()
 
     def _finish_generate_room(self, room: dict | None, is_public: bool, err: str):
         self._generating_map = False
+        if self._destroyed:
+            return
         if err or not room:
             toast.warn(tr("生成房间地图失败：{err}", err=err or "返回格式无效"))
             self._update_busy_label(self._persona_names())
@@ -2550,16 +2584,18 @@ class RoomPage(tk.Frame):
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
                 room = parse_generated_room(reply, fallback_theme=old.get("theme") or "自定义场景", room_id=room_id)
-                self.after(0, lambda: self._finish_renovate_room(
+                self._schedule_ui(lambda: self._finish_renovate_room(
                     room, room_id, "", allow_wardrobe_changes=allow_wardrobe_changes))
             except Exception as exc:
-                self.after(0, lambda e=exc: self._finish_renovate_room(
+                self._schedule_ui(lambda e=exc: self._finish_renovate_room(
                     None, room_id, str(e), allow_wardrobe_changes=allow_wardrobe_changes))
         threading.Thread(target=work, daemon=True, name="oit-room-renovate").start()
 
     def _finish_renovate_room(self, room: dict | None, room_id: str, err: str,
                                allow_wardrobe_changes: bool = False):
         self._generating_map = False
+        if self._destroyed:
+            return
         if err or not room:
             toast.warn(tr("装修房间失败：{err}", err=err or "返回格式无效"))
         else:
@@ -2710,7 +2746,7 @@ class RoomPage(tk.Frame):
             ))
         else:
             return ""
-        if self._actor_reply_queue:
+        if self._active_actor_id and self._actor_reply_queue:
             waiting = "、".join(names.get(item[1], item[1]) for item in self._actor_reply_queue)
             status += " " + tr("后续顺序：{who}", who=waiting)
         return status
@@ -2808,11 +2844,11 @@ class RoomPage(tk.Frame):
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1200, temperature=0.85, timeout=90.0, cache=True)
                 parsed = parse_actor_reply(reply, set(occ_ids), set(self.store.rooms.keys()), default_target="user")
-                self.after(0, lambda: self._finish_actor_reply(
+                self._schedule_ui(lambda: self._finish_actor_reply(
                     room_id, actor_id, parsed, "", summon=summon, generation=generation,
                     user_observed=trigger_reason == "user"))
             except Exception as exc:
-                self.after(0, lambda e=exc: self._finish_actor_reply(
+                self._schedule_ui(lambda e=exc: self._finish_actor_reply(
                     room_id, actor_id, None, str(e), summon=summon, generation=generation,
                     user_observed=trigger_reason == "user"))
 
@@ -2822,6 +2858,8 @@ class RoomPage(tk.Frame):
     def _finish_actor_reply(self, room_id: str, actor_id: str, parsed: dict | None, err: str,
                             summon: bool = False, generation: int | None = None,
                             user_observed: bool = False):
+        if self._destroyed:
+            return
         if (self._actor_request_generation.get(actor_id) == generation
                 and (generation is not None or actor_id in self._busy_actors)):
             self._actor_request_generation.pop(actor_id, None)

@@ -662,6 +662,7 @@ def main():
         assert store.hand_state("user", "left") == "used", "角色碰到用户的手时，用户那只手也要更新"
 
         # 4.2 角色与角色之间同样可以动手（不需要经过用户）
+        store.reset_turn_hands("Claudia.txt")
         assert store.enter_room("Gemina.txt", c_rid, "Gemina", force=True) == ""
         store.move_position("Gemina.txt", store.position_of("Claudia.txt"), "Gemina")
         assert store.queue_hand_action("Claudia.txt", "right", "Gemina.txt", "Gemina", "肩膀", "拍了拍她的肩", msg_count=100) == ""
@@ -1571,6 +1572,77 @@ def main():
         assert 'openModal("三层储物柜", root,' not in rw_src
         assert 'openModal("书桌上的物件", root,' not in rw_src
         assert "summaryEl.innerHTML =" not in rw_src
+
+        # 12. 中低优先级修复回归验证
+        with tempfile.TemporaryDirectory() as ml_dir:
+            ms = RoomStore(ml_dir)
+            ms.sync_personas([("Claudia.txt", "Claudia")])
+            c_rid = persona_room_id("Claudia.txt")
+
+            # 12a. renovate_room 保留 cabinet、desk_items 与 wardrobe outfits
+            ms.place_desk_item("my_home", title="梦境便签", content="别忘了看星星", sender="Claudia")
+            ms.cabinet_add_item("my_home", "top", title="旧信", content="保留测试", sender="Claudia")
+            ms.rooms["my_home"].setdefault("wardrobe", {})["outfits"] = {
+                "user": [{"id": "p1", "name": "保留配装", "outfit": {}}]
+            }
+            ms.renovate_room("my_home", {
+                "name": "我的房间", "theme": "翻修测试", "ambience": "新氛围",
+                "ascii_map": ms.rooms["my_home"]["ascii_map"],
+                "facilities": ms.rooms["my_home"]["facilities"],
+                "wardrobe_supplied": True,
+                "wardrobe": {"enabled": True, "items": list(ms.rooms["my_home"]["wardrobe"]["items"])},
+            }, allow_wardrobe_changes=True)
+            assert any(d.get("title") == "梦境便签" for d in ms.rooms["my_home"].get("desk_items", []))
+            assert any(c.get("title") == "旧信" for c in ms.rooms["my_home"]["cabinet"]["layers"]["top"])
+            assert ms.rooms["my_home"]["wardrobe"]["outfits"]["user"][0]["name"] == "保留配装"
+
+            # 12b. remove 校验失败时不得原地修改 outfits
+            before_lower = [x["id"] for x in ms.outfit_of("user")["lower_body"]]
+            # 把下半身仅剩一件遮盖衣物时尝试脱下
+            for item_id in list(before_lower):
+                if len(ms.outfit_of("user")["lower_body"]) > 1:
+                    ms.reset_turn_hands("user", save=False)
+                    ms.change_clothing("my_home", "user", "user", item_id, "remove", "right")
+            snap_lower = [x["id"] for x in ms.outfit_of("user")["lower_body"]]
+            assert len(snap_lower) == 1
+            ms.reset_turn_hands("user", save=False)
+            err = ms.change_clothing("my_home", "user", "user", snap_lower[0], "remove", "right")
+            assert err, "脱去最后一件下半身遮盖衣物应报错"
+            assert [x["id"] for x in ms.outfit_of("user")["lower_body"]] == snap_lower
+
+            # 12c. user_display_logs 不泄露他人的 private_sys 为假轻语
+            ms.enter_room("Claudia.txt", "my_home", force=True)
+            ms.append_log("my_home", "sys", "系统", ["Claudia.txt"], "private_sys", "仅 Claudia 可见的私密系统消息")
+            disp = ms.user_display_logs("my_home", {"user": "我", "Claudia.txt": "Claudia"}, limit=50)
+            assert not any(d.get("kind") == "private_hint" and d.get("sender") == "sys" for d in disp)
+
+            # 12d. _annoy_quiet_ones 日志应排在触发它的喊话之后
+            ms.activities["Claudia.txt"] = {"label": "看书", "until": int(_time.time() * 1000) + 600_000, "room_id": "my_home"}
+            ms.append_log("my_home", "user", "我", ["all"], "say", "大喊测试！", volume="shout")
+            shout_idx = next(i for i, e in enumerate(ms.logs) if e.get("text") == "大喊测试！")
+            annoy_idx = next((i for i, e in enumerate(ms.logs) if "皱起眉" in (e.get("text") or "")), -1)
+            assert annoy_idx > shout_idx, f"被打扰日志不应排在喊话前: shout={shout_idx}, annoy={annoy_idx}"
+
+            # 12e. delete_room 清理 placed_items 并剪除孤岛房间
+            r1 = ms.add_room({"id": "custom_a", "name": "房间A", "theme": "A", "ascii_map": ["+----+", "|    |", "+----+"], "facilities": []},
+                             creator_id="user", is_public=True, attach_to="lounge")
+            r2 = ms.add_room({"id": "custom_b", "name": "房间B", "theme": "B", "ascii_map": ["+----+", "|    |", "+----+"], "facilities": []},
+                             creator_id="user", is_public=True, attach_to=r1["id"])
+            ms.place_room_item(r1["id"], "房间中央", "note", {"id": "n1", "name": "纸条"})
+            assert ms.delete_room(r1["id"], "user") is True
+            assert r1["id"] not in ms.placed_items
+            assert r2["id"] not in ms.rooms
+
+            # 12f. 自定义人设默认配装包含胸罩 + 上衣（不止 1 件）
+            from comm.comm_wardrobe import default_items as _def_items, default_outfit as _def_outfit
+            custom_cat = {it["id"]: it for it in _def_items("CustomHero.txt")}
+            custom_out = _def_outfit("CustomHero.txt", custom_cat)
+            assert len(custom_out["body"]) >= 2, f"自定义人设默认上装不应只有胸罩: {custom_out['body']}"
+
+            # 12g. _map_corner_hints 宽字符边框右上/右下不退化为边界空位
+            from comm.comm_room import _map_corner_hints
+            hints = _map_corner_hints("┌──────────┐\n│          │\n└──────────┘")
+            assert "边界空位" not in hints, f"角落提示异常: {hints}"
 
     print("room check OK")
 

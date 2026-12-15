@@ -124,7 +124,7 @@ class PackageMixin:
                 return "当前没有可用的手。"
             if any(entry.get("hand") == hand for entry in self.pending_of(actor_id)):
                 return "这只手已有待发送的互动动作"
-            if self.hand_state(actor_id, hand) == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith("调整衣物"):
+            if self._hand_used_for_clothing(actor_id, hand):
                 return "这只手刚用于调整衣物"
         wardrobe_id = str(args.get("wardrobe_room_id") or room_id)
         wardrobe = (self.rooms.get(wardrobe_id) or {}).get("wardrobe") or {}
@@ -180,11 +180,14 @@ class PackageMixin:
                 return "包裹不在你身上"
             package["owner"] = target_id
             if package.get("event_id"):
-                package["event_sent"] = True
-                package["given_item_ids"] = [str(item.get("id") or "") for item in package.get("items", [])]
-                callback = self.on_clothing_event
-                if callable(callback):
-                    callback("give", actor_id, package["event_id"], package)
+                if not package.get("event_sent") and package.get("event_owner", actor_id) == actor_id:
+                    package["event_sent"] = True
+                    package["given_item_ids"] = [str(item.get("id") or "") for item in package.get("items", [])]
+                    callback = self.on_clothing_event
+                    if callable(callback):
+                        callback("give", actor_id, package["event_id"], package)
+            else:
+                self._note_event_clothing_given(actor_id, [item.get("id") for item in package.get("items", [])])
         elif action == "open":
             if package.get("state") != "wardrobe" or package.get("room_id") != wardrobe_id or not wardrobe.get("enabled"):
                 return "请先将包裹放入指定衣柜"

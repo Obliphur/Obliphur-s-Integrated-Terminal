@@ -291,7 +291,7 @@ def default_outfit(actor_id: str, item_catalog: dict[str, dict]) -> dict[str, li
     body.extend(copy.deepcopy(item) for item in item_catalog.values()
                 if item["part"] == "body" and item["coverage"] == "C"
                 and not _is_bra(item) and not any(old["id"] == item["id"] for old in body))
-    return {"body": body[:1],
+    return {"body": body[:2],
             "lower_body": [copy.deepcopy(item) for item in item_catalog.values()
                            if item["part"] == "lower_body" and item["coverage"] == "C"][:1]}
 

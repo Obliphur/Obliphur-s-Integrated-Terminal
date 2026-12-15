@@ -795,6 +795,12 @@ class RoomStore(PackageMixin):
                     updated = normalize_room(copy.deepcopy(raw))
                     updated["wardrobe"] = copy.deepcopy(r.get("wardrobe") or updated["wardrobe"])
                     updated["keys"] = r.get("keys") or updated["keys"]
+                    if r.get("doors"):
+                        updated["doors"] = copy.deepcopy(r.get("doors"))
+                    if r.get("cabinet"):
+                        updated["cabinet"] = copy.deepcopy(r.get("cabinet"))
+                    if r.get("desk_items"):
+                        updated["desk_items"] = copy.deepcopy(r.get("desk_items"))
                     updated["locked_inside"] = r.get("locked_inside", False)
                     updated["locked_by"] = r.get("locked_by", "")
                     updated["locked_reason"] = r.get("locked_reason", "")
@@ -955,6 +961,12 @@ class RoomStore(PackageMixin):
                     updated = normalize_room(make_persona_room(pid, title))
                     updated["wardrobe"] = copy.deepcopy(r.get("wardrobe") or updated["wardrobe"])
                     updated["keys"] = r.get("keys") or updated["keys"]
+                    if r.get("doors"):
+                        updated["doors"] = copy.deepcopy(r.get("doors"))
+                    if r.get("cabinet"):
+                        updated["cabinet"] = copy.deepcopy(r.get("cabinet"))
+                    if r.get("desk_items"):
+                        updated["desk_items"] = copy.deepcopy(r.get("desk_items"))
                     updated["locked_inside"] = r.get("locked_inside", False)
                     updated["locked_by"] = r.get("locked_by", "")
                     updated["locked_reason"] = r.get("locked_reason", "")
@@ -1544,7 +1556,7 @@ class RoomStore(PackageMixin):
             return "这只手正被束缚着，无法牵手"
         if mine["state"] == "held":
             return tr("这只手正被拉在别人手里，先抽回来才能去牵别人。")
-        if str(mine.get("note") or "").startswith("整理"):
+        if self._hand_used_for_clothing(actor_id, side):
             return "这只手刚用于调整衣物"
         if self.occupants.get(actor_id) != self.occupants.get(target_id):
             return "对方不在你当前所在的房间"
@@ -2405,6 +2417,15 @@ class RoomStore(PackageMixin):
                 wardrobe.setdefault("items", []).append(copy.deepcopy(item))
                 existing.add(item_id)
 
+    _CLOTHING_HAND_PREFIXES = ("调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")
+
+    def _hand_used_for_clothing(self, actor_id: str, side: str) -> bool:
+        """判断指定手是否刚刚用于衣物/包裹调整。"""
+        if side not in ("left", "right"):
+            return False
+        return (self.hand_state(actor_id, side) == "used"
+                and str(self._hand(actor_id, side).get("note") or "").startswith(self._CLOTHING_HAND_PREFIXES))
+
     def _clothing_hand(self, actor_id: str, preferred: str = "right") -> str:
         """挑一只当前可用于衣物操作的手；没有合适的手时返回空串。"""
         sides = [preferred, "left" if preferred == "right" else "right"]
@@ -2412,13 +2433,11 @@ class RoomStore(PackageMixin):
             if side not in ("left", "right"):
                 continue
             state = self.hand_state(actor_id, side)
-            note = str(self._hand(actor_id, side).get("note") or "")
             if state in ("bound", "held"):
                 continue
             if any(entry.get("hand") == side for entry in self.pending_of(actor_id)):
                 continue
-            if state == "used" and note.startswith((
-                    "调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")):
+            if self._hand_used_for_clothing(actor_id, side):
                 continue
             return side
         return ""
@@ -2454,8 +2473,7 @@ class RoomStore(PackageMixin):
                 return "这只手当前无法行动"
             if any(entry.get("hand") == hand for entry in self.pending_of(actor_id)):
                 return "这只手已有待发送的互动动作"
-            if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith((
-                    "调整衣物", "整理", "拾起", "放下", "穿上", "脱下", "从衣柜取出", "放入衣柜")):
+            if self._hand_used_for_clothing(actor_id, hand):
                 return "这只手刚用于调整衣物"
         self._normalize_clothing_locations()
         catalog = self.clothing_catalog()
@@ -2548,11 +2566,13 @@ class RoomStore(PackageMixin):
                 str(entry.get("id") or ""): entry
                 for entries in outfit.values() for entry in entries
             }
-            for part, entries in outfit.items():
-                outfit[part] = [entry for entry in entries if entry.get("id") not in item_ids]
-            if error := outfit_coverage_error(outfit):
+            updated_outfit = {
+                part: [entry for entry in entries if entry.get("id") not in item_ids]
+                for part, entries in outfit.items()
+            }
+            if error := outfit_coverage_error(updated_outfit):
                 return error
-            self.outfits[target_id] = outfit
+            self.outfits[target_id] = updated_outfit
             drop_pos = self.position_of(target_id)
             self._remove_items_from_wardrobes(item_ids)
             self._remove_items_from_dropped(item_ids)
@@ -2645,7 +2665,7 @@ class RoomStore(PackageMixin):
             return "这只手当前无法行动"
         if any(action.get("hand") == hand for action in self.pending_of(actor_id)):
             return "这只手已有待发送的互动动作"
-        if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith("整理"):
+        if self._hand_used_for_clothing(actor_id, hand):
             return "这只手刚用于调整衣物"
         value = normalize_modifiers([modifier])
         if operation in ("add", "remove") and not value:
@@ -2705,7 +2725,7 @@ class RoomStore(PackageMixin):
             return "这只手当前无法行动"
         if any(action.get("hand") == hand for action in self.pending_of(actor_id)):
             return "这只手已有待发送的互动动作"
-        if state == "used" and str(self._hand(actor_id, hand).get("note") or "").startswith("整理"):
+        if self._hand_used_for_clothing(actor_id, hand):
             return "这只手刚用于调整衣物"
         outfit = self.outfit_of(target_id)
         item = next((entry for layers in outfit.values() for entry in layers
@@ -2772,6 +2792,9 @@ class RoomStore(PackageMixin):
                     self.occupants[aid] = fallback
                 self.positions[aid] = "门边"
         self.logs = [e for e in self.logs if e.get("room_id") != room_id]
+        self.placed_items.pop(room_id, None)
+        self._normalize_clothing_locations()
+        self.prune_orphans()
         self.save()
         self._map_changed()
         return True
@@ -2781,6 +2804,13 @@ class RoomStore(PackageMixin):
         old = self.rooms.get(room_id)
         if not old:
             return None
+        old_wardrobe = copy.deepcopy(old.get("wardrobe") or {"enabled": False, "items": []})
+        if allow_wardrobe_changes and raw.get("wardrobe_supplied"):
+            new_wardrobe = copy.deepcopy(raw.get("wardrobe") or {"enabled": False, "items": []})
+            if isinstance(new_wardrobe, dict) and not new_wardrobe.get("outfits") and old_wardrobe.get("outfits"):
+                new_wardrobe["outfits"] = copy.deepcopy(old_wardrobe["outfits"])
+        else:
+            new_wardrobe = old_wardrobe
         data = dict(raw or {})
         data.update({
             "id": room_id,
@@ -2793,9 +2823,9 @@ class RoomStore(PackageMixin):
             "locked_inside": old.get("locked_inside", False),
             "locked_by": old.get("locked_by", ""),
             "locked_reason": old.get("locked_reason", ""),
-            "wardrobe": copy.deepcopy(raw.get("wardrobe")
-                                      if allow_wardrobe_changes and raw.get("wardrobe_supplied")
-                                      else old.get("wardrobe") or {"enabled": False, "items": []}),
+            "wardrobe": new_wardrobe,
+            "cabinet": copy.deepcopy(old.get("cabinet")) if old.get("cabinet") else data.get("cabinet"),
+            "desk_items": copy.deepcopy(old.get("desk_items")) if old.get("desk_items") else data.get("desk_items"),
         })
         room = normalize_room(data)
         self.rooms[room_id] = room
@@ -2967,10 +2997,15 @@ class RoomStore(PackageMixin):
             return ""
         if not force:
             door = self.door_between(prev, room_id) if prev else {}
-            if door.get("locked") and str(door.get("by") or "") == actor_id:
+            auto_unlocked = None
+            if (door.get("locked") and str(door.get("by") or "") == actor_id
+                    and door.get("locked_from") in ("", prev)):
+                auto_unlocked = (str(door.get("by") or ""), str(door.get("reason") or ""))
                 self._set_door_lock(prev, room_id, False)      # 自己的锁，自己从里侧打开
             ok, reason = self.can_enter(actor_id, room_id)
             if not ok:
+                if auto_unlocked is not None:
+                    self._set_door_lock(prev, room_id, True, auto_unlocked[0], auto_unlocked[1])
                 return reason
 
         # 收集需要一起带走的同伴（必须和出发者在同一个旧房间）
@@ -3486,7 +3521,7 @@ class RoomStore(PackageMixin):
                 return "这只手正被束缚着，暂时无法行动"
             if st == "held":
                 return tr("这只手正被拉着，先抽回来才能做别的动作。")
-            if st == "used" and str(self._hand(actor_id, channel).get("note") or "").startswith("整理"):
+            if self._hand_used_for_clothing(actor_id, channel):
                 return "这只手刚用于调整衣物"
             if clean_part != "设施" and target_id in self.occupants:
                 if self.occupants.get(actor_id) != self.occupants.get(target_id):
@@ -3593,6 +3628,7 @@ class RoomStore(PackageMixin):
             observed.add(sender)
         observed.update(str(actor) for actor in (observers or []) if str(actor))
         cross_listener_rooms: dict[str, str] = {}
+        should_annoy = False
         if vol == "shout" and kind in ("say", "action"):
             entry["spill"] = self.neighbors(room_id)      # 隔壁房间也听得见
             spill_listeners = {}
@@ -3604,7 +3640,7 @@ class RoomStore(PackageMixin):
                         observed.add(aid)
             if spill_listeners:
                 entry["spill_listeners"] = spill_listeners
-            self._annoy_quiet_ones(room_id, sender, sender_name)
+            should_annoy = True
         if kind == "say" and entry["text"] and volume_at_least(vol, "normal"):
             door_listeners = self.door_listeners_for(room_id, sender, vol)
             if door_listeners:
@@ -3633,6 +3669,8 @@ class RoomStore(PackageMixin):
                 entry["locked_masked_actors"] = masked_actors
         entry["observers"] = sorted(observed)
         self.logs.append(entry)
+        if should_annoy:
+            self._annoy_quiet_ones(room_id, sender, sender_name)
         self._bump_room_counts(room_id, sender, clean_targets, kind)
         if len(self.logs) > MAX_ROOM_LOGS:
             self.logs = self.logs[-MAX_ROOM_LOGS:]
@@ -3914,7 +3952,11 @@ class RoomStore(PackageMixin):
                     item["muffled_by_lock"] = True
             else:
                 item["room_name"] = source_room_name
-            if e.get("kind") not in ("sys", "move"):
+            if e.get("kind") == "private_sys":
+                if e.get("sender") != "user" and "user" not in (e.get("targets") or []):
+                    continue
+                item["redacted"] = False
+            elif e.get("kind") not in ("sys", "move"):
                 can_hear = (bool(cross_room) or e.get("sender") == "user"
                             or "all" in (e.get("targets") or [])
                             or "user" in (e.get("targets") or []))
@@ -3974,15 +4016,15 @@ def _map_corner_hints(map_text: str) -> str:
     lines = str(map_text or "").splitlines()
     if not lines:
         return "左上、右上、左下、右下四个角落均应视为可布置区域"
-    width = max((display_width(line) for line in lines), default=0)
-    points = (("左上", 0, 0), ("右上", 0, max(0, width - 12)),
-              ("左下", max(0, len(lines) - 1), 0),
-              ("右下", max(0, len(lines) - 1), max(0, width - 12)))
-    result = []
-    for label, row, col in points:
-        line = lines[row] if row < len(lines) else ""
-        result.append(f"{label}附近：{line[max(0, col):max(0, col) + 12] or '边界空位'}")
-    return "；".join(result)
+    top = lines[0]
+    bottom = lines[-1]
+    corners = (
+        ("左上", top[:12]),
+        ("右上", top[-12:] if len(top) > 12 else top),
+        ("左下", bottom[:12]),
+        ("右下", bottom[-12:] if len(bottom) > 12 else bottom),
+    )
+    return "；".join(f"{label}附近：{snippet or '边界空位'}" for label, snippet in corners)
 
 
 def build_map_generation_prompt(theme: str, desc: str, old_map: str = "", topology: str = "") -> tuple[str, list[dict]]:
@@ -4639,10 +4681,10 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
     move_to = str(args.get("move_to") or "").strip()
     if move_to and move_to != cur_rid:
         err = store.walk_to(actor_id, move_to, actor_name, name_map=all_names)
+        cur_rid = store.occupants.get(actor_id, cur_rid)
         if err:
             results.append(f"移动失败：{err}")
         else:
-            cur_rid = store.occupants.get(actor_id, cur_rid)
             results.append(f"已进入「{store.rooms[cur_rid]['name']}」")
 
     pos = str(args.get("position") or "").strip()[:30]
@@ -4717,11 +4759,15 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
         hand = str(wardrobe.get("hand") or "").strip().lower() or store._clothing_hand(actor_id)
         if item_id and wardrobe_action in ("take", "store"):
             err = store.change_clothing(cur_rid, actor_id, actor_id, item_id,
-                                         wardrobe_action, hand, wardrobe_room_id)
+                                        wardrobe_action, hand, wardrobe_room_id)
         else:
-            err = store.change_at_wardrobe(cur_rid, actor_id, target_id, item_id) if item_id else "请指定衣物 id"
+            err = store.change_at_wardrobe(cur_rid, actor_id, target_id, item_id, hand) if item_id else "请指定衣物 id"
         if err:
             results.append(f"换装失败：{err}")
+        elif wardrobe_action == "take":
+            results.append(f"已从衣柜取出衣物 {item_id}")
+        elif wardrobe_action == "store":
+            results.append(f"已将衣物 {item_id} 放入衣柜")
         else:
             results.append(f"已为 {all_names.get(target_id, target_id)} 换装；当前可见穿着：{store.visible_outfit(target_id)}")
 

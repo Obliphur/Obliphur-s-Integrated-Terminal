@@ -86,7 +86,11 @@ class RoomWebServer:
                 if path == "/api/state":
                     try:
                         data = srv_ref._get_state()
-                        self._send_json(200, {"ok": True, "state": data})
+                        if not isinstance(data, dict) or data.get("ok") is False or "room" not in data:
+                            err = data.get("error", "unavailable") if isinstance(data, dict) else "unavailable"
+                            self._send_json(503, {"ok": False, "error": err})
+                        else:
+                            self._send_json(200, {"ok": True, "state": data})
                     except Exception as exc:
                         self._send_json(500, {"ok": False, "error": str(exc)})
                     return
@@ -139,6 +143,7 @@ class RoomWebServer:
                     self._send_json(500, {"ok": False, "error": str(exc)})
 
             def _handle_sse(self):
+                self.close_connection = True
                 q: queue.Queue = queue.Queue(maxsize=32)
                 with srv_ref._sse_lock:
                     srv_ref._sse_clients.append(q)
@@ -409,6 +414,8 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   }
   .hand-pill.holding { color: var(--accent); cursor: pointer; }
   .hand-pill.holding:hover { border-color: var(--accent); }
+  .hand-pill.held { color: var(--danger); border-color: rgba(239,68,68,0.5); cursor: pointer; }
+  .hand-pill.held:hover { border-color: var(--danger); }
   .hand-pill.bound { color: var(--danger); border-color: rgba(239,68,68,0.5); }
   .dim-tip { font-size: 11.5px; color: var(--text-dim); }
 
@@ -779,6 +786,7 @@ function applyTheme(colors) {
 }
 
 function applyState(st) {
+  if (!st || !st.room) return;
   STATE = st;
   applyTheme(st.colors);
 
@@ -907,8 +915,9 @@ function renderHands(hands, pending) {
   const setPill = (id, h) => {
     const el = document.getElementById(id);
     el.textContent = "[" + h.label + "]";
-    const cls = (h.state === "bound" || h.state === "held") ? " bound"
-      : (h.state === "holding" || h.state === "used" ? " holding" : "");
+    const cls = h.state === "bound" ? " bound"
+      : (h.state === "held" ? " held"
+        : (h.state === "holding" || h.state === "used" ? " holding" : ""));
     el.className = "hand-pill" + cls;
     el.title = h.state === "holding" ? "点击松开握持"
       : (h.state === "held" ? "点击把手抽回来" : "");
@@ -1206,7 +1215,7 @@ function openCabinetModal(activeLayer = "top") {
     listBox.style.gap = "8px";
     if (!items.length) {
       const empty = document.createElement("div");
-      empty.className = "hint";
+      empty.className = "dim-tip";
       empty.textContent = "这一层暂时空着。";
       listBox.appendChild(empty);
     } else {
@@ -1270,10 +1279,10 @@ function openCabinetModal(activeLayer = "top") {
     addBox.style.borderTop = "1px solid var(--border)";
     addBox.style.paddingTop = "8px";
     const tInput = document.createElement("input");
-    tInput.className = "inp";
+    tInput.className = "input";
     tInput.placeholder = "放入新物品 / 便签标题";
     const cInput = document.createElement("input");
-    cInput.className = "inp";
+    cInput.className = "input";
     cInput.placeholder = "简短说明或正文（可选）";
     const addBtn = document.createElement("button");
     addBtn.className = "btn btn-accent";
@@ -1302,7 +1311,7 @@ function openDeskItemsModal() {
     root.innerHTML = "";
     if (!items.length) {
       const empty = document.createElement("div");
-      empty.className = "hint";
+      empty.className = "dim-tip";
       empty.textContent = "书桌上现在空空如也。";
       root.appendChild(empty);
       return;
@@ -1549,9 +1558,9 @@ function openOutfitModal() {
       apply.title = usable ? "" : (labels.missing_outfit || "缺少组件，无法使用");
       apply.onclick = async () => { const r = await doAction({ type: "wardrobe_outfit_apply", actor_id: actorId, preset_id: preset.id }); if (r.ok) render(); };
       const rename = document.createElement("button"); rename.className = "btn"; rename.textContent = labels.rename_outfit || "重命名";
-      rename.onclick = async () => { const name = window.prompt(labels.outfit_name || "配装名称", preset.name); if (name) { await doAction({ type: "wardrobe_outfit_rename", actor_id: actorId, preset_id: preset.id, name }); } };
+      rename.onclick = async () => { const name = window.prompt(labels.outfit_name || "配装名称", preset.name); if (name) { const r = await doAction({ type: "wardrobe_outfit_rename", actor_id: actorId, preset_id: preset.id, name }); if (r && r.ok) render(); } };
       const del = document.createElement("button"); del.className = "btn"; del.textContent = labels.delete_outfit || "删除";
-      del.onclick = async () => { if (window.confirm("删除这套配装？")) await doAction({ type: "wardrobe_outfit_delete", actor_id: actorId, preset_id: preset.id }); };
+      del.onclick = async () => { if (window.confirm("删除这套配装？")) { const r = await doAction({ type: "wardrobe_outfit_delete", actor_id: actorId, preset_id: preset.id }); if (r && r.ok) render(); } };
       head.append(title, apply, rename, del); card.appendChild(head);
       const details = document.createElement("div"); details.className = "dim-tip"; details.style.display = "none";
       const rows = [];
@@ -1998,6 +2007,7 @@ async function openActorModal(actorId, actorName) {
   let activeHand = (!samePos ? "" : (!leftBound ? "left" : (!rightBound ? "right" : "")));
   let gazeChecked = false;
   const handPart = { left: "", right: "" };
+  const customPart = { left: "", right: "" };
   const actionTextFields = {};
   let customPartInput = null;
   let secretCheck = null;
@@ -2042,6 +2052,7 @@ async function openActorModal(actorId, actorName) {
       inp.checked = activeHand === ch.id;
       inp.addEventListener("change", () => {
         activeHand = ch.id;
+        if (customPartInput) customPartInput.value = customPart[activeHand] || "";
         syncTable();
       });
       lbl.append(inp, document.createTextNode(ch.label));
@@ -2135,9 +2146,8 @@ async function openActorModal(actorId, actorName) {
         }
         r.row.className = "part-row" + (r.disabled ? " disabled" : "") + (anyChecked ? " checked" : "");
       }
-      const cVal = customPartInput ? customPartInput.value.trim() : "";
-      const leftPart = (activeHand === "left" && cVal) ? cVal : handPart.left;
-      const rightPart = (activeHand === "right" && cVal) ? cVal : handPart.right;
+      const leftPart = (info.custom_ok && customPart.left) ? customPart.left : handPart.left;
+      const rightPart = (info.custom_ok && customPart.right) ? customPart.right : handPart.right;
       const lTxt = leftPart || "未选";
       const rTxt = rightPart || "未选";
       summaryEl.textContent = "";
@@ -2196,7 +2206,10 @@ async function openActorModal(actorId, actorName) {
     customPartInput.className = "input";
     customPartInput.style.flex = "1";
     customPartInput.disabled = !info.custom_ok || handsBlocked;
-    customPartInput.addEventListener("input", syncTable);
+    customPartInput.addEventListener("input", () => {
+      if (activeHand) customPart[activeHand] = customPartInput.value.trim();
+      syncTable();
+    });
     cRow.append(cLbl, customPartInput);
     body.appendChild(cRow);
 
@@ -2361,9 +2374,8 @@ async function openActorModal(actorId, actorName) {
       label: "加入待发动作", accent: true,
       onClick: async () => {
         const secret = !!secretCheck.checked;
-        const cVal = (info.custom_ok && customPartInput.value.trim()) ? customPartInput.value.trim() : "";
-        const leftPart = (activeHand === "left" && cVal) ? cVal : handPart.left;
-        const rightPart = (activeHand === "right" && cVal) ? cVal : handPart.right;
+        const leftPart = (info.custom_ok && customPart.left) ? customPart.left : handPart.left;
+        const rightPart = (info.custom_ok && customPart.right) ? customPart.right : handPart.right;
         const actions = [];
         if (gazeChecked) {
           actions.push({
@@ -2719,12 +2731,12 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
-  if (STATE && STATE.hands && STATE.hands.left.state === "holding") {
+  if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {
     doAction({ type: "release_hand", side: "left" });
   }
 });
 document.getElementById("rightHand").addEventListener("click", () => {
-  if (STATE && STATE.hands && STATE.hands.right.state === "holding") {
+  if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.right.state)) {
     doAction({ type: "release_hand", side: "right" });
   }
 });

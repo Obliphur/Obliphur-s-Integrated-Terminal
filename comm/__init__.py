@@ -2217,7 +2217,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         if now_m - self._room_sync_at >= 5.0:
             self._room_sync_at = now_m
             try:
-                status_map, changed = self._room_sync()
+                status_map, c_sync = self._room_sync()
+                changed = changed or c_sync
             except Exception:
                 return
         interval = max(10, min(300, int(self.cfg.get("room_npc_interval") or 30)))
