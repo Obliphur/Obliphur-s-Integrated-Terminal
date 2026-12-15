@@ -77,12 +77,7 @@ class SchedMixin:
         """为非正在聊天的对象发一次请求 (主动发 / 追问); 回复由 tick 收进它的聊天记录, 没有第二次调用, 也没有要资料的轮次."""
         pid, st = ctx["pid"], ctx["st"]
         profile = self.profile(ctx["name"])
-        bg_primary = self.is_primary_persona(ctx["name"]) if hasattr(self, "is_primary_persona") else False
-        bg_pcfg = self.partner_config(pid) if (not bg_primary and hasattr(self, "partner_config")) else {"mode": "unset", "freq": "occasional"}
-        system = persona_system(
-            self.personas, ctx["name"], self.split_on(),
-            is_primary=bg_primary, partner_mode=bg_pcfg["mode"], partner_freq=bg_pcfg["freq"],
-        )
+        system = self.persona_system_for(ctx["name"], self.split_on())
         dynamic = self.memory_block_of(ctx["st"], pid=pid)
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(st["messages"]):             # 身份背景: 只在这段对话的第一轮发一次

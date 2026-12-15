@@ -353,7 +353,8 @@ def ensure_personas(folder: str):
 def list_personas(folder: str) -> list:
     try:
         names = [n for n in os.listdir(folder)
-                 if n.lower().endswith(PERSONA_EXT) and n.lower() != "readme.md" and not is_profile_name(n)
+                 if n.lower().endswith(PERSONA_EXT) and n.lower() != "readme.md"
+                 and not is_profile_name(n) and not is_partner_profile_name(n)
                  and os.path.isfile(os.path.join(folder, n))]
     except OSError:
         return []
@@ -448,6 +449,7 @@ ROUTINE_OLD_SUFFIX = "_routine"       # 旧版日程文件名, 读取时兼容
 COMPANION_SEP = "_"                    # 配套文件: 人设 X.txt 旁边的 X_名字.txt (不出现在人设列表里, 最后和 X.txt 合并成一份关于 X 的文件发给模型)
 PROFILE_SUFFIX = "_profile.txt"
 PARTNER_PROFILE_SUFFIX = "_partner_profile.txt"
+PARTNER_PROFILE_SUFFIXES = ("_partner_profile.txt", "_partner_profile.md", "_partner.txt", "_partner.md")
 PARTNER_MODES = ("unset", "single", "partnered", "natural")
 PARTNER_FREQS = ("ask_only", "occasional", "natural")
 
@@ -462,12 +464,18 @@ def normalize_partner_freq(freq: str) -> str:
     return val if val in PARTNER_FREQS else "occasional"
 
 
+def should_send_partner_profile(is_primary: bool, partner_mode: str = "unset") -> bool:
+    """仅非主人设且配置了搭档（已有伴侣 / 自然发展）时才发送搭档文件；主人设或无搭档绝不发送。"""
+    return (not bool(is_primary)) and normalize_partner_mode(partner_mode) in ("partnered", "natural")
+
+
 def is_profile_name(name: str) -> bool:
-    return name.lower().endswith(PROFILE_SUFFIX)
+    return name.lower().endswith(PROFILE_SUFFIX) or is_partner_profile_name(name)
 
 
 def is_partner_profile_name(name: str) -> bool:
-    return name.lower().endswith(PARTNER_PROFILE_SUFFIX)
+    low = name.lower()
+    return any(low.endswith(sfx) for sfx in PARTNER_PROFILE_SUFFIXES)
 
 
 def read_profile(folder: str, name: str) -> str:
@@ -478,10 +486,15 @@ def read_profile(folder: str, name: str) -> str:
 
 
 def read_partner_profile(folder: str, name: str) -> str:
-    """读取非主人设的伴侣人物档案（<人设名>_partner_profile.txt）。"""
+    """读取非主人设的伴侣人物档案（支持 <人设名>_partner_profile.txt/.md 与 _partner.txt/.md）。"""
     if not name or name != os.path.basename(name) or is_profile_name(name):
         return ""
-    return read_persona(folder, persona_title(name) + PARTNER_PROFILE_SUFFIX)
+    title = persona_title(name)
+    for sfx in PARTNER_PROFILE_SUFFIXES:
+        text = read_persona(folder, title + sfx)
+        if text:
+            return text
+    return ""
 
 
 def relationship_role_prompt(
@@ -506,7 +519,7 @@ def relationship_role_prompt(
     lines = [
         "【OIT 关系定位：非主人设（最高优先级，覆盖人设正文及范例库中的恋爱/专属搭档前提）】",
         "- 你与当前正在聊天的用户是纯粹的普通朋友 / OIT 同伴关系，不向恋爱或亲密关系发展。",
-        "- 对话范例库与背景中提到的搭档（如「青年」「骑士」等）绝不是当前正在和你聊天的用户；严禁把用户当作范例搭档，严禁套用恋人称谓、独占占有欲、吃醋审问或亲密关系专属互动。",
+        "- 对话范例库与背景中提到的搭档（如「琴师」「骑士」「领航员」等）绝不是当前正在和你聊天的用户；严禁把用户当作范例搭档，严禁套用恋人称谓、独占占有欲、吃醋审问或亲密关系专属互动。",
         "- 绝不主动发起告白，也绝不接受用户的恋爱/确立亲密关系请求；若用户试探亲密关系或表白，按你的角色性格自然、体面而明确地守住朋友边界。",
     ]
     freq_line = {
@@ -521,15 +534,17 @@ def relationship_role_prompt(
     elif mode == "partnered":
         lines.append("- 【感情状态：已有伴侣】对话范例里的搭档是你生活中真实存在的独立伴侣（与当前正在聊天的用户是完全不同的两个人），你们已确立伴侣关系并拥有相应的共同经历。")
         lines.append(freq_line)
-        p_prof = read_partner_profile(folder, name)
-        if p_prof:
-            lines.append("【伴侣档案（独立于当前用户，仅用于理解你伴侣的性格与相处方式）】\n" + p_prof)
+        if should_send_partner_profile(is_primary, mode):
+            p_prof = read_partner_profile(folder, name)
+            if p_prof:
+                lines.append("【伴侣档案（独立于当前用户，仅用于理解你伴侣的性格与相处方式）】\n" + p_prof)
     elif mode == "natural":
         lines.append("- 【感情状态：自然发展】对话范例里的搭档是你生活中真实存在的独立人物（与当前正在聊天的用户是完全不同的两个人），你们的关系会随时间与日常经历自然发展。当前所处关系阶段以动态块 [OIT_PARTNER_ARC] 为准，尚未确立伴侣前不要提前以恋人相称。")
         lines.append(freq_line)
-        p_prof = read_partner_profile(folder, name)
-        if p_prof:
-            lines.append("【范例搭档人物档案（独立于当前用户，供自然发展过程参考）】\n" + p_prof)
+        if should_send_partner_profile(is_primary, mode):
+            p_prof = read_partner_profile(folder, name)
+            if p_prof:
+                lines.append("【范例搭档人物档案（独立于当前用户，供自然发展过程参考）】\n" + p_prof)
     return "\n".join(lines)
 
 
@@ -581,6 +596,7 @@ def companions_of(folder: str, name: str) -> list:
         return []
     selected = routine_name_of(folder, name)
     return [n for n in companion_files(folder) if companion_base(folder, n) == name
+            and not is_partner_profile_name(n)
             and not n.lower().endswith("_wardrobe.txt")
             and not (selected and os.path.splitext(selected)[0].endswith(ROUTINE_SUFFIX)
                      and os.path.splitext(n)[0].endswith(ROUTINE_OLD_SUFFIX))]

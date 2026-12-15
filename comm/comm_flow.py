@@ -579,13 +579,7 @@ class FlowMixin:
                                         if m.get("role") == "me" and int(m.get("ts") or 0) <= self._req_ts), default=0)
         batch = self._reply_begin()
         profile = self.profile()
-        cur_name = self.persona_name()
-        cur_primary = self.is_primary_persona(cur_name) if hasattr(self, "is_primary_persona") else False
-        cur_pcfg = self.partner_config(self.pid) if (not cur_primary and hasattr(self, "partner_config")) else {"mode": "unset", "freq": "occasional"}
-        system = persona_system(
-            self.personas, cur_name, self.split_on(),
-            is_primary=cur_primary, partner_mode=cur_pcfg["mode"], partner_freq=cur_pcfg["freq"],
-        )
+        system = self.persona_system_for(self.persona_name(), self.split_on())
         dynamic = self.memory_block() + self.joint_system_note()
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(self.messages):              # 身份背景: 只在这段对话的第一轮发一次

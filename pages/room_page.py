@@ -2787,7 +2787,11 @@ class RoomPage(tk.Frame):
         names = self._persona_names()
         occ_ids = self.store.occupants_in(room_id)
         visible = self.store.visible_logs_for(actor_id, room_id)
-        psys = persona_system(self.comm.personas, actor_id, False)
+        psys = (
+            self.comm.persona_system_for(actor_id, False)
+            if hasattr(self.comm, "persona_system_for")
+            else persona_system(self.comm.personas, actor_id, False)
+        )
         if self.comm and hasattr(self.comm, "room_interaction_note"):
             from comm.comm_persona import pid_of
             psys += "\n" + self.comm.room_interaction_note(pid_of(actor_id))

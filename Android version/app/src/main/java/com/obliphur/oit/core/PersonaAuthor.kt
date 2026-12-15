@@ -10,7 +10,9 @@ import java.io.IOException
 /** 用独立请求编写草稿。手写简介只在本机合入草稿。 */
 object PersonaAuthor {
     const val PROFILE_SUFFIX = "_profile.txt"
-    fun isProfile(name: String) = name.endsWith(PROFILE_SUFFIX, ignoreCase = true)
+    val PARTNER_PROFILE_SUFFIXES = listOf("_partner_profile.txt", "_partner_profile.md", "_partner.txt", "_partner.md")
+    fun isPartnerProfile(name: String) = PARTNER_PROFILE_SUFFIXES.any { name.endsWith(it, ignoreCase = true) }
+    fun isProfile(name: String) = name.endsWith(PROFILE_SUFFIX, ignoreCase = true) || isPartnerProfile(name)
 
     data class IntimacyLevel(
         val level: Double,

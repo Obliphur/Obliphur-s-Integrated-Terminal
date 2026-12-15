@@ -60,18 +60,18 @@ def main():
     for fname in (DEFAULT_PARTNER_PROFILE, CHARLOTTE_PARTNER_PROFILE, GEMINA_PARTNER_PROFILE):
         assert fname not in names, f"{fname} 不应出现在可聊天人设列表"
     for main_name, partner_marker in (
-        (DEFAULT_PERSONA, "青年｜人物档案与性格分析"),
+        (DEFAULT_PERSONA, "琴师｜人物档案与性格分析"),
         (CHARLOTTE_PERSONA, "骑士｜人物档案与性格分析"),
-        (GEMINA_PERSONA, "青年搭档｜人物档案与性格分析"),
+        (GEMINA_PERSONA, "领航员｜人物档案与性格分析"),
     ):
         assert partner_marker not in read_persona_prompt(str(ROOT / "personas"), main_name)
         assert partner_marker in read_partner_profile(str(ROOT / "personas"), main_name)
 
     # 2. [partner:arc] 解析、机读块剥离与阶段推进
     for rname, owner, expected_name in (
-        (DEFAULT_ROUTINE, DEFAULT_PERSONA, "青年"),
+        (DEFAULT_ROUTINE, DEFAULT_PERSONA, "琴师"),
         (CHARLOTTE_ROUTINE, CHARLOTTE_PERSONA, "骑士"),
-        (GEMINA_ROUTINE, GEMINA_PERSONA, "青年搭档"),
+        (GEMINA_ROUTINE, GEMINA_PERSONA, "领航员"),
     ):
         raw = BUILTIN_PERSONAS[rname]
         spec = partner_arc_rules(raw)
@@ -131,10 +131,10 @@ def main():
     assert "感情状态：已有伴侣" in sys_partnered and "骑士｜人物档案与性格分析" in sys_partnered and "仅被询问时" in sys_partnered
 
     sys_natural = persona_system(pdir, GEMINA_PERSONA, is_primary=False, partner_mode="natural", partner_freq="natural")
-    assert "感情状态：自然发展" in sys_natural and "青年搭档｜人物档案与性格分析" in sys_natural and "自然分享" in sys_natural
+    assert "感情状态：自然发展" in sys_natural and "领航员｜人物档案与性格分析" in sys_natural and "自然分享" in sys_natural
 
     sys_primary = persona_system(pdir, DEFAULT_PERSONA, is_primary=True)
-    assert "OIT 关系定位：主人设" in sys_primary and "青年｜人物档案与性格分析" not in sys_primary
+    assert "OIT 关系定位：主人设" in sys_primary and "琴师｜人物档案与性格分析" not in sys_primary
 
     # 5. 非主人设禁止亲密关系判定与协议，且双端同步字段正常往返
     assert "accept_relationship=true" not in conditional_protocol_note(
@@ -159,6 +159,33 @@ def main():
         assert c1.set_partner_config(CHARLOTTE_PERSONA, mode="natural", freq="natural")
         ch_cfg = c1.partner_config(CHARLOTTE_PERSONA)
         assert ch_cfg["mode"] == "natural" and ch_cfg["freq"] == "natural" and ch_cfg["since"] == "2026-12-15"
+
+        # 验证搭档文件发送门控：主人设或无搭档（未设定/单身）绝不发送搭档文件
+        assert "骑士｜人物档案与性格分析" in c1.persona_system_for(CHARLOTTE_PERSONA)
+        assert c1.set_partner_config(CHARLOTTE_PERSONA, mode="single")
+        assert "骑士｜人物档案与性格分析" not in c1.persona_system_for(CHARLOTTE_PERSONA)
+        assert "[OIT_PARTNER_ARC]" not in c1.realism_note(pid_of(CHARLOTTE_PERSONA), commit=False)
+        assert c1.set_partner_config(CHARLOTTE_PERSONA, mode="unset")
+        assert "骑士｜人物档案与性格分析" not in c1.persona_system_for(CHARLOTTE_PERSONA)
+        assert c1.set_partner_config(CHARLOTTE_PERSONA, mode="partnered")
+        assert "骑士｜人物档案与性格分析" in c1.persona_system_for(CHARLOTTE_PERSONA)
+        # 一旦切换为主人设，即使保留着之前的 partner_config，也绝不发送搭档文件与伴侣弧线
+        assert c1.set_primary_persona(CHARLOTTE_PERSONA)
+        assert "骑士｜人物档案与性格分析" not in c1.persona_system_for(CHARLOTTE_PERSONA)
+        assert "[OIT_PARTNER_ARC]" not in c1.realism_note(pid_of(CHARLOTTE_PERSONA), commit=False)
+        assert c1.set_primary_persona(DEFAULT_PERSONA)
+        assert c1.set_partner_config(CHARLOTTE_PERSONA, mode="natural", freq="natural")
+
+        # 自定义搭档文件变体（_partner_profile.md / _partner.txt）同样受门控，不泄露进普通配套文件
+        Path(td, "p1", "测试角色.txt").write_text("你是测试角色。", encoding="utf-8")
+        Path(td, "p1", "测试角色_partner_profile.md").write_text("秘密搭档档案_MD", encoding="utf-8")
+        assert "测试角色_partner_profile.md" not in list_personas(td + "/p1")
+        assert "秘密搭档档案_MD" not in c1.persona_system_for("测试角色.txt")
+        assert c1.set_partner_config("测试角色.txt", mode="partnered")
+        assert "秘密搭档档案_MD" in c1.persona_system_for("测试角色.txt")
+        assert c1.set_primary_persona("测试角色.txt")
+        assert "秘密搭档档案_MD" not in c1.persona_system_for("测试角色.txt")
+        assert c1.set_primary_persona(DEFAULT_PERSONA)
 
         # 同步到另一台设备
         doc = c1.sync_doc()

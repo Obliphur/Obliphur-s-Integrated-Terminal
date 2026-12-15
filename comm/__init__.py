@@ -1512,12 +1512,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._upgrade_companion(DEFAULT_PROFILE, (), "profile_base", "PROFILE 简介文件")
 
     def _upgrade_partner_profile(self):
-        """补齐 Claudia 的内置伴侣档案（仅在缺失或空白时写入，绝不覆盖用户修改）。"""
-        if not os.path.isfile(self._claudia_path()):
-            return
-        current = self._read_persona_raw(DEFAULT_PARTNER_PROFILE)
-        if current is not None and current.strip():
-            return
+        """补齐或升级 Claudia 的原版伴侣档案，保留用户修改。"""
         self._upgrade_companion(DEFAULT_PARTNER_PROFILE, (), "partner_profile_base", "PARTNER_PROFILE 伴侣档案")
 
     def _migrate_primary_persona(self):
@@ -1616,6 +1611,17 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._push()
         return True
 
+    def persona_system_for(self, name: str = None, split=None) -> str:
+        """统一拼装指定人设的 system prompt（主聊天 / 后台主动 / 情景房间共用）：主人设或无搭档时不发送搭档文件。"""
+        target = self.persona_name() if name is None else str(name or "")
+        is_prim = self.is_primary_persona(target)
+        pcfg = {"mode": "unset", "freq": "occasional"} if is_prim else self.partner_config(target)
+        use_split = self.split_on() if split is None else bool(split)
+        return persona_system(
+            self.personas, target, use_split,
+            is_primary=is_prim, partner_mode=pcfg["mode"], partner_freq=pcfg["freq"],
+        )
+
     def _upgrade_companion(self, fname: str, legacies: tuple, key: str, label: str, legacy_hashes=()):
         """Claudia 的配套文件自己升级, 不看 Claudia.txt 有没有被改过: 缺 / 空白 → 补上当前内置版本;
         是更早的内置版本 (用户没改过) → 换成当前内置版本; 用户改过的不动. Claudia.txt 不在时不补 (不然它会被当成人设)."""
@@ -1651,7 +1657,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 if not builtin:
                     continue
                 cur = self._read_persona_raw(fname)
-                if fname.lower().endswith("_profile.txt"):
+                if fname.lower().endswith("_profile.txt") and not is_partner_profile_name(fname):
                     if cur is not None and cur.strip():
                         continue
                 elif cur is not None and cur.strip():
@@ -1680,7 +1686,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         之后程序更新了内置版本, 文件只要还是 (或者用户改过又改回了) 这个旧版本, 就当没改过, 自动换成新版 ——
         不管中间弹窗点过什么, 也不用每个旧版本都进升级链."""
         changed = False
-        for name, key in ((DEFAULT_PERSONA, "claudia_base"), (DEFAULT_ROUTINE, "routine_base"), (DEFAULT_BACKGROUND, "background_base"), (DEFAULT_EXAMPLE, "example_base"), (DEFAULT_PROFILE, "profile_base")):
+        for name, key in ((DEFAULT_PERSONA, "claudia_base"), (DEFAULT_ROUTINE, "routine_base"), (DEFAULT_BACKGROUND, "background_base"), (DEFAULT_EXAMPLE, "example_base"), (DEFAULT_PROFILE, "profile_base"), (DEFAULT_PARTNER_PROFILE, "partner_profile_base")):
             cur = self._read_persona_raw(name)
             if cur is not None and cur.replace("\r\n", "\n").strip() == BUILTIN_PERSONAS[name].replace("\r\n", "\n").strip() and self.cfg.get(key) != self._text_crc(cur):
                 self.cfg[key] = self._text_crc(cur)
