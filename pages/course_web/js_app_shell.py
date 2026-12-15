@@ -200,14 +200,18 @@ function playClick(accent = false, delaySec = 0) {
 async function postAction(payload) {
   const single = payload && /_generate_exercise$/.test(payload.type) && payload.question_prompt == null;
   if (single) payload.question_prompt = questionPrompts.get(payload.module_id) || '';
-  const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload || {})
-  });
-  const result = await res.json();
-  if (single && result.ok) clearPrompt(payload.module_id, payload.question_prompt);
-  return result;
+  try {
+    const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload || {})
+    });
+    const result = await res.json();
+    if (single && result && result.ok) clearPrompt(payload.module_id, payload.question_prompt);
+    return result || {ok: false, error: '返回数据为空'};
+  } catch (err) {
+    return {ok: false, error: (err && err.message) ? String(err.message) : '请求失败，请重试'};
+  }
 }
 function sendAction(type, payload) {
   return postAction(Object.assign({ type }, payload || {}));
@@ -222,19 +226,24 @@ async function ensureStaticMeta() {
   } catch (_) {}
   return staticMeta || {};
 }
-async function fetchState() {
+let _fetchStateSeq = 0;
+async function fetchState(opts) {
+  const seq = ++_fetchStateSeq;
   try {
     const [meta, res] = await Promise.all([
       ensureStaticMeta(),
       fetch('/api/state?token=' + encodeURIComponent(TOKEN)),
     ]);
     const j = await res.json();
+    if (seq !== _fetchStateSeq) return;
     if (j && j.ok) {
       state = Object.assign({}, meta || {}, j.state || {});
       applyTheme(state.theme || {});
       renderTopMidi();
-      // 沉浸模式下不要被后台 SSE update 反复整页重建 DOM，否则输入法/打字会频繁卡顿掉字
-      if (!workspace && !immersiveMode) {
+      // 沉浸模式或用户正在输入框打字时（由后台 SSE 触发的刷新）不要整页重建 DOM，否则会吞掉草稿和焦点
+      const ae = document.activeElement;
+      const typingInForm = !!(opts && opts.fromSse && ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT') && ae.closest && ae.closest('#mainArea'));
+      if (!workspace && !immersiveMode && !typingInForm) {
         renderMain();
       } else if (immersiveMode && immersiveMode.kind === 'practice') {
         const subObj = state && state[immersiveMode.subject];
@@ -419,8 +428,9 @@ function renderSidebarNav() {
       '<span class="nav-code">' + esc(item.short_label || item.id.toUpperCase()) + '</span>' +
       '<span>' + esc(item.name) + '</span>';
     btn.onclick = async () => {
-      workspace = null;
       stopPerfTimers();
+      if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+      workspace = null;
       currentView = 'course';
       currentTab = 'today';
       document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
@@ -711,11 +721,11 @@ function renderToday(area) {
     <div class="card">
       <div class="card-hdr">
         <div class="card-title">📝 最近检验批注与今日热身重点</div>
-        <span class="dim">${latestInsp ? (latestInsp.persona || '检验官') + ' · ' + (latestInsp.date || '') : '暂无检验记录'}</span>
+        <span class="dim">${latestInsp ? esc(latestInsp.persona || '检验官') + ' · ' + esc(latestInsp.date || '') : '暂无检验记录'}</span>
       </div>
-      <div class="dim">${latestInsp ? latestInsp.inspection_reply : '交卷后，当前人设对成绩单的点评会持久保存在这里（不随聊天记录清空而丢失）。'}</div>
+      <div class="dim">${latestInsp ? esc(latestInsp.inspection_reply || '') : '交卷后，当前人设对成绩单的点评会持久保存在这里（不随聊天记录清空而丢失）。'}</div>
       <div class="row">
-        <span class="pill pill-accent">今日热身重点：${latestInsp ? latestInsp.top_weakness : (weakItems.length ? weakItems[0].prompt : '按当前单元节奏稳步推进')}</span>
+        <span class="pill pill-accent">今日热身重点：${esc(latestInsp ? (latestInsp.top_weakness || '') : (weakItems.length ? (weakItems[0].prompt || '') : '按当前单元节奏稳步推进'))}</span>
       </div>
     </div>
   `;
@@ -825,13 +835,13 @@ function renderArchive(area) {
       ${reports.length ? reports.map(r => `
         <div style="padding:10px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:4px">
           <div class="row">
-            <strong>${r.date}</strong>
+            <strong>${esc(r.date || '')}</strong>
             ${gradeBadge(r.overall_grade)}
-            <span>${r.overall_score} 分</span>
-            <span class="dim">${r.summary_text}</span>
+            <span>${esc(r.overall_score)} 分</span>
+            <span class="dim">${esc(r.summary_text || '')}</span>
           </div>
-          <div class="dim">短板：${r.top_weakness}</div>
-          ${r.inspection_reply ? `<div style="color:var(--accent);font-size:12.5px">批注（${r.persona || '检验'}）：${r.inspection_reply}</div>` : '<div class="hint-gray">等待检验回复同步…</div>'}
+          <div class="dim">短板：${esc(r.top_weakness || '')}</div>
+          ${r.inspection_reply ? `<div style="color:var(--accent);font-size:12.5px">批注（${esc(r.persona || '检验')}）：${esc(r.inspection_reply)}</div>` : '<div class="hint-gray">等待检验回复同步…</div>'}
         </div>
       `).join('') : '<div class="dim">还没有提交过交卷日报。</div>'}
     </div>
@@ -839,10 +849,10 @@ function renderArchive(area) {
       <div class="card-hdr"><div class="card-title">🎯 错题短板库 (${weakItems.length})</div></div>
       ${weakItems.length ? weakItems.map(w => `
         <div class="row" style="padding:6px 8px;background:var(--bg-sub);border:1px solid var(--border);border-radius:6px">
-          <span>${w.prompt}</span>
-          <span class="pill">错 ${w.wrong_count} 次</span>
+          <span>${esc(w.prompt || '')}</span>
+          <span class="pill">错 ${Number(w.wrong_count || 0)} 次</span>
           <div class="spacer"></div>
-          <button class="btn" onclick="clearWeak('${w.id}')">已掌握移除</button>
+          <button class="btn" onclick="clearWeak('${esc(w.id || '')}')">已掌握移除</button>
         </div>
       `).join('') : '<div class="dim">暂无错题短板，保持得很好。</div>'}
     </div>

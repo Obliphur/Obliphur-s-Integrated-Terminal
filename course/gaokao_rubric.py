@@ -364,8 +364,9 @@ def extract_json_object(text: str) -> dict | None:
 
         raw = source[start:end]
         repaired = re.sub(
-            r'\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|[bfnrt](?![a-zA-Z]))',
-            r'\\\\', raw,
+            r'\\\\|\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|[bfnrt](?![a-zA-Z]))',
+            lambda m: r'\\' if m.group(0) == r'\\' else r'\\',
+            raw,
         )
         try:
             parsed_raw = json.loads(raw)

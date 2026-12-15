@@ -1807,6 +1807,61 @@ console.log('URBAN_THEME_OK');
         _p_u = subprocess.run([node_bin, "-"], input=_urban_js, capture_output=True, text=True, encoding="utf-8", timeout=15)
         assert _p_u.returncode == 0 and "URBAN_THEME_OK" in _p_u.stdout, _p_u.stderr
 
+    # 回归检查：课程模块审计修复验证（SRS 间隔、placement 同步、音乐毕业判定、物理单位、LaTeX JSON、和弦逆序、SVG 容错）
+    from course.gaokao_physics import _phys_answers_match
+    assert not _phys_answers_match("5 km", "5 mm")
+    assert not _phys_answers_match("5 m/s", "5 m/s²")
+    assert _phys_answers_match("10 m/s^2", "10m/s²")
+
+    from course.gaokao_rubric import extract_json_object
+    _lj = extract_json_object(r'{"stem": "\\frac{1}{2} + \alpha", "answer": "A"}')
+    assert _lj and _lj.get("answer") == "A" and r"\frac" in _lj.get("stem", "")
+
+    from course.diagram_renderer import render_diagram, sanitize_svg
+    _bc_svg = render_diagram({"type": "bar_chart", "bars": ["bad", {"label": "A", "value": "nan"}]})
+    assert "<svg" in _bc_svg and "nan" not in _bc_svg.lower()
+    assert render_diagram({"type": "bar_chart", "bars": ["bad"]}) == ""
+    assert "<svg" in sanitize_svg('<svg viewBox="0 0 100 40"><text x="5" y="20">30&deg;&times;2</text></svg>')
+
+    from course.music_grader import grade_performance_take as _grade_perf_reg
+    _chord_exp = [{"midi": 48, "beat": 0.0, "dur": 1.0}, {"midi": 60, "beat": 0.0, "dur": 1.0},
+                  {"midi": 64, "beat": 0.0, "dur": 1.0}, {"midi": 67, "beat": 0.0, "dur": 1.0}]
+    _chord_rec = [{"midi": 67, "ts_ms": 0.0, "type": "on"}, {"midi": 64, "ts_ms": 5.0, "type": "on"},
+                  {"midi": 60, "ts_ms": 10.0, "type": "on"}, {"midi": 48, "ts_ms": 15.0, "type": "on"}]
+    _cres = _grade_perf_reg(_chord_exp, _chord_rec, target_bpm=60.0)
+    assert all(nr["ok"] for nr in _cres["note_results"]), f"4音和弦逆序落键不应漏判: {_cres}"
+
+    from course.english_grader import grade_english_drill_session as _grade_eng_drill_reg
+    assert _grade_eng_drill_reg({"questions": []}, {})["grade"] == "fail"
+
+    from course.music_stage0 import _weak_to_drill as _weak_to_drill_reg
+    assert _weak_to_drill_reg({"id": "w1", "kind": "ear_rhythm_tap", "prompt": "r", "target": {"beats": [0, 1]}}, 0) is not None
+    assert _weak_to_drill_reg({"id": "w2", "kind": "ear_interval", "prompt": "i", "target": {"answer": "3rd", "options": []}}, 1) is not None
+
+    from course.oep_math import OEPMathStore as _OepMathStoreReg
+    with tempfile.TemporaryDirectory() as _rtmp:
+        _om = _OepMathStoreReg(_rtmp)
+        assert _om.set_module("P01", subject="physics")["selected_module"]
+        _cs = CourseStore(_rtmp)
+        _cs.apply_english_placement(2, 85.0)
+        _sdoc = _cs.sync_doc()
+        assert _sdoc["prog:english"]["placement_done"] is True and _sdoc["prog:english"]["placement_stage"] == 2
+        _cs2 = CourseStore(os.path.join(_rtmp, "peer"))
+        assert _cs2.apply_sync_doc(_sdoc) is True
+        assert _cs2.english_snapshot()["placement"]["done"] is True
+        assert _cs2.english_snapshot()["placement"]["stage"] == 2
+        # 音乐通过 Stage 4 合并大考即视为音乐课程毕业
+        _cs.record_session("performance", "4.exam", 88.0, "pass", mode="exam", day="2026-12-10")
+        assert _cs.all_courses_completed()["courses"]["music"]["passed"] is True
+        # 表达库 SRS 间隔严格按 1 -> 3 -> 7 天推进
+        _ex_item = _cs.add_expression("cut corners", note="偷工减料")
+        _cs.mark_expression_reviewed([_ex_item["id"]], hit=True, day="2026-12-01")
+        assert _cs.english_snapshot()["expression_bank"][0]["next_review_day"] == "2026-12-02"
+        _cs.mark_expression_reviewed([_ex_item["id"]], hit=True, day="2026-12-02")
+        assert _cs.english_snapshot()["expression_bank"][0]["next_review_day"] == "2026-12-05"
+        _cs.mark_expression_reviewed([_ex_item["id"]], hit=True, day="2026-12-05")
+        assert _cs.english_snapshot()["expression_bank"][0]["next_review_day"] == "2026-12-12"
+
     print("_course_check OK")
 
 

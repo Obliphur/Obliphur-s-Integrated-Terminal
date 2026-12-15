@@ -97,15 +97,27 @@ def _safe_int(val: Any, default: int = 0, lo: int = -10000, hi: int = 10000) -> 
         return default
 
 
+_HTML_ENTITY_MAP = {
+    "&nbsp;": "&#160;", "&deg;": "°", "&times;": "×", "&divide;": "÷", "&plusmn;": "±",
+    "&alpha;": "α", "&beta;": "β", "&gamma;": "γ", "&delta;": "δ", "&Delta;": "Δ",
+    "&theta;": "θ", "&pi;": "π", "&mu;": "μ", "&Omega;": "Ω", "&omega;": "ω",
+    "&lambda;": "λ", "&sigma;": "σ", "&le;": "≤", "&ge;": "≥", "&ne;": "≠",
+    "&rarr;": "→", "&larr;": "←", "&harr;": "↔", "&middot;": "·", "&minus;": "−",
+}
+
+
 def sanitize_svg(svg: str) -> str:
     """使用严格 XML 白名单净化 SVG，仅保留安全几何与文本元素，防止脚本/样式/外链注入。"""
     s = str(svg or "").strip()
     if not s or "<svg" not in s.lower():
         return ""
-    m = re.search(r"<svg\b[\s\S]*</svg>", s, flags=re.I)
+    m = re.search(r"<svg\b[\s\S]*?</svg>", s, flags=re.I)
     if not m:
         return ""
     fragment = m.group(0)
+    for ent, ch in _HTML_ENTITY_MAP.items():
+        if ent in fragment:
+            fragment = fragment.replace(ent, ch)
     try:
         root = ET.fromstring(fragment)
     except ET.ParseError:
@@ -388,18 +400,16 @@ def _render_bar_chart(spec: dict[str, Any]) -> str:
     """渲染生物/化学对照实验柱状图（支持分组标签与数值标注）。"""
     title = _e(spec.get("title") or "对照实验结果柱状图")
     y_label = _e(spec.get("y_label") or "相对值")
-    bars = spec.get("bars") or []
+    bars = [b for b in (spec.get("bars") or []) if isinstance(b, dict)]
     if not bars:
         return ""
     vals = []
     for b in bars:
         try:
-            vals.append(float(b.get("value", 0)))
+            fv = float(b.get("value", 0))
+            vals.append(fv if math.isfinite(fv) else 0.0)
         except Exception:
             vals.append(0.0)
-    vmax = max(vals) if vals else 1.0
-    if vmax <= 0:
-        vmax = 1.0
     vmin = min(0.0, min(vals))
     vmax = max(0.0, max(vals))
     if vmax <= vmin:
@@ -480,17 +490,19 @@ def _render_pedigree(spec: dict[str, Any]) -> str:
         return ""
     w = 540
     row_h = 74
-    h = 56 + len(gens) * row_h
+    h = 70 + len(gens) * row_h
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
         'style="width:100%;max-width:540px;height:auto;display:block;background:#fffef9;border:1px solid #d8ded0;border-radius:8px;">',
         f'<text x="{w / 2:.1f}" y="20" text-anchor="middle" font-size="13" font-weight="700" fill="#1f302b">{title}</text>',
-        '<text x="524" y="20" text-anchor="end" font-size="10" fill="#526459">□正常男 ■患病男 ○正常女 ●患病女</text>',
+        f'<text x="{w / 2:.1f}" y="36" text-anchor="middle" font-size="10" fill="#526459">□正常男 ■患病男 ○正常女 ●患病女</text>',
     ]
     roman = ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]
     pos: dict[str, tuple[float, float, int]] = {}
     for g_idx, gen in enumerate(gens):
-        cy = 58 + g_idx * row_h
+        if not isinstance(gen, list):
+            continue
+        cy = 72 + g_idx * row_h
         n = max(1, len(gen))
         span = (w - 90) / n
         for i, p in enumerate(gen):
@@ -583,18 +595,21 @@ def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
     if isinstance(diagram_spec, dict):
         dtype = str(diagram_spec.get("type") or "").strip().lower()
         rendered = ""
-        if dtype == "xy_plot":
-            rendered = _render_xy_plot(diagram_spec)
-        elif dtype == "flow_scheme":
-            rendered = _render_flow_scheme(diagram_spec)
-        elif dtype == "physics_scene":
-            rendered = _render_physics_scene(diagram_spec)
-        elif dtype == "bar_chart":
-            rendered = _render_bar_chart(diagram_spec)
-        elif dtype == "gel_electrophoresis":
-            rendered = _render_gel_electrophoresis(diagram_spec)
-        elif dtype == "pedigree":
-            rendered = _render_pedigree(diagram_spec)
+        try:
+            if dtype == "xy_plot":
+                rendered = _render_xy_plot(diagram_spec)
+            elif dtype == "flow_scheme":
+                rendered = _render_flow_scheme(diagram_spec)
+            elif dtype == "physics_scene":
+                rendered = _render_physics_scene(diagram_spec)
+            elif dtype == "bar_chart":
+                rendered = _render_bar_chart(diagram_spec)
+            elif dtype == "gel_electrophoresis":
+                rendered = _render_gel_electrophoresis(diagram_spec)
+            elif dtype == "pedigree":
+                rendered = _render_pedigree(diagram_spec)
+        except Exception:
+            rendered = ""
         if rendered:
             return rendered
     return sanitize_svg(diagram_svg)

@@ -480,7 +480,7 @@ def recommend_books_with_ai(
             if len(cleaned) >= lim:
                 break
 
-        if len(cleaned) >= 2:
+        if len(cleaned) >= min(2, lim):
             return cleaned, "ai"
     except Exception:
         pass

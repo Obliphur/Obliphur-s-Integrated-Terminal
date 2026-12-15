@@ -648,9 +648,10 @@ function renderSimpleMd(text) {
   return s;
 }
 function askTeacherWithContext(courseId, contextNote) {
+  stopPerfTimers();
+  if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
   if (workspace) pausedWorkspace = workspace;
   workspace = null;
-  stopPerfTimers();
   currentView = 'course';
   currentTab = 'teacher';
   teacherAttachedContext = String(contextNote || '').trim();

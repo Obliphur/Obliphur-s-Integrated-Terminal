@@ -542,6 +542,19 @@ def grade_english_drill_session(session: dict, answers: dict) -> dict:
                 if isinstance(q.get("expression"), dict):
                     suggested_expressions.append(q["expression"])
 
+    if not choice_scores and not dict_scores:
+        return {
+            "score": 0.0,
+            "grade": "fail",
+            "hard_gate_failed": ["本题组未包含有效题目"],
+            "breakdown": {"sense_accuracy": 0.0, "dictation_accuracy": 0.0},
+            "item_results": item_results,
+            "highlights": [],
+            "weaknesses": ["本次未提交有效题目"],
+            "weak_items": weak_items,
+            "suggested_expressions": suggested_expressions,
+        }
+
     sense_avg = round(sum(choice_scores) / len(choice_scores), 1) if choice_scores else 100.0
     dict_avg = round(sum(dict_scores) / len(dict_scores), 1) if dict_scores else 100.0
     if choice_scores and dict_scores:
@@ -903,7 +916,8 @@ def grade_english_writing_with_ai(
     grade = classify_grade(total_score, hard_gates, course="english")
 
     ai_notes = []
-    for n in (obj.get("chinglish_notes") or [])[:5]:
+    raw_notes = obj.get("chinglish_notes")
+    for n in (raw_notes if isinstance(raw_notes, list) else [])[:5]:
         if isinstance(n, dict) and str(n.get("before") or "").strip():
             ai_notes.append({
                 "before": str(n.get("before") or "")[:200],
@@ -927,8 +941,10 @@ def grade_english_writing_with_ai(
                     })
                     existing_before.add(b_low)
 
-    highlights = [str(h)[:120] for h in (obj.get("highlights") or local["highlights"]) if str(h).strip()][:3]
-    weaknesses = [str(w)[:120] for w in (obj.get("weaknesses") or local["weaknesses"]) if str(w).strip()][:3]
+    raw_hls = obj.get("highlights")
+    raw_wks = obj.get("weaknesses")
+    highlights = [str(h)[:120] for h in (raw_hls if isinstance(raw_hls, list) and raw_hls else local["highlights"]) if str(h).strip()][:3]
+    weaknesses = [str(w)[:120] for w in (raw_wks if isinstance(raw_wks, list) and raw_wks else local["weaknesses"]) if str(w).strip()][:3]
     feedback = str(obj.get("feedback") or local["feedback"]).strip()[:240]
 
     return {
@@ -1019,11 +1035,13 @@ def generate_english_exemplar_with_ai(
     obj = _extract_json_obj(raw)
     if not obj or not str(obj.get("natural") or "").strip():
         return local, "local"
+    raw_ku = obj.get("key_upgrades")
+    raw_rt = obj.get("rewrite_tips")
     return {
         "natural": str(obj.get("natural") or local["natural"]).strip()[:2000],
         "advanced": str(obj.get("advanced") or local["advanced"]).strip()[:2000],
-        "key_upgrades": [str(x)[:160] for x in (obj.get("key_upgrades") or local["key_upgrades"]) if str(x).strip()][:4],
-        "rewrite_tips": [str(x)[:160] for x in (obj.get("rewrite_tips") or local["rewrite_tips"]) if str(x).strip()][:4],
+        "key_upgrades": [str(x)[:160] for x in (raw_ku if isinstance(raw_ku, list) and raw_ku else local["key_upgrades"]) if str(x).strip()][:4],
+        "rewrite_tips": [str(x)[:160] for x in (raw_rt if isinstance(raw_rt, list) and raw_rt else local["rewrite_tips"]) if str(x).strip()][:4],
     }, "ai"
 
 

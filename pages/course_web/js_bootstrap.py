@@ -50,6 +50,15 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
       '<span class="pill">Trigger 档案：' + trgs.length + ' 条</span>' +
     '</div></div>';
   area.innerHTML = html;
+  if (p && typeof OitVisual !== 'undefined' && typeof OitVisual.message === 'function') {
+    (p.history || []).forEach((h, idx) => {
+      const el = area.querySelector('[data-ext-reply-idx="' + idx + '"]');
+      if (el) {
+        el.innerHTML = '';
+        OitVisual.message(el, h.reply || '', renderSimpleMd);
+      }
+    });
+  }
 
   document.querySelectorAll('[data-jump-course]').forEach(btn => {
     btn.onclick = async () => {
@@ -109,11 +118,11 @@ function renderExternalView(area) {
       (p.content ? '<div class="exchange-prompt">' + esc(p.content) + '</div>' : '') +
       (p.image ? '<img src="' + esc(p.image) + '" style="max-width:100%;max-height:360px;object-fit:contain;border:1px solid var(--border);border-radius:6px" />' : '') +
       '<div class="exchange-box">' +
-      (p.history || []).map(h =>
+      (p.history || []).map((h, idx) =>
         '<div><div class="exchange-meta"><strong>你</strong><span>' + esc(h.created_at || '') + '</span></div>' +
         '<div class="exchange-prompt">' + esc(h.prompt || '') + '</div>' +
         '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(h.model || '') + '</span></div>' +
-        '<div class="exchange-reply">' + (typeof OitVisual !== 'undefined' ? OitVisual.message(h.reply || '', renderSimpleMd) : renderSimpleMd(h.reply || '')) + '</div></div>'
+        '<div class="exchange-reply" data-ext-reply-idx="' + idx + '">' + renderSimpleMd(h.reply || '') + '</div></div>'
       ).join('') +
       '</div>' +
       '<textarea class="textarea" id="extAskInput" rows="3" placeholder="向授课教师提问（可要求轻提示、关键突破口或完整解析）…"></textarea>' +
@@ -121,6 +130,15 @@ function renderExternalView(area) {
       (extBusy ? '教师思考中…' : '发送提问') + '</button></div></div>';
   }
   area.innerHTML = html;
+  if (p && typeof OitVisual !== 'undefined' && typeof OitVisual.message === 'function') {
+    (p.history || []).forEach((h, idx) => {
+      const el = area.querySelector('[data-ext-reply-idx="' + idx + '"]');
+      if (el) {
+        el.innerHTML = '';
+        OitVisual.message(el, h.reply || '', renderSimpleMd);
+      }
+    });
+  }
 
   $('btnAddExtProb').onclick = async () => {
     extErr = '';
@@ -203,8 +221,9 @@ function renderCustomCourseView(area, cid) {
 
 document.querySelectorAll('.sidebar .nav-item[data-view]').forEach(btn => {
   btn.onclick = () => {
-    workspace = null;
     stopPerfTimers();
+    if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+    workspace = null;
     currentView = btn.getAttribute('data-view');
     renderTopMidi();
     renderMain();
@@ -214,8 +233,9 @@ document.querySelectorAll('.sidebar .nav-item[data-view]').forEach(btn => {
 document.querySelectorAll('#subjSwitch .subj-btn').forEach(btn => {
   btn.onclick = async () => {
     const cid = btn.getAttribute('data-course');
-    workspace = null;
     stopPerfTimers();
+    if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+    workspace = null;
     await postAction({type: 'set_active_course', course: cid});
     await fetchState();
   };
@@ -223,8 +243,9 @@ document.querySelectorAll('#subjSwitch .subj-btn').forEach(btn => {
 
 document.querySelectorAll('#navTabs .tab').forEach(btn => {
   btn.onclick = () => {
-    workspace = null;
     stopPerfTimers();
+    if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+    workspace = null;
     currentTab = btn.getAttribute('data-tab');
     document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b === btn));
     renderMain();
@@ -280,6 +301,7 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if (inInput) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
   if (e.code === 'Space' && workspace && workspace.mode === 'performance' && workspace.prepLeft > 0) {
     e.preventDefault();
     startActualRec();
@@ -319,14 +341,18 @@ function releaseAllPianoKeys() {
 }
 window.addEventListener('blur', releaseAllPianoKeys);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) releaseAllPianoKeys();
+  if (document.hidden) {
+    releaseAllPianoKeys();
+    stopPerfTimers();
+    if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+  }
 });
 
 let es = null;
 function connectSSE() {
   if (es) { try { es.close(); } catch (_) {} }
   es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
-  es.addEventListener('update', () => fetchState());
+  es.addEventListener('update', () => fetchState({fromSse: true}));
   es.addEventListener('lit_job', (ev) => {
     try {
       const d = JSON.parse(ev.data || '{}');

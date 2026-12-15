@@ -167,8 +167,19 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
                 state.put("exam_passed", true)
                 val passed = state.rows("exams_passed")
                 if ((0 until passed.length()).none { passed.optInt(it) == stage }) passed.put(stage)
-                if (stage < 4) {
-                    data.put("stage", stage + 1)
+                val canPromote = if (course.id == "music") {
+                    track == "performance" || course.tracks.all { tn ->
+                        val arr = tracks.optJSONObject(tn)?.optJSONArray("exams_passed")
+                        arr != null && (0 until arr.length()).any { arr.optInt(it) == stage }
+                    }
+                } else {
+                    course.tracks.all { tn ->
+                        val arr = tracks.optJSONObject(tn)?.optJSONArray("exams_passed")
+                        arr != null && (0 until arr.length()).any { arr.optInt(it) == stage }
+                    }
+                }
+                if (canPromote && stage < 4) {
+                    data.put("stage", maxOf(data.optInt("stage", 0), stage + 1))
                     course.tracks.forEach {
                         val units = tracks.getJSONObject(it).getJSONArray("unlocked_units")
                         val first = "${stage + 1}.1"
@@ -243,10 +254,11 @@ object CoursePerformance {
         val bpm = if (pairs.isEmpty()) 0.0 else round(600 / maxOf(0.15, beat)) / 10
         val ratio = bpm / target
         val pauses = gaps.count { it.second / maxOf(0.15, beat) - it.first > 2 }
-        val drift = pairs.map { (expected, actual) ->
-            abs(actual.on - played.first().on - (expected.getDouble("beat") - notes.first().getDouble("beat")) * beat) /
-                maxOf(0.15, beat)
-        }.average().takeIf { it.isFinite() } ?: 1.0
+        val localDrifts = gaps.filter { it.first > 0.05 && it.second >= 0.0 }.map { (eb, ad) ->
+            abs(ad / maxOf(0.15, beat) - eb) / maxOf(0.5, eb)
+        }
+        val drift = if (localDrifts.isNotEmpty()) localDrifts.average().takeIf { it.isFinite() } ?: 1.0
+            else if (pairs.size == 1) 0.0 else 1.0
         val rhythm = maxOf(0.0, 45 * (1 - drift / 0.55) * minOf(1.0, accuracy / 0.6) - pauses * 8)
         var overlap = 0
         val touches = pairs.zipWithNext().filter { it.second.first.getDouble("beat") > it.first.first.getDouble("beat") }
@@ -262,7 +274,7 @@ object CoursePerformance {
         val gates = buildList {
             if (1 - accuracy + extra * 0.5 > (if (sight) 0.20 else 0.25)) add(tr("错音率过高"))
             if (sight && pauses >= 2) add(tr("视奏停顿过多"))
-            if ((!sight && ratio < 0.75) || (isEmpty() && score >= 75 && ratio < 0.85)) add(tr("未达到目标速度"))
+            if (!sight && ((ratio < 0.75) || (isEmpty() && score >= 75 && ratio < 0.85))) add(tr("未达到目标速度"))
         }
         val hits = pairs.mapTo(mutableSetOf()) { it.first }
         val meter = piece.getString("time_sig").substringBefore('/').toInt()

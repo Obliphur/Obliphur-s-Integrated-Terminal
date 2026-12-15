@@ -98,7 +98,7 @@ internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double
                 }
                 for (n in notes) {
                     rest(n.beat)
-                    cursor = n.beat + n.length
+                    cursor = maxOf(cursor, n.beat + n.length)
                     val x = x0 + 15 + ((n.beat - start) * (barWidth - 16) / score.meter).toFloat()
                     val step = n.pitch / 12 * 7 + steps[n.pitch % 12]
                     val y = top + 4f * ((if (bass) 33 else 45) - step)

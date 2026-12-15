@@ -165,11 +165,13 @@ class DocSyncMixin:
                 except Exception:
                     continue
                 cur = mine.get(key)
-                if init or cur is None or self._wins(doc, key, mt, val, cur, win_r, win_l):
+                monotonic_course = doc == "course" and (key.startswith("prog:") or key.startswith("gaokao:"))
+                if init or cur is None or monotonic_course or self._wins(doc, key, mt, val, cur, win_r, win_l):
                     if cur is None or cur[1] != val:
                         changes[key] = val
                     with self.lock:
-                        track.setdefault(doc, {})[key] = [_hash(val), mt]
+                        cur_mt = cur[0] if cur is not None else 0
+                        track.setdefault(doc, {})[key] = [_hash(val), max(mt, cur_mt) if monotonic_course else mt]
             if init:
                 for key, cur in mine.items():
                     if key not in entries and cur[1] is not None:

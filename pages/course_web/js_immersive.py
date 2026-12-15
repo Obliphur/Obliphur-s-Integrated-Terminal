@@ -466,7 +466,7 @@ function renderImmersiveOverlay() {
     const typeBadge = ex ? '<span class="badge">' + esc(typeLabels[ex.question_type] || typeLabels.open_ended) + '</span>' : '';
     const choiceOptions = ex && ex.question_type === 'choice' && Array.isArray(ex.options)
       ? '<div style="margin-top:8px;display:grid;gap:5px">' + ex.options.map(option =>
-          '<div class="dim"><strong>' + esc(option.label || '') + '.</strong> ' + esc(option.text || '') + '</div>'
+          '<div class="dim"><strong>' + esc(option.label || '') + '.</strong> ' + renderSimpleMd(option.text || '') + '</div>'
         ).join('') + '</div>'
       : '';
     bodyHtml = '<div class="immersive-stack">' +
@@ -597,7 +597,9 @@ function renderImmersiveOverlay() {
     }
     inpEl.oninput = () => {
       m.draftText = inpEl.value;
+      autoResize();
     };
+    autoResize();
     inpEl.onpaste = (e) => {
       const items = (e.clipboardData && e.clipboardData.items) || [];
       for (const it of items) {
@@ -634,6 +636,7 @@ function renderImmersiveOverlay() {
   document.getElementById('btnImSend').onclick = sendNow;
   if (inpEl) {
     inpEl.onkeydown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (m.ctrlEnterSend) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendNow(); }
       } else {

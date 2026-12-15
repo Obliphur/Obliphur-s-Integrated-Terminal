@@ -63,6 +63,7 @@ class CourseTest {
             }
             val store = CourseProgressStore(dir)
             val exam = open("writing", 3, "exam")
+            val drillExam = open("drill", 3, "exam")
             assertTrue(runCatching { pass(open("drill", 1)) }.isFailure)
             repeat(4) { pass(open("drill", it)) }
             assertFalse(exam.canExam())
@@ -70,10 +71,13 @@ class CourseTest {
             repeat(4) { pass(open("writing", it)) }
             assertTrue(exam.canExam())
             pass(exam)
+            assertEquals(0, store.stage("english"))
+            assertTrue(drillExam.canExam())
+            pass(drillExam)
             assertEquals(1, store.stage("english"))
             assertFalse(exam.canExam())
             course.tracks.forEach { assertTrue(store.isUnlocked("english", it, "1.1")) }
-            assertEquals(9, store.assessments("english").size)
+            assertEquals(10, store.assessments("english").size)
             assertTrue(store.sessions("english").isEmpty())
         } finally {
             dir.deleteRecursively()

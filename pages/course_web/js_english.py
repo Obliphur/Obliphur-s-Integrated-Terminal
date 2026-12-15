@@ -71,14 +71,20 @@ async function speakEnglish(text, lang, rate) {
 
 function engPollJob(jobId, onDone) {
   engJobCallbacks.set(jobId, onDone);
+  let failCount = 0;
   const timer = setInterval(async () => {
     if (!engJobCallbacks.has(jobId)) { clearInterval(timer); return; }
     const res = await postAction({type: 'eng_job_status', job_id: jobId});
-    if (res && res.ok && res.status === 'done') {
+    const terminal = !res || !res.ok || res.status === 'done' || res.status === 'error';
+    if (!res || !res.ok) {
+      failCount += 1;
+      if (failCount < 2 && !(res && res.error === 'job_not_found')) return;
+    }
+    if (terminal) {
       clearInterval(timer);
       const cb = engJobCallbacks.get(jobId);
       engJobCallbacks.delete(jobId);
-      if (cb) cb(res);
+      if (cb) cb(res || {ok: false, status: 'error', error: '任务状态查询失败'});
     }
   }, 1200);
 }
@@ -153,7 +159,7 @@ function renderEngToday(area) {
   const latestInsp = es.latest_inspected;
 
   area.innerHTML = `
-    <div class="grid">
+    <div class="grid-2">
       ${!pl.done ? `
         <div class="card" style="grid-column:1 / -1;border-color:var(--accent)">
           <div class="card-hdr">
@@ -659,14 +665,20 @@ function renderEngWritingWorkspace(area) {
       prev_score: workspace.prevScore,
     };
     const out = await postAction({type: 'eng_submit_writing', payload, use_ai: true});
+    const wRef = workspace;
     const finishGrade = async (doneRes) => {
+      if (!workspace || workspace !== wRef) return;
       workspace.submitting = false;
       workspace.isRevising = false;
-      workspace.result = doneRes.result;
-      if (workspace.initialScore === null) workspace.initialScore = doneRes.result.score;
-      workspace.prevScore = doneRes.result.score;
-      await fetchState();
-      renderMain();
+      if (doneRes && doneRes.ok && doneRes.result) {
+        workspace.result = doneRes.result;
+        if (workspace.initialScore === null) workspace.initialScore = doneRes.result.score;
+        workspace.prevScore = doneRes.result.score;
+        await fetchState();
+      } else {
+        workspace.submitError = (doneRes && doneRes.error) || '评定失败，请重试';
+      }
+      if (workspace === wRef) renderMain();
     };
     if (out && out.ok && out.status === 'done') {
       await finishGrade(out);
@@ -699,10 +711,14 @@ function renderEngWritingWorkspace(area) {
         draft: workspace.draft,
       };
       const out = await postAction({type: 'eng_generate_exemplar', payload, grade_result: res || {}, use_ai: true});
+      const wRef = workspace;
       const finishEx = (doneRes) => {
+        if (!workspace || workspace !== wRef) return;
         workspace.exemplarLoading = false;
-        workspace.exemplar = doneRes.exemplar;
-        workspace.exemplarSource = doneRes.source || 'local';
+        if (doneRes && doneRes.ok && doneRes.exemplar) {
+          workspace.exemplar = doneRes.exemplar;
+          workspace.exemplarSource = doneRes.source || 'local';
+        }
         renderMain();
       };
       if (out && out.ok && out.status === 'done') finishEx(out);
@@ -783,7 +799,7 @@ function renderEngArchive(area) {
   const reps = es.reports || [];
 
   area.innerHTML = `
-    <div class="grid">
+    <div class="grid-2">
       <div class="card">
         <div class="card-hdr">
           <div class="card-title">🗂️ 地道表达库 (${exprs.length})</div>

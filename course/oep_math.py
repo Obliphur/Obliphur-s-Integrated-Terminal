@@ -145,7 +145,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         return self.snapshot("oep")
 
     def set_module(self, module_id: str, subject: str = "oep") -> dict[str, Any]:
-        subj = subject if subject in SUBJECT_CONFIG else ("physics" if str(module_id).startswith("P") else "oep")
+        subj = subject if subject in SUBJECT_CONFIG else "oep"
         cfg = SUBJECT_CONFIG[subj]
         valid_ids = {m["id"] for m in cfg["modules"]}
         mid = str(module_id or cfg["default_module"])

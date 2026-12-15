@@ -412,6 +412,7 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     .workspace-shell { grid-template-columns: 1fr; width: calc(100% - 1.5rem); gap: 1rem; }
     .sidebar { max-height: 11rem; }
     .grid-2, .rec-grid { grid-template-columns: 1fr; }
+    .immersive-split { grid-template-columns: 1fr; overflow-y: auto; }
   }
 </style>
 </head>

@@ -153,15 +153,18 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                                 "summary": str(it.get("summary") or "").strip(),
                                 "pitfall": str(it.get("pitfall") or "").strip(),
                             })
-            except Exception:
-                pass
+                else:
+                    used_model = "parse-error"
+            except Exception as exc:
+                used_model = f"error:{exc}"
         with self._lock:
             existing = list((self._state.get("index_items") or {}).get(mid) or [])
             memory_cards = [it for it in existing if it.get("kind") == "memory"]
             if not items:
+                err_msg = used_model[6:] if used_model.startswith("error:") else ("模型返回内容无法解析为课表条目" if used_model == "parse-error" else "")
                 # 生成失败时保留已有索引，避免用本地兜底内容覆盖学习进度。
                 if any(it.get("kind") != "memory" for it in existing):
-                    return {"module_id": mid, "items": copy.deepcopy(existing), "model": "cached"}
+                    return {"module_id": mid, "items": copy.deepcopy(existing), "model": "cached", "ai_error": err_msg}
                 used_model = "local-fallback"
                 items = [
                     {

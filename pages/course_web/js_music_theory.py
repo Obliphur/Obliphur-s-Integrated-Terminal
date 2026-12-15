@@ -445,13 +445,14 @@ async function recordTheoryAnswer(correct, msg = '') {
   const phaseBuf = w.phase === 'quiz' ? w.quizResults : w.drillResults;
   phaseBuf.push({
     id: item.id, kind: item.kind, prompt: item.prompt, target: item.target,
+    weak_item_id: item.weak_item_id || '',
     is_core_staff: Boolean(item.is_core_staff), correct: !w.itemMissed,
     response_ms: performance.now() - w.itemStartedAt, replays: w.replays,
   });
   w.feedback = w.itemMissed ? '✓ 修正通过' : (msg || '✓ 正确');
   renderMain();
   setTimeout(async () => {
-    if (!workspace || workspace.mode !== 'theory') return;
+    if (!workspace || workspace !== w || workspace.mode !== 'theory') return;
     flashKeys.clear();
     w._advancing = false;
     w.feedback = '';

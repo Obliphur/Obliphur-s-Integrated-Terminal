@@ -645,8 +645,9 @@ class GaokaoSubjectStore(CourseSubjectStore):
             mod = self.get_module(mid)
             d, n = module_targets(self._state, mid)
             hist = list(self._state.get("history") or [])
-            total = len(hist)
-            correct = sum(1 for h in hist if h.get("is_correct"))
+            valid_hist = [h for h in hist if isinstance(h, dict) and not h.get("disputed")]
+            total = len(valid_hist)
+            correct = sum(1 for h in valid_hist if h.get("is_correct"))
             mod_hist = [h for h in hist if h.get("module_id") == mid]
             mod_ok = sum(1 for h in mod_hist if h.get("is_correct"))
             mem_cnt = len(self._state.get("memorized_ids") or [])
@@ -795,8 +796,9 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                 })
             cur_d, cur_n = module_targets(self._state, active_id)
             cur_exs = list((self._state.get("exercises") or {}).get(active_id) or [])
-            total = len(hist)
-            correct = sum(1 for h in hist if h.get("is_correct"))
+            valid_hist = [h for h in hist if isinstance(h, dict) and not h.get("disputed")]
+            total = len(valid_hist)
+            correct = sum(1 for h in valid_hist if h.get("is_correct"))
             today = _today_str()
             wbook = [w for w in (self._state.get("wrong_book") or []) if isinstance(w, dict) and not w.get("mastered")]
             due_cnt = sum(1 for w in wbook if str(w.get("next_review_day") or "") <= today)
@@ -871,6 +873,12 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             for h in self._state.get("history") or []:
                 if h.get("id") == exs[0].get("id"):
                     h["disputed"] = True
+            ex_id = str(exs[0].get("id") or "")
+            if ex_id:
+                self._state["wrong_book"] = [
+                    w for w in (self._state.get("wrong_book") or [])
+                    if str((w or {}).get("exercise_id") or "") != ex_id
+                ]
             self._save()
             return copy.deepcopy(exs[0])
 
@@ -921,5 +929,11 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             for h in self._state.get("history") or []:
                 if h.get("id") == ex.get("id"):
                     h["disputed"] = True
+            ex_id = str(ex.get("id") or "")
+            if ex_id:
+                self._state["wrong_book"] = [
+                    w for w in (self._state.get("wrong_book") or [])
+                    if str((w or {}).get("exercise_id") or "") != ex_id
+                ]
             self._save()
             return copy.deepcopy(ex)

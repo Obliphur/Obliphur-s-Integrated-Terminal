@@ -106,17 +106,27 @@ internal object CourseLanguage {
                 }
             }
         }
-        val score = round(1000 * dp[0][0] / (expected.size + .35 * maxOf(0, extra-1))) / 10
+        val denom = expected.size + .35 * maxOf(0, extra - 1)
+        val score = if (denom <= 0.0) 0.0 else round(1000 * dp[0][0] / denom) / 10
         return CourseMark(score, tr("逐词对照") + " · " + dp[0][0] + "/" + expected.size + "\n" +
             diff.joinToString(" ") + "\n" + sentence + "\n" + item.optString("hint_zh"))
     }
 
     fun total(rows: List<JSONObject>, gates: MutableList<String>): Double {
+        if (rows.isEmpty()) {
+            gates.add(tr("本题组未包含有效题目"))
+            return 0.0
+        }
         val (choices, dictations) = rows.partition { it.getJSONObject("english").has("options") }
-        val sense = choices.map { it.getDouble("score") }.average()
-        val listening = dictations.map { it.getDouble("score") }.average()
-        if (sense < 60) gates.add(tr("语感选择题正确率低于 60%"))
-        if (dictations.all { it.optString("answer").isBlank() }) gates.add(tr("听写题目全部留空"))
-        return round((sense * .65 + listening * .35) * 10) / 10
+        val sense = if (choices.isEmpty()) 100.0 else choices.map { it.getDouble("score") }.average()
+        val listening = if (dictations.isEmpty()) 100.0 else dictations.map { it.getDouble("score") }.average()
+        if (choices.isNotEmpty() && sense < 60) gates.add(tr("语感选择题正确率低于 60%"))
+        if (dictations.isNotEmpty() && dictations.all { it.optString("answer").isBlank() }) gates.add(tr("听写题目全部留空"))
+        val raw = when {
+            choices.isNotEmpty() && dictations.isNotEmpty() -> sense * .65 + listening * .35
+            choices.isNotEmpty() -> sense
+            else -> listening
+        }
+        return round(raw * 10) / 10
     }
 }

@@ -13,6 +13,13 @@ function promptField(mid) {
 function promptBadge(ex) {
   return ex && ex.question_prompt ? '<div class="dim" style="overflow-wrap:anywhere;margin-bottom:6px">' + esc(state.question_prompt_title || '出题提示词') + ' · ' + esc(ex.question_prompt) + '</div>' : '';
 }
+function _gaokaoChoiceOptionsHtml(ex) {
+  if (!ex || ex.question_type !== 'choice' || !Array.isArray(ex.options) || !ex.options.length) return '';
+  return '<div style="margin:8px 0;display:grid;gap:5px;padding:8px 10px;background:var(--bg-sub);border:1px solid var(--border);border-radius:6px">' +
+    ex.options.map(opt =>
+      '<div class="dim"><strong>' + esc((opt && opt.label) || '') + '.</strong> ' + renderSimpleMd((opt && opt.text) || '') + '</div>'
+    ).join('') + '</div>';
+}
 function questionContext(ex) {
   return (ex.question_prompt ? '【原出题提示词】' + ex.question_prompt + '\n' : '') + (ex.stem || '');
 }
@@ -214,6 +221,7 @@ function renderGaokaoEnglishModuleView(area) {
 
   if (ex) {
     html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      _gaokaoChoiceOptionsHtml(ex) +
       '<textarea id="gkeAnswerInput" class="lit-input" rows="5" placeholder="在此写下你的答案或英文作文...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
         '<button class="btn btn-primary" id="btnGkeSubmit">提交五档阅卷</button>' +
@@ -250,7 +258,11 @@ function renderGaokaoEnglishModuleView(area) {
     onGenerate: async (autoOpen) => {
       gkeStatusMsg = '正在编排本题型连续微课课表...'; renderMain();
       const r = await sendAction('gke_generate_index', { module_id: sel });
-      gkeStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : '课表生成失败';
+      if (r && r.ok && r.index && r.index.ai_error) {
+        gkeStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
+      } else {
+        gkeStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
+      }
       if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
       renderMain();
       if (autoOpen && r && r.ok) {
@@ -334,6 +346,7 @@ function renderBiologyModuleView(area) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
     html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      _gaokaoChoiceOptionsHtml(ex) +
       '<textarea id="bioAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的答案与长句因果推理...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
         '<button class="btn btn-primary" id="btnBioSubmit">提交因果链阅卷</button>' +
@@ -370,7 +383,11 @@ function renderBiologyModuleView(area) {
     onGenerate: async (autoOpen) => {
       bioStatusMsg = '正在编排本章生物连续微课课表...'; renderMain();
       const r = await sendAction('bio_generate_index', { module_id: sel });
-      bioStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : '课表生成失败';
+      if (r && r.ok && r.index && r.index.ai_error) {
+        bioStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
+      } else {
+        bioStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
+      }
       if (r && r.biology) state.biology = r.biology;
       renderMain();
       if (autoOpen && r && r.ok) {
@@ -454,6 +471,7 @@ function renderChemistryModuleView(area) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
     html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      _gaokaoChoiceOptionsHtml(ex) +
       '<textarea id="chemAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
         '<button class="btn btn-primary" id="btnChemSubmit">提交逐问阅卷</button>' +
@@ -492,7 +510,11 @@ function renderChemistryModuleView(area) {
     onGenerate: async (autoOpen) => {
       chemStatusMsg = '正在编排本章化学连续微课课表...'; renderMain();
       const r = await sendAction('chem_generate_index', { module_id: sel });
-      chemStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : '课表生成失败';
+      if (r && r.ok && r.index && r.index.ai_error) {
+        chemStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
+      } else {
+        chemStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
+      }
       if (r && r.chemistry) state.chemistry = r.chemistry;
       renderMain();
       if (autoOpen && r && r.ok) {
@@ -578,7 +600,8 @@ function renderPhysicsModuleView(area) {
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
-    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>';
+    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+      _gaokaoChoiceOptionsHtml(ex);
     html += '<div class="grid-2">' +
       '<input class="input" id="physAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入最终答案…" />' +
       '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx">提交答案</button>' +
@@ -635,14 +658,19 @@ function renderPhysicsModuleView(area) {
   };
   if ($('btnPhysSubmitEx')) {
     $('btnPhysSubmitEx').onclick = async () => {
+      const btn = $('btnPhysSubmitEx');
+      if (btn) btn.disabled = true;
+      const ans = $('physAnsInput').value || '';
+      const proc = $('physProcInput').value || '';
+      physStatusMsg = '正在阅卷评估…'; renderMain();
       const r = await postAction({
         type: 'phys_submit_exercise',
         exercise_id: ex.id,
         module_id: sel,
-        answer: $('physAnsInput').value || '',
-        process: $('physProcInput').value || '',
+        answer: ans,
+        process: proc,
       });
-      if (r && r.ok) await fetchState();
+      if (r && r.ok) { physStatusMsg = ''; await fetchState(); }
       else { physStatusMsg = (r && r.error) || '提交失败'; renderMain(); }
     };
   }
@@ -833,7 +861,8 @@ function renderChineseModuleView(area) {
   if (!ex) {
     html += '<div class="dim">点击上方按钮开始本模块练习。</div>';
   } else {
-    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + esc(ex.stem || '') + '</div>' +
+    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+      _gaokaoChoiceOptionsHtml(ex) +
       '<div class="grid-2"><input class="input" id="chnAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的核心答案…" />' +
       '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx">提交答案</button>' +
       '<button class="btn" id="btnChnAskEx">带题问教师</button>' +
@@ -871,9 +900,14 @@ function renderChineseModuleView(area) {
   });
   $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); const r = await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('出题失败：' + (r.error || '未知错误')) : ''; await fetchState(); };
   if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => {
+    const btn = $('btnChnSubmitEx');
+    if (btn) btn.disabled = true;
+    const ans = $('chnAnsInput').value || '';
+    const proc = $('chnProcInput').value || '';
+    chnStatusMsg = '正在阅卷评估…'; renderMain();
     const r = await postAction({
       type: 'chn_submit_exercise', module_id: sel, exercise_id: ex.id,
-      answer: $('chnAnsInput').value || '', process: $('chnProcInput').value || '',
+      answer: ans, process: proc,
     });
     chnStatusMsg = (r && r.error) || '';
     await fetchState();

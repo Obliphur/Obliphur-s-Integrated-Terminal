@@ -1653,9 +1653,11 @@ class SyncService(
                     val mt = e.optLong(0)
                     val v = unwire(e.opt(1))
                     val cur = mine[key]
-                    if (init || cur == null || wins(doc, key, mt, v, cur, winR, winL)) {
+                    val monotonicCourse = doc == "course" && (key.startsWith("prog:") || key.startsWith("gaokao:"))
+                    if (init || cur == null || monotonicCourse || wins(doc, key, mt, v, cur, winR, winL)) {
                         if (cur == null || canon(cur.second) != canon(v)) changes[key] = v
-                        t.put(key, JSONArray().put(hash(v)).put(mt))
+                        val nextMt = if (monotonicCourse && cur != null) maxOf(mt, cur.first) else mt
+                        t.put(key, JSONArray().put(hash(v)).put(nextMt))
                     }
                 }
                 if (init) for ((key, cur) in mine) {

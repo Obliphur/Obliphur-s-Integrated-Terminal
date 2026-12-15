@@ -1329,7 +1329,7 @@ class CourseAIStore:
                 "request_id": req_id,
                 "course": course,
                 "unit": str(unit or ""),
-                "prompt": q,
+                "prompt": q or "[附作答图片]",
                 "reply": reply,
                 "model": str(prof.get("model") or ""),
                 "created_at": _now_iso(),
@@ -1576,7 +1576,10 @@ class CourseAIStore:
                     p.setdefault("history", []).append(turn)
                     p["history"] = p["history"][-40:]
                     self._save()
-                    return copy.deepcopy(p)
+                    out = copy.deepcopy(p)
+                    if not out.get("image") and out.get("image_path"):
+                        out["image"] = self._load_ext_image(out["image_path"])
+                    return out
         return prob
 
     def export_archive_data(self, course_store) -> dict[str, Any]:

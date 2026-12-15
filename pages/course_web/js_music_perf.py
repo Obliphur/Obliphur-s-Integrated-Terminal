@@ -361,7 +361,7 @@ function renderPerfWorkspace(area) {
 
   if ($('btnAskPerfTeacher')) {
     $('btnAskPerfTeacher').onclick = () => {
-      const ex = (workspace && workspace.session && workspace.session.exercises && workspace.session.exercises[workspace.exIdx]) || {};
+      const ex = (workspace && Array.isArray(workspace.exercises) && workspace.exercises[workspace.exIdx]) || {};
       askTeacherWithContext('music', '我在音乐演奏单元 ' + (workspace.unitId || '') + ' 练习「' + (ex.title || '当前曲目') + '」时遇到卡点，请给我练琴拆解建议和轻提示。');
     };
   }
@@ -415,6 +415,10 @@ function renderPerfWorkspace(area) {
   if ($('btnStartRec')) $('btnStartRec').onclick = beginPerfRecording;
   if ($('btnStopRec')) $('btnStopRec').onclick = stopAndGradePerf;
   $('btnFinishPerf').onclick = async () => {
+    if (w._finishing) return;
+    w._finishing = true;
+    const btn = $('btnFinishPerf');
+    if (btn) btn.disabled = true;
     stopPerfTimers();
     await postAction({
       type: 'finish_performance_session',
@@ -432,6 +436,8 @@ function switchPerfEx(i) {
   stopPerfTimers();
   workspace.exIdx = i;
   workspace.recording = false;
+  workspace.prepLeft = 0;
+  workspace.activeBeat = null;
   workspace.lastResult = workspace.takeResults[i] || null;
   initPerfFollower();
   renderMain();

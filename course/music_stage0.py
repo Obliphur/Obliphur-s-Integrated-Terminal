@@ -258,14 +258,17 @@ def _weak_to_drill(wk: dict, idx: int) -> dict | None:
         base["clef"] = "bass" if int(midis[0]) < 60 else "treble"
         base["is_core_staff"] = True
         return base
-    if kind == "rhythm_tap" and tgt.get("beats"):
+    if kind in ("rhythm_tap", "ear_rhythm_tap") and tgt.get("beats"):
         base["bpm"] = int(tgt.get("bpm") or 60)
         base["is_core_staff"] = False
         return base
     if kind == "ear_melody_playback" and tgt.get("play"):
         base["is_core_staff"] = False
         return base
-    if kind in ("ear_interval_choice", "ear_chord_choice", "ear_choice", "choice") and (tgt.get("answer") is not None):
+    if kind in (
+        "ear_direction", "ear_step_skip", "ear_interval",
+        "ear_interval_choice", "ear_chord_choice", "ear_choice", "choice",
+    ) and (tgt.get("answer") is not None):
         base["is_core_staff"] = False
         if tgt.get("options"):
             base["options"] = list(tgt["options"])

@@ -240,34 +240,47 @@ def grade_performance_take(
     bpm_target = max(30.0, float(target_bpm or 60.0))
     bpm_measures = _beats_per_measure(time_sig)
 
-    # 1. 按顺序与音高匹配预期音符（允许同拍和弦内部任意顺序）
+    # 1. 按拍分组匹配预期音符（允许同拍多音和弦内部任意逆序落键，不提前推进游标）
     used_rec: set[int] = set()
     matched_pairs: list[tuple[int, int]] = []  # (exp_idx, rec_idx)
     note_results: list[dict] = []
     red_measures_set: set[int] = set()
 
-    rec_cursor = 0
+    beat_groups: list[list[tuple[int, dict]]] = []
     for ei, en in enumerate(exp_sorted):
-        target_midi = int(en["midi"])
-        found_ri = None
-        # 在当前游标附近窗口内寻找匹配音高
-        win_start = max(0, rec_cursor - 2)
-        win_end = min(len(notes_on), rec_cursor + 5)
-        for ri in range(win_start, win_end):
-            if ri in used_rec:
-                continue
-            if int(notes_on[ri]["midi"]) == target_midi:
-                found_ri = ri
-                break
-        if found_ri is not None:
-            used_rec.add(found_ri)
-            matched_pairs.append((ei, found_ri))
-            rec_cursor = max(rec_cursor, found_ri + 1)
-            note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": True})
+        b = float(en["beat"])
+        if beat_groups and abs(b - float(beat_groups[-1][0][1]["beat"])) <= 1e-3:
+            beat_groups[-1].append((ei, en))
         else:
-            measure_no = int(float(en["beat"]) // bpm_measures) + 1
-            red_measures_set.add(measure_no)
-            note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": False})
+            beat_groups.append([(ei, en)])
+
+    rec_cursor = 0
+    for grp in beat_groups:
+        gsize = len(grp)
+        win_start = max(0, rec_cursor - max(2, gsize))
+        win_end = min(len(notes_on), rec_cursor + max(5, gsize + 3))
+        group_max_ri = -1
+        for ei, en in grp:
+            target_midi = int(en["midi"])
+            found_ri = None
+            for ri in range(win_start, win_end):
+                if ri in used_rec:
+                    continue
+                if int(notes_on[ri]["midi"]) == target_midi:
+                    found_ri = ri
+                    break
+            if found_ri is not None:
+                used_rec.add(found_ri)
+                matched_pairs.append((ei, found_ri))
+                if found_ri > group_max_ri:
+                    group_max_ri = found_ri
+                note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": True})
+            else:
+                measure_no = int(float(en["beat"]) // bpm_measures) + 1
+                red_measures_set.add(measure_no)
+                note_results.append({"index": ei, "midi": target_midi, "beat": en["beat"], "ok": False})
+        if group_max_ri >= 0:
+            rec_cursor = max(rec_cursor, group_max_ri + 1)
 
     extra_wrong = max(0, len(notes_on) - len(matched_pairs))
     matched_count = len(matched_pairs)

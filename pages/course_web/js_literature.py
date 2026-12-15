@@ -20,14 +20,20 @@ function litGenreLabel(gid) {
 
 function litPollJob(jobId, onDone) {
   litJobCallbacks.set(jobId, onDone);
+  let failCount = 0;
   const timer = setInterval(async () => {
     if (!litJobCallbacks.has(jobId)) { clearInterval(timer); return; }
     const res = await postAction({type: 'lit_job_status', job_id: jobId});
-    if (res && res.ok && res.status === 'done') {
+    const terminal = !res || !res.ok || res.status === 'done' || res.status === 'error';
+    if (!res || !res.ok) {
+      failCount += 1;
+      if (failCount < 2 && !(res && res.error === 'job_not_found')) return;
+    }
+    if (terminal) {
       clearInterval(timer);
       const cb = litJobCallbacks.get(jobId);
       litJobCallbacks.delete(jobId);
-      if (cb) cb(res);
+      if (cb) cb(res || {ok: false, status: 'error', error: '任务状态查询失败'});
     }
   }, 1200);
 }
@@ -600,18 +606,24 @@ function renderLitWorkspace(area) {
     const res = await postAction({type: 'lit_submit_session', payload, use_ai: true});
     if (res && res.ok && res.status === 'running' && res.job_id) {
       litPollJob(res.job_id, (done) => {
+        if (!workspace || workspace !== w) return;
         w.submitting = false;
-        w.result = done.result;
-        if (w.initialScore === null && w.result) w.initialScore = w.result.score;
+        if (done && done.ok && done.result) {
+          w.result = done.result;
+          if (w.initialScore === null) w.initialScore = w.result.score;
+        } else {
+          w.submitError = (done && done.error) || '评定失败，请重试';
+        }
         renderMain();
       });
-    } else if (res && res.ok) {
+    } else if (res && res.ok && res.result) {
       w.submitting = false;
       w.result = res.result;
-      if (w.initialScore === null && w.result) w.initialScore = w.result.score;
+      if (w.initialScore === null) w.initialScore = w.result.score;
       renderMain();
     } else {
       w.submitting = false;
+      w.submitError = (res && res.error) || '评定失败，请重试';
       renderMain();
     }
   };

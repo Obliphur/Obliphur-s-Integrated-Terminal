@@ -102,7 +102,10 @@ internal fun LanguageAssignment(row: JSONObject, draft: String, enabled: Boolean
     val reading = row.getJSONObject("reading")
     val excerpt = reading.getString("excerpt")
     val questions = reading.getJSONArray("prompts").objects()
-    val fields = remember(draft) { if (draft.isBlank()) JSONObject() else JSONObject(draft) }
+    val fields = remember(draft) {
+        if (draft.isBlank()) JSONObject()
+        else runCatching { JSONObject(draft) }.getOrDefault(JSONObject())
+    }
     fun update(id: String, text: String) {
         change(JSONObject(fields.toString()).put(id, text.take(4000)).toString())
     }

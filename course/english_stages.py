@@ -967,6 +967,15 @@ def generate_english_drill_session(
             selected_choices = (copy.deepcopy(prioritized) + rest)[:n_choice]
 
     selected_dicts = dicts[:n_dict]
+    if weak_prompts:
+        pri_dicts = [
+            d for d in bank["dictations"]
+            if (d.get("prompt") in weak_prompts) or (d.get("sentence") in weak_prompts) or (d.get("text") in weak_prompts)
+        ]
+        if pri_dicts:
+            seen_dids = {d["id"] for d in pri_dicts}
+            rest_d = [d for d in selected_dicts if d["id"] not in seen_dids]
+            selected_dicts = (copy.deepcopy(pri_dicts) + rest_d)[:n_dict]
     questions: list[dict] = []
     for c in selected_choices:
         questions.append({

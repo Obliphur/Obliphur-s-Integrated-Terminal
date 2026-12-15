@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -157,7 +158,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         if (workspace) {
             when (section) {
                 "overview" -> CourseOverview(enabled, store, today, refresh, ::openCourse)
-                "style", "models" -> TeacherSettings(store, section == "style")
+                "style", "models" -> key(section == "style") { TeacherSettings(store, section == "style") }
                 else -> courses.forEach { item ->
                     val added = item.id in enabledCourses
                     OitCard {

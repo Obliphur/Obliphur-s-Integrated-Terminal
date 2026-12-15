@@ -30,7 +30,9 @@ function _buildLessonRefMarkdown(curMod, lesson, lessons, prevLesson) {
   return parts.join('\n\n');
 }
 
+let _openLessonSeq = 0;
 async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
+  const seq = ++_openLessonSeq;
   const options = opts || {};
   const sub = (state && state[subjectKey]) || {};
   const modules = sub.modules || [];
@@ -43,12 +45,14 @@ async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
 
   try {
     const r = await postAction({ type: 'lesson_start', subject: subjectKey, module_id: modId, lesson_id: targetId });
+    if (seq !== _openLessonSeq) return;
     if (r && r.ok) {
       if (r[subjectKey]) state[subjectKey] = r[subjectKey];
       if (r.course_track) track = r.course_track;
       lessons = Array.isArray(track.lessons) ? track.lessons : lessons;
     }
   } catch (_) {}
+  if (seq !== _openLessonSeq) return;
 
   const idx = Math.max(0, lessons.findIndex(x => x.id === targetId));
   const lesson = lessons[idx];

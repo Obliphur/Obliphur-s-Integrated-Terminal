@@ -669,7 +669,7 @@ class CourseStore:
                     lvl = int(item.get("srs_level") or 0)
                     if hit:
                         # 首次命中先走 intervals[0]=1 天，后续依次推进 3 → 7 → 14 → 30 天
-                        sched_idx = 0 if rc == 0 else min(len(intervals) - 1, lvl + 1)
+                        sched_idx = 0 if rc == 0 else min(len(intervals) - 1, lvl)
                         item["srs_level"] = min(len(intervals) - 1, sched_idx + 1)
                         days = intervals[sched_idx]
                     else:
@@ -956,7 +956,9 @@ class CourseStore:
                                 tracks_map[tn]["unlocked_units"].append(first_next)
             else:
                 prev = tstate["unit_best_scores"].get(unit)
-                if not prev or score_val >= float(prev.get("score", -1)):
+                prev_rank = GRADE_RANK.get(str((prev or {}).get("grade") or ""), 0)
+                new_rank = GRADE_RANK.get(str(grade or ""), 0)
+                if not prev or (new_rank, score_val) >= (prev_rank, float(prev.get("score", -1))):
                     tstate["unit_best_scores"][unit] = {
                         "score": score_val,
                         "grade": grade,
@@ -1452,7 +1454,16 @@ class CourseStore:
                     1 for t in tracks.values()
                     if 4 in [int(x) for x in (t.get("exams_passed") or []) if str(x).isdigit()]
                 )
-                ok = total_tracks > 0 and passed_tracks == total_tracks
+                if cid == "music":
+                    perf_passed = 4 in [
+                        int(x) for x in ((tracks.get("performance") or {}).get("exams_passed") or [])
+                        if str(x).isdigit()
+                    ]
+                    ok = total_tracks > 0 and (perf_passed or passed_tracks == total_tracks)
+                    if perf_passed and passed_tracks < total_tracks:
+                        passed_tracks = total_tracks
+                else:
+                    ok = total_tracks > 0 and passed_tracks == total_tracks
                 detail[cid] = {
                     "label": label,
                     "passed": ok,
@@ -1504,8 +1515,9 @@ class CourseStore:
                 if cid == "literature":
                     prog["preferred_genre"] = str(cobj.get("preferred_genre") or "free")
                 elif cid == "english":
-                    prog["placement_done"] = bool(cobj.get("placement_done", False))
-                    prog["placement_stage"] = max(0, min(4, int(cobj.get("placement_stage") or 0)))
+                    pl = cobj.get("placement") if isinstance(cobj.get("placement"), dict) else {}
+                    prog["placement_done"] = bool(pl.get("done", cobj.get("placement_done", False)))
+                    prog["placement_stage"] = max(0, min(4, int(pl.get("stage", cobj.get("placement_stage", 0)) or 0)))
                 out[f"prog:{cid}"] = prog
 
                 for s in (cobj.get("sessions") or [])[-30:]:
@@ -1639,9 +1651,12 @@ class CourseStore:
                             cobj["preferred_genre"] = pg
                             changed = True
                     elif cid == "english":
-                        if val.get("placement_done") and not cobj.get("placement_done"):
-                            cobj["placement_done"] = True
-                            cobj["placement_stage"] = max(int(cobj.get("placement_stage") or 0), int(val.get("placement_stage") or 0))
+                        pl = cobj.setdefault("placement", {"done": False, "stage": 0, "score": 0.0, "ts": ""})
+                        r_pl_done = bool(val.get("placement_done") or (isinstance(val.get("placement"), dict) and val["placement"].get("done")))
+                        r_pl_stage = max(0, min(4, int(val.get("placement_stage") or (val.get("placement") or {}).get("stage") or 0)))
+                        if r_pl_done and (not pl.get("done") or r_pl_stage > int(pl.get("stage") or 0)):
+                            pl["done"] = True
+                            pl["stage"] = max(int(pl.get("stage") or 0), r_pl_stage)
                             changed = True
                     r_tracks = val.get("tracks") or {}
                     l_tracks = cobj.setdefault("tracks", {})
@@ -1814,10 +1829,10 @@ class CourseStore:
 
 
 def get_course_store(data_dir: str) -> CourseStore:
-    key = os.path.abspath(str(data_dir))
+    key = os.path.normcase(os.path.abspath(str(data_dir)))
     with _STORE_LOCK:
         store = _STORES.get(key)
         if store is None:
-            store = CourseStore(key)
+            store = CourseStore(os.path.abspath(str(data_dir)))
             _STORES[key] = store
         return store

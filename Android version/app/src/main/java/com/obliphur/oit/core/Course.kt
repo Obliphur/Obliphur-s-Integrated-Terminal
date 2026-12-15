@@ -647,8 +647,9 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("tracks", tracksOut)
             if (cid == "literature") prog.put("preferred_genre", cobj.optString("preferred_genre", "free"))
             if (cid == "english") {
-                prog.put("placement_done", cobj.optBoolean("placement_done", false))
-                prog.put("placement_stage", cobj.optInt("placement_stage", 0).coerceIn(0, 4))
+                val pl = cobj.optJSONObject("placement")
+                prog.put("placement_done", pl?.optBoolean("done", false) ?: cobj.optBoolean("placement_done", false))
+                prog.put("placement_stage", (pl?.optInt("stage", 0) ?: cobj.optInt("placement_stage", 0)).coerceIn(0, 4))
             }
             out["prog:$cid"] = prog
             val sesList = cobj.optJSONArray("sessions")?.objects().orEmpty().takeLast(30)
@@ -736,10 +737,21 @@ class CourseProgressStore(private val dataDir: File) {
                     if (cid == "literature" && value.optString("preferred_genre").isNotBlank()) {
                         cobj.put("preferred_genre", value.optString("preferred_genre"))
                         changed = true
-                    } else if (cid == "english" && value.optBoolean("placement_done", false)) {
-                        cobj.put("placement_done", true)
-                        cobj.put("placement_stage", maxOf(cobj.optInt("placement_stage", 0), value.optInt("placement_stage", 0)))
-                        changed = true
+                    } else if (cid == "english") {
+                        val rPl = value.optJSONObject("placement")
+                        val rDone = value.optBoolean("placement_done", rPl?.optBoolean("done", false) ?: false)
+                        val rPlStage = maxOf(value.optInt("placement_stage", 0), rPl?.optInt("stage", 0) ?: 0).coerceIn(0, 4)
+                        if (rDone) {
+                            val pl = cobj.optJSONObject("placement") ?: JSONObject().also { cobj.put("placement", it) }
+                            val prevDone = pl.optBoolean("done", cobj.optBoolean("placement_done", false))
+                            val prevStage = maxOf(pl.optInt("stage", 0), cobj.optInt("placement_stage", 0))
+                            val nextStage = maxOf(prevStage, rPlStage)
+                            if (!prevDone || nextStage > prevStage) {
+                                pl.put("done", true).put("stage", nextStage)
+                                cobj.put("placement_done", true).put("placement_stage", nextStage)
+                                changed = true
+                            }
+                        }
                     }
                     val lTracks = cobj.optJSONObject("tracks") ?: JSONObject().also { cobj.put("tracks", it) }
                     val rTracks = value.optJSONObject("tracks") ?: JSONObject()

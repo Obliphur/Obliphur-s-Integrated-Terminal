@@ -789,10 +789,17 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                     send_err = str(self.comm.send(prompt_text) or "")
                 if not send_err:
                     self._reply_poll_ticks = 0
+                    if self._reply_poll_job:
+                        try:
+                            self.after_cancel(self._reply_poll_job)
+                        except Exception:
+                            pass
                     self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
                     return ""
             except Exception as exc:
                 send_err = str(exc)
+            with self._inspection_lock:
+                self._pending_report_id = ""
         else:
             send_err = ""
 

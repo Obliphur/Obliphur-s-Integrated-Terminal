@@ -346,27 +346,48 @@ def generate_dynamic_theory_session(unit_id: str, weak_items: list[dict] | None 
         for i, (lbl, ms) in enumerate(rng.sample(chord_bank, min(2, len(chord_bank)))):
             drills.append(_make_chord_drill(i, lbl, ms))
 
-        # 随机练耳选择题
+        # 按阶段过滤并动态随机化练耳选择题（避免低阶超纲或答案写死）
+        cadence_pool = [
+            ([[60, 64, 67], [67, 71, 74], [60, 64, 67]], "authentic"),
+            ([[60, 64, 67], [65, 69, 72], [60, 64, 67]], "plagal"),
+            ([[60, 64, 67], [65, 69, 72], [67, 71, 74]], "half"),
+        ]
+        cad_chords, cad_ans = rng.choice(cadence_pool)
+        color_pool = [
+            ([[60, 64, 67]], "maj"),
+            ([[57, 60, 64]], "min"),
+            ([[59, 62, 65]], "dim"),
+            ([[55, 59, 62, 65]], "dom7"),
+        ]
+        col_chords, col_ans = rng.choice(color_pool)
         ear_bank = [
             _make_ear_choice(0, "听辨三和弦性质", "大三明朗 vs 小三柔和", [[60, 64, 67]], "maj", [{"value": "maj", "label": "大三和弦"}, {"value": "min", "label": "小三和弦"}]),
             _make_ear_choice(1, "听辨三和弦性质", "注意三音位置", [[57, 60, 64]], "min", [{"value": "maj", "label": "大三和弦"}, {"value": "min", "label": "小三和弦"}]),
-            _make_ear_choice(2, "听辨终止式走向", "V→I 完满 vs IV→I 变格 vs →V 半终止", [[60, 64, 67], [67, 71, 74], [60, 64, 67]], "authentic",
-                             [{"value": "authentic", "label": "正格终止 (V→I)"}, {"value": "half", "label": "半终止 (→V)"}, {"value": "plagal", "label": "变格终止 (IV→I)"}]),
-            _make_ear_choice(3, "听辨四类常见和弦色彩", "注意属七的解决张力", [[55, 59, 62, 65]], "dom7",
-                             [{"value": "maj", "label": "大三"}, {"value": "min", "label": "小三"}, {"value": "dim", "label": "减三"}, {"value": "dom7", "label": "属七 (V7)"}]),
         ]
-        drills.extend(rng.sample(ear_bank, 2))
+        if stage >= 2:
+            ear_bank.append(
+                _make_ear_choice(2, "听辨终止式走向", "V→I 完满 vs IV→I 变格 vs →V 半终止", cad_chords, cad_ans,
+                                 [{"value": "authentic", "label": "正格终止 (V→I)"}, {"value": "half", "label": "半终止 (→V)"}, {"value": "plagal", "label": "变格终止 (IV→I)"}])
+            )
+        if stage >= 3:
+            ear_bank.append(
+                _make_ear_choice(3, "听辨四类常见和弦色彩", "注意属七的解决张力", col_chords, col_ans,
+                                 [{"value": "maj", "label": "大三"}, {"value": "min", "label": "小三"}, {"value": "dim", "label": "减三"}, {"value": "dom7", "label": "属七 (V7)"}])
+            )
+        drills.extend(rng.sample(ear_bank, min(2, len(ear_bank))))
         mel_len = 4 if stage <= 2 else 5
         mel_pool = [60, 62, 64, 65, 67, 69, 71, 72]
         drills.append(_make_ear_melody(0, [rng.choice(mel_pool) for _ in range(mel_len)]))
         if stage == 2:
             drills.append(_make_ear_rhythm(0, rng.choice([[0.0, 1.5, 2.0, 3.0], [0.0, 0.5, 1.5, 2.0, 3.0]]), bpm=76))
 
+        quiz_ear = dict(rng.choice(ear_bank))
+        quiz_ear["id"] = f"{quiz_ear.get('id', 'ear')}_q10"
         quiz = [
             _make_staff_drill(10, rng.choice([48, 51, 54, 58]), "bass"),
             _make_staff_drill(11, rng.choice([66, 68, 70, 75]), "treble"),
             _make_chord_drill(10, *rng.choice(chord_bank)),
-            rng.choice(ear_bank),
+            quiz_ear,
             _make_ear_melody(10, [rng.choice(mel_pool) for _ in range(mel_len)]),
         ]
 

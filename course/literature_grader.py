@@ -462,13 +462,16 @@ def grade_literature_with_ai(
             bd[dim] = round(max(0.0, min(25.0, val)), 1)
 
         total_score = round(min(100.0, sum(bd.values())), 1)
-        ai_gates = [str(g).strip() for g in (obj.get("hard_gate_failed") or []) if str(g).strip()]
+        raw_gates = obj.get("hard_gate_failed")
+        ai_gates = [str(g).strip() for g in (raw_gates if isinstance(raw_gates, list) else ([raw_gates] if isinstance(raw_gates, str) and raw_gates.strip() else [])) if str(g).strip()]
         hard_gates = list(dict.fromkeys(list(anchors["hard_gate_failed"]) + ai_gates))
 
         grade = classify_grade(total_score, hard_gates, course="literature")
 
-        hls = [str(h).strip() for h in (obj.get("highlights") or []) if str(h).strip()][:3]
-        wks = [str(w).strip() for w in (obj.get("weaknesses") or []) if str(w).strip()][:3]
+        raw_hls = obj.get("highlights")
+        raw_wks = obj.get("weaknesses")
+        hls = [str(h).strip() for h in (raw_hls if isinstance(raw_hls, list) else []) if str(h).strip()][:3]
+        wks = [str(w).strip() for w in (raw_wks if isinstance(raw_wks, list) else []) if str(w).strip()][:3]
         fb = str(obj.get("feedback") or "").strip()[:300] or local_res["feedback"]
 
         return {
@@ -581,8 +584,10 @@ def generate_exemplar_with_ai(
         obj = _extract_json_obj(raw)
         if not obj or not str(obj.get("exemplar_review") or "").strip():
             raise ValueError("invalid exemplar json")
-        steps = [str(s).strip() for s in (obj.get("revision_steps") or []) if str(s).strip()][:4]
-        why = [str(w).strip() for w in (obj.get("why_it_works") or []) if str(w).strip()][:4]
+        raw_steps = obj.get("revision_steps")
+        raw_why = obj.get("why_it_works")
+        steps = [str(s).strip() for s in (raw_steps if isinstance(raw_steps, list) else []) if str(s).strip()][:4]
+        why = [str(w).strip() for w in (raw_why if isinstance(raw_why, list) else []) if str(w).strip()][:4]
         res = {
             "diagnosis": str(obj.get("diagnosis") or "").strip()[:200] or "对照原文锚点与技法维度打磨一轮。",
             "revision_steps": steps or generate_exemplar_local(payload, grade_result)["revision_steps"],

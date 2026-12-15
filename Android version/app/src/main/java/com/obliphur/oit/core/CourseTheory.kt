@@ -58,8 +58,18 @@ internal class TheoryItem(val item: JSONObject) {
                 abs(times.size - required)*8 >= 75
         }
         if (kind == "chord_to_keys") return keys.toSet() == pitches.toSet()
-        val hits = pitches.zip(keys).count { it.first == it.second }
-        return hits >= required-1 && hits*100.0/required - maxOf(0, keys.size-required)*10 >= 75
+        // 使用 LCS 对齐旋律回放，避免首音多按/漏按导致后续全部错位归零
+        val m = pitches.size
+        val n = keys.size
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in m - 1 downTo 0) {
+            for (j in n - 1 downTo 0) {
+                dp[i][j] = if (pitches[i] == keys[j]) 1 + dp[i + 1][j + 1]
+                else maxOf(dp[i + 1][j], dp[i][j + 1])
+            }
+        }
+        val hits = dp[0][0]
+        return hits >= required - 1 && hits * 100.0 / required - maxOf(0, keys.size - required) * 10 >= 75
     }
 
     fun mark(ok: Boolean, elapsed: Long, replays: Int): CourseMark {

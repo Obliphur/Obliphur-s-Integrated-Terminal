@@ -248,6 +248,25 @@ def _norm_phys_answer(s: str) -> str:
     return t.lower()
 
 
+def _extract_phys_unit(s: str) -> str:
+    """提取数值答案末尾显式物理单位（保留大小写以区分 mA/MA、km/mm 等量级）。"""
+    t = re.sub(r"\s+", "", str(s or "")).replace("，", ",").replace("；", ";").rstrip("。")
+    t = t.replace("^2", "²").replace("^3", "³").replace("·", "*").replace("μ", "u")
+    if not re.match(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", t):
+        return ""
+    m = _PHYS_UNIT_RE.search(t)
+    return m.group(0) if m else ""
+
+
+def _phys_answers_match(user_ans: str, expected_ans: str) -> bool:
+    """物理答案快速比对：若双方均带显式单位且单位不一致（如 km vs mm），拒绝误判相等。"""
+    u1 = _extract_phys_unit(user_ans)
+    u2 = _extract_phys_unit(expected_ans)
+    if u1 and u2 and u1 != u2:
+        return False
+    return _norm_phys_answer(user_ans) == _norm_phys_answer(expected_ans)
+
+
 class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
     """高考物理持久化存储：P01–P16 索引、必背掌握状态、双轴练题与过程评估。"""
 
@@ -418,7 +437,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             base_nov = int(novelty) if novelty is not None else mod_n
             diff = min(35, max(0, min(100, base_diff))) if basic_mode else max(0, min(100, base_diff))
             nov = min(25, max(0, min(100, base_nov))) if basic_mode else max(0, min(100, base_nov))
-            idx_entries = list((self._state.get("indexes") or {}).get(mid, {}).get("entries") or [])
+            idx_entries = self._module_raw_entries(mid)
             cov = planned_coverage(self._state, mid)
             dedup_hint = practice_hint(self._state, mid, question_prompt)
         pref_ids = self.completed_lesson_item_ids(mid) if basic_mode else None
@@ -499,7 +518,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         ans_clean = str(answer or "").strip()
         if not ans_clean:
             raise ValueError("请输入答案。")
-        is_ok = _norm_phys_answer(ans_clean) == _norm_phys_answer(ex.get("expected_answer", ""))
+        is_ok = _phys_answers_match(ans_clean, ex.get("expected_answer", ""))
         feedback = ""
         if (process.strip() or not is_ok or ex.get("question_type") == "open_ended") and evaluator_profile:
             try:

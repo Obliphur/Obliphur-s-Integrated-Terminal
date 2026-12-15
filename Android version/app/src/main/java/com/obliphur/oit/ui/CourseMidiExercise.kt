@@ -173,7 +173,16 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
         reset()
         try {
             if (virtual) input.startVirtual()
-            else input.start(ports.first { it.id() == selected })
+            else {
+                val port = ports.firstOrNull { it.id() == selected }
+                if (port == null) {
+                    message = tr("未找到已选 MIDI 设备，请重新连接")
+                    connected = false
+                    cancel()
+                    return@LaunchedEffect
+                }
+                input.start(port)
+            }
             val start = SystemClock.elapsedRealtime()
             while (input.recording) {
                 connected = input.connected
@@ -192,7 +201,9 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
                 }
                 delay(32)
             }
-            message = tr(input.error.ifEmpty { "无法打开 MIDI 设备" })
+            if (input.error.isNotEmpty() || !connected) {
+                message = tr(input.error.ifEmpty { "无法打开 MIDI 设备" })
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

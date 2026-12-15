@@ -14,7 +14,7 @@ import kotlin.math.max
 class MusicMidiInput(private val ctx: Context) {
     data class Port(val device: MidiDeviceInfo, val number: Int, val name: String, val openedBluetooth: MidiDevice? = null)
     private val manager = ctx.getSystemService(Context.MIDI_SERVICE) as? MidiManager
-    private val bluetooth = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager
+    private val bluetooth = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
     private var device: MidiDevice? = null
     private var port: MidiOutputPort? = null
     private var generation = 0
@@ -75,7 +75,7 @@ class MusicMidiInput(private val ctx: Context) {
         if (android.os.Build.VERSION.SDK_INT >= 31 &&
             (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_SCAN) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
              androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)) return false
-        val adapter = bluetooth.adapter ?: return false
+        val adapter = bluetooth?.adapter ?: return false
         if (!adapter.isEnabled) return false
         error = ""
         closed = false
@@ -97,7 +97,7 @@ class MusicMidiInput(private val ctx: Context) {
     fun stopBluetoothScan() {
         scanningBluetooth = false
         if (android.os.Build.VERSION.SDK_INT >= 31 && androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_SCAN) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
-        runCatching { bluetooth.adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
+        runCatching { bluetooth?.adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
     }
     private val scanCallback = object : android.bluetooth.le.ScanCallback() {
         override fun onScanResult(callbackType: Int, result: android.bluetooth.le.ScanResult) {
@@ -114,7 +114,7 @@ class MusicMidiInput(private val ctx: Context) {
                     synchronized(this@MusicMidiInput) {
                         openingBluetooth.remove(remote.address)
                         if (opened == null) error = "无法连接蓝牙 MIDI 设备"
-                        else if (closed || !scanningBluetooth) runCatching { opened.close() }
+                        else if (closed) runCatching { opened.close() }
                         else if (remote.address in bluetoothPorts) runCatching { opened.close() }
                         else bluetoothPorts[remote.address] = opened
                     }
