@@ -677,7 +677,7 @@ function _highlightClassicalParagraph(para, notes) {
       if (para.startsWith(term, i)) { matched = term; break; }
     }
     if (matched) {
-      out += '<span data-cls-term="' + esc(matched) + '" style="border-bottom:1.5px dashed #365344;background:#e3eadc;padding:0 2px;border-radius:3px;cursor:pointer;font-weight:600">' + esc(matched) + '</span>';
+      out += '<span data-cls-term="' + esc(matched) + '" style="border-bottom:1.5px dashed var(--accent);background:var(--bg-hover);color:var(--text);padding:0 2px;border-radius:3px;cursor:pointer;font-weight:600">' + esc(matched) + '</span>';
       i += matched.length;
     } else {
       out += esc(para[i]);

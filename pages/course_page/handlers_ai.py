@@ -54,6 +54,21 @@ class _AIHandlersMixin:
                     pass
             return {"ok": True}
 
+        if atype == "course_exit_page":
+            try:
+                self._exit_course_page()
+            except Exception:
+                pass
+            return {"ok": True}
+
+        if atype == "course_toggle_sidebar":
+            if callable(self.toggle_sidebar):
+                try:
+                    self.toggle_sidebar()
+                except Exception:
+                    pass
+            return {"ok": True}
+
         if atype == "ai_discover_models":
             try:
                 models = self.ai_store.discover_models(

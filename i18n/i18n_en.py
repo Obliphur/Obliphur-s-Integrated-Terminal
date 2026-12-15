@@ -2491,5 +2491,6 @@ EN = {
     "已掌握": "Mastered",
     "学习中": "In progress",
     "未开始": "Not started",
+    "← 返回": "← Back",
 }
 

@@ -5,6 +5,8 @@ COURSE_BODY_HTML = r"""<body>
 <div class="app">
   <header class="site-header">
     <div class="site-header-brand">
+      <button class="btn header-btn" id="btnCourseExit" type="button" title="返回上一页">← 返回</button>
+      <button class="btn header-btn" id="btnCourseSidebar" type="button" title="显示或隐藏 OIT 侧边栏">☰ 侧边栏</button>
       <strong>OIT</strong>
       <span class="divider">/</span>
       <span id="headerCourseLabel">长期课程</span>

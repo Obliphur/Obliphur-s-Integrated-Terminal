@@ -406,7 +406,9 @@ class WindowMixin(SidebarMixin):
         self.pages.add_factory("course", lambda: CoursePage(
             self.content, self.dm.data_dir, comm=self.comm, show_page=self.show_page,
             coread_getter=lambda: getattr(self, "coread_service", None),
-            sync=getattr(self, "sync", None)))
+            sync=getattr(self, "sync", None),
+            on_exit=self._exit_course,
+            toggle_sidebar=self._toggle_course_sidebar))
         if self._prescript_enabled():
             # 指令页整页盖在窗口上 (遮住侧边栏), 不放进 content 的 grid.
             self.pages.add_factory("prescript", lambda: PrescriptPage(
@@ -704,11 +706,50 @@ class WindowMixin(SidebarMixin):
         with frozen(self.root):
             self._show_page(key)
 
+    def _set_sidebar_visible(self, visible: bool):
+        """显示或隐藏主窗口左侧导航栏（打开课程页时自动收起以留出完整双栏工作区）。"""
+        self._sidebar_visible = bool(visible)
+        side = getattr(self, "sidebar", None)
+        content = getattr(self, "content", None)
+        web = getattr(self, "web_sidebar", None)
+        if visible:
+            if side is not None and side.winfo_manager() != "pack":
+                if content is not None and content.winfo_manager() == "pack":
+                    side.pack(side="left", fill="y", before=content)
+                else:
+                    side.pack(side="left", fill="y")
+            if web is not None:
+                web.show()
+                web.notify()
+        else:
+            if web is not None:
+                web.hide()
+            if side is not None and side.winfo_manager() == "pack":
+                side.pack_forget()
+
+    def _exit_course(self):
+        back = getattr(self, "_course_back", "timer")
+        target = back if (back in self.pages and back not in ("course", "prescript")) else "timer"
+        self.show_page(target)
+
+    def _toggle_course_sidebar(self):
+        cur_vis = bool(getattr(self, "_sidebar_visible", False))
+        self._set_sidebar_visible(not cur_vis)
+        if not cur_vis:
+            self._paint_sidebar()
+        if dict.__contains__(self.pages, "course"):
+            pg = self.pages["course"]
+            if hasattr(pg, "_sync_webview_visible"):
+                self.root.after_idle(pg._sync_webview_visible)
+                self.root.after(120, pg._sync_webview_visible)
+
     def _show_page(self, key: str):
         if getattr(self, "_joint_pick", False) and key != "contract":
             self._joint_pick_cancel()                 # 联合行动选词条时点了别的页面: 取消
         if key == "prescript" and getattr(self, "current_page", "") != "prescript":
             self._prescript_back = getattr(self, "current_page", "timer")
+        if key == "course" and getattr(self, "current_page", "") != "course":
+            self._course_back = getattr(self, "current_page", "timer")
         self.current_page = key
         # 进入 / 退出指令页: 记成事件并马上同步一次, 其他设备跟着进入 / 退出 (MECHANICS 22.8); 跟着别的设备做的不再发回去
         on_now = key == "prescript"
@@ -751,9 +792,10 @@ class WindowMixin(SidebarMixin):
                 except Exception:
                     pass
         self._paint_sidebar()
-        if hasattr(self, "web_sidebar"):
-            self.web_sidebar.show()
-            self.web_sidebar.notify()
+        if key == "course":
+            self._set_sidebar_visible(False)
+        else:
+            self._set_sidebar_visible(True)
         # 只把目标页挂到界面上, 其余页收起 (不参与布局 / 重画)
         target = self._ensure_page(key)
         if key != "prescript" and target.winfo_manager() != "grid":

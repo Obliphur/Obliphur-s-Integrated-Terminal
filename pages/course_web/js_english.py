@@ -529,7 +529,7 @@ function renderEngWritingWorkspace(area) {
 
       <div style="background:var(--bg-sub);padding:10px 12px;border-radius:8px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
         <div><strong>场景说明：</strong>${escHtml(t.scenario_zh || '')}</div>
-        ${t.source_excerpt ? `<div style="padding:7px 9px;border-left:3px solid var(--accent);background:#eff2e9;font-size:12.5px">${escHtml(t.source_excerpt)}</div>` : ''}
+        ${t.source_excerpt ? `<div style="padding:7px 9px;border-left:3px solid var(--accent);background:var(--bg-prompt);color:var(--text);font-size:12.5px">${escHtml(t.source_excerpt)}</div>` : ''}
         <div><strong>英文任务：</strong>${escHtml(t.prompt_en || '')}</div>
         ${(s.srs_review_expressions && s.srs_review_expressions.length) ? `<div class="ok-banner" style="margin-top:4px">🔁 表达库到期回流（用到自动升级复习间隔）：${s.srs_review_expressions.map(x => `<strong>${escHtml(x.phrase)}</strong>`).join(' · ')}</div>` : ''}
         ${s.rewrite_warmup ? `<details class="lit-details" style="margin-top:4px"><summary>✍️ 写作前热身：去翻译腔一句改写</summary><div style="margin-top:6px;display:flex;flex-direction:column;gap:4px"><div style="color:var(--err)">原句（Chinglish）：${escHtml(s.rewrite_warmup.bad)}</div><div class="hint-gray">提示：${escHtml(s.rewrite_warmup.hint)}</div><div style="color:var(--ok)">参考改写：${escHtml(s.rewrite_warmup.ref)}</div></div></details>` : ''}

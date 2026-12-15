@@ -373,6 +373,8 @@ function connectSSE() {
   es.onerror = () => { try { es.close(); } catch (_) {} setTimeout(connectSSE, 1500); };
 }
 
+if ($('btnCourseExit')) $('btnCourseExit').onclick = () => postAction({ type: 'course_exit_page' });
+if ($('btnCourseSidebar')) $('btnCourseSidebar').onclick = () => postAction({ type: 'course_toggle_sidebar' });
 fetchState();
 connectSSE();
 </script>

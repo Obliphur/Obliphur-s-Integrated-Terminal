@@ -1760,6 +1760,53 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         # Web 前端 HTML 包含连续微课轨道与沉浸上课流入口
         assert "openImmersiveLesson" in _COURSE_HTML and "_renderGaokaoCourseTrackCard" in _COURSE_HTML
 
+    # 9) 课程页隐藏侧边栏回调 + 都市之意深色主题可读性自检
+    with tempfile.TemporaryDirectory() as _ui_tmp:
+        _exited = []
+        _toggled = []
+        _root_u = tk.Tk()
+        _root_u.withdraw()
+        try:
+            _pgu = CoursePage(
+                _root_u, _ui_tmp,
+                on_exit=lambda: _exited.append(True),
+                toggle_sidebar=lambda: _toggled.append(True),
+            )
+            assert _pgu._handle_web_action({"type": "course_toggle_sidebar"})["ok"] is True
+            assert _pgu._handle_web_action({"type": "course_exit_page"})["ok"] is True
+            assert _toggled == [True] and _exited == [True]
+            _st_theme = _pgu._build_live_web_state()["theme"]
+            assert "dark" in _st_theme and "name" in _st_theme and "seamless" in _st_theme
+            _pgu.destroy()
+        finally:
+            _root_u.destroy()
+    assert 'id="btnCourseExit"' in _COURSE_HTML and 'id="btnCourseSidebar"' in _COURSE_HTML
+    from pages.course_web.styles import COURSE_HEAD_CSS as _CSS
+    _css_body = _CSS.split("}", 1)[1]  # 跳过 :root 默认浅色变量段
+    for _bad_hex in ("#f7f6ef", "#eff2e9", "#1b362b", "#243d33", "#365344"):
+        assert _bad_hex not in _css_body, f"样式表仍残留写死浅色字面量: {_bad_hex}"
+    if node_bin:
+        from pages.course_web import JS_APP_SHELL as _JS_APP
+        _theme_fn = _JS_APP[_JS_APP.index("function _hexLum("):_JS_APP.index("function renderSidebarNav(")]
+        _urban_js = _theme_fn + r"""
+const props = {};
+const document = { documentElement: { dataset: {}, style: { setProperty: (k, v) => { props[k] = v; } } } };
+applyTheme({
+  name: 'urban_will', dark: true, seamless: true,
+  bg: '#000000', bg_card: '#000000', border: '#000000',
+  text: '#E8F7F6', text_dim: '#6F8F8C', text_strong: '#FFFFFF',
+  accent: '#A5F3FF', accent_fill: '#062226', on_accent_fill: '#A5F3FF',
+});
+if (document.documentElement.dataset.theme !== 'dark') throw new Error('expected dark');
+if (props['--border'] === '#000000') throw new Error('border vanished on black');
+if (_hexLum(props['--bg-reply']) > 0.2) throw new Error('reply bubble too bright on dark: ' + props['--bg-reply']);
+if (_hexLum(props['--btn-fg']) < 0.5) throw new Error('btn text too dark on black: ' + props['--btn-fg']);
+if (_hexLum(props['--math-fg']) < 0.5) throw new Error('math text too dark on black: ' + props['--math-fg']);
+console.log('URBAN_THEME_OK');
+"""
+        _p_u = subprocess.run([node_bin, "-"], input=_urban_js, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        assert _p_u.returncode == 0 and "URBAN_THEME_OK" in _p_u.stdout, _p_u.stderr
+
     print("_course_check OK")
 
 

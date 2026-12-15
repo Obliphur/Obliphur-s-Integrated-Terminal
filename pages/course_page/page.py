@@ -56,13 +56,15 @@ _MAX_GEN_LOG_BYTES = 512 * 1024
 class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, tk.Frame):
     """独立长期课程页面（内置三科 + 高考六科 + 统一授课教师）。"""
 
-    def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None, sync=None):
+    def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None, sync=None, on_exit=None, toggle_sidebar=None):
         super().__init__(master, bg=COLORS["bg"])
         self.data_dir = str(data_dir)
         self.comm = comm
         self.show_page = show_page
         self.coread_getter = coread_getter
         self.sync = sync
+        self.on_exit = on_exit
+        self.toggle_sidebar = toggle_sidebar
         self.store = get_course_store(self.data_dir)
         self.registry = get_course_registry()
         self.ai_store = get_course_ai_store(self.data_dir)
@@ -353,7 +355,16 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("body"),
         )
         self._tk_status.pack(anchor="w", pady=(8, 12))
-        ttk.Button(wrap, text=tr("刷新课程状态"), command=self.refresh).pack(anchor="w")
+        btn_row = tk.Frame(wrap, bg=COLORS["bg"])
+        btn_row.pack(anchor="w")
+        ttk.Button(btn_row, text=tr("← 返回"), command=self._exit_course_page).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text=tr("刷新课程状态"), command=self.refresh).pack(side="left")
+
+    def _exit_course_page(self):
+        if callable(self.on_exit):
+            self.on_exit()
+        elif callable(self.show_page):
+            self.show_page("timer")
 
     # ---- 实时 MIDI 管理 ----
 
@@ -635,14 +646,24 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             }
         return {
             "theme": {
+                "name": str(getattr(config, "THEME", "classic") or "classic"),
+                "dark": bool(getattr(config, "THEME_DARK", False)),
+                "seamless": bool((getattr(config, "THEME_DATA", None) or {}).get("seamless", False)),
                 "bg": COLORS.get("bg", "#f5f4ed"),
                 "bg_card": COLORS.get("bg_card", "#fffef9"),
                 "border": COLORS.get("border", "#d8ded0"),
                 "text": COLORS.get("text", "#1f302b"),
                 "text_dim": COLORS.get("text_dim", "#526459"),
+                "text_strong": COLORS.get("text_strong", COLORS.get("text", "#1f302b")),
                 "accent": COLORS.get("accent", "#365344"),
+                "accent_hover": COLORS.get("accent_hover", COLORS.get("accent", "#243d33")),
                 "accent_fill": COLORS.get("accent_fill", "#243d33"),
+                "accent_fill_hover": COLORS.get("accent_fill_hover", COLORS.get("accent_fill", "#243d33")),
+                "on_accent": COLORS.get("on_accent", "#fffdf3"),
                 "on_accent_fill": COLORS.get("on_accent_fill", "#fffdf3"),
+                "success": COLORS.get("success", "#294c34"),
+                "warn": COLORS.get("warn", "#72531c"),
+                "danger": COLORS.get("danger", "#882d21"),
             },
             "question_prompt_title": tr("出题提示词"),
             "question_prompt_label": tr("出题提示词（选填）"),
