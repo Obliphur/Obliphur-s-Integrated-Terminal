@@ -464,8 +464,10 @@ class FlowMixin:
         desk_item = parsed.get("desk_item")
         if isinstance(desk_item, dict) and desk_item.get("title") and desk_item.get("content"):
             try:
-                from comm.comm_room import RoomStore
-                rstore = RoomStore(self.dir)
+                rstore = getattr(self, "room_store", None)
+                if rstore is None:
+                    from comm.comm_room import RoomStore
+                    rstore = RoomStore(self.dir)
                 rstore.place_desk_item(
                     "my_home",
                     title=str(desk_item["title"]),
@@ -473,6 +475,11 @@ class FlowMixin:
                     sender=sender,
                     kind=str(desk_item.get("kind") or "note"),
                 )
+                if callable(getattr(self, "on_room_changed", None)):
+                    try:
+                        self.on_room_changed()
+                    except Exception:
+                        pass
                 self.log(f"DREAM placed desk item '{desk_item['title']}' from {sender}")
             except Exception:
                 pass

@@ -6,6 +6,7 @@ import queue
 import random
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -1006,7 +1007,7 @@ class RoomPage(tk.Frame):
                     entry["aspect_ratio"] = aspect
                     entry["image_size"] = size
                     self.store.save()
-                toast.ok(tr("记录已生成"))
+                toast.success(tr("记录已生成"))
                 self.refresh()
 
             self._call_on_ui(_on_ok)
@@ -2750,11 +2751,7 @@ class RoomPage(tk.Frame):
         names = self._persona_names()
         occ_ids = self.store.occupants_in(room_id)
         visible = self.store.visible_logs_for(actor_id, room_id)
-        actor_rel = False
-        if self.comm and hasattr(self.comm, "_state_of"):
-            from comm.comm_persona import love_norm, pid_of
-            actor_rel = bool(love_norm(self.comm._state_of(pid_of(actor_id)).get("love")).get("rel"))
-        psys = persona_system(self.comm.personas, actor_id, False, related=actor_rel)
+        psys = persona_system(self.comm.personas, actor_id, False)
         if self.comm and hasattr(self.comm, "room_interaction_note"):
             from comm.comm_persona import pid_of
             psys += "\n" + self.comm.room_interaction_note(pid_of(actor_id))

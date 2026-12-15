@@ -1500,6 +1500,78 @@ def main():
             assert persisted["rooms"]["my_home"]["name"] == "我的房间"
             assert persisted["rooms"][claudia_rid]["name"] == "Claudia 的房间"
 
+        # 11. 高优先级修复回归验证
+        with tempfile.TemporaryDirectory() as fix_dir:
+            s = RoomStore(fix_dir)
+            s.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
+            c_rid = persona_room_id("Claudia.txt")
+            g_rid = persona_room_id("Gemina.txt")
+
+            # 11a. 多门房间部分上锁时调用 set_room_lock(locked=False) 必须真正解锁
+            assert s.enter_room("user", "lounge") == ""
+            assert s.set_room_lock("lounge", "user", True, door_to="my_home") == ""
+            assert s.door_between("lounge", "my_home")["locked"] is True
+            assert s.door_between("lounge", c_rid)["locked"] is False
+            assert s.set_room_lock("lounge", "user", False) == ""
+            assert s.door_between("lounge", "my_home")["locked"] is False
+
+            # 11b. 最后一个住户离开（enter_room / leave_room）时，自动解开该房所有由里侧反锁的门
+            assert s.set_room_lock("lounge", "user", True) == ""
+            assert s.door_between("lounge", "my_home")["locked"] is True
+            assert s.door_between("lounge", c_rid)["locked"] is True
+            assert s.enter_room("user", "my_home") == ""
+            assert not s.occupants_in("lounge")
+            assert s.door_between("lounge", "my_home")["locked"] is False
+            assert s.door_between("lounge", c_rid)["locked"] is False
+
+            assert s.enter_room("Claudia.txt", "lounge", force=True) == ""
+            assert s.set_room_lock("lounge", "Claudia.txt", True) == ""
+            assert s.leave_room("Claudia.txt") is True
+            assert s.door_between("lounge", "my_home")["locked"] is False
+            assert s.door_between("lounge", c_rid)["locked"] is False
+
+            # 11c. walk_to 正常跨房移动时必须携带 bring_ids
+            assert s.enter_room("Claudia.txt", "my_home", force=True) == ""
+            assert s.grant_key(g_rid, "Gemina.txt", "user") == ""
+            assert s.grant_key(g_rid, "Gemina.txt", "Claudia.txt") == ""
+            s.set_following("Claudia.txt", "user")
+            assert s.walk_to("user", g_rid, bring_ids=["Claudia.txt"]) == ""
+            assert s.occupants.get("user") == g_rid
+            assert s.occupants.get("Claudia.txt") == g_rid
+
+            # 11d. sync_personas 删除人设房间时不得把 user 从 occupants 中删掉
+            assert s.sync_personas([("Claudia.txt", "Claudia")]) is True
+            assert g_rid not in s.rooms
+            assert s.occupants.get("user") in s.rooms
+            assert s.occupants.get("Claudia.txt") in s.rooms
+
+            # 11e. 多线程并发 save() 不撞 .tmp 文件
+            save_errs = []
+            def _save_worker():
+                try:
+                    for _ in range(10):
+                        s.save()
+                except Exception as exc:
+                    save_errs.append(exc)
+            threads = [threading.Thread(target=_save_worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not save_errs, f"并发 save 失败: {save_errs}"
+
+        # 11f. room_page / room_web 静态回归检查
+        import pages.room_page as rp_mod
+        import pages.room_web as rw_mod
+        assert hasattr(rp_mod, "time"), "room_page 缺少 import time"
+        rp_src = open(rp_mod.__file__, "r", encoding="utf-8").read()
+        assert "toast.ok(" not in rp_src, "room_page 仍调用不存在的 toast.ok"
+        assert "persona_system(self.comm.personas, actor_id, False, related=" not in rp_src
+        rw_src = open(rw_mod.__file__, "r", encoding="utf-8").read()
+        assert 'openModal("三层储物柜", root,' not in rw_src
+        assert 'openModal("书桌上的物件", root,' not in rw_src
+        assert "summaryEl.innerHTML =" not in rw_src
+
     print("room check OK")
 
 

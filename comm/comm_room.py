@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -709,6 +710,7 @@ class RoomStore(PackageMixin):
     """管理分人设房间、钥匙分发、内部反锁、牵手/跟随带人、室内位置、双手槽位与定向听觉日志。"""
 
     def __init__(self, data_dir: str):
+        self._lock = threading.RLock()
         self.path = os.path.join(data_dir, ROOM_FILE)
         self.rooms: dict[str, dict] = {}
         self.occupants: dict[str, str] = {}
@@ -914,8 +916,17 @@ class RoomStore(PackageMixin):
                 for other in self.rooms.values():
                     (other.get("doors") or {}).pop(rid, None)
                     self._sync_lock_summary(other)
+                fallback = ("lounge" if "lounge" in self.rooms
+                            else ("my_home" if "my_home" in self.rooms else next(iter(self.rooms), "")))
                 for aid, cur in list(self.occupants.items()):
                     if cur == rid:
+                        if aid == "user" or aid in active_ids:
+                            if fallback:
+                                self.occupants[aid] = fallback
+                                self.positions[aid] = "门边"
+                            self.listening_doors.pop(aid, None)
+                            self.speaking_doors.pop(aid, None)
+                            continue
                         self.occupants.pop(aid, None)
                         self.positions.pop(aid, None)
                         self.following.pop(aid, None)
@@ -1305,47 +1316,56 @@ class RoomStore(PackageMixin):
             self.reset_turn_hands(aid, save=False)
 
     def save(self):
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        payload = {
-            "clothing_packages": self.clothing_packages,
-            "clothing_events": self.clothing_events,
-            "seeded_presets": self.seeded_presets,
-            "rooms": self.rooms,
-            "occupants": self.occupants,
-            "positions": self.positions,
-            "listening_doors": self.listening_doors,
-            "speaking_doors": self.speaking_doors,
-            "following": self.following,
-            "holding": self.holding,
-            "room_counts": self.room_counts,
-            "last_user_interact": self.last_user_interact,
-            "activities": self.activities,
-            "attention": self.attention,
-            "attention_ts": self.attention_ts,
-            "heard": self.heard,
-            "auto_turns": self.auto_turns,
-            "moods": self.moods,
-            "impressions": self.impressions,
-            "outfits": self.outfits,
-            "clothing_modifiers": self.clothing_modifiers,
-            "clothing_locations": self.clothing_locations,
-            "placed_items": self.placed_items,
-            "dropped_clothing": {
-                room_id: [
-                    {**copy.deepcopy(record["item"]), "position": record["position"]}
-                    for record in records if record["item_type"] == "clothing"
-                ]
-                for room_id, records in self.placed_items.items()
-                if any(record["item_type"] == "clothing" for record in records)
-            },
-            "hands": self.hands,
-            "logs": self.logs[-MAX_ROOM_LOGS:],
-            "daily_outfit_hints": self.daily_outfit_hints,
-        }
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        with self._lock:
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            payload = {
+                "clothing_packages": self.clothing_packages,
+                "clothing_events": self.clothing_events,
+                "seeded_presets": self.seeded_presets,
+                "rooms": self.rooms,
+                "occupants": self.occupants,
+                "positions": self.positions,
+                "listening_doors": self.listening_doors,
+                "speaking_doors": self.speaking_doors,
+                "following": self.following,
+                "holding": self.holding,
+                "room_counts": self.room_counts,
+                "last_user_interact": self.last_user_interact,
+                "activities": self.activities,
+                "attention": self.attention,
+                "attention_ts": self.attention_ts,
+                "heard": self.heard,
+                "auto_turns": self.auto_turns,
+                "moods": self.moods,
+                "impressions": self.impressions,
+                "outfits": self.outfits,
+                "clothing_modifiers": self.clothing_modifiers,
+                "clothing_locations": self.clothing_locations,
+                "placed_items": self.placed_items,
+                "dropped_clothing": {
+                    room_id: [
+                        {**copy.deepcopy(record["item"]), "position": record["position"]}
+                        for record in records if record["item_type"] == "clothing"
+                    ]
+                    for room_id, records in self.placed_items.items()
+                    if any(record["item_type"] == "clothing" for record in records)
+                },
+                "hands": self.hands,
+                "logs": self.logs[-MAX_ROOM_LOGS:],
+                "daily_outfit_hints": self.daily_outfit_hints,
+            }
+            tmp = f"{self.path}.{uuid.uuid4().hex[:8]}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False, indent=2)
+                os.replace(tmp, self.path)
+            except Exception:
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except OSError:
+                    pass
+                raise
 
     # ---- 室内位置 ----
 
@@ -2838,7 +2858,8 @@ class RoomStore(PackageMixin):
         if not path:
             return tr("走不到「{room}」：中间没有相连的门。", room=(self.rooms.get(room_id) or {}).get("name", room_id))
         for hop in path[1:]:
-            err = self.enter_room(actor_id, hop, actor_name=actor_name, name_map=name_map)
+            err = self.enter_room(actor_id, hop, actor_name=actor_name,
+                                  bring_ids=bring_ids, name_map=name_map)
             if err:
                 return err
         return ""
@@ -2905,12 +2926,20 @@ class RoomStore(PackageMixin):
             doors = [door_to]
         if not doors:
             return "这间房没有门"
-        already = all(bool(((room.get("doors") or {}).get(nid) or {}).get("locked")) for nid in doors)
-        if already == bool(locked):
+        already = all(bool(((room.get("doors") or {}).get(nid) or {}).get("locked")) == bool(locked) for nid in doors)
+        if already:
             if locked and reason:
                 for nid in doors:
-                    ((room.get("doors") or {}).get(nid) or {})["reason"] = reason
+                    door = (room.get("doors") or {}).get(nid)
+                    if isinstance(door, dict):
+                        door["reason"] = reason
+                    other_door = ((self.rooms.get(nid) or {}).get("doors") or {}).get(room_id)
+                    if isinstance(other_door, dict):
+                        other_door["reason"] = reason
+                    if nid in self.rooms:
+                        self._sync_lock_summary(self.rooms[nid])
                 self._sync_lock_summary(room)
+                self.save()
             return ""
         for nid in doors:
             self._set_door_lock(room_id, nid, locked, actor_id, reason if locked else "")
@@ -2986,12 +3015,7 @@ class RoomStore(PackageMixin):
         comp_names = "、".join(nm.get(c, "你" if c == "user" else c) for c in companions)
 
         if prev and prev in self.rooms:
-            if not self.occupants_in(prev) and (self.rooms[prev].get("doors") or {}).get(room_id, {}).get("locked"):
-                self._set_door_lock(prev, room_id, False)
-            if not self.occupants_in(prev) and self.rooms[prev].get("locked_inside"):
-                self.rooms[prev]["locked_inside"] = False
-                self.rooms[prev]["locked_by"] = ""
-                self.rooms[prev]["locked_reason"] = ""
+            self._unlock_empty_room(prev)
             leave_msg = (tr("{who} 带着 {comp} 推开门，离开了房间。", who=who, comp=comp_names)
                          if comp_names else tr("{who} 推开门，离开了房间。", who=who))
             self.append_log(prev, "sys", "系统", ["all"], "move", leave_msg,
@@ -3003,6 +3027,16 @@ class RoomStore(PackageMixin):
                         observers=[actor_id, *companions])
         self.save()
         return ""
+
+    def _unlock_empty_room(self, room_id: str):
+        """最后一个住户离开后，自动解开该房间由内部反锁的所有门，避免空房永久死锁。"""
+        room = self.rooms.get(room_id)
+        if not room or self.occupants_in(room_id):
+            return
+        for nid, door in list((room.get("doors") or {}).items()):
+            if isinstance(door, dict) and door.get("locked") and door.get("locked_from") in ("", room_id):
+                self._set_door_lock(room_id, nid, False)
+        self._sync_lock_summary(room)
 
     def join_room(self, actor_id: str, room_id: str, actor_name: str = "", force: bool = False) -> bool:
         return self.enter_room(actor_id, room_id, actor_name=actor_name, force=force) == ""
@@ -3017,10 +3051,7 @@ class RoomStore(PackageMixin):
             self.drop_attention(actor_id, ATTENTION_LEAVE)
         who = actor_name or actor_id
         if prev in self.rooms:
-            if not self.occupants_in(prev) and self.rooms[prev].get("locked_inside"):
-                self.rooms[prev]["locked_inside"] = False
-                self.rooms[prev]["locked_by"] = ""
-                self.rooms[prev]["locked_reason"] = ""
+            self._unlock_empty_room(prev)
             self.append_log(prev, "sys", "系统", ["all"], "move",
                             tr("{who} 离开了「{room}」。", who=who, room=self.rooms[prev]["name"]))
         self.save()

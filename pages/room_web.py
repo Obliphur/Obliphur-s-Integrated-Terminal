@@ -1146,7 +1146,11 @@ function openModal(title, bodyBuilder, footerButtons) {
   const ftr = document.getElementById("modalFtr");
   body.innerHTML = "";
   ftr.innerHTML = "";
-  bodyBuilder(body);
+  if (typeof bodyBuilder === "function") {
+    bodyBuilder(body);
+  } else if (bodyBuilder instanceof Node) {
+    body.appendChild(bodyBuilder);
+  }
   for (const b of footerButtons) {
     const btn = document.createElement("button");
     btn.className = "btn" + (b.accent ? " btn-accent" : "");
@@ -1284,7 +1288,7 @@ function openCabinetModal(activeLayer = "top") {
   };
 
   render();
-  openModal("三层储物柜", root, [{ label: "关闭", onClick: closeModal }]);
+  openModal("三层储物柜", (body) => body.appendChild(root), [{ label: "关闭", onClick: closeModal }]);
 }
 
 function openDeskItemsModal() {
@@ -1348,7 +1352,7 @@ function openDeskItemsModal() {
     }
   };
   render();
-  openModal("书桌上的物件", root, [{ label: "关闭", onClick: closeModal }]);
+  openModal("书桌上的物件", (body) => body.appendChild(root), [{ label: "关闭", onClick: closeModal }]);
 }
 
 function openWardrobeModal() {
@@ -2136,10 +2140,15 @@ async function openActorModal(actorId, actorName) {
       const rightPart = (activeHand === "right" && cVal) ? cVal : handPart.right;
       const lTxt = leftPart || "未选";
       const rTxt = rightPart || "未选";
-      summaryEl.innerHTML =
-        `<span>目光：<b>${gazeChecked ? "目光注视" : "未选"}</b></span>` +
-        `<span>左手：<b>${lTxt}</b></span>` +
-        `<span>右手：<b>${rTxt}</b></span>`;
+      summaryEl.textContent = "";
+      for (const [label, val] of [["目光：", gazeChecked ? "目光注视" : "未选"], ["左手：", lTxt], ["右手：", rTxt]]) {
+        const sp = document.createElement("span");
+        sp.append(document.createTextNode(label));
+        const b = document.createElement("b");
+        b.textContent = val;
+        sp.appendChild(b);
+        summaryEl.appendChild(sp);
+      }
       const selected = {
         gaze: gazeChecked,
         left: !!leftPart && !leftBound,

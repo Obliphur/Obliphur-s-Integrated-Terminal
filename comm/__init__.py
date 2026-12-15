@@ -2084,6 +2084,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             self._changed()
 
     def _room_clothing_event(self, action, actor_id, event_id, package):
+        if not event_id:
+            return
         from .comm_memory import apply_live_edit, parse_live_entries
         pid = pid_of(actor_id)
         if not pid:
@@ -2194,6 +2196,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             if love_norm(self._state_of(pid_of(persona)).get("love"))["rel"]:
                 self._queue_relationship_clothing(persona)
             for package in self.room_store.clothing_packages.values():
+                if not package.get("event_id"):
+                    continue
                 owner = package.get("event_owner", package.get("owner"))
                 if owner == persona:
                     action = "give" if package.get("event_sent") else "grant"
@@ -2308,7 +2312,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         if not cur or not hasattr(self, "room_store"):
             return {"ok": False, "error": "小屋未初始化"}
         from .comm_room import execute_room_tool
-        with self._lock:
+        with self._lock, self.room_store._lock:
             self._room_sync()
             res = execute_room_tool(self.room_store, cur, persona_title(cur), args,
                                     self._room_all_names(), msg_count_of=self.room_pair_msgs)
