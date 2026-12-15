@@ -78,5 +78,6 @@ test_*.py
 .tmp_*.py
 *.selftest.tmp
 
-# 剧本解码后的本地明文不提交
+# 剧本解码后的本地明文与本地人物设定不提交
 personas/scenarios/色色/Decoded_*.txt
+personas/scenarios/youth_profile.txt
