@@ -262,7 +262,8 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                 }
             } else if (midi != null) {
                 key(current.getString("id"), index) {
-                    val piece = row.optJSONObject("drill") ?: CoursePerformance.exercises(practice.unit)[index]
+                    val exList = CoursePerformance.exercises(practice.unit)
+                    val piece = row.optJSONObject("drill") ?: exList.getOrNull(index) ?: exList.first()
                     MidiExercise(midi, piece, busy, error, row.has("grade"), practice.formal, { leave() }) { mark ->
                         runTask { practice.answer(current, "", mark) }
                     }

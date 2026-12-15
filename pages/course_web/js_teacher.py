@@ -9,9 +9,15 @@ function _courseLabelById(cid) {
   return hit ? hit.name : cid;
 }
 
+let _lastTeacherCourse = '';
 function renderTeacherView(area, scopedCourse) {
   const ctx = (state && state.ai_context) || {};
   const activeCourse = scopedCourse || (state && state.active_course) || 'music';
+  if (_lastTeacherCourse && _lastTeacherCourse !== activeCourse) {
+    teacherSearchHits = null;
+    teacherSearchQuery = '';
+  }
+  _lastTeacherCourse = activeCourse;
   const allEx = ctx.exchanges || [];
   const shown = allEx.filter(e => !activeCourse || e.course === activeCourse);
   const mems = ctx.live_memories || [];
@@ -128,6 +134,9 @@ function renderTeacherView(area, scopedCourse) {
     else { teacherError = (r && r.error) || '保存失败'; renderMain(); }
   };
   $('btnManualCompress').onclick = async () => {
+    const btn = $('btnManualCompress');
+    if (btn && btn.disabled) return;
+    if (btn) { btn.disabled = true; btn.textContent = '压缩中…'; }
     teacherError = ''; teacherStatus = '';
     const r = await postAction({ type: 'ai_compress_context', course: activeCourse });
     if (r && r.ok) {
@@ -207,8 +216,11 @@ function renderTeacherView(area, scopedCourse) {
     const r = await postAction({ type: 'ai_teacher_ask', course: activeCourse, prompt, unit_info: attached });
     if (!r || !r.ok) {
       teacherBusy = false;
+      teacherAttachedContext = attached;
       teacherError = (r && r.error) || '提问失败';
       renderMain();
+      const inp = $('teacherPromptInput');
+      if (inp && !inp.value) inp.value = prompt;
       return;
     }
     const jid = r.job_id;

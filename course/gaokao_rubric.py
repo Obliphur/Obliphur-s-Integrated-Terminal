@@ -431,12 +431,13 @@ def _escape_string_controls(raw: str) -> str:
 
 
 def norm_objective_answer(text: str) -> str:
-    """规范化客观题答案（忽略大小写、全角标点、末尾句点与多余空白）。"""
+    """规范化客观题答案（忽略大小写、全角标点、末尾句点与多余空白；多选题字母自动排序去重）。"""
     s = str(text or "").strip()
     s = s.replace("，", ",").replace("；", ";").replace("。", ".").replace("、", ",")
     s = re.sub(r"\s+", "", s)
-    if re.match(r"^[A-Ga-g]+[\.\)]?$", s):
-        s = s.rstrip(".)")
+    if re.match(r"^[A-Ga-g]+(?:[,;][A-Ga-g]+)*[\.\)]?$", s):
+        letters = sorted(set(re.findall(r"[A-Ga-g]", s.lower())))
+        return "".join(letters)
     return s.rstrip(".").lower()
 
 

@@ -141,6 +141,9 @@ function renderExternalView(area) {
   }
 
   $('btnAddExtProb').onclick = async () => {
+    const addBtn = $('btnAddExtProb');
+    if (addBtn && addBtn.disabled) return;
+    if (addBtn) addBtn.disabled = true;
     extErr = '';
     const title = ($('extTitleInput').value || '').trim();
     const content = ($('extContentInput').value || '').trim();
@@ -176,14 +179,20 @@ function renderExternalView(area) {
     $('btnSendExtAsk').onclick = async () => {
       const prompt = ($('extAskInput').value || '').trim();
       if (!prompt || extBusy) return;
+      const pid = activeExtProblem.id;
       extBusy = true; extErr = ''; renderMain();
-      const r = await postAction({ type: 'ext_ask_problem', id: activeExtProblem.id, prompt });
-      if (!r || !r.ok) { extBusy = false; extErr = (r && r.error) || '提问失败'; renderMain(); return; }
+      const r = await postAction({ type: 'ext_ask_problem', id: pid, prompt });
+      if (!r || !r.ok) {
+        extBusy = false; extErr = (r && r.error) || '提问失败'; renderMain();
+        const inp = $('extAskInput');
+        if (inp && !inp.value) inp.value = prompt;
+        return;
+      }
       const jid = r.job_id;
       const finish = async (res) => {
         extBusy = false;
         if (res && res.status === 'error') extErr = res.error || '模型调用失败';
-        else if (res && res.problem) activeExtProblem = res.problem;
+        else if (res && res.problem && activeExtProblem && activeExtProblem.id === pid) activeExtProblem = res.problem;
         await fetchState();
       };
       teacherJobCallbacks.set(jid, finish);

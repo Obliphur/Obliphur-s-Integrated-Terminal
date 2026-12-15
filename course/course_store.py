@@ -1382,7 +1382,14 @@ class CourseStore:
             stage_meta = stages[stage]
             chapters = []
             for track_name, track_state in (course.get("tracks") or {}).items():
-                unlocked = track_state.get("unlocked_units") or [f"{stage}.1"]
+                unlocked = list(track_state.get("unlocked_units") or [f"{stage}.1"])
+                def _u_key(u: str) -> tuple[int, int]:
+                    ps = str(u).split(".", 1)
+                    try:
+                        return (int(ps[0]), int(ps[1]) if len(ps) > 1 and ps[1].isdigit() else 99)
+                    except ValueError:
+                        return (0, 0)
+                unlocked.sort(key=_u_key)
                 unit_id = str(unlocked[-1])
                 unit = get_meta(unit_id)
                 outline = str(unit.get("summary") or unit.get("focus") or unit.get("goal") or unit.get("subtitle") or "").strip()
@@ -1747,21 +1754,33 @@ class CourseStore:
                     sel = str(val.get("selected_module") or "").strip()
                     if sel:
                         if gid == "oep":
-                            gobj.setdefault("selected_modules", {})["oep"] = sel
+                            smods = gobj.setdefault("selected_modules", {})
+                            if smods.get("oep") != sel:
+                                smods["oep"] = sel
+                                changed = True
                         elif gid in ("physics", "chinese"):
-                            gobj["selected_module"] = sel
+                            if gobj.get("selected_module") != sel:
+                                gobj["selected_module"] = sel
+                                changed = True
                         else:
-                            gobj["active_module_id"] = sel
-                        changed = True
+                            if gobj.get("active_module_id") != sel:
+                                gobj["active_module_id"] = sel
+                                changed = True
                     if "basic_mode" in val:
-                        gobj["basic_mode"] = bool(val["basic_mode"])
-                        changed = True
+                        bm = bool(val["basic_mode"])
+                        if gobj.get("basic_mode") != bm:
+                            gobj["basic_mode"] = bm
+                            changed = True
                     if "difficulty_target" in val:
-                        gobj["difficulty_target"] = max(0, min(100, int(val["difficulty_target"])))
-                        changed = True
+                        dt = max(0, min(100, int(val["difficulty_target"])))
+                        if gobj.get("difficulty_target") != dt:
+                            gobj["difficulty_target"] = dt
+                            changed = True
                     if "novelty_target" in val:
-                        gobj["novelty_target"] = max(0, min(100, int(val["novelty_target"])))
-                        changed = True
+                        nt = max(0, min(100, int(val["novelty_target"])))
+                        if gobj.get("novelty_target") != nt:
+                            gobj["novelty_target"] = nt
+                            changed = True
                     if isinstance(val.get("memorized_ids"), list):
                         cur_m = set(str(x) for x in (gobj.get("memorized_ids") or []) if str(x).strip())
                         rem_m = set(str(x) for x in val["memorized_ids"] if str(x).strip())

@@ -83,10 +83,16 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val topics = curriculum?.topics.orEmpty()
     val selectedTopic = topics.firstOrNull { it.id == activeTopicId }
     var today by remember { mutableStateOf(LocalDate.now().toString()) }
-    LaunchedEffect(Unit) {
+    var lastMtime by remember(store) { mutableStateOf(store.stateLastModified()) }
+    LaunchedEffect(store) {
         while (true) {
-            delay(15000)
+            delay(5000)
             today = LocalDate.now().toString()
+            val mt = store.stateLastModified()
+            if (mt != lastMtime) {
+                lastMtime = mt
+                refresh++
+            }
         }
     }
     val drafts = rememberSaveableStateHolder()
@@ -535,7 +541,10 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
     }
     var mode by remember { mutableStateOf("notes") }
     var turnLimit by remember(course.id) { mutableIntStateOf(10) }
-    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录"), "scores" to tr("考核成绩"), "errors" to tr("错题本")), mode) { mode = it }
+    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录"), "scores" to tr("考核成绩"), "errors" to tr("错题本")), mode) {
+        mode = it
+        turnLimit = 10
+    }
     if (mode == "errors") {
         var reviewed by rememberSaveable { mutableStateOf(false) }
         var items by remember(course.id) { mutableStateOf(store.mistakes(course.id)) }
@@ -543,6 +552,7 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
         val rows = items.asReversed().filter { it.optBoolean("reviewed") == reviewed }
         Segmented(listOf("pending" to tr("待复习"), "done" to tr("已掌握")), if (reviewed) "done" else "pending") {
             reviewed = it == "done"
+            turnLimit = 10
         }
         if (error) Dim(tr("学习记录保存失败"), color = palette.danger)
         if (rows.isEmpty()) Dim(tr("暂无错题"))
@@ -862,7 +872,7 @@ private fun Classroom(
                 if (activeLesson.note.isNotBlank()) {
                     Dim(tr("已存板书：") + activeLesson.note, Modifier.padding(top = 6.dp), size = 12)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp)) {
                     AccentButton(tr(if (activeLesson.status == "done") "复习本节" else "开始上课"), !busy) {
                         store.startGaokaoLesson(course.id, topic.id, activeLesson.id)
                         refresh()

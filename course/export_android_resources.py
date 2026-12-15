@@ -189,7 +189,18 @@ def verify_android_resources(repo_root: str | Path | None = None) -> list[str]:
         if exp_m != act_m:
             errors.append(f"course_catalog.json 高考学科 {cid} 模块列表漂移: desktop={len(exp_m)} android={len(act_m)}")
 
-    # 核对乐理、演奏、语言三份静态题库是否覆盖全部 20 单元
+    # 核对乐理、演奏、语言三份静态题库是否覆盖全部 20 单元，以及 course_outlines.json 存在且有效
+    outlines_path = res_dir / "course_outlines.json"
+    if not outlines_path.is_file():
+        errors.append("缺少 Android course_outlines.json")
+    else:
+        try:
+            odata = json.loads(outlines_path.read_text(encoding="utf-8"))
+            if not isinstance(odata, dict) or not odata:
+                errors.append("course_outlines.json 内容为空或格式非法")
+        except Exception as exc:
+            errors.append(f"course_outlines.json 解析失败: {exc}")
+
     expected_music_ids = {u["id"] for u in ALL_UNITS}
     for fname in ("course_theory.json", "course_performance.json"):
         p = res_dir / fname

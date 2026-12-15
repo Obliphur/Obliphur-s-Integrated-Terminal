@@ -263,7 +263,13 @@ function currentPerfEx() {
   return (workspace && workspace.exercises && workspace.exercises[workspace.exIdx]) || null;
 }
 
+let _perfDemoTimers = [];
+function stopPerfDemo() {
+  _perfDemoTimers.forEach(t => clearTimeout(t));
+  _perfDemoTimers = [];
+}
 function stopPerfTimers() {
+  stopPerfDemo();
   if (!workspace) return;
   if (workspace.prepTimer) { clearInterval(workspace.prepTimer); workspace.prepTimer = null; }
   if (workspace.metroTimer) { clearInterval(workspace.metroTimer); workspace.metroTimer = null; }
@@ -399,8 +405,15 @@ function renderPerfWorkspace(area) {
     scrollStaffToBeat(0, true);
   };
   $('btnDemoPlay').onclick = () => {
+    stopPerfDemo();
     const beatSec = 60 / curBpm;
-    ex.notes.forEach(n => playTone(n.midi, n.dur * beatSec * 0.9, n.beat * beatSec));
+    ex.notes.forEach(n => {
+      const delayMs = Math.max(0, Math.round(n.beat * beatSec * 1000));
+      const t = setTimeout(() => {
+        playTone(n.midi, n.dur * beatSec * 0.9, 0);
+      }, delayMs);
+      _perfDemoTimers.push(t);
+    });
   };
   if ($('recDelaySelect')) $('recDelaySelect').onchange = (e) => {
     w.recDelayMode = e.target.value;

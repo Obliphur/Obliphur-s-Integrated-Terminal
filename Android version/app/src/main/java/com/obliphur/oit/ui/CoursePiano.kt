@@ -13,6 +13,7 @@ import kotlin.math.sin
 internal class CoursePiano {
     private val voices = mutableMapOf<Int, Int>()
     @Synchronized fun key(pitch: Int, down: Boolean) {
+        if (pitch !in 0..127) return
         if (down) voices[pitch] = 0 else voices.remove(pitch)
     }
     @Synchronized fun silence() = voices.clear()

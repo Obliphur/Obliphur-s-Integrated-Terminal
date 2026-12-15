@@ -50,6 +50,23 @@ _CONTRACTIONS = {
     "i'll": ["i", "will"],
     "we've": ["we", "have"],
     "you've": ["you", "have"],
+    "they've": ["they", "have"],
+    "he's": ["he", "is"],
+    "she's": ["she", "is"],
+    "let's": ["let", "us"],
+    "what's": ["what", "is"],
+    "who's": ["who", "is"],
+    "where's": ["where", "is"],
+    "he'll": ["he", "will"],
+    "she'll": ["she", "will"],
+    "we'll": ["we", "will"],
+    "you'll": ["you", "will"],
+    "they'll": ["they", "will"],
+    "he'd": ["he", "would"],
+    "she'd": ["she", "would"],
+    "they'd": ["they", "would"],
+    "we'd": ["we", "would"],
+    "you'd": ["you", "would"],
 }
 
 @dataclass(frozen=True)
@@ -746,7 +763,7 @@ def grade_english_writing_local(
     prec_score = round(max(4.0, min(25.0, prec_score)), 1)
 
     # 4. 逻辑衔接与完成度 (0-25)
-    coh_hits = sum(1 for m in _COHESION_MARKERS if m in lower)
+    coh_hits = sum(1 for m in _COHESION_MARKERS if re.search(rf"\b{re.escape(m)}\b", lower))
     kw_hits = sum(1 for k in keywords if k in lower)
     len_bonus = min(3.0, (word_count / max(1, min_words)) * 2.2)
     coh_score = 15.0 + min(4.5, coh_hits * 1.6) + min(3.0, kw_hits * 0.9) + len_bonus

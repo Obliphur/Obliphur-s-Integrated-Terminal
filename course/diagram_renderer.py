@@ -316,6 +316,8 @@ def _render_flow_scheme(spec: dict[str, Any]) -> str:
                 parts.append(f'<path d="M {sx1:.1f} {sy1:.1f} L {sx1:.1f} {mid_y:.1f} L {tx2:.1f} {mid_y:.1f} L {tx2:.1f} {ty2:.1f}" fill="none" stroke="#243d33" stroke-width="1.4" marker-end="url(#flArr)"/>')
                 if top_lbl:
                     parts.append(f'<text x="{w / 2:.1f}" y="{mid_y - 5:.1f}" text-anchor="middle" font-size="10" fill="#526459">{top_lbl}</text>')
+                if bot_lbl:
+                    parts.append(f'<text x="{w / 2:.1f}" y="{mid_y + 13:.1f}" text-anchor="middle" font-size="10" fill="#526459">{bot_lbl}</text>')
     parts.append("</svg>")
     return "".join(parts)
 
@@ -611,5 +613,11 @@ def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
         except Exception:
             rendered = ""
         if rendered:
+            # 为内部 marker id 附加唯一短后缀，防止主视图与沉浸视图同时挂载同一 SVG 时 ID 冲突
+            uid = f"{abs(hash(rendered)) & 0xFFFFF:05x}"
+            for mid_name in ("xyArr", "flArr", "scArr"):
+                if f'id="{mid_name}"' in rendered:
+                    uniq = f"{mid_name}_{uid}"
+                    rendered = rendered.replace(f'id="{mid_name}"', f'id="{uniq}"').replace(f'url(#{mid_name})', f'url(#{uniq})')
             return rendered
     return sanitize_svg(diagram_svg)

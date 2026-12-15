@@ -45,7 +45,7 @@ internal fun MidiExercise(input: MusicMidiInput, piece: JSONObject, busy: Boolea
         AccentButton(tr("进入练琴"), !busy, Modifier.fillMaxWidth()) { open = true }
         return
     }
-    Dialog(onDismissRequest = { if (!busy) open = false },
+    Dialog(onDismissRequest = { if (!busy && !input.recording) open = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         DisposableEffect(window) {
@@ -269,9 +269,12 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
     }
     val playKey = remember(virtual, demo, countdown, connected) {
         { pitch: Int, down: Boolean ->
-            if (virtual && !demo && countdown == 0 && connected) {
-                input.key(pitch, down)
-                piano.key(pitch, down)
+            if (!down) {
+                input.key(pitch, false)
+                piano.key(pitch, false)
+            } else if (virtual && !demo && countdown == 0 && connected) {
+                input.key(pitch, true)
+                piano.key(pitch, true)
             }
         }
     }
@@ -280,11 +283,11 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
         TheoryRoom(theory, input, piano, held, playKey, virtual, connected, formal, message, foreground,
             { options = true }, leave, onMark)
     } else if (score != null) Column(Modifier.fillMaxSize().background(o.bg).padding(horizontal = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ if (locked) cancel() else leave() }, enabled = !busy) {
                 Text(tr(if (locked) "取消" else "返回"))
             }
-            Text(piece.getString("title"), Modifier.weight(1f), color = o.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(piece.getString("title"), Modifier.widthIn(max = 180.dp), color = o.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("$bpm BPM", color = o.accent, fontSize = 13.sp)
             TextButton({ options = true }, enabled = !locked) {
                 Text(if (virtual) tr("触屏键盘") else if (connected) "MIDI ✓" else "MIDI …")

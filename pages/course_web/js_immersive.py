@@ -774,10 +774,13 @@ function renderImmersiveOverlay() {
     const btnSaveNote = document.getElementById('btnImSaveNote');
     if (btnSaveNote) {
       btnSaveNote.onclick = async () => {
+        if (btnSaveNote.disabled) return;
+        btnSaveNote.disabled = true;
         const text = (noteInp ? noteInp.value : m.noteDraft) || '';
         const r = await postAction({
           type: 'lesson_save_note', subject: m.subject, module_id: m.moduleId, lesson_id: m.lessonId, note: text,
         });
+        if (immersiveMode !== m) return;
         if (r && r.ok) {
           if (r[m.subject]) state[m.subject] = r[m.subject];
           m.noteDraft = text;
@@ -792,11 +795,14 @@ function renderImmersiveOverlay() {
     const btnToggleDone = document.getElementById('btnImLessonToggleDone');
     if (btnToggleDone) {
       btnToggleDone.onclick = async () => {
+        if (btnToggleDone.disabled) return;
+        btnToggleDone.disabled = true;
         const actionType = m.lessonPassed ? 'lesson_reset' : 'lesson_complete';
         const r = await postAction({
           type: actionType, subject: m.subject, module_id: m.moduleId, lesson_id: m.lessonId,
           passed_by: 'manual', note: (noteInp ? noteInp.value : m.noteDraft) || '',
         });
+        if (immersiveMode !== m) return;
         if (r && r.ok) {
           if (r[m.subject]) state[m.subject] = r[m.subject];
           m.lessonPassed = !m.lessonPassed;
@@ -806,21 +812,31 @@ function renderImmersiveOverlay() {
             if (curRow) curRow.status = m.lessonPassed ? 'done' : 'todo';
           }
           renderImmersiveOverlay();
+        } else {
+          m.error = (r && r.error) || '更新课时状态失败';
+          renderImmersiveOverlay();
         }
       };
     }
     const btnWrong = document.getElementById('btnImLessonWrong');
     if (btnWrong) {
+      if (m.wrongLogged) btnWrong.disabled = true;
       btnWrong.onclick = async () => {
+        if (m.wrongLogged || btnWrong.disabled) return;
+        btnWrong.disabled = true;
         const lastAi = [...(m.messages || [])].reverse().find(x => x.role === 'ai');
         const detail = lastAi ? String(lastAi.text || '').slice(0, 400) : '';
         const r = await postAction({
           type: 'lesson_record_wrong', subject: m.subject, module_id: m.moduleId, lesson_id: m.lessonId,
           title: (m.lesson && m.lesson.title) || m.lessonId, detail,
         });
+        if (immersiveMode !== m) return;
         if (r && r.ok) {
           if (r[m.subject]) state[m.subject] = r[m.subject];
           m.wrongLogged = true;
+          renderImmersiveOverlay();
+        } else {
+          m.error = (r && r.error) || '记入错题本失败';
           renderImmersiveOverlay();
         }
       };

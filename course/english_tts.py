@@ -203,12 +203,17 @@ def _offline_wav(text: str, rate: float) -> bytes:
 def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) -> bytes:
     """优先系统人声。系统语音暂不可用时单独缓存备用音色，稍后自动重试。"""
     global _SAPI_RETRY_AT
-    clean = " ".join(str(text or "").split())[:_MAX_TTS_CHARS]
+    clean = " ".join(str(text or "").replace("\x00", "").split())[:_MAX_TTS_CHARS]
     if not clean:
         raise ValueError("empty text")
     if sys.platform != "win32":
         raise RuntimeError("Windows speech is unavailable on this platform")
-    rate = float(rate or 1.0)
+    try:
+        rate = float(rate if rate is not None else 1.0)
+    except (TypeError, ValueError):
+        rate = 1.0
+    if not (0.25 <= rate <= 4.0):
+        rate = 1.0
     path = _cache_path(clean, lang or "en-US", rate)
     with _TTS_LOCK:
         if _has_audio(path):

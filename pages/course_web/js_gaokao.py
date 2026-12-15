@@ -47,6 +47,59 @@ function bindPracticeDrafts(ex, ...fields) {
   });
 }
 
+function _gaokaoWrongBookHtml(subjKey, sub) {
+  const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book : [];
+  if (!wb.length) return '';
+  const today = new Date().toISOString().slice(0, 10);
+  const dueCnt = wb.filter(w => String((w && w.next_review_day) || '') <= today).length;
+  return '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">错题本复习（' + wb.length + ' 题' + (dueCnt ? ' · ' + dueCnt + ' 题已到期' : '') + '）</div>' +
+    '<div class="dim">按间隔重复提醒复习；彻底弄懂后点击「已掌握」移出错题本。</div></div>' +
+  '</div><div style="display:flex;flex-direction:column;gap:8px">' +
+    wb.slice().reverse().map((w, idx) => {
+      const eid = String((w && w.exercise_id) || '');
+      const due = String((w && w.next_review_day) || '') <= today;
+      const stem = String((w && w.stem) || '');
+      const shortStem = stem.length > 90 ? (stem.slice(0, 90) + '…') : stem;
+      return '<div style="padding:8px 10px;background:var(--bg-sub);border:1px solid ' + (due ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px">' +
+        '<div class="row" style="margin-bottom:4px">' +
+          '<span class="pill">' + esc((w && w.module_id) || '') + '</span>' +
+          (due ? '<span class="pill pill-accent">已到期复习</span>' : '<span class="dim">下次复习 ' + esc((w && w.next_review_day) || '') + '</span>') +
+          '<span class="dim">错 ' + Number((w && w.wrong_count) || 1) + ' 次</span>' +
+          '<div class="spacer"></div>' +
+          '<button class="btn" data-wb-ask="' + idx + '">带题问教师</button>' +
+          '<button class="btn btn-primary" data-wb-resolve="' + esc(eid) + '">已掌握</button>' +
+        '</div>' +
+        '<details class="lit-details" style="margin:0"><summary>' + esc(shortStem || '查看原题') + '</summary>' +
+          '<div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(stem) + '</div>' +
+          (w && w.expected_answer ? '<div class="dim" style="margin-top:4px"><strong>参考答案：</strong>' + esc(w.expected_answer) + '</div>' : '') +
+          (w && w.solution ? '<div style="margin-top:6px;line-height:1.7"><strong>参考解析：</strong>\n' + renderSimpleMd(w.solution) + '</div>' : '') +
+        '</details></div>';
+    }).join('') +
+  '</div></div>';
+}
+function _bindGaokaoWrongBook(area, subjKey, sub) {
+  const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book.slice().reverse() : [];
+  area.querySelectorAll('[data-wb-resolve]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const eid = btn.getAttribute('data-wb-resolve') || '';
+      if (!eid) return;
+      btn.disabled = true;
+      const r = await postAction({ type: 'practice_resolve_wrong', subject: subjKey, exercise_id: eid });
+      if (r && r[subjKey]) state[subjKey] = r[subjKey];
+      renderMain();
+    });
+  });
+  area.querySelectorAll('[data-wb-ask]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.getAttribute('data-wb-ask'), 10);
+      const w = wb[idx];
+      if (!w) return;
+      askTeacherWithContext(subjKey, '请帮我复盘错题本中的这道题（模块 ' + (w.module_id || '') + '），找出我容易踩的坑：\n' + (w.stem || ''));
+    });
+  });
+}
+
 function renderScienceModuleView(area, subjectKey) {
   const sub = (state && state[subjectKey]) || {};
   const modules = sub.modules || [];
@@ -64,6 +117,7 @@ function renderScienceModuleView(area, subjectKey) {
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+        _basicModeCtrlHtml(subjectKey, sub) +
         promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' +
       '</div>' +
     '</div>' +
@@ -80,7 +134,10 @@ function renderScienceModuleView(area, subjectKey) {
     genBtnId: 'btnOepGenIdxAI',
     subtitle: '沿用新高考数学模块大纲，按「前置概念 → 核心方法与思维触发点 → 易错边界」连续推进。',
   });
+  html += _gaokaoWrongBookHtml(subjectKey, sub);
   area.innerHTML = html;
+  _bindBasicModeToggles(area);
+  _bindGaokaoWrongBook(area, subjectKey, sub);
 
   const openPractice = (autoGen) => openImmersivePractice(subjectKey, sel, curMod, autoGen);
 
@@ -122,18 +179,18 @@ function _basicModeCtrlHtml(subjKey, obj, modId) {
     '<input type="checkbox" data-basic-mode-subj="' + esc(subjKey) + '" ' + (on ? 'checked' : '') + ' />' +
     '<span>基础模式</span></label>' +
     '<span class="pill" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">' +
-      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">难度' +
-        '<input type="range" min="0" max="' + maxD + '" step="1" value="' + d + '" style="width:72px" ' +
+      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:' + (on ? 'not-allowed' : 'pointer') + '">难度' +
+        '<input type="range" min="0" max="' + maxD + '" step="1" value="' + d + '" style="width:72px" ' + (on ? 'disabled ' : '') +
           'data-target-axis="difficulty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
         '<span data-target-val="difficulty" style="min-width:22px;text-align:right">' + d + '</span>' +
       '</label>' +
       '<span style="opacity:.45">·</span>' +
-      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">创新度' +
-        '<input type="range" min="0" max="' + maxN + '" step="1" value="' + n + '" style="width:72px" ' +
+      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:' + (on ? 'not-allowed' : 'pointer') + '">创新度' +
+        '<input type="range" min="0" max="' + maxN + '" step="1" value="' + n + '" style="width:72px" ' + (on ? 'disabled ' : '') +
           'data-target-axis="novelty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
         '<span data-target-val="novelty" style="min-width:22px;text-align:right">' + n + '</span>' +
       '</label>' +
-      (on ? '<span style="font-size:11px;opacity:.75">（基础上限）</span>' : '') +
+      (on ? '<span style="font-size:11px;opacity:.75">（基础上限已锁）</span>' : '') +
     '</span>';
 }
 function _bindBasicModeToggles(rootEl) {
@@ -144,11 +201,14 @@ function _bindBasicModeToggles(rootEl) {
   root.querySelectorAll('[data-basic-mode-subj]').forEach(chk => {
     chk.addEventListener('change', async () => {
       const subj = chk.getAttribute('data-basic-mode-subj');
+      const prev = !chk.checked;
       const r = await postAction({ type: 'set_basic_mode', subject: subj, enabled: !!chk.checked });
       if (r && r.ok) {
         if (r[subj]) state[subj] = r[subj];
         if (immersiveMode) renderImmersiveOverlay();
         else renderMain();
+      } else {
+        chk.checked = prev;
       }
     });
   });
@@ -234,12 +294,14 @@ function renderGaokaoEnglishModuleView(area) {
       html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析 / 高分范文</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
     }
   } else {
-    html += '<div class="dim" style="padding:10px 0">本题型还没有题目，点击右上角「生成真题标准题」开始练习。</div>';
+    html += '<div class="dim" style="padding:10px 0">本题型还没有题目，点击右上角「生成自适应题目」开始练习。</div>';
   }
   html += '</div>';
+  html += _gaokaoWrongBookHtml('gaokao_english', gke);
 
   area.innerHTML = html;
   bindPracticeDrafts(ex, 'gkeAnswerInput');
+  _bindGaokaoWrongBook(area, 'gaokao_english', gke);
 
   area.querySelectorAll('[data-gke-mod]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -359,12 +421,14 @@ function renderBiologyModuleView(area) {
       html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析与采分关键词</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
     }
   } else {
-    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成标准大题」开始练题。</div>';
+    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成自适应大题」开始练题。</div>';
   }
   html += '</div>';
+  html += _gaokaoWrongBookHtml('biology', bio);
 
   area.innerHTML = html;
   bindPracticeDrafts(ex, 'bioAnswerInput');
+  _bindGaokaoWrongBook(area, 'biology', bio);
 
   area.querySelectorAll('[data-bio-mod]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -484,12 +548,14 @@ function renderChemistryModuleView(area) {
       html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析与采分点</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
     }
   } else {
-    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成标准大题」开始练题。</div>';
+    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成自适应大题」开始练题。</div>';
   }
   html += '</div>';
+  html += _gaokaoWrongBookHtml('chemistry', chem);
 
   area.innerHTML = html;
   bindPracticeDrafts(ex, 'chemAnswerInput');
+  _bindGaokaoWrongBook(area, 'chemistry', chem);
 
   area.querySelectorAll('[data-chem-mod]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -617,8 +683,10 @@ function renderPhysicsModuleView(area) {
     }
   }
   html += '</div>';
+  html += _gaokaoWrongBookHtml('physics', phy);
   area.innerHTML = html;
   bindPracticeDrafts(ex, 'physAnsInput', 'physProcInput');
+  _bindGaokaoWrongBook(area, 'physics', phy);
 
   document.querySelectorAll('[data-phys-mod]').forEach(btn => {
     btn.onclick = async () => {
@@ -876,8 +944,10 @@ function renderChineseModuleView(area) {
     }
   }
   html += '</div>';
+  html += _gaokaoWrongBookHtml('chinese', chn);
   area.innerHTML = html;
   bindPracticeDrafts(ex, 'chnAnsInput', 'chnProcInput');
+  _bindGaokaoWrongBook(area, 'chinese', chn);
 
   if ($('btnChnEnterPractice')) $('btnChnEnterPractice').onclick = () => openImmersivePractice('chinese', sel, curMod, true);
   $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };

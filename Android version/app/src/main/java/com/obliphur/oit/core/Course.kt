@@ -620,6 +620,46 @@ class CourseProgressStore(private val dataDir: File) {
         return Store.write(desktopStateFile, root)
     }
 
+    fun stateLastModified(): Long = if (desktopStateFile.exists()) desktopStateFile.lastModified() else 0L
+
+    @Synchronized
+    fun gaokaoTargets(courseId: String, moduleId: String): Triple<Boolean, Int, Int> {
+        val root = Store.readObj(desktopStateFile)
+        val gobj = root?.optJSONObject("courses")?.optJSONObject(courseId) ?: return Triple(false, 25, 20)
+        val basic = gobj.optBoolean("basic_mode", false)
+        val mt = gobj.optJSONObject("module_targets")?.optJSONObject(moduleId)
+        val diff = (mt?.optInt("difficulty_target", gobj.optInt("difficulty_target", 25))
+            ?: gobj.optInt("difficulty_target", 25)).coerceIn(0, 100)
+        val nov = (mt?.optInt("novelty_target", gobj.optInt("novelty_target", 20))
+            ?: gobj.optInt("novelty_target", 20)).coerceIn(0, 100)
+        return Triple(basic, diff, nov)
+    }
+
+    @Synchronized
+    fun setGaokaoBasicMode(courseId: String, enabled: Boolean): Boolean {
+        if (!isGaokao(courseId)) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        gobj.put("basic_mode", enabled)
+        return Store.write(desktopStateFile, root)
+    }
+
+    @Synchronized
+    fun setGaokaoModuleTargets(courseId: String, moduleId: String, difficulty: Int, novelty: Int): Boolean {
+        if (!isGaokao(courseId)) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        val d = difficulty.coerceIn(0, 100)
+        val n = novelty.coerceIn(0, 100)
+        gobj.put("difficulty_target", d)
+        gobj.put("novelty_target", n)
+        if (moduleId.isNotBlank()) {
+            val mts = gobj.optJSONObject("module_targets") ?: JSONObject().also { gobj.put("module_targets", it) }
+            mts.put(moduleId, JSONObject().put("difficulty_target", d).put("novelty_target", n))
+        }
+        return Store.write(desktopStateFile, root)
+    }
+
     /** 导出与桌面端 CourseStore.sync_doc() 同构的跨设备同步文档。 */
     @Synchronized
     fun syncDoc(): Map<String, Any?> {

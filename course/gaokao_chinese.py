@@ -454,7 +454,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
         feedback = ""
         need_eval = bool(
             evaluator_profile
-            and (process.strip() or ex.get("question_type") == "open_ended" or (not is_ok and len(ans_clean) > 4))
+            and (process.strip() or ex.get("question_type") == "open_ended" or not is_ok)
         )
         if need_eval:
             try:
