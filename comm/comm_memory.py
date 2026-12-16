@@ -4,8 +4,10 @@
 无状态纯函数模块，不依赖 UI、网络或 Comm 实例，供桌面端功能共用。
 """
 
+from collections import Counter
 from datetime import date, datetime
 import json
+import math
 import os
 import re
 
@@ -406,6 +408,115 @@ def _row_day(row: dict) -> str:
     return ""
 
 
+_EN_STOP = frozenset({
+    "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "in", "on", "at", "for",
+    "and", "or", "my", "me", "you", "your", "it", "that", "this", "with", "as", "by", "from",
+})
+_ZH_STOP_CHAR = frozenset("的了呢吗啊吧呀哦嘛哈我你他她它这那在是有就不也都还把被让给和与跟对从到说")
+_EN_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_ZH_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+# 高频陪伴/情绪/学习/作息/关系同义词簇（纯本地零额度语义召回）
+_SYNONYM_CLUSTERS: tuple[tuple[str, ...], ...] = (
+    ("难过", "伤心", "低落", "沮丧", "崩溃", "心态崩", "委屈", "哭", "流泪", "郁闷", "绝望", "心碎", "sad", "cry"),
+    ("开心", "高兴", "快乐", "兴奋", "愉悦", "好心情", "喜悦", "满足", "happy", "excited"),
+    ("焦虑", "紧张", "不安", "压力", "内耗", "烦躁", "恐慌", "崩溃", "头大", "anxiety", "stress"),
+    ("熬夜", "失眠", "睡不着", "晚睡", "通宵", "没睡好", "困", "犯困", "早睡", "睡觉", "insomnia", "sleep"),
+    ("吵架", "生气", "冒犯", "道歉", "对不起", "原谅", "和好", "冷战", "误会", "赔罪"),
+    ("练琴", "弹琴", "钢琴", "乐谱", "曲子", "演奏", "肖邦", "练习", "midi", "piano", "music"),
+    ("读书", "看书", "共读", "小说", "章节", "批注", "书单", "文学", "reading", "book"),
+    ("告白", "表白", "喜欢", "恋爱", "在一起", "亲密", "约会", "恋人", "心动", "love", "confess"),
+    ("学习", "复习", "考试", "成绩", "作业", "写题", "专注", "刷题", "期末", "模考", "study", "exam"),
+    ("生病", "感冒", "发烧", "头疼", "头痛", "不舒服", "医院", "吃药", "咳嗽", "sick", "fever"),
+    ("吃饭", "晚饭", "午饭", "早饭", "早餐", "午餐", "晚餐", "饿了", "美食", "外卖", "做饭"),
+    ("孤独", "寂寞", "孤单", "陪我", "陪伴", "想你", "想念", "lonely", "miss"),
+    ("拖延", "自律", "说教", "习惯", "计划", "摆烂", "坚持", "目标", "打卡", "合约"),
+    ("运动", "跑步", "健身", "散步", "锻炼", "体育", "workout", "run"),
+    ("天气", "下雨", "下雪", "晴天", "降温", "冷", "热", "台风", "雨天"),
+    ("旅行", "旅游", "出游", "出门", "外出", "逛街", "风景", "拍照"),
+    ("朋友", "同学", "室友", "舍友", "老师", "家人", "父母", "爸妈"),
+    ("音乐", "听歌", "歌单", "旋律", "耳机", "原声", "钢琴曲", "作曲"),
+    ("天文", "星空", "星星", "流星", "月亮", "望远镜", "星座", "夜空"),
+    ("画画", "绘画", "设计", "配色", "排版", "数位板", "插画", "美术"),
+    ("编程", "写代码", "代码", "bug", "调试", "开发", "程序", "python", "kotlin"),
+    ("梦", "做梦", "噩梦", "梦到", "梦见", "美梦", "dream"),
+    ("约定", "承诺", "拉钩", "答应", "放鸽子", "失约", "纪念日", "生日"),
+    ("累", "疲惫", "好累", "疲倦", "耗尽", "休息", "放松", "喘口气", "tired"),
+)
+
+
+def _extract_bm25_terms(text: str) -> list[str]:
+    """提取中英文 BM25 词项：英文单词 + 中文 2-gram（及短词/非停用单字）。"""
+    low = str(text or "").lower()
+    out: list[str] = []
+    for tok in _EN_TOKEN_RE.findall(low):
+        if tok in _EN_STOP:
+            continue
+        if len(tok) == 1 and not tok.isdigit():
+            continue
+        out.append(tok)
+    for run in _ZH_RUN_RE.findall(low):
+        n = len(run)
+        if n == 1:
+            if run not in _ZH_STOP_CHAR:
+                out.append(run)
+        else:
+            for i in range(n - 1):
+                bg = run[i:i + 2]
+                if not (bg[0] in _ZH_STOP_CHAR and bg[1] in _ZH_STOP_CHAR):
+                    out.append(bg)
+            if 2 <= n <= 4:
+                out.append(run)
+    return out
+
+
+def _extract_ngram_vec(text: str) -> Counter:
+    """提取中英文字符 n-gram 稀疏计数向量（用于本地 TF-IDF 余弦相似度）。"""
+    low = str(text or "").lower()
+    vec: Counter = Counter()
+    for tok in _EN_TOKEN_RE.findall(low):
+        if tok in _EN_STOP or (len(tok) == 1 and not tok.isdigit()):
+            continue
+        vec[f"e:{tok}"] += 1.0
+        if len(tok) >= 4:
+            for i in range(len(tok) - 2):
+                vec[f"e3:{tok[i:i + 3]}"] += 0.6
+    for run in _ZH_RUN_RE.findall(low):
+        n = len(run)
+        if n == 1:
+            if run not in _ZH_STOP_CHAR:
+                vec[f"z1:{run}"] += 0.7
+            continue
+        for i in range(n - 1):
+            bg = run[i:i + 2]
+            if not (bg[0] in _ZH_STOP_CHAR and bg[1] in _ZH_STOP_CHAR):
+                vec[f"z2:{bg}"] += 1.0
+        for i in range(n - 2):
+            vec[f"z3:{run[i:i + 3]}"] += 0.8
+    return vec
+
+
+def _expand_query_synonyms(query_low: str, raw_terms: list[str]) -> list[str]:
+    """按高频同义词簇扩展查询词（仅返回未在原查询中直接出现的同簇词）。"""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for cluster in _SYNONYM_CLUSTERS:
+        if any(w in query_low for w in cluster):
+            for w in cluster:
+                if w not in query_low and w not in seen:
+                    seen.add(w)
+                    expanded.append(w)
+    # 兜底检查拆出的短语词
+    if not expanded and raw_terms:
+        for cluster in _SYNONYM_CLUSTERS:
+            if any(any(w == t or (len(w) >= 2 and w in t) for t in raw_terms) for w in cluster):
+                for w in cluster:
+                    if w not in query_low and w not in seen:
+                        seen.add(w)
+                        expanded.append(w)
+    return expanded
+
+
 def search_memory_archive(
     data_dir: str,
     pid: str,
@@ -416,7 +527,7 @@ def search_memory_archive(
     date_to: str = "",
     limit: int = 8,
 ) -> dict:
-    """按关键词和/或日期范围检索本地冷归档与当前对话记录，返回命中及前后上下文。"""
+    """按本地混合检索（BM25 + 中英文字符 n-gram 向量余弦相似度 + 同义词簇）和/或日期范围检索本地冷归档与当前对话记录。"""
     q = str(query or "").strip()
     d_from = str(date_from or "").strip()[:10]
     d_to = str(date_to or "").strip()[:10]
@@ -455,33 +566,133 @@ def search_memory_archive(
         })
     combined.sort(key=lambda r: (int(r.get("ts") or 0), str(r.get("uid") or "")))
 
-    terms = [t.lower() for t in re.split(r"[\s,，、;；]+", q) if t.strip()]
-    scored = []
+    candidates: list[int] = []
     for idx, row in enumerate(combined):
         day = _row_day(row)
         if d_from and (not day or day < d_from):
             continue
         if d_to and (not day or day > d_to):
             continue
-        text_low = str(row.get("text") or "").lower()
-        if terms:
-            hits = sum(1 for t in terms if t in text_low)
-            if hits == 0:
+        candidates.append(idx)
+
+    scored: list[tuple[float, int, int]] = []
+    if not q:
+        for idx in candidates:
+            scored.append((1.0, int(combined[idx].get("ts") or 0), idx))
+    elif candidates:
+        q_low = q.lower()
+        raw_parts = [t.lower() for t in re.split(r"[\s,，、;；]+", q) if t.strip()]
+        syn_words = _expand_query_synonyms(q_low, raw_parts)
+
+        # 构建加权查询词项（BM25）与查询 n-gram 向量（余弦）
+        q_bm25_weights: dict[str, float] = {}
+        for t in _extract_bm25_terms(q_low):
+            q_bm25_weights[t] = max(q_bm25_weights.get(t, 0.0), 1.0)
+        for p in raw_parts:
+            if len(p) >= 2:
+                q_bm25_weights[p] = max(q_bm25_weights.get(p, 0.0), 1.2)
+        for sw in syn_words:
+            for t in _extract_bm25_terms(sw):
+                if t not in q_bm25_weights:
+                    q_bm25_weights[t] = 0.45
+            if sw not in q_bm25_weights:
+                q_bm25_weights[sw] = 0.45
+
+        q_vec: dict[str, float] = dict(_extract_ngram_vec(q_low))
+        for sw in syn_words:
+            for feat, cnt in _extract_ngram_vec(sw).items():
+                if feat not in q_vec:
+                    q_vec[feat] = cnt * 0.45
+
+        # 统计候选文档的词频与文档频率（仅在日期过滤后的子集上计算）
+        n_docs = len(candidates)
+        doc_tfs: list[Counter] = []
+        doc_lens: list[int] = []
+        doc_vecs: list[Counter] = []
+        df_bm25: Counter = Counter()
+        df_vec: Counter = Counter()
+
+        for idx in candidates:
+            txt = str(combined[idx].get("text") or "")
+            terms = _extract_bm25_terms(txt)
+            tf = Counter(terms)
+            doc_tfs.append(tf)
+            doc_lens.append(max(1, len(terms)))
+            for t in tf:
+                df_bm25[t] += 1
+            vec = _extract_ngram_vec(txt)
+            doc_vecs.append(vec)
+            for feat in vec:
+                df_vec[feat] += 1
+
+        avg_dl = sum(doc_lens) / max(1, n_docs)
+        k1, b = 1.5, 0.75
+
+        # 预计算查询的 TF-IDF 向量及模长
+        q_tfidf: dict[str, float] = {}
+        for feat, w in q_vec.items():
+            df = df_vec.get(feat, 0)
+            if df <= 0:
                 continue
-            score = hits * 10 + (1 if q.lower() in text_low else 0)
-        else:
-            score = 1
-        scored.append((score, int(row.get("ts") or 0), idx))
+            idf = math.log(1.0 + (n_docs + 1.0) / (df + 1.0))
+            q_tfidf[feat] = w * idf
+        q_norm = math.sqrt(sum(v * v for v in q_tfidf.values()))
+
+        for pos, idx in enumerate(candidates):
+            row = combined[idx]
+            text_low = str(row.get("text") or "").lower()
+
+            # 1) 精确短语 / 分词子串加分
+            exact_hits = sum(1 for p in raw_parts if p in text_low)
+            exact_bonus = exact_hits * 2.0 + (3.0 if q_low in text_low else 0.0)
+            if exact_hits == 0 and syn_words:
+                syn_direct = sum(1 for sw in syn_words if sw in text_low)
+                if syn_direct > 0:
+                    exact_bonus += min(2.0, syn_direct * 0.9)
+
+            # 2) BM25 分数
+            tf = doc_tfs[pos]
+            dl = doc_lens[pos]
+            bm25 = 0.0
+            for term, qw in q_bm25_weights.items():
+                f = tf.get(term, 0)
+                if f <= 0:
+                    continue
+                df = df_bm25.get(term, 0)
+                idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+                denom = f + k1 * (1.0 - b + b * dl / avg_dl)
+                bm25 += qw * idf * (f * (k1 + 1.0)) / max(1e-9, denom)
+
+            # 3) 字符 n-gram TF-IDF 向量余弦相似度
+            cos_sim = 0.0
+            if q_norm > 0.0:
+                vec = doc_vecs[pos]
+                dot = 0.0
+                d_sq = 0.0
+                for feat, cnt in vec.items():
+                    idf = math.log(1.0 + (n_docs + 1.0) / (df_vec[feat] + 1.0))
+                    dv = cnt * idf
+                    d_sq += dv * dv
+                    qv = q_tfidf.get(feat)
+                    if qv:
+                        dot += qv * dv
+                if dot > 0.0 and d_sq > 0.0:
+                    cos_sim = dot / (q_norm * math.sqrt(d_sq))
+
+            total = exact_bonus + bm25 + 4.0 * cos_sim
+            if total > 0.25:
+                scored.append((round(total, 4), int(row.get("ts") or 0), idx))
 
     scored.sort(key=lambda x: (-x[0], -x[1]))
     results = []
-    for _score, _ts, idx in scored[:lim]:
+    for score, _ts, idx in scored[:lim]:
         row = combined[idx]
         item = {
             "at": str(row.get("at") or _row_day(row))[:16].replace("T", " "),
             "who": "用户" if row.get("role") == "me" else "你",
             "text": str(row.get("text") or "")[:360],
             "source": row.get("_src", "recent"),
+            "score": round(float(score), 2),
         }
         if idx > 0:
             prev = combined[idx - 1]
@@ -493,6 +704,7 @@ def search_memory_archive(
 
     return {
         "ok": True,
+        "mode": "hybrid",
         "total_searched": len(combined),
         "archive_count": len(archive_rows),
         "matched": len(scored),

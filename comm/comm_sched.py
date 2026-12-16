@@ -98,6 +98,10 @@ class SchedMixin:
             cond_note = self.conditional_protocol_note(kind=kind, status=status, pid=pid, extra_text=body)
             if cond_note:
                 note += "\n" + cond_note
+        if hasattr(self, "lorebook_note"):
+            lb_note = self.lorebook_note(persona_name=ctx["name"], messages=st["messages"], pid=pid, extra_text=body)
+            if lb_note:
+                note += "\n" + lb_note
         outgoing = api + "\n\n" + note
         if msgs and msgs[-1]["role"] == "user":
             msgs[-1]["content"] += "\n\n" + outgoing

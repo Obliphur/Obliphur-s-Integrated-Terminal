@@ -268,6 +268,96 @@ def main():
         finally:
             shutil.rmtree(up_tmp, ignore_errors=True)
 
+        # 8. 本地混合检索升级：BM25 + 中英文 n-gram 向量余弦相似度 + 同义词簇跨词语义召回
+        hybrid_msgs = [
+            {"uid": "h1", "ts": 1000, "at": "2026-10-01T22:10:00", "role": "me", "text": "今晚真的好委屈，忍不住哭了好久"},
+            {"uid": "h2", "ts": 2000, "at": "2026-10-02T22:15:00", "role": "ai", "text": "我陪着你呢，先把纸巾拿好"},
+            {"uid": "h3", "ts": 3000, "at": "2026-10-03T20:00:00", "role": "me", "text": "肖邦那首降E大调夜曲的左手伴奏总是弹不稳"},
+            {"uid": "h4", "ts": 4000, "at": "2026-10-04T09:00:00", "role": "me", "text": "今天去超市买了苹果和牛奶"},
+        ]
+        # 跨词同义召回：查询“心态崩 难过”应能召回“委屈/哭了”
+        res_syn = search_memory_archive(tmp, "hybrid_test_pid", hybrid_msgs, query="心态崩 难过", limit=5)
+        assert res_syn["ok"] and res_syn.get("mode") == "hybrid" and res_syn["matched"] >= 1, res_syn
+        assert "委屈" in res_syn["results"][0]["text"], res_syn
+        # 模糊 n-gram 召回：查询“肖邦夜曲钢琴伴奏”应优先命中 h3
+        res_ng = search_memory_archive(tmp, "hybrid_test_pid", hybrid_msgs, query="肖邦夜曲钢琴伴奏", limit=5)
+        assert res_ng["ok"] and res_ng["matched"] >= 1 and "肖邦" in res_ng["results"][0]["text"], res_ng
+
+        # 9. 动态关键词世界书（Lorebook）：全局+专属、次关键词、递归、粘性、冷却、ST JSON 兼容，且不污染静态 System
+        from comm.comm_lorebook import build_lorebook_note
+        from comm.comm_persona import list_personas
+        with open(os.path.join(personas_dir, "lorebook.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "entries": {
+                    "0": {
+                        "uid": "g_club",
+                        "comment": "天体摄影社",
+                        "key": ["望远镜", "星图"],
+                        "content": "天体摄影社每周五晚上在实验楼顶层天台集合观测双子座流星雨。",
+                        "order": 80,
+                        "personas": ["TestP"],
+                    },
+                    "1": {
+                        "uid": "g_other",
+                        "key": ["望远镜"],
+                        "content": "仅限其他角色的条目不应触发。",
+                        "personas": ["OtherRole"],
+                    },
+                }
+            }, f, ensure_ascii=False)
+        with open(os.path.join(personas_dir, "TestP_lorebook.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "scan_depth": 4,
+                "budget_chars": 1200,
+                "max_entries": 4,
+                "recursive_depth": 2,
+                "entries": [
+                    {
+                        "id": "cafe",
+                        "title": "街角咖啡馆",
+                        "keys": ["咖啡馆"],
+                        "secondary_keys": ["下雨"],
+                        "selective_logic": "and_any",
+                        "content": "街角那家叫「星尘」的咖啡馆是两人常去的自习据点，店长养了一只橘猫叫麦芽。",
+                        "sticky": 2,
+                        "cooldown": 2,
+                        "order": 120,
+                    },
+                    {
+                        "id": "cat",
+                        "title": "橘猫麦芽",
+                        "keys": ["麦芽"],
+                        "content": "麦芽特别爱趴在暖气片旁打盹，听到撕零食袋的声音就会立刻跑过来。",
+                        "order": 90,
+                    },
+                ],
+            }, f, ensure_ascii=False)
+        # 确认 lorebook.json 不进入人设列表、不污染静态 System Prompt
+        assert "lorebook.json" not in list_personas(personas_dir)
+        assert "TestP_lorebook.json" not in list_personas(personas_dir)
+        sys_after_lb = persona_system(personas_dir, "TestP.txt")
+        assert "星尘" not in sys_after_lb and "麦芽" not in sys_after_lb and "天体摄影社" not in sys_after_lb
+
+        lb_state = {}
+        # 未满足次关键词（只有咖啡馆没有下雨）不应触发 cafe
+        n0 = build_lorebook_note(personas_dir, "TestP.txt", [{"role": "me", "text": "今天想去咖啡馆"}], state=lb_state)
+        assert "星尘" not in n0, n0
+        # 满足主词+次词：触发 cafe，且递归触发 cat（麦芽），同时全局望远镜条目按 personas 白名单过滤
+        n1 = build_lorebook_note(
+            personas_dir,
+            "TestP.txt",
+            [{"role": "me", "text": "外面下雨了，我们去咖啡馆带望远镜画星图吧"}],
+            state=lb_state,
+        )
+        assert "[OIT_LOREBOOK]" in n1 and "星尘" in n1 and "麦芽" in n1 and "天体摄影社" in n1, n1
+        assert "仅限其他角色" not in n1, n1
+        # 下一轮不含关键词：cafe 因 sticky=2 仍保持挂载
+        n2 = build_lorebook_note(personas_dir, "TestP.txt", [{"role": "me", "text": "今天午饭吃什么"}], state=lb_state)
+        assert "星尘" in n2, n2
+        # 再下一轮（sticky 结束，进入 cooldown=2）：即使再提咖啡馆+下雨也不触发 cafe
+        n3 = build_lorebook_note(personas_dir, "TestP.txt", [{"role": "me", "text": "又下雨了去咖啡馆"}], state=lb_state)
+        assert "星尘" not in n3, n3
+
         print("COMM MEMORY CHECK OK")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

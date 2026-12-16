@@ -566,6 +566,27 @@ class FlowMixin:
             has_irony=has_irony,
         )
 
+    def lorebook_note(self, persona_name: str = "", messages=None, pid: str = "", extra_text: str = "") -> str:
+        """按近期对话动态匹配人设专属/全局世界书条目，贴入尾部动态区且不影响静态 System Prompt 缓存。"""
+        from comm.comm_lorebook import build_lorebook_note
+        target_name = persona_name or self.persona_name()
+        if not target_name:
+            return ""
+        target_pid = pid or pid_of(target_name) or self.pid
+        states = getattr(self, "_lorebook_states", None)
+        if states is None:
+            states = {}
+            self._lorebook_states = states
+        st = states.setdefault(target_pid, {})
+        src_msgs = self.messages if messages is None else messages
+        return build_lorebook_note(
+            self.personas,
+            target_name,
+            src_msgs,
+            extra_text=extra_text,
+            state=st,
+        )
+
     def _request(self, kind: str, extra=None, reading_context: str = ""):
         if self.busy:
             self._again = True
@@ -652,6 +673,9 @@ class FlowMixin:
         )
         if cond_note:
             note += "\n" + cond_note
+        lb_note = self.lorebook_note(extra_text=str(extra[0] if extra else "")) if hasattr(self, "lorebook_note") else ""
+        if lb_note:
+            note += "\n" + lb_note
         if getattr(self, "_format_warnings", None):
             fmt_warns, self._format_warnings = self._format_warnings, []
             note += ("\n【上次回复格式提醒】你上一轮回复存在格式偏差（" + "；".join(fmt_warns)[:400]

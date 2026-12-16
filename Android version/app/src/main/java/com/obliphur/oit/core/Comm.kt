@@ -3576,6 +3576,16 @@ class Comm(
     private var replyBatch: ReplyBatch? = null
     private var replyRewrite = false
     private var formatWarnings: List<String> = emptyList()
+    private val lorebookStates: MutableMap<String, CommLorebook.State> = HashMap()
+
+    private fun lorebookNote(ownerName: String, srcMessages: List<ChatMsg>, targetPid: String, extraText: String = ""): String {
+        if (ownerName.isBlank()) return ""
+        val visible = srcMessages.mapNotNull { m ->
+            if (m.role in setOf("me", "ai") && !m.hold && m.pendingReply == null && m.text.isNotBlank()) m.text else null
+        }
+        val st = lorebookStates.getOrPut(targetPid.ifEmpty { pid }) { CommLorebook.State() }
+        return CommLorebook.buildNote(personas, ownerName, visible, extraText = extraText, state = st)
+    }
     private val memResults = ConcurrentLinkedQueue<MemResult>()
     @Volatile private var memBusy = false
     private var memNext = 0L
@@ -8318,45 +8328,9 @@ class Comm(
                     val dFrom = args.optString("date_from", "").trim().take(10)
                     val dTo = args.optString("date_to", "").trim().take(10)
                     val lim = args.optInt("limit", 8).coerceIn(1, 15)
-                    if (q.isEmpty() && dFrom.isEmpty() && dTo.isEmpty()) {
-                        result = JSONObject().put("ok", false).put("error", "query、date_from、date_to 至少提供一项")
-                    } else {
-                        val visible = messages.filter { it.role in setOf("me", "ai") && !it.hold && it.pendingReply == null && it.text.isNotBlank() }
-                        val terms = q.split(Regex("[\\s,，、;；]+")).map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                        val scored = ArrayList<Triple<Int, Long, Int>>()
-                        for ((idx, m) in visible.withIndex()) {
-                            val day = m.at.take(10)
-                            if (dFrom.isNotEmpty() && (day.length < 10 || day < dFrom)) continue
-                            if (dTo.isNotEmpty() && (day.length < 10 || day > dTo)) continue
-                            val low = m.text.lowercase()
-                            val score = if (terms.isNotEmpty()) {
-                                val hits = terms.count { it in low }
-                                if (hits == 0) continue
-                                hits * 10 + if (q.lowercase() in low) 1 else 0
-                            } else 1
-                            scored.add(Triple(score, m.ts, idx))
-                        }
-                        scored.sortWith(compareByDescending<Triple<Int, Long, Int>> { it.first }.thenByDescending { it.second })
-                        val arr = JSONArray()
-                        for ((_, _, idx) in scored.take(lim)) {
-                            val m = visible[idx]
-                            val item = JSONObject()
-                                .put("at", m.at.take(16).replace('T', ' '))
-                                .put("who", if (m.role == "me") "用户" else "你")
-                                .put("text", m.text.take(360))
-                                .put("source", "recent")
-                            if (idx > 0) {
-                                val prev = visible[idx - 1]
-                                item.put("before", (if (prev.role == "me") "用户: " else "你: ") + prev.text.take(180))
-                            }
-                            if (idx + 1 < visible.size) {
-                                val nxt = visible[idx + 1]
-                                item.put("after", (if (nxt.role == "me") "用户: " else "你: ") + nxt.text.take(180))
-                            }
-                            arr.put(item)
-                        }
-                        result = JSONObject().put("ok", true).put("total_searched", visible.size).put("matched", scored.size).put("results", arr)
-                    }
+                    val visible = messages.filter { it.role in setOf("me", "ai") && !it.hold && it.pendingReply == null && it.text.isNotBlank() }
+                        .map { CommMemorySearch.Row(at = it.at, ts = it.ts, role = it.role, text = it.text, source = "recent") }
+                    result = CommMemorySearch.search(visible, query = q, dateFrom = dFrom, dateTo = dTo, limit = lim)
                 }
                 "oit_reading_memory" -> {
                     result = runCatching {
@@ -8683,10 +8657,12 @@ class Comm(
             formatWarnings = emptyList()
             "\n【上次回复格式提醒】你上一轮回复存在格式偏差（${warns.joinToString("；").take(400)}），系统已自动容错或重试修正。本轮请严格遵守工具参数定义（字段名、类型、范围及 refuse/silent 独占规则），避免再犯。"
         } else ""
+        val lbNote = lorebookNote(curOwner, messages, pid, extra?.body ?: "")
         val note = CommText.oitText(stateText() + "\n" + d.note(maxOf(msgTotal(), memFixed.maxOrNull() ?: 0), specialPeriod(status), CommRules.valence(personaText), CommRules.valenceBurst(personaText), scenarioCfg = CommRules.scenario(personaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(personaText)) + "\n" + interactionJudgeNote(kind)) +
             (if (rNote.isNotEmpty()) "\n" + rNote else "") +
             (if (rt != null) "\n" + rtNote(now()) else "") +
             (if (condNote.isNotEmpty()) "\n" + condNote else "") +
+            (if (lbNote.isNotEmpty()) "\n" + lbNote else "") +
             fmtReminder
         if (msgs.isNotEmpty() && msgs.last().first == "user") msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         else msgs.add("user" to note)
@@ -9548,10 +9524,12 @@ class Comm(
             related = effectiveRelated(ctxOwnerName),
             allowRelationship = ctxPrimary
         )
+        val bgLbNote = lorebookNote(ctxOwnerName, ctx.st.messages, ctx.pid, body)
         val note = CommText.oitText(stateTextFor(ctx) + "\n" + d.note(messageMilestones(ctx.st).maxOrNull() ?: 0, specialPeriod(status), CommRules.valence(ctxPersonaText), CommRules.valenceBurst(ctxPersonaText), scenarioCfg = CommRules.scenario(ctxPersonaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(ctxPersonaText))) +
             (if (ctxRNote.isNotEmpty()) "\n" + ctxRNote else "") +
             (if (ctx.rt != null && status?.first?.label != JOINT_STATUS) "\n" + rtNote(now(), ctx.rt, ctx.pid) else "") +
-            (if (condNote.isNotEmpty()) "\n" + condNote else "")
+            (if (condNote.isNotEmpty()) "\n" + condNote else "") +
+            (if (bgLbNote.isNotEmpty()) "\n" + bgLbNote else "")
         msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         val clear0 = ctx.st.clearTs
         bgBusy = ctx.pid
