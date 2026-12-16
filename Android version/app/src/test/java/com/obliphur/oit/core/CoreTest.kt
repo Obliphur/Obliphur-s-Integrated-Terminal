@@ -270,7 +270,7 @@ class CoreTest {
         val s = AchievementStore(f) { first }
         val hours = mapOf("2026-01-11" to (0 until 9).associate { "$it" to "sleeping" } + mapOf("9" to "Sleeping/学习", "10" to "SLEEPING/吃饭"))
         val got = s.check(AchFacts(now, first, false, mapOf("2026-01-03" to 4.2), hours))
-        assertEquals(setOf("awake", "day1", "setup_done", "day7", "study4", "sleep10"), got.toSet())
+        assertEquals(setOf("awake", "day1", "setup_done", "day7", "day14", "study1", "study4", "sleep10", "log_day1"), got.toSet())
         assertTrue(s.check(AchFacts(now, first, false, emptyMap(), emptyMap())).isEmpty())
         // 天数按日期在 00:00 达成
         val late = LocalDateTime.of(2026, 3, 1, 23, 59)
@@ -301,6 +301,31 @@ class CoreTest {
         val oct = (1..30).associate { "2026-10-%02d".format(it) to 8.0 }
         assertTrue(c["month240"]!!(AchFacts(z, z, false, oct, emptyMap())))
         assertFalse(c["month240"]!!(AchFacts(z, z, false, oct + ("2026-10-30" to 7.9), emptyMap())))
+        // 新增成就覆盖检查
+        assertEquals(AchievementStore.BY_ID.keys, c.keys)
+        assertEquals(61, AchievementStore.ALL.size)
+        assertTrue(c["streak30"]!!(AchFacts(z, z, false, oct, emptyMap())))
+        assertTrue(c["active_days30"]!!(AchFacts(z, z, false, oct, emptyMap())))
+        assertTrue(c["week50"]!!(AchFacts(z, z, false, oct, emptyMap())))
+        assertTrue(c["month100"]!!(AchFacts(z, z, false, oct, emptyMap())))
+        assertTrue(c["weekend_warrior"]!!(AchFacts(z, z, false, mapOf("2026-10-03" to 6.0), emptyMap())))
+        assertFalse(c["weekend_warrior"]!!(AchFacts(z, z, false, mapOf("2026-10-05" to 8.0), emptyMap())))
+        assertTrue(c["new_year_focus"]!!(AchFacts(z, z, false, mapOf("2026-01-01" to 1.0), emptyMap())))
+        assertTrue(c["full_day24"]!!(AchFacts(z, z, false, emptyMap(), mapOf("2026-01-01" to (0 until 24).associate { "$it" to "学习" }))))
+        assertTrue(c["multitask_hour"]!!(AchFacts(z, z, false, emptyMap(), mapOf("2026-01-01" to mapOf("9" to "学习/喝茶/听歌")))))
+        assertTrue(c["variety10"]!!(AchFacts(z, z, false, emptyMap(), mapOf("2026-01-01" to (0 until 10).associate { "$it" to "act$it" }))))
+        assertTrue(c["contract_streak3"]!!(AchFacts(z, z, false, emptyMap(), emptyMap(),
+            listOf(rec("completed", "2026-10-01T10:00:00"), rec("completed", "2026-10-02T10:00:00"), rec("completed", "2026-10-03T10:00:00")))))
+        assertTrue(c["contract_comeback"]!!(AchFacts(z, z, false, emptyMap(), emptyMap(),
+            listOf(rec("failed", "2026-10-01T10:00:00"), rec("completed", "2026-10-02T10:00:00")))))
+        assertTrue(c["contract_uncut"]!!(AchFacts(z, z, false, emptyMap(), emptyMap(),
+            listOf(org.json.JSONObject().put("result", "completed").put("level", 10).put("orig_level", 10).put("cut", org.json.JSONObject())))))
+        assertFalse(c["contract_uncut"]!!(AchFacts(z, z, false, emptyMap(), emptyMap(),
+            listOf(org.json.JSONObject().put("result", "completed").put("level", 10).put("orig_level", 12).put("cut", org.json.JSONObject().put("t1", 2))))))
+        assertTrue(c["night_owl"]!!(AchFacts(LocalDateTime.of(2026, 1, 1, 3, 30), z, false, emptyMap(), emptyMap())))
+        assertTrue(c["early_bird"]!!(AchFacts(LocalDateTime.of(2026, 1, 1, 6, 0), z, false, emptyMap(), emptyMap())))
+        assertTrue(c["hamster1"]!!(AchFacts(z, z, false, emptyMap(), emptyMap(), carry = 3600.0)))
+        assertTrue(c["hamster5"]!!(AchFacts(z, z, false, emptyMap(), emptyMap(), carry = 5 * 3600.0)))
     }
 
     @Test
