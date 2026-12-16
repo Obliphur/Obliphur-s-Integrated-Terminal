@@ -46,9 +46,12 @@ class ToolsMixin:
                     result = {"ok": False, "error": err_msg or "记忆事件不匹配或已达到数量上限"}
             elif name == "oit_memory_search":
                 from comm.comm_memory import search_memory_archive
+                raw_qs = args.get("queries")
+                extra_qs = [str(x) for x in raw_qs if str(x or "").strip()] if isinstance(raw_qs, list) else None
                 result = search_memory_archive(
                     self.dir, self.pid, self.messages,
                     query=str(args.get("query") or ""),
+                    queries=extra_qs,
                     date_from=str(args.get("date_from") or ""),
                     date_to=str(args.get("date_to") or ""),
                     limit=int(args.get("limit") or 8),

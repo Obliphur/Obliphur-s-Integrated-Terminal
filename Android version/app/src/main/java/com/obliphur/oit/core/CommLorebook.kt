@@ -22,6 +22,28 @@ object CommLorebook {
 
     private val REGEX_KEY_RE = Regex("^/(.*)/([ims]*)$")
 
+    data class Conditions(
+        val related: Boolean? = null,
+        val burst: Boolean? = null,
+        val sameRoom: Boolean? = null,
+        val valenceMin: Double? = null,
+        val valenceMax: Double? = null,
+        val tensionMin: Double? = null,
+        val tensionMax: Double? = null,
+        val hours: Pair<Int, Int>? = null,
+        val status: List<String> = emptyList(),
+    )
+
+    data class Context(
+        val related: Boolean = false,
+        val valence: Double = 0.0,
+        val tension: Double = 0.0,
+        val burst: Boolean = false,
+        val hour: Int? = null,
+        val status: String = "",
+        val sameRoom: Boolean = false,
+    )
+
     data class Entry(
         val id: String,
         val title: String,
@@ -39,6 +61,7 @@ object CommLorebook {
         val preventRecursion: Boolean,
         val excludeRecursion: Boolean,
         val personas: List<String>,
+        val conditions: Conditions? = null,
     )
 
     private data class Book(
@@ -124,6 +147,8 @@ object CommLorebook {
         val preventRecursion = obj.optBoolean("prevent_recursion", obj.optBoolean("preventRecursion", false))
         val excludeRecursion = obj.optBoolean("exclude_recursion", obj.optBoolean("excludeRecursion", false))
         val personas = parseKeyList(obj.opt("personas")).map { it.lowercase() }
+        val condObj = obj.optJSONObject("conditions")
+        val conditions = if (condObj != null) parseConditions(condObj) else null
 
         return Entry(
             id = eid,
@@ -142,7 +167,55 @@ object CommLorebook {
             preventRecursion = preventRecursion,
             excludeRecursion = excludeRecursion,
             personas = personas,
+            conditions = conditions,
         )
+    }
+
+    private fun parseConditions(raw: JSONObject): Conditions? {
+        val related = if (raw.has("related") && !raw.isNull("related")) raw.optBoolean("related") else null
+        val burst = if (raw.has("burst") && !raw.isNull("burst")) raw.optBoolean("burst") else null
+        val sameRoom = if (raw.has("same_room") && !raw.isNull("same_room")) raw.optBoolean("same_room") else null
+        fun dbl(k: String): Double? = if (raw.has(k) && !raw.isNull(k)) raw.optDouble(k).takeIf { !it.isNaN() } else null
+        val vMin = dbl("valence_min")
+        val vMax = dbl("valence_max")
+        val tMin = dbl("tension_min")
+        val tMax = dbl("tension_max")
+        var hours: Pair<Int, Int>? = null
+        val hArr = raw.optJSONArray("hours")
+        if (hArr != null && hArr.length() == 2) {
+            val h0 = ((hArr.optInt(0, -1) % 24) + 24) % 24
+            val h1 = ((hArr.optInt(1, -1) % 24) + 24) % 24
+            hours = h0 to h1
+        }
+        val status = parseKeyList(raw.opt("status")).map { it.lowercase() }
+        if (related == null && burst == null && sameRoom == null && vMin == null && vMax == null &&
+            tMin == null && tMax == null && hours == null && status.isEmpty()
+        ) return null
+        return Conditions(related, burst, sameRoom, vMin, vMax, tMin, tMax, hours, status)
+    }
+
+    private fun conditionsMet(entry: Entry, ctx: Context?): Boolean {
+        val c = entry.conditions ?: return true
+        if (ctx == null) return false
+        if (c.related != null && ctx.related != c.related) return false
+        if (c.burst != null && ctx.burst != c.burst) return false
+        if (c.sameRoom != null && ctx.sameRoom != c.sameRoom) return false
+        if (c.valenceMin != null && ctx.valence < c.valenceMin) return false
+        if (c.valenceMax != null && ctx.valence > c.valenceMax) return false
+        if (c.tensionMin != null && ctx.tension < c.tensionMin) return false
+        if (c.tensionMax != null && ctx.tension > c.tensionMax) return false
+        if (c.hours != null) {
+            val hRaw = ctx.hour ?: return false
+            val h = ((hRaw % 24) + 24) % 24
+            val (h0, h1) = c.hours
+            val ok = if (h0 <= h1) h in h0..h1 else (h >= h0 || h <= h1)
+            if (!ok) return false
+        }
+        if (c.status.isNotEmpty()) {
+            val cur = ctx.status.trim().lowercase()
+            if (cur.isEmpty() || cur !in c.status) return false
+        }
+        return true
     }
 
     private fun parseBookText(rawText: String, sourceTag: String): Book? {
@@ -239,6 +312,7 @@ object CommLorebook {
         visibleTexts: List<String>,
         extraText: String = "",
         state: State? = null,
+        context: Context? = null,
         rng: Random = Random(),
     ): String {
         if (!personasDir.isDirectory) return ""
@@ -296,9 +370,9 @@ object CommLorebook {
 
         val activated = LinkedHashMap<String, Pair<IndexedEntry, Boolean>>() // key -> (entry, fromSticky)
 
-        // 1. 粘性期续挂
+        // 1. 粘性期续挂（仍须满足状态门控）
         for (ie in entries) {
-            if ((st.stickyUntil[ie.key] ?: 0) >= turn) {
+            if ((st.stickyUntil[ie.key] ?: 0) >= turn && conditionsMet(ie.entry, context)) {
                 activated[ie.key] = ie to true
             }
         }
@@ -308,6 +382,7 @@ object CommLorebook {
         for (ie in entries) {
             if (ie.key in activated) continue
             if ((st.cooldownUntil[ie.key] ?: 0) >= turn) continue
+            if (!conditionsMet(ie.entry, context)) continue
             val e = ie.entry
             val matched = if (e.constant) {
                 true
@@ -332,6 +407,7 @@ object CommLorebook {
             for (ie in entries) {
                 if (ie.key in activated || ie.entry.excludeRecursion) continue
                 if ((st.cooldownUntil[ie.key] ?: 0) >= turn) continue
+                if (!conditionsMet(ie.entry, context)) continue
                 if (entryMatchesText(ie.entry, recText, recLow)) {
                     if (ie.entry.probability < 100 && (rng.nextInt(100) + 1) > ie.entry.probability) continue
                     activated[ie.key] = ie to false

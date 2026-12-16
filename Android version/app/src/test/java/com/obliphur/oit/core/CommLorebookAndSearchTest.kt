@@ -18,7 +18,7 @@ class CommLorebookAndSearchTest {
         )
         val synRes = CommMemorySearch.search(rows, query = "心态崩 难过", limit = 5)
         assertTrue(synRes.getBoolean("ok"))
-        assertTrue(synRes.getString("mode") == "hybrid")
+        assertTrue(synRes.getString("mode").startsWith("hybrid_rrf"))
         assertTrue(synRes.getInt("matched") >= 1)
         assertTrue("委屈" in synRes.getJSONArray("results").getJSONObject(0).getString("text"))
 
@@ -26,6 +26,26 @@ class CommLorebookAndSearchTest {
         assertTrue(ngRes.getBoolean("ok"))
         assertTrue(ngRes.getInt("matched") >= 1)
         assertTrue("肖邦" in ngRes.getJSONArray("results").getJSONObject(0).getString("text"))
+
+        // 会话分块跨句召回 + 多路 queries + 话题索引卡加权
+        val chunkRows = listOf(
+            CommMemorySearch.Row("2026-10-10T21:00:00", 1_000_000L, "me", "今天的物理模考完全考砸了", "recent"),
+            CommMemorySearch.Row("2026-10-10T21:01:00", 1_060_000L, "ai", "别委屈了，先把错题放一边休息会儿", "recent"),
+            CommMemorySearch.Row("2026-10-12T10:00:00", 9_000_000L, "me", "午饭想吃番茄炒蛋", "recent"),
+        )
+        val cards = listOf(
+            CommMemorySearch.TopicCard("2026-10-10", listOf("受挫", "安慰"), "考后情绪低落得到暖心陪伴")
+        )
+        val chunkRes = CommMemorySearch.search(
+            chunkRows,
+            query = "物理模考 委屈",
+            queries = listOf("受挫 暖心陪伴"),
+            limit = 5,
+            topicCards = cards,
+        )
+        assertTrue(chunkRes.getBoolean("ok"))
+        assertTrue(chunkRes.has("topic_cards"))
+        assertTrue(chunkRes.getJSONArray("results").getJSONObject(0).getString("at").startsWith("2026-10-10"))
     }
 
     @Test
@@ -103,6 +123,34 @@ class CommLorebookAndSearchTest {
 
             val n3 = CommLorebook.buildNote(dir, "TestP.txt", listOf("又下雨了去咖啡馆"), state = st)
             assertFalse("星尘" in n3)
+
+            // OIT 状态条件门控（跨午夜 hours + related + valence_min）
+            File(dir, "GateP_lorebook.json").writeText(
+                """
+                {
+                  "entries": [
+                    {
+                      "id": "late_secret",
+                      "title": "深夜心事",
+                      "keys": ["秘密"],
+                      "content": "只有在深夜且确立亲密关系时才会提起的童年往事。",
+                      "conditions": { "related": true, "hours": [22, 4], "valence_min": 20 }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+            val blocked = CommLorebook.buildNote(
+                dir, "GateP.txt", listOf("说说那个秘密"),
+                context = CommLorebook.Context(related = false, valence = 30.0, hour = 23),
+            )
+            assertFalse("童年往事" in blocked)
+            val passed = CommLorebook.buildNote(
+                dir, "GateP.txt", listOf("说说那个秘密"),
+                context = CommLorebook.Context(related = true, valence = 30.0, hour = 1),
+            )
+            assertTrue("童年往事" in passed)
         } finally {
             dir.deleteRecursively()
         }

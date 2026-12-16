@@ -451,6 +451,16 @@ class FlowMixin:
                 "observation": obs,
                 "tomorrow_tone": tone,
             }
+        # 1b. 将 Dreaming 提炼的每日主题索引卡落盘，供冷归档语义混合检索回流
+        topic_cards = parsed.get("topic_cards") or []
+        if topic_cards:
+            try:
+                from comm.comm_memory import append_archive_index
+                added_cards = append_archive_index(self.dir, self.pid, topic_cards, default_day=today)
+                if added_cards:
+                    self.log(f"DREAM indexed {added_cards} topic card(s)")
+            except Exception:
+                pass
         # 2. 发给课程模块家族家教的简短嘱托（仅在课程模块选中接收来信的预设时生效）
         notes = parsed.get("teacher_notes") or []
         if notes:
@@ -566,8 +576,15 @@ class FlowMixin:
             has_irony=has_irony,
         )
 
-    def lorebook_note(self, persona_name: str = "", messages=None, pid: str = "", extra_text: str = "") -> str:
-        """按近期对话动态匹配人设专属/全局世界书条目，贴入尾部动态区且不影响静态 System Prompt 缓存。"""
+    def lorebook_note(
+        self,
+        persona_name: str = "",
+        messages=None,
+        pid: str = "",
+        extra_text: str = "",
+        context: dict | None = None,
+    ) -> str:
+        """按近期对话、OIT 实时状态门控与可选语义相似度动态匹配世界书条目，贴入尾部动态区且不影响静态缓存。"""
         from comm.comm_lorebook import build_lorebook_note
         target_name = persona_name or self.persona_name()
         if not target_name:
@@ -585,6 +602,8 @@ class FlowMixin:
             src_msgs,
             extra_text=extra_text,
             state=st,
+            context=context,
+            data_dir=self.dir,
         )
 
     def _request(self, kind: str, extra=None, reading_context: str = ""):
@@ -673,7 +692,16 @@ class FlowMixin:
         )
         if cond_note:
             note += "\n" + cond_note
-        lb_note = self.lorebook_note(extra_text=str(extra[0] if extra else "")) if hasattr(self, "lorebook_note") else ""
+        lb_ctx = {
+            "related": bool(self.related()) if hasattr(self, "related") else False,
+            "valence": float(d.get("valence") or 0.0),
+            "tension": float(d.get("tension") or 0.0),
+            "burst": bool(d.get("burst_until")),
+            "hour": now_dt.hour,
+            "status": str((status or {}).get("kind") or ""),
+            "same_room": bool(same_room),
+        }
+        lb_note = self.lorebook_note(extra_text=str(extra[0] if extra else ""), context=lb_ctx) if hasattr(self, "lorebook_note") else ""
         if lb_note:
             note += "\n" + lb_note
         if getattr(self, "_format_warnings", None):

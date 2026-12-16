@@ -80,7 +80,8 @@ def _normalize_entry(raw: Any, fallback_id: str) -> dict[str, Any] | None:
         else raw.get("selectiveLogic", raw.get("logic"))
     )
     constant = bool(raw.get("constant"))
-    if not constant and not keys:
+    semantic_flag = bool(raw.get("semantic", False))
+    if not constant and not keys and not semantic_flag:
         return None
     order = _int_opt(raw.get("order", raw.get("priority", raw.get("insertion_order"))), 100, -10000, 10000)
     scan_depth_raw = raw.get("scan_depth", raw.get("scanDepth"))
@@ -95,6 +96,16 @@ def _normalize_entry(raw: Any, fallback_id: str) -> dict[str, Any] | None:
     prevent_recursion = bool(raw.get("prevent_recursion", raw.get("preventRecursion", False)))
     exclude_recursion = bool(raw.get("exclude_recursion", raw.get("excludeRecursion", False)))
     personas = _parse_key_list(raw.get("personas"))
+    raw_cond = raw.get("conditions")
+    conditions = _normalize_conditions(raw_cond) if isinstance(raw_cond, dict) else {}
+    semantic = bool(raw.get("semantic", False))
+    try:
+        sem_th = float(raw.get("semantic_threshold", 0.72))
+    except (TypeError, ValueError):
+        sem_th = 0.72
+    sem_th = max(0.3, min(0.99, sem_th))
+    if not constant and not keys and not semantic:
+        return None
     return {
         "id": eid,
         "title": title,
@@ -112,7 +123,76 @@ def _normalize_entry(raw: Any, fallback_id: str) -> dict[str, Any] | None:
         "prevent_recursion": prevent_recursion,
         "exclude_recursion": exclude_recursion,
         "personas": [p.casefold() for p in personas],
+        "conditions": conditions,
+        "semantic": semantic,
+        "semantic_threshold": sem_th,
     }
+
+
+def _normalize_conditions(raw: dict[str, Any]) -> dict[str, Any]:
+    """规范化 OIT 专属状态门控条件。"""
+    out: dict[str, Any] = {}
+    for bkey in ("related", "burst", "same_room"):
+        if bkey in raw and raw[bkey] is not None:
+            out[bkey] = bool(raw[bkey])
+    for fkey in ("valence_min", "valence_max", "tension_min", "tension_max"):
+        if fkey in raw and raw[fkey] is not None:
+            try:
+                out[fkey] = float(raw[fkey])
+            except (TypeError, ValueError):
+                pass
+    if "hours" in raw and isinstance(raw["hours"], (list, tuple)) and len(raw["hours"]) == 2:
+        try:
+            h0 = int(raw["hours"][0]) % 24
+            h1 = int(raw["hours"][1]) % 24
+            out["hours"] = (h0, h1)
+        except (TypeError, ValueError):
+            pass
+    if "status" in raw:
+        st_list = [s.lower() for s in _parse_key_list(raw["status"])]
+        if st_list:
+            out["status"] = st_list
+    return out
+
+
+def _conditions_met(entry: dict[str, Any], ctx: dict[str, Any] | None) -> bool:
+    """检查条目是否满足 OIT 实时状态门控（未配置 conditions 直接放行）。"""
+    cond = entry.get("conditions") or {}
+    if not cond:
+        return True
+    if not ctx:
+        return False
+    for bkey in ("related", "burst", "same_room"):
+        if bkey in cond and bool(ctx.get(bkey, False)) != cond[bkey]:
+            return False
+    val = ctx.get("valence")
+    if "valence_min" in cond and (val is None or float(val) < cond["valence_min"]):
+        return False
+    if "valence_max" in cond and (val is None or float(val) > cond["valence_max"]):
+        return False
+    ten = ctx.get("tension")
+    if "tension_min" in cond and (ten is None or float(ten) < cond["tension_min"]):
+        return False
+    if "tension_max" in cond and (ten is None or float(ten) > cond["tension_max"]):
+        return False
+    if "hours" in cond:
+        hour = ctx.get("hour")
+        if hour is None:
+            return False
+        h = int(hour) % 24
+        h0, h1 = cond["hours"]
+        if h0 <= h1:
+            if not (h0 <= h <= h1):
+                return False
+        else:
+            # 跨午夜区间，如 [22, 4]
+            if not (h >= h0 or h <= h1):
+                return False
+    if "status" in cond:
+        cur_st = str(ctx.get("status") or "").strip().lower()
+        if not cur_st or cur_st not in cond["status"]:
+            return False
+    return True
 
 
 def _parse_book_obj(obj: Any, source_tag: str) -> dict[str, Any]:
@@ -245,12 +325,15 @@ def build_lorebook_note(
     *,
     extra_text: str = "",
     state: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+    data_dir: str = "",
     rng: random.Random | None = None,
 ) -> str:
-    """按近期对话与额外文本匹配世界书条目，返回可直接贴入尾部动态区的 [OIT_LOREBOOK] 块。
+    """按近期对话、OIT 实时状态门控与可选语义相似度匹配世界书条目，返回贴入尾部动态区的 [OIT_LOREBOOK] 块。
 
     - 若无世界书文件或无命中条目，返回空字符串；
-    - state（可选，按 pid 持有）用于维护 sticky 粘性与 cooldown 冷却计数。
+    - state（可选，按 pid 持有）用于维护 sticky 粘性与 cooldown 冷却计数；
+    - context（可选）提供 related / valence / tension / burst / hour / status / same_room 状态门控。
     """
     paths = lorebook_paths(folder, persona_name)
     if not paths:
@@ -325,10 +408,10 @@ def build_lorebook_note(
 
     activated: dict[str, tuple[dict[str, Any], bool]] = {}  # _key -> (entry, from_sticky)
 
-    # 1. 仍在粘性期内的条目优先续挂
+    # 1. 仍在粘性期内的条目优先续挂（仍须满足 OIT 状态门控）
     for e in entries:
         ek = e["_key"]
-        if int(sticky_until.get(ek) or 0) >= turn:
+        if int(sticky_until.get(ek) or 0) >= turn and _conditions_met(e, context):
             activated[ek] = (e, True)
 
     # 2. 常驻条目 + 聊天正文首轮扫描
@@ -339,10 +422,12 @@ def build_lorebook_note(
             continue
         if int(cooldown_until.get(ek) or 0) >= turn:
             continue
+        if not _conditions_met(e, context):
+            continue
         matched = False
         if e["constant"]:
             matched = True
-        else:
+        elif e["keys"]:
             text, text_low = scan_corpus(e["scan_depth"])
             if _entry_matches_text(e, text, text_low):
                 matched = True
@@ -352,6 +437,34 @@ def build_lorebook_note(
                 continue
             activated[ek] = (e, False)
             newly_triggered.append(e)
+
+    # 2b. 可选本地 ONNX 语义兜底触发（针对开启 semantic=true 且尚未被关键词命中的条目）
+    sem_candidates = [
+        e for e in entries
+        if e.get("semantic") and e["_key"] not in activated
+        and int(cooldown_until.get(e["_key"]) or 0) < turn
+        and _conditions_met(e, context)
+    ]
+    if sem_candidates:
+        try:
+            from comm import comm_semantic
+            if comm_semantic.embedding_available(data_dir):
+                recent_q, _ = scan_corpus(min(3, scan_depth))
+                if recent_q.strip():
+                    entry_texts = [((e["title"] + "：" + e["content"]) if e["title"] else e["content"]) for e in sem_candidates]
+                    vecs = comm_semantic.embed_texts([recent_q] + entry_texts, data_dir=data_dir)
+                    if vecs and len(vecs) == len(entry_texts) + 1:
+                        qv = vecs[0]
+                        for e, ev in zip(sem_candidates, vecs[1:]):
+                            sim = comm_semantic.cosine_sim(qv, ev)
+                            if sim >= float(e.get("semantic_threshold") or 0.72):
+                                prob = e["probability"]
+                                if prob < 100 and rand.randint(1, 100) > prob:
+                                    continue
+                                activated[e["_key"]] = (e, False)
+                                newly_triggered.append(e)
+        except Exception:
+            pass
 
     # 3. 递归扫描（已触发条目的正文可继续激活其他设定）
     frontier = [e for e in newly_triggered if not e["prevent_recursion"]]
@@ -363,9 +476,11 @@ def build_lorebook_note(
         next_frontier: list[dict[str, Any]] = []
         for e in entries:
             ek = e["_key"]
-            if ek in activated or e["exclude_recursion"]:
+            if ek in activated or e["exclude_recursion"] or not e["keys"]:
                 continue
             if int(cooldown_until.get(ek) or 0) >= turn:
+                continue
+            if not _conditions_met(e, context):
                 continue
             if _entry_matches_text(e, rec_text, rec_low):
                 prob = e["probability"]

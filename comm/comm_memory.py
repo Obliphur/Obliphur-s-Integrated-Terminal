@@ -97,6 +97,7 @@ DREAM_PROMPT = (
     '"tomorrow_hook": "明天主动开口时可自然接续的一条待续话题或小目标（可选，无则空字符串，不超过60字）", '
     '"desk_item": {"title": "顺手留在对方书桌上的小物件/便签标题（可选，平淡之日留空 null）", "content": "物件说明或便签正文（不超过120字）", "kind": "note|letter|item"}, '
     '"observation": "对用户近期状态、作息或心境的一句话冷静观察（可选，无则空字符串，不超过60字）", '
+    '"topic_cards": [{"date": "YYYY-MM-DD", "tags": ["2-4个主题或情绪标签"], "topic": "今天值得记住的一句事件/话题摘要（不超过80字，平淡之日可空数组 []，最多 2 条）"}], '
     '"tomorrow_tone": "encourage|strict|gentle|normal"}\n'
     "整理原则：\n"
     "1. 核验与纠错：对照近期原始对话检查现有 mem_auto，修正写错、过期或被新对话推翻的事实；核实带 ? 的不确定条目。\n"
@@ -342,13 +343,82 @@ def archive_append(data_dir: str, pid: str, messages: list) -> int:
         return 0
 
 
+def archive_index_path(data_dir: str, pid: str) -> str:
+    """每个对象的 Dreaming 每日主题索引卡路径（JSONL，用于冷归档语义召回）。"""
+    if not data_dir or not pid:
+        return ""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(pid))
+    return os.path.join(data_dir, f"archive_index_{safe}.jsonl") if safe else ""
+
+
+def append_archive_index(data_dir: str, pid: str, cards: list[dict] | None, default_day: str = "") -> int:
+    """将 Dreaming 提炼的每日主题索引卡追加写入本地 JSONL（按 date+topic 去重）。"""
+    path = archive_index_path(data_dir, pid)
+    if not path or not cards:
+        return 0
+    existing = _load_archive_index(data_dir, pid)
+    seen = {(str(r.get("date") or ""), str(r.get("topic") or "")) for r in existing}
+    rows_to_add: list[dict] = []
+    for c in cards[:4]:
+        if not isinstance(c, dict):
+            continue
+        day = str(c.get("date") or default_day or "").strip()[:10]
+        topic = str(c.get("topic") or "").strip()[:120]
+        raw_tags = c.get("tags")
+        tags = [str(t).strip()[:24] for t in (raw_tags if isinstance(raw_tags, list) else []) if str(t or "").strip()][:6]
+        if not topic:
+            continue
+        key = (day, topic)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows_to_add.append({"date": day, "tags": tags, "topic": topic})
+    if not rows_to_add:
+        return 0
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            for r in rows_to_add:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        return len(rows_to_add)
+    except OSError:
+        return 0
+
+
+def _load_archive_index(data_dir: str, pid: str) -> list[dict]:
+    path = archive_index_path(data_dir, pid)
+    if not path or not os.path.isfile(path):
+        return []
+    out: list[dict] = []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict) and obj.get("topic"):
+                        out.append(obj)
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+    return out
+
+
 def archive_clear(data_dir: str, pid: str):
-    path = archive_path(data_dir, pid)
-    if path and os.path.isfile(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    for p in (archive_path(data_dir, pid), archive_index_path(data_dir, pid)):
+        if p and os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    try:
+        from comm.comm_semantic import clear_vec_cache
+        clear_vec_cache(data_dir, pid)
+    except Exception:
+        pass
 
 
 def _load_archive_rows(data_dir: str, pid: str) -> list[dict]:
@@ -517,23 +587,63 @@ def _expand_query_synonyms(query_low: str, raw_terms: list[str]) -> list[str]:
     return expanded
 
 
+def _rrf_add(acc: dict[int, float], pairs: list[tuple[float, int]], weight: float, k: float = 20.0) -> None:
+    """将一路 (score, idx) 列表按降序排名累加进 RRF 融合分。"""
+    if not pairs or weight <= 0.0:
+        return
+    pairs.sort(key=lambda x: -x[0])
+    for rank, (val, idx) in enumerate(pairs, start=1):
+        if val <= 0.0:
+            break
+        acc[idx] = acc.get(idx, 0.0) + weight / (k + rank)
+
+
+def _session_chunk_text(combined: list[dict], idx: int, gap_ms: int = 30 * 60 * 1000) -> str:
+    """将同一对话回合（前后 30 分钟内）的相邻消息拼成上下文块，解决跨句语义割裂。"""
+    cur = combined[idx]
+    cur_ts = int(cur.get("ts") or 0)
+    parts: list[str] = []
+    if idx > 0:
+        prev = combined[idx - 1]
+        prev_ts = int(prev.get("ts") or 0)
+        if cur_ts <= 0 or prev_ts <= 0 or abs(cur_ts - prev_ts) <= gap_ms:
+            pt = str(prev.get("text") or "").strip()
+            if pt:
+                parts.append(pt[:400])
+    ct = str(cur.get("text") or "").strip()
+    if ct:
+        parts.append(ct[:800])
+    if idx + 1 < len(combined):
+        nxt = combined[idx + 1]
+        nxt_ts = int(nxt.get("ts") or 0)
+        if cur_ts <= 0 or nxt_ts <= 0 or abs(nxt_ts - cur_ts) <= gap_ms:
+            nt = str(nxt.get("text") or "").strip()
+            if nt:
+                parts.append(nt[:400])
+    return "\n".join(parts)
+
+
 def search_memory_archive(
     data_dir: str,
     pid: str,
     mem_msgs: list,
     *,
     query: str = "",
+    queries: list[str] | None = None,
     date_from: str = "",
     date_to: str = "",
     limit: int = 8,
 ) -> dict:
-    """按本地混合检索（BM25 + 中英文字符 n-gram 向量余弦相似度 + 同义词簇）和/或日期范围检索本地冷归档与当前对话记录。"""
+    """本地进阶混合检索：对话回合分块 + RRF 倒数排名融合（精确/BM25/n-gram余弦/同义词簇/Dreaming话题卡/可选ONNX向量与重排）。"""
     q = str(query or "").strip()
+    extra_qs = [str(x).strip()[:80] for x in (queries or []) if str(x or "").strip()][:6]
+    all_queries = ([q] if q else []) + [x for x in extra_qs if x != q]
+    q_combined = " ".join(all_queries).strip()
     d_from = str(date_from or "").strip()[:10]
     d_to = str(date_to or "").strip()[:10]
     lim = max(1, min(15, int(limit or 8)))
-    if not q and not d_from and not d_to:
-        return {"ok": False, "error": "query、date_from、date_to 至少提供一项"}
+    if not q_combined and not d_from and not d_to:
+        return {"ok": False, "error": "query、queries、date_from、date_to 至少提供一项"}
 
     archive_rows = _load_archive_rows(data_dir, pid)
     combined: list[dict] = []
@@ -575,13 +685,35 @@ def search_memory_archive(
             continue
         candidates.append(idx)
 
+    # 加载并按日期过滤 Dreaming 每日话题索引卡
+    topic_cards_all = _load_archive_index(data_dir, pid)
+    matched_cards: list[dict] = []
+    boosted_days: dict[str, int] = {}  # day -> best card rank (1-based)
+    used_semantic = False
+    used_reranker = False
+
     scored: list[tuple[float, int, int]] = []
-    if not q:
+    if not q_combined:
         for idx in candidates:
             scored.append((1.0, int(combined[idx].get("ts") or 0), idx))
-    elif candidates:
-        q_low = q.lower()
-        raw_parts = [t.lower() for t in re.split(r"[\s,，、;；]+", q) if t.strip()]
+        for card in topic_cards_all:
+            cday = str(card.get("date") or "")[:10]
+            if d_from and (not cday or cday < d_from):
+                continue
+            if d_to and (not cday or cday > d_to):
+                continue
+            matched_cards.append(card)
+        matched_cards = matched_cards[-4:]
+    elif candidates or topic_cards_all:
+        q_low = q_combined.lower()
+        raw_parts: list[str] = []
+        seen_raw: set[str] = set()
+        for q_item in all_queries:
+            for t in re.split(r"[\s,，、;；]+", q_item):
+                tl = t.strip().lower()
+                if tl and tl not in seen_raw:
+                    seen_raw.add(tl)
+                    raw_parts.append(tl)
         syn_words = _expand_query_synonyms(q_low, raw_parts)
 
         # 构建加权查询词项（BM25）与查询 n-gram 向量（余弦）
@@ -604,84 +736,220 @@ def search_memory_archive(
                 if feat not in q_vec:
                     q_vec[feat] = cnt * 0.45
 
-        # 统计候选文档的词频与文档频率（仅在日期过滤后的子集上计算）
-        n_docs = len(candidates)
-        doc_tfs: list[Counter] = []
-        doc_lens: list[int] = []
-        doc_vecs: list[Counter] = []
-        df_bm25: Counter = Counter()
-        df_vec: Counter = Counter()
-
-        for idx in candidates:
-            txt = str(combined[idx].get("text") or "")
-            terms = _extract_bm25_terms(txt)
-            tf = Counter(terms)
-            doc_tfs.append(tf)
-            doc_lens.append(max(1, len(terms)))
-            for t in tf:
-                df_bm25[t] += 1
-            vec = _extract_ngram_vec(txt)
-            doc_vecs.append(vec)
-            for feat in vec:
-                df_vec[feat] += 1
-
-        avg_dl = sum(doc_lens) / max(1, n_docs)
-        k1, b = 1.5, 0.75
-
-        # 预计算查询的 TF-IDF 向量及模长
-        q_tfidf: dict[str, float] = {}
-        for feat, w in q_vec.items():
-            df = df_vec.get(feat, 0)
-            if df <= 0:
+        # 0) 检索 Dreaming 每日话题索引卡，命中日期用于回流加权
+        card_scored: list[tuple[float, dict]] = []
+        for card in topic_cards_all:
+            cday = str(card.get("date") or "")[:10]
+            if d_from and (not cday or cday < d_from):
                 continue
-            idf = math.log(1.0 + (n_docs + 1.0) / (df + 1.0))
-            q_tfidf[feat] = w * idf
-        q_norm = math.sqrt(sum(v * v for v in q_tfidf.values()))
+            if d_to and (not cday or cday > d_to):
+                continue
+            ctext = " ".join(card.get("tags") or []) + " " + str(card.get("topic") or "")
+            clow = ctext.lower()
+            c_score = sum(2.0 for p in raw_parts if p in clow) + sum(0.8 for sw in syn_words if sw in clow)
+            c_terms = set(_extract_bm25_terms(ctext))
+            c_score += sum(w * 0.9 for t, w in q_bm25_weights.items() if t in c_terms)
+            if c_score >= 0.8:
+                card_scored.append((c_score, card))
+        card_scored.sort(key=lambda x: (-x[0], str(x[1].get("date") or "")), reverse=False)
+        card_scored.sort(key=lambda x: -x[0])
+        for rank, (_cs, card) in enumerate(card_scored[:4], start=1):
+            matched_cards.append(card)
+            cday = str(card.get("date") or "")[:10]
+            if cday and cday not in boosted_days:
+                boosted_days[cday] = rank
 
-        for pos, idx in enumerate(candidates):
-            row = combined[idx]
-            text_low = str(row.get("text") or "").lower()
+        if candidates:
+            n_docs = len(candidates)
+            doc_tfs: list[Counter] = []
+            doc_lens: list[int] = []
+            doc_vecs: list[Counter] = []
+            chunk_texts: list[str] = []
+            chunk_tfs: list[Counter] = []
+            chunk_lens: list[int] = []
+            chunk_vecs: list[Counter] = []
+            df_bm25: Counter = Counter()
+            df_vec: Counter = Counter()
+            df_chunk_bm25: Counter = Counter()
+            df_chunk_vec: Counter = Counter()
 
-            # 1) 精确短语 / 分词子串加分
-            exact_hits = sum(1 for p in raw_parts if p in text_low)
-            exact_bonus = exact_hits * 2.0 + (3.0 if q_low in text_low else 0.0)
-            if exact_hits == 0 and syn_words:
-                syn_direct = sum(1 for sw in syn_words if sw in text_low)
-                if syn_direct > 0:
-                    exact_bonus += min(2.0, syn_direct * 0.9)
+            for idx in candidates:
+                txt = str(combined[idx].get("text") or "")
+                terms = _extract_bm25_terms(txt)
+                tf = Counter(terms)
+                doc_tfs.append(tf)
+                doc_lens.append(max(1, len(terms)))
+                for t in tf:
+                    df_bm25[t] += 1
+                vec = _extract_ngram_vec(txt)
+                doc_vecs.append(vec)
+                for feat in vec:
+                    df_vec[feat] += 1
 
-            # 2) BM25 分数
-            tf = doc_tfs[pos]
-            dl = doc_lens[pos]
-            bm25 = 0.0
-            for term, qw in q_bm25_weights.items():
-                f = tf.get(term, 0)
-                if f <= 0:
-                    continue
-                df = df_bm25.get(term, 0)
-                idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
-                denom = f + k1 * (1.0 - b + b * dl / avg_dl)
-                bm25 += qw * idf * (f * (k1 + 1.0)) / max(1e-9, denom)
+                ctext = _session_chunk_text(combined, idx)
+                chunk_texts.append(ctext)
+                cterms = _extract_bm25_terms(ctext)
+                ctf = Counter(cterms)
+                chunk_tfs.append(ctf)
+                chunk_lens.append(max(1, len(cterms)))
+                for t in ctf:
+                    df_chunk_bm25[t] += 1
+                cvec = _extract_ngram_vec(ctext)
+                chunk_vecs.append(cvec)
+                for feat in cvec:
+                    df_chunk_vec[feat] += 1
 
-            # 3) 字符 n-gram TF-IDF 向量余弦相似度
-            cos_sim = 0.0
-            if q_norm > 0.0:
-                vec = doc_vecs[pos]
-                dot = 0.0
-                d_sq = 0.0
-                for feat, cnt in vec.items():
-                    idf = math.log(1.0 + (n_docs + 1.0) / (df_vec[feat] + 1.0))
-                    dv = cnt * idf
-                    d_sq += dv * dv
-                    qv = q_tfidf.get(feat)
-                    if qv:
-                        dot += qv * dv
-                if dot > 0.0 and d_sq > 0.0:
-                    cos_sim = dot / (q_norm * math.sqrt(d_sq))
+            avg_dl = sum(doc_lens) / max(1, n_docs)
+            avg_cdl = sum(chunk_lens) / max(1, n_docs)
+            k1, b = 1.5, 0.75
 
-            total = exact_bonus + bm25 + 4.0 * cos_sim
-            if total > 0.25:
-                scored.append((round(total, 4), int(row.get("ts") or 0), idx))
+            def _prep_q_tfidf(df_map: Counter) -> tuple[dict[str, float], float]:
+                qt: dict[str, float] = {}
+                for feat, w in q_vec.items():
+                    df = df_map.get(feat, 0)
+                    if df <= 0:
+                        continue
+                    idf = math.log(1.0 + (n_docs + 1.0) / (df + 1.0))
+                    qt[feat] = w * idf
+                qn = math.sqrt(sum(v * v for v in qt.values()))
+                return qt, qn
+
+            q_tfidf, q_norm = _prep_q_tfidf(df_vec)
+            cq_tfidf, cq_norm = _prep_q_tfidf(df_chunk_vec)
+
+            exact_list: list[tuple[float, int]] = []
+            bm25_list: list[tuple[float, int]] = []
+            chunk_bm25_list: list[tuple[float, int]] = []
+            cos_list: list[tuple[float, int]] = []
+            chunk_cos_list: list[tuple[float, int]] = []
+
+            for pos, idx in enumerate(candidates):
+                row = combined[idx]
+                text_low = str(row.get("text") or "").lower()
+                chunk_low = chunk_texts[pos].lower()
+
+                exact_hits = sum(1 for p in raw_parts if p in text_low)
+                chunk_hits = sum(1 for p in raw_parts if p in chunk_low)
+                ex = exact_hits * 2.0 + (chunk_hits - exact_hits) * 0.9 + (3.0 if q_low in text_low else (1.5 if q_low in chunk_low else 0.0))
+                if exact_hits == 0 and syn_words:
+                    syn_direct = sum(1 for sw in syn_words if sw in text_low)
+                    if syn_direct > 0:
+                        ex += min(2.0, syn_direct * 0.9)
+                if ex > 0.0:
+                    exact_list.append((ex, idx))
+
+                tf = doc_tfs[pos]
+                dl = doc_lens[pos]
+                bm25 = 0.0
+                for term, qw in q_bm25_weights.items():
+                    f = tf.get(term, 0)
+                    if f <= 0:
+                        continue
+                    df = df_bm25.get(term, 0)
+                    idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+                    bm25 += qw * idf * (f * (k1 + 1.0)) / max(1e-9, f + k1 * (1.0 - b + b * dl / avg_dl))
+                if bm25 > 0.15:
+                    bm25_list.append((bm25, idx))
+
+                ctf = chunk_tfs[pos]
+                cdl = chunk_lens[pos]
+                cbm25 = 0.0
+                for term, qw in q_bm25_weights.items():
+                    f = ctf.get(term, 0)
+                    if f <= 0:
+                        continue
+                    df = df_chunk_bm25.get(term, 0)
+                    idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+                    cbm25 += qw * idf * (f * (k1 + 1.0)) / max(1e-9, f + k1 * (1.0 - b + b * cdl / avg_cdl))
+                if cbm25 > 0.15:
+                    chunk_bm25_list.append((cbm25, idx))
+
+                if q_norm > 0.0:
+                    vec = doc_vecs[pos]
+                    dot = 0.0
+                    d_sq = 0.0
+                    for feat, cnt in vec.items():
+                        idf = math.log(1.0 + (n_docs + 1.0) / (df_vec[feat] + 1.0))
+                        dv = cnt * idf
+                        d_sq += dv * dv
+                        qv = q_tfidf.get(feat)
+                        if qv:
+                            dot += qv * dv
+                    if dot > 0.0 and d_sq > 0.0:
+                        cs = dot / (q_norm * math.sqrt(d_sq))
+                        if cs > 0.05:
+                            cos_list.append((cs, idx))
+
+                if cq_norm > 0.0:
+                    cvec = chunk_vecs[pos]
+                    dot = 0.0
+                    d_sq = 0.0
+                    for feat, cnt in cvec.items():
+                        idf = math.log(1.0 + (n_docs + 1.0) / (df_chunk_vec[feat] + 1.0))
+                        dv = cnt * idf
+                        d_sq += dv * dv
+                        qv = cq_tfidf.get(feat)
+                        if qv:
+                            dot += qv * dv
+                    if dot > 0.0 and d_sq > 0.0:
+                        ccs = dot / (cq_norm * math.sqrt(d_sq))
+                        if ccs > 0.05:
+                            chunk_cos_list.append((ccs, idx))
+
+            # RRF 多路融合
+            rrf: dict[int, float] = {}
+            _rrf_add(rrf, exact_list, weight=1.35)
+            _rrf_add(rrf, bm25_list, weight=1.0)
+            _rrf_add(rrf, chunk_bm25_list, weight=0.75)
+            _rrf_add(rrf, cos_list, weight=0.9)
+            _rrf_add(rrf, chunk_cos_list, weight=0.7)
+
+            # Dreaming 话题索引卡命中日期加权
+            if boosted_days:
+                for idx in candidates:
+                    cday = _row_day(combined[idx])
+                    rank = boosted_days.get(cday)
+                    if rank is not None:
+                        rrf[idx] = rrf.get(idx, 0.0) + 0.65 / (20.0 + rank)
+
+            # 可选本地 ONNX 真语义向量召回（未安装/无模型时自动跳过）
+            try:
+                from comm import comm_semantic
+                if comm_semantic.embedding_available(data_dir):
+                    q_vecs = comm_semantic.embed_texts([q_combined], data_dir=data_dir)
+                    doc_embs = comm_semantic.embed_texts_cached(data_dir, pid, chunk_texts)
+                    if q_vecs and q_vecs[0] and doc_embs and len(doc_embs) == len(candidates):
+                        qv0 = q_vecs[0]
+                        sem_list: list[tuple[float, int]] = []
+                        for pos, idx in enumerate(candidates):
+                            sim = comm_semantic.cosine_sim(qv0, doc_embs[pos])
+                            if sim >= 0.35:
+                                sem_list.append((sim, idx))
+                        if sem_list:
+                            used_semantic = True
+                            _rrf_add(rrf, sem_list, weight=1.55)
+            except Exception:
+                pass
+
+            # 可选本地 Cross-Encoder 两阶段精排（仅对粗召回 Top 20 打分）
+            if rrf:
+                try:
+                    from comm import comm_semantic
+                    if comm_semantic.reranker_available(data_dir):
+                        top_ids = [idx for idx, _ in sorted(rrf.items(), key=lambda kv: -kv[1])[:20]]
+                        idx_to_pos = {idx: pos for pos, idx in enumerate(candidates)}
+                        passages = [chunk_texts[idx_to_pos[idx]] for idx in top_ids]
+                        rr_scores = comm_semantic.rerank_passages(q_combined, passages, data_dir=data_dir)
+                        if rr_scores and len(rr_scores) == len(top_ids):
+                            used_reranker = True
+                            rr_pairs = [(float(s), idx) for s, idx in zip(rr_scores, top_ids) if float(s) > 0.1]
+                            _rrf_add(rrf, rr_pairs, weight=2.2, k=10.0)
+                except Exception:
+                    pass
+
+            for idx, val in rrf.items():
+                if val > 0.005:
+                    scored.append((round(val * 100.0, 4), int(combined[idx].get("ts") or 0), idx))
 
     scored.sort(key=lambda x: (-x[0], -x[1]))
     results = []
@@ -702,14 +970,28 @@ def search_memory_archive(
             item["after"] = ("用户: " if nxt.get("role") == "me" else "你: ") + str(nxt.get("text") or "")[:180]
         results.append(item)
 
-    return {
+    mode = "hybrid_rrf"
+    if used_semantic and used_reranker:
+        mode = "hybrid_rrf+onnx+rerank"
+    elif used_semantic:
+        mode = "hybrid_rrf+onnx"
+    elif used_reranker:
+        mode = "hybrid_rrf+rerank"
+
+    out = {
         "ok": True,
-        "mode": "hybrid",
+        "mode": mode,
         "total_searched": len(combined),
         "archive_count": len(archive_rows),
         "matched": len(scored),
         "results": results,
     }
+    if matched_cards:
+        out["topic_cards"] = [
+            {"date": str(c.get("date") or "")[:10], "tags": c.get("tags") or [], "topic": str(c.get("topic") or "")}
+            for c in matched_cards[:4]
+        ]
+    return out
 
 
 # ══════════════ 睡眠期 Dreaming 解析与安全过滤 ══════════════
@@ -808,6 +1090,20 @@ def parse_dream_result(raw: str) -> dict | None:
                 slot = "morning"
             life_plan.append({"slot": slot, "activity": act})
 
+    topic_cards = []
+    raw_cards = obj.get("topic_cards")
+    if isinstance(raw_cards, list):
+        for row in raw_cards[:2]:
+            if not isinstance(row, dict):
+                continue
+            topic = str(row.get("topic") or "").strip()[:120]
+            if not topic:
+                continue
+            cdate = str(row.get("date") or "").strip()[:10]
+            raw_tags = row.get("tags")
+            tags = [str(t).strip()[:24] for t in (raw_tags if isinstance(raw_tags, list) else []) if str(t or "").strip()][:6]
+            topic_cards.append({"date": cdate, "tags": tags, "topic": topic})
+
     return {
         "mem_auto": mem_auto,
         "remove_live_ids": remove_ids,
@@ -821,6 +1117,7 @@ def parse_dream_result(raw: str) -> dict | None:
         "tomorrow_hook": tomorrow_hook,
         "desk_item": desk_item,
         "observation": observation,
+        "topic_cards": topic_cards,
         "tomorrow_tone": tone,
     }
 

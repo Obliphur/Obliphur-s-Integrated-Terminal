@@ -277,11 +277,56 @@ def main():
         ]
         # 跨词同义召回：查询“心态崩 难过”应能召回“委屈/哭了”
         res_syn = search_memory_archive(tmp, "hybrid_test_pid", hybrid_msgs, query="心态崩 难过", limit=5)
-        assert res_syn["ok"] and res_syn.get("mode") == "hybrid" and res_syn["matched"] >= 1, res_syn
+        assert res_syn["ok"] and res_syn.get("mode", "").startswith("hybrid_rrf") and res_syn["matched"] >= 1, res_syn
         assert "委屈" in res_syn["results"][0]["text"], res_syn
         # 模糊 n-gram 召回：查询“肖邦夜曲钢琴伴奏”应优先命中 h3
         res_ng = search_memory_archive(tmp, "hybrid_test_pid", hybrid_msgs, query="肖邦夜曲钢琴伴奏", limit=5)
         assert res_ng["ok"] and res_ng["matched"] >= 1 and "肖邦" in res_ng["results"][0]["text"], res_ng
+
+        # 8b. 进阶检索：对话回合分块（跨句语义）+ 多路 queries + Dreaming 话题索引卡回流 + 可选 ONNX 向量/重排
+        from comm.comm_memory import append_archive_index
+        from comm import comm_semantic
+        chunk_msgs = [
+            {"uid": "c1", "ts": 1000000, "at": "2026-10-10T21:00:00", "role": "me", "text": "今天的物理模考完全考砸了"},
+            {"uid": "c2", "ts": 1060000, "at": "2026-10-10T21:01:00", "role": "ai", "text": "别委屈了，先把错题放一边休息会儿"},
+            {"uid": "c3", "ts": 9000000, "at": "2026-10-12T10:00:00", "role": "me", "text": "午饭想吃番茄炒蛋"},
+        ]
+        # 跨句查询：单条里没有同时含“物理模考”和“委屈”，靠回合分块命中
+        res_chunk = search_memory_archive(tmp, "chunk_pid", chunk_msgs, query="物理模考 委屈", queries=["物理考砸安慰"], limit=5)
+        assert res_chunk["ok"] and res_chunk["matched"] >= 1, res_chunk
+        assert res_chunk["results"][0]["at"].startswith("2026-10-10"), res_chunk
+        # Dreaming 话题索引卡解析与落盘检索
+        dream_with_card = parse_dream_result(json.dumps({
+            "mem_auto": "- 保留事实",
+            "remove_live_ids": [],
+            "topic_cards": [{"date": "2026-10-10", "tags": ["受挫", "安慰"], "topic": "考后情绪低落得到暖心陪伴"}],
+        }, ensure_ascii=False))
+        assert dream_with_card and len(dream_with_card.get("topic_cards") or []) == 1, dream_with_card
+        assert append_archive_index(tmp, "chunk_pid", dream_with_card["topic_cards"]) == 1
+        res_card = search_memory_archive(tmp, "chunk_pid", chunk_msgs, query="受挫 暖心陪伴", limit=5)
+        assert res_card["ok"] and res_card.get("topic_cards") and res_card["results"][0]["at"].startswith("2026-10-10"), res_card
+
+        # 可选 ONNX 语义向量缓存 + Cross-Encoder 重排链路校验（使用轻量 mock 后端）
+        def _mock_embed(texts):
+            out = []
+            for t in texts:
+                if any(k in t for k in ("秘密基地", "星尘", "老地方", "番茄炒蛋")):
+                    out.append([1.0, 0.0])
+                else:
+                    out.append([0.0, 1.0])
+            return out
+
+        def _mock_rerank(q, passages):
+            return [0.95 if "番茄炒蛋" in p else 0.05 for p in passages]
+
+        comm_semantic.set_custom_backends(_mock_embed, _mock_rerank)
+        try:
+            res_sem = search_memory_archive(tmp, "chunk_pid", chunk_msgs, query="完全无关的暗语秘密基地", limit=5)
+            assert res_sem["ok"] and res_sem["mode"] == "hybrid_rrf+onnx+rerank", res_sem
+            assert "番茄炒蛋" in res_sem["results"][0]["text"], res_sem
+            assert os.path.isfile(comm_semantic.vec_cache_path(tmp, "chunk_pid")), "应生成本地向量缓存"
+        finally:
+            comm_semantic.set_custom_backends(None, None)
 
         # 9. 动态关键词世界书（Lorebook）：全局+专属、次关键词、递归、粘性、冷却、ST JSON 兼容，且不污染静态 System
         from comm.comm_lorebook import build_lorebook_note
@@ -357,6 +402,59 @@ def main():
         # 再下一轮（sticky 结束，进入 cooldown=2）：即使再提咖啡馆+下雨也不触发 cafe
         n3 = build_lorebook_note(personas_dir, "TestP.txt", [{"role": "me", "text": "又下雨了去咖啡馆"}], state=lb_state)
         assert "星尘" not in n3, n3
+
+        # 9b. 世界书进阶：OIT 状态条件门控（hours 跨午夜 / related / valence_min / same_room）+ 语义兜底触发
+        with open(os.path.join(personas_dir, "GateP.txt"), "w", encoding="utf-8") as f:
+            f.write("门控测试角色。\n")
+        with open(os.path.join(personas_dir, "GateP_lorebook.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "entries": [
+                    {
+                        "id": "late_secret",
+                        "title": "深夜心事",
+                        "keys": ["秘密"],
+                        "content": "只有在深夜且确立亲密关系并同处一室时才会提起的童年往事。",
+                        "conditions": {"related": True, "hours": [22, 4], "valence_min": 20, "same_room": True},
+                    },
+                    {
+                        "id": "sem_place",
+                        "title": "老地方",
+                        "keys": ["绝不会命中的词"],
+                        "content": "两人约定好的天台长椅是专属秘密基地。",
+                        "semantic": True,
+                        "semantic_threshold": 0.7,
+                    },
+                ]
+            }, f, ensure_ascii=False)
+        # 白天或未确立关系：门控拦截
+        g_block = build_lorebook_note(
+            personas_dir, "GateP.txt", [{"role": "me", "text": "跟我说说那个秘密"}],
+            context={"related": False, "hour": 23, "valence": 30, "same_room": True},
+        )
+        assert "童年往事" not in g_block, g_block
+        g_day = build_lorebook_note(
+            personas_dir, "GateP.txt", [{"role": "me", "text": "跟我说说那个秘密"}],
+            context={"related": True, "hour": 14, "valence": 30, "same_room": True},
+        )
+        assert "童年往事" not in g_day, g_day
+        # 深夜 1 点（跨午夜 [22,4]）+ 已确立关系 + 高效价 + 同屋：放行
+        g_pass = build_lorebook_note(
+            personas_dir, "GateP.txt", [{"role": "me", "text": "跟我说说那个秘密"}],
+            context={"related": True, "hour": 1, "valence": 30, "same_room": True},
+        )
+        assert "童年往事" in g_pass, g_pass
+        # 语义兜底触发：无关键词命中，但向量相似度 >= 0.7 时自动激活
+        comm_semantic.set_custom_backends(
+            lambda texts: [[1.0, 0.0] if any(k in t for k in ("老地方", "秘密基地")) else [0.0, 1.0] for t in texts],
+            None,
+        )
+        try:
+            g_sem = build_lorebook_note(
+                personas_dir, "GateP.txt", [{"role": "me", "text": "去老地方坐一会儿吧"}], data_dir=tmp
+            )
+            assert "天台长椅" in g_sem, g_sem
+        finally:
+            comm_semantic.set_custom_backends(None, None)
 
         print("COMM MEMORY CHECK OK")
     finally:

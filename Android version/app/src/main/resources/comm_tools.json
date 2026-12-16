@@ -82,13 +82,21 @@
   },
   {
     "name": "oit_memory_search",
-    "description": "按关键词或日期检索当前对象的本地归档历史（只读）；勿把检索结果伪称成刚说过的话。",
+    "description": "按关键词、近义扩展词组或日期检索当前对象的本地归档历史与话题索引（只读）；勿把检索结果伪称成刚说过的话。",
     "parameters": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
           "maxLength": 200
+        },
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "maxItems": 6
         },
         "date_from": {
           "type": "string",

@@ -99,7 +99,17 @@ class SchedMixin:
             if cond_note:
                 note += "\n" + cond_note
         if hasattr(self, "lorebook_note"):
-            lb_note = self.lorebook_note(persona_name=ctx["name"], messages=st["messages"], pid=pid, extra_text=body)
+            d_bg = self._interaction_prepare(pid) if hasattr(self, "_interaction_prepare") else {}
+            lb_ctx = {
+                "related": bool((st or {}).get("love", {}).get("rel")) if isinstance((st or {}).get("love"), dict) else False,
+                "valence": float((d_bg or {}).get("valence") or 0.0),
+                "tension": float((d_bg or {}).get("tension") or 0.0),
+                "burst": bool((d_bg or {}).get("burst_until")),
+                "hour": self.now().hour,
+                "status": str((status or {}).get("kind") or ""),
+                "same_room": bool(same_room),
+            }
+            lb_note = self.lorebook_note(persona_name=ctx["name"], messages=st["messages"], pid=pid, extra_text=body, context=lb_ctx)
             if lb_note:
                 note += "\n" + lb_note
         outgoing = api + "\n\n" + note
@@ -138,9 +148,12 @@ class SchedMixin:
                         name, args = data["name"], data["arguments"]
                         if name == "oit_memory_search":
                             from comm.comm_memory import search_memory_archive
+                            raw_qs = args.get("queries")
+                            extra_qs = [str(x) for x in raw_qs if str(x or "").strip()] if isinstance(raw_qs, list) else None
                             result = search_memory_archive(
                                 self.dir, pid, st["messages"],
                                 query=str(args.get("query") or ""),
+                                queries=extra_qs,
                                 date_from=str(args.get("date_from") or ""),
                                 date_to=str(args.get("date_to") or ""),
                                 limit=int(args.get("limit") or 8),
