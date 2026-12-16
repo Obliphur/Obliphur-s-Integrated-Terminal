@@ -1219,6 +1219,35 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             self._changed()
         # 同步消息的音频由原设备传输；缺失时手动播放仍可生成。
         self._synced_ping([m for pid, m in fresh if pid == self.pid])
+        self._synced_handle_user(fresh)
+
+    def _synced_handle_user(self, fresh: list):
+        """手机等其他设备同步来新的用户消息时，若本机（PC）是主端且可处理，立即接管回复。"""
+        if not fresh or not self.leader() or self.hard_block() or self._ai_problem():
+            return
+        now_ms = self._ms()
+        recent_me = [
+            (pid, m) for pid, m in fresh
+            if m.get("role") == "me" and not m.get("no_reply")
+            and 0 <= now_ms - int(m.get("ts") or 0) <= 5 * 60 * 1000
+        ]
+        if not recent_me:
+            return
+        active_me = [m for pid, m in recent_me if pid == self.pid]
+        if active_me:
+            if self.busy:
+                self._again = True
+            elif self.unanswered():
+                self.log("HANDOVER 收到远端同步用户消息，由本机 PC 接管处理")
+                self._ask_user()
+            return
+        # 若 PC 未在查看聊天且空闲，自动切到手机刚发言的对象并接管回复
+        if not self.busy and not self.viewing and not any("pending_reply" in m for m in self.messages):
+            target_pid = recent_me[-1][0]
+            target_name = next((n for n in list_personas(self.personas) if pid_of(n) == target_pid), "")
+            if target_name and self.set_persona(target_name) and self.unanswered():
+                self.log(f"HANDOVER 切换至 {target_name} 接管远端同步用户消息")
+                self._ask_user()
 
     def _synced_ping(self, fresh: list):
         """别的设备刚收到的新消息同步过来了: 还没在原设备响过且这台不在沟通页面的话提示一声."""

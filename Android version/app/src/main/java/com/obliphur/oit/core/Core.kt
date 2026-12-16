@@ -129,6 +129,8 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
     var isLatestActive: () -> Boolean = { true }
     /** 绑定了其他设备吗. */
     var hasPeers: () -> Boolean = { false }
+    /** 存在真正连得上的在线 PC 端（用于优先将手机发出的沟通消息转交 PC 处理）. */
+    var pcOnline: () -> Boolean = { false }
     /** 本机是子端 (开发者模式跟着母端, 自己不能开关). */
     var followsMother: () -> Boolean = { false }
     /** 母端最近 2 分钟内同步过吗. */
@@ -288,6 +290,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         comm.onShareNotice = { comm.queueFocusNotice(it) }          // 对方拒绝 / 没回复用户的 share data 请求
         comm.device = { myId() }
         comm.leader = { commLeader() }
+        comm.pcOnline = { pcOnline() }
         comm.onSync = { syncNow() }
         comm.devices = { deviceList() }
         // 沟通只能在休息 / 空闲时用 (专注 / 睡眠 / 外出中不能用); 合约的"无言为真" (社交软件和与 AI 聊天的软件禁止联网) 生效期间也不能用
@@ -665,11 +668,13 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         return CommData.template(tag, rows)
     }
 
-    /** 本机是不是聊天的主端: 最晚的一条消息是本机写的 (MECHANICS 24.6). 主端不在线 / 还没有消息时, 看谁最后有人操作. */
+    /** 本机是不是聊天的主端: 用户发的消息能转由 PC 处理就由 PC 处理；无在线 PC 时看最后发消息/最后操作的设备. */
     private fun commLeader(): Boolean {
         val outing = behavior.away()
         if (outing != null && outing.owner != myId()) return false
         if (!hasPeers()) return true
+        // 若存在真正连得上的在线 PC 且当前并非由本机持有自由学习外出，则由 PC 优先接管处理
+        if (outing == null && pcOnline()) return false
         val mid = comm.lastAuthor()
         if (mid.isEmpty()) return isLatestActive()
         if (mid == myId().take(4)) return true

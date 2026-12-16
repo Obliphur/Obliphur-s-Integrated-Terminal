@@ -95,7 +95,8 @@ class StatusMixin:
                 off = not online and not net_off and went_off(st)
                 if not online and self.adapter_since():
                     online = True                       # 本机在 Adapter 断网: 别人都算在线
-                out.append({"id": i, "name": str(name), "online": online or off or net_off, "off": off,
+                plat = str((p or {}).get("platform") or st.get("platform") or "")
+                out.append({"id": i, "name": str(name), "platform": plat, "online": online or off or net_off, "off": off,
                             "net_off": net_off,
                             "timer": st.get("timer") or "idle", "net": st.get("net") or "",
                             "since": st.get("since"), "seen": seen, "version": ver, "outdated": old,

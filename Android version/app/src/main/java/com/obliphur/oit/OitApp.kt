@@ -159,6 +159,13 @@ class OitApp : Application(), Host {
         core.syncNow = { if (s.peers().isNotEmpty()) s.syncNow() }
         core.deviceList = { listOf(s.myId to s.myName) + s.deviceStates().map { it.id to it.name } }      // 共时闹钟选响铃的设备
         core.deviceOnline = { pre -> s.deviceStates().any { it.id.startsWith(pre) && it.online } }
+        core.pcOnline = {
+            val peers = s.peers()
+            s.deviceStates().any { st ->
+                st.online && !st.off && !st.netOff &&
+                    peers[st.id]?.optString("platform").equals("windows", ignoreCase = true)
+            }
+        }
         core.addSelfOff = { a, b -> s.addSelfOff(a, b) }
         core.wentOff = { autostartOk() && (powerOff || (battery()?.let { it < com.obliphur.oit.sync.SyncService.LOW_BATTERY } == true)) }
         core.followsMother = { s.motherId()?.let { it != s.myId } == true }

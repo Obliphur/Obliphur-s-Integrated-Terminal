@@ -1,5 +1,7 @@
 package com.obliphur.oit.core
 
+import com.obliphur.oit.ai.AiConfig
+import com.obliphur.oit.ai.Profile
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -151,6 +153,47 @@ class CommLorebookAndSearchTest {
                 context = CommLorebook.Context(related = true, valence = 30.0, hour = 1),
             )
             assertTrue("童年往事" in passed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun phoneHandsOffUserMessageToOnlinePcAndFallsBackWhenOffline() {
+        val dir = Files.createTempDirectory("oit_pc_handoff_").toFile()
+        val pDir = File(dir, "personas").apply { mkdirs() }
+        try {
+            val now = java.time.LocalDateTime.of(2026, 11, 27, 12, 30, 0)
+            var localCalls = 0
+            var syncCalls = 0
+            var pcUp = true
+            val c = Comm(dir, pDir, { now }) { _, _, _ ->
+                localCalls += 1
+                "手机兜底回复"
+            }
+            File(pDir, "Claudia_templates.txt").delete()
+            c.reloadSchedule()
+            c.pcOnline = { pcUp }
+            c.leader = { !pcUp }
+            c.onSync = { syncCalls += 1 }
+
+            // PC 在线且手机未配 API Key：允许发送、立即同步给 PC、不触发手机本地请求
+            val err = c.send("手机发给PC处理的消息")
+            assertTrue("PC 在线转交不应被本机 API 校验拦住: $err", err.isEmpty())
+            assertTrue("应立即触发同步推送给 PC", syncCalls >= 1)
+            assertTrue("PC 在线时不应由手机本地调用 AI", localCalls == 0)
+
+            // 给手机配好本地测试 Profile，模拟 PC 突然掉线后 tick 触发手机兜底
+            AiConfig(File(dir, "ai_config.json")).also {
+                it.provider = "custom"
+                it.profiles["custom"] = Profile("custom", "http://localhost:1/v1", "openai", "m", "")
+                it.save()
+            }
+            pcUp = false
+            c.tick()
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (c.busy && System.currentTimeMillis() < deadline) Thread.sleep(30L)
+            assertTrue("PC 掉线后手机应自动兜底处理未回复消息", localCalls >= 1)
         } finally {
             dir.deleteRecursively()
         }

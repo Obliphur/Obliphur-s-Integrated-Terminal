@@ -477,7 +477,7 @@ class CommMixin:
         return ""
 
     def _comm_leader(self) -> bool:
-        """本机是不是聊天的主端: 最晚的一条消息是本机写的 (MECHANICS 24.6). 主端不在线 / 还没有消息时, 看谁最后有人操作."""
+        """本机是不是聊天的主端: 用户发的消息能转由 PC 处理就由 PC 处理；多台 PC 时看最后发消息/最后操作的 PC."""
         # 自由学习的外出由另一台设备持有时, 家里的设备不能替用户调用 API.
         # 外出记录会先同步过来; 由外出设备回来后再恢复主端竞争.
         outing = self.behavior.away()
@@ -485,14 +485,22 @@ class CommMixin:
             return False
         if not self.sync.peers():
             return True
+        states = self.sync.device_states()
+        online_pcs = [
+            s for s in states
+            if s.get("online") and not s.get("off") and not s.get("net_off")
+            and str(s.get("platform") or "").lower() == "windows"
+        ]
         mid = self.comm.last_author()
-        if not mid:
-            return self.sync.is_latest_active()
-        if mid == (self.sync.my_id or "")[:4]:
+        if mid and mid == (self.sync.my_id or "")[:4]:
             return True
-        for s in self.sync.device_states():
-            if str(s["id"]).startswith(mid) and s.get("online"):
-                return False
+        # 仅当另一台真正连得上的在线 PC 是最后发消息者时让位；手机发的消息由在线 PC 主动接管
+        if mid:
+            for s in online_pcs:
+                if str(s["id"]).startswith(mid):
+                    return False
+        if not online_pcs:
+            return True
         return self.sync.is_latest_active()
 
     def _comm_tick(self):

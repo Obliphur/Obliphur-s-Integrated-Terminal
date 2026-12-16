@@ -3576,6 +3576,9 @@ class Comm(
     private var replyBatch: ReplyBatch? = null
     private var replyRewrite = false
     private var formatWarnings: List<String> = emptyList()
+    var pcOnline: () -> Boolean = { false }
+    private var pcHandoverAt: Long = 0L
+    private val PC_HANDOVER_TIMEOUT_MS = 25_000L
     private val lorebookStates: MutableMap<String, CommLorebook.State> = HashMap()
 
     private fun lorebookNote(
@@ -5490,16 +5493,19 @@ class Comm(
     fun problem(fresh: Boolean = false): String {
         blocked().let { if (it.isNotEmpty()) return it }
         cutBlock().let { if (it.isNotEmpty()) return it }
-        val t = System.currentTimeMillis()
-        if (fresh || t - problemAt > 5000) {
-            problemAt = t
-            problemCache = try {
-                Ai.checkProfile(profileFor()); ""
-            } catch (e: AiError) {
-                e.message ?: "API"
+        val handoffToPc = !leader() && pcOnline() && pendingImage == null
+        if (!handoffToPc) {
+            val t = System.currentTimeMillis()
+            if (fresh || t - problemAt > 5000) {
+                problemAt = t
+                problemCache = try {
+                    Ai.checkProfile(profileFor()); ""
+                } catch (e: AiError) {
+                    e.message ?: "API"
+                }
             }
+            if (problemCache.isNotEmpty()) return problemCache
         }
-        if (problemCache.isNotEmpty()) return problemCache
         if (personaName().isEmpty()) return "还没有选人设"
         return ""
     }
@@ -7915,7 +7921,14 @@ class Comm(
 
     /** 用户发了消息之后: 对方在专注 / 睡眠就不调用接口, 消息 (连同发送时间, 已经在每条的开头) 先存着 (retryN = HOLD_N),
      *  对方第一次空闲 / 休息时 tick() 一次性发给它; 否则马上请求. */
-    private fun askUser() {
+    private fun askUser(forceLocal: Boolean = false) {
+        if (!forceLocal && !leader() && pcOnline() && pendingImage == null) {
+            pcHandoverAt = nowMs()
+            log("HANDOVER 用户消息转交 PC 处理，立即同步等待回复")
+            changed(); push()
+            return
+        }
+        pcHandoverAt = 0L
         val kind = awayKind()
         if (kind.isEmpty()) { request("user"); return }
         retryAt = nowMs(); retryN = HOLD_N
@@ -9065,6 +9078,18 @@ class Comm(
         shareTick()
         shiftTick()
         sfTick()
+        if (pcHandoverAt > 0L) {
+            if (!unanswered() || busy) {
+                pcHandoverAt = 0L
+            } else if (!pcOnline() || nowMs() - pcHandoverAt >= PC_HANDOVER_TIMEOUT_MS) {
+                pcHandoverAt = 0L
+                if (aiProblem().isEmpty() && blocked().isEmpty() && !hardBlock()) {
+                    log("HANDOVER PC 离线或超时未接管，改由本机兜底处理")
+                    askUser(forceLocal = true)
+                    return
+                }
+            }
+        }
         if (busy || !leader() || messages.any { it.pendingReply != null }) return
         if (aiProblem().isNotEmpty()) return
         jointPending?.let { (body, at) ->
@@ -9618,7 +9643,7 @@ class Comm(
         voice.clear(personaName())
         clearTs = maxOf(nowMs(), lastTs)
         relationship = JSONObject()
-        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false; formatWarnings = emptyList()
+        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false; formatWarnings = emptyList(); pcHandoverAt = 0L
         followAt = 0L                                       // 清空前排着的第二次调用不要了
         followMsg = 0
         interaction = CommInteraction(offenses = interaction.offenses, ts = if (interaction.offenses.isEmpty()) 0L else clearTs + 1L)

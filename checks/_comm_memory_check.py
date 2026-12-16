@@ -456,6 +456,42 @@ def main():
         finally:
             comm_semantic.set_custom_backends(None, None)
 
+        # 10. 手机同步新用户消息给 PC 时，PC 作为主端立即接管处理
+        pc_tmp = tempfile.mkdtemp(prefix="oit_pc_handover_")
+        pc_p = os.path.join(pc_tmp, "personas")
+        os.makedirs(pc_p, exist_ok=True)
+        try:
+            with open(os.path.join(pc_p, "HandP.txt"), "w", encoding="utf-8") as f:
+                f.write("你是测试接管角色。\n")
+            called = []
+            pc_now = [datetime(2026, 11, 27, 14, 0, 0)]
+            c_pc = comm.Comm(
+                pc_tmp, pc_p, now=lambda: pc_now[0],
+                chat_fn=lambda *a, **kw: (called.append(1) or '{"text":"PC已接管回复"}'),
+            )
+            c_pc._ai_problem = lambda: ""
+            c_pc.set_persona("HandP.txt")
+            c_pc.leader = lambda: True
+            ts_now = c_pc._ms()
+            c_pc.apply_doc({
+                f"m:{c_pc.pid}:ph01-{ts_now}": {
+                    "role": "me",
+                    "text": "我在手机上发的消息",
+                    "at": "2026-11-27T14:00:00",
+                    "ts": ts_now,
+                }
+            })
+            # 等待后台请求线程完成
+            import time
+            deadline = time.monotonic() + 5.0
+            while c_pc.busy and time.monotonic() < deadline:
+                time.sleep(0.05)
+            c_pc.tick()
+            assert called, "PC 收到手机同步的新用户消息后应立即自动接管并请求 AI"
+            c_pc.flush()
+        finally:
+            shutil.rmtree(pc_tmp, ignore_errors=True)
+
         print("COMM MEMORY CHECK OK")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
