@@ -52,6 +52,7 @@ data class GaokaoLesson(
     val completedAt: String,
     val passedBy: String,
     val reviewCount: Int,
+    val mastery: JSONObject = JSONObject(),
 )
 
 data class GaokaoTrack(
@@ -527,7 +528,10 @@ class CourseProgressStore(private val dataDir: File) {
             ))
         }
         val total = draft.size
-        val lessons = draft.mapIndexed { idx, l -> l.copy(index = idx + 1, total = total) }
+        val lessons = draft.mapIndexed { idx, l ->
+            l.copy(index = idx + 1, total = total,
+                mastery = savedLessons?.optJSONObject(l.id)?.optJSONObject("mastery") ?: JSONObject())
+        }
         val completed = lessons.count { it.status == "done" }
         val savedCur = lpRoot?.optString("current_lesson_id").orEmpty()
         val ids = lessons.map { it.id }.toSet()
@@ -618,6 +622,22 @@ class CourseProgressStore(private val dataDir: File) {
         row.put("note", note.trim().take(2000))
         row.put("updated_at", LocalDateTime.now().withNano(0).toString())
         return Store.write(desktopStateFile, root)
+    }
+
+    /** 网络请求不持锁，写入时重读并核对版本，拒绝重复提交和过期回包。 */
+    @Synchronized
+    fun saveMastery(courseId: String, lesson: GaokaoLesson, next: JSONObject): Boolean = synchronized(lessonLock) {
+        require(isGaokao(courseId) && lesson.id.isNotBlank())
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        val lp = gobj.optJSONObject("lesson_progress") ?: JSONObject().also { gobj.put("lesson_progress", it) }
+        val mp = lp.optJSONObject(lesson.moduleId) ?: JSONObject().also { lp.put(lesson.moduleId, it) }
+        val lessons = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
+        val row = lessons.optJSONObject(lesson.id) ?: JSONObject().put("status", lesson.status).also { lessons.put(lesson.id, it) }
+        val rev = row.optJSONObject("mastery")?.optLong("rev") ?: 0L
+        check(rev == lesson.mastery.optLong("rev")) { "检验进度已变化，请刷新后重试" }
+        row.put("mastery", next.put("rev", maxOf(System.currentTimeMillis(), rev + 1)))
+        Store.write(desktopStateFile, root)
     }
 
     fun stateLastModified(): Long = if (desktopStateFile.exists()) desktopStateFile.lastModified() else 0L
@@ -744,7 +764,7 @@ class CourseProgressStore(private val dataDir: File) {
 
     /** 将远端同步来的 course 文档单调合并到本地 course_state.json。 */
     @Synchronized
-    fun applySyncDoc(changes: Map<String, Any?>): Boolean {
+    fun applySyncDoc(changes: Map<String, Any?>): Boolean = synchronized(lessonLock) {
         if (changes.isEmpty()) return false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val courses = root.optJSONObject("courses") ?: JSONObject().also { root.put("courses", it) }
@@ -929,6 +949,11 @@ class CourseProgressStore(private val dataDir: File) {
                                     if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
                                     changed = true
                                 } else {
+                                    val remote = rrow.optJSONObject("mastery")
+                                    if (remote != null && remote.optLong("rev") > (lrow.optJSONObject("mastery")?.optLong("rev") ?: 0L)) {
+                                        lrow.put("mastery", JSONObject(remote.toString()))
+                                        changed = true
+                                    }
                                     val rSt = rrow.optString("status", "todo")
                                     val lSt = lrow.optString("status", "todo")
                                     if ((LESSON_STATUS_RANK[rSt] ?: 0) > (LESSON_STATUS_RANK[lSt] ?: 0)) {
@@ -970,6 +995,8 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     companion object {
+        // 自动同步和课程界面分别持有不同的存储实例。
+        private val lessonLock = Any()
         const val PROGRESS_FILE = "course_android_progress.json"
         private const val MAX_SESSIONS = 500
         private const val MAX_REPORTS = 100

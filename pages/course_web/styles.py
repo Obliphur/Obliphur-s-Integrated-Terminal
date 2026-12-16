@@ -373,6 +373,15 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     padding: 12px 14px; border-radius: 0.6rem;
     background: var(--bg-sub); border: 1px solid var(--border-strong);
   }
+  dialog.lesson-check {
+    width: min(680px, 92vw); max-height: 86vh; padding: 22px;
+    color: var(--text); background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 16px; overflow: auto; overflow-wrap: anywhere; line-height: 1.65;
+  }
+  dialog.lesson-check[open] { display: flex; flex-direction: column; gap: 14px; }
+  .lesson-check > * { flex-shrink: 0; }
+  .lesson-check .row { flex-wrap: wrap; }
+  .lesson-check::backdrop { background: var(--bg); }
   .lesson-track {
     position: relative; display: flex; flex-direction: column; gap: 8px;
     padding-left: 22px; margin-top: 6px;

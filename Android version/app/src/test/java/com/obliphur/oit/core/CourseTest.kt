@@ -361,6 +361,41 @@ class CourseTest {
     }
 
     @Test
+    fun masteryTracksSupportAndDelayedTransfer() {
+        val engine = CourseMastery
+        val day = java.time.LocalDate.of(2026, 12, 30)
+        var state = engine.start(org.json.JSONObject(), "practice", """{"stem":"第一题"}""")
+        repeat(5) { state = engine.hint(state, """{"hint":"提示 $it"}""") }
+        assertTrue(runCatching { engine.hint(state, """{"hint":"多余"}""") }.isFailure)
+        state = engine.grade(state, passJson, day)
+        assertEquals(3, state.getInt("level"))
+        assertEquals(5, state.getJSONArray("history").getJSONObject(0).getInt("hint"))
+        state = engine.start(state, "test", """{"stem":"第二题"}""")
+        assertTrue(runCatching { engine.hint(state, """{"hint":"不可用"}""") }.isFailure)
+        listOf("{}", passJson + "extra", passJson.replace("true", "\"true\""), passJson.replace("true", "false"),
+            passJson.replace("true", "true,\"passed\":true")).forEach {
+            assertTrue(runCatching { engine.grade(state, it, day) }.isFailure)
+        }
+        state = engine.grade(state, """{"passed":false,"feedback":"重试","cause":"思路缺失","detail":"漏看条件"}""", day)
+        assertEquals(0, state.getInt("level"))
+        state = engine.correct(state, "条件遗漏")
+        assertEquals("条件遗漏", state.getString("cause"))
+        assertEquals("第二题", state.getString("source"))
+        state = engine.grade(engine.start(state, "variant", """{"stem":"变式一"}"""), passJson, day)
+        assertEquals(4, state.getInt("level"))
+        state = engine.grade(engine.start(state, "variant", """{"stem":"变式二"}"""), passJson, day.plusDays(1))
+        assertEquals(5, state.getInt("level"))
+        assertEquals("2027-01-02", state.getString("due"))
+        assertTrue(runCatching { engine.start(state, "review", """{"stem":"延迟"}""", day.plusDays(2)) }.isFailure)
+        val due = day.plusDays(3)
+        state = engine.grade(engine.start(state, "review", """{"stem":"到期"}""", due), passJson, due)
+        assertEquals(6, state.getInt("level"))
+        assertEquals("", state.getString("due"))
+    }
+
+    private val passJson = """{"passed":true,"feedback":"正确","cause":"","detail":""}"""
+
+    @Test
     fun gaokaoContinuousLessonTrackAndSync() {
         val dirA = tmpDir()
         val dirB = tmpDir()
@@ -403,6 +438,20 @@ class CourseTest {
             val trackB = storeB.gaokaoTrack("chemistry", topic)
             assertEquals(1, trackB.completed)
             assertEquals("必背板书", trackB.lessons[0].note)
+            val legacy = trackB.lessons.first()
+            assertEquals("未验证", CourseMastery.label(legacy.mastery))
+            val attempt = CourseMastery.start(legacy.mastery, "test", """{"stem":"独立检验"}""")
+            assertTrue(storeB.saveMastery("chemistry", legacy, attempt))
+            assertTrue(runCatching { storeB.saveMastery("chemistry", legacy, attempt) }.isFailure)
+            assertTrue(storeA.applySyncDoc(storeB.syncDoc()))
+            val resumed = storeA.gaokaoTrack("chemistry", topic).lessons.first()
+            assertEquals("test", resumed.mastery.getJSONObject("active").getString("mode"))
+            assertEquals("done", resumed.status)
+            assertTrue(storeA.saveMastery("chemistry", resumed, CourseMastery.grade(resumed.mastery, passJson)))
+            storeA.applySyncDoc(storeB.syncDoc())
+            assertEquals(4, storeA.gaokaoTrack("chemistry", topic).lessons.first().mastery.getInt("level"))
+            assertTrue(storeB.applySyncDoc(storeA.syncDoc()))
+            assertEquals(4, storeB.gaokaoTrack("chemistry", topic).lessons.first().mastery.getInt("level"))
         } finally {
             dirA.deleteRecursively()
             dirB.deleteRecursively()

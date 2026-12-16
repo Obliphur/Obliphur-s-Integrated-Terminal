@@ -65,7 +65,7 @@ async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
   if (lesson.status === 'done' && lesson.note) {
     initMsgs.push({
       role: 'ai',
-      text: '本节此前已掌握，左栏保留了你的板书笔记。可直接针对易错点追问，或让老师重新串讲与抽测！',
+      text: '本节此前已完成，左栏保留了你的板书笔记。可直接针对易错点追问，或让老师重新串讲与抽测！',
     });
   }
 
@@ -105,6 +105,7 @@ function _moduleBtnInner(m, track) {
   let tag = '';
   if (mp && mp.total > 0) {
     tag = '<span class="mod-prog-tag">' + (mp.done >= mp.total ? '✓' : (mp.done + '/' + mp.total)) + '</span>';
+    if (mp.reviews_due) tag += '<span class="mod-prog-tag">待复验 ' + mp.reviews_due + '</span>';
   }
   return esc(m.id + ' ' + m.name) + tag;
 }
@@ -151,7 +152,7 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
           (!total
             ? '尚未生成本章连续课表'
             : (track.all_done
-                ? '本章全部 ' + total + ' 节微课已掌握，可进入沉浸刷题或复习任意课时笔记！'
+                ? '本章全部 ' + total + ' 节微课已完成，可进入沉浸刷题或复习任意课时笔记！'
                 : ('当前断点：第 ' + nextLesson.index + '/' + total + ' 节《' + nextLesson.title + '》'))) +
         '</strong>' +
       '</div>' +
@@ -174,7 +175,7 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
       const cls = 'lesson-item' + (isDone ? ' done' : (isActive ? ' active' : ''));
       const nodeMark = isDone ? '✓' : (isActive ? '●' : '');
       const statusBadge = isDone
-        ? '<span class="badge badge-pass">已掌握</span>'
+        ? '<span class="badge badge-pass">已完成</span>'
         : (ls.status === 'in_progress'
             ? '<span class="badge badge-excellent">学习中</span>'
             : '<span class="badge">未开始</span>');
@@ -186,10 +187,11 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
         '<div class="row" style="gap:6px;align-items:center">' +
           '<strong style="font-size:13px;color:var(--text-dim)">第 ' + ls.index + ' 节</strong>' +
           kindBadge + statusBadge +
+          '<button class="btn" data-track-check="' + esc(ls.id) + '">' + masteryLabel(ls.mastery) + '</button>' +
           '<strong style="font-size:13.5px;flex:1">' + esc(ls.title) + '</strong>' +
           '<button class="btn ' + (isActive ? 'btn-primary' : '') + '" style="padding:3px 10px;font-size:12px" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
           '<button class="btn" style="padding:3px 8px;font-size:11.5px;opacity:0.85" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
-            (isDone ? '取消完成' : '标记掌握') +
+            (isDone ? '取消完成' : '标记完成') +
           '</button>' +
         '</div>' +
         (ls.goal ? '<div class="dim" style="font-size:12.5px">' + esc(ls.goal) + '</div>' : '') +
@@ -238,6 +240,12 @@ function _bindGaokaoCourseTrack(area, subjectKey, obj, curMod, opts) {
     const b2 = $(genBtnId + '_start');
     if (b2) b2.onclick = () => runGen(true);
   }
+  area.querySelectorAll('[data-track-check]').forEach(btn => {
+    btn.onclick = () => {
+      const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackCheck);
+      if (lesson) openLessonCheck(subjectKey, sel, lesson);
+    };
+  });
   area.querySelectorAll('[data-track-open]').forEach(btn => {
     btn.onclick = () => {
       const lid = btn.getAttribute('data-track-open') || '';

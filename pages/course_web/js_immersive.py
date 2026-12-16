@@ -440,7 +440,7 @@ function renderImmersiveOverlay() {
     headerRight =
       '<button class="btn" id="btnImLessonWrong" title="将本节微检验卡点记入错题本安排次日复刷">' + (m.wrongLogged ? '已记错题本' : '记入错题本') + '</button>' +
       '<button class="btn ' + (m.lessonPassed ? '' : '') + '" id="btnImLessonToggleDone" title="手动标记本节完成或取消完成">' +
-        (m.lessonPassed ? '已完成（取消标记）' : '我已掌握，手动完成') +
+        (m.lessonPassed ? '已完成（取消标记）' : '手动完成课时') +
       '</button>' +
       (nxtL
         ? '<button class="btn ' + (m.lessonPassed ? 'btn-ok' : 'btn-primary') + '" id="btnImNextLesson">下一节 → 第 ' + nxtL.index + ' 节</button>'

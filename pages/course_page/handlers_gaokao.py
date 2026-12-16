@@ -298,7 +298,7 @@ class _GaokaoHandlersMixin:
             return {"ok": ok, subj: store.snapshot()}
 
         # ---- 连续微课流通用动作（覆盖全部六门高考学科） ----
-        if atype in ("lesson_start", "lesson_complete", "lesson_reset", "lesson_save_note", "lesson_record_wrong"):
+        if atype in ("lesson_check", "lesson_start", "lesson_complete", "lesson_reset", "lesson_save_note", "lesson_record_wrong"):
             subj = str(body.get("subject") or "").strip().lower()
             store = self._practice_store(subj)
             if store is None:
@@ -306,7 +306,12 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or store.snapshot().get("selected_module") or "")
             lid = str(body.get("lesson_id") or "").strip()
             try:
-                if atype == "lesson_start":
+                if atype == "lesson_check":
+                    action = str(body.get("action") or "")
+                    role = {"start": "generator", "submit": "evaluator", "hint": "teacher"}.get(action)
+                    res = store.lesson_check(mid, lid, action, str(body.get("value") or ""),
+                                             body.get("rev"), self._ai_profile(role) if role else None)
+                elif atype == "lesson_start":
                     res = store.start_lesson(mid, lid)
                 elif atype == "lesson_complete":
                     res = store.complete_lesson(

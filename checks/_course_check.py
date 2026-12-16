@@ -1791,6 +1791,61 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert _b_lp.get("idx_H06_1", {}).get("status") == "done"
         assert _b_lp.get("idx_H06_1", {}).get("note") == "速率只看活化分子浓度"
 
+        # 课时完成不授予独立通过。模型异常、越级、过期操作不改进度。
+        from unittest.mock import patch as _patch
+        from unittest import TestCase as _Case
+        from datetime import date as _Date, timedelta as _Delta
+        from course.lesson_mastery import advance as _advance
+        _assert_error = _Case().assertRaises
+
+        def _mastery_action(action, value='', response='{}', rev=None):
+            current = _chem_a.course_track_snapshot('H06')['lessons'][0]['mastery']
+            with _patch('course.lesson_mastery.call_model_text', return_value=response) as model:
+                result = _chem_a.lesson_check('H06', 'idx_H06_1', action, value,
+                                              current.get('rev', 0) if rev is None else rev, {'mock': True})
+                if value == 'variant' and action == 'start':
+                    import json as _json
+                    inputs = _json.loads(model.call_args.args[2][0]['content'])
+                    assert inputs['cause'] == '条件遗漏' and inputs['source'] == '独立题'
+                return result['mastery']
+
+        assert not _after_reset['mastery'] and not _b_lp['idx_H06_1']['mastery']
+        _pass = '{"passed":true,"feedback":"正确"}'
+        _assert_error(ValueError, _mastery_action, 'start', 'variant')
+        _mastery_action('start', 'practice', '{"stem":"练习"}')
+        for _i in range(5):
+            _mastery_action('hint', '', '{"hint":"提示"}')
+        _assert_error(ValueError, _mastery_action, 'hint', '', '{"hint":"提示"}')
+        _m = _mastery_action('submit', '答案', _pass)
+        assert _m['level'] == 3 and not _m['due'] and _m['history'][0]['hint'] == 5
+        _mastery_action('start', 'test', '{"stem":"独立题"}')
+        _assert_error(ValueError, _mastery_action, 'hint', '', '{"hint":"提示"}')
+        _assert_error(ValueError, _mastery_action, 'submit', '答', _pass, _m['rev'])
+        for _bad in ('非 JSON', '{"passed":"false","feedback":"错误"}', '{"passed":null}', '{}'):
+            _assert_error(ValueError, _mastery_action, 'submit', '答', _bad)
+        _m = _mastery_action('submit', '错误', '{"passed":false,"feedback":"重算","cause":"运算失误","detail":"漏乘"}')
+        assert _m['level'] == 0 and len(_m['history']) == 2
+        _mastery_action('correct', '条件遗漏')
+        _mastery_action('start', 'test', '{"stem":"新题"}')
+        _m = _mastery_action('submit', '答', _pass)
+        assert _m['level'] == 4 and _m['due'] == (_Date.today() + _Delta(days=3)).isoformat()
+        _assert_error(ValueError, _mastery_action, 'start', 'review', '{"stem":"提前复验"}')
+        _mastery_action('start', 'variant', '{"stem":"迁移题"}')
+        _mv = _mastery_action('submit', '答', _pass)
+        assert _mv['level'] == 5 and _mv['due'] == _m['due']
+        _lesson = _chem_a.course_track_snapshot('H06')['lessons'][0]
+        _due_day = _Date.fromisoformat(_mv['due'])
+        with _patch('course.lesson_mastery.call_model_text', side_effect=['{"stem":"复验题"}', _pass]):
+            _lesson['mastery'] = _advance(_lesson, '化学', 'start', 'review', {'mock': True}, today=_due_day)
+            _stable = _advance(_lesson, '化学', 'submit', '答', {'mock': True}, today=_due_day)
+        assert _stable['level'] == 6 and not _stable['due']
+        _cs_b.apply_sync_doc(_cs_a.sync_doc())
+        _cs_b.apply_sync_doc(_doc_lc)
+        _reloaded = GaokaoChemistryStore(_lc_b, course_store=CourseStore(_lc_b))
+        _restored = _reloaded.course_track_snapshot('H06')['lessons'][0]
+        assert _restored['mastery'] == _mv and _restored['status'] == 'done'
+        assert 'openLessonCheck' in _COURSE_HTML and 'data-track-check' in _COURSE_HTML
+
         # Web 前端 HTML 包含连续微课轨道与沉浸上课流入口
         assert "openImmersiveLesson" in _COURSE_HTML and "_renderGaokaoCourseTrackCard" in _COURSE_HTML
 

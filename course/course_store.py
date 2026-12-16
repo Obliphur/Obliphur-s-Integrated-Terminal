@@ -1579,7 +1579,7 @@ class CourseStore:
                         sel_mod = str(sm.get("oep") or "")
                 sel_mod = sel_mod or str(gobj.get("selected_module") or gobj.get("active_module_id") or "")
                 # 导出精简课时目录（便于安卓端无缝衔接电脑端 AI 生成的章节课时）
-                catalog: dict[str, list[dict[str, Any]]] = {}
+                catalog: dict[str, list[dict[str, Any]]] = copy.deepcopy(gobj.get("lesson_catalog") or {})
                 if isinstance(gobj.get("index_items"), dict):
                     for cmid, clist in gobj["index_items"].items():
                         if not isinstance(clist, list):
@@ -1593,7 +1593,7 @@ class CourseStore:
                                 "summary": str(it.get("summary") or "")[:240],
                                 "pitfall": str(it.get("pitfall") or "")[:200],
                             }
-                            for it in clist[:16]
+                            for it in clist
                             if isinstance(it, dict) and str(it.get("kind") or "") != "memory"
                             and (it.get("title") or it.get("name"))
                         ]
@@ -1613,7 +1613,7 @@ class CourseStore:
                                 "summary": str(it.get("summary") or it.get("name") or "")[:240],
                                 "pitfall": str(it.get("pitfall") or "")[:200],
                             }
-                            for it in entries[:20]
+                            for it in entries
                             if isinstance(it, dict) and (it.get("name") or it.get("title"))
                         ]
                         if compact:
@@ -1801,7 +1801,15 @@ class CourseStore:
                             if isinstance(mv, dict):
                                 mt[str(mk)] = copy.deepcopy(mv)
                                 changed = True
+                    if isinstance(val.get("lesson_catalog"), dict):
+                        # 新设备只在缺少本地大纲时使用同步目录，不替换完整索引。
+                        fallback = gobj.setdefault("lesson_catalog", {})
+                        for mid, items in val["lesson_catalog"].items():
+                            if isinstance(items, list) and items and mid not in fallback:
+                                fallback[mid] = copy.deepcopy(items)
+                                changed = True
                     if isinstance(val.get("lesson_progress"), dict):
+                        from .lesson_mastery import normalize_mastery, revision
                         status_rank = {"todo": 0, "in_progress": 1, "done": 2}
                         dst_lp = gobj.setdefault("lesson_progress", {})
                         for lmid, rmp in val["lesson_progress"].items():
@@ -1826,6 +1834,10 @@ class CourseStore:
                                         lmp["current_lesson_id"] = r_cur
                                     changed = True
                                     continue
+                                remote = rrow.get("mastery")
+                                if revision(remote) > revision(lrow.get("mastery")):
+                                    lrow["mastery"] = normalize_mastery(remote)
+                                    changed = True
                                 r_st = str(rrow.get("status") or "todo")
                                 l_st = str(lrow.get("status") or "todo")
                                 r_ts = str(rrow.get("updated_at") or "")

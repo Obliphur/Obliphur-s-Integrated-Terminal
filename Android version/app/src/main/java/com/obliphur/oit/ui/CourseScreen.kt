@@ -39,6 +39,7 @@ import com.obliphur.oit.ai.Ai
 import org.json.JSONObject
 import kotlinx.coroutines.delay
 import com.obliphur.oit.core.CourseCatalog
+import com.obliphur.oit.core.CourseMastery
 import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
@@ -225,7 +226,8 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                     } else null
                 }
                 var activeLessonId by rememberSaveable(course.id, selectedTopic?.id) {
-                    mutableStateOf(gaokaoTrack?.nextLessonId.orEmpty())
+                    mutableStateOf(gaokaoTrack?.lessons?.firstOrNull { it.mastery.has("active") }?.id
+                        ?: gaokaoTrack?.nextLessonId.orEmpty())
                 }
                 if (gaokaoTrack != null && activeLessonId !in gaokaoTrack.lessons.map { it.id }) {
                     activeLessonId = gaokaoTrack.nextLessonId
@@ -864,6 +866,12 @@ private fun Classroom(
     }
     if (gaokaoTrack != null && topic != null && gaokaoTrack.lessons.isNotEmpty()) {
         val palette = LocalOit.current
+        if (activeLesson != null) {
+            key(course.id, topic.id, activeLesson.id) {
+                MasteryPanel(course, topic, activeLesson, store, busy, { busy = it }, refresh)
+            }
+            if (activeLesson.mastery.has("active")) return
+        }
         OitCard {
             Heading(tr("本章连续微课（已完成 {done}/{total} 节）", "done" to gaokaoTrack.completed, "total" to gaokaoTrack.total))
             if (activeLesson != null) {
@@ -878,7 +886,7 @@ private fun Classroom(
                         refresh()
                         request("lesson_start", tr("开始第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), activeLesson)
                     }
-                    PlainButton(tr(if (activeLesson.status == "done") "取消完成" else "标记掌握"), !busy) {
+                    PlainButton(tr(if (activeLesson.status == "done") "取消完成" else "标记完成"), !busy) {
                         if (activeLesson.status == "done") {
                             store.resetGaokaoLesson(course.id, topic.id, activeLesson.id)
                         } else {
@@ -898,7 +906,7 @@ private fun Classroom(
             gaokaoTrack.lessons.forEach { ls ->
                 val isCur = ls.id == activeLesson?.id
                 val statusLabel = when (ls.status) {
-                    "done" -> tr("已掌握")
+                    "done" -> tr("已完成")
                     "in_progress" -> tr("学习中")
                     else -> tr("未开始")
                 }
@@ -913,6 +921,12 @@ private fun Classroom(
                             fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
                             fontSize = 14.sp,
                         )
+                        val validation = when {
+                            ls.mastery.has("active") -> "继续作答"
+                            CourseMastery.due(ls.mastery) -> "复验到期"
+                            else -> CourseMastery.label(ls.mastery)
+                        }
+                        Dim(validation, color = palette.accent, size = 12)
                         if (ls.goal.isNotBlank()) Dim(ls.goal, size = 12)
                     }
                     Spacer(Modifier.width(8.dp))

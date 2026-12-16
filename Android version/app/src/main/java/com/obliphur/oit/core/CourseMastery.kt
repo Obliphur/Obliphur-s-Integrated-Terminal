@@ -1,0 +1,113 @@
+package com.obliphur.oit.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+/** 和课时完成度独立的验证记录。仅客户端根据实际模式和提示次数调整等级。 */
+internal object CourseMastery {
+    val modes = mapOf("practice" to "辅助练习", "test" to "独立检验", "variant" to "错因变式", "review" to "延迟复验")
+    val causes = listOf("知识缺失", "概念误解", "条件遗漏", "建模困难", "思路缺失", "推理断裂", "运算失误", "表达不规范", "待确认")
+    val hints = listOf("提醒条件", "指出知识点", "引导选方法", "给关键步骤", "完整解析")
+    private val levels = mapOf(3 to "辅助运用", 4 to "独立运用", 5 to "灵活运用", 6 to "稳定掌握")
+
+    fun label(m: JSONObject): String = levels[m.optInt("level")] ?: "未验证"
+
+    fun due(m: JSONObject, day: LocalDate = LocalDate.now()): Boolean =
+        m.optInt("level") in 4..5 && runCatching { LocalDate.parse(m.optString("due")) <= day }.getOrDefault(false)
+
+    fun allowed(m: JSONObject, mode: String, day: LocalDate = LocalDate.now()): Boolean = when (mode) {
+        "practice", "test" -> true
+        "variant" -> m.optString("source").isNotBlank()
+        "review" -> due(m, day)
+        else -> false
+    }
+
+    // Android 的 JSONObject 接受未加引号的值；只允许扁平 JSON 字符串或布尔字段。
+    private val field = Regex("""\s*"([a-z]+)"\s*:\s*(?:true|false|"(?:[^"\\\x00-\x1f]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+")\s*([,}])""")
+
+    private fun parse(raw: String, vararg keys: String): JSONObject {
+        val value = raw.trim()
+        val invalid = "检验回复格式有误，请重试"
+        require(value.length in 3..32000 && value.first() == '{' && value.last() == '}') { invalid }
+        var pos = 1
+        val names = mutableSetOf<String>()
+        while (pos < value.length) {
+            val match = field.matchAt(value, pos) ?: error(invalid)
+            pos = match.range.last + 1
+            require(names.add(match.groupValues[1]) && (match.groupValues[2] == "}") == (pos == value.length)) { invalid }
+        }
+        require(names == keys.toSet()) { invalid }
+        return JSONObject(value)
+    }
+
+    private fun JSONObject.content(key: String, limit: Int = 2000): String {
+        val value = (opt(key) as? String)?.trim().orEmpty()
+        require(value.length in 1..limit) { "检验回复缺少有效内容，请重试" }
+        return value
+    }
+
+    fun start(m: JSONObject, mode: String, raw: String, day: LocalDate = LocalDate.now()): JSONObject {
+        require(!m.has("active") && allowed(m, mode, day)) { "当前不能开始这项检验" }
+        val stem = parse(raw, "stem").content("stem", 4000)
+        require(stem != m.optString("last") && stem != m.optString("source")) { "题目重复，请重新出题" }
+        return JSONObject(m.toString()).put("active", JSONObject().put("mode", mode).put("stem", stem).put("hints", JSONArray()))
+    }
+
+    fun hint(m: JSONObject, raw: String): JSONObject {
+        val next = JSONObject(m.toString())
+        val active = next.getJSONObject("active")
+        val shown = active.getJSONArray("hints")
+        require(active.getString("mode") == "practice" && shown.length() < hints.size) { "该题不提供更多提示" }
+        shown.put(parse(raw, "hint").content("hint"))
+        return next
+    }
+
+    fun correct(m: JSONObject, cause: String): JSONObject {
+        require(cause in causes && !m.has("active") && m.optString("source").isNotBlank())
+        val next = JSONObject(m.toString()).put("cause", cause)
+        val history = next.optJSONArray("history") ?: return next
+        for (i in history.length() - 1 downTo 0) {
+            val row = history.optJSONObject(i) ?: continue
+            if (row.opt("passed") == false) {
+                row.put("cause", cause)
+                break
+            }
+        }
+        return next
+    }
+
+    fun grade(m: JSONObject, raw: String, day: LocalDate = LocalDate.now()): JSONObject {
+        val active = m.getJSONObject("active")
+        val mode = active.getString("mode")
+        val count = active.getJSONArray("hints").length()
+        require(allowed(m, mode, day) && count in 0..5 && (mode == "practice" || count == 0)) { "检验状态无效" }
+        val result = parse(raw, "passed", "cause", "detail", "feedback")
+        val passed = result.opt("passed") as? Boolean ?: error("缺少明确的判定，请重试")
+        val cause = result.opt("cause") as? String ?: error("错因格式有误，请重试")
+        val detail = result.opt("detail") as? String ?: error("诊断格式有误，请重试")
+        require(if (passed) cause.isEmpty() && detail.isEmpty() else cause in causes && detail.isNotBlank() && detail.length <= 2000) {
+            "判定与诊断不一致，请重试"
+        }
+        val stem = active.content("stem", 4000)
+        val next = JSONObject(m.toString()).put("last", stem).put("feedback", result.content("feedback"))
+        next.remove("active")
+        val old = m.optInt("level").takeIf { it in levels } ?: 0
+        val level = when {
+            !passed -> 0
+            mode == "practice" -> maxOf(3, old)
+            mode == "review" -> 6
+            mode == "variant" && old >= 4 -> maxOf(5, old)
+            else -> maxOf(4, old)
+        }
+        next.put("level", level).put("due", if (level in 4..5) {
+            m.optString("due").takeIf { old >= 4 && it.isNotBlank() } ?: day.plusDays(3).toString()
+        } else "")
+        if (!passed) next.put("cause", cause).put("detail", detail).put("source", stem)
+        val history = next.optJSONArray("history") ?: JSONArray()
+        history.put(JSONObject().put("day", day.toString()).put("mode", mode).put("hint", count)
+            .put("passed", passed).put("cause", cause))
+        while (history.length() > 10) history.remove(0)
+        return next.put("history", history)
+    }
+}

@@ -19,6 +19,7 @@ from .gaokao_rubric import (
     update_module_targets,
 )
 from .storage import CourseSubjectStore
+from .lesson_mastery import advance, normalize_mastery, revision
 
 SRS_WRONG_INTERVALS = (1, 3, 7, 14, 30)
 MAX_WRONG_BOOK = 120
@@ -69,6 +70,7 @@ def normalize_lesson_progress(raw: Any) -> dict[str, dict[str, Any]]:
                     "passed_by": str(ldata.get("passed_by") or ""),
                     "review_count": max(0, int(ldata.get("review_count") or 0)),
                     "updated_at": str(ldata.get("updated_at") or ""),
+                    "mastery": normalize_mastery(ldata.get("mastery")),
                 }
         out[smid] = {
             "current_lesson_id": str(mdata.get("current_lesson_id") or "").strip(),
@@ -247,6 +249,8 @@ class GaokaoSubjectStore(CourseSubjectStore):
     def _normalize_lesson_progress(self, st: dict[str, Any], raw: dict[str, Any]) -> None:
         lp = raw.get("lesson_progress") if isinstance(raw, dict) else None
         st["lesson_progress"] = normalize_lesson_progress(lp)
+        if isinstance(raw, dict) and isinstance(raw.get("lesson_catalog"), dict):
+            st["lesson_catalog"] = copy.deepcopy(raw["lesson_catalog"])
 
     def _module_raw_entries(self, module_id: str) -> list[dict[str, Any]]:
         """统一读取指定模块的原始知识点/技巧/必背条目（兼容列表式与单题槽位式存储）。"""
@@ -313,6 +317,17 @@ class GaokaoSubjectStore(CourseSubjectStore):
                         "prerequisites": [],
                         "builtin": True,
                     })
+        if not any(e['kind'] != 'memory' for e in entries):
+            catalog = (self._state.get('lesson_catalog') or {}).get(mid)
+            if isinstance(catalog, list):
+                extra = []
+                for entry in catalog:
+                    if not isinstance(entry, dict) or entry.get('kind') not in ('knowledge', 'technique'):
+                        continue
+                    if entry.get('id') and entry.get('title'):
+                        extra.append({k: str(entry.get(k) or '') for k in
+                                      ('id', 'title', 'kind', 'goal', 'summary', 'pitfall')})
+                entries = extra + entries
         return entries
 
     def _compile_lessons_unlocked(self, module_id: str) -> list[dict[str, Any]]:
@@ -346,7 +361,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 "goal": e["goal"] or default_goal,
                 "summary": e["summary"],
                 "pitfall": e["pitfall"],
-                "prerequisites": list(e["prerequisites"]),
+                "prerequisites": list(e.get("prerequisites") or []),
                 "memory_ids": [],
                 "items": [],
                 "source_item_ids": [lid],
@@ -406,9 +421,42 @@ class GaokaoSubjectStore(CourseSubjectStore):
 
         total = len(compiled)
         for idx, row in enumerate(compiled, 1):
+            row["mastery"] = normalize_mastery((saved_map.get(row["id"]) or {}).get("mastery"))
             row["index"] = idx
             row["total"] = total
         return compiled
+
+    def lesson_check(self, mid, lid, action, value, expected_rev, profile):
+        """模型请求不占存档锁，返回后复核课时内容与版本，拒绝过期提交。"""
+        if not mid or self.get_module(mid)['id'] != mid:
+            raise ValueError('无效章节')
+
+        def current():
+            target = next((x for x in self._compile_lessons_unlocked(mid) if x['id'] == lid), None)
+            if not target or revision(target['mastery']) != expected_rev:
+                raise ValueError('课时或检验已变化，请刷新后重试')
+            return target
+
+        with self._lock:
+            lesson = current()
+        mastery = advance(lesson, self.subject_label, action, value, profile)
+        with self._lock:
+            fresh = current()
+            if any(fresh[k] != lesson[k] for k in ('title', 'goal', 'summary')):
+                raise ValueError('课时内容已变化，请重新出题')
+            progress = self._state.setdefault('lesson_progress', {}).setdefault(mid, {'lessons': {}})
+            rows = progress.setdefault('lessons', {})
+            old = rows.get(lid)
+            rows[lid] = dict(old or {'status': fresh['status']}, mastery=mastery)
+            try:
+                self._save()
+            except Exception:
+                if old is None:
+                    del rows[lid]
+                else:
+                    rows[lid] = old
+                raise
+            return {'mastery': mastery}
 
     def _course_track_unlocked(
         self,
@@ -420,6 +468,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
         mid = self.get_module(module_id or self._current_module_id())["id"]
         mod = self.get_module(mid)
         lessons = self._compile_lessons_unlocked(mid)
+        today = _today_str()
         total = len(lessons)
         completed = sum(1 for x in lessons if x["status"] == "done")
         in_progress = sum(1 for x in lessons if x["status"] == "in_progress")
@@ -437,14 +486,12 @@ class GaokaoSubjectStore(CourseSubjectStore):
         modules_progress: dict[str, dict[str, int]] = {}
         for m in mods_iter:
             m_id = m["id"]
-            if m_id == mid:
-                modules_progress[m_id] = {"done": completed, "total": total}
-            else:
-                ml = self._compile_lessons_unlocked(m_id)
-                modules_progress[m_id] = {
-                    "done": sum(1 for x in ml if x["status"] == "done"),
-                    "total": len(ml),
-                }
+            ml = lessons if m_id == mid else self._compile_lessons_unlocked(m_id)
+            modules_progress[m_id] = {
+                "done": sum(1 for x in ml if x["status"] == "done"),
+                "total": len(ml),
+                "reviews_due": sum(1 for x in ml if '' < x['mastery'].get('due', '') <= today),
+            }
 
         return {
             "module_id": mid,
