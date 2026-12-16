@@ -207,6 +207,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                         "pitfall": "避免口语化或漏掉中间关键因果环节。",
                     },
                 ]
+            self._reset_progress_for_changed_lessons_unlocked(mid, existing, memory_cards + items)
             self._state.setdefault("index_items", {})[mid] = memory_cards + items
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}

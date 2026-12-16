@@ -121,7 +121,13 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     }.also { saved ->
         if (mark.grade == "fail") {
             val item = saved.getJSONArray("questions").getJSONObject(saved.getInt("index"))
-            if (!CourseProgressStore(dir).addMistake(course.id, track, unit, item)) saved.put("archive_error", true)
+            if (!CourseProgressStore(dir).addMistake(course.id, track, unit, item)) {
+                saved.put("archive_error", true)
+                Store.write(queueFile, saved)
+            } else if (saved.optBoolean("archive_error")) {
+                saved.remove("archive_error")
+                Store.write(queueFile, saved)
+            }
         }
     }
 

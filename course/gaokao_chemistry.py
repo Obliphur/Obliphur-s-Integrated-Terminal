@@ -258,6 +258,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
                         "pitfall": "避免只写结论不写原理依据，或漏写单位、正负号与反应条件。",
                     },
                 ]
+            self._reset_progress_for_changed_lessons_unlocked(mid, existing, memory_cards + items)
             self._state.setdefault("index_items", {})[mid] = memory_cards + items
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}

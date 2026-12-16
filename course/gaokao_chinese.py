@@ -355,6 +355,8 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
 
         idx_obj = {"module_id": mid, "version": _now_iso(), "source": "ai", "entries": entries}
         with self._lock:
+            old_idx = self._state.get("indexes", {}).get(mid) or {}
+            self._reset_progress_for_changed_lessons_unlocked(mid, old_idx.get("entries") or [], entries)
             self._state["indexes"][mid] = idx_obj
             self._save()
         return copy.deepcopy(idx_obj)

@@ -227,6 +227,10 @@ def main():
 
         rep = store.submit_daily_report(day="2026-12-03", persona="Claudia")
         assert rep is not None and rep["overall_grade"] == "pass"
+        report_count = len(store.snapshot(day="2026-12-03")["reports"])
+        rep_again = store.submit_daily_report(day="2026-12-03", persona="Claudia")
+        assert rep_again and rep_again["id"] == rep["id"]
+        assert len(store.snapshot(day="2026-12-03")["reports"]) == report_count
         assert "音乐素养" in format_inspection_prompt(rep)
         assert store.attach_inspection_reply(rep["id"], "节奏稳，继续保持。", persona="Claudia")
 
@@ -945,6 +949,23 @@ def main():
                 assert len(psnap["modules"]) == 16 and psnap["current_index"]["entries"] == []
                 pidx = gp.generate_index("P03", profile=_mock_prof)
                 assert pidx["source"] == "ai" and len(pidx["entries"]) >= 2
+                # 同 ID 的新课时内容必须清除旧完成状态；未变课时则保留进度。
+                old_index = {"entries": [
+                    {"id": "K1", "kind": "knowledge", "name": "旧主题", "goal": "旧目标", "pitfall": "旧易错"},
+                    {"id": "T1", "kind": "technique", "name": "稳定主题", "goal": "稳定目标", "pitfall": "稳定易错"},
+                ]}
+                gp._state["indexes"]["P03"] = old_index
+                gp.start_lesson("P03", "K1")
+                gp.complete_lesson("P03", "K1")
+                gp.start_lesson("P03", "T1")
+                gp.complete_lesson("P03", "T1")
+                gp._reset_progress_for_changed_lessons_unlocked("P03", old_index["entries"], [
+                    {"id": "K1", "kind": "knowledge", "name": "新主题", "goal": "新目标", "pitfall": "新易错"},
+                    old_index["entries"][1],
+                ])
+                lesson_states = {row["id"]: row["status"] for row in gp.course_track_snapshot("P03")["lessons"]}
+                assert lesson_states["K1"] == "todo" and lesson_states["T1"] == "done"
+
                 assert "M1" in gp.toggle_memorized("M1")["memorized_ids"]
                 pex = gp.generate_exercise("P01", profile=_mock_prof, difficulty=60, novelty=40)
                 assert pex["source"] == "ai" and gp.submit_exercise("P01", answer=pex["expected_answer"])["is_correct"] is True
@@ -1000,6 +1021,19 @@ def main():
 
                 gke = GaokaoEnglishStore(tmp)
                 assert len(gke.snapshot()["modules"]) == 6
+                # 列表式生成目录复用 ID 时也只重置内容变化的微课状态。
+                for _store, _mid, _entry in (
+                    (gch, "H06", {"id": "idx_H06_k1", "kind": "knowledge", "title": "旧化学"}),
+                    (gbio, "B04", {"id": "bidx_B04_1", "kind": "knowledge", "title": "旧生物"}),
+                    (gke, "E01", {"id": "eidx_E01_k1", "kind": "knowledge", "title": "旧英语"}),
+                ):
+                    _store._state.setdefault("index_items", {})[_mid] = [_entry]
+                    _store.start_lesson(_mid, _entry["id"])
+                    _store.complete_lesson(_mid, _entry["id"])
+                    _store._reset_progress_for_changed_lessons_unlocked(
+                        _mid, [_entry], [{**_entry, "title": "新内容"}],
+                    )
+                    assert _store.course_track_snapshot(_mid)["lessons"][0]["status"] == "todo"
                 ex_gke = gke.generate_exercise(ai_st, "E03", difficulty="standard", profile=_mock_prof)
                 assert ex_gke["source"] == "ai"
                 ex_gke_q = gke.generate_exercise(ai_st, "E03", difficulty="standard", profile=_mock_prof, keep_current=True)

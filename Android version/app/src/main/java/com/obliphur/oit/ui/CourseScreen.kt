@@ -433,7 +433,7 @@ private fun CourseTopicDetail(
         Heading(tr("记录学习"))
         if (locked) Dim(tr("本单元尚未解锁，完成前置课程考核后即可记录学习。"), color = palette.dim)
         else {
-            if (studied) Dim(tr("已有本单元的学习记录"), color = palette.accent)
+            if (studied) Dim(tr("本单元已有学习记录；可以继续添加新的学习时长或笔记。"), color = palette.accent)
             OutlinedTextField(
                 value = minutes,
                 onValueChange = { minutes = it.filter(Char::isDigit).take(3) },

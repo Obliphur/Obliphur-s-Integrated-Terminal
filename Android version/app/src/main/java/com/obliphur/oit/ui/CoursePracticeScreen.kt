@@ -114,7 +114,9 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     var genre by rememberSaveable(practice.unit) { mutableStateOf("free") }
     var count by rememberSaveable { mutableIntStateOf(3) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var error by remember(practice) {
+        mutableStateOf(if (practice.load()?.optBoolean("archive_error") == true) tr("错题保存失败") else "")
+    }
     var restart by remember { mutableStateOf(false) }
     val title = tr(when (practice.mode) { "lesson" -> "单元考核"; "exam" -> "阶段考试"; else -> "沉浸练习" })
     fun runTask(block: () -> JSONObject) {

@@ -1209,16 +1209,24 @@ class CourseStore:
         if report is None:
             return None
         report["persona"] = str(persona or "")
-        stored = copy.deepcopy(report)
-        stored.pop("ephemeral_context", None)  # 原文不重复冗余存进报告列表，仅临时贴入上下文
-        # 报告归档中剔除大段摘录/草稿正文，避免 course_state.json 随报告累积无限膨胀
-        for s in stored.get("sessions") or []:
-            meta = s.get("meta")
-            if isinstance(meta, dict):
-                for bulky in ("excerpt", "draft", "review", "source_excerpt"):
-                    meta.pop(bulky, None)
         with self._lock:
             cobj = self._course(cid)
+            date_str = str(report.get("date") or "")
+            # 每门课每天只归档一次。重复调用返回已有报告，避免重复触发点评。
+            for existing in reversed(cobj["reports"]):
+                if str(existing.get("date") or "") != date_str:
+                    continue
+                duplicate = copy.deepcopy(existing)
+                duplicate["_duplicate_submission"] = True
+                return duplicate
+            stored = copy.deepcopy(report)
+            stored.pop("ephemeral_context", None)  # 原文不重复冗余存进报告列表，仅临时贴入上下文
+            # 报告归档中剔除大段摘录/草稿正文，避免 course_state.json 随报告累积无限膨胀
+            for s in stored.get("sessions") or []:
+                meta = s.get("meta")
+                if isinstance(meta, dict):
+                    for bulky in ("excerpt", "draft", "review", "source_excerpt"):
+                        meta.pop(bulky, None)
             cobj["reports"].append(stored)
             if len(cobj["reports"]) > MAX_REPORTS:
                 cobj["reports"] = cobj["reports"][-MAX_REPORTS:]

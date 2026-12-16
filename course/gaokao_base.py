@@ -106,6 +106,30 @@ class GaokaoSubjectStore(CourseSubjectStore):
             return dict(mmap[mid])
         return dict(self.modules_tuple[0]) if self.modules_tuple else {"id": mid, "name": mid}
 
+    def _reset_progress_for_changed_lessons_unlocked(self, module_id: str, old_entries: list[dict[str, Any]], new_entries: list[dict[str, Any]]) -> None:
+        """索引重生成后，只重置内容发生变化或已移除课时的进度，保留未变条目。"""
+        mid = self.get_module(module_id)["id"]
+        old_map = {str(row.get("id") or ""): row for row in old_entries if isinstance(row, dict) and row.get("id")}
+        new_map = {str(row.get("id") or ""): row for row in new_entries if isinstance(row, dict) and row.get("id")}
+        changed_ids = {
+            lid for lid in old_map.keys() | new_map.keys()
+            if lid not in old_map or lid not in new_map or any(
+                old_map[lid].get(key) != new_map[lid].get(key)
+                for key in ("kind", "title", "name", "summary", "goal", "pitfall", "prerequisites")
+            )
+        }
+        if not changed_ids:
+            return
+        progress = self._state.setdefault("lesson_progress", {}).get(mid)
+        if not isinstance(progress, dict):
+            return
+        lessons = progress.get("lessons")
+        if isinstance(lessons, dict):
+            for lid in changed_ids:
+                lessons.pop(lid, None)
+        if str(progress.get("current_lesson_id") or "") in changed_ids:
+            progress["current_lesson_id"] = ""
+
     def _current_module_id(self) -> str:
         return str(
             self._state.get("active_module_id")

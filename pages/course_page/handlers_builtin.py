@@ -260,6 +260,8 @@ class _BuiltinHandlersMixin:
             rep = self.store.submit_daily_report(persona=persona)
             if rep is None:
                 return {"ok": False, "error": "no_sessions_today"}
+            if rep.pop("_duplicate_submission", False):
+                return {"ok": True, "report": rep, "duplicate": True}
             send_err = self._dispatch_daily_inspection(rep, format_inspection_prompt(rep), course="music")
             return {"ok": True, "report": rep, "comm_error": send_err}
 
@@ -502,6 +504,8 @@ class _BuiltinHandlersMixin:
             rep = self.store.submit_daily_report(persona=persona, course="literature")
             if rep is None:
                 return {"ok": False, "error": "no_sessions_today"}
+            if rep.pop("_duplicate_submission", False):
+                return {"ok": True, "report": rep, "duplicate": True}
             prompt_text = format_literature_inspection_prompt(rep)
             ephemeral_ctx = str(rep.get("ephemeral_context") or "")
             send_err = self._dispatch_daily_inspection(
@@ -738,6 +742,8 @@ class _BuiltinHandlersMixin:
             rep = self.store.submit_daily_report(persona=persona, course="english")
             if rep is None:
                 return {"ok": False, "error": "no_sessions_today"}
+            if rep.pop("_duplicate_submission", False):
+                return {"ok": True, "report": rep, "duplicate": True}
             prompt_text = format_english_inspection_prompt(rep)
             ephemeral_ctx = str(rep.get("ephemeral_context") or "")
             send_err = self._dispatch_daily_inspection(

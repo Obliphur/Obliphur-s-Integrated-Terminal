@@ -33,6 +33,9 @@ class CourseTest {
             assertTrue(store.setReviewed(course.id, missed.getString("id"), true))
             assertTrue(store.mistakes(course.id).single().getBoolean("reviewed"))
             assertTrue(store.recentQuestionStems(course.id, topic.id).none { it.contains("缺少推导") })
+            assertFalse(failed.optBoolean("archive_error"))
+            val queueFile = File(dir, "course/android_practice/${course.id}_study_${topic.id}_practice.json")
+            assertFalse(Store.readObj(queueFile)?.optBoolean("archive_error") == true)
             assertTrue(runCatching { practice.next(failed) }.isFailure)
             assertTrue(runCatching { practice.answer(first, "迟到", CourseMark(92.0, "正确")) }.isFailure)
             val passed = open().answer(open().load()!!, "修正", CourseMark(75.0, "正确"))
@@ -91,6 +94,28 @@ class CourseTest {
         assertTrue(runCatching { CourseMark.parse(valid.put("score", 101).toString()) }.isFailure)
         assertTrue(runCatching { CourseMark.parse(valid.put("score", "90").toString()) }.isFailure)
         assertTrue(runCatching { CourseMark.parse("{}") }.isFailure)
+    }
+
+    @Test
+    fun failedMistakeArchiveFlagPersistsInPracticeQueue() {
+        val dir = tmpDir()
+        try {
+            val course = CourseCatalog.course("oep")!!
+            val topic = CourseCatalog.curriculum(course.id)!!.topics.first()
+            val practice = CoursePractice(dir, course, "study", topic, "practice")
+            val batch = practice.start(listOf("需归档错题"), "基础")
+            val errorsFile = File(dir, "course/android_errors_${course.id}.json")
+            errorsFile.parentFile?.mkdirs()
+            assertTrue(errorsFile.mkdir()) // 以目录占用文件路径，稳定模拟错题存储 I/O 失败
+            val saved = practice.answer(batch, "错误作答", CourseMark(20.0, "未掌握"))
+            assertTrue(saved.optBoolean("archive_error"))
+            val queueFile = File(dir, "course/android_practice/${course.id}_study_${topic.id}_practice.json")
+            assertTrue(Store.readObj(queueFile)?.optBoolean("archive_error") == true)
+            val reopened = CoursePractice(dir, course, "study", topic, "practice").load()
+            assertTrue(reopened?.optBoolean("archive_error") == true)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

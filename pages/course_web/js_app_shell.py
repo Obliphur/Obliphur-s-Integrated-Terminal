@@ -865,6 +865,7 @@ async function clearWeak(id) {
 }
 
 let handinCourse = 'music';
+let handinSubmitting = false;
 
 async function openHandinPreview(course = 'music') {
   handinCourse = course;
@@ -886,10 +887,20 @@ async function openHandinPreview(course = 'music') {
 }
 $('btnCloseModal').onclick = $('btnCancelHandin').onclick = () => $('handinModal').classList.remove('open');
 $('btnConfirmHandin').onclick = async () => {
-  $('handinModal').classList.remove('open');
+  if (handinSubmitting) return;
+  handinSubmitting = true;
+  $('btnConfirmHandin').disabled = true;
   const subMap = {music: 'submit_daily_report', literature: 'lit_submit_daily_report', english: 'eng_submit_daily_report'};
-  const res = await postAction({type: subMap[handinCourse] || 'submit_daily_report'});
-  if (res && res.ok) await fetchState();
+  try {
+    const res = await postAction({type: subMap[handinCourse] || 'submit_daily_report'});
+    if (res && res.ok) {
+      $('handinModal').classList.remove('open');
+      await fetchState();
+    }
+  } finally {
+    handinSubmitting = false;
+    $('btnConfirmHandin').disabled = false;
+  }
 };
 
 """

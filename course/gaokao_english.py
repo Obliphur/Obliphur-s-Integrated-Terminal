@@ -175,6 +175,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                         "pitfall": mod.get("teaching_focus") or "注意语篇上下文逻辑与地道搭配。",
                     },
                 ]
+            self._reset_progress_for_changed_lessons_unlocked(mid, existing, memory_cards + items)
             self._state.setdefault("index_items", {})[mid] = memory_cards + items
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}
