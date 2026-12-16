@@ -9,6 +9,9 @@ from .comm_wardrobe import normalize_items
 
 
 _BUILTIN_CLOTHING_PACKAGES = {
+    "Claudia.txt": (
+        ("claudia_morning_andante", "morning_andante.json", "晨间行板"),
+    ),
     "Charlotte.txt": (
         ("charlotte_silver_ink", "silver_ink.json", "银墨回函"),
         ("charlotte_silver_oath", "silver_oath.json", "银誓守卫"),

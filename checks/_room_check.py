@@ -175,26 +175,26 @@ def main():
         reloaded_journal = RoomStore(os.path.join(tmp, "personal_journal"))
         assert "亲历的客厅对话" in [entry["text"] for entry in reloaded_journal.user_display_logs("my_home", {})]
         user_wardrobe = {item["id"]: item for item in store.rooms["my_home"]["wardrobe"]["items"]}
+        assert "user_forest_pants" not in user_wardrobe
+        assert "user_forest_pants_feet" not in user_wardrobe
         assert "user_tan_long_pants" not in user_wardrobe
-        assert "user_tan_long_pants_feet" not in user_wardrobe
-        assert user_wardrobe["user_tan_shorts"] == {
-            "id": "user_tan_shorts", "name": "浅驼色短裤", "part": "lower_body",
-            "coverage": "C", "pair": "",
+        assert user_wardrobe["user_brown_leather_shoes"] == {
+            "id": "user_brown_leather_shoes", "name": "棕色皮鞋", "part": "feet",
+            "coverage": "N", "pair": "",
         }
         assert store.outfit_of("user")["body"]
         assert [item["id"] for item in store.outfit_of("user")["body"]] == [
-            "user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag",
+            "user_underwear_top", "user_forest_tee", "user_forest_shirt", "user_forest_cardigan",
         ]
         assert [item["id"] for item in store.outfit_of("user")["lower_body"]] == [
-            "user_underwear_bottom", "user_tan_long_pants",
+            "user_underwear_bottom", "user_forest_pants",
         ]
         assert [item["id"] for item in store.outfit_of("user")["feet"]] == [
-            "user_white_socks", "user_tan_long_pants_feet", "user_brown_leather_shoes",
+            "user_forest_socks", "user_forest_pants_feet", "user_forest_shoes",
         ]
         user_visible = {item["id"] for item in visible_items(store.outfit_of("user"))["body"]}
-        assert {"user_white_shirt", "user_tan_coat", "user_tan_crossbody_bag", "user_red_tie"} <= user_visible
+        assert {"user_forest_shirt", "user_forest_cardigan"} <= user_visible
         assert "user_underwear_top" not in user_visible
-        assert "眼镜" in store.visible_outfit("user") and "眼睛" not in store.visible_outfit("user")
         migrated_glasses = normalize_items([{
             "id": "user_round_glasses", "name": "圆形双片眼睛", "part": "face",
         }], owner_id="user")
@@ -203,11 +203,11 @@ def main():
         legacy_room["wardrobe"] = {
             "enabled": True,
             "items": [item for item in user_wardrobe.values()
-                      if item["id"] not in ("user_tan_long_pants", "user_tan_long_pants_feet")],
+                      if item["id"] not in ("user_forest_pants", "user_forest_pants_feet")],
         }
         legacy_room.pop("renovated", None)
         migrated_room = normalize_room(legacy_room)
-        assert any(item["id"] == "user_tan_long_pants" for item in migrated_room["wardrobe"]["items"])
+        assert any(item["id"] == "user_forest_pants" for item in migrated_room["wardrobe"]["items"])
 
         store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina")])
         c_rid = persona_room_id("Claudia.txt")
@@ -217,12 +217,12 @@ def main():
         assert store.occupants["Gemina.txt"] == g_rid
         assert store.occupants["user"] == "my_home"
         assert store.rooms[c_rid]["wardrobe"]["enabled"]
-        assert not any(item.get("pair") == "claudia_dress"
-                       for item in store.rooms[c_rid]["wardrobe"]["items"])
+        assert any(item.get("pair") == "claudia_dress"
+                   for item in store.rooms[c_rid]["wardrobe"]["items"])
         assert any(item["id"] == "claudia_orange_sash"
                    for item in store.rooms[c_rid]["wardrobe"]["items"])
-        assert {item["pair"] for item in store.outfit_of("Claudia.txt")["body"] if item["pair"]} == {"claudia_dress"}
-        assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
+        assert any(item["id"] == "claudia_daily_cardigan" for item in store.outfit_of("Claudia.txt")["body"])
+        assert any(item["id"] == "claudia_daily_book" for item in store.outfit_of("Claudia.txt")["external"])
         assert any(item["id"] == "gemina_cat_ears" and item["part"] == "external"
                    for item in store.rooms[g_rid]["wardrobe"]["items"])
         assert not any(item["id"] in ("gemina_cat_ears", "gemina_cat_tail")
@@ -262,21 +262,26 @@ def main():
         assert store.rooms["lounge"]["locked_inside"] is False
         assert store.enter_room("user", c_rid, "我") == "", "解除反锁后凭钥匙可以进入"
         store.positions["user"] = store.position_of("Claudia.txt")
+        assert store.apply_wardrobe_outfit(c_rid, "Claudia.txt", "preset_fantasy") == ""
         assert store.change_at_wardrobe(c_rid, "user", "Claudia.txt", "claudia_dress_body") == ""
         assert not any(item.get("pair") == "claudia_dress"
                        for part in ("body", "lower_body", "feet") for item in store.outfit_of("Claudia.txt")[part])
         assert store.change_at_wardrobe(c_rid, "Claudia.txt", "Claudia.txt", "claudia_dress_body") == ""
         assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_black_bodice") != ""
-        assert store.change_at_wardrobe(c_rid, "user", "Gemina.txt", "user_newsboy_cap")
+        assert store.change_at_wardrobe(c_rid, "user", "Gemina.txt", "user_forest_cardigan")
 
+        store.reset_turn_hands("user")
+        assert store.change_at_wardrobe(c_rid, "user", "user", "user_forest_shirt") == ""
+        assert store.change_at_wardrobe(c_rid, "user", "user", "user_forest_tee") == ""
+        store.reset_turn_hands("user")
         assert "至少需要一件遮盖性衣物" in store.change_at_wardrobe(
-            c_rid, "user", "user", "user_white_shirt")
+            c_rid, "user", "user", "user_underwear_top")
         store.reset_turn_hands("user")
         assert store.change_clothing(c_rid, "Claudia.txt", "Claudia.txt",
                                      "claudia_white_blouse", "remove") == ""
         assert store.change_at_wardrobe(c_rid, "user", "user", "claudia_white_blouse") == ""
-        assert store.change_at_wardrobe(c_rid, "user", "user", "user_white_shirt") == ""
+        assert store.change_at_wardrobe(c_rid, "user", "user", "user_underwear_top") == ""
         store.reset_turn_hands("user")
         assert store.change_clothing_coverage(
             c_rid, "user", "Claudia.txt", "claudia_dress_body", "N") == ""
@@ -328,55 +333,55 @@ def main():
         clothing_store.positions["Claudia.txt"] = "房间中央"
         clothing_store.positions["Gemina.txt"] = "墙边"
         assert clothing_store.change_clothing(
-            clothing_cid, "user", "user", "user_tan_coat", "remove") == ""
+            clothing_cid, "user", "user", "user_forest_cardigan", "remove") == ""
         assert clothing_store.hand_state("user", "right") == "used"
-        assert clothing_store.clothing_location("user_tan_coat") == {
+        assert clothing_store.clothing_location("user_forest_cardigan") == {
             "state": "dropped", "room_id": clothing_cid, "position": "房间中央"
         }
-        assert not any(item["id"] == "user_tan_coat"
+        assert not any(item["id"] == "user_forest_cardigan"
                        for entries in clothing_store.outfit_of("user").values() for item in entries)
-        assert "user_tan_coat" in {item["id"] for item in clothing_store.dropped_clothes_at(clothing_cid)}
+        assert "user_forest_cardigan" in {item["id"] for item in clothing_store.dropped_clothes_at(clothing_cid)}
         far_prompt, far_msgs = build_actor_turn_prompt(
             "你是 Gemina。", clothing_store, clothing_store.rooms[clothing_cid], "Gemina.txt", "Gemina",
             {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"}, [])
-        assert "user_tan_coat" in far_msgs[0]["content"] and "user_tan_coat" not in far_prompt
+        assert "user_forest_cardigan" in far_msgs[0]["content"] and "user_forest_cardigan" not in far_prompt
         far_note = phone_room_status_note(
             clothing_store, "Gemina.txt", "Gemina",
             {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
         if clothing_store.occupants.get("Gemina.txt") == clothing_store.current_room_id():
-            assert "user_tan_coat" in far_note
+            assert "user_forest_cardigan" in far_note
         else:
             assert far_note == ""
             clothing_store.enter_room("Gemina.txt", clothing_cid, "Gemina", force=True)
             same_note = phone_room_status_note(
                 clothing_store, "Gemina.txt", "Gemina",
                 {"user": "我", "Claudia.txt": "Claudia", "Gemina.txt": "Gemina"})
-            assert "user_tan_coat" in same_note
+            assert "user_forest_cardigan" in same_note
         assert clothing_store.change_clothing(
-            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "pickup", hand="left") != ""
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_forest_cardigan", "pickup", hand="left") != ""
         clothing_store.positions["Gemina.txt"] = "房间中央"
         assert clothing_store.change_clothing(
-            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "pickup", hand="left") == ""
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_forest_cardigan", "pickup", hand="left") == ""
         clothing_store.reset_turn_hands("Gemina.txt")
         assert clothing_store.change_clothing(
-            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "store", hand="right",
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_forest_cardigan", "store", hand="right",
             wardrobe_room_id=clothing_gid) == ""
-        assert clothing_store.clothing_location("user_tan_coat") == {
+        assert clothing_store.clothing_location("user_forest_cardigan") == {
             "state": "wardrobe", "room_id": clothing_gid
         }
-        assert sum(item["id"] == "user_tan_coat"
+        assert sum(item["id"] == "user_forest_cardigan"
                    for item in clothing_store.rooms[clothing_gid]["wardrobe"]["items"]) == 1
         clothing_store.reset_turn_hands("Gemina.txt")
         assert clothing_store.change_clothing(
-            clothing_cid, "Gemina.txt", "Gemina.txt", "user_tan_coat", "take", hand="left",
+            clothing_cid, "Gemina.txt", "Gemina.txt", "user_forest_cardigan", "take", hand="left",
             wardrobe_room_id=clothing_gid) == ""
-        assert clothing_store.clothing_location("user_tan_coat") == {
+        assert clothing_store.clothing_location("user_forest_cardigan") == {
             "state": "carried", "owner": "Gemina.txt"
         }
         for item_id, location in clothing_store.clothing_locations.items():
             assert location.get("state") in {"worn", "carried", "wardrobe", "dropped"}, item_id
         parsed_clothing = parse_actor_reply(
-            '{"clothing":{"item_id":"user_tan_coat","action":"store",'
+            '{"clothing":{"item_id":"user_forest_cardigan","action":"store",'
             '"wardrobe_room_id":"home_Gemina_txt","hand":"left"}}',
             {"Gemina.txt", "user"}, {clothing_cid}, default_target="Gemina.txt")
         assert parsed_clothing["clothing"]["target_id"] == "Gemina.txt"
@@ -440,10 +445,10 @@ def main():
         package_store.sync_personas([("Claudia.txt", "Claudia")])
         package_closet = persona_room_id("Claudia.txt")
         preset_names = [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")]
-        assert preset_names == ["晨曦序曲", "暮色礼装"], preset_names
+        assert preset_names == ["秋日序言", "暮色礼装", "晨曦序曲"], preset_names
         assert all(p["usable"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt"))
         user_preset_names = [p["name"] for p in package_store.wardrobe_outfits("my_home", "user")]
-        assert user_preset_names == ["晨间行板", "页间来信", "地面信标"], user_preset_names
+        assert user_preset_names == ["林间行板", "页间来信", "地面信标"], user_preset_names
         assert all(p["usable"] for p in package_store.wardrobe_outfits("my_home", "user"))
         assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_knight_daily") == ""
         assert any(i["id"] == "user_knight_coat" for i in package_store.outfit_of("user")["body"])
@@ -451,17 +456,19 @@ def main():
         assert any(i["id"] == "user_nav_jacket" for i in package_store.outfit_of("user")["body"])
         assert any(i["id"] == "user_nav_thermos" for i in package_store.outfit_of("user")["external"])
         assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_default") == ""
-        assert any(i["id"] == "user_tan_coat" for i in package_store.outfit_of("user")["body"])
+        assert any(i["id"] == "user_forest_cardigan" for i in package_store.outfit_of("user")["body"])
         assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_formal") == ""
         assert any(i["id"] == "claudia_formal_mantle" for i in package_store.outfit_of("Claudia.txt")["body"])
-        assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_default") == ""
+        assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_fantasy") == ""
         assert any(i["id"] == "claudia_capelet" for i in package_store.outfit_of("Claudia.txt")["body"])
+        assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_default") == ""
+        assert any(i["id"] == "claudia_daily_cardigan" for i in package_store.outfit_of("Claudia.txt")["body"])
         assert package_store.delete_wardrobe_outfit(package_closet, "Claudia.txt", "preset_formal") == ""
         package_store.sync_personas([("Claudia.txt", "Claudia")])
         reloaded_presets = RoomStore(os.path.join(tmp, "clothing_packages"))
         reloaded_presets.sync_personas([("Claudia.txt", "Claudia")])
-        assert [p["name"] for p in reloaded_presets.wardrobe_outfits(package_closet, "Claudia.txt")] == ["晨曦序曲"]
-        assert [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")] == ["晨曦序曲"]
+        assert [p["name"] for p in reloaded_presets.wardrobe_outfits(package_closet, "Claudia.txt")] == ["秋日序言", "晨曦序曲"]
+        assert [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")] == ["秋日序言", "晨曦序曲"]
 
         # Charlotte 三套衣柜预设、默认穿着「午后书简」、双独立衣物包裹与已有存档兼容校验
         charlotte_store = RoomStore(os.path.join(tmp, "charlotte_wardrobe"))
@@ -582,7 +589,10 @@ def main():
         assert restored_package_store.clothing_events["claudia_relationship"]
         assert event_package["name"] == "晨昏律动" and len(event_package["items"]) == 13
         assert event_package["event_id"] == "claudia_relationship"
-        assert package_store.packages_for("Claudia.txt") == [event_package]
+        claudia_pkgs = {pkg["id"]: pkg for pkg in package_store.packages_for("Claudia.txt")}
+        assert set(claudia_pkgs) == {"event_claudia_morning_andante", "event_claudia_relationship"}
+        assert claudia_pkgs["event_claudia_morning_andante"]["name"] == "晨间行板"
+        assert claudia_pkgs["event_claudia_relationship"] == event_package
         assert not package_store.packages_for("user")
         assert package_store.can_hear(package_store.logs[-1], "Claudia.txt")
         assert not package_store.can_hear(package_store.logs[-1], "user")

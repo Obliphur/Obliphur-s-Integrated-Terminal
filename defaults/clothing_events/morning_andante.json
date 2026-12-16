@@ -1,0 +1,25 @@
+{
+  "items": [
+    {"id":"user_newsboy_cap","name":"浅驼色报童帽","part":"head","coverage":"N","pair":""},
+    {"id":"user_round_glasses","name":"圆形双片眼镜","part":"face","coverage":"N","pair":""},
+    {"id":"user_white_shirt","name":"白衬衫","part":"body","coverage":"C","pair":""},
+    {"id":"user_tan_coat","name":"浅驼色外套","part":"body","coverage":"N","pair":""},
+    {"id":"user_tan_crossbody_bag","name":"浅驼色斜挎包","part":"body","coverage":"N","pair":""},
+    {"id":"user_red_tie","name":"红色领带","part":"body","coverage":"N","pair":""},
+    {"id":"user_white_sleeves","name":"白色护袖","part":"arms","coverage":"C","pair":""},
+    {"id":"user_brown_gloves","name":"棕色手套","part":"hands","coverage":"N","pair":""},
+    {"id":"user_tan_long_pants","name":"浅驼色长裤","part":"lower_body","coverage":"C","pair":"user_tan_long_pants"},
+    {"id":"user_tan_shorts","name":"浅驼色短裤","part":"lower_body","coverage":"C","pair":""},
+    {"id":"user_tan_long_pants_feet","name":"浅驼色长裤（脚部覆盖）","part":"feet","coverage":"C","pair":"user_tan_long_pants"}
+  ],
+  "outfit": {
+    "head": ["user_newsboy_cap"],
+    "face": ["user_round_glasses"],
+    "body": ["user_underwear_top","user_white_shirt","user_red_tie","user_tan_coat","user_tan_crossbody_bag"],
+    "arms": [],
+    "hands": [],
+    "lower_body": ["user_underwear_bottom","user_tan_long_pants"],
+    "feet": ["user_white_socks","user_tan_long_pants_feet","user_brown_leather_shoes"],
+    "external": []
+  }
+}

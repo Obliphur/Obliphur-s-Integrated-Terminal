@@ -15,21 +15,21 @@ def _item(item_id, name, part, coverage="N", pair=""):
 
 _DEFAULT_ITEMS = {
     "user": [
-        _item("user_newsboy_cap", "浅驼色报童帽", "head"),
-        _item("user_round_glasses", "圆形双片眼镜", "face"),
         _item("user_underwear_top", "浅色内衣上装", "body", "C"),
-        _item("user_white_shirt", "白衬衫", "body", "C"),
-        _item("user_tan_coat", "浅驼色外套", "body"),
-        _item("user_tan_crossbody_bag", "浅驼色斜挎包", "body"),
-        _item("user_red_tie", "红色领带", "body"),
-        _item("user_white_sleeves", "白色护袖", "arms", "C"),
-        _item("user_brown_gloves", "棕色手套", "hands"),
         _item("user_underwear_bottom", "浅色内裤", "lower_body", "C"),
-        _item("user_tan_long_pants", "浅驼色长裤", "lower_body", "C", "user_tan_long_pants"),
-        _item("user_tan_shorts", "浅驼色短裤", "lower_body", "C"),
         _item("user_white_socks", "白色短袜", "feet", "C"),
         _item("user_brown_leather_shoes", "棕色皮鞋", "feet"),
-        _item("user_tan_long_pants_feet", "浅驼色长裤（脚部覆盖）", "feet", "C", "user_tan_long_pants"),
+        # 琴师日常装「林间行板」
+        _item("user_forest_tee", "米白色纯棉圆领打底衫", "body", "C"),
+        _item("user_forest_shirt", "暖白色牛津纺翻领衬衫", "body", "C"),
+        _item("user_forest_cardigan", "深栗棕色宽松 V 领针织开衫", "body"),
+        _item("user_forest_watch", "深棕色皮带银边指针腕表", "arms"),
+        _item("user_forest_pants", "炭灰棕色直筒休闲长裤", "lower_body", "C", "user_forest_pants"),
+        _item("user_forest_socks", "深咖啡色纯棉中筒袜", "feet", "C"),
+        _item("user_forest_pants_feet", "炭灰棕色直筒休闲长裤（脚部覆盖）", "feet", "C", "user_forest_pants"),
+        _item("user_forest_shoes", "深棕色便士乐福鞋", "feet"),
+        _item("user_forest_bag", "卡其色帆布单肩包", "external"),
+        _item("user_forest_score_folder", "黑色活页琴谱夹（别着金色橙花徽章）与自动铅笔", "external"),
         # 骑士日常装「页间来信」
         _item("user_knight_shirt", "米白衬衫", "body", "C"),
         _item("user_knight_tie", "灰紫领带", "body"),
@@ -51,10 +51,24 @@ _DEFAULT_ITEMS = {
         _item("user_nav_thermos", "深灰磨砂温热牛奶保温随行杯", "external"),
     ],
     "claudia": [
-        _item("claudia_flower_pin", "橘色花朵发饰", "head"),
-        _item("claudia_black_bow", "黑色缎带蝴蝶结", "head"),
+        # 日常装「秋日序言」
+        _item("claudia_daily_hairpin", "小巧的橘色花朵发夹与黑色细缎带", "head"),
+        _item("claudia_daily_earrings", "琥珀色小耳钉", "face"),
         _item("claudia_underwear_top", "不透内衣上装", "body", "C"),
         _item("claudia_bra", "黑色蕾丝胸罩", "body", "C"),
+        _item("claudia_daily_shirt", "象牙白彼得潘领长袖衬衫", "body", "C"),
+        _item("claudia_daily_bow", "黑色细缎带蝴蝶结（中央嵌小金扣）", "body"),
+        _item("claudia_daily_cardigan", "奶油米色麻花针织开衫（深棕色牛角扣）", "body"),
+        _item("claudia_daily_watch", "棕色皮带金边小表盘腕表", "arms"),
+        _item("claudia_underwear_bottom", "不透内裤", "lower_body", "C"),
+        _item("claudia_daily_skirt", "焦糖棕细格纹高腰及膝百褶裙", "lower_body", "C"),
+        _item("claudia_daily_tights", "深咖啡色不透光连裤袜", "feet", "C"),
+        _item("claudia_daily_shoes", "栗棕色低跟玛丽珍皮鞋", "feet"),
+        _item("claudia_daily_bag", "深棕色复古皮质剑桥包", "external"),
+        _item("claudia_daily_book", "夹着橙花书签的精装文学书", "external"),
+        # 古典印象装「晨曦序曲」
+        _item("claudia_flower_pin", "橘色花朵发饰", "head"),
+        _item("claudia_black_bow", "黑色缎带蝴蝶结", "head"),
         _item("claudia_white_blouse", "高领荷叶边衬衫", "body", "C"),
         _item("claudia_capelet", "奶油白短斗篷", "body"),
         _item("claudia_black_bodice", "黑色束腰金链", "body"),
@@ -66,7 +80,6 @@ _DEFAULT_ITEMS = {
         _item("claudia_orange_cuffs", "橘黑刺绣袖口", "arms"),
         _item("claudia_lace_gloves", "白色蕾丝手套", "hands"),
         _item("claudia_gold_tassel_earrings", "金色流苏耳坠", "face"),
-        _item("claudia_underwear_bottom", "不透内裤", "lower_body", "C"),
         _item("claudia_petticoat", "白色蓬松衬裙", "lower_body", "C"),
         _item("claudia_dress_skirt", "Claudia 的三片式长裙(下半身)", "lower_body", "C", "claudia_dress"),
         _item("claudia_dress_feet", "Claudia 的三片式长裙（脚部覆盖）", "feet", "C", "claudia_dress"),
@@ -192,19 +205,21 @@ _DEFAULT_ITEMS = {
 
 _DEFAULT_OUTFITS = {
     "user": {
-        "head": ["user_newsboy_cap"], "face": ["user_round_glasses"],
-        "body": ["user_white_shirt", "user_red_tie", "user_tan_coat", "user_tan_crossbody_bag"],
-        "lower_body": ["user_underwear_bottom", "user_tan_long_pants"],
-        "feet": ["user_white_socks", "user_tan_long_pants_feet", "user_brown_leather_shoes"],
+        "body": ["user_underwear_top", "user_forest_tee", "user_forest_shirt", "user_forest_cardigan"],
+        "arms": ["user_forest_watch"],
+        "lower_body": ["user_underwear_bottom", "user_forest_pants"],
+        "feet": ["user_forest_socks", "user_forest_pants_feet", "user_forest_shoes"],
+        "external": ["user_forest_bag", "user_forest_score_folder"],
     },
     "Claudia.txt": {
-        "head": ["claudia_flower_pin", "claudia_black_bow"],
-        "face": ["claudia_gold_tassel_earrings"],
-        "body": ["claudia_bra", "claudia_underwear_top", "claudia_white_blouse", "claudia_dress_body",
-                 "claudia_black_bodice", "claudia_flower_brooch", "claudia_capelet", "claudia_side_bows"],
-        "arms": ["claudia_lace_sleeves"],
-        "lower_body": ["claudia_underwear_bottom", "claudia_petticoat", "claudia_dress_skirt"],
-        "feet": ["claudia_white_tights", "claudia_dress_feet", "claudia_lace_boots"],
+        "head": ["claudia_daily_hairpin"],
+        "face": ["claudia_daily_earrings"],
+        "body": ["claudia_bra", "claudia_underwear_top", "claudia_daily_shirt",
+                 "claudia_daily_bow", "claudia_daily_cardigan"],
+        "arms": ["claudia_daily_watch"],
+        "lower_body": ["claudia_underwear_bottom", "claudia_daily_skirt"],
+        "feet": ["claudia_daily_tights", "claudia_daily_shoes"],
+        "external": ["claudia_daily_bag", "claudia_daily_book"],
     },
     "Charlotte.txt": {
         "head": ["charlotte_daily_hairpin"],
@@ -264,6 +279,15 @@ _FORMAL_OUTFITS = {
 }
 
 _FANTASY_OUTFITS = {
+    "Claudia.txt": {
+        "head": ["claudia_flower_pin", "claudia_black_bow"],
+        "face": ["claudia_gold_tassel_earrings"],
+        "body": ["claudia_bra", "claudia_underwear_top", "claudia_white_blouse", "claudia_dress_body",
+                 "claudia_black_bodice", "claudia_flower_brooch", "claudia_capelet", "claudia_side_bows"],
+        "arms": ["claudia_lace_sleeves"],
+        "lower_body": ["claudia_underwear_bottom", "claudia_petticoat", "claudia_dress_skirt"],
+        "feet": ["claudia_white_tights", "claudia_dress_feet", "claudia_lace_boots"],
+    },
     "Charlotte.txt": {
         "head": ["charlotte_twist_hairpin"],
         "face": ["charlotte_crystal_earrings"],
@@ -303,7 +327,7 @@ _NAVIGATOR_DAILY_OUTFIT = {
 # 随房间自带的预设配装：(预设 id, 名称, 配装表)。每个预设只种一次，用户删除后不会再冒出来。
 _PRESET_OUTFITS = {
     "user": [
-        ("preset_default", "晨间行板", _DEFAULT_OUTFITS["user"]),
+        ("preset_default", "林间行板", _DEFAULT_OUTFITS["user"]),
         ("preset_knight_daily", "页间来信", _KNIGHT_DAILY_OUTFIT),
         ("preset_navigator_daily", "地面信标", _NAVIGATOR_DAILY_OUTFIT),
     ],
@@ -313,8 +337,9 @@ _PRESET_OUTFITS = {
         ("preset_fantasy", "霜月龙裔", _FANTASY_OUTFITS["Charlotte.txt"]),
     ],
     "Claudia.txt": [
-        ("preset_default", "晨曦序曲", _DEFAULT_OUTFITS["Claudia.txt"]),
+        ("preset_default", "秋日序言", _DEFAULT_OUTFITS["Claudia.txt"]),
         ("preset_formal", "暮色礼装", _FORMAL_OUTFITS["Claudia.txt"]),
+        ("preset_fantasy", "晨曦序曲", _FANTASY_OUTFITS["Claudia.txt"]),
     ],
     "Gemina.txt": [
         ("preset_default", "星蓝草图", _DEFAULT_OUTFITS["Gemina.txt"]),
@@ -443,11 +468,6 @@ def default_outfit(actor_id: str, item_catalog: dict[str, dict]) -> dict[str, li
     if key in _DEFAULT_OUTFITS:
         for part, item_ids in _DEFAULT_OUTFITS[key].items():
             result[part] = [copy.deepcopy(item_catalog[item_id]) for item_id in item_ids if item_id in item_catalog]
-        if key == "user":
-            for item in result.get("body", []):
-                if item.get("id") == "user_tan_coat":
-                    item["modifiers"] = ["向前敞开"]
-                    break
         return result
     body = [copy.deepcopy(item) for item in item_catalog.values()
             if item["part"] == "body" and _is_bra(item)][:1]
