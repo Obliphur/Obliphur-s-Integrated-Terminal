@@ -32,6 +32,79 @@ from comm.comm_persona import persona_system, read_persona_full
 from comm.comm_realism import callback_note
 
 
+def _book_check(tmp, c):
+    from comm import comm_book as b
+    from comm.comm_memory import archive_append, append_archive_index, quick_recall
+    from time import perf_counter
+    now = c._ms()
+    today = c.now().date().isoformat()
+    msg = lambda uid, text, role='me': dict(uid=uid, role=role, text=text, at=today, ts=now - 60_000)
+    msgs = [msg('a1', '今天吃炒饭'), msg('a2', '外面下雨了'), msg('a3', '钢琴刚调完音')]
+    append_archive_index(tmp, 'saturn', [dict(date=today, tags=['天文'], topic='约好观测土星环')])
+    r = search_memory_archive(tmp, 'saturn', msgs, query='土星环')
+    assert r['topic_cards'] and not r['results'], r
+    left = dict(clear_ts=0, mem_live='- [#E1] 考试', mem_auto='- 喜欢咖啡')
+    right = dict(clear_ts=0, mem_live='- [#E1] 演出', mem_auto='- 喜欢咖啡')
+    for st in [left, right]:
+        b.capture(st, now)
+    def push(src, dst):
+        return b.merge(dst, dict(clear=0, rows=b._rows(src)), now, today)
+    assert push(left, right) and push(right, left)
+    assert left['mem_live'] == right['mem_live'] and '[#E2]' in left['mem_live']
+    assert '考试' in left['mem_live'] and '演出' in left['mem_live']
+    assert not push(left, right)
+    old = next(k for k, r in b._rows(left).items() if r['lane'] == 'auto')
+    assert b.update(left, old, 'correct', '下午不喝咖啡', '', now + 2)
+    assert push(left, right) and right['mem_auto'] == '- 下午不喝咖啡'
+    assert b._rows(right)[old]['status'] == 'superseded'
+    assert not b.safe_summary(right, '- 喜欢咖啡', [])
+    data = [msg('u1', '我想先得到安慰'), msg('u2', '写个故事，骑士讨厌音乐'),
+            msg('u3', '读完巴赫就给你写信', 'ai')]
+    memories = [dict(kind='experience', source='user', text='难过时先安慰', uids=['u1']),
+                dict(kind='preference', source='user', text='讨厌音乐', uids=['u2']),
+                dict(kind='commitment', source='ai', text='巴赫读完写信', uids=['u3']),
+                dict(kind='episode', source='user', text='虚构经历', uids=['无此编号']),
+                dict(kind='fact', source='user', text='说话人错误', uids=['u3'])]
+    assert b.ingest(left, dict(memories=memories), data, now)
+    assert not b.ingest(left, dict(memories=memories), data, now)
+    assert len([r for r in b._rows(left).values() if r['lane']=='book']) == 2
+    assert '巴赫' in b.recall(left, '读完巴赫', today, now)
+    assert '巴赫' not in b.recall(left, '读完巴赫', today, now+1)
+    assert '先安慰' in b.recall(left, '我难过', today, now)
+    key = next(k for k, r in b._rows(left).items() if r['kind'] == 'commitment')
+    assert b.update(left, key, 'defer', '', '2099-03-18', now+2)
+    assert not b.recall(left, '巴赫', today, now+2*b.DAY)
+    assert b.update(left, key, 'done', '', '', now+3)
+    assert not b.recall(left, '还记得巴赫', today, now+2*b.DAY)
+    assert b.update(left, key, 'delete', '', '', now+4)
+    assert push(left, right) and 'u3' in b.blocked(right)
+    assert b._rows(right)[key]['text'] == ''
+    names = ['海王星', '北海道', '羽毛球', '微积分', '音叉']
+    rows = [msg('q'+str(i), '记得上次提到的'+name) for i,name in enumerate(names)]
+    archive_append(tmp, 'quality', rows)
+    start = perf_counter()
+    found = [quick_recall(tmp, 'quality', q, 5) for q in names]
+    hits = sum(any(q in m['text'] for m in result) for q, result in zip(names, found))
+    wrong = len(quick_recall(tmp, 'quality', '火龙果'))
+    assert hits == len(names) and not wrong, found
+    print('本地检索样例 Recall@5=%d/%d 空查误召回=%d 六次耗时=%.1fms' % (hits, len(names), wrong, (perf_counter()-start)*1000))
+    # 使用临时 Comm 对象检查来源、撤回、重载、清空代际与迟到的回复。
+    assert c.memory_update('', 'add', '晚间散步')
+    row = next(r for r in c.memory_rows() if r['text']=='晚间散步')
+    assert c.memory_update(row['id'], 'mute') and '晚间散步' not in c.memory_recall('散步')
+    assert c.memory_update(row['id'], 'unmute') and '晚间散步' in c.memory_recall('散步')
+    saved = c._state_payload(c._active_state())
+    assert row['id'] in b._rows(c._norm_state(saved))
+    old_doc = c.sync_doc()[f'book:{c.pid}']
+    archive_append(tmp, c.pid, [dict(msg('x1','那年北海道'), ts=now+10)])
+    c.cfg['dream_notes'] = dict(day=today, today_brief='旧预热')
+    c.apply_doc({f'clear:{c.pid}':now+500})
+    c.apply_doc({f'book:{c.pid}':old_doc})
+    c._mem_finish('- 迟到的旧摘要', '', now+500, c.pid, [], (now,0))
+    assert '旧预热' not in c.memory_block() and not c.memory_rows()
+    assert not search_memory_archive(tmp,c.pid,[],query='北海道')['results']
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="oit_mem_check_")
     personas_dir = os.path.join(tmp, "personas")
@@ -220,6 +293,8 @@ def main():
         # 6. 清空聊天时同步清理冷归档
         c1.clear()
         assert not os.path.isfile(ap), "清空对话时必须同步清理冷归档 JSONL"
+        assert not c1.cfg.get('dream_notes') and '橘猫' not in c1.memory_block()
+        _book_check(tmp, c1)
 
         # 6b. 回归：ROOM_MAP_MARKER 不得截断用户实时记忆，也不计入 20 条上限或被 edit 误删
         from comm.comm_memory import ROOM_MAP_MARKER, upsert_room_map_memory

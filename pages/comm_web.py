@@ -265,9 +265,11 @@ _COMM_HTML = r"""<!DOCTYPE html>
     font-size: 20px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap;
   }
   .hdr-right {
-    display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+    display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0;
   }
+  .hdr-right .btn { flex-shrink: 0; white-space: nowrap; }
   .select {
+    min-width: 0;
     background: var(--bg-card); color: var(--text);
     border: 1px solid var(--border); border-radius: 6px;
     padding: 5px 9px; font-size: 12.5px; font-family: inherit;
@@ -484,6 +486,7 @@ _COMM_HTML = r"""<!DOCTYPE html>
     <div class="hdr-right">
       <select class="select" id="cfgSelect" title="AI 模型配置"></select>
       <select class="select" id="whoSelect" title="聊天对象"></select>
+      <button class="btn" id="btnMemoryBook">记忆簿</button>
       <button class="btn" id="btnClear">清空</button>
     </div>
   </div>
@@ -897,6 +900,7 @@ document.getElementById("whoSelect").addEventListener("change", (e) => {
   firstRender = true;
   doAction({ type: "pick_who", name: e.target.value });
 });
+document.getElementById("btnMemoryBook").addEventListener("click", () => doAction({ type: "memory_book" }));
 document.getElementById("btnClear").addEventListener("click", () => doAction({ type: "clear" }));
 document.getElementById("btnHelp").addEventListener("click", () => doAction({ type: "help" }));
 document.getElementById("btnRoom").addEventListener("click", () => doAction({ type: "open_room" }));

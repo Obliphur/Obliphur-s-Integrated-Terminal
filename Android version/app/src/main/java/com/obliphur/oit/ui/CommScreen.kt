@@ -166,6 +166,7 @@ fun CommScreen(go: (String) -> Unit) {
         }
     }
     var askClear by remember { mutableStateOf(false) }
+    var showBook by remember(comm.pid, comm.clearTsForVoice()) { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
     var readingChoice by remember { mutableStateOf(false) }
     var musicReview by remember { mutableStateOf(false) }
@@ -358,7 +359,8 @@ fun CommScreen(go: (String) -> Unit) {
                         onClick = { cfgOpen = false; comm.setConfig(c.id) })
                 }
             }
-            TextButton({ if (comm.messages.isNotEmpty()) askClear = true }) { Text(tr("清空"), color = o.dim) }
+            TextButton({ showBook = true }, enabled = comm.pid.isNotBlank()) { Text("记忆簿", color = o.accent) }
+            TextButton({ askClear = true }, enabled = comm.pid.isNotBlank()) { Text(tr("清空"), color = o.dim) }
         }
         // 对方现在在做什么 (按人设日程; 没有选人设时不显示): 小圆点的颜色跟着状态变
         if (otherStatus.isNotEmpty()) Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -528,7 +530,8 @@ fun CommScreen(go: (String) -> Unit) {
         val why = comm.setJointDraft(terms, start)
         if (why.isEmpty()) { core.jointAsk = null; jointAsk = null } else core.toast(tr(why), "warn")
     } }
-    if (askClear) Confirm(tr("清空"), tr("清空聊天记录?"), true, { askClear = false }) { comm.clear() }
+    if (showBook) MemoryBookDialog(comm) { showBook = false }
+    if (askClear) Confirm(tr("清空"), "清空这个角色的聊天、归档和记忆簿？此操作会同步到其他设备。", true, { askClear = false }) { comm.clear() }
     if (consentDlg) {
         val items = comm.burstConsentItemsFor()
         if (items.isNotEmpty()) {

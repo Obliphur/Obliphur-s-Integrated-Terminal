@@ -20,46 +20,29 @@ object CommMemorySearch {
         val role: String,
         val text: String,
         val source: String = "recent",
+        val uid: String = "",
     )
 
     data class TopicCard(
         val date: String,
         val tags: List<String>,
         val topic: String,
+        val sourceUids: List<String> = emptyList(),
     )
 
-    fun loadArchive(dir: File, pid: String): Pair<List<Row>, List<TopicCard>> {
-        val safe = pid.replace(Regex("[^A-Za-z0-9_-]"), "")
-        if (safe.isEmpty()) return emptyList<Row>() to emptyList()
-        val rows = ArrayList<Row>()
-        val archive = File(File(dir, "chat_archive"), "$safe.jsonl")
-        if (archive.isFile) runCatching {
-            archive.forEachLine(Charsets.UTF_8) { line ->
-                runCatching {
-                    val o = JSONObject(line)
-                    val role = o.optString("role")
-                    val text = o.optString("text").trim()
-                    if (role == "me" || role == "ai") if (text.isNotEmpty()) rows += Row(o.optString("at"), o.optLong("ts"), role, text, "archive")
-                }
-            }
-        }
-        val cards = ArrayList<TopicCard>()
-        val index = File(dir, "archive_index_$safe.jsonl")
-        if (index.isFile) runCatching {
-            index.forEachLine(Charsets.UTF_8) { line ->
-                runCatching {
-                    val o = JSONObject(line)
-                    val topic = o.optString("topic").trim()
-                    if (topic.isNotEmpty()) {
-                        val tags = ArrayList<String>(); val a = o.optJSONArray("tags")
-                        if (a != null) for (i in 0 until a.length()) tags += a.optString(i)
-                        cards += TopicCard(o.optString("date"), tags, topic)
-                    }
-                }
-            }
-        }
-        return rows to cards
-    }
+    fun loadArchive(dir: File, pid: String): Pair<List<Row>, List<TopicCard>> =
+        CommArchive.load(dir, pid)
+
+    fun clear(dir: File, pid: String, clearTs: Long) = CommArchive.clear(dir, pid, clearTs)
+
+    /** 返回新归档条数，-1 表示写入失败，调用方应保留原消息。 */
+    fun append(dir: File, pid: String, rows: List<Row>): Int = CommArchive.append(dir, pid, rows)
+
+    fun quickRecall(dir: File, pid: String, query: String, exclude: Set<String> = emptySet()): List<Row> =
+        CommArchive.quickRecall(dir, pid, query, exclude)
+
+    fun evidence(dir: File, pid: String, uids: Set<String>): List<Row> =
+        CommArchive.evidence(dir, pid, uids)
 
     private val EN_STOP = setOf(
         "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "in", "on", "at", "for",
@@ -241,7 +224,7 @@ object CommMemorySearch {
         }
 
         val matchedCards = ArrayList<TopicCard>()
-        val boostedDays = HashMap<String, Int>()
+        val boostedUids = HashMap<String, Int>()
         val scored = ArrayList<Triple<Double, Long, Int>>()
 
         if (qCombined.isEmpty()) {
@@ -295,8 +278,10 @@ object CommMemorySearch {
             cardScored.sortByDescending { it.first }
             for ((i, pair) in cardScored.take(4).withIndex()) {
                 matchedCards.add(pair.second)
-                val cday = pair.second.date.take(10)
-                if (cday.isNotEmpty() && cday !in boostedDays) boostedDays[cday] = i + 1
+                // 老卡只有日期，单独返回摘要，不能把当天所有聊天都当作原文。
+                for (uid in pair.second.sourceUids) {
+                    if (uid.isNotBlank() && uid !in boostedUids) boostedUids[uid] = i + 1
+                }
             }
 
             if (candidates.isNotEmpty()) {
@@ -451,9 +436,9 @@ object CommMemorySearch {
                 rrfAdd(rrf, cosList, 0.9)
                 rrfAdd(rrf, chunkCosList, 0.7)
 
-                if (boostedDays.isNotEmpty()) {
+                if (boostedUids.isNotEmpty()) {
                     for (idx in candidates) {
-                        val rank = boostedDays[rows[idx].at.take(10)] ?: continue
+                        val rank = boostedUids[rows[idx].uid] ?: continue
                         rrf[idx] = (rrf[idx] ?: 0.0) + 0.65 / (20.0 + rank)
                     }
                 }
@@ -478,6 +463,7 @@ object CommMemorySearch {
                 .put("who", if (r.role == "me") "用户" else "你")
                 .put("text", r.text.take(360))
                 .put("source", r.source)
+                .put("uid", r.uid)
                 .put("score", round(score * 100.0) / 100.0)
             if (idx > 0 && isTurnNeighbor(rows[idx - 1])) {
                 val prev = rows[idx - 1]
@@ -504,6 +490,8 @@ object CommMemorySearch {
                         .put("date", c.date.take(10))
                         .put("tags", JSONArray(c.tags))
                         .put("topic", c.topic)
+                        .put("source", "summary")
+                        .put("source_uids", JSONArray(c.sourceUids))
                 )
             }
             out.put("topic_cards", cardsArr)

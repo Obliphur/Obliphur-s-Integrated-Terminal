@@ -78,7 +78,9 @@ class SchedMixin:
         pid, st = ctx["pid"], ctx["st"]
         profile = self.profile(ctx["name"])
         system = self.persona_system_for(ctx["name"], self.split_on())
+        from .comm_book import recall
         dynamic = self.memory_block_of(ctx["st"], pid=pid)
+        dynamic += recall(ctx['st'], '', self.now().date().isoformat(), self._ms())
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(st["messages"]):             # 身份背景: 只在这段对话的第一轮发一次
             dynamic += "\n\n以下是用户的身份背景(用户自己填写):\n" + who
@@ -148,10 +150,11 @@ class SchedMixin:
                         name, args = data["name"], data["arguments"]
                         if name == "oit_memory_search":
                             from comm.comm_memory import search_memory_archive
+                            from comm.comm_book import blocked
                             raw_qs = args.get("queries")
                             extra_qs = [str(x) for x in raw_qs if str(x or "").strip()] if isinstance(raw_qs, list) else None
                             result = search_memory_archive(
-                                self.dir, pid, st["messages"],
+                                self.dir, pid, st["messages"], exclude_uids=blocked(st),
                                 query=str(args.get("query") or ""),
                                 queries=extra_qs,
                                 date_from=str(args.get("date_from") or ""),

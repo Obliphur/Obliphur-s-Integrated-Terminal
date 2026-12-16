@@ -57,7 +57,7 @@ class MiscMixin:
         self.voice.clear(self.persona_name())
         self.music_player.stop()
         self._music_actions.clear()
-        self.cfg["clear_ts"] = max(self._ms(), self._last_ts)
+        self.cfg["clear_ts"] = max(self._ms(), self._last_ts, int(self.cfg.get("clear_ts") or 0) + 1)
         self.messages = []
         self.unread = 0
         self._epoch += 1
@@ -73,7 +73,10 @@ class MiscMixin:
         self.cfg["mem_auto"] = ""          # 记忆卡跟着聊天一起清掉
         self.cfg["mem_live"] = ""
         from comm.comm_memory import archive_clear
-        archive_clear(self.dir, self.pid)
+        archive_clear(self.dir, self.pid, self.cfg["clear_ts"])
+        self.cfg["memory_book"] = {}
+        self.cfg["dream_notes"] = {}
+        self._mem_next = self._dream_next = 0
         old_interaction = mem_fields(self.cfg)["interaction"]
         self.cfg["interaction"] = mem_fields({"interaction": {"offenses": old_interaction["offenses"],
             "ts": self.cfg["clear_ts"] + 1 if old_interaction["offenses"] else 0}})["interaction"]

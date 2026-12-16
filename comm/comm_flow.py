@@ -6,6 +6,7 @@ comm.py 的 `class Comm` 继承这个 mixin, 外面看到的还是同一个类.
 """
 
 import json
+from . import comm_book
 import os
 import random
 import re
@@ -195,7 +196,7 @@ class FlowMixin:
                 if m.get("role") in ("me", "ai") and int(m.get("ts") or 0) > upto]
 
     def _mem_due(self) -> bool:
-        if self._mem_busy or self.busy or self._bg_busy:
+        if self._mem_busy or self._dream_busy or self.busy or self._bg_busy:
             return False
         if self.hard_block() or self.blocked() or self._ai_problem() or not self.leader():
             return False
@@ -208,14 +209,22 @@ class FlowMixin:
         if not self._mem_due():
             return False
         batch = self._mem_delta()[:MEM_EVERY]
+        denied = comm_book.blocked(self.cfg)
+        evidence = [m for m in batch if m.get('uid') not in denied and not m.get('hold') and 'pending_reply' not in m]
+        if not evidence:
+            self.cfg['mem_upto'] = int(batch[-1].get('ts') or 0)
+            self.save_chat()
+            return False
         memory = self.memory_block_of(self._active_state(), include_live=False).strip() or "(空)"
         lines = []
-        for m in batch:
+        for m in evidence:
             who = "用户" if m.get("role") == "me" else "AI"
             when = stamp(datetime.fromtimestamp(int(m.get("ts") or 0) / 1000))
-            lines.append(f"[{when}] {who}: {clip_message(str(m.get('api') or m.get('text') or ''), 1500)}")
+            lines.append(f"[{when} uid={m.get('uid', '')}] {who}: {clip_message(str(m.get('text') or ''), 1500)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 8000)
         body = (f"当前时间: {stamp(self.now())}\n\n对方的人设 (只用来判断哪些内容该长期保留 / 不能清除, 不要抄进记忆卡):\n{persona}\n\n现有记忆卡:\n" + memory + "\n\n最近一段对话 (每条前面是发送时间):\n" + "\n".join(lines))
+        body += comm_book.context(self.cfg)
+        snapshot = (self.cfg.get('clear_ts', 0), self.cfg.get('mem_ts', 0))
         upto = int(batch[-1].get("ts") or 0)
         pid = self.pid
         mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
@@ -227,7 +236,7 @@ class FlowMixin:
         def work():
             reply, err = "", ""
             try:
-                reply = self.chat_fn(profile, MEM_PROMPT, [{"role": "user", "content": body}],
+                reply = self.chat_fn(profile, MEM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
                                      max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=False, think=True,
                                      on_usage=lambda t, c: self.log(f"USAGE mem input={t} cached={c}"))
             except ai_assist.AIError as e:
@@ -236,12 +245,12 @@ class FlowMixin:
                 err = type(e).__name__
             self.log(f"MEM {'FAIL ' + err if err else 'ok'} {time.monotonic() - started:.1f}s chars={len(reply)}")
             with self._lock:
-                self._mem_results.append((reply, err, upto, pid))
+                self._mem_results.append((reply, err, upto, pid, evidence, snapshot))
 
         threading.Thread(target=work, daemon=True).start()
         return True
 
-    def _mem_finish(self, reply: str, err: str, upto: int, pid: str):
+    def _mem_finish(self, reply: str, err: str, upto: int, pid: str, evidence=(), snapshot=None):
         self._mem_busy = False
         if pid != self.pid:                                        # 整理期间换了聊天对象: 这份不知道是谁的, 丢掉
             return
@@ -253,15 +262,22 @@ class FlowMixin:
         if int(self.cfg.get("clear_ts") or 0) > int(upto):         # 整理的时候清空过: 这份作废
             self._mem_next = self._ms() + MEM_GAP * 1000
             return
-        text = sanitize_mem(reply)
-        if not text:
+        if snapshot and snapshot != (self.cfg.get('clear_ts', 0), self.cfg.get('mem_ts', 0)):
+            return
+        data = comm_book.unpack(reply)
+        text = comm_book.safe_summary(self.cfg, data.get('mem_auto'), evidence)
+        changed = comm_book.ingest(self.cfg, data, evidence, self._ms())
+        if not text and not changed and not isinstance(data.get('memories'), list):
             self._mem_next = self._ms() + 30 * 60 * 1000
             return
-        self.cfg["mem_auto"] = text
+        if text:
+            self.cfg["mem_auto"] = text
         self.cfg["mem_upto"] = max(int(self.cfg.get("mem_upto") or 0), int(upto))
         now_ms = self._ms()
         self.cfg["mem_auto_ts"] = max(now_ms, int(self.cfg.get("mem_auto_ts") or 0) + 1)
         self.cfg["mem_ts"] = max(now_ms, int(self.cfg.get("mem_ts") or 0) + 1, self.cfg["mem_auto_ts"])
+        comm_book.capture(self.cfg, now_ms, evidence)
+        comm_book.project(self.cfg, self.now().date().isoformat())
         self._mem_next = now_ms + MEM_GAP * 1000
         self.save_chat()
         self._changed()
@@ -298,13 +314,15 @@ class FlowMixin:
         today = self.now().date().isoformat()
         from comm.comm_memory import DREAM_PROMPT
         recent = [m for m in self.messages if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m][-60:]
+        denied = comm_book.blocked(self.cfg)
+        recent = [m for m in recent if m.get('uid') not in denied]
         if not recent and not str(self.cfg.get("mem_auto") or "").strip() and not str(self.cfg.get("mem_live") or "").strip():
             return False
         lines = []
         for m in recent:
             who = "用户" if m.get("role") == "me" else "AI"
             when = stamp(datetime.fromtimestamp(int(m.get("ts") or 0) / 1000))
-            lines.append(f"[{when}] {who}: {clip_message(str(m.get('text') or ''), 800)}")
+            lines.append(f"[{when} uid={m.get('uid', '')}] {who}: {clip_message(str(m.get('text') or ''), 800)}")
         persona = clip_message(native_persona_text(read_persona(self.personas, self.persona_name())), 6000)
         auto = str(self.cfg.get("mem_auto") or "").strip() or "(空)"
         live = str(self.cfg.get("mem_live") or "").strip() or "(空)"
@@ -319,6 +337,8 @@ class FlowMixin:
         )
         # 只推进到本次实际送入 Dreaming 的窗口起点；窗口前的新增消息必须留给普通整理。
         upto = min((int(m.get("ts") or 0) for m in recent if int(m.get("ts") or 0) > 0), default=0)
+        body += comm_book.context(self.cfg)
+        revision = self.cfg.get('mem_ts', 0)
         clear_snap = int(self.cfg.get("clear_ts") or 0)
         pid = self.pid
         mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
@@ -330,7 +350,7 @@ class FlowMixin:
         def work():
             reply, err = "", ""
             try:
-                reply = self.chat_fn(profile, DREAM_PROMPT, [{"role": "user", "content": body}],
+                reply = self.chat_fn(profile, DREAM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
                                      max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=False, think=True,
                                      on_usage=lambda t, c: self.log(f"USAGE dream input={t} cached={c}"))
             except ai_assist.AIError as e:
@@ -339,12 +359,12 @@ class FlowMixin:
                 err = type(e).__name__
             self.log(f"DREAM {'FAIL ' + err if err else 'ok'} {time.monotonic() - started:.1f}s chars={len(reply)}")
             with self._lock:
-                self._dream_results.append((reply, err, upto, clear_snap, today, pid))
+                self._dream_results.append((reply, err, upto, clear_snap, today, pid, recent, revision))
 
         threading.Thread(target=work, daemon=True).start()
         return True
 
-    def _dream_finish(self, reply: str, err: str, upto: int, clear_snap: int, today: str, pid: str):
+    def _dream_finish(self, reply: str, err: str, upto: int, clear_snap: int, today: str, pid: str, evidence=(), revision=None):
         from comm.comm_memory import parse_dream_result, apply_dream_live_removals
         self._dream_busy = False
         if pid != self.pid or not self.leader():
@@ -357,9 +377,14 @@ class FlowMixin:
             self._dream_next = self._ms() + 30 * 60 * 1000
             return
         now_ms = self._ms()
-        changed = False
+        if revision is not None and revision != self.cfg.get('mem_ts', 0):
+            return
+        valid = {m.get('uid') for m in evidence}
+        for card in parsed.get('topic_cards', []):
+            card['source_uids'] = [u for u in card.get('source_uids', []) if u in valid]
+        changed = comm_book.ingest(self.cfg, comm_book.unpack(reply), evidence, now_ms)
         if parsed["mem_auto"]:
-            clean_auto = sanitize_mem(parsed["mem_auto"])
+            clean_auto = comm_book.safe_summary(self.cfg, parsed["mem_auto"], evidence)
             if clean_auto and clean_auto != str(self.cfg.get("mem_auto") or ""):
                 self.cfg["mem_auto"] = clean_auto
                 self.cfg["mem_auto_ts"] = max(now_ms, int(self.cfg.get("mem_auto_ts") or 0) + 1)
@@ -380,6 +405,8 @@ class FlowMixin:
             self._dream_next = self._ms() + 30 * 60 * 1000
             return
         # 夜间批处理扩展：次日预热卡片 / 主动开口池 / 生活线预排 / 家教捎话 / 书桌留物
+        comm_book.capture(self.cfg, now_ms, evidence)
+        comm_book.project(self.cfg, today)
         self._apply_dream_extras(parsed, today)
         # 零 Token 夜间本地整理：顺手归档超出 KEEP 的旧消息并清理过期临时文件
         self._dream_local_housekeeping()
@@ -631,6 +658,8 @@ class FlowMixin:
         profile = self.profile()
         system = self.persona_system_for(self.persona_name(), self.split_on())
         dynamic = self.memory_block() + self.joint_system_note()
+        query = next((m.get('text', '') for m in reversed(self.messages) if m.get('role') == 'me'), '') if kind == 'user' else ''
+        dynamic += self.memory_recall(query)
         who = str(self.cfg.get("user_profile") or "").strip()[:MAX_PROFILE]
         if who and first_turn(self.messages):              # 身份背景: 只在这段对话的第一轮发一次
             dynamic += "\n\n以下是用户的身份背景(用户自己填写):\n" + who

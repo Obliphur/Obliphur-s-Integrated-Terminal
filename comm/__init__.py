@@ -59,6 +59,7 @@ from .comm_rules import typing_delay_rules
 from .comm_joint import JointMixin
 from .comm_status import StatusMixin
 from .comm_chat import ChatMixin
+from . import comm_book
 from .comm_flow import FlowMixin
 from .comm_sched import SchedMixin
 from .comm_share import ShareMixin
@@ -93,7 +94,7 @@ from .comm_relationship import RelationshipMixin, TAG as RELATIONSHIP_TAG
 from ai_assist.ai_tools import unpack, args_of, text_of, warnings_of
 
 
-class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin, ChatMixin, FlowMixin, SchedMixin, ShareMixin, CoReadMixin, RtMixin, MiscMixin):
+class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, JointMixin, StatusMixin, ChatMixin, FlowMixin, SchedMixin, ShareMixin, CoReadMixin, RtMixin, MiscMixin):
     """聊天记录, 设置, 发请求 (线程), 主动发消息, 对方不方便时的重试, 设备同步. 界面线程每秒调一次 tick().
 
     设备同步 (MECHANICS 24.6): 聊天记录 / 清空 / "30 分钟内不重复"的记录 / 重试状态 / 主动消息的标记随设备同步 (文档 comm);
@@ -361,6 +362,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         return st
 
     def _store(self, pid: str, st: dict):
+        comm_book.capture(st, self._ms())
         if pid == self.pid:
             self.messages = st["messages"]
             self.cfg["clear_ts"], self.cfg["retry"], self.cfg["pro_key"] = st["clear_ts"], st["retry"], st["pro_key"]
@@ -560,6 +562,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         self._write_async(self.cfg_path, json.loads(json.dumps(out)))
 
     def save_chat(self):
+        comm_book.capture(self.cfg, self._ms())
         self.cfg["mem_fixed"] = self._active_state()["mem_fixed"]
         if len(self.messages) > KEEP:                  # 一次砍 HISTORY_STEP 的整数倍: 发给模型的历史的起点 (api_messages) 不会跟着滑
             cut = -(-(len(self.messages) - KEEP) // HISTORY_STEP) * HISTORY_STEP
@@ -770,8 +773,13 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             if tired_break_norm(st.get("tired_break")):
                 doc[f"tired_break:{pid}"] = tired_break_norm(st.get("tired_break"))
             mem_t = max(int(st.get("mem_ts") or 0), int(st.get("mem_auto_ts") or 0), int(st.get("mem_live_ts") or 0))
+            comm_book.capture(st, self._ms())
+            rows = st.get('memory_book', {}).get('rows', {})
+            if rows:
+                doc[f"book:{pid}"] = {"clear": st['clear_ts'], "rows": rows}
             if mem_t > 0:
                 doc[f"mem:{pid}"] = {
+                    "clear": st['clear_ts'], "book": bool(rows),
                     "a": str(st.get("mem_auto") or ""),
                     "e": str(st.get("mem_live") or ""),
                     "u": int(st.get("mem_upto") or 0),
@@ -877,7 +885,10 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                     for name in list_personas(self.personas):
                         if pid_of(name) == pid:
                             self.voice.clear(name)
-                    st["clear_ts"] = t
+                    from .comm_memory import archive_clear
+                    archive_clear(self.dir, pid, t)
+                    st.update(clear_ts=t, memory_book={}, dream_notes={}, dream_day="", cli_sessions={},
+                              mem_auto="", mem_live="", mem_upto=0, mem_ts=t, mem_auto_ts=t, mem_live_ts=t)
                     st["relationship"] = relationship_result_norm({})
                     offenses = interaction_norm(st.get("interaction"))["offenses"]
                     st["interaction"] = interaction_norm({"offenses": offenses, "ts": t + 1 if offenses else 0})
@@ -1156,6 +1167,13 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             elif kind == "retry":
                 st_of(rest)[0]["retry"] = dict(val) if isinstance(val, dict) else {}
                 touched[rest][1] = True
+            elif kind == "book" and isinstance(val, dict):
+                st = st_of(rest)[0]
+                if comm_book.merge(st, val, self._ms(), self.now().date().isoformat()):
+                    stamp = max(r['ts'] for r in st['memory_book']['rows'].values())
+                    for field in ('mem_ts', 'mem_live_ts', 'mem_auto_ts'):
+                        st[field] = max(stamp, st.get(field, 0))
+                    touched[rest][1] = True
             elif kind == "mem" and isinstance(val, dict):            # 记忆卡: 支持按 mem_auto_ts / mem_live_ts 独立合并，兼容旧端单时间戳
                 st = st_of(rest)[0]
                 try:
@@ -1163,6 +1181,14 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 except (TypeError, ValueError):
                     continue
                 clear_ts = int(st.get("clear_ts") or 0)
+                if val.get('clear', clear_ts) != clear_ts:
+                    continue
+                if val.get('book') or f'book:{rest}' in changes:
+                    upto = comm_book._int(val.get('u'))
+                    if upto > max(clear_ts, st.get('mem_upto', 0)):
+                        st['mem_upto'] = upto
+                        touched[rest][1] = True
+                    continue
                 has_split = ("at" in val) or ("et" in val)
                 if has_split:
                     try:
@@ -1215,6 +1241,10 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
                 self._last_ts = max(self._last_ts, max([int(m["ts"]) for m in st["messages"]] + [0]))
             self._store(pid, st)
         if cleared_active:
+            self._mem_next = self._dream_next = self._follow_at = 0
+            self._follow_msg = ""
+            self._again = self._catchup = False
+            self._music_actions.clear()
             self.unread = 0
             self.error = ""
             self._epoch += 1

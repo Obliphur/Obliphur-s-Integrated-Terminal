@@ -108,7 +108,7 @@ MEM_PROMPT = ("你是 OIT 沟通模块的长期记忆整理器. 给你「现有�
               "记忆保留的范围、期限和生效条件以「对方的人设」为准, 包括用户的简单要求是否保留、保留多久、何时失效. 关系等【系统记录】只提供事实, 不自动改变记忆规则. 人设未声明的内容按上述通用事实与有效期规则整理, 不自行附加关系专属规则.\n"
               "删掉寒暄, 重复, 一次性的内容. 每条一行, 以 \"- \" 开头, 不超过 40 字, 最多 15 条.\n"
               "和新对话冲突时以新对话为准; 不确定的条目末尾加 \"?\". 不要编造对话里没有的事.\n"
-              "只输出长期记忆摘要本身, 不要解释, 不要标题, 不要代码块.")
+              "只输出 JSON 对象，mem_auto 为上面的完整摘要，不要解释、标题或代码块。")
 MEM_PROMPT += "\n所有【系统记录】均由 OIT 固定保存, 不要改写、删除或抄入输出; 消息数量门槛的达成记录永久有效, 不等于其他条件也已满足."
 STATUS_TEXT = {"focus": "专注中", "sleep": "睡眠中", "rest": "休息中", "idle": "空闲"}
 STATUS_COLORS = {"rest": "#9CCC65", "sleep": "#283593", "focus": "#FDD835", "idle": "#9E9E9E"}   # 聊天页状态前面的小圆点
@@ -157,7 +157,7 @@ DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer
 # (claudia_base / routine_base / background_base) 判断, 以后改默认人设再按需往里放.
 CLAUDIA_LEGACIES = ()
 ROUTINE_LEGACIES = ()
-CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "dream_notes", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "tired_break", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
+CHAT_KEYS = ("interaction", "clear_ts", "retry", "pro_key", "mem_auto", "mem_live", "mem_fixed", "mem_upto", "mem_ts", "mem_auto_ts", "mem_live_ts", "dream_day", "dream_notes", "memory_book", "life_progress_day", "cut_until", "love", "relationship", "msg_gone", "shift", "sleep_delay", "tired_break", "subagents", "cli_sessions")   # 跟着聊天对象走的几项 (存在各自的聊天文件里)
 
 
 

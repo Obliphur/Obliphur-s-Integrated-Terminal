@@ -10,6 +10,9 @@ import json
 import math
 import os
 import re
+import time
+
+from comm import comm_archive_index as _archive
 
 from comm.comm_persona import MEM_MAX
 
@@ -97,7 +100,7 @@ DREAM_PROMPT = (
     '"tomorrow_hook": "明天主动开口时可自然接续的一条待续话题或小目标（可选，无则空字符串，不超过60字）", '
     '"desk_item": {"title": "顺手留在对方书桌上的小物件/便签标题（可选，平淡之日留空 null）", "content": "物件说明或便签正文（不超过120字）", "kind": "note|letter|item"}, '
     '"observation": "对用户近期状态、作息或心境的一句话冷静观察（可选，无则空字符串，不超过60字）", '
-    '"topic_cards": [{"date": "YYYY-MM-DD", "tags": ["2-4个主题或情绪标签"], "topic": "今天值得记住的一句事件/话题摘要（不超过80字，平淡之日可空数组 []，最多 2 条）"}], '
+    '"topic_cards": [{"date": "YYYY-MM-DD", "source_uids": ["本次真实消息编号，缺少时留空数组"], "tags": ["2-4个主题或情绪标签"], "topic": "今天值得记住的一句事件/话题摘要（不超过80字，平淡之日可空数组 []，最多 2 条）"}], '
     '"tomorrow_tone": "encourage|strict|gentle|normal"}\n'
     "整理原则：\n"
     "1. 核验与纠错：对照近期原始对话检查现有 mem_auto，修正写错、过期或被新对话推翻的事实；核实带 ? 的不确定条目。\n"
@@ -313,35 +316,24 @@ def archive_append(data_dir: str, pid: str, messages: list) -> int:
         })
     if not rows:
         return 0
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        seen_uids = set()
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    for line in f:
-                        try:
-                            obj = json.loads(line)
-                            uid = str(obj.get("uid") or "")
-                            if uid:
-                                seen_uids.add(uid)
-                        except json.JSONDecodeError:
-                            continue
-            except OSError:
-                pass
-        written = 0
-        with open(path, "a", encoding="utf-8", newline="\n") as f:
-            for r in rows:
-                if r["uid"] and r["uid"] in seen_uids:
-                    continue
-                if r["uid"]:
-                    seen_uids.add(r["uid"])
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-                written += 1
-        return written
-    except OSError:
-        # -1 明确表示归档写入失败；0 只表示没有可写入的消息。
-        return -1
+    return _archive.append(path, rows)
+
+
+def quick_recall(data_dir: str, pid: str, query: str, limit: int = 3, exclude_uids=()) -> list[dict]:
+    """对话前的轻量预取，不调用模型或加载完整对话。"""
+    return _archive.recall(archive_path(data_dir, pid), query, limit, set(exclude_uids or ()))
+
+
+def archive_evidence(data_dir: str, pid: str, uids) -> list[dict]:
+    """按消息编号读取原文，忽略不存在和已清空的记录。"""
+    return _archive.evidence(archive_path(data_dir, pid), [uids] if isinstance(uids, str) else uids or ())
+
+
+def _card_uids(card: dict) -> list[str]:
+    values = card.get("source_uids")
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(u.strip() for u in values if isinstance(u, str) and 0 < len(u.strip()) <= 128))[:12]
 
 
 def archive_index_path(data_dir: str, pid: str) -> str:
@@ -357,6 +349,12 @@ def append_archive_index(data_dir: str, pid: str, cards: list[dict] | None, defa
     path = archive_index_path(data_dir, pid)
     if not path or not cards:
         return 0
+    with _archive.LOCK:
+        return _append_cards(data_dir, pid, path, cards, default_day)
+
+
+def _append_cards(data_dir, pid, path, cards, default_day):
+    floor = _archive.barrier(archive_path(data_dir, pid))
     existing = _load_archive_index(data_dir, pid)
     seen = {(str(r.get("date") or ""), str(r.get("topic") or "")) for r in existing}
     rows_to_add: list[dict] = []
@@ -373,7 +371,13 @@ def append_archive_index(data_dir: str, pid: str, cards: list[dict] | None, defa
         if key in seen:
             continue
         seen.add(key)
-        rows_to_add.append({"date": day, "tags": tags, "topic": topic})
+        row = {"date": day, "tags": tags, "topic": topic, "source_uids": _card_uids(c)}
+        # 有真实消息时间戳时按记录时间判定，否则以派生时的清空代次兜底。
+        if not c.get("ts"):
+            row["clear_gen"] = floor
+        row["ts"] = int(c.get("ts") or max(floor + 1, int(time.time() * 1000)))
+        if row["ts"] > floor:
+            rows_to_add.append(row)
     if not rows_to_add:
         return 0
     try:
@@ -387,83 +391,34 @@ def append_archive_index(data_dir: str, pid: str, cards: list[dict] | None, defa
 
 
 def _load_archive_index(data_dir: str, pid: str) -> list[dict]:
-    path = archive_index_path(data_dir, pid)
-    if not path or not os.path.isfile(path):
-        return []
-    out: list[dict] = []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                    if isinstance(obj, dict) and obj.get("topic"):
-                        out.append(obj)
-                except json.JSONDecodeError:
-                    continue
-    except OSError:
-        return []
-    return out
+    with _archive.LOCK:
+        return _archive.load(archive_index_path(data_dir, pid), _archive.barrier(archive_path(data_dir, pid)), cards=True)
 
 
-def archive_clear(data_dir: str, pid: str):
-    for p in (archive_path(data_dir, pid), archive_index_path(data_dir, pid)):
-        if p and os.path.isfile(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+def archive_clear(data_dir: str, pid: str, clear_ts: int = 0):
+    """清空至指定时间（含），旧接口无时间参数时清掉全部归档。"""
+    cutoff = int(clear_ts or time.time() * 1000)
+    _archive.clear(archive_path(data_dir, pid), archive_index_path(data_dir, pid), cutoff, full=not clear_ts)
     try:
         from comm.comm_semantic import clear_vec_cache
         clear_vec_cache(data_dir, pid)
-    except Exception:
+    except (ImportError, OSError):
         pass
 
 
 def _load_archive_rows(data_dir: str, pid: str) -> list[dict]:
     path = archive_path(data_dir, pid)
-    if not path or not os.path.isfile(path):
-        return []
-    rows = []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                    if isinstance(obj, dict) and obj.get("role") in ("me", "ai") and obj.get("text"):
-                        rows.append(obj)
-                except json.JSONDecodeError:
-                    continue
-    except OSError:
-        return []
-    return rows
+    with _archive.LOCK:
+        return _archive.load(path, _archive.barrier(path))
 
 
 def archive_summary_line(data_dir: str, pid: str) -> str:
-    """L4 顶层极简目录指针：仅当存在本地冷归档时返回一行提示。"""
-    rows = _load_archive_rows(data_dir, pid)
-    if not rows:
+    """目录只查元数据，原有 JSONL 首次使用时自动建索引。"""
+    count, first_at = _archive.summary(archive_path(data_dir, pid))
+    if not count:
         return ""
-    first_at = ""
-    for r in rows:
-        at = str(r.get("at") or "")
-        if len(at) >= 10:
-            first_at = at[:10]
-            break
-        ts = int(r.get("ts") or 0)
-        if ts > 0:
-            try:
-                first_at = datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d")
-                break
-            except (OSError, OverflowError, ValueError):
-                pass
     since = f"自 {first_at} 起" if first_at else ""
-    return f"- 【可检索档案】本地归档了{since}共 {len(rows)} 条更早聊天记录；回忆往事时可用 oit_memory_search 按关键词或日期检索。"
+    return f"- 【可检索档案】本地归档了{since}共 {count} 条更早聊天记录；回忆往事时可用 oit_memory_search 按关键词或日期检索。"
 
 
 def _row_day(row: dict) -> str:
@@ -489,7 +444,7 @@ _ZH_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 # 高频陪伴/情绪/学习/作息/关系同义词簇（纯本地零额度语义召回）
 _SYNONYM_CLUSTERS: tuple[tuple[str, ...], ...] = (
-    ("难过", "伤心", "低落", "沮丧", "崩溃", "心态崩", "委屈", "哭", "流泪", "郁闷", "绝望", "心碎", "sad", "cry"),
+    ("难过", "受挫", "伤心", "低落", "沮丧", "崩溃", "心态崩", "委屈", "哭", "流泪", "郁闷", "绝望", "心碎", "sad", "cry"),
     ("开心", "高兴", "快乐", "兴奋", "愉悦", "好心情", "喜悦", "满足", "happy", "excited"),
     ("焦虑", "紧张", "不安", "压力", "内耗", "烦躁", "恐慌", "崩溃", "头大", "anxiety", "stress"),
     ("熬夜", "失眠", "睡不着", "晚睡", "通宵", "没睡好", "困", "犯困", "早睡", "睡觉", "insomnia", "sleep"),
@@ -634,6 +589,7 @@ def search_memory_archive(
     date_from: str = "",
     date_to: str = "",
     limit: int = 8,
+    exclude_uids=(),
 ) -> dict:
     """本地进阶混合检索：对话回合分块 + RRF 倒数排名融合（精确/BM25/n-gram余弦/同义词簇/Dreaming话题卡/可选ONNX向量与重排）。"""
     q = str(query or "").strip()
@@ -646,7 +602,10 @@ def search_memory_archive(
     if not q_combined and not d_from and not d_to:
         return {"ok": False, "error": "query、queries、date_from、date_to 至少提供一项"}
 
-    archive_rows = _load_archive_rows(data_dir, pid)
+    path = archive_path(data_dir, pid)
+    floor = _archive.barrier(path)
+    excluded = set(exclude_uids or ())
+    archive_rows = [r for r in _load_archive_rows(data_dir, pid) if r.get("uid") not in excluded]
     combined: list[dict] = []
     seen_uids = set()
     for r in archive_rows:
@@ -663,7 +622,7 @@ def search_memory_archive(
         if not text:
             continue
         uid = str(m.get("uid") or "")
-        if uid and uid in seen_uids:
+        if uid in excluded or (uid and uid in seen_uids) or (floor and int(m.get("ts") or 0) <= floor):
             continue
         if uid:
             seen_uids.add(uid)
@@ -687,9 +646,10 @@ def search_memory_archive(
         candidates.append(idx)
 
     # 加载并按日期过滤 Dreaming 每日话题索引卡
-    topic_cards_all = _load_archive_index(data_dir, pid)
+    topic_cards_all = [c for c in _load_archive_index(data_dir, pid)
+                       if not excluded or (_card_uids(c) and excluded.isdisjoint(_card_uids(c)))]
     matched_cards: list[dict] = []
-    boosted_days: dict[str, int] = {}  # day -> best card rank (1-based)
+    boosted_uids: dict[str, int] = {}
     used_semantic = False
     used_reranker = False
 
@@ -737,7 +697,7 @@ def search_memory_archive(
                 if feat not in q_vec:
                     q_vec[feat] = cnt * 0.45
 
-        # 0) 检索 Dreaming 每日话题索引卡，命中日期用于回流加权
+        # 0) 话题卡只关联明确的来源编号，日期相同不足以证明消息相关。
         card_scored: list[tuple[float, dict]] = []
         for card in topic_cards_all:
             cday = str(card.get("date") or "")[:10]
@@ -752,13 +712,11 @@ def search_memory_archive(
             c_score += sum(w * 0.9 for t, w in q_bm25_weights.items() if t in c_terms)
             if c_score >= 0.8:
                 card_scored.append((c_score, card))
-        card_scored.sort(key=lambda x: (-x[0], str(x[1].get("date") or "")), reverse=False)
-        card_scored.sort(key=lambda x: -x[0])
+        card_scored.sort(key=lambda x: (x[0], str(x[1].get("date") or "")), reverse=True)
         for rank, (_cs, card) in enumerate(card_scored[:4], start=1):
             matched_cards.append(card)
-            cday = str(card.get("date") or "")[:10]
-            if cday and cday not in boosted_days:
-                boosted_days[cday] = rank
+            for uid in _card_uids(card):
+                boosted_uids.setdefault(uid, rank)
 
         if candidates:
             n_docs = len(candidates)
@@ -905,11 +863,10 @@ def search_memory_archive(
             _rrf_add(rrf, cos_list, weight=0.9)
             _rrf_add(rrf, chunk_cos_list, weight=0.7)
 
-            # Dreaming 话题索引卡命中日期加权
-            if boosted_days:
+            # 没有消息编号的旧卡片单独返回，绝不提升同天无关消息的排名。
+            if boosted_uids:
                 for idx in candidates:
-                    cday = _row_day(combined[idx])
-                    rank = boosted_days.get(cday)
+                    rank = boosted_uids.get(combined[idx].get("uid"))
                     if rank is not None:
                         rrf[idx] = rrf.get(idx, 0.0) + 0.65 / (20.0 + rank)
 
@@ -957,6 +914,7 @@ def search_memory_archive(
     for score, _ts, idx in scored[:lim]:
         row = combined[idx]
         item = {
+            "uid": str(row.get("uid") or ""),
             "at": str(row.get("at") or _row_day(row))[:16].replace("T", " "),
             "who": "用户" if row.get("role") == "me" else "你",
             "text": str(row.get("text") or "")[:360],
@@ -994,9 +952,15 @@ def search_memory_archive(
     }
     if matched_cards:
         out["topic_cards"] = [
-            {"date": str(c.get("date") or "")[:10], "tags": c.get("tags") or [], "topic": str(c.get("topic") or "")}
+            {"date": str(c.get("date") or "")[:10], "tags": c.get("tags") or [], "topic": str(c.get("topic") or ""),
+             "source_uids": _card_uids(c)}
             for c in matched_cards[:4]
         ]
+    if _archive.barrier(path) != floor:
+        # 混合检索或本地重排期间收到清空指令，丢弃本轮快照和迟到的向量缓存。
+        from comm.comm_semantic import clear_vec_cache
+        clear_vec_cache(data_dir, pid)
+        return {"ok": True, "mode": mode, "total_searched": 0, "archive_count": 0, "matched": 0, "results": []}
     return out
 
 
@@ -1108,7 +1072,7 @@ def parse_dream_result(raw: str) -> dict | None:
             cdate = str(row.get("date") or "").strip()[:10]
             raw_tags = row.get("tags")
             tags = [str(t).strip()[:24] for t in (raw_tags if isinstance(raw_tags, list) else []) if str(t or "").strip()][:6]
-            topic_cards.append({"date": cdate, "tags": tags, "topic": topic})
+            topic_cards.append({"date": cdate, "tags": tags, "topic": topic, "source_uids": _card_uids(row)})
 
     return {
         "mem_auto": mem_auto,
