@@ -30,6 +30,13 @@ _DEFAULT_ITEMS = {
         _item("user_white_socks", "白色短袜", "feet", "C"),
         _item("user_brown_leather_shoes", "棕色皮鞋", "feet"),
         _item("user_tan_long_pants_feet", "浅驼色长裤（脚部覆盖）", "feet", "C", "user_tan_long_pants"),
+        # 骑士日常装「页间来信」
+        _item("user_knight_shirt", "米白衬衫", "body", "C"),
+        _item("user_knight_tie", "灰紫领带", "body"),
+        _item("user_knight_vest", "炭灰针织马甲", "body"),
+        _item("user_knight_coat", "深咖啡色外套", "body"),
+        _item("user_knight_pants", "深灰长裤", "lower_body", "C", "user_knight_pants"),
+        _item("user_knight_pants_feet", "深灰长裤（脚部覆盖）", "feet", "C", "user_knight_pants"),
     ],
     "claudia": [
         _item("claudia_flower_pin", "橘色花朵发饰", "head"),
@@ -74,29 +81,52 @@ _DEFAULT_ITEMS = {
         _item("claudia_formal_fan", "黑檀骨橙纱折扇", "external"),
     ],
     "charlotte": [
-        _item("charlotte_twist_hairpin", "银色缠绕结发饰", "head"),
-        _item("charlotte_crystal_earrings", "菱形水晶耳坠", "face"),
+        # 日常装「午后书简」
+        _item("charlotte_daily_hairpin", "银色缠绕结发饰", "head"),
+        _item("charlotte_daily_glasses", "细银框眼镜", "face"),
         _item("charlotte_underwear_top", "不透内衣上装", "body", "C"),
         _item("charlotte_bra", "象牙白丝缎胸罩", "body", "C"),
+        _item("charlotte_daily_shirt", "象牙白褶边衬衫", "body", "C"),
+        _item("charlotte_daily_tie", "深紫色细领结", "body"),
+        _item("charlotte_daily_cardigan", "浅藤紫色宽松针织开衫", "body"),
+        _item("charlotte_underwear_bottom", "不透内裤", "lower_body", "C"),
+        _item("charlotte_daily_skirt", "烟紫灰色高腰百褶长裙", "lower_body", "C"),
+        _item("charlotte_daily_tights", "乳白色连裤袜", "feet", "C"),
+        _item("charlotte_daily_shoes", "深茶色玛丽珍鞋", "feet"),
+        _item("charlotte_daily_bag", "紫皮单肩书包", "external"),
+        _item("charlotte_daily_pen", "银龙钢笔", "external"),
+        # 幻想装「霜月龙裔」（五瓣编绳盘结为 Charlotte 专属标志，贯穿三套服装）
+        _item("charlotte_twist_hairpin", "白银五瓣盘结发饰", "head"),
+        _item("charlotte_crystal_earrings", "银珠垂链流苏耳坠", "face"),
         _item("charlotte_lilac_blouse", "淡紫色褶边衬衫", "body", "C"),
-        _item("charlotte_gown_body", "Charlotte 的中式立领无袖长裙(身体)", "body", "C", "charlotte_gown"),
-        _item("charlotte_gauze_robe", "薄纱波浪荷叶边长罩衣", "body"),
-        _item("charlotte_rose_knot", "白玫瑰花结与流苏腰饰", "body"),
+        _item("charlotte_gown_body", "月白立领斜襟不对称开衩曳地长裙（上身）", "body", "C", "charlotte_gown"),
+        _item("charlotte_rose_knot", "双侧银白盘结与菱形宝石流苏腰链", "body"),
         _item("charlotte_white_shawl", "象牙白薄披肩", "body"),
-        _item("charlotte_water_sleeves", "分离式宽大水袖与银色臂环", "arms", "C"),
+        _item("charlotte_water_sleeves", "银环固定的双层白紫渐染波浪边垂袖", "arms", "C"),
         _item("charlotte_lace_sleeves", "白色蕾丝袖套", "arms", "C"),
         _item("charlotte_lilac_gloves", "淡紫色长手套", "hands"),
-        _item("charlotte_underwear_bottom", "不透内裤", "lower_body", "C"),
         _item("charlotte_white_underskirt", "白色蓬松衬裙", "lower_body", "C"),
-        _item("charlotte_gown_skirt", "Charlotte 的中式立领无袖长裙(下半身)", "lower_body", "C", "charlotte_gown"),
-        _item("charlotte_gown_feet", "Charlotte 的中式立领无袖长裙（脚部覆盖）", "feet", "C", "charlotte_gown"),
+        _item("charlotte_gown_skirt", "月白立领斜襟不对称开衩曳地长裙（下半身）", "lower_body", "C", "charlotte_gown"),
+        _item("charlotte_gown_feet", "月白立领斜襟不对称开衩曳地长裙（脚部覆盖）", "feet", "C", "charlotte_gown"),
         _item("charlotte_thigh_ring", "银色菱形水晶腿环", "lower_body"),
         _item("charlotte_silver_tights", "银白色连裤袜", "feet", "C"),
-        _item("charlotte_heels", "白玫瑰尖头高跟鞋", "feet"),
+        _item("charlotte_heels", "银白盘结尖头高跟鞋与菱晶脚链", "feet"),
         _item("charlotte_lilac_shoes", "淡紫色系带鞋", "feet"),
-        _item("charlotte_dragon_horns", "银白龙角", "external"),
-        _item("charlotte_dragon_tail", "银白龙尾", "external"),
-        _item("charlotte_dragon_wings", "浅紫膜翼", "external"),
+        _item("charlotte_dragon_horns", "银白分节弯曲龙角", "external"),
+        _item("charlotte_dragon_tail", "银白鳞片长尾与淡紫渐染尾尖", "external"),
+        _item("charlotte_dragon_wings", "银白翼骨与浅紫半透明龙翼", "external"),
+        # 礼服「月下手稿」与骑士的「银墨回函」合成一封信，胸针与领针共用缠绕结纹样。
+        _item("charlotte_formal_comb", "银丝缠绕结新月发梳", "head"),
+        _item("charlotte_formal_drops", "紫水晶墨滴耳坠", "face"),
+        _item("charlotte_formal_bodice", "月白立领斜襟织锦礼裙（上身）", "body", "C", "charlotte_formal_gown"),
+        _item("charlotte_formal_cape", "藤紫渐染短披风与银线龙鳞滚边", "body"),
+        _item("charlotte_formal_pin", "缠绕结银羽笔胸针", "body"),
+        _item("charlotte_formal_sleeves", "月白绉缎垂袖与紫晶袖扣", "arms", "C"),
+        _item("charlotte_formal_gloves", "珍珠白短手套", "hands"),
+        _item("charlotte_formal_skirt", "月白织锦长裙（裙摆绣有银紫色手写诗行）", "lower_body", "C", "charlotte_formal_gown"),
+        _item("charlotte_formal_train", "月白织锦礼裙拖尾（脚部覆盖）", "feet", "C", "charlotte_formal_gown"),
+        _item("charlotte_formal_shoes", "藤紫缎面银扣低跟鞋", "feet"),
+        _item("charlotte_formal_folio", "银龙搭扣紫皮手稿夹", "external"),
     ],
     "gemina": [
         _item("gemina_star_hairpin", "四角星发带发饰", "head"),
@@ -138,12 +168,13 @@ _DEFAULT_OUTFITS = {
         "feet": ["claudia_white_tights", "claudia_dress_feet", "claudia_lace_boots"],
     },
     "Charlotte.txt": {
-        "head": ["charlotte_twist_hairpin"],
-        "face": ["charlotte_crystal_earrings"],
-        "body": ["charlotte_bra", "charlotte_underwear_top", "charlotte_gown_body", "charlotte_rose_knot", "charlotte_gauze_robe"],
-        "arms": ["charlotte_water_sleeves"],
-        "lower_body": ["charlotte_underwear_bottom", "charlotte_thigh_ring", "charlotte_gown_skirt"],
-        "feet": ["charlotte_silver_tights", "charlotte_gown_feet", "charlotte_heels"],
+        "head": ["charlotte_daily_hairpin"],
+        "face": ["charlotte_daily_glasses"],
+        "body": ["charlotte_bra", "charlotte_underwear_top", "charlotte_daily_shirt",
+                 "charlotte_daily_tie", "charlotte_daily_cardigan"],
+        "lower_body": ["charlotte_underwear_bottom", "charlotte_daily_skirt"],
+        "feet": ["charlotte_daily_tights", "charlotte_daily_shoes"],
+        "external": ["charlotte_daily_bag", "charlotte_daily_pen"],
     },
     "Gemina.txt": {
         "head": ["gemina_star_hairpin"],
@@ -156,6 +187,17 @@ _DEFAULT_OUTFITS = {
 
 
 _FORMAL_OUTFITS = {
+    "Charlotte.txt": {
+        "head": ["charlotte_formal_comb"],
+        "face": ["charlotte_formal_drops"],
+        "body": ["charlotte_bra", "charlotte_underwear_top", "charlotte_formal_bodice",
+                 "charlotte_formal_cape", "charlotte_formal_pin"],
+        "arms": ["charlotte_formal_sleeves"],
+        "hands": ["charlotte_formal_gloves"],
+        "lower_body": ["charlotte_underwear_bottom", "charlotte_white_underskirt", "charlotte_formal_skirt"],
+        "feet": ["charlotte_silver_tights", "charlotte_formal_train", "charlotte_formal_shoes"],
+        "external": ["charlotte_formal_folio"],
+    },
     "Claudia.txt": {
         "head": ["claudia_formal_tiara", "claudia_formal_long_ribbon"],
         "face": ["claudia_formal_earrings"],
@@ -169,10 +211,37 @@ _FORMAL_OUTFITS = {
     },
 }
 
+_FANTASY_OUTFITS = {
+    "Charlotte.txt": {
+        "head": ["charlotte_twist_hairpin"],
+        "face": ["charlotte_crystal_earrings"],
+        "body": ["charlotte_bra", "charlotte_underwear_top", "charlotte_gown_body", "charlotte_rose_knot"],
+        "arms": ["charlotte_water_sleeves"],
+        "lower_body": ["charlotte_underwear_bottom", "charlotte_thigh_ring", "charlotte_gown_skirt"],
+        "feet": ["charlotte_gown_feet", "charlotte_heels"],
+        "external": ["charlotte_dragon_horns", "charlotte_dragon_tail", "charlotte_dragon_wings"],
+    },
+}
+
+_KNIGHT_DAILY_OUTFIT = {
+    "body": ["user_underwear_top", "user_knight_shirt", "user_knight_tie", "user_knight_vest", "user_knight_coat"],
+    "lower_body": ["user_underwear_bottom", "user_knight_pants"],
+    "feet": ["user_white_socks", "user_knight_pants_feet", "user_brown_leather_shoes"],
+}
+
 # 随房间自带的预设配装：(预设 id, 名称, 配装表)。每个预设只种一次，用户删除后不会再冒出来。
 _PRESET_OUTFITS = {
+    "user": [
+        ("preset_default", "晨间行板", _DEFAULT_OUTFITS["user"]),
+        ("preset_knight_daily", "页间来信", _KNIGHT_DAILY_OUTFIT),
+    ],
+    "Charlotte.txt": [
+        ("preset_default", "午后书简", _DEFAULT_OUTFITS["Charlotte.txt"]),
+        ("preset_formal", "月下手稿", _FORMAL_OUTFITS["Charlotte.txt"]),
+        ("preset_fantasy", "霜月龙裔", _FANTASY_OUTFITS["Charlotte.txt"]),
+    ],
     "Claudia.txt": [
-        ("preset_default", "日常装", _DEFAULT_OUTFITS["Claudia.txt"]),
+        ("preset_default", "晨曦序曲", _DEFAULT_OUTFITS["Claudia.txt"]),
         ("preset_formal", "暮色礼装", _FORMAL_OUTFITS["Claudia.txt"]),
     ],
 }
@@ -214,6 +283,22 @@ def _is_bra(item: dict) -> bool:
     return any(term.casefold() in text for term in _BRA_TERMS)
 
 
+_ITEM_NAME_MIGRATIONS = {
+    "user_round_glasses": ("圆形双片眼睛", "圆形双片眼镜"),
+    "charlotte_twist_hairpin": ("银色缠绕结发饰", "白银五瓣盘结发饰"),
+    "charlotte_crystal_earrings": ("菱形水晶耳坠", "银珠垂链流苏耳坠"),
+    "charlotte_gown_body": ("Charlotte 的中式立领无袖长裙(身体)", "月白立领斜襟不对称开衩曳地长裙（上身）"),
+    "charlotte_gown_skirt": ("Charlotte 的中式立领无袖长裙(下半身)", "月白立领斜襟不对称开衩曳地长裙（下半身）"),
+    "charlotte_gown_feet": ("Charlotte 的中式立领无袖长裙（脚部覆盖）", "月白立领斜襟不对称开衩曳地长裙（脚部覆盖）"),
+    "charlotte_rose_knot": ("白玫瑰花结与流苏腰饰", "双侧银白盘结与菱形宝石流苏腰链"),
+    "charlotte_water_sleeves": ("分离式宽大水袖与银色臂环", "银环固定的双层白紫渐染波浪边垂袖"),
+    "charlotte_heels": ("白玫瑰尖头高跟鞋", "银白盘结尖头高跟鞋与菱晶脚链"),
+    "charlotte_dragon_horns": ("银白龙角", "银白分节弯曲龙角"),
+    "charlotte_dragon_tail": ("银白龙尾", "银白鳞片长尾与淡紫渐染尾尖"),
+    "charlotte_dragon_wings": ("浅紫膜翼", "银白翼骨与浅紫半透明龙翼"),
+}
+
+
 def _clean_item(raw: dict) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -222,8 +307,9 @@ def _clean_item(raw: dict) -> dict | None:
     part = str(raw.get("part") or "").strip()
     coverage = str(raw.get("coverage") or "N").strip().upper()
     pair = str(raw.get("pair") or "").strip()
-    if item_id == "user_round_glasses" and name == "圆形双片眼睛":
-        name = "圆形双片眼镜"
+    migration = _ITEM_NAME_MIGRATIONS.get(item_id)
+    if migration and name == migration[0]:
+        name = migration[1]
     if not _ID.fullmatch(item_id) or not name or part not in PART_LABELS or coverage not in ("C", "N"):
         return None
     if any(term in name.casefold() for term in ("内衣", "内裤", "胸罩", "文胸", "乳罩", "胸衣",

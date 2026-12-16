@@ -1,0 +1,22 @@
+{
+  "items": [
+    {"id":"knight_oath_tunic","name":"银灰立领长衣","part":"body","coverage":"C","pair":""},
+    {"id":"knight_oath_armor","name":"银白龙鳞纹轻甲与护肩","part":"body","coverage":"N","pair":""},
+    {"id":"knight_oath_cloak","name":"深紫色单肩长披风","part":"body","coverage":"N","pair":""},
+    {"id":"knight_oath_clasp","name":"银质盘结披风扣","part":"body","coverage":"N","pair":""},
+    {"id":"knight_oath_badge","name":"紫水晶龙纹胸章","part":"body","coverage":"N","pair":""},
+    {"id":"knight_oath_pants","name":"深色长裤","part":"lower_body","coverage":"C","pair":"knight_oath_pants"},
+    {"id":"knight_oath_pants_feet","name":"深色长裤（脚部覆盖）","part":"feet","coverage":"C","pair":"knight_oath_pants"},
+    {"id":"knight_oath_boots","name":"银纹长靴","part":"feet","coverage":"N","pair":""}
+  ],
+  "outfit": {
+    "head": [],
+    "face": [],
+    "body": ["user_underwear_top","knight_oath_tunic","knight_oath_armor","knight_oath_cloak","knight_oath_clasp","knight_oath_badge"],
+    "arms": [],
+    "hands": [],
+    "lower_body": ["user_underwear_bottom","knight_oath_pants"],
+    "feet": ["knight_oath_pants_feet","knight_oath_boots"],
+    "external": []
+  }
+}

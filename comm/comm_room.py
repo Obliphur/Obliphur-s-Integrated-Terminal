@@ -1004,8 +1004,12 @@ class RoomStore(PackageMixin):
                     changed = True
             if self._seed_preset_outfits(pid, rid):
                 changed = True
+            if self.seed_builtin_packages(pid, rid):
+                changed = True
             if self.ensure_outfit(pid):
                 changed = True
+        if "my_home" in self.rooms and self._seed_preset_outfits("user", "my_home"):
+            changed = True
         if self.ensure_outfit("user"):
             changed = True
         before_locations = copy.deepcopy(self.clothing_locations)
@@ -1020,7 +1024,7 @@ class RoomStore(PackageMixin):
         return changed
 
     def _seed_preset_outfits(self, pid: str, rid: str) -> bool:
-        """把人设自带的预设配装（日常装 / 礼装）放进她自己卧室的衣柜，每个预设只种一次。"""
+        """把角色自带的预设配装放进其卧室衣柜，每个预设只种一次；旧版默认名「日常装」会自动同步为新套装名。"""
         from .comm_wardrobe import preset_outfits
         wardrobe = (self.rooms.get(rid) or {}).get("wardrobe")
         if not isinstance(wardrobe, dict) or not wardrobe.get("enabled"):
@@ -1030,6 +1034,10 @@ class RoomStore(PackageMixin):
         for preset in preset_outfits(pid):
             key = f"{pid}:{preset['id']}"
             if key in self.seeded_presets:
+                existing = next((item for item in entries if item.get("id") == preset["id"]), None)
+                if existing and existing.get("name") == "日常装" and preset["name"] != "日常装":
+                    existing["name"] = preset["name"]
+                    changed = True
                 continue
             self.seeded_presets.append(key)
             changed = True

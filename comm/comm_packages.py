@@ -8,6 +8,20 @@ from i18n import tr
 from .comm_wardrobe import normalize_items
 
 
+_BUILTIN_CLOTHING_PACKAGES = {
+    "Charlotte.txt": (
+        ("charlotte_silver_ink", "silver_ink.json", "银墨回函"),
+        ("charlotte_silver_oath", "silver_oath.json", "银誓守卫"),
+    ),
+}
+
+
+def _load_clothing_event_payload(filename: str) -> dict:
+    path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "defaults", "clothing_events", filename)
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
+
+
 class PackageMixin:
     def packages_for(self, actor_id="", room_id=""):
         return [copy.deepcopy(package) for package in self.clothing_packages.values()
@@ -77,10 +91,25 @@ class PackageMixin:
             if callable(callback):
                 callback(action, actor_id, package["event_id"], package)
 
+    def seed_builtin_packages(self, actor_id, room_id):
+        """为人设发放随房间自带的独立事件衣物包裹，每份包裹只发放一次。"""
+        changed = False
+        for event_id, filename, name in _BUILTIN_CLOTHING_PACKAGES.get(str(actor_id or ""), ()):
+            if event_id in self.clothing_events:
+                continue
+            payload = _load_clothing_event_payload(filename)
+            if self.grant_clothing_event(actor_id, event_id, payload, room_id, name):
+                changed = True
+        return changed
+
     def relationship_clothing_event_id(self, actor_id):
         from .comm_persona import pid_of
 
-        return "claudia_relationship" if actor_id == "Claudia.txt" else f"relationship_{pid_of(actor_id)}"
+        if actor_id == "Claudia.txt":
+            return "claudia_relationship"
+        if actor_id == "Charlotte.txt":
+            return "charlotte_silver_ink"
+        return f"relationship_{pid_of(actor_id)}"
 
     def grant_relationship_clothing(self, actor_id, payload=None, name="晨昏律动"):
         if not actor_id:
@@ -92,10 +121,12 @@ class PackageMixin:
         if event_id in self.clothing_events:
             return False
         if payload is None:
-            path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "defaults", "clothing_events", "dawn_dusk.json")
-            with open(path, encoding="utf-8") as stream:
-                payload = json.load(stream)
-            if actor_id != "Claudia.txt":
+            if actor_id == "Charlotte.txt":
+                payload = _load_clothing_event_payload("silver_ink.json")
+                name = "银墨回函"
+            else:
+                payload = _load_clothing_event_payload("dawn_dusk.json")
+            if actor_id not in ("Claudia.txt", "Charlotte.txt"):
                 prefix = f"gift_{pid_of(actor_id)}"
                 item_ids = {item["id"]: f"{prefix}_{index:02d}"
                             for index, item in enumerate(payload.get("items") or [], 1)}

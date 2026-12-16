@@ -439,8 +439,15 @@ def main():
         package_store.sync_personas([("Claudia.txt", "Claudia")])
         package_closet = persona_room_id("Claudia.txt")
         preset_names = [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")]
-        assert preset_names == ["日常装", "暮色礼装"], preset_names
+        assert preset_names == ["晨曦序曲", "暮色礼装"], preset_names
         assert all(p["usable"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt"))
+        user_preset_names = [p["name"] for p in package_store.wardrobe_outfits("my_home", "user")]
+        assert user_preset_names == ["晨间行板", "页间来信"], user_preset_names
+        assert all(p["usable"] for p in package_store.wardrobe_outfits("my_home", "user"))
+        assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_knight_daily") == ""
+        assert any(i["id"] == "user_knight_coat" for i in package_store.outfit_of("user")["body"])
+        assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_default") == ""
+        assert any(i["id"] == "user_tan_coat" for i in package_store.outfit_of("user")["body"])
         assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_formal") == ""
         assert any(i["id"] == "claudia_formal_mantle" for i in package_store.outfit_of("Claudia.txt")["body"])
         assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_default") == ""
@@ -449,8 +456,71 @@ def main():
         package_store.sync_personas([("Claudia.txt", "Claudia")])
         reloaded_presets = RoomStore(os.path.join(tmp, "clothing_packages"))
         reloaded_presets.sync_personas([("Claudia.txt", "Claudia")])
-        assert [p["name"] for p in reloaded_presets.wardrobe_outfits(package_closet, "Claudia.txt")] == ["日常装"]
-        assert [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")] == ["日常装"]
+        assert [p["name"] for p in reloaded_presets.wardrobe_outfits(package_closet, "Claudia.txt")] == ["晨曦序曲"]
+        assert [p["name"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt")] == ["晨曦序曲"]
+
+        # Charlotte 三套衣柜预设、默认穿着「午后书简」、双独立衣物包裹与已有存档兼容校验
+        charlotte_store = RoomStore(os.path.join(tmp, "charlotte_wardrobe"))
+        charlotte_store.sync_personas([("Charlotte.txt", "Charlotte")])
+        charlotte_closet = persona_room_id("Charlotte.txt")
+        charlotte_presets = charlotte_store.wardrobe_outfits(charlotte_closet, "Charlotte.txt")
+        assert [p["name"] for p in charlotte_presets] == ["午后书简", "月下手稿", "霜月龙裔"]
+        assert all(p["usable"] for p in charlotte_presets)
+        assert any(i["id"] == "charlotte_daily_cardigan" for i in charlotte_store.outfit_of("Charlotte.txt")["body"])
+        assert any(i["id"] == "charlotte_daily_pen" for i in charlotte_store.outfit_of("Charlotte.txt")["external"])
+        assert charlotte_store.apply_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "preset_fantasy") == ""
+        fantasy_outfit = charlotte_store.outfit_of("Charlotte.txt")
+        fantasy_ids = {item["id"] for layers in fantasy_outfit.values() for item in layers}
+        assert "charlotte_gauze_robe" not in fantasy_ids and "charlotte_silver_tights" not in fantasy_ids
+        assert {"charlotte_dragon_horns", "charlotte_dragon_tail", "charlotte_dragon_wings"} <= fantasy_ids
+        assert any(i["name"] == "白银五瓣盘结发饰" for i in fantasy_outfit["head"])
+        assert any(i["name"] == "双侧银白盘结与菱形宝石流苏腰链" for i in fantasy_outfit["body"])
+        assert charlotte_store.apply_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "preset_formal") == ""
+        assert any(i["id"] == "charlotte_formal_folio" for i in charlotte_store.outfit_of("Charlotte.txt")["external"])
+        assert charlotte_store.apply_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "preset_default") == ""
+        user_default_ids = {item["id"] for item in charlotte_store.rooms["my_home"]["wardrobe"]["items"]}
+        assert {"user_knight_shirt", "user_knight_vest", "user_knight_coat", "user_knight_pants"} <= user_default_ids
+        assert "knight_ink_coat" not in user_default_ids and "knight_oath_armor" not in user_default_ids
+        charlotte_pkgs = {pkg["id"]: pkg for pkg in charlotte_store.packages_for("Charlotte.txt")}
+        assert set(charlotte_pkgs) == {"event_charlotte_silver_ink", "event_charlotte_silver_oath"}
+        assert charlotte_pkgs["event_charlotte_silver_ink"]["name"] == "银墨回函"
+        assert charlotte_pkgs["event_charlotte_silver_oath"]["name"] == "银誓守卫"
+        assert not charlotte_store.packages_for("user")
+        assert not charlotte_store.grant_relationship_clothing("Charlotte.txt")
+        assert charlotte_store.enter_room("user", charlotte_closet, "我", force=True) == ""
+        charlotte_store.positions["user"] = charlotte_store.position_of("Charlotte.txt")
+        for pkg_id, pkg_name, check_id in (
+            ("event_charlotte_silver_ink", "银墨回函", "knight_ink_coat"),
+            ("event_charlotte_silver_oath", "银誓守卫", "knight_oath_armor"),
+        ):
+            charlotte_store.reset_turn_hands("Charlotte.txt")
+            assert charlotte_store.change_package(charlotte_closet, "Charlotte.txt", {
+                "action": "take", "package_id": pkg_id, "wardrobe_room_id": charlotte_closet,
+            }) == ""
+            charlotte_store.reset_turn_hands("Charlotte.txt")
+            assert charlotte_store.change_package(charlotte_closet, "Charlotte.txt", {
+                "action": "give", "package_id": pkg_id, "target_id": "user",
+            }) == ""
+            assert charlotte_store.change_package(charlotte_closet, "user", {
+                "action": "store", "package_id": pkg_id, "wardrobe_room_id": "my_home",
+            }) == ""
+            assert charlotte_store.change_package(charlotte_closet, "user", {
+                "action": "open", "package_id": pkg_id, "wardrobe_room_id": "my_home",
+            }) == ""
+            assert any(item["id"] == check_id for item in charlotte_store.rooms["my_home"]["wardrobe"]["items"])
+            gift_preset = next(p for p in charlotte_store.wardrobe_outfits("my_home", "user") if p["name"] == pkg_name)
+            assert gift_preset["usable"]
+            assert charlotte_store.apply_wardrobe_outfit("my_home", "user", gift_preset["id"]) == ""
+
+        # 保留已有存档中的自定义配装与穿着状态
+        assert charlotte_store.save_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "自定义晚间配装") == ""
+        assert charlotte_store.apply_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "preset_formal") == ""
+        reloaded_charlotte = RoomStore(os.path.join(tmp, "charlotte_wardrobe"))
+        reloaded_charlotte.sync_personas([("Charlotte.txt", "Charlotte")])
+        assert any(p["name"] == "自定义晚间配装"
+                   for p in reloaded_charlotte.wardrobe_outfits(charlotte_closet, "Charlotte.txt"))
+        assert any(i["id"] == "charlotte_formal_folio"
+                   for i in reloaded_charlotte.outfit_of("Charlotte.txt")["external"])
         assert package_store.grant_relationship_clothing("Claudia.txt")
         assert not package_store.grant_relationship_clothing("Claudia.txt")
         event_package = package_store.clothing_packages["event_claudia_relationship"]

@@ -1,0 +1,25 @@
+{
+  "items": [
+    {"id":"knight_ink_shirt","name":"月白暗纹立领衬衫","part":"body","coverage":"C","pair":""},
+    {"id":"knight_ink_cravat","name":"藤紫真丝领巾与缠绕结银信封领针","part":"body","coverage":"N","pair":""},
+    {"id":"knight_ink_vest","name":"银灰龙鳞纹礼服马甲","part":"body","coverage":"N","pair":""},
+    {"id":"knight_ink_coat","name":"深墨蓝长礼服（翻领内侧银线绣着诗的下半句）","part":"body","coverage":"N","pair":""},
+    {"id":"knight_ink_cuffs","name":"紫水晶墨滴袖扣","part":"arms","coverage":"N","pair":""},
+    {"id":"knight_ink_gloves","name":"月白小羊皮手套","part":"hands","coverage":"N","pair":""},
+    {"id":"knight_ink_pants","name":"深墨蓝银灰侧缎条长裤","part":"lower_body","coverage":"C","pair":"knight_ink_pants"},
+    {"id":"knight_ink_socks","name":"墨蓝色长袜","part":"feet","coverage":"C","pair":""},
+    {"id":"knight_ink_hem","name":"深墨蓝银灰侧缎条长裤（脚部覆盖）","part":"feet","coverage":"C","pair":"knight_ink_pants"},
+    {"id":"knight_ink_boots","name":"黑色银扣礼服短靴","part":"feet","coverage":"N","pair":""},
+    {"id":"knight_ink_letter","name":"压有银龙火漆的回函","part":"external","coverage":"N","pair":""}
+  ],
+  "outfit": {
+    "head": [],
+    "face": [],
+    "body": ["user_underwear_top","knight_ink_shirt","knight_ink_cravat","knight_ink_vest","knight_ink_coat"],
+    "arms": ["knight_ink_cuffs"],
+    "hands": ["knight_ink_gloves"],
+    "lower_body": ["user_underwear_bottom","knight_ink_pants"],
+    "feet": ["knight_ink_socks","knight_ink_hem","knight_ink_boots"],
+    "external": ["knight_ink_letter"]
+  }
+}
