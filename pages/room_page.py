@@ -117,7 +117,7 @@ class RoomPage(tk.Frame):
         """确保所有人设（含新建人设）都拥有专属房间，且专注/睡眠期间自动锁在自己房间里。"""
         if not self.comm:
             return
-        personas = room_personas(self.comm.personas, self.comm.cfg.get("mute_pro"))
+        personas = room_personas(self.comm.personas)
         plist = [(p, persona_title(p)) for p in personas]
         self.store.sync_personas(plist)
         self.store.attn_half_min = max(1, int(self.comm.cfg.get("room_npc_idle_min") or 15))
@@ -129,13 +129,13 @@ class RoomPage(tk.Frame):
     def _schedule_status_map(self, personas: list[str] = None) -> dict[str, str]:
         if not self.comm or not hasattr(self.comm, "persona_status_kind"):
             return {}
-        ps = personas if personas is not None else room_personas(self.comm.personas, self.comm.cfg.get("mute_pro"))
+        ps = personas if personas is not None else room_personas(self.comm.personas)
         return {p: self.comm.persona_status_kind(p) for p in ps}
 
     def _persona_names(self) -> dict[str, str]:
         names = {"user": (self.username() or "你").strip() or "你"}
         if self.comm:
-            for p in room_personas(self.comm.personas, self.comm.cfg.get("mute_pro")):
+            for p in room_personas(self.comm.personas):
                 names[p] = persona_title(p)
         for aid in self.store.occupants:
             if aid not in names:
@@ -444,7 +444,7 @@ class RoomPage(tk.Frame):
 
         personas_ui = []
         if self.comm:
-            for p in room_personas(self.comm.personas, self.comm.cfg.get("mute_pro")):
+            for p in room_personas(self.comm.personas):
                 personas_ui.append({"id": p, "name": names.get(p, p)})
 
         npc_on = bool(self.comm.cfg.get("room_npc_chat", False)) if self.comm else False
@@ -2385,7 +2385,7 @@ class RoomPage(tk.Frame):
     def _open_keys_dialog(self):
         bg = COLORS["bg"]
         names = self._persona_names()
-        personas = [p for p in (room_personas(self.comm.personas, self.comm.cfg.get("mute_pro")) if self.comm else [])]
+        personas = [p for p in (room_personas(self.comm.personas) if self.comm else [])]
         dlg = Modal(self.winfo_toplevel(), tr("🔑 钥匙与门禁管理"),
                     width=config.scaled(540), height=config.scaled(430))
         tk.Label(dlg.body, text=tr("每个人默认拥有自己房间的钥匙，公共空间无需钥匙。你可以把手里拥有的钥匙分发给其他人；门从内部反锁后即使有钥匙也打不开。"),

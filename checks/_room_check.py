@@ -1644,6 +1644,23 @@ def main():
             hints = _map_corner_hints("┌──────────┐\n│          │\n└──────────┘")
             assert "边界空位" not in hints, f"角落提示异常: {hints}"
 
+            # 12h. 禁止发送主动消息不会导致人设和其卧室在小屋中消失（Assistant 仍被排除）
+            from comm import Comm as _Comm
+            from comm.comm_persona import room_personas as _room_personas, pid_of as _pid_of
+            with tempfile.TemporaryDirectory() as mp_dir:
+                for fn in ("Claudia.txt", "Gemina.txt", "Assistant.txt"):
+                    with open(os.path.join(mp_dir, fn), "w", encoding="utf-8") as f:
+                        f.write(fn)
+                muted_list = [_pid_of("Claudia.txt")]
+                rp = _room_personas(mp_dir, muted_list)
+                assert "Claudia.txt" in rp and "Gemina.txt" in rp, f"禁止主动消息不应排除小屋人设: {rp}"
+                assert "Assistant.txt" not in rp, f"Assistant 仍应被排除: {rp}"
+                comm_mp = _Comm(mp_dir, mp_dir)
+                comm_mp.set_muted(True, _pid_of("Claudia.txt"))
+                comm_mp._room_sync()
+                assert "Claudia.txt" in comm_mp.room_store.occupants, "禁止主动消息后人设仍应在小屋中"
+                assert persona_room_id("Claudia.txt") in comm_mp.room_store.rooms, "禁止主动消息后卧室仍应在小屋中"
+
     print("room check OK")
 
 

@@ -2219,7 +2219,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
     # ---- 小屋后台运转与手机聊天联动 ----
     def _room_all_names(self) -> dict:
         names = {"user": "你"}
-        for p in room_personas(self.personas, self.cfg.get("mute_pro")):
+        for p in room_personas(self.personas):
             names[p] = persona_title(p)
         return names
 
@@ -2231,7 +2231,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
             return
         now_ms = self._ms()
         changed = False
-        for pid in set(self.chat_pids()) | {pid_of(p) for p in room_personas(self.personas, self.cfg.get("mute_pro"))}:
+        for pid in set(self.chat_pids()) | {pid_of(p) for p in room_personas(self.personas)}:
             if not pid:
                 continue
             st = self._state_of(pid)
@@ -2344,7 +2344,7 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         return changed
 
     def _room_sync(self):
-        personas = room_personas(self.personas, self.cfg.get("mute_pro"))
+        personas = room_personas(self.personas)
         plist = [(p, persona_title(p)) for p in personas]
         wardrobes = {}
         for persona in personas:

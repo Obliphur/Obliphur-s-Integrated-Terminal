@@ -367,11 +367,10 @@ def persona_title(name: str) -> str:
 
 
 def room_personas(folder: str, muted: list | tuple | set = ()) -> list:
-    """Return personas that are allowed to appear in the shared scene room."""
-    muted_ids = {str(pid) for pid in (muted or ()) if pid}
+    """返回可出现在情景小屋中的人设列表（排除 Assistant，不因禁止主动消息排除）。"""
+    _ = muted
     return [name for name in list_personas(folder)
-            if persona_title(name).strip().casefold() != ASSISTANT_TITLE
-            and pid_of(name) not in muted_ids]
+            if persona_title(name).strip().casefold() != ASSISTANT_TITLE]
 
 
 def uses_prefix(name: str) -> bool:

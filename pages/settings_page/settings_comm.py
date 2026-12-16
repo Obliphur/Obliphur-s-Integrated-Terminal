@@ -476,7 +476,7 @@ class CommSettingsMixin:
             return
         from comm.comm_persona import room_personas, persona_title
         from comm.comm_snapshot import BG_TAG
-        choices = [BG_TAG] + [persona_title(p) for p in room_personas(self.comm.personas, self.comm.cfg.get("mute_pro"))]
+        choices = [BG_TAG] + [persona_title(p) for p in room_personas(self.comm.personas)]
         dlg = tk.Toplevel(self.winfo_toplevel())
         dlg.title(tr("标注参考图"))
         dlg.configure(bg=COLORS["bg"])

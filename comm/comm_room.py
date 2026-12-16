@@ -913,7 +913,7 @@ class RoomStore(PackageMixin):
             if clean_keys != keys:
                 room["keys"] = clean_keys
                 changed = True
-        # Assistant、被禁止主动发言的人设以及已删除的人设不属于小屋；旧版本留下的专属房间和占位一并回收。
+        # Assistant 以及已删除的人设不属于小屋；旧版本留下的专属房间和占位一并回收。
         for rid, room in list(self.rooms.items()):
             owner = str(room.get("owner") or "")
             if (room.get("builtin") and owner and rid == persona_room_id(owner)
