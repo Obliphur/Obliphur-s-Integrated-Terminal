@@ -592,22 +592,6 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                             pass
             except Exception:
                 pass
-        if self.comm is not None:
-            try:
-                prof = self.comm.profile(isolated=True) if hasattr(self.comm, "profile") else None
-                if not prof and hasattr(self.comm, "main_profile"):
-                    prof = self.comm.main_profile()
-                if isinstance(prof, dict):
-                    if ai_assist.is_cli_profile(prof):
-                        return prof
-                    try:
-                        ai_assist.check_profile(prof)
-                        return prof
-                    except Exception:
-                        if prof.get("api_key") or prof.get("base_url"):
-                            return prof
-            except Exception:
-                pass
         if cfg is not None:
             try:
                 prof = cfg.profile()
@@ -621,6 +605,21 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                         pass
             except Exception:
                 pass
+        if self.comm is not None:
+            try:
+                prof = self.comm.main_profile() if hasattr(self.comm, "main_profile") else None
+                if isinstance(prof, dict):
+                    if ai_assist.is_cli_profile(prof):
+                        return prof
+                    try:
+                        ai_assist.check_profile(prof)
+                        return prof
+                    except Exception:
+                        if prof.get("api_key") or prof.get("base_url"):
+                            return prof
+            except Exception:
+                pass
+
         return self.ai_store.resolve_role_profile(role)
 
     def _build_live_web_state(self) -> dict:
