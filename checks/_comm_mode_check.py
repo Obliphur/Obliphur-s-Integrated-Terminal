@@ -77,7 +77,7 @@ try:
     wv_page = CommPage(root, c)
     assert not wv_page._tk_built, "WebView2 模式下沟通页不应残留旧 Tk 界面控件"
     wv_page.destroy()
-    for language in ("zh", "en"):
+    for language in ("zh",):
         i18n.set_language(language)
         for scale in (1.0, 1.5):
             config.UI_SCALE = scale

@@ -1,5 +1,6 @@
 """设置 → 额外功能：AI 语音、Process Lasso 与音乐工具。"""
 
+import os
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -22,6 +23,7 @@ class ExtraSettingsMixin:
         self._build_java_card(body)
         self._build_cli_card(body)
         self._build_obsidian_card(body)
+        self._build_semantic_card(body)
         self.music = music_tools.manager(self.data_dir or config.app_data_dir(), self.external)
         self.music_library = music_library.manager(self.data_dir or config.app_data_dir())
         card = COLORS["bg_card"]
@@ -84,6 +86,75 @@ class ExtraSettingsMixin:
         try:
             self.external.open_obsidian()
         except (OSError, ValueError) as error:
+            toast.warn(str(error))
+
+    def _build_semantic_card(self, body):
+        from comm import comm_semantic
+        card = COLORS["bg_card"]
+        frame = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
+        frame.pack(fill="x", pady=(2, 8))
+        tk.Label(frame, text=tr("本地语义检索与世界书"), bg=card, fg=COLORS["text"],
+                 font=config.font("body", bold=True)).pack(anchor="w", padx=12, pady=(10, 4))
+        self.semantic_mgr = comm_semantic.model_manager(self.data_dir or config.app_data_dir())
+        self.semantic_runtime_label = tk.Label(frame, bg=card, fg=COLORS["text_dim"], font=config.font("body"),
+                                               anchor="w", justify="left")
+        self.semantic_runtime_label.pack(fill="x", padx=12, pady=(4, 2))
+        wrap_label(self.semantic_runtime_label, 24)
+        self.semantic_labels, self.semantic_install_btns, self.semantic_remove_btns = {}, {}, {}
+        for kind, spec in comm_semantic.MODEL_SPECS.items():
+            label = tk.Label(frame, bg=card, fg=COLORS["text_dim"], font=config.font("body"),
+                             anchor="w", justify="left")
+            label.pack(fill="x", padx=12, pady=(8, 2))
+            wrap_label(label, 24)
+            row = tk.Frame(frame, bg=card)
+            row.pack(anchor="w", padx=12, pady=2)
+            btn_in = ttk.Button(row, text=tr("安装 {name}", name=tr(spec["name"])),
+                                command=lambda k=kind: self._install_semantic_model(k))
+            btn_in.pack(side="left", padx=(0, 6))
+            btn_rm = ttk.Button(row, text=tr("卸载"),
+                                command=lambda k=kind: self._uninstall_semantic_model(k))
+            btn_rm.pack(side="left")
+            self.semantic_labels[kind] = label
+            self.semantic_install_btns[kind] = btn_in
+            self.semantic_remove_btns[kind] = btn_rm
+        dir_row = tk.Frame(frame, bg=card)
+        dir_row.pack(anchor="w", padx=12, pady=(8, 10))
+        ttk.Button(dir_row, text=tr("打开模型目录"), command=self._open_semantic_models_dir).pack(side="left", padx=(0, 6))
+        ttk.Button(dir_row, text=tr("打开世界书目录"), command=self._open_lorebook_dir).pack(side="left")
+
+    def _install_semantic_model(self, kind: str):
+        try:
+            self.semantic_mgr.start_install(kind)
+        except (OSError, ValueError, RuntimeError) as error:
+            toast.warn(str(error))
+        self._refresh_extra_page()
+
+    def _uninstall_semantic_model(self, kind: str):
+        try:
+            self.semantic_mgr.uninstall(kind)
+            toast.info(tr("已卸载模型"))
+        except (OSError, ValueError, RuntimeError) as error:
+            toast.warn(str(error))
+        self._refresh_extra_page()
+
+    def _open_semantic_models_dir(self):
+        path = self.semantic_mgr.models_dir()
+        if not path:
+            return
+        try:
+            os.makedirs(path, exist_ok=True)
+            os.startfile(path)
+        except OSError as error:
+            toast.warn(str(error))
+
+    def _open_lorebook_dir(self):
+        path = getattr(self.comm, "personas", "") if self.comm is not None else ""
+        if not path:
+            path = os.path.join(self.data_dir or config.app_data_dir(), "OIT_personas")
+        try:
+            os.makedirs(path, exist_ok=True)
+            os.startfile(path)
+        except OSError as error:
             toast.warn(str(error))
 
     def _build_cli_card(self, body):
@@ -225,6 +296,29 @@ class ExtraSettingsMixin:
             directory = self.external.obsidian_dir
             cfg(self.obsidian_status, text=tr("Obsidian 安装目录: {path}", path=directory)
                 if directory else tr("未识别到 Obsidian，请选择安装目录。"))
+        if hasattr(self, "semantic_mgr"):
+            sem = self.semantic_mgr.status()
+            rt_txt = tr("ONNX 运行环境: 已就绪") if sem["runtime_ok"] else tr("ONNX 运行环境: 未安装")
+            cfg(self.semantic_runtime_label, text=rt_txt)
+            for kind, info in sem["models"].items():
+                name = tr(info["name"])
+                if info["state"] == "installing":
+                    pct = int(info.get("progress") or 0)
+                    stage = info.get("stage") or tr("安装中…")
+                    txt = tr("{name}: {stage} {n}%", name=name, stage=stage, n=pct) if pct > 0 else tr("{name}: {stage}", name=name, stage=stage)
+                    in_en, rm_en, fg = False, False, COLORS["text_dim"]
+                elif info["state"] == "error":
+                    txt = tr("{name}: 安装失败: {error}", name=name, error=info["error"])
+                    in_en, rm_en, fg = True, bool(info["installed"]), COLORS["warn"]
+                elif info["installed"]:
+                    txt = tr("{name}: 已安装", name=name)
+                    in_en, rm_en, fg = False, True, COLORS["text_dim"]
+                else:
+                    txt = tr("{name}: 未安装", name=name)
+                    in_en, rm_en, fg = True, False, COLORS["text_dim"]
+                cfg(self.semantic_labels[kind], text=txt, fg=fg)
+                self.semantic_install_btns[kind].state(["!disabled"] if in_en else ["disabled"])
+                self.semantic_remove_btns[kind].state(["!disabled"] if rm_en else ["disabled"])
         if hasattr(self, "_voice_settings_refresh"):
             self._voice_settings_refresh()
         if hasattr(self, "cli_manager"):

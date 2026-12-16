@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.core.Cfg
+import com.obliphur.oit.core.CommLorebook
 import com.obliphur.oit.core.Kind
 import com.obliphur.oit.core.Schema
 import com.obliphur.oit.core.Spec
@@ -200,7 +201,74 @@ private fun ModelAssignmentRow(role: String, title: String, revision: Int, chang
 private fun ExtraSettings() {
     VoiceSettingsCard()
     MusicEngineCard()
+    LorebookCard()
     ObsidianCard()
+}
+
+@Composable
+private fun LorebookCard() {
+    val ctx = LocalContext.current
+    val o = LocalOit.current
+    val comm = OitApp.instance.core.comm
+    var rev by remember { mutableIntStateOf(0) }
+    val owner = comm.personaName()
+    val stem = owner.substringBeforeLast('.')
+    val globalFile = remember(rev) { java.io.File(comm.personas, CommLorebook.GLOBAL_NAME) }
+    val personalFile = remember(rev, stem) {
+        if (stem.isNotEmpty()) java.io.File(comm.personas, stem + CommLorebook.SUFFIX) else null
+    }
+    var targetIsGlobal by remember { mutableStateOf(false) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("无法读取文件")
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("[")) org.json.JSONArray(trimmed) else org.json.JSONObject(trimmed)
+            val dest = if (targetIsGlobal) {
+                java.io.File(comm.personas, CommLorebook.GLOBAL_NAME)
+            } else {
+                val curStem = comm.personaName().substringBeforeLast('.')
+                if (curStem.isEmpty()) error("请先选择人设")
+                java.io.File(comm.personas, curStem + CommLorebook.SUFFIX)
+            }
+            dest.parentFile?.mkdirs()
+            dest.writeText(raw, Charsets.UTF_8)
+            rev += 1
+            OitApp.instance.core.toast(tr("已导入世界书: {name}", "name" to dest.name), "info")
+        }.onFailure { e ->
+            OitApp.instance.core.toast(tr("导入世界书失败: {e}", "e" to (e.message ?: "格式错误")), "warn")
+        }
+    }
+
+    OitCard {
+        Text(tr("世界书"), fontWeight = FontWeight.Bold, color = o.text)
+        Dim(
+            tr(
+                "全局世界书: {g} · 当前人设: {p}",
+                "g" to if (globalFile.isFile) tr("已配置") else tr("未配置"),
+                "p" to if (personalFile?.isFile == true) tr("已配置") else tr("未配置"),
+            ),
+            size = 13,
+        )
+        PlainButton(tr("导入当前人设世界书…"), enabled = stem.isNotEmpty()) {
+            targetIsGlobal = false
+            picker.launch(arrayOf("application/json", "text/plain", "*/*"))
+        }
+        PlainButton(tr("导入全局世界书…")) {
+            targetIsGlobal = true
+            picker.launch(arrayOf("application/json", "text/plain", "*/*"))
+        }
+        if (personalFile?.isFile == true || globalFile.isFile) {
+            PlainButton(tr("清除已导入世界书")) {
+                personalFile?.takeIf { it.isFile }?.delete()
+                globalFile.takeIf { it.isFile }?.delete()
+                rev += 1
+                OitApp.instance.core.toast(tr("已清除世界书"), "info")
+            }
+        }
+    }
 }
 
 @Composable

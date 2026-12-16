@@ -297,7 +297,7 @@ class FormMixin:
 
 
     def _stage(self, key: str):
-        if key in ("LANGUAGE", "FONT_SCALE", "THEME", "CONTRACT_THEME"):
+        if key in ("FONT_SCALE", "THEME", "CONTRACT_THEME"):
             # 这几项会重建整个界面, 由 rebuild_ui 自己显示加载页
             return self._stage_now(key)
         with frozen(self):
@@ -352,11 +352,8 @@ class FormMixin:
             cancel_text=tr("取消"), danger=True)
 
     def _run_ui_hooks(self, keys) -> bool:
-        """语言 / 字号 / 主题改动后需要重建整个界面. 重建会销毁本页,
+        """字号 / 主题改动后需要重建整个界面. 重建会销毁本页,
         所以调用之后不要再碰本页的控件. 返回是否触发了重建."""
-        if "LANGUAGE" in keys and self.on_language:
-            self.on_language()
-            return True
         if "FONT_SCALE" in keys and self.on_font_scale:
             self.on_font_scale()
             return True

@@ -2486,8 +2486,8 @@ object CommText {
     fun prefixPrompt(split: Boolean = true): String = ToolProtocol.resource("comm_protocol.txt")
         .replace("{split_rule}", "")
 
-    /** 人设文件夹里的 README.md: 跟随界面语言 (中文 / English), 同桌面版 readme_text(). */
-    fun readme(): String = if (I18n.isEn) readmeEn() else readmeZh()
+    /** 人设文件夹里的 README.md, 同桌面版 readme_text(). */
+    fun readme(): String = readmeZh()
 
     private fun readmeZh(): String =
         "如何编写人设prompt:\n\n人设的基础规则:\n" +
@@ -2548,71 +2548,6 @@ object CommText {
             "文件格式: 一个 .txt 或 .md 文件就是一个人设, 文件名就是人设的名字, 整个文件的内容就是人设prompt. Claudia 及其配套文件可使用 OIT-PERSONA-ENC:1 加密格式; 用户自定义加密人设请使用相同格式.\n" +
             "放进这个文件夹后, 在 设置 → 沟通 里选择它 (也可以用\"导入\"按钮复制进来).\n"
 
-    private fun readmeEn(): String =
-        "How to write a persona prompt:\n\n" +
-            "Basic rules:\n" +
-            "The following tool interface and prompt-injection protection protocol (in Chinese) precedes your persona prompt:\n" +
-            "'${prefixPrompt()}'\n" +
-            "Define the character's identity, schedule, preferences and communication style in the persona.\n\n" +
-            "Standard schedule format (OIT uses it to schedule the character's proactive messages and to show their status in the chat):\n" +
-            "  Focus and rest can only be written with the cycle form (you can no longer write 7:00-8:40:Focus / " +
-            "8:40-9:18:Rest segment by segment; OIT will not recognize them):\n" +
-            "    [Loop 7:00-12:00][100min]\n" +
-            "  (N = focus minutes per round; if [Nmin] is omitted it defaults to 100min; OIT alternates N min focus + F(N) min " +
-            "rest from the start of the range until its end; [Cycle ...] / [Repeat ...] work too; they are regenerated whenever " +
-            "OIT starts, a new conversation begins, or the persona is switched).\n" +
-            "  Time outside the cycles (idle, sleep, meals ...) is written one segment per line as start-end:name, " +
-            "24-hour clock, repeated every day, for example\n" +
-            "    12:30-13:00:Idle\n" +
-            "    23:30-6:30:Sleep\n" +
-            "  A name containing \"idle\" (or \"free\") is an idle segment; \"sleep\" is a sleep segment. Every other name " +
-            "(lunch, dinner, class ...) counts as an idle segment too: it can trigger proactive messages and the status shows " +
-            "idle for it. Chinese names are recognized too (空闲 / 睡眠 / 循环), and both spellings are case-insensitive.\n" +
-            "  While following the format, you can add a modifier after the standard wording to name the specific activity.\n" +
-            "  For example: 12:30-13:00:Idle(lunch)\n" +
-            "  The format and the standard wording must match to be recognized and matched.\n" +
-            "  The modifier only names the activity; it is never shown in the status line.\n" +
-            "  Do not write other segments inside a cycle range; after a joint action (contract) the character's cycle is " +
-            "recalculated (\"start focusing right after the rest ends\").\n" +
-            "  The character may proactively message you 1-3 minutes before each idle / rest segment, and 5 minutes after " +
-            "each sleep segment begins, with a probability written in the persona, one per line, for example\n" +
-            "    空闲发起谈话概率:50%\n" +
-            "    休息发起谈话概率:0.4\n" +
-            "    长时间休息发起谈话概率:70%\n" +
-            "    睡眠发起谈话概率:60%\n" +
-            "  (These keys are read in Chinese; n% or a decimal both work. Defaults: idle 80%, rest 60%, sleep 60%.) " +
-            "The character may also send one 1-3 minutes after one of its own idle / rest segments starts, as long as more " +
-            "than 10 minutes of that segment are left; \"长时间休息发起谈话概率\" (default 70%) is the probability of that one.\n" +
-            "  Focus segments never trigger proactive messages. A sleep segment sends at most one message 5 minutes after " +
-            "it starts; after that the character goes back to sleep and will refuse to continue if you reply (per the schedule).\n" +
-            "  OIT re-reads the persona whenever it starts, when a new conversation begins (clearing the chat history / " +
-            "switching persona), and automatically when the persona file changes.\n\n" +
-            "Open persona profile in Settings to view X_profile.txt. It is excluded from chat prompts, and editing it leaves the conversation intact. To create a persona, enter a name and requirements, then generate and edit a draft before saving. Write the profile yourself or leave it blank for AI to write.\n\n" +
-            "Companion files: next to the persona X.txt you can put any number of X_name.txt files (e.g. X_background.txt for background, X_templates.txt for templates). They are hidden from the persona list and are merged with X.txt, in file-name order, into one text about X that is sent to the AI.\n" +
-            "  (A file only counts as a companion if X.txt / X.md exists in the same folder; otherwise X_name.txt is just a normal persona. Editing a companion file also triggers the \"persona modified\" prompt.)\n\n" +
-            "Template file: put X_templates.txt next to the persona X.txt. It holds X's schedule, data-generation, tension and relationship templates (hidden from the persona list; its text is appended to the persona when sent).\n" +
-            "  A persona with a routine file no longer uses the \"fixed daily clock times\" above; the day is computed from durations, one item after another:\n" +
-            "    初始起点:6:30            (wake-up reference time)\n" +
-            "    30min:洗漱,吃早饭        (one activity: duration:name; a name other than \"空闲\" is a named activity such as a meal; contracts never overlap it)\n" +
-            "    [循环 300min][100min]    (a loop: 300min in total, each round 100min focus + F(100) rest; 5h also works; a loop always ends with a rest: the last round is not cut off, its focus ends early so the rest ends exactly at the loop's end)\n" +
-            "  Activity ends are fixed by the initial start plus cumulative durations, followed immediately by the next focus or sleep segment. Everything is computed in real time and only the part that has already happened is shown.\n" +
-            "  Daily fluctuation (minutes; different every day, identical on every device for the same day):\n" +
-            "    下一个专注开始节点波动:[-3,2]   下一个专注结束节点波动:[-2,3]   (not applied during a joint action)\n" +
-            "    睡眠开始时间波动:[0,5]   睡眠结束时间波动:[-20,10]\n" +
-            "    循环末尾休息结束时间波动:[0,5]   (the last rest of every loop ends this many minutes after the loop's end and only the next activity starts later; its end remains fixed; unset = on time)\n" +
-            "  Wake-up fluctuation only changes the first activity duration. Focus may fluctuate within loops, but starts on time after activities. Sleep begins immediately after the last item; sleep-start fluctuation no longer applies. Proactive-message probabilities are written in the routine file too (the 5 minutes after sleep use the actual sleep start).\n" +
-            "  The character's own OIT data (what calls to oit_query with timer, log, calendar, stats, net return instead of blank templates; only what has already happened):\n" +
-            "    联网时间理由列表:{60%:查资料,20%:下载资源,20%:娱乐}(基准数据)\n" +
-            "    整点记录专注填写列表:{30%:英语,数学,语文}      整点记录休息填写列表:{X%:聊天,弹琴,阅读}\n" +
-            "    设备列表:{PC name,phone name}      设备-1:窗口使用时间:{30%:chrome,10%:OIT}(基准数据)      设备-2:窗口使用时间:{...}\n" +
-            "    合约记录难度:[20,30]      不选择的词条:{无言为真,持久战}      违规词条:{通道阻塞,细化规范}\n" +
-            "  In a {} list, items without a probability share what the others leave; X% is the chance of \"聊天\" and depends on how many messages the user sent in that cell\n" +
-            "  (an hour, or half an hour with 细化规范): 0 messages -> 0%, >= 20 -> 50%, evenly in between. Lists marked (基准数据) fluctuate every item by [-2%, 2%] per day.\n" +
-            "  Computed data is saved in the data folder; after several days without a call, the missing part is filled in by these rules.\n" +
-            "  Typing delay can also be customized per persona in a [typing] block (char: seconds per non-CJK character, cjk: seconds per CJK character, range 0–5, 0 disables delay; omitted keys fall back to defaults).\n\n" +
-            "File format: one .txt or .md file is one persona; the file name is the persona's name, and the whole file is " +
-            "the persona prompt. Claudia files and companions may use the OIT-PERSONA-ENC:1 encrypted format; custom encrypted personas may use it too.\n" +
-            "Put it in this folder, then choose it in Settings → Chat (or copy it in with \"Import\").\n"
 
     fun stamp(now: LocalDateTime): String =
         "%04d-%02d-%02d 周%s %02d:%02d".format(now.year, now.monthValue, now.dayOfMonth,

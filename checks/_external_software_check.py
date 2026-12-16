@@ -213,7 +213,7 @@ def label_texts(widget):
     return result
 
 try:
-    for lang in ("zh", "en"):
+    for lang in ("zh",):
         i18n.set_language(lang)
         page = SettingsPage(root, sm, data_dir=str(base / "ui-data"), comm=comm)
         page.pack(fill="both", expand=True)

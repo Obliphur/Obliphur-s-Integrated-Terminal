@@ -11,10 +11,14 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
 import re
+import shutil
+import subprocess
+import sys
 import threading
 import unicodedata
 from typing import Callable
@@ -410,3 +414,187 @@ def embed_texts_cached(data_dir: str, pid: str, texts: list[str]) -> list[list[f
                 pass
 
     return [cache.get(h, []) for h in hashes]
+
+
+# ══════════════ 可选 ONNX 模型一键下载与管理（供「设置 → 额外功能」调用） ══════════════
+
+MODEL_HOSTS = frozenset({
+    "huggingface.co",
+    "hf-mirror.com",
+    "cdn-lfs.huggingface.co",
+    "cdn-lfs-us-1.huggingface.co",
+    "cdn-lfs-eu-1.huggingface.co",
+    "cas-bridge.xethub.hf.co",
+    "xethub.hf.co",
+})
+
+MODEL_SPECS: dict[str, dict] = {
+    "embedding": {
+        "name": "语义向量模型 (bge-small-zh)",
+        "repo": "Xenova/bge-small-zh-v1.5",
+        "files": (
+            ("onnx/model_quantized.onnx", "model.onnx", 80 * 1024 * 1024),
+            ("vocab.txt", "vocab.txt", 4 * 1024 * 1024),
+        ),
+    },
+    "reranker": {
+        "name": "两阶段精排模型 (bge-reranker-base)",
+        "repo": "Xenova/bge-reranker-base",
+        "files": (
+            ("onnx/model_quantized.onnx", "model.onnx", 450 * 1024 * 1024),
+            ("vocab.txt", "vocab.txt", 8 * 1024 * 1024),
+        ),
+    },
+}
+
+_MIRROR_BASES = (
+    "https://hf-mirror.com",
+    "https://huggingface.co",
+)
+
+
+def runtime_installed() -> bool:
+    """检查当前 Python 环境是否已安装 onnxruntime 与 numpy。"""
+    return importlib.util.find_spec("onnxruntime") is not None and importlib.util.find_spec("numpy") is not None
+
+
+def reset_loaded_models() -> None:
+    """清空内存中的 ONNX 会话缓存，使新安装或卸载的模型立即生效。"""
+    with _LOCK:
+        _EMBED_CACHE.clear()
+        _RERANK_CACHE.clear()
+
+
+class SemanticModelManager:
+    """桌面端可选本地 ONNX 模型下载、依赖安装与卸载管理器。"""
+
+    def __init__(self, data_dir: str):
+        self.data_dir = str(data_dir or "")
+        self._lock = threading.Lock()
+        self._tasks: dict[str, dict] = {
+            k: {"state": "idle", "progress": 0, "stage": "", "error": ""}
+            for k in MODEL_SPECS
+        }
+
+    def models_dir(self) -> str:
+        env_dir = os.environ.get("OIT_SEMANTIC_MODELS_DIR", "").strip()
+        if env_dir:
+            return env_dir
+        return os.path.join(self.data_dir, "models") if self.data_dir else ""
+
+    def model_dir(self, kind: str) -> str:
+        root = self.models_dir()
+        return os.path.join(root, kind) if root else ""
+
+    def is_installed(self, kind: str) -> bool:
+        mdir = self.model_dir(kind)
+        return bool(
+            mdir
+            and os.path.isfile(os.path.join(mdir, "model.onnx"))
+            and os.path.isfile(os.path.join(mdir, "vocab.txt"))
+        )
+
+    def status(self) -> dict:
+        rt_ok = runtime_installed()
+        out: dict = {"runtime_ok": rt_ok, "models_dir": self.models_dir(), "models": {}}
+        with self._lock:
+            for kind, spec in MODEL_SPECS.items():
+                st = dict(self._tasks[kind])
+                st["name"] = spec["name"]
+                st["installed"] = self.is_installed(kind)
+                out["models"][kind] = st
+        return out
+
+    def start_install(self, kind: str) -> None:
+        if kind not in MODEL_SPECS:
+            raise ValueError(f"未知模型类型: {kind}")
+        if not self.models_dir():
+            raise ValueError("未配置数据目录")
+        with self._lock:
+            if self._tasks[kind]["state"] == "installing":
+                return
+            self._tasks[kind] = {"state": "installing", "progress": 0, "stage": "准备环境…", "error": ""}
+        t = threading.Thread(target=self._install_worker, args=(kind,), daemon=True)
+        t.start()
+
+    def uninstall(self, kind: str) -> None:
+        if kind not in MODEL_SPECS:
+            return
+        with self._lock:
+            if self._tasks[kind]["state"] == "installing":
+                raise RuntimeError("正在安装中，请稍后再卸载")
+            self._tasks[kind] = {"state": "idle", "progress": 0, "stage": "", "error": ""}
+        mdir = self.model_dir(kind)
+        reset_loaded_models()
+        if mdir and os.path.isdir(mdir):
+            shutil.rmtree(mdir, ignore_errors=True)
+
+    def _set_task(self, kind: str, **kw) -> None:
+        with self._lock:
+            self._tasks[kind].update(kw)
+
+    def _ensure_runtime(self, kind: str) -> None:
+        if runtime_installed():
+            return
+        self._set_task(kind, stage="安装 onnxruntime / numpy…", progress=5)
+        cmd = [
+            sys.executable, "-m", "pip", "install",
+            "--disable-pip-version-check", "--no-input",
+            "onnxruntime", "numpy",
+        ]
+        creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=creation)
+        if r.returncode != 0 or not runtime_installed():
+            msg = (r.stderr or r.stdout or "pip 安装失败").strip().splitlines()
+            tail = msg[-1][:140] if msg else "请手动运行 pip install onnxruntime numpy"
+            raise RuntimeError(f"运行环境安装失败: {tail}")
+
+    def _install_worker(self, kind: str) -> None:
+        import updater
+        spec = MODEL_SPECS[kind]
+        mdir = self.model_dir(kind)
+        try:
+            self._ensure_runtime(kind)
+            os.makedirs(mdir, exist_ok=True)
+            files = spec["files"]
+            total_files = len(files)
+            for idx, (remote_rel, local_name, max_bytes) in enumerate(files):
+                dest = os.path.join(mdir, local_name)
+                last_err: Exception | None = None
+                self._set_task(kind, stage=f"下载 {local_name}…")
+                for base in _MIRROR_BASES:
+                    url = f"{base}/{spec['repo']}/resolve/main/{remote_rel}"
+                    try:
+                        updater.download_file(
+                            {"url": url, "accept": "application/octet-stream", "size": None, "sha256": None},
+                            dest,
+                            allowed_hosts=MODEL_HOSTS,
+                            max_download=max_bytes,
+                            progress=lambda done, mx=max_bytes, i=idx, n=total_files: self._set_task(
+                                kind,
+                                progress=min(99, int(((i + min(0.95, done / max(1, mx))) / n) * 90) + 8),
+                            ),
+                            workers=2,
+                        )
+                        last_err = None
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                if last_err is not None:
+                    raise RuntimeError(f"下载 {local_name} 失败: {last_err}") from last_err
+            reset_loaded_models()
+            self._set_task(kind, state="done", progress=100, stage="已安装", error="")
+        except Exception as exc:
+            self._set_task(kind, state="error", error=str(exc)[:200])
+
+
+_MANAGERS: dict[str, SemanticModelManager] = {}
+
+
+def model_manager(data_dir: str) -> SemanticModelManager:
+    key = os.path.abspath(data_dir) if data_dir else ""
+    inst = _MANAGERS.get(key)
+    if inst is None:
+        inst = SemanticModelManager(data_dir)
+        _MANAGERS[key] = inst
+    return inst

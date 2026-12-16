@@ -1524,16 +1524,6 @@ class CommTest {
         clock = LocalDateTime.of(2026, 11, 2, 23, 59)
         assertEquals("睡眠中", c.otherStatusText())                     // 不显示结束时间
         assertEquals("sleep", c.otherStatusDisplay().second)
-        val old = I18n.lang
-        try {
-            I18n.lang = "en"
-            assertTrue(CommText.readme().startsWith("How to write a persona prompt:"))
-            assertTrue("12:30-13:00:Idle(lunch)" in CommText.readme())
-            assertTrue("Focus and rest can only be written with the cycle form" in CommText.readme() && "[Loop 7:00-12:00][100min]" in CommText.readme())
-            assertTrue("The format and the standard wording must match to be recognized and matched." in CommText.readme())
-        } finally {
-            I18n.lang = old
-        }
         assertTrue("格式和名词与标准用语相同才能识别与匹配." in CommText.readme())
         assertTrue("12:30-13:00:空闲(午饭)" in CommText.readme())
         assertTrue("专注和休息只能用循环写法" in CommText.readme() && "[循环 7:00-12:00][100min]" in CommText.readme())

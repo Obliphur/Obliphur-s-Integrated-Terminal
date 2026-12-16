@@ -251,16 +251,8 @@ SETTINGS_SCHEMA = [
             ("Break", "Break(休息)"),
         ],
         "fmt": lambda v: i18n.auto_name(v),
-        "desc": "整点后一小时内没填写,就自动记成这段文字 (睡眠期间的小时固定记成 睡眠 / Sleeping).默认的几项跟随界面语言.这一项可以立即修改.",
+        "desc": "整点后一小时内没填写,就自动记成这段文字 (睡眠期间的小时固定记成 睡眠).这一项可以立即修改.",
         "page": "log",
-    },
-    {
-        # 不管当前是哪种语言都显示 "Language": 看不懂当前语言的人也能找到这一项
-        "key": "LANGUAGE", "label": "Language",
-        "kind": "choice", "apply": APPLY_INSTANT,
-        "choices": [("zh", "中文"), ("en", "English")],
-        "fmt": lambda v: "中文" if str(v).startswith("zh") else "English",
-        "desc": "即时生效.界面语言(中文 / English).",
     },
     {
         "key": "FONT_SCALE", "label": "界面字号",
@@ -841,7 +833,7 @@ class SettingsManager:
             return str(value) if str(value) in config.THEMES else config.DEFAULT_THEME
         if key == "CONTRACT_THEME":
             return str(value) if str(value) in ("ops", "urban") else "ops"
-        if key in ("LANGUAGE", "AUTO_TEXT"):
+        if key == "AUTO_TEXT":
             return str(value)
         if key == "CHIME_WAV":
             return "" if str(value).strip() in ("", "__builtin__") else str(value)

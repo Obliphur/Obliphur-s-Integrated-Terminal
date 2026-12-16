@@ -46,7 +46,7 @@ fun ConfigHelpDialog(voice: Boolean, onDismiss: () -> Unit) {
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(tr(if (voice) VOICE_HELP else MODEL_HELP + "\n\n" + MODEL_CLI_HELP), color = o.text)
             if (voice) {
-                val url = if (I18n.isEn) "https://platform.minimax.io" else "https://platform.minimax.cn"
+                val url = "https://platform.minimax.cn"
                 TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text(url) }
             }
         } }, confirmButton = { TextButton(onDismiss) { Text(tr("关闭")) } })

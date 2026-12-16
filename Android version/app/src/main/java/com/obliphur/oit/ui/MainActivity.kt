@@ -518,8 +518,8 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
         }
     }
 
-    // 换主题 / 字号 / 语言时和电脑版一样盖一层加载页, 界面在它后面换好 (MECHANICS 11)
-    val look = "$fs|${core.settings.str("LANGUAGE")}"
+    // 换主题 / 字号时和电脑版一样盖一层加载页, 界面在它后面换好 (MECHANICS 11)
+    val look = "$fs"
     var shownLook by remember { mutableStateOf(look) }
     var reloading by remember { mutableStateOf(false) }
     LaunchedEffect(look) {

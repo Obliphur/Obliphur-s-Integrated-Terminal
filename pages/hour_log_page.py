@@ -47,63 +47,9 @@ _ZH_NOUNS = (
     "镰刀", "总谱", "音乐", "末日", "交响", "饰品", "艺术", "公司", "乐谱", "神态", "举止", "风度", "听众", "内涵", "记忆", "心灵", "活物", "部门",
     "节奏", "萨满", "礼赞", "护盾", "子弹", "设施",
 )
-_EN_VERBS = (
-    "trade", "breed", "spawn", "cure", "drop", "gather", "claim", "share", "harvest", "plant", "throw",
-    "pick", "equip", "open", "close", "craft", "heal", "explore", "buy", "sell", "restock", "launch", "ring",
-    "summon", "carry", "chase", "shear", "wear", "consume", "collect", "deposit", "attack", "avoid", "push",
-    "unlock", "tend", "scan", "store", "refresh", "inhabit", "ambush", "conceal", "deploy", "block",
-    "recover", "trigger", "charge", "bind", "stun", "drain", "drag", "slay", "annihilate", "station",
-    "produce", "enlist", "clear", "prevent", "plunder", "ignore", "probe", "notice", "demand", "examine",
-    "witness", "misplace", "doubt", "extend", "sever", "question", "discard", "foresee", "beget", "nourish",
-    "occupy", "absorb", "reshape", "nurture", "recruit", "perform", "conduct", "breach", "contain", "reduce",
-    "resist", "suppress", "assign", "select", "nullify", "shroud", "cover", "obscure", "lock", "unveil",
-    "dampen", "mute", "warn", "wipe", "mount", "spread", "kill", "shut", "withstand", "dispatch", "withdraw",
-    "apply", "call", "lose", "develop", "wield", "drown", "offer", "assemble", "soak", "don", "judge", "lead",
-    "coordinate", "convey", "forfeit", "savor", "awaken", "hasten", "ignite", "applaud",
-)
-_EN_QUANTS = (
-    "a stack of", "a block of", "a slot of", "a piece of", "a batch of", "a handful of", "two stacks of",
-    "two blocks of", "two slots of", "two pieces of", "two batches of", "two handfuls of", "three stacks of",
-    "three blocks of", "three slots of", "three pieces of", "three batches of", "three handfuls of",
-    "four stacks of", "four blocks of", "four slots of", "four pieces of", "four batches of",
-    "four handfuls of", "five stacks of", "five blocks of", "five slots of", "five pieces of",
-    "five batches of", "five handfuls of", "six stacks of", "six blocks of", "six slots of", "six pieces of",
-    "six batches of", "six handfuls of", "eight stacks of", "eight blocks of", "eight slots of",
-    "eight pieces of", "eight batches of", "eight handfuls of", "ten stacks of", "ten blocks of",
-    "ten slots of", "ten pieces of", "ten batches of", "ten handfuls of", "twelve stacks of",
-    "twelve blocks of", "twelve slots of", "twelve pieces of", "twelve batches of", "twelve handfuls of",
-    "several stacks of", "several blocks of", "several slots of", "several pieces of", "several batches of",
-    "several handfuls of", "a tree of", "two trees of", "every tree of", "a grain of", "a few grains of",
-    "a mouthful of", "half a mouthful of", "three mouthfuls of", "a sprout of", "every sprout of",
-    "two squads of", "every squad of", "a set of", "a full set of", "a swarm of", "that swarm of", "a gang of",
-    "that gang of", "three seconds of", "two tiers of",
-)
-_EN_NOUNS = (
-    "villagers", "emeralds", "beds", "bells", "carrots", "potatoes", "beetroots", "seeds", "pumpkins",
-    "golems", "zombies", "pillagers", "witches", "farmers", "clerics", "librarians", "masons", "shepherds",
-    "fletchers", "butchers", "armorers", "toolsmiths", "cartographers", "leatherworkers", "weaponsmiths",
-    "fishermen", "nitwits", "babies", "particles", "doors", "ladders", "trapdoors", "chickens", "cats",
-    "wolves", "composters", "barrels", "lecterns", "looms", "grindstones", "smokers", "stonecutters",
-    "cauldrons", "apples", "saddles", "carpets", "books", "maps", "gifts", "rockets", "badges", "outfits",
-    "hats", "aprons", "gloves", "crops", "igloos", "ravagers", "dispensers", "pistons", "operators", "skills",
-    "talents", "modules", "insignias", "envoys", "children", "tongues", "seaborn", "bandits", "scholars",
-    "flesh", "bonds", "lore", "tools", "kernels", "sprouts", "beasts", "oaks", "saplings", "tribes",
-    "torrents", "soils", "offspring", "nutrients", "species", "lands", "oceans", "planets", "habitats",
-    "meals", "anchors", "tokens", "characters", "expressions", "enemies", "projectiles", "tiles", "contracts",
-    "dossiers", "orchestras", "mannequins", "pillars", "chassis", "bands", "entities", "ruins", "veils",
-    "movements", "employees", "managers", "curtains", "cameras", "screens", "sightlines", "commands", "notes",
-    "weaknesses", "souls", "clerks", "noises", "energy", "stages", "applause", "weapons", "armor", "scythes",
-    "scores", "music", "doomsdays", "symphonies", "accessories", "artworks", "companies", "librettos",
-    "demeanors", "manners", "graces", "audiences", "meanings", "memories", "minds", "creatures", "departments",
-    "rhythms", "shamans", "tributes", "shields", "bullets", "facilities",
-)
-
-
 def fog_noise(words, at: datetime) -> str:
     """黑雾时一个格子的假内容: words 是开始合约时抽好的编号 (contract.fog_words), 按这一格是一天里的第几个半小时取."""
     v, q, n = words[(at.hour * 2 + at.minute // 30) % len(words)]
-    if i18n.is_en():
-        return f"{_EN_VERBS[v % len(_EN_VERBS)].capitalize()} {_EN_QUANTS[q % len(_EN_QUANTS)]} {_EN_NOUNS[n % len(_EN_NOUNS)]}"
     return _ZH_VERBS[v % len(_ZH_VERBS)] + _ZH_QUANTS[q % len(_ZH_QUANTS)] + _ZH_NOUNS[n % len(_ZH_NOUNS)]
 
 

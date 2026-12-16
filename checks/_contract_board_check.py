@@ -75,9 +75,6 @@ def check_combos(label):
 
 
 check_combos("zh")
-i18n.set_language("en")
-check_combos("en")
-i18n.set_language("zh")
 
 root.destroy()
 print("contract board check OK")

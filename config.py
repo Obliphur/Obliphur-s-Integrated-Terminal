@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1084"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1085"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
 COMM_REWARD_CARRY_PERCENT = 85          # 完成奖励填满循环后，剩余休息的结转百分比
@@ -325,7 +325,6 @@ OFFLINE_SOUND = "__builtin__"
 WINDOW_SOUND = "__builtin__"
 PRESCRIPT_RECEIVE_SOUND = "__builtin__"
 PRESCRIPT_COMPLETE_SOUND = "__builtin__"
-LANGUAGE = "zh"
 NET_MODE = "proxy"                            # "adapter" 禁用网卡 / "proxy" 本地代理过滤 / "proxy_all" 代理-全屏蔽 (Proxy block-all)
 FILTER_MODE = "blacklist"                     # proxy 模式下生效的名单:"blacklist" / "whitelist"
 
@@ -550,7 +549,6 @@ DEFAULT_SETTINGS = {
     "WINDOW_SOUND": WINDOW_SOUND,
     "PRESCRIPT_RECEIVE_SOUND": PRESCRIPT_RECEIVE_SOUND,
     "PRESCRIPT_COMPLETE_SOUND": PRESCRIPT_COMPLETE_SOUND,
-    "LANGUAGE": LANGUAGE,
     "NET_MODE": NET_MODE,
     "FILTER_MODE": FILTER_MODE,
     "WINDOW_LIMIT_ENABLED": WINDOW_LIMIT_ENABLED,

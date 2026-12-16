@@ -581,8 +581,6 @@ class ContractTest {
         assertEquals(listOf(125, 80, 150), FOG_POOL.toList())
         assertEquals(FOG_POOL.toList(), listOf(com.obliphur.oit.ui.FOG_ZH_VERBS.size, com.obliphur.oit.ui.FOG_ZH_QUANTS.size,
             com.obliphur.oit.ui.FOG_ZH_NOUNS.size))
-        assertEquals(FOG_POOL.toList(), listOf(com.obliphur.oit.ui.FOG_EN_VERBS.size, com.obliphur.oit.ui.FOG_EN_QUANTS.size,
-            com.obliphur.oit.ui.FOG_EN_NOUNS.size))
         b.merge(mapOf("live" to a.doc()["live"]))
         assertTrue("同步来的合约: 同一份", w.indices.all { w[it].contentEquals(b.fogWords()[it]) })
         a.live.remove("fog_words")                     // 以前开始的合约: 按 id 补一份, 每次一样

@@ -31,7 +31,7 @@ def open_help(parent, voice=False):
                      justify="left", anchor="w", bg=COLORS["bg"], fg=COLORS["text"], font=config.font("body"))
     label.pack(fill="x", pady=(0, 14))
     if voice:
-        url = "https://platform.minimax.io" if i18n.is_en() else "https://platform.minimax.cn"
+        url = "https://platform.minimax.cn"
         ttk.Button(area.inner, text=url, command=lambda: webbrowser.open(url)).pack(anchor="w")
     ttk.Button(dlg.buttons, text=tr("关闭"), command=dlg.cancel).pack(side="right")
     area.bind_children()

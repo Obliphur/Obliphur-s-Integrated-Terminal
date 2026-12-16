@@ -472,7 +472,6 @@ class WindowMixin(SidebarMixin):
                 parent, self.settings,
                 on_changed=self.on_settings_changed, on_sound=self.play_chime,
                 on_dev_mode=self.on_dev_toggled,
-                on_language=self.on_language_changed,
                 on_font_scale=self.on_font_scale_changed,
                 on_theme=self.on_theme_changed,
                 on_contract_theme=self.rebuild_ui,
@@ -615,12 +614,6 @@ class WindowMixin(SidebarMixin):
             self._show_sleep_cover()                  # 界面重建后按新的主题 / 语言重新盖上
         self._schedule_apply_check()
         self._net_tick()
-
-    def on_language_changed(self):
-        i18n.init_from_config()
-        self.dm.localize_auto_texts()          # 默认的自动记录内容 (睡眠 / Sleeping 等) 换成新语言, 同一项合并
-        comm_mod.ensure_personas(self.comm.personas)   # 人设文件夹里的 README 也换成新语言
-        self.rebuild_ui()
 
     def on_theme_changed(self):
         self.rebuild_ui()

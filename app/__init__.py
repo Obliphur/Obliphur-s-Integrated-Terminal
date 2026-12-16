@@ -195,7 +195,6 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
             # 第一次打开时可以设置行为模式 (这一次立即生效); 之后再改要等 7 天 (MECHANICS 21)
             self.settings.grant_free_change("BEHAVIOR_MODE")
         self._setup_was_active = self.settings.in_setup()
-        i18n.init_from_config()
         config.UI_SCALE = self.ui_scale * float(self.settings.value("FONT_SCALE") or 1.0)
         self._apply_theme()
         self.focus_glow = FocusGlow(self.root)

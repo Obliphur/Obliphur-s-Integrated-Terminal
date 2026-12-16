@@ -24,7 +24,7 @@ from .settings_floating import FloatingSettingsMixin
 
 class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin, ExternalSettingsMixin, ExtraSettingsMixin, FloatingSettingsMixin, tk.Frame):
     def __init__(self, master, settings, on_changed=None, on_sound=None,
-                 on_dev_mode=None, on_language=None, on_font_scale=None,
+                 on_dev_mode=None, on_font_scale=None,
                  on_theme=None, on_end_setup=None, updater=None, on_update_check=None,
                  on_update_install=None, on_update_relay=None, sync=None, achievements=None,
                  on_open_achievements=None, data_dir=None, recording=None, on_delete_record=None,
@@ -67,7 +67,6 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
         self.on_changed = on_changed
         self.on_sound = on_sound
         self.on_dev_mode = on_dev_mode
-        self.on_language = on_language
         self.on_font_scale = on_font_scale
         self.on_theme = on_theme
         self.on_contract_theme = on_contract_theme

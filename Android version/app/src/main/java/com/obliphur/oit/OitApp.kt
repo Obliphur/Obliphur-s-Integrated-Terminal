@@ -61,8 +61,7 @@ class OitApp : Application(), Host {
         if (runCatching { java.io.File("/proc/self/cmdline").readText().trim(Char(0)).endsWith(":link") }.getOrDefault(false)) return
         instance = this
         core = Core(oitDir, this) { SystemClock.elapsedRealtime() / 1000.0 }
-        I18n.lang = core.settings.str("LANGUAGE")
-        core.comm.ensurePersonas()          // 人设文件夹里的 README 跟随界面语言 (Core 建好之后才能读设置)
+        core.comm.ensurePersonas()
         Notifier.channels(this)
         startSync()
         core.start()
@@ -218,7 +217,6 @@ class OitApp : Application(), Host {
     }
 
     override fun changed() {
-        I18n.lang = core.settings.str("LANGUAGE")
         version.value = version.value + 1
     }
 
@@ -515,8 +513,7 @@ class OitApp : Application(), Host {
         BlockLog.clear()
         Notifier.syncNotices(this, emptyList())
         core = Core(oitDir, this) { SystemClock.elapsedRealtime() / 1000.0 }
-        I18n.lang = core.settings.str("LANGUAGE")
-        core.comm.ensurePersonas()          // 重置之后重新建的人设文件夹 README 也跟着界面语言
+        core.comm.ensurePersonas()
         startSync()
         core.start()
         noticesChanged()

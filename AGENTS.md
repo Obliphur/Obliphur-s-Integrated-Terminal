@@ -29,7 +29,7 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 - `config.py` 为常量中枢，`settings_manager.py` 将用户设置写回其 globals；`CONTRACT_OVERRIDES` 叠在生效值之上。
 - 主要包均已按 mixin/子模块拆分：`app/`（窗口/状态机/调度）、`pages/`（UI，设置页在 `pages/settings_page/`）、`comm/`、`contract/`、`devsync/`、`recorder/`、`ai_assist/`、`net_guard/`、`netproxy/`（`rules.py` `decide()` 判定断网）、`data_manager/`、`prescript/`、`routine/`、`course/`；手机版对应在 `Android version/app/src/main/java/com/obliphur/oit/core/`。按目录和关键词搜索定位，不维护逐文件地图。
 - 注意跨天问题（额度、整点记录、睡觉时间等跨零点）。
-- UI 文案走 `i18n/` 的 `tr()` 并同步 `i18n/i18n_en.py`，不加小字解释；注释与 docstring 用中文。
+- 不再提供 i18n / 多语言支持（仅中文，后续无需维护英文文案）；UI 文案不加小字解释，注释与 docstring 用中文（既有 `tr()` 仅保留格式化与主题图标过滤）。
 - 设置项按模块分页（顺序同侧边栏，基本设置第一页；选项在上、数值在下）。
 - 双端功能实时适配；设备同步每 20s 由母端以焦点设备为准同步。
 - 开发者模式仅在 git 开发版存在；发布走 `release.py`。

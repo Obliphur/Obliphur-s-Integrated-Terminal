@@ -1162,11 +1162,6 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
 
     /** 设置项生效之后 (立即生效或冷静期到期). */
     fun afterSettingsApplied(keys: Collection<String>) {
-        if ("LANGUAGE" in keys) {
-            I18n.lang = settings.str("LANGUAGE")
-            dm.localizeAutoTexts()          // 默认的自动记录内容 (睡眠 / Sleeping 等) 换成新语言, 同一项合并
-            comm.ensurePersonas()           // 人设文件夹里的 README 也换成新语言
-        }
         if ("HOUR_LOG_ENABLED" in keys) syncHourLog()
         if ("BEHAVIOR_MODE" in keys) {
             behavior.syncMode()

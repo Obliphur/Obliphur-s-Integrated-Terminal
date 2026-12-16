@@ -60,8 +60,6 @@ object Schema {
 
     val ALL: List<Spec> = listOf(
         // ---- 基本设置 ----
-        Spec("LANGUAGE", "Language", Kind.CHOICE, false, "basic", "zh",
-            choices = listOf("zh" to "中文", "en" to "English")),
         Spec("FONT_SCALE", "界面字号", Kind.CHOICE, false, "basic", "0.9",
             choices = listOf("0.9" to "偏小 (90%)", "1.0" to "标准 (100%)", "1.15" to "偏大 (115%)",
                 "1.3" to "很大 (130%)", "1.5" to "极大 (150%)")),

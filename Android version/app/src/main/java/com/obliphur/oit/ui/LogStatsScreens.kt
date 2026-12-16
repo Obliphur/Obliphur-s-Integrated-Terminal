@@ -96,65 +96,13 @@ internal val FOG_ZH_NOUNS = listOf(
     "镰刀", "总谱", "音乐", "末日", "交响", "饰品", "艺术", "公司", "乐谱", "神态", "举止", "风度", "听众", "内涵", "记忆", "心灵", "活物", "部门",
     "节奏", "萨满", "礼赞", "护盾", "子弹", "设施"
 )
-internal val FOG_EN_VERBS = listOf(
-    "trade", "breed", "spawn", "cure", "drop", "gather", "claim", "share", "harvest", "plant", "throw",
-    "pick", "equip", "open", "close", "craft", "heal", "explore", "buy", "sell", "restock", "launch", "ring",
-    "summon", "carry", "chase", "shear", "wear", "consume", "collect", "deposit", "attack", "avoid", "push",
-    "unlock", "tend", "scan", "store", "refresh", "inhabit", "ambush", "conceal", "deploy", "block",
-    "recover", "trigger", "charge", "bind", "stun", "drain", "drag", "slay", "annihilate", "station",
-    "produce", "enlist", "clear", "prevent", "plunder", "ignore", "probe", "notice", "demand", "examine",
-    "witness", "misplace", "doubt", "extend", "sever", "question", "discard", "foresee", "beget", "nourish",
-    "occupy", "absorb", "reshape", "nurture", "recruit", "perform", "conduct", "breach", "contain", "reduce",
-    "resist", "suppress", "assign", "select", "nullify", "shroud", "cover", "obscure", "lock", "unveil",
-    "dampen", "mute", "warn", "wipe", "mount", "spread", "kill", "shut", "withstand", "dispatch", "withdraw",
-    "apply", "call", "lose", "develop", "wield", "drown", "offer", "assemble", "soak", "don", "judge", "lead",
-    "coordinate", "convey", "forfeit", "savor", "awaken", "hasten", "ignite", "applaud"
-)
-internal val FOG_EN_QUANTS = listOf(
-    "a stack of", "a block of", "a slot of", "a piece of", "a batch of", "a handful of", "two stacks of",
-    "two blocks of", "two slots of", "two pieces of", "two batches of", "two handfuls of", "three stacks of",
-    "three blocks of", "three slots of", "three pieces of", "three batches of", "three handfuls of",
-    "four stacks of", "four blocks of", "four slots of", "four pieces of", "four batches of",
-    "four handfuls of", "five stacks of", "five blocks of", "five slots of", "five pieces of",
-    "five batches of", "five handfuls of", "six stacks of", "six blocks of", "six slots of", "six pieces of",
-    "six batches of", "six handfuls of", "eight stacks of", "eight blocks of", "eight slots of",
-    "eight pieces of", "eight batches of", "eight handfuls of", "ten stacks of", "ten blocks of",
-    "ten slots of", "ten pieces of", "ten batches of", "ten handfuls of", "twelve stacks of",
-    "twelve blocks of", "twelve slots of", "twelve pieces of", "twelve batches of", "twelve handfuls of",
-    "several stacks of", "several blocks of", "several slots of", "several pieces of", "several batches of",
-    "several handfuls of", "a tree of", "two trees of", "every tree of", "a grain of", "a few grains of",
-    "a mouthful of", "half a mouthful of", "three mouthfuls of", "a sprout of", "every sprout of",
-    "two squads of", "every squad of", "a set of", "a full set of", "a swarm of", "that swarm of", "a gang of",
-    "that gang of", "three seconds of", "two tiers of"
-)
-internal val FOG_EN_NOUNS = listOf(
-    "villagers", "emeralds", "beds", "bells", "carrots", "potatoes", "beetroots", "seeds", "pumpkins",
-    "golems", "zombies", "pillagers", "witches", "farmers", "clerics", "librarians", "masons", "shepherds",
-    "fletchers", "butchers", "armorers", "toolsmiths", "cartographers", "leatherworkers", "weaponsmiths",
-    "fishermen", "nitwits", "babies", "particles", "doors", "ladders", "trapdoors", "chickens", "cats",
-    "wolves", "composters", "barrels", "lecterns", "looms", "grindstones", "smokers", "stonecutters",
-    "cauldrons", "apples", "saddles", "carpets", "books", "maps", "gifts", "rockets", "badges", "outfits",
-    "hats", "aprons", "gloves", "crops", "igloos", "ravagers", "dispensers", "pistons", "operators", "skills",
-    "talents", "modules", "insignias", "envoys", "children", "tongues", "seaborn", "bandits", "scholars",
-    "flesh", "bonds", "lore", "tools", "kernels", "sprouts", "beasts", "oaks", "saplings", "tribes",
-    "torrents", "soils", "offspring", "nutrients", "species", "lands", "oceans", "planets", "habitats",
-    "meals", "anchors", "tokens", "characters", "expressions", "enemies", "projectiles", "tiles", "contracts",
-    "dossiers", "orchestras", "mannequins", "pillars", "chassis", "bands", "entities", "ruins", "veils",
-    "movements", "employees", "managers", "curtains", "cameras", "screens", "sightlines", "commands", "notes",
-    "weaknesses", "souls", "clerks", "noises", "energy", "stages", "applause", "weapons", "armor", "scythes",
-    "scores", "music", "doomsdays", "symphonies", "accessories", "artworks", "companies", "librettos",
-    "demeanors", "manners", "graces", "audiences", "meanings", "memories", "minds", "creatures", "departments",
-    "rhythms", "shamans", "tributes", "shields", "bullets", "facilities"
-)
 
-/** 黑雾时一个格子的假内容, 例如"收割三块面包" / "Harvest two stacks of carrots":
+/** 黑雾时一个格子的假内容, 例如"收割三块面包":
  *  words 是开始合约时抽好的编号 (Contract.fogWords), 按这一格是一天里的第几个半小时取. */
 private fun fogNoise(words: List<IntArray>, at: java.time.LocalDateTime): String {
     val (v, q, n) = words[(at.hour * 2 + at.minute / 30) % words.size].toList()
     fun List<String>.at(i: Int) = this[i % size]
-    return if (com.obliphur.oit.core.I18n.lang == "en")
-        "${FOG_EN_VERBS.at(v).replaceFirstChar { it.uppercase() }} ${FOG_EN_QUANTS.at(q)} ${FOG_EN_NOUNS.at(n)}"
-    else FOG_ZH_VERBS.at(v) + FOG_ZH_QUANTS.at(q) + FOG_ZH_NOUNS.at(n)
+    return FOG_ZH_VERBS.at(v) + FOG_ZH_QUANTS.at(q) + FOG_ZH_NOUNS.at(n)
 }
 
 @Composable
@@ -314,8 +262,7 @@ fun CalendarScreen() {
         })
         // 四种时间的切换: 专注 / 休息 / 空闲 / 睡眠 (睡眠是单独的一种时间)
         Segmented(listOf("study" to tr("专注"), "break" to tr("休息"), "idle" to tr("空闲"), "sleep" to tr("睡眠")), kind) { kind = it }
-        val names = if (OitApp.instance.core.settings.str("LANGUAGE") == "en")
-            listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun") else listOf("一", "二", "三", "四", "五", "六", "日")
+        val names = listOf("一", "二", "三", "四", "五", "六", "日")
         Row { names.forEach { Text(it, color = o.dim, textAlign = TextAlign.Center, modifier = Modifier.weight(1f)) } }
         val first = ym.atDay(1)
         val lead = first.dayOfWeek.value - 1
@@ -641,8 +588,7 @@ private fun FocusBars() {
             }
         }
     }
-    val weekNames = if (core.settings.str("LANGUAGE") == "en") listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-    else listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    val weekNames = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
     val fog = core.contract.fog()
     for (i in 0 until 7) {
         val day = today.minusDays(i.toLong())

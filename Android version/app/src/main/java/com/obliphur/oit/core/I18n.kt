@@ -1,14 +1,10 @@
 package com.obliphur.oit.core
 
 /**
- * 界面文字以中文为键, 英文在 [EnStrings.MAP] 里 (同桌面版 i18n.py).
+ * 界面文本格式化与主题图标过滤 (仅提供中文, 不再提供多语言翻译).
  * 占位符写成 {name}, 由 tr 的参数填入.
  */
 object I18n {
-    @Volatile
-    var lang: String = "zh"
-    val isEn get() = lang == "en"
-
     /** 都市之意主题不画图标 (同桌面版 config.pixel_safe): 界面文字里的 emoji / 符号图标一律去掉. */
     @Volatile
     var noIcons: Boolean = false
@@ -17,19 +13,19 @@ object I18n {
     @Volatile
     var noFlavor: Boolean = false
 
-    /** 整点记录的自动填写内容 (MECHANICS 8.2 / 23): 英文名和中文名是同一项, 按界面语言写, 切换语言时合并 (同 i18n.py). */
+    /** 整点记录的自动填写内容 (MECHANICS 8.2 / 23): 兼容旧记录中的英文默认名, 统一规范为中文 (同 i18n/__init__.py). */
     val AUTO_NAMES = listOf("Sleeping" to "睡眠", "Distracted" to "分心", "Idle" to "发呆", "Break" to "休息",
         "School" to "上学", "Work" to "工作", "Out" to "外出")
 
-    /** Sleeping / Distracted / Idle / Break 和它们的中文名: 照现在的界面语言写; 别的文字原样. */
+    /** Sleeping / Distracted / Idle / Break 等默认自动名统一转为中文; 别的文字原样. */
     fun autoName(text: String?): String {
         val t = text ?: ""
         val k = t.trim().lowercase()
-        for ((en, zh) in AUTO_NAMES) if (k == en.lowercase() || k == zh) return if (isEn) en else zh
+        for ((en, zh) in AUTO_NAMES) if (k == en.lowercase() || k == zh) return zh
         return t
     }
 
-    /** 一小时的记录里 (多项活动用 / 连接) 每一项都按 autoName 换成现在的语言; 没有要换的原样返回. */
+    /** 一小时的记录里 (多项活动用 / 连接) 每一项都按 autoName 规范为中文; 没有要换的原样返回. */
     fun autoNamesIn(text: String?): String {
         val t = text ?: ""
         if (t.isEmpty()) return t
@@ -53,7 +49,7 @@ object I18n {
 }
 
 fun tr(zh: String, vararg args: Pair<String, Any?>): String {
-    var text = if (I18n.isEn) EnStrings.MAP[zh] ?: zh else zh
+    var text = zh
     for ((k, v) in args) text = text.replace("{$k}", v.toString())
     return I18n.ic(text)
 }

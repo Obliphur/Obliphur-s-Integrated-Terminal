@@ -9,7 +9,7 @@ import contract as C
 import window_guard
 from config import COLORS, fmt_hm
 from data_manager import month_prefixes, tally_items
-from i18n import tr, is_en
+from i18n import tr
 from .widgets import ScrollArea, smooth, cfg, show_pack, hide_pack
 from .contract_page import term_line, term_short, marks   # 合约记录按合约页的逻辑显示词条
 from prescript import IDLE_ENTRIES
@@ -47,7 +47,6 @@ def _c(key: str) -> str:
 
 
 WEEKDAYS_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-WEEKDAYS_EN = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 def _int(v) -> int:
@@ -839,7 +838,7 @@ class StatsPage(tk.Frame):
     def _day_label(day: datetime, today: bool, fog: bool = False) -> str:
         if fog:
             return "???"
-        wd = (WEEKDAYS_EN if is_en() else WEEKDAYS_ZH)[day.weekday()]
+        wd = WEEKDAYS_ZH[day.weekday()]
         return tr("今天") + f" {wd}" if today else f"{day:%m-%d} {wd}"
 
     def _draw_focus(self):

@@ -278,8 +278,7 @@ class SyncMixin:
         if "BEHAVIOR_MODE" in keys and getattr(self, "behavior", None) is not None:
             self.behavior.sync_mode()
             self._behavior_tick()
-        if "LANGUAGE" in keys or "THEME" in keys:
-            i18n.init_from_config()
+        if "THEME" in keys:
             self.root.after(50, self.rebuild_ui)
             return
         if "FILTER_MODE" in keys and "rules" in self.pages:

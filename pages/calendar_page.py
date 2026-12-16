@@ -8,7 +8,7 @@ from tkinter import ttk
 
 import config
 from config import COLORS
-from i18n import tr, is_en
+from i18n import tr
 from .widgets import smooth, cfg
 
 DAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -20,8 +20,6 @@ FOG_MIN, FOG_MAX = 16, 80
 KINDS = ("study", "break", "idle", "sleep")
 KIND_TEXT = {"study": "专注", "break": "休息", "idle": "空闲", "sleep": "睡眠"}
 TOTAL_TEXT = {"break": "休息合计: {h:.1f} h", "idle": "空闲合计: {h:.1f} h", "sleep": "睡眠合计: {h:.1f} h"}
-MONTHS_EN = ("January", "February", "March", "April", "May", "June",
-             "July", "August", "September", "October", "November", "December")
 
 
 class CalendarPage(tk.Frame):
@@ -147,9 +145,8 @@ class CalendarPage(tk.Frame):
             if btn.instate(["disabled"]) != off:
                 btn.state(["disabled" if off else "!disabled"])
 
-        months = MONTHS_EN if is_en() else MONTHS_ZH
         title = tr("{year} 年 {month}").format(
-            year=self.display_year, month=months[self.display_month - 1]
+            year=self.display_year, month=MONTHS_ZH[self.display_month - 1]
         )
         seed = self.fog()
         cfg(self.lbl_month_title, text="???" if seed is not None else title)

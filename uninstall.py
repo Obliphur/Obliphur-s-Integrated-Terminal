@@ -497,10 +497,9 @@ def _dpi_aware():
 
 
 def _load_ui_settings():
-    """沿用主程序的语言 / 主题 / 字号; 读不到就用默认值."""
+    """沿用主程序的主题 / 字号; 读不到就用默认值."""
     raw = config.load_json_file(config.settings_file(), {})
     eff = raw.get("effective") if isinstance(raw, dict) and isinstance(raw.get("effective"), dict) else {}
-    i18n.set_language(eff.get("LANGUAGE") or config.LANGUAGE)
     config.apply_theme(eff.get("THEME"))
     try:
         scale = max(0.75, min(2.0, float(eff.get("FONT_SCALE") or 1.0)))

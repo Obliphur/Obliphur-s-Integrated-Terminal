@@ -528,28 +528,15 @@ class CoreTest {
         assertEquals(2 * 3600.0, k["idle"]!!, 1.0)
         // 睡眠不算进专注计时条形图
         assertEquals(0.0, dm.focusHours(day, null)[3].let { it.first + it.second }, 1e-9)
-        val old = I18n.lang
-        try {
-            I18n.lang = "zh"
-            assertEquals("睡眠", dm.autoTextFor(at(3)))
-            assertEquals("分心", dm.autoTextFor(at(8)))
-            I18n.lang = "en"
-            assertEquals("Sleeping", dm.autoTextFor(at(3)))
-            assertEquals("Distracted", dm.autoTextFor(at(8)))
-            // 切换语言: 默认内容换成新语言, 同一项合并
-            dm.hourDays[day.toString()] = hashMapOf("1" to "睡眠", "2" to "Sleeping/学习", "3" to "分心", "4" to "读书")
-            I18n.lang = "en"
-            assertTrue(dm.localizeAutoTexts())
-            assertEquals(mapOf("1" to "Sleeping", "2" to "Sleeping/学习", "3" to "Distracted", "4" to "读书"), dm.hourDays[day.toString()])
-            val t = tallyItems(listOf("睡眠" to 3600.0, "Sleeping" to 3600.0, "分心/Sleeping" to 3600.0))
-            assertEquals(9000.0, t["Sleeping"]!!, 1e-9)
-            assertEquals(1800.0, t["Distracted"]!!, 1e-9)
-            I18n.lang = "zh"
-            assertTrue(dm.localizeAutoTexts())
-            assertEquals("睡眠", dm.hourDays[day.toString()]!!["1"])
-        } finally {
-            I18n.lang = old
-        }
+        assertEquals("睡眠", dm.autoTextFor(at(3)))
+        assertEquals("分心", dm.autoTextFor(at(8)))
+        // 旧记录里的英文默认名统一规范为中文, 同一项合并
+        dm.hourDays[day.toString()] = hashMapOf("1" to "Sleeping", "2" to "Sleeping/学习", "3" to "Distracted", "4" to "读书")
+        assertTrue(dm.localizeAutoTexts())
+        assertEquals(mapOf("1" to "睡眠", "2" to "睡眠/学习", "3" to "分心", "4" to "读书"), dm.hourDays[day.toString()])
+        val t = tallyItems(listOf("睡眠" to 3600.0, "Sleeping" to 3600.0, "分心/Sleeping" to 3600.0))
+        assertEquals(9000.0, t["睡眠"]!!, 1e-9)
+        assertEquals(1800.0, t["分心"]!!, 1e-9)
     }
 
     @Test
@@ -1134,15 +1121,6 @@ class CoreTest {
             .put(org.json.JSONObject().put("name", "OIT-android-release.apk").put("browser_download_url", "a")))
         assertEquals("a", U.pickApk(rel)?.url)
         assertEquals(null, U.pickApk(org.json.JSONObject().put("assets", org.json.JSONArray())))
-    }
-
-    @Test
-    fun translationsHavePlaceholders() {
-        // 英文译文里的占位符必须和中文原文一致
-        val re = Regex("\\{(\\w+)\\}")
-        for ((zh, en) in EnStrings.MAP) {
-            assertEquals(zh, re.findAll(zh).map { it.value }.toSet(), re.findAll(en).map { it.value }.toSet())
-        }
     }
 }
 

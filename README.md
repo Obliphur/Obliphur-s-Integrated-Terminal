@@ -154,7 +154,7 @@ obliphur_terminal/
 ├─ daily.py / behavior.py / alarm.py / achievements.py / sound_effects.py
 ├─ window_guard.py / prestart.py / audiomute.py / browserfence.py / bypassguard.py / clockguard.py
 ├─ securefile.py / continuity.py / srcguard.py / tempstore.py
-├─ i18n/                    中英文界面文案
+├─ i18n/                    界面文本格式化与主题图标过滤
 ├─ themes/                  界面主题 (classic / claude / urban_will)
 ├─ pages/                   桌面端各页面与本地 WebView2 前端
 │  ├─ settings_page/        按模块分页的设置界面 (含额外功能、悬浮窗、沟通、录像)
