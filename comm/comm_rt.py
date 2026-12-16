@@ -903,6 +903,11 @@ class RtMixin:
                 self._push()
                 return
             lang = self.pro_lang()
+            history = ctx["st"]["messages"] if ctx else self.messages
+            last = next((m for m in reversed(history) if m.get("role") in ("ai", "me")
+                         and not m.get("hold") and "pending_reply" not in m), None)
+            if last and last["role"] == "ai":
+                body += "\n\n" + PRO_IDLE_CONTEXT.format(now=stamp(now), last=last.get("at") or "未知")
             if lang:
                 body += PRO_LANG_NOTE.replace("{lang}", lang)        # 只加在这一条触发消息里: 之后的对话 (用户说的话) 不受影响
             self.log(f"PRO{who} {key} p={p:.2f} → 让对方发" + (f" (语言 {lang})" if lang else ""))

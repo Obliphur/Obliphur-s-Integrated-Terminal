@@ -23,6 +23,9 @@ MAX_PRO_LANG = 30
 PRO_LANG_NOTE = ("\n(OIT 设置, 用户指定) 这条主动发起的话请使用「{lang}」来说; 只限这一条, 之后和用户的对话不受这个限制: "
                  "用户用什么语言, 你就按人设用什么语言回复.")
 PRO_NO_REFUSE = ("(OIT 系统提供, 用户看不到) 这是你主动发起的对话, 不能返回" + REFUSE + ". 请按人设主动给用户发一条消息, 话题自己找 (不要透露日程).")
+PRO_IDLE_CONTEXT = ("(OIT 系统提供, 用户看不到) 这是一次定时主动联系, 当前时间是 {now}. 从你上次发出的消息（{last}）之后, 用户没有发送新消息; "
+                    "你看到的最近几条对话可能已经过时, 不要把它们当成用户刚刚说的话, 除非本次有明确任务, 不要继续追问. "
+                    "可以自然问候或另起轻松话题, 不要反复复述上次的安慰、提醒或结论; 尊重用户此前提出的边界。")
 PROACTIVE_FREE_LEFT = 10 * 60         # I. 对方这段空闲 / 休息至少还要剩这么久 (秒), 才会主动发消息
 PROACTIVE_DELAY = (60, 180)           # I. 对方进入空闲 / 休息段后多久主动发 (秒)
 PROACTIVE_LEAD = (60, 180)            # II / III. 人设日程里的空闲 / 休息开始前多久主动发 (秒)
@@ -215,6 +218,7 @@ __all__ = [
     "MAX_PRO_LANG",
     "PRO_LANG_NOTE",
     "PRO_NO_REFUSE",
+    "PRO_IDLE_CONTEXT",
     "PROACTIVE_FREE_LEFT",
     "PROACTIVE_DELAY",
     "PROACTIVE_LEAD",

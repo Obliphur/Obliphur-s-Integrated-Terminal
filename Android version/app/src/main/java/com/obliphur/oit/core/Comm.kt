@@ -9334,7 +9334,12 @@ class Comm(
         val who = if (ctx != null) " [${ctx.name}]" else ""
         if (force || (!late && hit && !recent)) {
             log("PRO$who $key p=${"%.2f".format(p)} → 让对方发" + (if (proLang.isNotEmpty()) " (语言 $proLang)" else ""))
-            val text = if (proLang.isNotEmpty()) body + PRO_LANG_NOTE.replace("{lang}", proLang) else body      // 只加在这一条触发消息里: 之后的对话 (用户说的话) 不受影响
+            val last = (ctx?.st?.messages ?: messages).lastOrNull { it.role in listOf("ai", "me") && !it.hold && it.pendingReply == null }
+            val idleNote = if (last?.role == "ai") {
+                "\n\n(OIT 系统提供, 用户看不到) 这是一次定时主动联系, 当前时间是 $t. 从你上次发出的消息（${last.at}）之后, 用户没有发送新消息; " +
+                    "不要把旧对话当成用户刚说的话。除非本次有明确任务，不要继续追问。可以自然问候或另起轻松话题，不要反复复述上次的安慰、提醒或结论，尊重用户此前提出的边界。"
+            } else ""
+            val text = body + idleNote + if (proLang.isNotEmpty()) PRO_LANG_NOTE.replace("{lang}", proLang) else ""      // 只加在这一条触发消息里: 之后的对话 (用户说的话) 不受影响
             if (ctx != null) bgRequest(ctx, "proactive", text) else trigger("proactive", text)
         } else {
             log("PRO$who $key p=${"%.2f".format(p)} → 不发 (${if (late) "错过了" else if (!hit) "概率没中" else "刚发过"})")
