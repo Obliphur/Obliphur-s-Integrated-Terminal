@@ -1,0 +1,26 @@
+{
+  "items": [
+    {"id":"nav_space_goggles","name":"银蓝微光星轨目镜（架于额前）","part":"head","coverage":"N","pair":""},
+    {"id":"nav_space_top","name":"纯白高立领修身星纹内搭上衣","part":"body","coverage":"C","pair":""},
+    {"id":"nav_space_vest","name":"深藏青不对称机能短马甲","part":"body","coverage":"N","pair":""},
+    {"id":"nav_space_cloak","name":"深藏青蓝紫渐染宽领星际长外披","part":"body","coverage":"N","pair":""},
+    {"id":"nav_space_chain","name":"金色四角星轨道徽记胸链","part":"body","coverage":"N","pair":""},
+    {"id":"nav_space_sleeves","name":"蓝紫拼色机能绑带护袖","part":"arms","coverage":"N","pair":""},
+    {"id":"nav_space_gloves","name":"黑蓝露指机能短手套","part":"hands","coverage":"N","pair":""},
+    {"id":"nav_space_pants","name":"深藏青星纹束脚机能长裤（带金色四角星侧挂链）","part":"lower_body","coverage":"C","pair":"nav_space_pants"},
+    {"id":"nav_space_socks","name":"深蓝紫高筒机能袜","part":"feet","coverage":"C","pair":""},
+    {"id":"nav_space_pants_feet","name":"深藏青星纹束脚机能长裤（脚部覆盖）","part":"feet","coverage":"C","pair":"nav_space_pants"},
+    {"id":"nav_space_boots","name":"深紫蓝微光厚底机能短靴","part":"feet","coverage":"N","pair":""},
+    {"id":"nav_space_terminal","name":"全息星图折叠终端仪","part":"external","coverage":"N","pair":""}
+  ],
+  "outfit": {
+    "head": ["nav_space_goggles"],
+    "face": [],
+    "body": ["user_underwear_top","nav_space_top","nav_space_vest","nav_space_cloak","nav_space_chain"],
+    "arms": ["nav_space_sleeves"],
+    "hands": ["nav_space_gloves"],
+    "lower_body": ["user_underwear_bottom","nav_space_pants"],
+    "feet": ["nav_space_socks","nav_space_pants_feet","nav_space_boots"],
+    "external": ["nav_space_terminal"]
+  }
+}

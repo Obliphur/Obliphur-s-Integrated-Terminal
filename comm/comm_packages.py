@@ -13,6 +13,10 @@ _BUILTIN_CLOTHING_PACKAGES = {
         ("charlotte_silver_ink", "silver_ink.json", "银墨回函"),
         ("charlotte_silver_oath", "silver_oath.json", "银誓守卫"),
     ),
+    "Gemina.txt": (
+        ("gemina_stellar_coord", "stellar_coord.json", "恒星坐标"),
+        ("gemina_deep_space_nav", "deep_space_nav.json", "深空领航"),
+    ),
 }
 
 
@@ -109,6 +113,8 @@ class PackageMixin:
             return "claudia_relationship"
         if actor_id == "Charlotte.txt":
             return "charlotte_silver_ink"
+        if actor_id == "Gemina.txt":
+            return "gemina_stellar_coord"
         return f"relationship_{pid_of(actor_id)}"
 
     def grant_relationship_clothing(self, actor_id, payload=None, name="晨昏律动"):
@@ -124,9 +130,12 @@ class PackageMixin:
             if actor_id == "Charlotte.txt":
                 payload = _load_clothing_event_payload("silver_ink.json")
                 name = "银墨回函"
+            elif actor_id == "Gemina.txt":
+                payload = _load_clothing_event_payload("stellar_coord.json")
+                name = "恒星坐标"
             else:
                 payload = _load_clothing_event_payload("dawn_dusk.json")
-            if actor_id not in ("Claudia.txt", "Charlotte.txt"):
+            if actor_id not in ("Claudia.txt", "Charlotte.txt", "Gemina.txt"):
                 prefix = f"gift_{pid_of(actor_id)}"
                 item_ids = {item["id"]: f"{prefix}_{index:02d}"
                             for index, item in enumerate(payload.get("items") or [], 1)}

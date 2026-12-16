@@ -1,0 +1,26 @@
+{
+  "items": [
+    {"id":"nav_coord_glasses","name":"银丝半框礼装眼镜","part":"face","coverage":"N","pair":""},
+    {"id":"nav_coord_shirt","name":"月银暗纹立领修身衬衫","part":"body","coverage":"C","pair":""},
+    {"id":"nav_coord_tie","name":"深空黑蓝真丝领带与双星闭环坐标领针","part":"body","coverage":"N","pair":""},
+    {"id":"nav_coord_vest","name":"炭黑细银线格纹单排扣礼服马甲","part":"body","coverage":"N","pair":""},
+    {"id":"nav_coord_coat","name":"深空午夜蓝修身长礼服大衣（内衬冷蓝星紫星图暗纹）","part":"body","coverage":"N","pair":""},
+    {"id":"nav_coord_cuffs","name":"四芒星银质经纬袖扣","part":"arms","coverage":"N","pair":""},
+    {"id":"nav_coord_gloves","name":"炭黑哑光小羊皮礼服手套","part":"hands","coverage":"N","pair":""},
+    {"id":"nav_coord_pants","name":"深空午夜蓝银线侧缎条礼服长裤","part":"lower_body","coverage":"C","pair":"nav_coord_pants"},
+    {"id":"nav_coord_socks","name":"深黑精纺丝质长袜","part":"feet","coverage":"C","pair":""},
+    {"id":"nav_coord_pants_feet","name":"深空午夜蓝银线侧缎条礼服长裤（脚部覆盖）","part":"feet","coverage":"C","pair":"nav_coord_pants"},
+    {"id":"nav_coord_shoes","name":"黑漆皮极简德比礼服鞋","part":"feet","coverage":"N","pair":""},
+    {"id":"nav_coord_folio","name":"深蓝缎面烫银星图请柬夹与细银指星笔","part":"external","coverage":"N","pair":""}
+  ],
+  "outfit": {
+    "head": [],
+    "face": ["nav_coord_glasses"],
+    "body": ["user_underwear_top","nav_coord_shirt","nav_coord_tie","nav_coord_vest","nav_coord_coat"],
+    "arms": ["nav_coord_cuffs"],
+    "hands": ["nav_coord_gloves"],
+    "lower_body": ["user_underwear_bottom","nav_coord_pants"],
+    "feet": ["nav_coord_socks","nav_coord_pants_feet","nav_coord_shoes"],
+    "external": ["nav_coord_folio"]
+  }
+}

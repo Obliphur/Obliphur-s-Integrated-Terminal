@@ -37,6 +37,18 @@ _DEFAULT_ITEMS = {
         _item("user_knight_coat", "深咖啡色外套", "body"),
         _item("user_knight_pants", "深灰长裤", "lower_body", "C", "user_knight_pants"),
         _item("user_knight_pants_feet", "深灰长裤（脚部覆盖）", "feet", "C", "user_knight_pants"),
+        # 领航员日常装「地面信标」
+        _item("user_nav_glasses", "防蓝光银灰细框眼镜", "face"),
+        _item("user_nav_tee", "雾白重磅纯棉圆领打底衫", "body", "C"),
+        _item("user_nav_shirt", "浅灰蓝牛津纺衬衫", "body", "C"),
+        _item("user_nav_jacket", "深炭灰立领防风工装外套", "body"),
+        _item("user_nav_clip", "银色四芒星极简工牌夹", "body"),
+        _item("user_nav_watch", "哑光黑钢带指针腕表", "arms"),
+        _item("user_nav_pants", "深灰直筒工装休闲长裤", "lower_body", "C", "user_nav_pants"),
+        _item("user_nav_socks", "深灰纯棉中筒袜", "feet", "C"),
+        _item("user_nav_pants_feet", "深灰直筒工装休闲长裤（脚部覆盖）", "feet", "C", "user_nav_pants"),
+        _item("user_nav_shoes", "灰白拼色低帮德训鞋", "feet"),
+        _item("user_nav_thermos", "深灰磨砂温热牛奶保温随行杯", "external"),
     ],
     "claudia": [
         _item("claudia_flower_pin", "橘色花朵发饰", "head"),
@@ -129,9 +141,22 @@ _DEFAULT_ITEMS = {
         _item("charlotte_formal_folio", "银龙搭扣紫皮手稿夹", "external"),
     ],
     "gemina": [
-        _item("gemina_star_hairpin", "四角星发带发饰", "head"),
+        # 日常装「星蓝草图」
+        _item("gemina_daily_hairpin", "银色四芒星金属发卡", "head"),
         _item("gemina_underwear_top", "不透内衣上装", "body", "C"),
         _item("gemina_bra", "深蓝运动胸罩", "body", "C"),
+        _item("gemina_daily_tee", "奶白色双子座星图印花纯棉 T 恤", "body", "C"),
+        _item("gemina_daily_cardigan", "冷蓝星紫渐染宽松针织开衫", "body"),
+        _item("gemina_daily_headphones", "银灰头戴式降噪耳机（挂颈）", "body"),
+        _item("gemina_daily_bag", "深蓝帆布斜挎托特包（别着四芒星小徽章）", "body"),
+        _item("gemina_daily_bracelet", "蓝紫编织星珠细手绳", "arms"),
+        _item("gemina_underwear_bottom", "不透内裤", "lower_body", "C"),
+        _item("gemina_daily_skirt", "深靛蓝高腰百褶牛仔短裙", "lower_body", "C"),
+        _item("gemina_daily_socks", "浅灰白学院中筒棉袜", "feet", "C"),
+        _item("gemina_daily_sneakers", "冷蓝白拼色厚底帆布运动鞋", "feet"),
+        _item("gemina_daily_tablet_milk", "贴满星星贴纸的数位板收纳夹与冰镇香蕉牛奶", "external"),
+        # 印象装「霓星漫游」
+        _item("gemina_star_hairpin", "四角星发带发饰", "head"),
         _item("gemina_white_blouse", "白色立领上衣", "body", "C"),
         _item("gemina_crop_top", "藏青高领露脐短上衣", "body", "C"),
         _item("gemina_star_pendant", "四角星徽记项链", "body"),
@@ -139,7 +164,6 @@ _DEFAULT_ITEMS = {
         _item("gemina_blue_cuffs", "蓝紫拼色袖口", "arms"),
         _item("gemina_white_gloves", "白色短手套", "hands"),
         _item("gemina_thigh_strap", "四角星吊坠腿环", "lower_body"),
-        _item("gemina_underwear_bottom", "不透内裤", "lower_body", "C"),
         _item("gemina_star_underskirt", "白色多层荷叶边衬裙", "lower_body", "C"),
         _item("gemina_dress_skirt", "深藏青星纹短裤", "lower_body", "C"),
         _item("gemina_waist_chain", "金色四角星腰链", "lower_body"),
@@ -148,6 +172,21 @@ _DEFAULT_ITEMS = {
         _item("gemina_blue_boots", "蓝紫色短靴", "feet"),
         _item("gemina_cat_ears", "蓝紫猫耳", "external"),
         _item("gemina_cat_tail", "蓝紫猫尾", "external"),
+        # 礼服「双子星冕」与领航员的「恒星坐标」成对，胸针与领针拼合为完整双星闭环。
+        _item("gemina_formal_tiara", "银丝四芒星双轨细冠", "head"),
+        _item("gemina_formal_earrings", "异色双星不对称银耳坠", "face"),
+        _item("gemina_formal_gown_body", "夜蓝丝绒星轨礼服长裙（上身）", "body", "C", "gemina_formal_gown"),
+        _item("gemina_formal_shawl", "冷蓝星紫渐染轻纱不对称披肩", "body"),
+        _item("gemina_formal_brooch", "双星半轨银质四芒星胸针", "body"),
+        _item("gemina_formal_sleeves", "夜蓝薄纱星点过肘露指袖套", "arms", "C"),
+        _item("gemina_formal_gloves", "银丝星芒单指链手套", "hands"),
+        _item("gemina_formal_petticoat", "星纱多层蓬松衬裙", "lower_body", "C"),
+        _item("gemina_formal_gown_skirt", "夜蓝丝绒星轨礼服长裙（下半身·冷蓝星紫渐变星图裙摆）", "lower_body", "C",
+              "gemina_formal_gown"),
+        _item("gemina_formal_stockings", "星尘银丝薄透长袜", "feet", "C"),
+        _item("gemina_formal_gown_train", "夜蓝丝绒星轨礼服长裙（曳地星尾·脚部覆盖）", "feet", "C", "gemina_formal_gown"),
+        _item("gemina_formal_shoes", "午夜蓝丝缎四芒星细扣低跟鞋", "feet"),
+        _item("gemina_formal_clutch", "镀银黄铜迷你星盘手包", "external"),
     ],
 }
 
@@ -177,11 +216,13 @@ _DEFAULT_OUTFITS = {
         "external": ["charlotte_daily_bag", "charlotte_daily_pen"],
     },
     "Gemina.txt": {
-        "head": ["gemina_star_hairpin"],
-        "body": ["gemina_bra", "gemina_underwear_top", "gemina_crop_top", "gemina_star_top"],
-        "lower_body": ["gemina_underwear_bottom", "gemina_thigh_strap", "gemina_star_underskirt", "gemina_dress_skirt",
-                       "gemina_waist_chain"],
-        "feet": ["gemina_slouch_socks", "gemina_platform_shoes"],
+        "head": ["gemina_daily_hairpin"],
+        "body": ["gemina_bra", "gemina_underwear_top", "gemina_daily_tee", "gemina_daily_cardigan",
+                 "gemina_daily_headphones", "gemina_daily_bag"],
+        "arms": ["gemina_daily_bracelet"],
+        "lower_body": ["gemina_underwear_bottom", "gemina_daily_skirt"],
+        "feet": ["gemina_daily_socks", "gemina_daily_sneakers"],
+        "external": ["gemina_daily_tablet_milk"],
     },
 }
 
@@ -209,6 +250,17 @@ _FORMAL_OUTFITS = {
         "feet": ["claudia_formal_stockings", "claudia_formal_gown_train", "claudia_formal_heeled_boots"],
         "external": ["claudia_formal_fan"],
     },
+    "Gemina.txt": {
+        "head": ["gemina_formal_tiara"],
+        "face": ["gemina_formal_earrings"],
+        "body": ["gemina_bra", "gemina_underwear_top", "gemina_formal_gown_body",
+                 "gemina_formal_shawl", "gemina_formal_brooch"],
+        "arms": ["gemina_formal_sleeves"],
+        "hands": ["gemina_formal_gloves"],
+        "lower_body": ["gemina_underwear_bottom", "gemina_formal_petticoat", "gemina_formal_gown_skirt"],
+        "feet": ["gemina_formal_stockings", "gemina_formal_gown_train", "gemina_formal_shoes"],
+        "external": ["gemina_formal_clutch"],
+    },
 }
 
 _FANTASY_OUTFITS = {
@@ -221,6 +273,16 @@ _FANTASY_OUTFITS = {
         "feet": ["charlotte_gown_feet", "charlotte_heels"],
         "external": ["charlotte_dragon_horns", "charlotte_dragon_tail", "charlotte_dragon_wings"],
     },
+    "Gemina.txt": {
+        "head": ["gemina_star_hairpin"],
+        "body": ["gemina_bra", "gemina_underwear_top", "gemina_crop_top", "gemina_star_pendant", "gemina_star_top"],
+        "arms": ["gemina_blue_cuffs"],
+        "hands": ["gemina_white_gloves"],
+        "lower_body": ["gemina_underwear_bottom", "gemina_thigh_strap", "gemina_star_underskirt", "gemina_dress_skirt",
+                       "gemina_waist_chain"],
+        "feet": ["gemina_slouch_socks", "gemina_platform_shoes"],
+        "external": ["gemina_cat_ears", "gemina_cat_tail"],
+    },
 }
 
 _KNIGHT_DAILY_OUTFIT = {
@@ -229,11 +291,21 @@ _KNIGHT_DAILY_OUTFIT = {
     "feet": ["user_white_socks", "user_knight_pants_feet", "user_brown_leather_shoes"],
 }
 
+_NAVIGATOR_DAILY_OUTFIT = {
+    "face": ["user_nav_glasses"],
+    "body": ["user_underwear_top", "user_nav_tee", "user_nav_shirt", "user_nav_jacket", "user_nav_clip"],
+    "arms": ["user_nav_watch"],
+    "lower_body": ["user_underwear_bottom", "user_nav_pants"],
+    "feet": ["user_nav_socks", "user_nav_pants_feet", "user_nav_shoes"],
+    "external": ["user_nav_thermos"],
+}
+
 # 随房间自带的预设配装：(预设 id, 名称, 配装表)。每个预设只种一次，用户删除后不会再冒出来。
 _PRESET_OUTFITS = {
     "user": [
         ("preset_default", "晨间行板", _DEFAULT_OUTFITS["user"]),
         ("preset_knight_daily", "页间来信", _KNIGHT_DAILY_OUTFIT),
+        ("preset_navigator_daily", "地面信标", _NAVIGATOR_DAILY_OUTFIT),
     ],
     "Charlotte.txt": [
         ("preset_default", "午后书简", _DEFAULT_OUTFITS["Charlotte.txt"]),
@@ -243,6 +315,11 @@ _PRESET_OUTFITS = {
     "Claudia.txt": [
         ("preset_default", "晨曦序曲", _DEFAULT_OUTFITS["Claudia.txt"]),
         ("preset_formal", "暮色礼装", _FORMAL_OUTFITS["Claudia.txt"]),
+    ],
+    "Gemina.txt": [
+        ("preset_default", "星蓝草图", _DEFAULT_OUTFITS["Gemina.txt"]),
+        ("preset_formal", "双子星冕", _FORMAL_OUTFITS["Gemina.txt"]),
+        ("preset_fantasy", "霓星漫游", _FANTASY_OUTFITS["Gemina.txt"]),
     ],
 }
 

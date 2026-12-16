@@ -225,7 +225,8 @@ def main():
         assert any(item["id"] == "claudia_dress_feet" for item in store.outfit_of("Claudia.txt")["feet"])
         assert any(item["id"] == "gemina_cat_ears" and item["part"] == "external"
                    for item in store.rooms[g_rid]["wardrobe"]["items"])
-        assert not store.outfit_of("Gemina.txt")["external"]
+        assert not any(item["id"] in ("gemina_cat_ears", "gemina_cat_tail")
+                       for item in store.outfit_of("Gemina.txt")["external"])
 
         # 新建人设自动建房
         store.sync_personas([("Claudia.txt", "Claudia"), ("Gemina.txt", "Gemina"), ("NewOne.txt", "NewOne")])
@@ -442,10 +443,13 @@ def main():
         assert preset_names == ["晨曦序曲", "暮色礼装"], preset_names
         assert all(p["usable"] for p in package_store.wardrobe_outfits(package_closet, "Claudia.txt"))
         user_preset_names = [p["name"] for p in package_store.wardrobe_outfits("my_home", "user")]
-        assert user_preset_names == ["晨间行板", "页间来信"], user_preset_names
+        assert user_preset_names == ["晨间行板", "页间来信", "地面信标"], user_preset_names
         assert all(p["usable"] for p in package_store.wardrobe_outfits("my_home", "user"))
         assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_knight_daily") == ""
         assert any(i["id"] == "user_knight_coat" for i in package_store.outfit_of("user")["body"])
+        assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_navigator_daily") == ""
+        assert any(i["id"] == "user_nav_jacket" for i in package_store.outfit_of("user")["body"])
+        assert any(i["id"] == "user_nav_thermos" for i in package_store.outfit_of("user")["external"])
         assert package_store.apply_wardrobe_outfit("my_home", "user", "preset_default") == ""
         assert any(i["id"] == "user_tan_coat" for i in package_store.outfit_of("user")["body"])
         assert package_store.apply_wardrobe_outfit(package_closet, "Claudia.txt", "preset_formal") == ""
@@ -511,6 +515,55 @@ def main():
             gift_preset = next(p for p in charlotte_store.wardrobe_outfits("my_home", "user") if p["name"] == pkg_name)
             assert gift_preset["usable"]
             assert charlotte_store.apply_wardrobe_outfit("my_home", "user", gift_preset["id"]) == ""
+
+        # Gemina 三套衣柜预设、默认穿着「星蓝草图」、双独立衣物包裹与领航员常服校验
+        gemina_store = RoomStore(os.path.join(tmp, "gemina_wardrobe"))
+        gemina_store.sync_personas([("Gemina.txt", "Gemina")])
+        gemina_closet = persona_room_id("Gemina.txt")
+        gemina_presets = gemina_store.wardrobe_outfits(gemina_closet, "Gemina.txt")
+        assert [p["name"] for p in gemina_presets] == ["星蓝草图", "双子星冕", "霓星漫游"]
+        assert all(p["usable"] for p in gemina_presets)
+        assert any(i["id"] == "gemina_daily_cardigan" for i in gemina_store.outfit_of("Gemina.txt")["body"])
+        assert any(i["id"] == "gemina_daily_tablet_milk" for i in gemina_store.outfit_of("Gemina.txt")["external"])
+        assert gemina_store.apply_wardrobe_outfit(gemina_closet, "Gemina.txt", "preset_fantasy") == ""
+        gemina_fantasy_ids = {item["id"] for layers in gemina_store.outfit_of("Gemina.txt").values() for item in layers}
+        assert {"gemina_star_top", "gemina_cat_ears", "gemina_cat_tail"} <= gemina_fantasy_ids
+        assert gemina_store.apply_wardrobe_outfit(gemina_closet, "Gemina.txt", "preset_formal") == ""
+        assert any(i["id"] == "gemina_formal_clutch" for i in gemina_store.outfit_of("Gemina.txt")["external"])
+        assert gemina_store.apply_wardrobe_outfit(gemina_closet, "Gemina.txt", "preset_default") == ""
+        nav_default_ids = {item["id"] for item in gemina_store.rooms["my_home"]["wardrobe"]["items"]}
+        assert {"user_nav_tee", "user_nav_shirt", "user_nav_jacket", "user_nav_pants"} <= nav_default_ids
+        assert "nav_coord_coat" not in nav_default_ids and "nav_space_cloak" not in nav_default_ids
+        gemina_pkgs = {pkg["id"]: pkg for pkg in gemina_store.packages_for("Gemina.txt")}
+        assert set(gemina_pkgs) == {"event_gemina_stellar_coord", "event_gemina_deep_space_nav"}
+        assert gemina_pkgs["event_gemina_stellar_coord"]["name"] == "恒星坐标"
+        assert gemina_pkgs["event_gemina_deep_space_nav"]["name"] == "深空领航"
+        assert not gemina_store.packages_for("user")
+        assert not gemina_store.grant_relationship_clothing("Gemina.txt")
+        assert gemina_store.enter_room("user", gemina_closet, "我", force=True) == ""
+        gemina_store.positions["user"] = gemina_store.position_of("Gemina.txt")
+        for pkg_id, pkg_name, check_id in (
+            ("event_gemina_stellar_coord", "恒星坐标", "nav_coord_coat"),
+            ("event_gemina_deep_space_nav", "深空领航", "nav_space_cloak"),
+        ):
+            gemina_store.reset_turn_hands("Gemina.txt")
+            assert gemina_store.change_package(gemina_closet, "Gemina.txt", {
+                "action": "take", "package_id": pkg_id, "wardrobe_room_id": gemina_closet,
+            }) == ""
+            gemina_store.reset_turn_hands("Gemina.txt")
+            assert gemina_store.change_package(gemina_closet, "Gemina.txt", {
+                "action": "give", "package_id": pkg_id, "target_id": "user",
+            }) == ""
+            assert gemina_store.change_package(gemina_closet, "user", {
+                "action": "store", "package_id": pkg_id, "wardrobe_room_id": "my_home",
+            }) == ""
+            assert gemina_store.change_package(gemina_closet, "user", {
+                "action": "open", "package_id": pkg_id, "wardrobe_room_id": "my_home",
+            }) == ""
+            assert any(item["id"] == check_id for item in gemina_store.rooms["my_home"]["wardrobe"]["items"])
+            gift_preset = next(p for p in gemina_store.wardrobe_outfits("my_home", "user") if p["name"] == pkg_name)
+            assert gift_preset["usable"]
+            assert gemina_store.apply_wardrobe_outfit("my_home", "user", gift_preset["id"]) == ""
 
         # 保留已有存档中的自定义配装与穿着状态
         assert charlotte_store.save_wardrobe_outfit(charlotte_closet, "Charlotte.txt", "自定义晚间配装") == ""
