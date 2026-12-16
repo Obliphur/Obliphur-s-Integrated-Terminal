@@ -188,6 +188,14 @@ def main():
         assert c1.set_primary_persona(DEFAULT_PERSONA)
 
         # 同步到另一台设备
+        # 重启后主人设与伴侣设定仍应从 comm_config.json 恢复
+        c1.flush()
+        c1_restarted = Comm(td + "/d1", td + "/p1", now=lambda: datetime(2026, 12, 15, 20, 0))
+        assert c1_restarted.primary_persona() == DEFAULT_PERSONA
+        assert c1_restarted.partner_config(CHARLOTTE_PERSONA)["mode"] == "natural"
+        assert c1_restarted.partner_config(CHARLOTTE_PERSONA)["freq"] == "natural"
+        c1_restarted.flush()
+
         doc = c1.sync_doc()
         c2.apply_doc(doc)
         assert c2.primary_persona() == DEFAULT_PERSONA

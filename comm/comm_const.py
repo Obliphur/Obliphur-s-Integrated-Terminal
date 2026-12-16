@@ -126,6 +126,7 @@ THINK_NEW_AFTER = 180                                    # 对方此刻按日程
 
 
 DEFAULTS = {"persona": "", "show_avatar": True, "coread_link": {}, "coread_offer": {},
+            "primary_persona": "", "primary_persona_ts": 0, "partner_configs": {},
             "avatar_me": "", "avatar_ai": "", "pro_key": "", "retry": {}, "clear_ts": 0, "seeded": False, "assistant_seeded": False, "gemina_seeded": False, "charlotte_seeded": False,
             "claudia_migrated": False, "claudia_modified": False, "claudia_notified": "", "claudia_base": "", "routine_base": "", "background_base": "", "example_base": "", "profile_base": "", "builtin_bases": {},
             "legacy_done": False, "joint_last": [], "user_profile": "", "user_adult": False, "user_adult_ts": 0,
