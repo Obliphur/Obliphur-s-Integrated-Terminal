@@ -5,21 +5,14 @@ import uuid
 
 from i18n import tr
 
-from .comm_wardrobe import normalize_items
+from .comm_wardrobe import formal_items, formal_preset, is_wearing_impression_outfit, normalize_items
 
 
-_BUILTIN_CLOTHING_PACKAGES = {
-    "Claudia.txt": (
-        ("claudia_morning_andante", "morning_andante.json", "晨间行板"),
-    ),
-    "Charlotte.txt": (
-        ("charlotte_silver_ink", "silver_ink.json", "银墨回函"),
-        ("charlotte_silver_oath", "silver_oath.json", "银誓守卫"),
-    ),
-    "Gemina.txt": (
-        ("gemina_stellar_coord", "stellar_coord.json", "恒星坐标"),
-        ("gemina_deep_space_nav", "deep_space_nav.json", "深空领航"),
-    ),
+# 人设首次穿上自己的印象装时，在其衣柜中发放的伴侣印象装包裹（不限亲密关系）。
+_IMPRESSION_CLOTHING_PACKAGES = {
+    "Claudia.txt": ("claudia_morning_andante", "morning_andante.json", "晨间行板"),
+    "Charlotte.txt": ("charlotte_silver_oath", "silver_oath.json", "银誓守卫"),
+    "Gemina.txt": ("gemina_deep_space_nav", "deep_space_nav.json", "深空领航"),
 }
 
 
@@ -98,16 +91,54 @@ class PackageMixin:
             if callable(callback):
                 callback(action, actor_id, package["event_id"], package)
 
-    def seed_builtin_packages(self, actor_id, room_id):
-        """为人设发放随房间自带的独立事件衣物包裹，每份包裹只发放一次。"""
-        changed = False
-        for event_id, filename, name in _BUILTIN_CLOTHING_PACKAGES.get(str(actor_id or ""), ()):
-            if event_id in self.clothing_events:
-                continue
-            payload = _load_clothing_event_payload(filename)
-            if self.grant_clothing_event(actor_id, event_id, payload, room_id, name):
-                changed = True
-        return changed
+    def grant_impression_clothing(self, actor_id):
+        """人设首次穿上印象装时，在其衣柜中发放伴侣配套印象装包裹（不限亲密关系，仅发放一次）。"""
+        spec = _IMPRESSION_CLOTHING_PACKAGES.get(str(actor_id or ""))
+        if not spec:
+            return False
+        from .comm_room import persona_room_id
+
+        event_id, filename, name = spec
+        if event_id in self.clothing_events:
+            return False
+        payload = _load_clothing_event_payload(filename)
+        return self.grant_clothing_event(actor_id, event_id, payload, persona_room_id(actor_id), name)
+
+    def _maybe_grant_impression_clothing(self, actor_id):
+        if is_wearing_impression_outfit(actor_id, self.outfit_of(actor_id)):
+            return self.grant_impression_clothing(actor_id)
+        return False
+
+    def _grant_persona_formal_outfit(self, actor_id, room_id):
+        """确立亲密关系后，将人设自己的专属礼服单品与预设放入其衣柜。"""
+        wardrobe = (self.rooms.get(room_id) or {}).get("wardrobe")
+        if not isinstance(wardrobe, dict) or not wardrobe.get("enabled"):
+            return False
+        items = formal_items(actor_id)
+        preset = formal_preset(actor_id)
+        if not items or not preset:
+            return False
+        existing_catalog = set(self.clothing_catalog())
+        new_items = [item for item in items if item["id"] not in existing_catalog]
+        if new_items:
+            self._add_items_to_wardrobe(room_id, new_items)
+            for item in new_items:
+                self.clothing_locations[item["id"]] = {
+                    "state": "wardrobe", "room_id": room_id, "item": copy.deepcopy(item),
+                }
+        entries = wardrobe.setdefault("outfits", {}).setdefault(actor_id, [])
+        key = f"{actor_id}:{preset['id']}"
+        added_preset = False
+        if key not in self.seeded_presets:
+            self.seeded_presets.append(key)
+        if not any(entry.get("id") == preset["id"] for entry in entries):
+            entries.append(preset)
+            added_preset = True
+        if new_items or added_preset:
+            self.append_log(self.occupants.get(actor_id) or room_id, "sys", "系统", [actor_id], "private_sys",
+                            tr("你获得了礼服「{name}」，已放入自己的衣柜。", name=preset["name"]))
+            return True
+        return False
 
     def relationship_clothing_event_id(self, actor_id):
         from .comm_persona import pid_of
@@ -128,6 +159,9 @@ class PackageMixin:
 
         event_id = self.relationship_clothing_event_id(actor_id)
         if event_id in self.clothing_events:
+            return False
+        room_id = persona_room_id(actor_id)
+        if room_id not in self.rooms:
             return False
         if payload is None:
             if actor_id == "Charlotte.txt":
@@ -153,8 +187,8 @@ class PackageMixin:
                     part: [item_ids.get(item_id, item_id) for item_id in item_ids_for_part]
                     for part, item_ids_for_part in (payload.get("outfit") or {}).items()
                 }
-        return self.grant_clothing_event(actor_id, event_id, payload,
-                                         persona_room_id(actor_id), name)
+        self._grant_persona_formal_outfit(actor_id, room_id)
+        return self.grant_clothing_event(actor_id, event_id, payload, room_id, name)
 
     def change_package(self, room_id, actor_id, args):
         action = str(args.get("action") or "")

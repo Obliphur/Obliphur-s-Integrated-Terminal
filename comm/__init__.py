@@ -2288,6 +2288,8 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         event_id = self.room_store.relationship_clothing_event_id(actor_id)
         if event_id in self.room_store.clothing_events or not self.leader():
             return False
+        if actor_id in ("Claudia.txt", "Charlotte.txt", "Gemina.txt"):
+            return self.room_store.grant_relationship_clothing(actor_id)
         with self._relationship_clothing_lock:
             if actor_id in self._relationship_clothing_pending:
                 return False

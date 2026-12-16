@@ -86,24 +86,6 @@ _DEFAULT_ITEMS = {
         _item("claudia_orange_black_over_skirt", "橘黑刺绣外裙", "lower_body"),
         _item("claudia_white_tights", "白色连裤袜", "feet", "C"),
         _item("claudia_lace_boots", "奶油白系带短靴", "feet"),
-        # 暮色礼装：正式场合，与赠给用户的「晨昏律动」成对。
-        _item("claudia_formal_tiara", "金丝橙花细冠", "head"),
-        _item("claudia_formal_long_ribbon", "黑缎垂肩长丝带结", "head"),
-        _item("claudia_formal_earrings", "橙晶金链长耳坠", "face"),
-        _item("claudia_formal_chemise", "象牙白高立领真丝衬衣", "body", "C"),
-        _item("claudia_formal_gown_body", "墨黑丝绒礼服长裙（身体）", "body", "C", "claudia_formal_gown"),
-        _item("claudia_formal_waist_cincher", "金扣黑缎束腰与黑珐琅金怀表", "body"),
-        _item("claudia_formal_crest_brooch", "金框橙晶家徽胸针", "body"),
-        _item("claudia_formal_mantle", "墨黑丝绒曳地披风（橘线橙花刺绣内衬）", "body"),
-        _item("claudia_formal_gloves_arms", "黑缎过肘长手套（手臂）", "arms", "N", "claudia_formal_gloves"),
-        _item("claudia_formal_gloves_hands", "黑缎过肘长手套（手部）", "hands", "N", "claudia_formal_gloves"),
-        _item("claudia_formal_signet_ring", "橙晶家徽印章戒指", "hands"),
-        _item("claudia_formal_gown_skirt", "墨黑丝绒礼服长裙（下半身·橘黑刺绣前片）", "lower_body", "C",
-              "claudia_formal_gown"),
-        _item("claudia_formal_gown_train", "墨黑丝绒礼服长裙（曳地拖尾·脚部覆盖）", "feet", "C", "claudia_formal_gown"),
-        _item("claudia_formal_stockings", "黑色薄丝长袜", "feet", "C"),
-        _item("claudia_formal_heeled_boots", "黑缎金扣高跟短靴", "feet"),
-        _item("claudia_formal_fan", "黑檀骨橙纱折扇", "external"),
     ],
     "charlotte": [
         # 日常装「午后书简」
@@ -140,18 +122,6 @@ _DEFAULT_ITEMS = {
         _item("charlotte_dragon_horns", "银白分节弯曲龙角", "external"),
         _item("charlotte_dragon_tail", "银白鳞片长尾与淡紫渐染尾尖", "external"),
         _item("charlotte_dragon_wings", "银白翼骨与浅紫半透明龙翼", "external"),
-        # 礼服「月下手稿」与骑士的「银墨回函」合成一封信，胸针与领针共用缠绕结纹样。
-        _item("charlotte_formal_comb", "银丝缠绕结新月发梳", "head"),
-        _item("charlotte_formal_drops", "紫水晶墨滴耳坠", "face"),
-        _item("charlotte_formal_bodice", "月白立领斜襟织锦礼裙（上身）", "body", "C", "charlotte_formal_gown"),
-        _item("charlotte_formal_cape", "藤紫渐染短披风与银线龙鳞滚边", "body"),
-        _item("charlotte_formal_pin", "缠绕结银羽笔胸针", "body"),
-        _item("charlotte_formal_sleeves", "月白绉缎垂袖与紫晶袖扣", "arms", "C"),
-        _item("charlotte_formal_gloves", "珍珠白短手套", "hands"),
-        _item("charlotte_formal_skirt", "月白织锦长裙（裙摆绣有银紫色手写诗行）", "lower_body", "C", "charlotte_formal_gown"),
-        _item("charlotte_formal_train", "月白织锦礼裙拖尾（脚部覆盖）", "feet", "C", "charlotte_formal_gown"),
-        _item("charlotte_formal_shoes", "藤紫缎面银扣低跟鞋", "feet"),
-        _item("charlotte_formal_folio", "银龙搭扣紫皮手稿夹", "external"),
     ],
     "gemina": [
         # 日常装「星蓝草图」
@@ -185,6 +155,46 @@ _DEFAULT_ITEMS = {
         _item("gemina_blue_boots", "蓝紫色短靴", "feet"),
         _item("gemina_cat_ears", "蓝紫猫耳", "external"),
         _item("gemina_cat_tail", "蓝紫猫尾", "external"),
+    ],
+}
+
+# 确立亲密关系后发放给对应人设的专属礼服单品，初始不在衣柜中。
+_FORMAL_ITEMS = {
+    "claudia": [
+        # 暮色礼装：正式场合，与赠给用户的「晨昏律动」成对。
+        _item("claudia_formal_tiara", "金丝橙花细冠", "head"),
+        _item("claudia_formal_long_ribbon", "黑缎垂肩长丝带结", "head"),
+        _item("claudia_formal_earrings", "橙晶金链长耳坠", "face"),
+        _item("claudia_formal_chemise", "象牙白高立领真丝衬衣", "body", "C"),
+        _item("claudia_formal_gown_body", "墨黑丝绒礼服长裙（身体）", "body", "C", "claudia_formal_gown"),
+        _item("claudia_formal_waist_cincher", "金扣黑缎束腰与黑珐琅金怀表", "body"),
+        _item("claudia_formal_crest_brooch", "金框橙晶家徽胸针", "body"),
+        _item("claudia_formal_mantle", "墨黑丝绒曳地披风（橘线橙花刺绣内衬）", "body"),
+        _item("claudia_formal_gloves_arms", "黑缎过肘长手套（手臂）", "arms", "N", "claudia_formal_gloves"),
+        _item("claudia_formal_gloves_hands", "黑缎过肘长手套（手部）", "hands", "N", "claudia_formal_gloves"),
+        _item("claudia_formal_signet_ring", "橙晶家徽印章戒指", "hands"),
+        _item("claudia_formal_gown_skirt", "墨黑丝绒礼服长裙（下半身·橘黑刺绣前片）", "lower_body", "C",
+              "claudia_formal_gown"),
+        _item("claudia_formal_gown_train", "墨黑丝绒礼服长裙（曳地拖尾·脚部覆盖）", "feet", "C", "claudia_formal_gown"),
+        _item("claudia_formal_stockings", "黑色薄丝长袜", "feet", "C"),
+        _item("claudia_formal_heeled_boots", "黑缎金扣高跟短靴", "feet"),
+        _item("claudia_formal_fan", "黑檀骨橙纱折扇", "external"),
+    ],
+    "charlotte": [
+        # 礼服「月下手稿」与骑士的「银墨回函」合成一封信，胸针与领针共用缠绕结纹样。
+        _item("charlotte_formal_comb", "银丝缠绕结新月发梳", "head"),
+        _item("charlotte_formal_drops", "紫水晶墨滴耳坠", "face"),
+        _item("charlotte_formal_bodice", "月白立领斜襟织锦礼裙（上身）", "body", "C", "charlotte_formal_gown"),
+        _item("charlotte_formal_cape", "藤紫渐染短披风与银线龙鳞滚边", "body"),
+        _item("charlotte_formal_pin", "缠绕结银羽笔胸针", "body"),
+        _item("charlotte_formal_sleeves", "月白绉缎垂袖与紫晶袖扣", "arms", "C"),
+        _item("charlotte_formal_gloves", "珍珠白短手套", "hands"),
+        _item("charlotte_formal_skirt", "月白织锦长裙（裙摆绣有银紫色手写诗行）", "lower_body", "C", "charlotte_formal_gown"),
+        _item("charlotte_formal_train", "月白织锦礼裙拖尾（脚部覆盖）", "feet", "C", "charlotte_formal_gown"),
+        _item("charlotte_formal_shoes", "藤紫缎面银扣低跟鞋", "feet"),
+        _item("charlotte_formal_folio", "银龙搭扣紫皮手稿夹", "external"),
+    ],
+    "gemina": [
         # 礼服「双子星冕」与领航员的「恒星坐标」成对，胸针与领针拼合为完整双星闭环。
         _item("gemina_formal_tiara", "银丝四芒星双轨细冠", "head"),
         _item("gemina_formal_earrings", "异色双星不对称银耳坠", "face"),
@@ -201,6 +211,12 @@ _DEFAULT_ITEMS = {
         _item("gemina_formal_shoes", "午夜蓝丝缎四芒星细扣低跟鞋", "feet"),
         _item("gemina_formal_clutch", "镀银黄铜迷你星盘手包", "external"),
     ],
+}
+
+_FORMAL_PRESET_NAMES = {
+    "Claudia.txt": "暮色礼装",
+    "Charlotte.txt": "月下手稿",
+    "Gemina.txt": "双子星冕",
 }
 
 _DEFAULT_OUTFITS = {
@@ -324,7 +340,7 @@ _NAVIGATOR_DAILY_OUTFIT = {
     "external": ["user_nav_thermos"],
 }
 
-# 随房间自带的预设配装：(预设 id, 名称, 配装表)。每个预设只种一次，用户删除后不会再冒出来。
+# 随房间自带的预设配装：(预设 id, 名称, 配装表)。礼服仅在确立亲密关系后发放，不随初始衣柜种入。
 _PRESET_OUTFITS = {
     "user": [
         ("preset_default", "林间行板", _DEFAULT_OUTFITS["user"]),
@@ -333,20 +349,52 @@ _PRESET_OUTFITS = {
     ],
     "Charlotte.txt": [
         ("preset_default", "午后书简", _DEFAULT_OUTFITS["Charlotte.txt"]),
-        ("preset_formal", "月下手稿", _FORMAL_OUTFITS["Charlotte.txt"]),
         ("preset_fantasy", "霜月龙裔", _FANTASY_OUTFITS["Charlotte.txt"]),
     ],
     "Claudia.txt": [
         ("preset_default", "秋日序言", _DEFAULT_OUTFITS["Claudia.txt"]),
-        ("preset_formal", "暮色礼装", _FORMAL_OUTFITS["Claudia.txt"]),
         ("preset_fantasy", "晨曦序曲", _FANTASY_OUTFITS["Claudia.txt"]),
     ],
     "Gemina.txt": [
         ("preset_default", "星蓝草图", _DEFAULT_OUTFITS["Gemina.txt"]),
-        ("preset_formal", "双子星冕", _FORMAL_OUTFITS["Gemina.txt"]),
         ("preset_fantasy", "霓星漫游", _FANTASY_OUTFITS["Gemina.txt"]),
     ],
 }
+
+
+def formal_items(owner_id: str) -> list[dict]:
+    """返回该人设在确立亲密关系后发放的礼服单品列表。"""
+    key = str(owner_id or "").split(".", 1)[0].lower()
+    return copy.deepcopy(_FORMAL_ITEMS.get(key, []))
+
+
+def formal_preset(owner_id: str) -> dict | None:
+    """返回该人设在确立亲密关系后发放的礼服预设配装条目。"""
+    owner = str(owner_id or "")
+    layout = _FORMAL_OUTFITS.get(owner)
+    name = _FORMAL_PRESET_NAMES.get(owner)
+    if not layout or not name:
+        return None
+    catalog = {item["id"]: item for item in default_items(owner)}
+    catalog.update({item["id"]: item for item in formal_items(owner)})
+    if any(item_id not in catalog for ids in layout.values() for item_id in ids):
+        return None
+    return {
+        "id": "preset_formal",
+        "name": name,
+        "outfit": {part: [copy.deepcopy(catalog[item_id]) for item_id in ids]
+                   for part, ids in layout.items()},
+    }
+
+
+def is_wearing_impression_outfit(actor_id: str, outfit: dict) -> bool:
+    """判断角色当前是否完整穿着自己的印象装。"""
+    layout = _FANTASY_OUTFITS.get(str(actor_id or ""))
+    if not layout or not isinstance(outfit, dict):
+        return False
+    worn_ids = {item.get("id") for layers in outfit.values() for item in layers if isinstance(item, dict)}
+    required_ids = {item_id for ids in layout.values() for item_id in ids}
+    return bool(required_ids) and required_ids <= worn_ids
 
 
 def preset_outfits(owner_id: str) -> list[dict]:

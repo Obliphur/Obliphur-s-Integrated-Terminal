@@ -1004,8 +1004,6 @@ class RoomStore(PackageMixin):
                     changed = True
             if self._seed_preset_outfits(pid, rid):
                 changed = True
-            if self.seed_builtin_packages(pid, rid):
-                changed = True
             if self.ensure_outfit(pid):
                 changed = True
         if "my_home" in self.rooms and self._seed_preset_outfits("user", "my_home"):
@@ -2339,6 +2337,7 @@ class RoomStore(PackageMixin):
             self.clothing_locations[item_id] = {"state": "worn", "owner": actor_id,
                                                  "item": copy.deepcopy(catalog[item_id])}
         self.save()
+        self._maybe_grant_impression_clothing(actor_id)
         return ""
 
     def dropped_clothing_overview(self) -> list[dict]:
@@ -2644,7 +2643,10 @@ class RoomStore(PackageMixin):
         for candidate_id in item_ids:
             self.clothing_locations[candidate_id] = {"state": "worn", "owner": target_id,
                                                      "item": copy.deepcopy(pair_catalog.get(candidate_id) or item)}
-        return self._finish_clothing_action(room_id, actor_id, item, "穿上", hand)
+        err = self._finish_clothing_action(room_id, actor_id, item, "穿上", hand)
+        if not err:
+            self._maybe_grant_impression_clothing(target_id)
+        return err
 
     def _finish_clothing_action(self, room_id: str, actor_id: str, item: dict, verb: str,
                                 hand: str = "") -> str:
