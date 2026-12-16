@@ -906,8 +906,12 @@ class RtMixin:
             history = ctx["st"]["messages"] if ctx else self.messages
             last = next((m for m in reversed(history) if m.get("role") in ("ai", "me")
                          and not m.get("hold") and "pending_reply" not in m), None)
-            if last and last["role"] == "ai":
-                body += "\n\n" + PRO_IDLE_CONTEXT.format(now=stamp(now), last=last.get("at") or "未知")
+            if not force:
+                if last and last["role"] == "ai":
+                    body += "\n\n" + PRO_IDLE_CONTEXT.format(now=stamp(now), last=last.get("at") or "未知")
+                else:
+                    body += ("\n\n(OIT 系统提供, 用户看不到) 这是一次定时主动联系，不是对用户最新一条消息的即时回复。"
+                             "请按人设自然主动开口；不要把历史末条当成刚刚收到的内容，也不要追问一个尚未得到回复的问题。")
             if lang:
                 body += PRO_LANG_NOTE.replace("{lang}", lang)        # 只加在这一条触发消息里: 之后的对话 (用户说的话) 不受影响
             self.log(f"PRO{who} {key} p={p:.2f} → 让对方发" + (f" (语言 {lang})" if lang else ""))

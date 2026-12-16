@@ -340,7 +340,8 @@ def archive_append(data_dir: str, pid: str, messages: list) -> int:
                 written += 1
         return written
     except OSError:
-        return 0
+        # -1 明确表示归档写入失败；0 只表示没有可写入的消息。
+        return -1
 
 
 def archive_index_path(data_dir: str, pid: str) -> str:
@@ -598,15 +599,15 @@ def _rrf_add(acc: dict[int, float], pairs: list[tuple[float, int]], weight: floa
         acc[idx] = acc.get(idx, 0.0) + weight / (k + rank)
 
 
-def _session_chunk_text(combined: list[dict], idx: int, gap_ms: int = 30 * 60 * 1000) -> str:
-    """将同一对话回合（前后 30 分钟内）的相邻消息拼成上下文块，解决跨句语义割裂。"""
+def _session_chunk_text(combined: list[dict], idx: int, gap_ms: int = 5 * 60 * 1000) -> str:
+    """将同一轮的直接问答拼成上下文块，避免远距离或同角色邻句污染检索。"""
     cur = combined[idx]
     cur_ts = int(cur.get("ts") or 0)
     parts: list[str] = []
     if idx > 0:
         prev = combined[idx - 1]
         prev_ts = int(prev.get("ts") or 0)
-        if cur_ts <= 0 or prev_ts <= 0 or abs(cur_ts - prev_ts) <= gap_ms:
+        if prev.get("role") != cur.get("role") and (cur_ts <= 0 or prev_ts <= 0 or abs(cur_ts - prev_ts) <= gap_ms):
             pt = str(prev.get("text") or "").strip()
             if pt:
                 parts.append(pt[:400])
@@ -616,7 +617,7 @@ def _session_chunk_text(combined: list[dict], idx: int, gap_ms: int = 30 * 60 * 
     if idx + 1 < len(combined):
         nxt = combined[idx + 1]
         nxt_ts = int(nxt.get("ts") or 0)
-        if cur_ts <= 0 or nxt_ts <= 0 or abs(nxt_ts - cur_ts) <= gap_ms:
+        if nxt.get("role") != cur.get("role") and (cur_ts <= 0 or nxt_ts <= 0 or abs(nxt_ts - cur_ts) <= gap_ms):
             nt = str(nxt.get("text") or "").strip()
             if nt:
                 parts.append(nt[:400])
@@ -962,10 +963,15 @@ def search_memory_archive(
             "source": row.get("_src", "recent"),
             "score": round(float(score), 2),
         }
-        if idx > 0:
+        def _is_turn_neighbor(other: dict) -> bool:
+            ots = int(other.get("ts") or 0)
+            rts = int(row.get("ts") or 0)
+            return (other.get("role") != row.get("role")
+                    and (rts <= 0 or ots <= 0 or abs(rts - ots) <= 5 * 60 * 1000))
+        if idx > 0 and _is_turn_neighbor(combined[idx - 1]):
             prev = combined[idx - 1]
             item["before"] = ("用户: " if prev.get("role") == "me" else "你: ") + str(prev.get("text") or "")[:180]
-        if idx + 1 < len(combined):
+        if idx + 1 < len(combined) and _is_turn_neighbor(combined[idx + 1]):
             nxt = combined[idx + 1]
             item["after"] = ("用户: " if nxt.get("role") == "me" else "你: ") + str(nxt.get("text") or "")[:180]
         results.append(item)

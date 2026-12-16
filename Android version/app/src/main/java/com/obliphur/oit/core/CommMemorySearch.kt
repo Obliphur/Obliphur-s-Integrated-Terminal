@@ -2,6 +2,7 @@ package com.obliphur.oit.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.round
@@ -26,6 +27,39 @@ object CommMemorySearch {
         val tags: List<String>,
         val topic: String,
     )
+
+    fun loadArchive(dir: File, pid: String): Pair<List<Row>, List<TopicCard>> {
+        val safe = pid.replace(Regex("[^A-Za-z0-9_-]"), "")
+        if (safe.isEmpty()) return emptyList<Row>() to emptyList()
+        val rows = ArrayList<Row>()
+        val archive = File(File(dir, "chat_archive"), "$safe.jsonl")
+        if (archive.isFile) runCatching {
+            archive.forEachLine(Charsets.UTF_8) { line ->
+                runCatching {
+                    val o = JSONObject(line)
+                    val role = o.optString("role")
+                    val text = o.optString("text").trim()
+                    if (role == "me" || role == "ai") if (text.isNotEmpty()) rows += Row(o.optString("at"), o.optLong("ts"), role, text, "archive")
+                }
+            }
+        }
+        val cards = ArrayList<TopicCard>()
+        val index = File(dir, "archive_index_$safe.jsonl")
+        if (index.isFile) runCatching {
+            index.forEachLine(Charsets.UTF_8) { line ->
+                runCatching {
+                    val o = JSONObject(line)
+                    val topic = o.optString("topic").trim()
+                    if (topic.isNotEmpty()) {
+                        val tags = ArrayList<String>(); val a = o.optJSONArray("tags")
+                        if (a != null) for (i in 0 until a.length()) tags += a.optString(i)
+                        cards += TopicCard(o.optString("date"), tags, topic)
+                    }
+                }
+            }
+        }
+        return rows to cards
+    }
 
     private val EN_STOP = setOf(
         "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "in", "on", "at", "for",
@@ -156,19 +190,19 @@ object CommMemorySearch {
         }
     }
 
-    private fun sessionChunkText(rows: List<Row>, idx: Int, gapMs: Long = 30L * 60L * 1000L): String {
+    private fun sessionChunkText(rows: List<Row>, idx: Int, gapMs: Long = 5L * 60L * 1000L): String {
         val cur = rows[idx]
         val parts = ArrayList<String>(3)
         if (idx > 0) {
             val prev = rows[idx - 1]
-            if (cur.ts <= 0L || prev.ts <= 0L || abs(cur.ts - prev.ts) <= gapMs) {
+            if (prev.role != cur.role && (cur.ts <= 0L || prev.ts <= 0L || abs(cur.ts - prev.ts) <= gapMs)) {
                 prev.text.trim().take(400).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
             }
         }
         cur.text.trim().take(800).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
         if (idx + 1 < rows.size) {
             val nxt = rows[idx + 1]
-            if (cur.ts <= 0L || nxt.ts <= 0L || abs(nxt.ts - cur.ts) <= gapMs) {
+            if (nxt.role != cur.role && (cur.ts <= 0L || nxt.ts <= 0L || abs(nxt.ts - cur.ts) <= gapMs)) {
                 nxt.text.trim().take(400).takeIf { it.isNotEmpty() }?.let { parts.add(it) }
             }
         }
@@ -437,17 +471,19 @@ object CommMemorySearch {
         val arr = JSONArray()
         for ((score, _, idx) in scored.take(lim)) {
             val r = rows[idx]
+            fun isTurnNeighbor(other: Row): Boolean = other.role != r.role &&
+                (r.ts <= 0L || other.ts <= 0L || abs(r.ts - other.ts) <= 5L * 60L * 1000L)
             val item = JSONObject()
                 .put("at", r.at.take(16).replace('T', ' '))
                 .put("who", if (r.role == "me") "用户" else "你")
                 .put("text", r.text.take(360))
                 .put("source", r.source)
                 .put("score", round(score * 100.0) / 100.0)
-            if (idx > 0) {
+            if (idx > 0 && isTurnNeighbor(rows[idx - 1])) {
                 val prev = rows[idx - 1]
                 item.put("before", (if (prev.role == "me") "用户: " else "你: ") + prev.text.take(180))
             }
-            if (idx + 1 < rows.size) {
+            if (idx + 1 < rows.size && isTurnNeighbor(rows[idx + 1])) {
                 val nxt = rows[idx + 1]
                 item.put("after", (if (nxt.role == "me") "用户: " else "你: ") + nxt.text.take(180))
             }
@@ -456,6 +492,7 @@ object CommMemorySearch {
         val out = JSONObject()
             .put("ok", true)
             .put("mode", "hybrid_rrf")
+            .put("archive_count", rows.count { it.source == "archive" })
             .put("total_searched", rows.size)
             .put("matched", scored.size)
             .put("results", arr)

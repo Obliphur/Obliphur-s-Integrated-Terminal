@@ -317,7 +317,8 @@ class FlowMixin:
             + (f"今日学习/专注简况:\n{daily_hint}\n\n" if daily_hint else "")
             + f"近期对话记录:\n" + ("\n".join(lines) or "(无)")
         )
-        upto = max((int(m.get("ts") or 0) for m in recent), default=0)
+        # 只推进到本次实际送入 Dreaming 的窗口起点；窗口前的新增消息必须留给普通整理。
+        upto = min((int(m.get("ts") or 0) for m in recent if int(m.get("ts") or 0) > 0), default=0)
         clear_snap = int(self.cfg.get("clear_ts") or 0)
         pid = self.pid
         mem_cid = getattr(self.ai, "task_assign", {}).get("memory", "")
@@ -370,6 +371,14 @@ class FlowMixin:
                 self.cfg["mem_live_ts"] = max(now_ms, int(self.cfg.get("mem_live_ts") or 0) + 1)
                 self.log(f"DREAM cleaned live ids={removed}")
                 changed = True
+        extras_present = any(
+            str(parsed.get(k) or "").strip() for k in
+            ("tomorrow_hook", "observation", "today_brief", "yesterday_recap", "study_warmup", "focus_guard", "life_plan")
+        ) or bool(parsed.get("proactive_pool") or parsed.get("topic_cards")) or str(parsed.get("tomorrow_tone") or "normal") != "normal"
+        # 合法但完全空的响应不能把当天标成已整理，否则偶发空响应会吞掉一次整理机会。
+        if not changed and not extras_present:
+            self._dream_next = self._ms() + 30 * 60 * 1000
+            return
         # 夜间批处理扩展：次日预热卡片 / 主动开口池 / 生活线预排 / 家教捎话 / 书桌留物
         self._apply_dream_extras(parsed, today)
         # 零 Token 夜间本地整理：顺手归档超出 KEEP 的旧消息并清理过期临时文件
@@ -413,9 +422,10 @@ class FlowMixin:
             if len(self.messages) > KEEP:
                 from comm.comm_memory import archive_append
                 cut = len(self.messages) - KEEP
-                archive_append(self.dir, self.pid, self.messages[:cut])
-                self.messages = self.messages[cut:]
-                self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + cut
+                archived = archive_append(self.dir, self.pid, self.messages[:cut])
+                if archived >= 0:
+                    self.messages = self.messages[cut:]
+                    self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + cut
         except Exception:
             pass
         try:

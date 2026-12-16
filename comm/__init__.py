@@ -564,10 +564,14 @@ class Comm(RelationshipMixin, DeliveryMixin, ToolsMixin, InteractionMixin, Joint
         if len(self.messages) > KEEP:                  # 一次砍 HISTORY_STEP 的整数倍: 发给模型的历史的起点 (api_messages) 不会跟着滑
             cut = -(-(len(self.messages) - KEEP) // HISTORY_STEP) * HISTORY_STEP
             from comm.comm_memory import archive_append
-            archive_append(self.dir, self.pid, self.messages[:cut])
-            self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + sum(
-                1 for m in self.messages[:cut] if m.get("role") in ("me", "ai") and not m.get("hold"))      # 砍掉的也算在信息总数里
-            self.messages = self.messages[cut:]
+            archived = archive_append(self.dir, self.pid, self.messages[:cut])
+            # 归档失败时保留活动历史，避免磁盘/权限故障变成静默丢记忆。
+            if archived < 0:
+                self.log("CHAT archive failed; keeping history")
+            else:
+                self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + sum(
+                    1 for m in self.messages[:cut] if m.get("role") in ("me", "ai") and not m.get("hold"))      # 砍掉的也算在信息总数里
+                self.messages = self.messages[cut:]
         self._write_async(self._chat_path(self.pid), self._state_payload(self._active_state()))
 
     def set_cfg(self, **kw):

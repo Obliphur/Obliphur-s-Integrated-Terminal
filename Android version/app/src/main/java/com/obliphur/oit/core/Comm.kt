@@ -8294,7 +8294,8 @@ class Comm(
                     val lim = args.optInt("limit", 8).coerceIn(1, 15)
                     val visible = messages.filter { it.role in setOf("me", "ai") && !it.hold && it.pendingReply == null && it.text.isNotBlank() }
                         .map { CommMemorySearch.Row(at = it.at, ts = it.ts, role = it.role, text = it.text, source = "recent") }
-                    result = CommMemorySearch.search(visible, query = q, queries = extraQs, dateFrom = dFrom, dateTo = dTo, limit = lim)
+                    val (archive, cards) = CommMemorySearch.loadArchive(dir, pid)
+                    result = CommMemorySearch.search(archive + visible, query = q, queries = extraQs, dateFrom = dFrom, dateTo = dTo, limit = lim, topicCards = cards)
                 }
                 "oit_reading_memory" -> {
                     result = runCatching {
