@@ -433,9 +433,10 @@ class GaokaoSubjectStore(CourseSubjectStore):
             row["total"] = total
         return compiled
 
-    def lesson_check(self, mid, lid, action, value, expected_rev, profile):
+    def lesson_check(self, mid, lid, action, value, expected_rev, profile, image_data_url=''):
         return self._lesson_update(mid, lid, 'mastery', expected_rev,
-                                   lambda lesson: advance(lesson, self.subject_label, action, value, profile))
+                                   lambda lesson: advance(lesson, self.subject_label, action, value, profile,
+                                                         image_data_url=image_data_url))
 
     def lesson_studio(self, mid, lid, body, profile):
         def run(lesson):

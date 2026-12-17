@@ -1907,6 +1907,25 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _mv = _mastery_action('submit', '答', _pass)
         assert _mv['level'] == 5 and _mv['due'] == _m['due']
         _lesson = _chem_a.course_track_snapshot('H06')['lessons'][0]
+        # 图片随本次批改发送，校验失败不判分，作答附件不写入进度。
+        import json as _image_json
+        from course.course_ai import _content_for_protocol
+        with _patch('course.lesson_mastery.call_model_text', return_value=_pass) as _img_model:
+            _attempt = dict(_lesson, mastery=dict(rev=1, level=0, due='', history=[],
+                                                   active=dict(mode='test', stem='图片独立题', hints=[])))
+            for _bad_image in ('', 'data:image/png;base64,!!!!', 'data:image/png;base64,YWJj'):
+                _assert_error(ValueError, _advance, _attempt, '化学', 'submit', ' ', {'mock': True},
+                              image_data_url=_bad_image)
+            _img_model.assert_not_called()
+            for _proto, _key in [('openai', 'image_url'), ('anthropic', 'source'), ('gemini', 'inline_data')]:
+                _answer = '' if _proto == 'openai' else '见图'
+                _graded = _advance(_attempt, '化学', 'submit', _answer, {'protocol': _proto}, image_data_url=_png1x1)
+                _parts = _content_for_protocol(_img_model.call_args.args[2][0]['content'], _proto)
+                assert _key in _parts[0] and _png1x1.split(',')[1] in str(_parts[0])
+                assert _image_json.loads(_parts[1]['text'])['answer'] == _answer
+                assert _graded['level'] == 4 and 'active' not in _graded and 'iVBORw0' not in str(_graded)
+            _advance(_attempt, '化学', 'submit', '文字答案', {'mock': True})
+            assert isinstance(_img_model.call_args.args[2][0]['content'], str)
         _due_day = _Date.fromisoformat(_mv['due'])
         with _patch('course.lesson_mastery.call_model_text', side_effect=['{"stem":"复验题"}', _pass]):
             _lesson['mastery'] = _advance(_lesson, '化学', 'start', 'review', {'mock': True}, today=_due_day)

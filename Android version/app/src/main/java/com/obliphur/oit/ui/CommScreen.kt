@@ -213,7 +213,7 @@ fun CommScreen(go: (String) -> Unit) {
         core.toast(tr("正在识别图片上的文字…"))
         Thread {
             var text = ""; var err = ""
-            try { text = comm.ocrImage(loadOcrImage(ocrCtx, uri)) }
+            try { text = comm.ocrImage(loadModelImage(ocrCtx, uri)) }
             catch (e: com.obliphur.oit.ai.AiError) { err = e.message ?: "" }
             catch (e: Exception) { err = e.javaClass.simpleName }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -226,7 +226,7 @@ fun CommScreen(go: (String) -> Unit) {
     }
     val pickChatImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        if (pickerOwner == owner) prepareImage { loadOcrImage(ocrCtx, uri) }
+        if (pickerOwner == owner) prepareImage { loadModelImage(ocrCtx, uri) }
     }
     var cameraFile by remember { mutableStateOf<File?>(null) }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -673,9 +673,9 @@ private fun BurstConsentDialog(
 
 /** ❓ 帮助: 沟通页上每个小按钮是干什么的, 还有"无言为真"会禁止沟通的提醒. */
 /** 识别字体用的图片: 够小又是 PNG / JPG / WEBP / GIF 的原样用; 太大或者格式不认 (BMP / HEIC …) 的解码后缩小, 重新压成 JPEG. */
-private fun loadOcrImage(ctx: android.content.Context, uri: android.net.Uri): ByteArray {
+internal fun loadModelImage(ctx: android.content.Context, uri: android.net.Uri, maxBytes: Int = Ai.OCR_MAX_BYTES): ByteArray {
     val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw com.obliphur.oit.ai.AiError("format", "打不开这张图片.")
-    if (raw.size <= Ai.OCR_MAX_BYTES && Ai.imageMime(raw).isNotEmpty()) return raw
+    if (raw.size <= maxBytes && Ai.imageMime(raw).isNotEmpty()) return raw
     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw com.obliphur.oit.ai.AiError("format", "只支持 PNG / JPG / WEBP / GIF 图片")
@@ -688,13 +688,13 @@ private fun loadOcrImage(ctx: android.content.Context, uri: android.net.Uri): By
         while (true) {
             val out = java.io.ByteArrayOutputStream()
             bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
-            if (out.size() <= Ai.OCR_MAX_BYTES || q <= 40) return out.toByteArray()
+            if (out.size() <= maxBytes || q <= 40) return out.toByteArray()
             q -= 12
         }
     } finally { bmp.recycle() }
 }
 
-private fun decodePreviewImage(data: ByteArray): androidx.compose.ui.graphics.ImageBitmap? {
+internal fun decodePreviewImage(data: ByteArray): androidx.compose.ui.graphics.ImageBitmap? {
     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
     android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

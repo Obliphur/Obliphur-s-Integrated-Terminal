@@ -204,9 +204,9 @@ def _extract_multimodal_parts(content: Any) -> list[dict[str, Any]]:
                 head, b64 = url.split(",", 1)
                 mime = head[5:].split(";", 1)[0] or "image/png"
                 out.append({"kind": "image", "mime": mime, "data": b64})
-        elif isinstance(blk.get("inline_data"), dict):
-            inl = blk["inline_data"]
-            out.append({"kind": "image", "mime": str(inl.get("mime_type") or "image/png"), "data": str(inl.get("data") or "")})
+        elif isinstance(blk.get("inline_data") or blk.get("inlineData"), dict):
+            inl = blk.get("inline_data") or blk["inlineData"]
+            out.append({"kind": "image", "mime": str(inl.get("mime_type") or inl.get("mimeType") or "image/png"), "data": str(inl.get("data") or "")})
     return out or [{"kind": "text", "text": ""}]
 
 
@@ -253,15 +253,22 @@ def _normalize_course_id(course: str) -> str:
     return _COURSE_ID_ALIASES.get(cid, cid)
 
 
-def _build_image_user_content(prof: dict[str, Any], img_data_url: str, prompt_text: str) -> Any:
+def _build_image_user_content(prof: dict[str, Any], img_data_url: str, prompt_text: str,
+                              *, max_bytes: int | None = None) -> Any:
     """将 data:image/... 解码并封装为多模态用户消息块。"""
     import ai_assist
 
+    header, _, encoded = img_data_url.partition(",")
+    if not header.startswith("data:image/") or not header.endswith(";base64") or not encoded:
+        raise ValueError("作答图片无效，请重新上传。")
+    if max_bytes and len(encoded) > ((max_bytes + 2) // 3) * 4:
+        raise ValueError("作答图片过大，请压缩后上传。")
     try:
-        _, encoded = img_data_url.split(",", 1)
         image_bytes = base64.b64decode(encoded, validate=True)
     except (ValueError, TypeError):
         raise ValueError("作答图片无效，请重新上传。") from None
+    if max_bytes and len(image_bytes) > max_bytes:
+        raise ValueError("作答图片过大，请压缩后上传。")
     mime = ai_assist.image_mime(image_bytes)
     if not mime:
         raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")

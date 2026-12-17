@@ -17,7 +17,7 @@ function masteryLabel(m) {
   return action + ' · ' + masteryLevels[m.level || 0];
 }
 function openLessonCheck(subject, moduleId, lesson, startMode) {
-  let m = lesson.mastery || {}, busy = false, draft = '', abandoning = false;
+  let m = lesson.mastery || {}, busy = false, draft = '', answerImage = '', abandoning = false;
   const dialog = document.createElement('dialog');
   dialog.className = 'lesson-check';
   dialog.setAttribute('aria-label', '课时检验');
@@ -34,7 +34,11 @@ function openLessonCheck(subject, moduleId, lesson, startMode) {
     if (a) {
       html += '<strong>' + checkModes[a.mode] + (a.mode === 'practice' ? ' · L' + a.hints.length : ' · 无提示') + '</strong>' +
         '<div>' + renderSimpleMd(a.stem) + '</div>' + a.hints.map((h,i) => '<div class="card">L' + (i+1) + '　' + renderSimpleMd(h) + '</div>').join('') +
-        '<textarea aria-label="答案与思路" rows="6" maxlength="8000" placeholder="写下答案和推理过程…"></textarea><div class="row">' +
+        '<textarea aria-label="答案与思路" rows="6" maxlength="8000" placeholder="写下答案和推理过程…"></textarea>' +
+        '<div class="row"><input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" data-check-image />' +
+        button('attach',answerImage ? '更换图片' : '附作答图片') +
+        (answerImage ? '<img alt="作答图片" style="max-width:150px;max-height:110px" data-preview>' + button('remove_image','移除图片') : '') +
+        '</div><div class="row">' +
         button('submit','提交作答','',true);
       if (a.mode === 'practice' && a.hints.length < 5) {
         const n = a.hints.length;
@@ -62,12 +66,46 @@ function openLessonCheck(subject, moduleId, lesson, startMode) {
     }
     dialog.innerHTML = html + '<div role="status"></div>';
     const input = dialog.querySelector('textarea');
+    if (a && answerImage) dialog.querySelector('[data-preview]').src = answerImage;
     if (input) { input.value = draft; input.focus(); }
   }
+  function setBusy(value) {
+    busy = value;
+    dialog.querySelectorAll('button, input, textarea, select').forEach(el => el.disabled = value);
+  }
+  function attach(file) {
+    if (!file || busy || !m.active) return;
+    const status = dialog.querySelector('[role=status]');
+    if (file.size > 4 * 1024 * 1024) { status.textContent = '作答图片不能超过 4 MiB'; return; }
+    if (!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)) {
+      status.textContent = '仅支持 PNG / JPG / WEBP / GIF 图片'; return;
+    }
+    setBusy(true);
+    status.textContent = '正在读取图片…';
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setBusy(false);
+      if (!reader.result) { status.textContent = '图片读取失败'; return; }
+      draft = dialog.querySelector('textarea').value;
+      answerImage = reader.result;
+      draw();
+    };
+    reader.readAsDataURL(file);
+  }
+  dialog.onchange = e => {
+    if (!e.target.matches('[data-check-image]')) return;
+    attach(e.target.files[0]);
+    e.target.value = '';
+  };
+  dialog.onpaste = e => {
+    const file = Array.from(e.clipboardData?.files || []).find(f => f.type.startsWith('image/'));
+    if (file && m.active) { e.preventDefault(); attach(file); }
+  };
   dialog.onclick = async e => {
     const btn = e.target.closest('[data-check]');
     if (!btn || busy) return;
     const action = btn.dataset.check;
+    if (action === 'attach') { dialog.querySelector('[data-check-image]').click(); return; }
     if (action === 'close') { dialog.close(); return; }
     if (action === 'discard' && !abandoning) {
       abandoning = true;
@@ -77,25 +115,24 @@ function openLessonCheck(subject, moduleId, lesson, startMode) {
     abandoning = false;
     const input = dialog.querySelector('textarea');
     if (input) draft = input.value;
+    if (action === 'remove_image') { answerImage = ''; draw(); return; }
     const status = dialog.querySelector('[role=status]');
-    if (action === 'submit' && !draft.trim()) { status.textContent = '请先作答'; return; }
+    if (action === 'submit' && !draft.trim() && !answerImage) { status.textContent = '请填写答案或附上作答图片'; return; }
     const value = action === 'correct' ? dialog.querySelector('select').value :
       (action === 'submit' || action === 'hint' ? draft : btn.dataset.value);
-    busy = true;
+    setBusy(true);
     status.textContent = ({start:'出题中…',submit:'批改中…',hint:'准备提示中…'})[action] || '保存中…';
-    const controls = dialog.querySelectorAll('button, textarea, select');
-    controls.forEach(el => el.disabled = true);
     try {
-      const r = await postAction({type:'lesson_check', subject, module_id:moduleId, lesson_id:lesson.id, action, value, rev:m.rev || 0});
+      const r = await postAction({type:'lesson_check', subject, module_id:moduleId, lesson_id:lesson.id, action, value,
+        ...(action === 'submit' && answerImage ? {image_data_url:answerImage} : {}), rev:m.rev || 0});
       if (!r.ok) { status.textContent = r.error || '请求失败'; return; }
       m = r.mastery;
-      if (action !== 'hint') draft = '';
+      if (action !== 'hint') { draft = ''; answerImage = ''; }
       state[subject] = r[subject];
       renderMain();
       draw();
     } finally {
-      busy = false;
-      controls.forEach(el => el.disabled = false);
+      setBusy(false);
     }
   };
   draw();
