@@ -392,6 +392,8 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
             self.root.after(1500, lambda: toast.notice(tr("🧪  封闭测试"), tr("数据全部放在 {p}, 不会影响主设备的数据. 设备同步已关闭.", p=closedtest.low_dir())))
         else:
             threading.Thread(target=self._check_autostart, args=(True,), daemon=True).start()
+        from pages.ui_perf import watch_loop
+        watch_loop(self.root)
         if config.dev_mode_enabled():
             self.root.after(800, self._auto_dev_ready)
         if getattr(config, "UPDATE_CHECK", 1):

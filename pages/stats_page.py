@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import math
 import random
 import tkinter as tk
@@ -9,6 +10,8 @@ import contract as C
 import window_guard
 from config import COLORS, fmt_hm
 from data_manager import month_prefixes, tally_items
+from data_manager.data_focus import compute_focus_days
+from .ui_perf import measure
 from i18n import tr
 from .widgets import ScrollArea, smooth, cfg, show_pack, hide_pack
 from .contract_page import term_line, term_short, marks   # 合约记录按合约页的逻辑显示词条
@@ -117,6 +120,9 @@ class ContractTermsDialog(tk.Toplevel):
         self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
 
 
+_focus_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="oit-focus-chart")
+
+
 class StatsPage(tk.Frame):
     """📊 Statistics:整点记录活动, 联网理由与各程序的前台时间, 饼状图 + 图例.
 
@@ -141,6 +147,11 @@ class StatsPage(tk.Frame):
         self._tabs_log_on = None
         self._focus_days = []
         self._focus_geom = None
+        self._focus_sig = None
+        self._focus_cache = None
+        self._focus_job = None
+        self._focus_poll = None
+        self.on_chart_changed = None
         self._tip = None            # 「其他」的悬停提示 (一个无边框的小窗)
         # 合约的黑雾 (MECHANICS 18.3): 不为 None 时只显示随机的假数据 (同一个合约里不变)
         self.fog = lambda: None
@@ -240,7 +251,7 @@ class StatsPage(tk.Frame):
                                    highlightbackground=COLORS["border"], highlightthickness=1)
         self.focus_cv = tk.Canvas(self.focus_body, bg=COLORS["bg_card"], highlightthickness=0)
         self.focus_cv.pack(fill="both", expand=True, padx=6, pady=6)
-        self.focus_cv.bind("<Configure>", lambda e: self._draw_focus())
+        self.focus_cv.bind("<Configure>", lambda e: self._paint_focus())
         self.focus_cv.bind("<Motion>", self._focus_hover)
         self.focus_cv.bind("<Leave>", lambda e: self.focus_cv.delete("tip"))
 
@@ -426,6 +437,8 @@ class StatsPage(tk.Frame):
 
     def refresh(self):
         self._hide_tip()
+        if self.page != "focus":
+            self._cancel_focus()
         log_on = bool(self.dm.hour_enabled)
         if not log_on and self.page == "log":
             self.page = "net"
@@ -484,7 +497,6 @@ class StatsPage(tk.Frame):
             hide_pack(self.pie_body)
             show_pack(self.focus_body, fill="both", expand=True, padx=26, pady=(10, 16))
             self._load_focus()
-            self._draw_focus()
             return
         hide_pack(self.focus_legend)
         hide_pack(self.focus_body)
@@ -798,8 +810,19 @@ class StatsPage(tk.Frame):
 
     # ---- 专注计时 ----
 
+    def _cancel_focus(self):
+        if self._focus_poll is not None:
+            self.after_cancel(self._focus_poll)
+            self._focus_poll = None
+        if self._focus_job is not None:
+            self._focus_job.cancel()
+            self._focus_job = None
+
+    def hide(self):
+        self._cancel_focus()
+
     def _load_focus(self):
-        live = self.focus_live() if self.focus_live else None
+        self._cancel_focus()
         today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         seed = self.fog()
         if seed is not None:
@@ -815,11 +838,41 @@ class StatsPage(tk.Frame):
                     br = rnd.uniform(0, 3600 - st)
                     hours.append((st, br) if day + timedelta(hours=h) <= now else (0.0, 0.0))
                 self._focus_days.append((day, hours))
+            self._focus_cache = None
+            self._paint_focus()
             return
-        self._focus_days = [
-            (today - timedelta(days=i), self.dm.focus_hours(today - timedelta(days=i), live, True))
-            for i in range(self.dm.FOCUS_DAYS)
-        ]
+        days = [today - timedelta(days=i) for i in range(self.dm.FOCUS_DAYS)]
+        live = self.focus_live() if self.focus_live else None
+        with measure("focus.snapshot"):
+            snapshot = self.dm.focus_snapshot(days, live)
+        if snapshot == self._focus_cache:
+            self._paint_focus()
+            return
+        # 切换日期或退出黑雾时不显示旧图。后台不访问 Tk，也不持有页面对象。
+        if self._focus_cache is None or not self._focus_days or self._focus_days[0][0] != today:
+            self._focus_days = []
+            self._draw_focus()
+        self._focus_job = _focus_worker.submit(compute_focus_days, snapshot)
+        self._focus_poll = self.after(12, self._finish_focus, snapshot)
+
+    def _finish_focus(self, snapshot):
+        self._focus_poll = None
+        if self.page != "focus" or self._focus_job is None:
+            return
+        if self.fog() is not None or snapshot[-1][0][0].date() != datetime.now().date():
+            self._load_focus()
+            return
+        if not self._focus_job.done():
+            self._focus_poll = self.after(12, self._finish_focus, snapshot)
+            return
+        job, self._focus_job = self._focus_job, None
+        self._focus_days = job.result()
+        self._focus_cache = snapshot
+        self._paint_focus()
+
+    def _paint_focus(self):
+        if self.page == "focus" and self._draw_focus() and self.on_chart_changed:
+            self.on_chart_changed()
 
     def _focus_tick(self):
         try:
@@ -830,7 +883,6 @@ class StatsPage(tk.Frame):
         try:
             if self.page == "focus" and self.winfo_ismapped():
                 self._load_focus()
-                self._draw_focus()
         finally:
             self.after(60000, self._focus_tick)
 
@@ -843,14 +895,17 @@ class StatsPage(tk.Frame):
 
     def _draw_focus(self):
         cv = self.focus_cv
+        now = datetime.now()
+        w = cv.winfo_width()
+        sig = (w, cv.winfo_height(), now.date(), now.hour, self.fog(), self._focus_days)
+        if sig == self._focus_sig:
+            return False
+        self._focus_sig = sig
+        cv._chart_svg = None
         cv.delete("all")
         self._focus_geom = None
-        if not self._focus_days:
-            return
-        w = cv.winfo_width()
-        if w < 50:
-            return
-        card = COLORS["bg_card"]
+        if not self._focus_days or w < 50:
+            return True
         left = config.scaled(118)
         right = config.scaled(128)
         top = config.scaled(24)
@@ -862,7 +917,6 @@ class StatsPage(tk.Frame):
         x0, x1 = left, max(left + 240, w - right)
         slot = (x1 - x0) / 24.0
         bar_w = max(2.0, slot * 0.78)
-        now = datetime.now()
         small = config.font("tiny")
 
         for h in range(0, 24, 3):
@@ -901,6 +955,7 @@ class StatsPage(tk.Frame):
                            font=config.font("small"),
                            text=f"{tr('休息')} {fmt_hm(tot_b)}")
         self._focus_geom = (x0, slot, top, row_h, gap)
+        return True
 
     @staticmethod
     def _fmt_min(sec: float) -> str:

@@ -64,5 +64,28 @@ for d in ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"):
     assert f"QUOTA_MULT_{d}" in page._num_rows
     assert page._num_rows[f"QUOTA_MULT_{d}"]["var"].get() == "1"
 
+# 当前页的刷新不得读写别的标签；切回来仍保留未提交的数字。
+from unittest.mock import patch
+row["var"].set("22:31")
+with patch.object(page, "_sync_num", wraps=page._sync_num) as sync_num:
+    page.refresh()
+    assert all(call.args[0] in page._page_keys["net"][1] for call in sync_num.call_args_list)
+page.show_tab("daily")
+assert row["var"].get() == "22:31"
+
+# 通用网页控件编号不应随兄弟节点的显隐而发生变化。
+from pages.web_page import WebPageAdapter
+with patch("pages.web_page.is_webview2_available", return_value=False):
+    web = WebPageAdapter(root, tk.Frame)
+first, second = tk.Label(web._delegate, text="标题"), tk.Entry(web._delegate)
+first.pack()
+second.pack()
+state = web._build_state()
+entry_id = state["tree"]["children"][-1]["id"]
+first.pack_forget()
+new = web._build_state()
+assert new["revision"] > state["revision"] and new["tree"]["children"][0]["id"] == entry_id
+assert web._handle_action({"type": "set", "id": entry_id, "value": "42"})["ok"]
+assert second.get() == "42"
 root.destroy()
 print("daily settings page check OK")

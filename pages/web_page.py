@@ -20,6 +20,7 @@ import contract as C
 from config import COLORS
 from i18n import tr
 from .contract_page import marks, palette as contract_palette, term_desc, term_short
+from .ui_perf import measure
 from .webview2_host import LocalWebServer, WebView2Host, is_webview2_available
 
 
@@ -109,7 +110,9 @@ class WebPageAdapter(tk.Frame):
         self._wv_loading: tk.Label | None = None
         self._web_server: LocalWebServer | None = None
         self._control_map: dict[str, object] = {}
-        self._last_state = None
+        self._revision = 0
+        if hasattr(self._delegate, "on_chart_changed"):
+            self._delegate.on_chart_changed = self.notify_changed
         self.bind("<Destroy>", self._on_destroy, add="+")
         if self._use_webview:
             self._build_webview()
@@ -256,6 +259,8 @@ class WebPageAdapter(tk.Frame):
 
     def hide(self):
         self._visible = False
+        if hasattr(self._delegate, "on_chart_changed"):
+            self._delegate.hide()
         if self._wv_show_job:
             try:
                 self.after_cancel(self._wv_show_job)
@@ -287,7 +292,7 @@ class WebPageAdapter(tk.Frame):
 
     def _flush_notify(self):
         self._notify_job = None
-        if self._web_server is not None and not self._destroyed:
+        if self._visible and self._web_server is not None and not self._destroyed:
             self._web_server.notify("update")
 
     def _schedule_ui_poll(self):
@@ -360,6 +365,10 @@ class WebPageAdapter(tk.Frame):
 
     @staticmethod
     def _canvas_svg(canvas):
+        # 仅缓存主动标记失效的统计图；其它画布仍实时读取。
+        cached = getattr(canvas, "_chart_svg", None)
+        if cached is not None:
+            return cached
         try:
             items = canvas.find_all()
         except Exception:
@@ -372,7 +381,8 @@ class WebPageAdapter(tk.Frame):
         except Exception:
             w, h = 200, 120
         shapes = []
-        for iid in items[:600]:
+        chart = hasattr(canvas, "_chart_svg")
+        for iid in (items if chart else items[:600]):
             try:
                 t = canvas.type(iid)
                 coords = [round(float(x), 1) for x in canvas.coords(iid)]
@@ -423,7 +433,10 @@ class WebPageAdapter(tk.Frame):
                 continue
         if not shapes:
             return None
-        return {"w": w, "h": h, "bg": _cget_str(canvas, "bg"), "shapes": shapes}
+        result = {"w": w, "h": h, "bg": _cget_str(canvas, "bg"), "shapes": shapes}
+        if chart:
+            canvas._chart_svg = result
+        return result
 
     def _walk(self, widget, path="0", parent_bg=""):
         self._control_map[path] = widget
@@ -573,8 +586,9 @@ class WebPageAdapter(tk.Frame):
             if cols:
                 node["cols"] = cols
 
-        for i, child in enumerate(raw_children):
-            child_node = self._walk(child, f"{path}/{i}", bg or parent_bg)
+        # 隐藏前面的兄弟节点时，后面的输入框仍须保留原来的身份。
+        for child in raw_children:
+            child_node = self._walk(child, str(child), bg or parent_bg)
             if child_node.get("kind") == "skip":
                 continue
             if child_node.get("text") or child_node.get("children") or child_node.get("svg") or child_node.get("kind") in (
@@ -591,9 +605,12 @@ class WebPageAdapter(tk.Frame):
         return out[:200]
 
     def _build_state(self):
-        self._control_map = {}
-        root = self._walk(self._delegate, "0", COLORS.get("bg", ""))
-        return {"title": self._title, "colors": self._colors(), "tree": root}
+        with measure(f"web.tree.{type(self._delegate).__name__}"):
+            self._control_map = {}
+            root = self._walk(self._delegate, "0", COLORS.get("bg", ""))
+            self._revision += 1
+            return {"title": self._title, "colors": self._colors(), "tree": root,
+                    "revision": self._revision, "profile": config.dev_mode_enabled()}
 
     def _handle_action(self, body):
         path = str(body.get("id") or "")
@@ -621,7 +638,9 @@ class WebPageAdapter(tk.Frame):
                 widget.invoke()
             else:
                 widget.event_generate("<Button-1>")
-            self.after_idle(self._notify)
+            # 同步操作直接返回新状态；下拉框可能延迟提交，保留合并后的二次通知。
+            if kind == "combobox":
+                self._notify()
             return {"ok": True, "state": self._build_state()}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "state": self._build_state()}
@@ -1211,7 +1230,7 @@ function control(n){
   }
   return null;
 }
-function node(n,inGrid=false){
+function shell(n,inGrid){
   const wrap=document.createElement('div');
   const cls=[];
   if(n.card)cls.push('card');
@@ -1238,22 +1257,45 @@ function node(n,inGrid=false){
     n.rows.forEach(r=>{const x=document.createElement('div');x.className='trow';x.textContent=[r.text,...(r.values||[])].filter(Boolean).join('  ');rs.appendChild(x)});
     wrap.appendChild(rs);
   }
-  const childGrid=n.layout==='grid';
-  (n.children||[]).forEach(ch=>wrap.appendChild(node(ch,childGrid)));
   return wrap;
 }
-let lastJson='';
+// 只比较本节点的属性。按 Tk 控件标识复用子树，保留焦点、草稿和滚动位置。
+function patch(parent,old,n,inGrid){
+  const {children=[],...own}=n;
+  const sig=JSON.stringify([inGrid,own]);
+  if(!old || old.sig!==sig){
+    const el=shell(n,inGrid);
+    if(old)old.el.replaceWith(el);else parent.appendChild(el);
+    old={el,sig,children:new Map(),offset:el.childElementCount};
+  }
+  const next=new Map();
+  for(const child of children){
+    next.set(child.id,patch(old.el,old.children.get(child.id),child,n.layout==='grid'));
+  }
+  for(const [id,row] of old.children)if(!next.has(id))row.el.remove();
+  let i=old.offset;
+  for(const {el} of next.values()){
+    const at=old.el.children[i++];
+    if(at!==el)old.el.insertBefore(el,at||null);
+  }
+  old.children=next;
+  return old;
+}
+let current=null,lastRevision=0;
 function render(s){
-  if(!s)return;
-  const raw=JSON.stringify(s);
-  if(raw===lastJson)return;
-  lastJson=raw;
-  colors(s.colors);
+  if(!s||!s.tree||s.revision<=lastRevision)return;
+  const start=performance.now();
   const ae=document.activeElement;
-  const fid=ae&&ae.dataset?ae.dataset.id:null;
-  const sel=ae&&typeof ae.selectionStart==='number'?ae.selectionStart:null;
-  $('body').replaceChildren(node(s.tree,false));
-  if(fid){const el=document.querySelector('[data-id="'+CSS.escape(fid)+'"]');if(el){el.focus();if(sel!==null&&el.setSelectionRange)el.setSelectionRange(sel,sel)}}
+  const fid=ae?.dataset?.id;
+  const sel=fid?ae.selectionStart:null;
+  colors(s.colors);
+  current=patch($('body'),current,s.tree,false);
+  lastRevision=s.revision;
+  if(fid&&!ae.isConnected){
+    const el=document.querySelector('[data-id="'+CSS.escape(fid)+'"]');
+    if(el){el.focus({preventScroll:true});if(sel!==null&&el.setSelectionRange)el.setSelectionRange(sel,sel)}
+  }
+  if(s.profile)console.debug('[UI] web.patch',performance.now()-start,'ms');
 }
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}
 const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));es.onmessage=load;load();

@@ -14,6 +14,63 @@ from data_manager.data_common import (
 )
 
 
+def compute_focus_days(snapshot):
+    """同一批日期只解析一次时间戳；只对与当天相交的记录拆分空闲和小时。"""
+    fmt, recs, pause_as_idle, active, offline, daily = snapshot
+    segs = []
+    idle = {}                                  # 专注的开始时刻 → [(空闲开始, 空闲结束)]
+    for r in recs:
+        try:
+            k, st, en = r["k"], datetime.strptime(r["s"], fmt), datetime.strptime(r["e"], fmt)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if k == "idle":
+            if pause_as_idle or not r.get("p"):
+                idle.setdefault(str(r.get("f") or ""), []).append((st, en))
+        elif k in ("study", "break"):
+            segs.append((k, st, en))             # 睡眠不画进专注计时条形图 (留白)
+    if active:
+        segs.append(active)
+        if offline:
+            idle.setdefault(active[1].strftime(fmt), []).extend(offline)
+    idle_starts = {}
+    for key in idle:
+        try:
+            idle_starts[key] = datetime.strptime(key, fmt)
+        except ValueError:
+            pass
+
+    def holes_for(st, en):
+        key = st.strftime(fmt)
+        return [(a, b) for fk, start in idle_starts.items() if fk == key or start <= st
+                for a, b in idle[fk] if b > st and a < en]
+
+    result = []
+    for day0, extra in daily:
+        study = [0.0] * 24
+        rest = [0.0] * 24
+        bounds = [day0 + timedelta(hours=h) for h in range(25)]
+        cut = []
+        for kind, st, en in (*segs, *extra):
+            if en <= day0 or st >= bounds[-1]:
+                continue
+            if kind == "break":
+                cut.append((kind, st, en))
+                continue
+            cut += [(kind, a, b) for a, b in _subtract(st, en, holes_for(st, en))]
+        for kind, st, en in cut:
+            for h in range(24):
+                sec = (min(en, bounds[h + 1]) - max(st, bounds[h])).total_seconds()
+                if sec > 0:
+                    (study if kind == "study" else rest)[h] += sec
+        for h in range(24):
+            # 重叠时专注优先，每小时合计最多 3600 秒。
+            study[h] = min(3600.0, study[h])
+            rest[h] = min(3600.0 - study[h], rest[h])
+        result.append((day0, list(zip(study, rest))))
+    return result
+
+
 class FocusMixin:
     # ---- 专注计时: 每一段专注 / 休息的起止时刻 ----
 
@@ -101,10 +158,11 @@ class FocusMixin:
 
         live: 正在进行的一段 (kind, start), 计到此刻为止.
         pause_as_idle: 专注暂停的时段算空闲 (统计 / 日历用); False 时当作专注 (沟通 / 指令用, MECHANICS 6.9)."""
-        day0 = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        study = [0.0] * 24
-        rest = [0.0] * 24
-        segs = []
+        return compute_focus_days(self.focus_snapshot([day], live, pause_as_idle))[0][1]
+
+    def focus_snapshot(self, days, live=None, pause_as_idle=True):
+        """仅在调用线程读取设备账本和实时回调；后台只处理这份快照。"""
+        now = datetime.now()
         recs = list(self.focus_sessions)
         for led in self.peer_ledgers() or []:
             recs += [r for r in (led.get("focus") or []) if isinstance(r, dict)]
@@ -112,67 +170,24 @@ class FocusMixin:
             start, pause = getattr(self, "focus_pause_live", lambda: (None, None))()
             if start is not None and pause is not None:
                 recs.append({"k": "idle", "s": pause.strftime(self._TS),
-                             "e": datetime.now().strftime(self._TS), "f": start.strftime(self._TS), "p": True})
-        idle = {}                                  # 专注的开始时刻 → [(空闲开始, 空闲结束)]
-        for r in recs:
+                             "e": now.strftime(self._TS), "f": start.strftime(self._TS), "p": True})
+        offline = []
+        if live and live[1] is not None and live[0] != "break":
             try:
-                k, st, en = r["k"], datetime.strptime(r["s"], self._TS), datetime.strptime(r["e"], self._TS)
-            except (KeyError, TypeError, ValueError):
-                continue
-            if k == "idle":
-                if pause_as_idle or not r.get("p"):
-                    idle.setdefault(str(r.get("f") or ""), []).append((st, en))
-            elif k in ("study", "break"):
-                segs.append((k, st, en))             # 睡眠不画进专注计时条形图 (留白)
-        if live and live[1] is not None:
-            now = datetime.now()
-            segs.append((live[0], live[1], now))
-            try:                                   # 还没记下来的这段专注: 有设备离线的部分现在就画成空白 (休息照常)
-                spans = [] if live[0] == "break" else self.offline_spans(live[1].timestamp() * 1000, now.timestamp() * 1000)
-                for a, b in spans:
-                    idle.setdefault(live[1].strftime(self._TS), []).append(
-                        (datetime.fromtimestamp(a / 1000), datetime.fromtimestamp(b / 1000)))
+                offline = [(datetime.fromtimestamp(a / 1000), datetime.fromtimestamp(b / 1000))
+                           for a, b in self.offline_spans(live[1].timestamp() * 1000, now.timestamp() * 1000)]
             except Exception:
                 pass
-        # 行为模式的外出 (MECHANICS 21): 8:2 填充出来的专注 / 休息, 和普通的段落一起画
-        try:
-            segs += [(k, st, en) for k, st, en in self.extra_focus(day)]
-        except Exception:
-            pass
-        # 空闲的优先级最高: 同一段专注 (含被断电/重叠拆分后的子段, 其空闲记录的 f <= st) 里和空闲重叠的部分画成空白; 休息照常
-        def _holes_for(st, en):
-            key = st.strftime(self._TS)
-            hs = list(idle.get(key, []))
-            for fk, spans in idle.items():
-                if fk == key or not fk:
-                    continue
-                try:
-                    fdt = datetime.strptime(fk, self._TS)
-                except ValueError:
-                    continue
-                if fdt <= st:
-                    for ia, ib in spans:
-                        if ib > st and ia < en:
-                            hs.append((ia, ib))
-            return hs
-        cut = []
-        for kind, st, en in segs:
-            if kind == "break":
-                cut.append((kind, st, en))
-                continue
-            cut += [(kind, a, b) for a, b in _subtract(st, en, _holes_for(st, en))]
-        for kind, st, en in cut:
-            for h in range(24):
-                h0 = day0 + timedelta(hours=h)
-                h1 = h0 + timedelta(hours=1)
-                sec = (min(en, h1) - max(st, h0)).total_seconds()
-                if sec > 0:
-                    (study if kind == "study" else rest)[h] += sec
-        for h in range(24):
-            # 理论上不会重叠; 万一重叠, 专注优先, 一小时最多 3600 秒
-            study[h] = min(3600.0, study[h])
-            rest[h] = min(3600.0 - study[h], rest[h])
-        return list(zip(study, rest))
+        daily = []
+        for day in days:
+            try:
+                extra = tuple(self.extra_focus(day))
+            except Exception:
+                extra = ()
+            daily.append((day.replace(hour=0, minute=0, second=0, microsecond=0), extra))
+        active = (live[0], live[1], now) if live and live[1] is not None else None
+        return (self._TS, [dict(r) for r in recs if isinstance(r, dict)], pause_as_idle,
+                active, offline, daily)
 
     def day_intervals(self, day: datetime, live=None, now: datetime = None) -> list:
         """某一天每一段专注 / 休息 / 睡眠的持续区间 [(kind, 开始, 结束)], 按开始时间排好 (kind: study / break / sleep; 空闲不列).

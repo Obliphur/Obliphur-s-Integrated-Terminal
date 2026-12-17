@@ -8,6 +8,7 @@ import config
 from config import COLORS
 from i18n import tr
 from settings_manager import SETTINGS_PAGES
+from ..ui_perf import measure
 from ..widgets import (ScrollArea, smooth, cfg, flavor,
                        show_pack, hide_pack, show_grid, hide_grid)
 
@@ -72,6 +73,7 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
         self.on_contract_theme = on_contract_theme
         self.on_end_setup = on_end_setup
         self.setup_card = None
+        self._page_keys = {}
         self._rows = {}          # 选项类设置的行 (各页上半部分)
         self._num_rows = {}      # 数值类设置的行 (各页下半部分)
         self.areas = {}          # 每个模块一页
@@ -235,7 +237,6 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
         if key == "record":
             self._rec_sig = {}
             self._check_camera()
-            self.refresh_records()
         if key == "alarm" and self.alarm_ui is not None:
             self.alarm_ui.refresh()
         if key in ("comm", "models", "alarm", "extra", "floating"):
@@ -243,11 +244,11 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                 self._refresh_comm()
             if key == "models":
                 self._refresh_models_page()
-            if key == "floating":
-                self._refresh_floating_page()
+
             hide_pack(self.foot)                 # 沟通 / 额外功能 / 悬浮窗 / 闹钟即时保存，无需提交本页。
         else:
             show_pack(self.foot, fill="x", padx=28, pady=(4, 10))
+        self.refresh()
         for k, b in self._tab_btns.items():
             if k == key:
                 cfg(b, bg=COLORS.get("accent_fill", COLORS["accent"]),
@@ -269,13 +270,20 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
 
 
     def refresh(self):
-        self._refresh_update_card()
-        self.refresh_records()
-        self.refresh_achievements()
-        self._refresh_floating_page()
+        with measure(f"settings.{self._tab}"):
+            self._refresh_tab()
+
+    def _refresh_tab(self):
+        if self._tab == "basic":
+            self._refresh_update_card()
+            self.refresh_achievements()
+        elif self._tab == "record":
+            self.refresh_records()
+        elif self._tab == "floating":
+            self._refresh_floating_page()
         # 文字翻译不用每次刷新都重设: 换语言时整个界面会重建.
         # 下面只改真正变了的属性 (cfg), 避免每次刷新把几十个控件全部重画一遍.
-        if self.setup_card is not None:
+        if self._tab == "basic" and self.setup_card is not None:
             left = self.sm.setup_left_seconds()
             if left > 0:
                 h, rem = divmod(left, 3600)
@@ -289,7 +297,9 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
 
         self._syncing = True
         try:
-            for key, row in self._rows.items():
+            choices, numbers = self._page_keys[self._tab]
+            for key in choices:
+                row = self._rows[key]
                 self._sync_widget(key)
                 cfg(row["lbl_current"],
                     text=f"{tr('当前')}: {tr(self.sm.display(key))}")
@@ -308,7 +318,8 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                     hide_pack(row["btn_cancel"])
 
             today = datetime.now().weekday()
-            for key, row in self._num_rows.items():
+            for key in numbers:
+                row = self._num_rows[key]
                 spec = row["spec"]
                 self._sync_num(key)
                 cur = ""                  # 不再显示 "当前: …"

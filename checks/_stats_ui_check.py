@@ -236,6 +236,50 @@ root.update()
 assert page.contract_mode == "done"
 assert page.contracts_body.winfo_manager() == "pack" and page.violations_body.winfo_manager() == ""
 
+# 跨午夜的专注、暂停、对端休息和外出；计算使用快照而非后续修改的记录。
+from datetime import datetime, timedelta
+import time
+from data_manager.data_focus import compute_focus_days
+from pages.web_page import WebPageAdapter
+
+today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+yesterday = today - timedelta(days=1)
+st = yesterday.replace(hour=23, minute=30)
+dm.focus_sessions = [dict(k="study", s=str(st), e=str(today.replace(minute=30))),
+                     dict(k="idle", s=str(today), e=str(today.replace(minute=10)), f=str(st), p=True)]
+dm.peer_ledgers = lambda: [{"focus": [dict(k="break", s=str(today.replace(minute=30)),
+                                           e=str(today.replace(hour=1)))]}]
+dm.extra_focus = lambda day: [("study", day.replace(hour=8), day.replace(hour=9))]
+snap = dm.focus_snapshot([today, yesterday])
+assert dm.focus_hours(today, None, False)[0] == (1800, 1800)
+dm.focus_sessions[0]["e"] = str(today.replace(minute=20))
+result = compute_focus_days(snap)
+assert result[0][1][0] == (1200, 1800) and result[1][1][23] == (1800, 0)
+assert result[0][1][8] == (3600, 0)
+
+page._set_page("focus")
+page._set_page("net")
+assert page._focus_job is None and page._focus_poll is None
+page._set_page("focus")
+deadline = time.monotonic() + 5
+while page._focus_job is not None and time.monotonic() < deadline:
+    root.update()
+    time.sleep(.01)
+assert page._focus_days[0][1][0] == (600, 1800)
+page.refresh()
+assert page._focus_job is None, "相同快照不重复提交计算"
+root.geometry("950x680+5000+5000")
+root.deiconify()
+root.update()
+items = page.focus_cv.find_all()
+assert len(items) > 600
+svg = WebPageAdapter._canvas_svg(page.focus_cv)
+assert len(svg["shapes"]) == len(items)
+page._draw_focus()
+assert items == page.focus_cv.find_all() and WebPageAdapter._canvas_svg(page.focus_cv) is svg
+page.fog = lambda: 42
+page.refresh()
+assert page._focus_cache is None and page.focus_cv._chart_svg is None
 root.destroy()
 shutil.rmtree(_TMP, ignore_errors=True)
-print("stats check OK (contracts: 通过记录 / 违规记录)")
+print("stats check OK (通过记录 / 违规记录 / 专注图异步刷新)")

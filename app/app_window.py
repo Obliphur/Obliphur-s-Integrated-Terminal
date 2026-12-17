@@ -20,6 +20,7 @@ from i18n import tr
 from pages import (AchievementsPage, CalendarPage, CommPage, ContractPage, HourLogPage,
                    PrescriptPage, SettingsPage, StatsPage)
 from pages.share_dock import AiDataView, ShareDock
+from pages.ui_perf import measure
 from pages.widgets import LoadingCover, cfg, frozen
 from pages.course_page import CoursePage
 from pages.room_page import RoomPage
@@ -696,7 +697,7 @@ class WindowMixin(SidebarMixin):
             toast.warn(tr("黑雾笼罩: 合约期间无法打开设置."))
             return
         # 先在冻结状态下刷新目标页、再置顶, 最后整窗一次性显示 —— 避免切换时的撕裂
-        with frozen(self.root):
+        with measure(f"switch.{key}"), frozen(self.root):
             self._show_page(key)
 
     def _set_sidebar_visible(self, visible: bool):

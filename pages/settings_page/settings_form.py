@@ -24,6 +24,7 @@ class FormMixin:
         area = self.areas[page]
         body = area.inner
         choices, nums = page_specs(page)
+        self._page_keys[page] = ([s["key"] for s in choices], [s["key"] for s in nums])
         for spec in choices:
             self._build_row(body, spec, area)
         groups = []
@@ -103,7 +104,6 @@ class FormMixin:
                 "lbl_current": lbl_cur, "lbl_pending": lbl_pending,
                 "btn_cancel": btn_cancel, "pend": pend, "synced": None,
             }
-        area.bind_children()
 
     def _sync_num(self, key: str, force: bool = False):
         """把填写框同步成当前生效值; 用户改过但还没提交的框不动 (除非 force)."""
@@ -232,8 +232,6 @@ class FormMixin:
 
         if key not in EVENTS and kind in ("choice", "combo", "float"):
             self._choices_widgets.append((key, widget))
-
-        area.bind_children()
 
     def _chime_values(self, path: str = "", key="CHIME_WAV"):
         """内置音效与选好的文件；自选音频只显示文件名。"""
