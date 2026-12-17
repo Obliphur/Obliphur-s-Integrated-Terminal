@@ -55,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +83,16 @@ import com.obliphur.oit.core.CommText
 import com.obliphur.oit.core.tr
 
 // ════════════════ 沟通 (MECHANICS 24) ════════════════
+
+internal fun chatUnread(previous: List<ChatMsg>, current: List<ChatMsg>, unread: Set<Int>): Set<Int> {
+    val tail = previous.lastOrNull() ?: return emptySet()
+    val boundary = current.indexOfLast { it.id == tail.id && it.uid == tail.uid }
+    if (boundary < 0) return emptySet()
+    val oldIds = previous.mapTo(hashSetOf()) { it.id }
+    return current.filterIndexed { i, m ->
+        m.role == "ai" && (m.id in unread || (i > boundary && m.id !in oldIds))
+    }.mapTo(linkedSetOf()) { it.id }
+}
 
 @Composable
 fun CommScreen(go: (String) -> Unit) {
@@ -325,8 +336,23 @@ fun CommScreen(go: (String) -> Unit) {
             }
         }
     }
-    val list = rememberLazyListState()
-    LaunchedEffect(comm.pid) {
+    val chatKey = owner to comm.clearTsForVoice()
+    val list = androidx.compose.runtime.key(chatKey) { rememberLazyListState() }
+    val scrollScope = androidx.compose.runtime.key(chatKey) { rememberCoroutineScope() }
+    var previous by remember(chatKey) { mutableStateOf(msgs) }
+    var unread by remember(chatKey) { mutableStateOf(emptySet<Int>()) }
+    var manualScroll by remember(chatKey) { mutableStateOf(false) }
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect {
+            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) manualScroll = true
+        }
+    }
+    LaunchedEffect(list) {
+        snapshotFlow { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }.collect {
+            if (it) { unread = emptySet(); manualScroll = false }
+        }
+    }
+    LaunchedEffect(chatKey) {
         comm.voice.stop()
         val session0 = voiceSession
         val name = comm.personaName()
@@ -340,7 +366,7 @@ fun CommScreen(go: (String) -> Unit) {
                     if (comm.voice.played(name, m)) continue
                     val index = comm.visible().asReversed().indexOfFirst { it.uid == m.uid }
                     if (index < 0) continue
-                    list.scrollToItem(index)
+                    if (!manualScroll) list.scrollToItem(index)
                     comm.voice.play(name, m)
                     while (comm.voice.state in listOf("loading", "playing")) {
                         if (session0 != voiceSession) break
@@ -352,9 +378,18 @@ fun CommScreen(go: (String) -> Unit) {
             } finally { voiceAutoRunning = false }
         }
     }
-    // 倒排: 第 0 项是最新的一条, 在最下面. 新消息来了 (收到的 / 同步来的) 滑到最新; 正在往上翻很早的记录时不打断 (自己发的除外)
-    LaunchedEffect(msgs.firstOrNull()?.id, msgs.size) {
-        if (!voiceAutoRunning && msgs.isNotEmpty() && (list.firstVisibleItemIndex <= 4 || msgs.last().role == "me")) list.scrollToItem(0)
+    // 在倒排列表按稳定键重定位之前记录是否贴底。第 0 项可能是长气泡，不能只看索引。
+    val wasAtBottom = remember(list, msgs) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
+    LaunchedEffect(list, msgs) {
+        val old = previous
+        previous = msgs
+        if (old == msgs) return@LaunchedEffect
+        if (wasAtBottom) {
+            unread = emptySet()
+            if (!voiceAutoRunning && msgs.isNotEmpty()) list.scrollToItem(0)
+        } else {
+            unread = chatUnread(old, msgs, unread)
+        }
     }
     fun report(why: String) {
         core.toast(tr(why), "warn")
@@ -393,17 +428,27 @@ fun CommScreen(go: (String) -> Unit) {
         }
         if (tensionText.isNotEmpty()) Text(tensionText, color = o.dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
         // 倒排 + 上下各留一点空白: 第一条 / 最后一条也能再滑过去一些, 新消息总是贴着底部
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 64.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(msgs.size, key = { index ->
-                val m = msgs[msgs.lastIndex - index]
-                "${owner.first}:${m.id}:${m.uid}"
-            }) { index ->
-                val m = msgs[msgs.lastIndex - index]
-                val me = m.role == "me"
-                Bubble(m, m.at, m.ts, m.shown, if (me) mine else theirs, if (me) myInitial else theirInitial,
-                    if (!me && voiceEnabled) playMessage else null)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 64.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(msgs.size, key = { index ->
+                    val m = msgs[msgs.lastIndex - index]
+                    "${owner.first}:${m.id}:${m.uid}"
+                }) { index ->
+                    val m = msgs[msgs.lastIndex - index]
+                    val me = m.role == "me"
+                    Bubble(m, m.at, m.ts, m.shown, if (me) mine else theirs, if (me) myInitial else theirInitial,
+                        if (!me && voiceEnabled) playMessage else null)
+                }
+            }
+            if (unread.isNotEmpty()) AccentButton("↓ ${unread.size}条新消息",
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
+                val index = msgs.asReversed().indexOfFirst { it.id == unread.first() }
+                if (index >= 0) scrollScope.launch {
+                    list.scrollToItem(index)
+                    unread = emptySet()
+                }
             }
         }
         val blocked = comm.blocked()

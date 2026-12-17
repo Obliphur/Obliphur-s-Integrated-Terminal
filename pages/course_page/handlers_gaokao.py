@@ -62,6 +62,21 @@ class _GaokaoHandlersMixin:
         return None
 
     def _handle_gaokao_action(self, atype: str, body: dict) -> dict | None:
+        if atype == 'practice_resume_save':
+            subject = str(body.get('subject') or '')
+            row = body.get('resume') or {}
+            return {'ok': self.store.save_resume(subject, row, clear_id=str(body.get('clear_id') or ''))}
+        if atype == 'practice_resume_open':
+            subject = str(body.get('subject') or '')
+            store = self._practice_store(subject)
+            row = self.store.resumes().get(subject)
+            if not row or row['ts'] != body.get('ts') or not store:
+                return {'ok': False}
+            if store.get_module(row['module_id'])['id'] != row['module_id']:
+                return {'ok': False, 'error': '找不到断点所在的章节。'}
+            store.set_module(row['module_id'])
+            return {'ok': True, 'resume': row}
+
         # ---- 高考数学（oep） ----
         if atype == "oep_configure":
             en = bool(body.get("enabled", False))

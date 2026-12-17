@@ -9,6 +9,7 @@ import json
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import urllib.parse
 from datetime import datetime
@@ -523,6 +524,8 @@ class CommPage(CommVoiceMixin, tk.Frame):
             "cfg_current": cfg_current,
             "who_options": who_options,
             "who_current": who_current,
+            "clear_ts": c.cfg.get("clear_ts", 0),
+            "snapshot_ns": str(time.monotonic_ns()),
             "other_text": other_text,
             "other_dot_color": comm_mod.STATUS_COLORS.get(other_kind, COLORS.get("text_dim", "#8b97ad")),
             "tension_text": tension_text,

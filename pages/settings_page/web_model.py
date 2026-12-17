@@ -11,6 +11,18 @@ from sound_effects import EVENTS
 from . import SettingsPage
 
 
+_ALIASES = {
+    'PAUSE_REWIND': '暂停专注 专注暂停 回退 倒扣',
+    'BREAK_CARRY_RATE': '休息暂停 暂停休息 结余',
+    'BREAK_WARN_ENABLED': '休息提醒 剩余一分钟 倒计时 提示',
+    'BREAK_SOUND': '休息提醒 提示音 铃声',
+    'HOUR_LOG_ENABLED': '整点提醒 每小时提醒',
+    'CHIME_WAV': '整点提醒 报时 铃声',
+    'WINDOW_SOUND': '窗口提醒',
+}
+_FOCUS_TITLE = '专注确认提醒（还在吗）'
+
+
 class SettingsModel(SettingsPage):
     def _build(self):
         # 只初始化业务状态。继承的 Frame 仅用作系统对话框的父级和调度器。
@@ -117,8 +129,55 @@ class SettingsModel(SettingsPage):
                     instant=spec['kind']=='choice' and spec['apply']==APPLY_INSTANT,
                     ack=self._ack.get(key, 0))
 
+    def _search_items(self):
+        # 只索引可见项的元数据，不加载其他页的设备、档案或动态卡片。
+        for page, _ in SETTINGS_PAGES:
+            for group in page_specs(page):
+                for spec in group:
+                    key = spec['key']
+                    yield page, key, spec['label'], _ALIASES.get(key, '')
+        yield 'timer', 'focus.check', _FOCUS_TITLE, '专注提醒 确认窗 超时 FOCUS_CHECK_EVERY FOCUS_CHECK_GRACE'
+        if self.on_open_rules:
+            yield 'net', 'rules', '规则', '名单 黑名单 白名单 过滤模式'
+        if self.sm.in_setup():
+            yield 'basic', 'end_setup', '结束配置期', ''
+        if self.username_get and self.username_set:
+            yield 'basic', 'username', '用户名', ''
+        if self.ach_store is not None:
+            yield 'basic', 'achievements', '成就', ''
+        if self.sync is not None:
+            yield 'basic', 'sync.address', '设备同步', '绑定 设备地址'
+        if self.updater is not None:
+            yield 'basic', 'check', '检查更新', '版本'
+        if self.alarm is not None:
+            for key, label in [('on', '开启闹钟'), ('time', '闹钟时间'), ('tone', '铃声'), ('volume', '音量')]:
+                yield 'alarm', 'alarm.' + key, label, ''
+        if self.comm is not None:
+            from .web_comm import _MODELS
+            yield 'models', 'models.api', '新增/修改 AI 配置', 'API'
+            for role, title in _MODELS:
+                yield 'models', 'models.' + role, title, ''
+            for key, label in [('persona', '当前人设'), ('primary_persona', '主人设与伴侣设定'),
+                               ('user_profile', '身份背景'), ('answer_images', '解答图片'),
+                               ('pro_lang', '主动谈话语言'), ('sched_follow', '日程跟随'),
+                               ('room_npc_chat', '情景房间 · 角色对话'), ('show_avatar', '显示头像')]:
+                yield 'comm', key, label, ''
+            yield 'extra', 'voice.settings', 'AI 语音配置', ''
+        yield 'basic', 'external.choose', '外部软件安装位置', ''
+        yield 'record', 'camera.pick', '选择摄像头', '录像 目光'
+        yield 'floating', 'floating.hotkey', '网页工具面板快捷键', '热键'
+        yield 'floating', 'floating.size', '悬浮窗默认大小', ''
+        for key, label in [('lasso.open', 'Process Lasso'), ('java.install', 'Android 构建 Java'),
+                           ('obsidian.choose', 'Obsidian'), ('semantic.folder', '本地语义检索'),
+                           ('semantic.lore', '世界书'), ('music.all', '音乐工具')]:
+            yield 'extra', key, label, ''
+
     def web_model(self):
         cards = self._basic() if self._tab == 'basic' else []
+        if self._tab == 'timer':
+            cards.append(dict(title=_FOCUS_TITLE, rows=[dict(kind='label', id='focus.check',
+                label=f'普通专注每 {config.FOCUS_CHECK_EVERY // 60} 分钟一次，合约专注每 40–60 分钟一次。'
+                      f'{config.FOCUS_CHECK_GRACE // 60} 分钟内未确认将自动结束专注。')]))
         if self._tab == 'net' and self.on_open_rules:
             cards.append(dict(title='规则', rows=[dict(kind='button', id='rules', label='打开')]))
         for module in self._modules():
@@ -127,7 +186,7 @@ class SettingsModel(SettingsPage):
         due = int(self.sm.seconds_until_next() or 0)
         n = self.sm.staged_count()
         status = f'待生效修改 {n} 项 · 最近一项 {due//3600} 小时 {due%3600//60} 分后生效' if n else '当前没有待生效的修改'
-        return dict(view='settings', tabs=SETTINGS_PAGES, tab=self._tab, cards=cards,
+        return dict(view='settings', tabs=SETTINGS_PAGES, tab=self._tab, cards=cards, search=list(self._search_items()),
                     fields=[self._field(s) for s in choices + nums], status=status, pending=n)
 
     def _submit(self, data, specs):
@@ -237,7 +296,13 @@ class SettingsModel(SettingsPage):
 CSS = r"""
 #body{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0;container-type:inline-size;overflow-wrap:anywhere}
 .app{max-width:84em;margin:auto;padding:16px clamp(10px,2.4vw,30px) 12px}
-.st-tabs{display:grid;grid-template-columns:repeat(13,auto);gap:5px;padding-bottom:12px}
+.st-search{position:relative;flex:none;margin-bottom:8px}
+.st-search input{width:100%;min-width:0}
+.st-hits:not(:empty){position:absolute;inset:100% 0 auto;z-index:3;max-height:50vh;overflow:auto;background:var(--bg-card);border:1px solid var(--border);border-radius:5px;padding:4px}
+.st-hits button{display:block;width:100%;text-align:left;white-space:normal;background:transparent;border:0;color:var(--text)}
+.st-hits button:hover,.st-hits button:focus-visible{background:var(--clear-hover);color:var(--accent)}
+.st-hit{outline:2px solid var(--accent);outline-offset:-2px;border-radius:5px}
+.st-tabs{display:grid;grid-template-columns:repeat(13,auto);gap:5px;padding-bottom:12px;max-height:28vh;overflow:auto}
 .st-tabs button{font-size:.92em;padding:7px .45em;font-weight:600;white-space:nowrap}
 .st-tabs button:not(.accent){border-color:transparent;background:transparent;color:var(--text-dim)}
 .st-tabs button:not(.accent):hover{background:var(--bg-card);color:var(--accent);border-color:var(--border)}
@@ -301,12 +366,56 @@ function add(p,tag,cls='',text=''){
 function btn(p,title,fn,cls=''){
   const b=add(p,'button',cls,title);b.type='button';b.onclick=fn;return b;
 }
+function locate(key){
+  const target=[...main.querySelectorAll('[data-key]')].find(el=>el.dataset.key===key);
+  if(!target)return;
+  const row=target.closest('.st-line')||target;
+  main.querySelector('.st-hit')?.classList.remove('st-hit');
+  row.classList.add('st-hit');
+  row.tabIndex=-1;row.focus({preventScroll:true});
+  row.scrollIntoView({block:'center',behavior:'instant'});
+  clearTimeout(state.highlight);
+  state.highlight=setTimeout(()=>row.classList.remove('st-hit'),3000);
+}
 if(!root.settings){
+  const search=add(root,'div','st-search'),input=add(search,'input'),hits=add(search,'div','st-hits');
+  input.type='search';input.placeholder='搜索全部设置';input.setAttribute('aria-label',input.placeholder);
   const tabs=add(root,'div','st-tabs'),main=add(root,'div','st-main'),foot=add(root,'div','st-foot');
   root.settings={tabs,main,foot,drafts:new Map(),positions:new Map()};
-  for(const [id,title] of m.tabs)btn(tabs,title,()=>action(id,'tab')).dataset.tab=id;
+  const names=new Map(m.tabs);
+  function results(){
+    hits.replaceChildren();
+    const q=input.value.trim().toLowerCase();
+    if(!q)return;
+    const terms=q.split(/\s+/);
+    for(const [page,key,label,aliases] of state.items){
+      const text=[names.get(page),label,key,aliases].join(' ').toLowerCase();
+      if(!terms.every(t=>text.includes(t)))continue;
+      btn(hits,names.get(page)+'  ›  '+label,()=>{
+        input.value='';hits.replaceChildren();
+        if(page===state.tab)locate(key);
+        else{state.jump={page,key};action(page,'tab')}
+      });
+    }
+    if(!hits.children.length)add(hits,'div','st-line','未找到相关设置');
+    hits.scrollTop=0;
+  }
+  input.oninput=input.onfocus=results;
+  search.onfocusout=e=>{if(!search.contains(e.relatedTarget))hits.replaceChildren()};
+  search.onkeydown=e=>{
+    if(e.isComposing)return;
+    if(e.key==='Escape'){input.value='';hits.replaceChildren();input.focus()}
+    if(e.target===input&&e.key==='Enter')hits.querySelector('button')?.click();
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();
+      const list=[input,...hits.querySelectorAll('button')];
+      list[(list.indexOf(e.target)+(e.key==='ArrowDown'?1:-1)+list.length)%list.length].focus();
+    }
+  };
+  for(const [id,title] of m.tabs)btn(tabs,title,()=>{state.jump=null;action(id,'tab')}).dataset.tab=id;
 }
 const state=root.settings,{main,tabs,foot,drafts,positions}=state;
+state.items=m.search;
 const changed=state.tab!==m.tab;
 if(changed){
   if(state.tab)positions.set(state.tab,main.scrollTop);
@@ -367,6 +476,7 @@ function renderCard(box,c){
       actions=null;
       row=add(box,'div','st-line');
       if(r.kind==='label'){
+        if(r.id)row.dataset.key=r.id;
         const info=add(row,'div','st-info',r.label||'');
         if(r.value)add(info,'span','',r.value);
       }else{
@@ -376,7 +486,7 @@ function renderCard(box,c){
       continue;
     }
     if(!actions)actions=add(row||add(box,'div','st-line'),'div','st-actions');
-    const b=btn(actions,r.label,()=>action(r.id,'card',''));b.disabled=!!r.disabled;
+    const b=btn(actions,r.label,()=>action(r.id,'card',''));b.disabled=!!r.disabled;b.dataset.key=r.id;
     if(r.value)add(actions,'small','',r.value);
   }
 }
@@ -431,5 +541,9 @@ if(m.fields.length){
   foot.firstChild.textContent=m.status;foot.lastChild.disabled=!m.pending;
 }
 // 页脚决定滚动区的实际高度，在它就位后恢复位置，避免页尾向上跳。
-if(changed)main.scrollTop=positions.get(tab)||0;
+if(changed){
+  main.scrollTop=positions.get(tab)||0;
+  tabs.querySelector('.accent')?.scrollIntoView({block:'nearest'});
+}
+if(state.jump?.page===tab){locate(state.jump.key);state.jump=null}
 """

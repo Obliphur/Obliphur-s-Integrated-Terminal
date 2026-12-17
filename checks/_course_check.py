@@ -275,7 +275,28 @@ def _check_practice_history(subjects):
                 assert cached["model"] == "cached" and cached["items"] == idx["items"]
 
 
+def _check_course_resume():
+    from course.gaokao_physics import GaokaoPhysicsStore
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        local, peer = CourseStore(a), CourseStore(b)
+        GaokaoPhysicsStore(a, course_store=local)
+        row = dict(ts=1234, kind='practice', module_id='P03', id='q3', stem='题干', draft='半段答案', number=3)
+        assert local.save_resume('physics', row)
+        reloaded = CourseStore(a)
+        GaokaoPhysicsStore(a, course_store=reloaded)
+        assert reloaded.resumes()['physics']['draft'] == '半段答案'
+        assert peer.apply_sync_doc(reloaded.sync_doc())
+        assert peer.resumes()['physics']['number'] == 3
+        assert not peer.save_resume('physics', dict(ts=2000), clear_id='别的题')
+        assert peer.save_resume('physics', dict(ts=2000), clear_id='q3')
+        peer.apply_sync_doc(reloaded.sync_doc())
+        assert 'physics' not in peer.resumes()
+        local.apply_sync_doc(peer.sync_doc())
+        assert 'physics' not in local.resumes()
+
+
 def main():
+    _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. CourseStore 持久化、解锁、短板与日报闭环
         store = CourseStore(tmp)
@@ -1361,8 +1382,8 @@ console.log('JS_MATH_OK');
         assert proc.returncode == 0 and "JS_MATH_OK" in proc.stdout, f"前端公式渲染自检失败: {proc.stdout}\n{proc.stderr}"
 
         # 失败及重复点击都不能越过待练队列，教师忙碌时不能清空草稿。
-        from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_LESSON_TRACK, JS_GAOKAO, JS_APP_SHELL
-        practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_IMMERSIVE + JS_LESSON_TRACK + JS_GAOKAO
+        from pages.course_web import JS_CORE, JS_RESUME, JS_IMMERSIVE, JS_LESSON_TRACK, JS_GAOKAO, JS_APP_SHELL
+        practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_RESUME + JS_IMMERSIVE + JS_LESSON_TRACK + JS_GAOKAO
         from pages.course_web import JS_LESSON_CHECK
         practice_js += JS_LESSON_CHECK
         practice_js += JS_APP_SHELL[JS_APP_SHELL.index("async function postAction("):JS_APP_SHELL.index("function sendAction(")]
@@ -1429,6 +1450,15 @@ async function run() {
   el.imChatInput.value='draft';
   el.btnImSend.onclick();
   assert.equal(el.imChatInput.value,'draft');
+  m.busy = false;
+  let draftRequest;
+  postAction = async payload => { draftRequest = payload; return {ok:true}; };
+  el.imChatInput.oninput();
+  await flushResume();
+  assert.equal(draftRequest.type,'practice_resume_save');
+  assert.equal(draftRequest.resume.id,'two');
+  assert.equal(draftRequest.resume.number,2);
+  assert.equal(draftRequest.resume.draft,'draft');
   immersiveMode = null;
   document.querySelector = () => area;
   el.immersiveOverlayRoot.setAttribute = () => {};

@@ -426,6 +426,24 @@ class CourseProgressStore(private val dataDir: File) {
 
     fun isGaokao(courseId: String): Boolean = courseId in GAOKAO_IDS
 
+    internal fun resume(id: String): CourseResume? {
+        if (!isGaokao(id)) return null
+        val saved = CourseResumeStore(dataDir, id).read() ?: return null
+        if (saved.kind == "practice") return saved
+        if (saved.kind != "check") return null
+        val topic = CourseCatalog.curriculum(id)?.topics?.find { it.id == saved.module } ?: return null
+        return saved.takeIf { gaokaoTrack(id, topic).lessons.any(saved::matches) }
+    }
+
+    internal fun saveCheckDraft(id: String, lesson: GaokaoLesson, text: String): Boolean = synchronized(lessonLock) {
+        if (!isGaokao(id) || !lesson.mastery.has("active")) return false
+        val saved = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(id)
+            ?.optJSONObject("lesson_progress")?.optJSONObject(lesson.moduleId)?.optJSONObject("lessons")
+            ?.optJSONObject(lesson.id)?.optJSONObject("mastery") ?: return false
+        if (saved.optLong("rev") != lesson.mastery.optLong("rev")) return false
+        CourseResumeStore(dataDir, id).check(lesson, text)
+    }
+
     private fun gaokaoObj(root: JSONObject, courseId: String): JSONObject {
         val courses = root.optJSONObject("courses") ?: JSONObject().also { root.put("courses", it) }
         return courses.optJSONObject(courseId) ?: JSONObject().also { courses.put(courseId, it) }
@@ -680,10 +698,12 @@ class CourseProgressStore(private val dataDir: File) {
             }
         }
         row.put(field, JSONObject(next.toString()).put("rev", maxOf(System.currentTimeMillis(), rev + 1)))
-        Store.write(desktopStateFile, root)
+        if (!Store.write(desktopStateFile, root)) return false
+        field != "mastery" || CourseResumeStore(dataDir, courseId).check(lesson.copy(mastery = row.getJSONObject(field)))
     }
 
-    fun stateLastModified(): Long = if (desktopStateFile.exists()) desktopStateFile.lastModified() else 0L
+    fun stateLastModified(): Long = maxOf(desktopStateFile.lastModified(),
+        GAOKAO_IDS.maxOf { CourseResumeStore(dataDir, it).modified() })
 
     @Synchronized
     fun gaokaoTargets(courseId: String, moduleId: String): Triple<Boolean, Int, Int> {
@@ -731,7 +751,7 @@ class CourseProgressStore(private val dataDir: File) {
         out["meta"] = JSONObject()
             .put("active_course", activeCourse())
             .put("enabled_courses", JSONArray(CourseCatalog.courses().map { it.id }.filter { it in enabledCourses() }))
-        val courses = root?.optJSONObject("courses") ?: return out
+        val courses = root?.optJSONObject("courses") ?: JSONObject()
         for (cid in listOf("music", "literature", "english")) {
             val cobj = courses.optJSONObject(cid) ?: continue
             val tracksOut = JSONObject()
@@ -787,7 +807,12 @@ class CourseProgressStore(private val dataDir: File) {
             }
         }
         for (gid in listOf("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")) {
-            val gobj = courses.optJSONObject(gid) ?: continue
+            val checkpoint = CourseResumeStore(dataDir, gid).read()
+            val gobj = courses.optJSONObject(gid)
+            if (gobj == null) {
+                if (checkpoint != null) out["gaokao:$gid"] = JSONObject().put("resume", checkpoint.json())
+                continue
+            }
             val sel = when (gid) {
                 "oep" -> gobj.optJSONObject("selected_modules")?.optString("oep").orEmpty()
                 else -> gobj.optString("selected_module")
@@ -802,6 +827,7 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("lesson_progress", gobj.optJSONObject("lesson_progress") ?: JSONObject())
                 .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
                 .apply {
+                    if (checkpoint != null) put("resume", checkpoint.json())
                     if (gid == "chinese") ClassicalReading.parse(gobj.optJSONObject("classical"))?.let {
                         put("classical", it.json())
                     }
@@ -940,6 +966,7 @@ class CourseProgressStore(private val dataDir: File) {
                     val gid = key.removePrefix("gaokao:")
                     if (gid !in listOf("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")) continue
                     val gobj = courses.optJSONObject(gid) ?: JSONObject().also { courses.put(gid, it) }
+                    if (CourseResumeStore(dataDir, gid).merge(value.optJSONObject("resume"))) changed = true
                     if (gid == "chinese") ClassicalReading.parse(value.optJSONObject("classical"))?.let { incoming ->
                         val current = ClassicalReading.parse(gobj.optJSONObject("classical"))
                         val merged = current?.merge(incoming) ?: incoming

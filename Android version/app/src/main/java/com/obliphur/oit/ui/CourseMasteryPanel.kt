@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.obliphur.oit.OitApp
@@ -102,12 +101,25 @@ internal fun MasteryPanel(
     val m = lesson.mastery
     val active = m.optJSONObject("active")
     val mode = active?.optString("mode")
-    var answer by rememberSaveable(active?.optString("stem"), mode) { mutableStateOf("") }
+    val initial = remember(active) { if (active == null) "" else store.resume(course.id)?.takeIf { it.matches(lesson) }?.draft.orEmpty() }
+    var answer by remember(active?.optString("stem"), mode, initial) { mutableStateOf(initial) }
     var attachment by remember(active?.optString("stem"), mode) {
         mutableStateOf<Pair<ByteArray, androidx.compose.ui.graphics.ImageBitmap>?>(null)
     }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var savedDraft by remember(m.optLong("rev"), initial) { mutableStateOf(initial) }
+    fun flush(): Boolean {
+        if (active == null || answer == savedDraft) return true
+        if (!store.saveCheckDraft(course.id, lesson, answer)) {
+            error = "草稿保存失败"
+            return false
+        }
+        savedDraft = answer
+        return true
+    }
+    LaunchedEffect(answer, m.optLong("rev")) { kotlinx.coroutines.delay(300); flush() }
+    DisposableEffect(m.optLong("rev")) { onDispose { flush() } }
     val pickAnswerImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null || busy || running) return@rememberLauncherForActivityResult
         running = true
@@ -134,7 +146,7 @@ internal fun MasteryPanel(
     var showHistory by remember { mutableStateOf(false) }
     var abandoning by remember(active) { mutableStateOf(false) }
     fun submit(action: String, cause: String = "") {
-        if (busy || running) return
+        if (busy || running || !flush()) return
         val response = answer.trim()
         val attachedImage = if (action == "grade") attachment?.first else null
         if (action == "grade" && response.isBlank() && attachedImage == null) {

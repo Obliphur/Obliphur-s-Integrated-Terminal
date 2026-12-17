@@ -7,6 +7,13 @@ import android.os.Build
 import android.provider.Settings as SysSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -56,6 +63,95 @@ import java.time.LocalDate
 
 // ════════════════ Settings 页 (MECHANICS 1) ════════════════
 
+private const val FOCUS_TITLE = "专注确认提醒（还在吗）"
+private data class SettingHit(val page: String, val key: String, val label: String, val aliases: String = "")
+
+private fun settingIndex(theme: String, setup: Boolean, sync: Boolean) = buildList {
+    for ((page, _) in Schema.PAGES) {
+        val (opts, nums) = Schema.pageSpecs(page, theme)
+        for (spec in opts + nums) {
+            val aliases = when (spec.key) {
+                "PAUSE_REWIND" -> "暂停专注 专注暂停 回退 倒扣"
+                "BREAK_CARRY_RATE" -> "休息暂停 暂停休息 结余"
+                "BREAK_WARN_ENABLED" -> "休息提醒 剩余一分钟 倒计时 提示"
+                "BREAK_SOUND" -> "休息提醒 提示音 铃声"
+                "HOUR_LOG_ENABLED" -> "整点提醒 每小时提醒"
+                "CHIME_WAV" -> "整点提醒 报时 铃声"
+                "FILTER_MODE" -> "规则 黑名单 白名单"
+                else -> ""
+            }
+            add(SettingHit(page, spec.key, spec.label, aliases))
+        }
+    }
+    add(SettingHit("timer", "focus.check", FOCUS_TITLE, "专注提醒 确认窗 超时 FOCUS_CHECK_EVERY FOCUS_CHECK_GRACE"))
+    if (setup) add(SettingHit("basic", "setup", "结束配置期"))
+    if (sync) add(SettingHit("basic", "sync", "设备同步", "绑定 设备地址"))
+    add(SettingHit("basic", "achievement", "成就"))
+    add(SettingHit("basic", "update", "更新", "版本"))
+    add(SettingHit("basic", "basic", "后台运行", "权限 电池优化 自启动"))
+    add(SettingHit("net", "net", "VPN", "权限"))
+    if (Build.VERSION.SDK_INT >= 31) add(SettingHit("log", "log", "准点提醒", "精确闹钟 整点提醒"))
+    add(SettingHit("window", "window", "使用情况访问权限"))
+    add(SettingHit("record", "record", "录像文件", "录屏 摄像头"))
+    add(SettingHit("comm", "comm", "人设", "伴侣"))
+    add(SettingHit("alarm", "alarm", "闹钟", "铃声 音量 时间"))
+    add(SettingHit("extra", "voice", "AI 语音"))
+    add(SettingHit("extra", "music", "音乐引擎"))
+    add(SettingHit("extra", "lore", "世界书", "语义检索"))
+    add(SettingHit("extra", "obsidian", "Obsidian"))
+    add(SettingHit("models", "api", "新增/修改 AI 配置"))
+    add(SettingHit("models", "main", "聊天模型（主模型）"))
+    add(SettingHit("models", "ocr", "识字模型"))
+    add(SettingHit("models", "review", "评判模型"))
+    add(SettingHit("models", "memory", "记忆整理模型"))
+}
+
+@Composable
+private fun SettingSearch(theme: String, setup: Boolean, select: (SettingHit?) -> Unit) {
+    val focus = LocalFocusManager.current
+    val sync = OitApp.instance.sync != null
+    val items = remember(theme, setup, sync) { settingIndex(theme, setup, sync) }
+    val pages = remember { Schema.PAGES.toMap() + ("models" to "模型") }
+    var query by remember { mutableStateOf("") }
+    OutlinedTextField(query, { select(null); query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("搜索全部设置") }, trailingIcon = {
+            if (query.isNotEmpty()) TextButton({ query = "" }) { Text("清空") }
+        })
+    if (query.isBlank()) return
+    val matches = remember(query, items) {
+        val words = query.trim().split(Regex("\\s+"))
+        items.filter { hit ->
+            val text = "${pages[hit.page]} ${hit.label} ${hit.key} ${hit.aliases}"
+            words.all { text.contains(it, ignoreCase = true) }
+        }
+    }
+    if (matches.isEmpty()) Dim("未找到相关设置")
+    else androidx.compose.runtime.key(query) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+            for (hit in matches) Text("${pages[hit.page]}  ›  ${hit.label}", color = LocalOit.current.text,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    focus.clearFocus(); query = ""; select(hit)
+                }.padding(horizontal = 8.dp, vertical = 12.dp))
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun Target(active: Boolean, content: @Composable () -> Unit) {
+    val requester = remember { BringIntoViewRequester() }
+    var highlight by remember(active) { mutableStateOf(active) }
+    if (active) LaunchedEffect(requester) {
+        withFrameNanos { }
+        requester.bringIntoView()
+        kotlinx.coroutines.delay(3000)
+        highlight = false
+    }
+    val modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester)
+    Column(if (highlight) modifier.border(2.dp, LocalOit.current.accent) else modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
@@ -63,33 +159,37 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
     val o = LocalOit.current
     val core = OitApp.instance.core
     val s = core.settings
-    // 这一页还没保存的修改: key → 填写框里的文字 / 选中的值
-    val edits = remember(tab) { mutableStateMapOf<String, String>() }
+    // 各页独立保留草稿；保存仍只清空当前页。
+    val drafts = remember { Schema.PAGES.associate { it.first to mutableStateMapOf<String, String>() } }
+    val edits = drafts[tab] ?: remember(tab) { mutableStateMapOf<String, String>() }
+    var destination by remember { mutableStateOf<SettingHit?>(null) }
+    val target = destination?.takeIf { it.page == tab }?.key
     var aiSettings by remember { mutableStateOf(false) }
     PageColumn {
+        SettingSearch(s.str("THEME"), s.inSetup()) { destination = it; if (it != null) setTab(it.page) }
         Segmented((Schema.PAGES.map { (k, label) ->
             val n = s.pending.keys.count { Schema.BY_KEY[it]!!.page == k }
             k to (tr(label) + if (n > 0) " ⏳$n" else "")
-        } + ("models" to tr("模型"))), tab) { setTab(it) }
+        } + ("models" to tr("模型"))), tab) { destination = null; setTab(it) }
 
         if (tab == "models") {
-            OitCard {
+            Target(target == "api") { OitCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("新增/修改 AI 配置"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
                     PlainButton(tr("设置")) { aiSettings = true }
                 }
-            }
+            } }
             var modelRevision by remember { mutableIntStateOf(0) }
             if (aiSettings) AiSettingsDialog { aiSettings = false; modelRevision++ }
-            ModelAssignmentRow("main", "聊天模型（主模型）", modelRevision) { modelRevision++ }
-            ModelAssignmentRow("ocr", "识字模型", modelRevision) { modelRevision++ }
-            ModelAssignmentRow("review", "评判模型", modelRevision) { modelRevision++ }
-            ModelAssignmentRow("memory", "记忆整理模型", modelRevision) { modelRevision++ }
+            for ((role, title) in listOf("main" to "聊天模型（主模型）", "ocr" to "识字模型",
+                    "review" to "评判模型", "memory" to "记忆整理模型")) {
+                Target(target == role) { ModelAssignmentRow(role, title, modelRevision) { modelRevision++ } }
+            }
             return@PageColumn
         }
 
         if (tab == "basic") {
-            if (s.inSetup()) OitCard(border = o.accent) {
+            if (s.inSetup()) Target(target == "setup") { OitCard(border = o.accent) {
                 var ask by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("⏳  配置期"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
@@ -101,8 +201,9 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                 if (ask) Confirm(tr("结束配置期"), tr("结束后每次修改都要等 48 小时,不能撤销."), true, { ask = false }) {
                     core.endSetupPeriod()
                 }
-            }
+            } }
             // 成就 (MECHANICS 17): 单独一页, 从这里打开
+            Target(target == "achievement") {
             OitCard(Modifier.clickable { OitApp.instance.navRequests.tryEmit("ach") }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("🏆  成就"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
@@ -111,19 +212,29 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                     PlainButton(tr("打开")) { OitApp.instance.navRequests.tryEmit("ach") }
                 }
             }
-            SyncCard()
+            }
+            if (OitApp.instance.sync != null) Target(target == "sync") { SyncCard() }
         }
 
         val (opts, nums) = Schema.pageSpecs(tab, s.str("THEME"))
-        if (tab == "net") RulesCard()
-        for (spec in opts.filter { it.key != "FILTER_MODE" }) OptionRow(spec, edits)    // 过滤名单模式在规则弹窗里切换
-        PageExtras(tab, act)
-        if (tab == "comm") CommSettings()
-        if (tab == "extra") ExtraSettings()
-        if (tab == "alarm") AlarmSettings()
+        if (tab == "net") Target(target == "FILTER_MODE") { RulesCard() }
+        if (tab == "timer") Target(target == "focus.check") {
+            OitCard {
+                Text(FOCUS_TITLE, fontWeight = FontWeight.Bold, color = o.text)
+                Text("普通专注每 ${(Cfg.FOCUS_CHECK_EVERY / 60).toInt()} 分钟一次，合约专注每 40–60 分钟一次。" +
+                    "${(Cfg.FOCUS_CHECK_GRACE / 60).toInt()} 分钟内未确认将自动结束专注。", color = o.text)
+            }
+        }
+        for (spec in opts.filter { it.key != "FILTER_MODE" }) {
+            Target(target == spec.key) { OptionRow(spec, edits) }
+        }
+        PageExtras(tab, act, target)
+        if (tab == "comm") Target(target == "comm") { CommSettings() }
+        if (tab == "extra") ExtraSettings(target)
+        if (tab == "alarm") Target(target == "alarm") { AlarmSettings() }
         if (nums.isNotEmpty()) {
             Heading(tr("数值"))
-            for (spec in nums.filter { it.group == null }) NumRow(spec, edits)
+            for (spec in nums.filter { it.group == null }) Target(target == spec.key) { NumRow(spec, edits) }
             val week = nums.filter { it.group == "weekday" }
             if (week.isNotEmpty()) {
                 Heading(tr("按星期调整联网额度"))
@@ -131,15 +242,17 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                 for (spec in week) {
                     val dow = DayOfWeek.of(Cfg.WEEKDAY_KEYS.indexOf(spec.key) + 1)
                     val quota = s.num("DAILY_LIMIT") * s.num(spec.key)
-                    NumRow(spec, edits, short = true,
-                        note = "= ${fmtHm(quota)}" + if (dow == today) "  ◂ " + tr("今天") else "")
+                    Target(target == spec.key) {
+                        NumRow(spec, edits, short = true,
+                            note = "= ${fmtHm(quota)}" + if (dow == today) "  ◂ " + tr("今天") else "")
+                    }
                 }
             }
             // 日常: 周一到周日的睡觉时间 (MECHANICS 19)
             val sleep = nums.filter { it.group == "sleep" }
             if (sleep.isNotEmpty()) {
                 Heading(tr("🌙  睡觉时间"))
-                for (spec in sleep) NumRow(spec, edits, short = true)
+                for (spec in sleep) Target(target == spec.key) { NumRow(spec, edits, short = true) }
             }
         }
         val delayedOnPage = Schema.ALL.any { it.page == tab && it.delayed }
@@ -198,11 +311,11 @@ private fun ModelAssignmentRow(role: String, title: String, revision: Int, chang
 
 /** 设置 → 额外功能: AI 语音及其他本机工具。 */
 @Composable
-private fun ExtraSettings() {
-    VoiceSettingsCard()
-    MusicEngineCard()
-    LorebookCard()
-    ObsidianCard()
+private fun ExtraSettings(target: String?) {
+    Target(target == "voice") { VoiceSettingsCard() }
+    Target(target == "music") { MusicEngineCard() }
+    Target(target == "lore") { LorebookCard() }
+    Target(target == "obsidian") { ObsidianCard() }
 }
 
 @Composable
@@ -348,7 +461,7 @@ private fun savePage(tab: String, edits: MutableMap<String, String>) {
             else -> {}
         }
     }
-    edits.clear()
+    for (spec in Schema.ALL) if (spec.delayed && spec.page == tab) edits.remove(spec.key)
     when {
         errors.isNotEmpty() -> core.toast(errors.joinToString("\n"), "warn")
         staged + instant == 0 -> core.toast(tr("这一页没有修改."))
@@ -443,22 +556,26 @@ private fun OptionRow(spec: Spec, edits: MutableMap<String, String>) {
             }
             Kind.INSTANT_TEXT -> {
                 val cur = s.str(spec.key)
-                Segmented(spec.choices.map { it.first to tr(it.second) }, cur) { core.stageSetting(spec.key, it) }
-                var custom by remember(cur) { mutableStateOf(cur) }
+                Segmented(spec.choices.map { it.first to tr(it.second) }, cur) {
+                    core.stageSetting(spec.key, it); edits.remove(spec.key)
+                }
+                val custom = edits[spec.key] ?: cur
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(custom, { custom = it }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton({ if (custom.isNotBlank()) core.stageSetting(spec.key, custom.trim()) }) { Text(tr("应用"), color = o.accent) }
+                    OutlinedTextField(custom, { edits[spec.key] = it }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton({
+                        if (custom.isNotBlank() && core.stageSetting(spec.key, custom.trim()).first != StageResult.INVALID)
+                            edits.remove(spec.key)
+                    }) { Text(tr("应用"), color = o.accent) }
                 }
             }
             Kind.TEXT -> {
-                val cur = s.str(spec.key)
-                var custom by remember(cur) { mutableStateOf(cur) }
+                val custom = edits[spec.key] ?: s.str(spec.key)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(custom, { custom = it }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(custom, { edits[spec.key] = it }, singleLine = true, modifier = Modifier.weight(1f))
                     TextButton({
                         if (custom.isNotBlank() || spec.windows) {          // 提升时段可以清空
                             val (status, msg) = core.stageSetting(spec.key, custom.trim())
-                            if (status != StageResult.INVALID) core.toast(msg)
+                            if (status != StageResult.INVALID) { edits.remove(spec.key); core.toast(msg) }
                         }
                     }) { Text(tr("应用修改"), color = o.accent) }
                 }
@@ -537,12 +654,12 @@ private fun updateProgress(u: com.obliphur.oit.service.Updater): String {
 /** 各页上 Android 特有的权限 / 系统设置入口. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PageExtras(tab: String, act: MainActivity) {
+private fun PageExtras(tab: String, act: MainActivity, target: String?) {
     val o = LocalOit.current
     val ctx = LocalContext.current
     val app = OitApp.instance
     fun open(i: Intent) = runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    if (tab == "basic") OitCard {
+    if (tab == "basic") Target(target == "update") { OitCard {
         // 更新 (MECHANICS 16)
         LocalTick.current
         val u = app.updater
@@ -572,8 +689,9 @@ private fun PageExtras(tab: String, act: MainActivity) {
             if (peers) PlainButton(tr("📤 发给其他设备")) { app.relayUpdates(true) }
             PlainButton(tr("发布页")) { runCatching { u.openReleasePage() } }
         }
-    }
-    when (tab) {
+    } }
+    if (tab !in listOf("basic", "net", "log", "window", "record")) return
+    Target(target == tab) { when (tab) {
         "basic" -> OitCard {
             // 后台 / 熄屏时系统不暂停 OIT: 计时, 断网, 设备同步照常 (MECHANICS 15.3)
             val bg = com.obliphur.oit.service.Background
@@ -637,7 +755,7 @@ private fun PageExtras(tab: String, act: MainActivity) {
             if (!ok) PlainButton(tr("去授予")) { open(Intent(SysSettings.ACTION_USAGE_ACCESS_SETTINGS)) }
         }
         "record" -> RecordingsCard(act)
-    }
+    } }
 }
 
 // ════════════════ 录像 (目光 / 刻痕, MECHANICS 18.8) ════════════════

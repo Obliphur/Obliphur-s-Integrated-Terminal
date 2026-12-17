@@ -9,6 +9,7 @@ from .js_bootstrap import JS_BOOTSTRAP
 from .js_core import JS_CORE
 from .js_english import JS_ENGLISH
 from .js_gaokao import JS_GAOKAO
+from .js_resume import JS_RESUME
 from .js_immersive import JS_IMMERSIVE
 from .js_lesson_track import JS_LESSON_TRACK
 from .js_lesson_check import JS_LESSON_CHECK
@@ -35,6 +36,7 @@ def build_course_html() -> str:
             JS_LITERATURE,
             JS_ENGLISH,
             JS_TEACHER,
+            JS_RESUME,
             JS_IMMERSIVE,
             JS_LESSON_TRACK,
             JS_LESSON_CHECK,

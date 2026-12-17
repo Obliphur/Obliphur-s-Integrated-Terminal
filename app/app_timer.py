@@ -162,9 +162,13 @@ class TimerMixin:
             return 0.0
         return max(0.0, time.monotonic() - self.start_mono)
 
+    @staticmethod
+    def _pause_rewind_rate() -> float:
+        return max(1.0, float(config.PAUSE_REWIND))
+
     def _focus_elapsed(self) -> float:
         """计时器认可的专注秒数: 墙上时间减去暂停时段 × (1 + PAUSE_REWIND) (MECHANICS 6.9)."""
-        rate = 1.0 + max(1.0, float(config.PAUSE_REWIND))
+        rate = 1.0 + self._pause_rewind_rate()
         return max(0.0, self._focus_wall() - rate * self._pause_secs())
 
     def _pause_focus(self):
@@ -176,9 +180,9 @@ class TimerMixin:
         self._pause_wall = datetime.now()
         self._close_check_win()
         self._status(tr("已暂停专注"), COLORS["text_dim"])
-        self.lbl_sub.config(text=tr("暂停中: 专注时间按 ×{r:g} 倒退").format(r=float(config.PAUSE_REWIND)))
         self._sync_timer_buttons()
         self._save_timer_state()
+        self.schedule_update()
         self.refresh_display()
         self._refresh_if_visible("stats", "cal")
 
@@ -863,7 +867,6 @@ class TimerMixin:
         elif self.state == RUNNING:
             if self._pause_mono is not None:
                 self._status(tr("已暂停专注"), COLORS["text_dim"])
-                self.lbl_sub.config(text=tr("暂停中: 专注时间按 ×{r:g} 倒退").format(r=float(config.PAUSE_REWIND)))
             else:
                 self._status(tr("专注中…"), COLORS["accent"])
             self.schedule_update()
@@ -891,9 +894,7 @@ class TimerMixin:
             rate = self.contract.focus_rate(self.start_wall)   # 现在还是不是阻滞中 (合约结束后就不再减慢)
             cur_m = self.contract.focus_minutes(self.start_wall, elapsed)
             if self.contract.fog():
-                # 黑雾: 专注时看不到专注时长 (预计休息时长也能推出时长, 一起不显示)
-                cfg(self.lbl_time, text="???")
-                cfg(self.lbl_sub, text="")
+                self._mask_focus_time()
                 self.update_job = self.root.after(200, self.update)
                 return
             cfg(self.lbl_time, text=f"{cur_m:.2f} min")
@@ -905,7 +906,10 @@ class TimerMixin:
             if rate < 1:
                 sub += "\n" + tr("阻滞: 这段专注的时间按 {p}% 增长", p=int(round(rate * 100)))
             if self._pause_mono is not None:
-                sub = tr("暂停中: 专注时间按 ×{r:g} 倒退").format(r=float(config.PAUSE_REWIND))
+                rewind = self._pause_rewind_rate()
+                # 每秒墙上时间仍增长 1 秒, 扣掉 (1 + 倍率) 后按倍率净倒退.
+                sub = tr("暂停中: 专注时间按 ×{r:g} 倒退 · 距归零结束 {t}",
+                         r=rewind, t=fmt_ms(elapsed / rewind))
             cfg(self.lbl_sub, text=sub)
             self.update_job = self.root.after(200, self.update)
 
@@ -973,8 +977,15 @@ class TimerMixin:
         if hasattr(self, "timer_file"):
             self._save_timer_state()            # 清掉文件里的进行中的休息, 重开时不会再记一遍
 
+    def _mask_focus_time(self):
+        # 黑雾: 预计休息时长和归零倒计时都能推出专注时长, 一起不显示.
+        cfg(self.lbl_time, text="???")
+        cfg(self.lbl_sub, text="")
+
     def refresh_display(self):
         if self.contract.fog():
+            if self.state == RUNNING:
+                self._mask_focus_time()     # 合约切换时立即遮住, 不等下次计时器刷新
             self.lbl_today.config(text=tr("今日: ???"))
             return
         self.lbl_today.config(text=tr("今日: {h:.1f} h").format(h=self.dm.get_today_hours()))

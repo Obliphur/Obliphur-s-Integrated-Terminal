@@ -484,6 +484,8 @@ class CourseStore:
             if isinstance(existing, dict):
                 norm = normalizer(existing) if normalizer is not None else existing
                 if isinstance(norm, dict) and norm is not existing:
+                    if cid in self._SYNC_GAOKAO_IDS and (resume := self._normalize_resume(existing.get("resume"))):
+                        norm["resume"] = resume
                     existing.clear()
                     existing.update(norm)
                 return existing
@@ -1498,6 +1500,50 @@ class CourseStore:
 
     _SYNC_GAOKAO_IDS = ("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")
 
+    @staticmethod
+    def _normalize_resume(raw: Any) -> dict:
+        ts = raw.get("ts") if isinstance(raw, dict) else None
+        if type(ts) is not int or not 0 < ts < 2**53:
+            return {}
+        kind = raw.get("kind")
+        if kind not in ("practice", "check"):
+            return {"ts": ts} if set(raw) == {"ts"} else {}
+        out = {"ts": ts, "kind": kind}
+        for key, cap in (("module_id", 64), ("lesson_id", 256), ("id", 256), ("stem", 18000), ("draft", 12000)):
+            value = raw.get(key, "")
+            out[key] = value[:cap] if isinstance(value, str) else ""
+        if not (out["module_id"] and out["id"] and out["stem"].strip()) or (kind == "check" and not out["lesson_id"]):
+            return {}
+        number = raw.get("number")
+        out["number"] = max(1, min(number, 10000)) if type(number) is int else 1
+        return out
+
+    def resumes(self) -> dict:
+        """按学科读取未完成题目；界面不接收墓碑。"""
+        with self._lock:
+            out = {}
+            for gid in self._SYNC_GAOKAO_IDS:
+                row = self._normalize_resume(self._state["courses"].get(gid, {}).get("resume"))
+                if row.get("kind"):
+                    out[gid] = row
+            return out
+
+    def save_resume(self, gid: str, raw: dict, *, clear_id: str = "") -> bool:
+        """草稿不计入学习进度；较早的同步或请求不能覆盖较新的断点。"""
+        row = self._normalize_resume(raw)
+        if gid not in self._SYNC_GAOKAO_IDS or not row:
+            return False
+        with self._lock:
+            gobj = self._state["courses"].setdefault(gid, {})
+            cur = self._normalize_resume(gobj.get("resume"))
+            if clear_id and cur.get("id") != clear_id:
+                return False
+            if row["ts"] <= cur.get("ts", 0):
+                return False
+            gobj["resume"] = row
+            self._save()
+            return True
+
     def sync_doc(self) -> dict[str, Any]:
         """导出紧凑的跨设备同步文档（单调进度、选修模块配置、近期正式课次与日报）。"""
         with self._lock:
@@ -1630,6 +1676,9 @@ class CourseStore:
                     "lesson_progress": copy.deepcopy(gobj.get("lesson_progress") or {}),
                     "lesson_catalog": catalog,
                 }
+                resume = self._normalize_resume(gobj.get("resume"))
+                if resume:
+                    out[f"gaokao:{gid}"]["resume"] = resume
                 if gid == "chinese" and gobj.get("classical"):
                     out["gaokao:chinese"]["classical"] = copy.deepcopy(gobj["classical"])
             return out
@@ -1763,6 +1812,10 @@ class CourseStore:
                     if not isinstance(gobj, dict):
                         gobj = {}
                         courses[gid] = gobj
+                    resume = self._normalize_resume(val.get("resume"))
+                    if resume.get("ts", 0) > self._normalize_resume(gobj.get("resume")).get("ts", 0):
+                        gobj["resume"] = resume
+                        changed = True
                     if gid == "chinese" and val.get("classical"):
                         from .classical_reading import merge, normalize
                         local = normalize(gobj.get("classical"))

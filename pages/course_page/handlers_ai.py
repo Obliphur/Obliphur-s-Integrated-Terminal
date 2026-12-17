@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import re
 import threading
+import time
 import uuid
 
 from course.gaokao_rubric import parse_lesson_markers
@@ -161,8 +162,12 @@ class _AIHandlersMixin:
                     teacher_confirmed = bool(
                         exercise_id and body.get("practice_mode", True)
                         and re.search(r"\[NEXT_READY\]\s*$", reply_text, re.IGNORECASE)
-                        and self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
+                        and (self.store.resumes().get(course, {}).get('id') == exercise_id
+                             if body.get('detached_resume') else
+                             self._confirm_practice_exercise(course, unit, exercise_id=exercise_id))
                     )
+                    if teacher_confirmed:
+                        self.store.save_resume(course, {'ts': time.time_ns() // 1_000_000}, clear_id=exercise_id)
                     lesson_passed = False
                     lesson_note = ""
                     next_lesson = None

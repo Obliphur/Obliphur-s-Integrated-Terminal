@@ -119,6 +119,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     val row = questions?.optJSONObject(index)
     val ready = row?.optBoolean("ready") == true
     val complete = current?.has("result") == true
+    val gaokao = store.isGaokao(practice.course.id)
     var input by rememberSaveable(current?.optString("id"), index) { mutableStateOf(row?.optString("draft").orEmpty()) }
     val targets = remember(practice) { if (practice.track == "study") CourseTargets(practice.course.id, practice.unit) else null }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
@@ -134,6 +135,18 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     }
     var restart by remember { mutableStateOf(false) }
     val title = tr(when (practice.mode) { "lesson" -> "单元考核"; "exam" -> "阶段考试"; else -> "沉浸练习" })
+    if (gaokao && current != null && row != null && !ready && !complete) {
+        fun flush() {
+            val latest = batch ?: return
+            if (busy || latest.optInt("index") != index || latest.has("result")) return
+            val item = latest.getJSONArray("questions").getJSONObject(index)
+            if (item.optBoolean("ready") || item.optString("draft") == input) return
+            try { batch = practice.saveDraft(latest, input) }
+            catch (_: Exception) { error = "草稿保存失败" }
+        }
+        LaunchedEffect(input, busy) { delay(300); flush() }
+        DisposableEffect(practice) { onDispose { flush() } }
+    }
     fun runTask(block: () -> JSONObject) {
         if (busy) return
         busy = true
@@ -146,6 +159,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: Exception) {
+                if (gaokao) batch = practice.load()
                 error = e.message ?: tr("操作失败")
             } finally {
                 busy = false
@@ -156,7 +170,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
         if (busy) return
         if (current != null && !ready && input != row?.optString("draft")) {
             try {
-                practice.update(current) { _, item -> item.put("draft", input) }
+                batch = practice.saveDraft(current, input)
             } catch (e: Exception) {
                 error = tr("学习记录保存失败")
                 return
@@ -252,7 +266,8 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
         } else if (row != null) {
             val stem = row.questionText(row.getString("stem"))
             if (questions.length() > 1) CourseSteps(questions.length(), index)
-            CourseQuestionCard(stem, "${index + 1} / ${questions.length()}   ·   " + tr(current.getString("difficulty")))
+            val position = if (current.has("number")) "第${current.optInt("number")}题" else "${index + 1} / ${questions.length()}"
+            CourseQuestionCard(stem, "$position   ·   " + tr(current.getString("difficulty")))
             if (row.has("grade")) {
                 OitCard {
                     CourseResult(row.getString("grade"), row.getDouble("score"))
@@ -287,8 +302,10 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                 CourseAnswerField(input, !busy) { input = it }
                 AccentButton(tr("提交批改"), !busy && input.isNotBlank(), Modifier.fillMaxWidth()) {
                     val answer = input.trim()
+                    val original = input
                     runTask {
-                        practice.answer(current, answer, practice.review(store, stem, answer, label))
+                        val pending = if (gaokao && original != row.optString("draft")) practice.saveDraft(current, original) else current
+                        practice.answer(pending, answer, practice.review(store, stem, answer, label))
                     }
                 }
                 if (!practice.formal) PlainButton(tr("提示"), !busy) {

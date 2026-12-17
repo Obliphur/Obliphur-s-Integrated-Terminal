@@ -75,6 +75,7 @@ async function runLessonCheck(m, action, value='') {
     const r = await postAction({type:'lesson_check', subject:m.subject, module_id:m.moduleId, lesson_id:m.lessonId,
       action, value, ...(action === 'submit' && m.pendingImage ? {image_data_url:m.pendingImage} : {}), rev:m.mastery.rev || 0});
     if (!r.ok) { m.error = r.error || '请求失败'; return; }
+    const oldRev = m.mastery.rev;
     m.mastery = r.mastery;
     if (r[m.subject]) state[m.subject] = r[m.subject];
     if (action !== 'hint') {
@@ -83,6 +84,8 @@ async function runLessonCheck(m, action, value='') {
       const input = document.getElementById('imChatInput');
       if (input) input.value = '';
     }
+    if (m.mastery.active) await saveImmersiveResume(m, true);
+    else if (oldRev) await retireImmersiveResume(m.subject, oldRev);
   } finally {
     m.busy = false;
     m.status = '';
@@ -115,10 +118,17 @@ function bindLessonCheck(root, m, inpEl, exit, locked) {
   });
   if (locked) root.querySelectorAll('button, textarea, select, input').forEach(el => el.disabled = true);
 }
-function openLessonCheck(subject, moduleId, lesson, startMode) {
+function openLessonCheck(subject, moduleId, lesson, startMode, explicitResume = null) {
   if (immersiveMode) return;
   immersiveMode = {kind:'check', subject, moduleId, lessonId:lesson.id, title:lesson.title,
     mastery:lesson.mastery || {}, ctrlEnterSend:true};
+  const row = explicitResume || state.resume?.[subject];
+  if (row?.kind === 'check' && row.module_id === moduleId && row.lesson_id === lesson.id &&
+      row.id === String(immersiveMode.mastery.rev)) {
+    Object.assign(immersiveMode, {draftText:row.draft, savedResumeDraft:row.draft, savedResumeId:row.id});
+    resumeClock = Math.max(resumeClock, row.ts);
+  }
+  saveImmersiveResume(immersiveMode, true);
   renderImmersiveOverlay();
   if (!immersiveMode.mastery.active && Object.hasOwn(checkModes, startMode)) {
     document.querySelector('#immersiveOverlayRoot [data-check="start"][data-value="' + startMode + '"]')?.click();

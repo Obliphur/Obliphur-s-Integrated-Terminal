@@ -119,7 +119,11 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         .map { it.optString("unit") }.toSet()
     val studied = allSessions.filter { it.optString("track") == activeTrack }.map { it.optString("unit") }.toSet() + passed
     val workspace = section in listOf("overview", "modules", "style", "models")
+    var resumeLesson by rememberSaveable { mutableStateOf("") }
+    var resumedPractice by remember { mutableStateOf<CoursePractice?>(null) }
     fun navigate(next: String) {
+        resumeLesson = ""
+        resumedPractice = null
         section = next
         activeTopicId = ""
         status = ""
@@ -135,18 +139,39 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
             statusIsError = true
         }
     }
+    fun resumeCourse(item: CourseDefinition) {
+        val saved = store.resume(item.id) ?: return
+        val target = CourseCatalog.curriculum(item.id)?.topics?.find { it.id == saved.module } ?: return
+        val session = if (saved.kind == "practice") runCatching {
+            CoursePractice(core.dir, item, "study", target, "practice").also { it.resume(saved) }
+        }.getOrElse {
+            status = "题目已更新，请重新进入"
+            statusIsError = true
+            refresh++
+            return
+        } else null
+        openCourse(item.id)
+        if (activeCourseId == item.id) {
+            activeTrack = "study"
+            resumeLesson = saved.lesson
+            resumedPractice = session
+            activeTopicId = target.id
+        }
+    }
+    LaunchedEffect(resumedPractice) { if (resumedPractice != null) scroll.scrollTo(0) }
     BackHandler(selectedTopic != null || section != "overview") {
         navigate(if (selectedTopic != null) section else "overview")
     }
     LaunchedEffect(section, course.id, activeTrack, activeTopicId, practiceMode) { scroll.scrollTo(0) }
-    if (selectedTopic != null && practiceMode.isNotEmpty() && selectedTopic.id in unlocked) {
-        val practice = remember(course.id, activeTrack, selectedTopic.id, practiceMode) {
+    if (selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null) && selectedTopic.id in unlocked) {
+        val practice = resumedPractice ?: remember(course.id, activeTrack, selectedTopic.id, practiceMode) {
             CoursePractice(core.dir, course, activeTrack, selectedTopic, practiceMode)
         }
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             CourseHeader(course.shortLabel + " · " + practice.unit)
             CoursePracticeScreen(practice, store, scroll, trackLabel(course.id, activeTrack)) { advance ->
                 practiceMode = ""
+                resumedPractice = null
                 if (advance) {
                     val next = topics.getOrNull(topics.indexOf(selectedTopic) + 1)
                     if (next != null && store.isUnlocked(course.id, activeTrack, next.id)) {
@@ -164,6 +189,19 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     CourseWorkspace(scroll, section, course, enabled,
         if (workspace) today else course.shortLabel + if (course.tracks.isEmpty()) "" else " · Stage $stage",
         ::navigate, ::openCourse) {
+        if (selectedTopic == null && section in listOf("overview", "today", "outline")) {
+            val pending = remember(enabled, section, course.id, refresh) {
+                (if (section == "overview") enabled else listOf(course)).mapNotNull { item ->
+                    store.resume(item.id)?.let { item to it }
+                }.sortedByDescending { it.second.ts }
+            }
+            pending.forEach { (item, saved) ->
+                val kind = if (saved.kind == "check") "课时检验" else "练习"
+                AccentButton("续做 · ${item.name} · ${saved.module} · $kind 第${saved.number}题", modifier = Modifier.fillMaxWidth()) {
+                    resumeCourse(item)
+                }
+            }
+        }
         if (workspace) {
             when (section) {
                 "overview" -> CourseOverview(enabled, store, today, refresh, ::openCourse)
@@ -266,8 +304,9 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                     turns = turns,
                     gaokaoTrack = gaokaoTrack,
                     day = today,
-                    activeLessonId = activeLessonId,
+                    activeLessonId = resumeLesson.ifEmpty { activeLessonId },
                     onSelectLesson = { lid ->
+                        resumeLesson = ""
                         activeLessonId = lid
                         if (selectedTopic != null) store.startGaokaoLesson(course.id, selectedTopic.id, lid)
                         refresh++

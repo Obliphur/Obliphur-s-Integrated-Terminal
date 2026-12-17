@@ -204,6 +204,47 @@ def test_real_sync_pause_resume():
     assert b._pause_mono is None
 
 
+def test_pause_zero_countdown_display():
+    """暂停只在非黑雾下显示归零剩余墙钟时间, 不受阻滞影响, 不提前显示零."""
+    from unittest.mock import Mock, patch
+    a = fake_app()
+    a.start_mono = 100.0
+    a._pause_total = 40.0   # 本段专注之前已暂停过, 也要参与倒退计算
+    a.update_job = None
+    a.root = Mock()
+    a.lbl_time = Mock(spec=["config"])
+    a.lbl_sub = Mock(spec=["config"])
+    a.lbl_today = Mock(spec=["config"])
+    del a.schedule_update, a.cancel_update, a.refresh_display    # 用真实的计时器刷新
+    a.contract = Mock()
+    a.contract.fog.return_value = False
+    a.contract.focus_rate.return_value = 0.9
+    a.contract.focus_minutes.side_effect = lambda start, sec: 0.9 * sec / 60
+    a.contract.rest_factor.return_value = 1.0
+    a._timer_auto_ok = lambda: True
+    with patch.object(config, "PAUSE_REWIND", 2.5), \
+            patch("app.app_timer.time.monotonic", return_value=700.0) as mono:
+        a.toggle_focus_pause()
+        a.lbl_sub.config.assert_called_with(text="暂停中: 专注时间按 ×2.5 倒退 · 距归零结束 03:04")
+        mono.return_value = 760.25
+        a.contract.fog.return_value = True
+        a.refresh_display()             # 合约切换时不等下一次计时器刷新
+        a.lbl_time.config.assert_called_with(text="???")
+        a.lbl_sub.config.assert_called_with(text="")
+        a.update()
+        a.lbl_sub.config.assert_called_with(text="")
+        a.contract.fog.return_value = False
+        a.update()
+        a.lbl_sub.config.assert_called_with(text="暂停中: 专注时间按 ×2.5 倒退 · 距归零结束 02:04")
+        mono.return_value = 883.75
+        a.update()
+        a.lbl_sub.config.assert_called_with(text="暂停中: 专注时间按 ×2.5 倒退 · 距归零结束 00:01")
+        a.root.after_idle.assert_not_called()
+        a.toggle_focus_pause()
+        a.update()
+        assert "距归零结束" not in a.lbl_sub.config.call_args.kwargs["text"]
+
+
 def test_zero_ends_focus():
     """倒退到零后自动结束且只弹一次; 继续/结束按钮也不能绕过, 真实统计仍保留."""
     from unittest.mock import Mock, patch
@@ -275,6 +316,7 @@ test_sync_roundtrip()
 test_setting_bounds()
 test_live_pause_and_settlement()
 test_real_sync_pause_resume()
+test_pause_zero_countdown_display()
 test_zero_ends_focus()
 test_zero_end_guards()
-print("pause check OK (倒退 / 零点结束与弹窗 / 记空闲 / 同步 / 下限)")
+print("pause check OK (倒退 / 归零倒计时与黑雾 / 零点结束与弹窗 / 记空闲 / 同步 / 下限)")

@@ -89,11 +89,13 @@ fun TimerScreen() {
                 Dim(tr("外出中 · 已经记录 {h} 小时", "h" to numText(core.behavior.recordedHours(outing))))
             } else when (t.state) {
                 TState.RUNNING -> if (fog) BigText("???") else {
-                    // 黑雾: 专注时看不到专注时长 (预计休息时长也能推出时长, 一起不显示)
+                    // 黑雾: 预计休息时长和归零倒计时都能推出专注时长, 一起不显示.
                     val rate = t.focusRate                   // 阻滞: 合约内的那部分时间按 90% 增长
                     val m = core.contract.focusMinutes(t.startWall, t.elapsed)
                     BigText("${f2(m)} min")
-                    if (t.focusPaused) Dim(tr("暂停中: 专注时间按 ×{r} 倒退", "r" to numText(core.settings.num("PAUSE_REWIND"))))
+                    val pauseLeft = t.focusPauseRemaining
+                    if (pauseLeft != null) Dim(tr("暂停中: 专注时间按 ×{r} 倒退 · 距归零结束 {t}",
+                        "r" to numText(core.settings.num("PAUSE_REWIND")), "t" to fmtMs(pauseLeft)))
                     val rem = computeF(m) * scale * core.contract.restFactor()
                     Dim(if (rem > 0) tr("预计停止时的休息时长:  {m} 分钟", "m" to f2(rem)) else tr("预计休息时长: 0.00 分钟"))
                     if (rate < 1) Dim(tr("阻滞: 合约内这段专注的时间按 {p}% 增长", "p" to Math.round(rate * 100)))

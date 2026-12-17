@@ -170,6 +170,8 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
     private fun readState(): JSONObject = Store.readObj(file) ?: JSONObject()
 
     val elapsed get() = maxOf(0.0, wallElapsed - rewindFactor * pauseSeconds)
+    /** 暂停归零还剩多少秒: 每秒的净倒退倍率要扣除墙上时间的增长. */
+    val focusPauseRemaining get() = if (focusPaused) elapsed / (rewindFactor - 1.0) else null
     /** 这段专注的时间按多少增长: 阻滞 0.9, 否则 1. */
     val focusRate get() = if (state == TState.RUNNING) core.contract.focusRate(startWall) else 1.0
     val countdown get() = if (state == TState.ON_BREAK) maxOf(0.0, breakEndMono - mono()) else 0.0
@@ -1019,7 +1021,7 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
     fun nextDeadline(): Double? = when (state) {
         TState.ON_BREAK -> countdown
         TState.RUNNING -> {
-            if (focusPaused) elapsed / (rewindFactor - 1.0) else if (core.behavior.current() != null) null else {
+            if (focusPaused) focusPauseRemaining else if (core.behavior.current() != null) null else {
                 val mark = checkMark(focusChecks + 1)
                 val el = elapsed
                 if (el < mark) mark - el else maxOf(0.0, mark + Cfg.FOCUS_CHECK_GRACE - el)

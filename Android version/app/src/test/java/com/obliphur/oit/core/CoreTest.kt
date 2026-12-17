@@ -119,10 +119,12 @@ class CoreTest {
         assertEquals(330.0, a.timer.elapsed, 3.0)
         b.timer.adopt(a.timer.liveState())
         assertTrue(b.timer.focusPaused)
+        assertEquals(165.0, b.timer.focusPauseRemaining!!, 3.0)
         assertEquals(510.0, a.dm.focusHours(now.toLocalDate(), a.timer.calendarLive()).sumOf { it.first }, 3.0)
         a.timer.toggleFocusPause()
         b.timer.adopt(a.timer.liveState())
         assertFalse(b.timer.focusPaused)
+        assertNull(b.timer.focusPauseRemaining)
         a.timer.onAction()
         assertEquals(10.0 / 60.0, a.dm.todayHours(), 0.001)
         assertEquals(510.0, a.dm.focusHours(now.toLocalDate(), null).sumOf { it.first }, 3.0)
@@ -164,23 +166,30 @@ class CoreTest {
         }
     }
 
-    /** 暂停还没退到零不能结束; 手机睡眠时也要按退到零的时刻唤醒. */
+    /** 界面倒计时与唤醒时刻一致; 暂停还没退到零不能结束, 不足一秒时仍显示一秒. */
     @Test
     fun focusPauseZeroDeadline() {
         var mono = 1000.0
         val core = Core(tmp(), NoHost) { mono }
+        core.settings.effective["PAUSE_REWIND"] = 2.5
         core.timer.onAction()
         core.timer.tick()
         assertEquals(TState.RUNNING, core.timer.state)
+        assertNull(core.timer.focusPauseRemaining)
         mono += 600.0
         core.timer.toggleFocusPause()
-        assertEquals(300.0, core.timer.nextDeadline()!!, 0.001)
-        mono += 299.0
+        assertEquals(240.0, core.timer.focusPauseRemaining!!, 0.001)
+        assertEquals(240.0, core.timer.nextDeadline()!!, 0.001)
+        mono += 239.75
         core.timer.tick()
         assertEquals(TState.RUNNING, core.timer.state)
-        mono += 1.0
+        val left = core.timer.focusPauseRemaining!!
+        assertEquals(0.25, left, 0.001)
+        assertEquals("00:01", fmtMs(left))
+        mono += 0.25
         core.timer.tick()
         assertEquals(TState.IDLE, core.timer.state)
+        assertNull(core.timer.focusPauseRemaining)
         assertEquals(1, core.notices.size)
     }
 

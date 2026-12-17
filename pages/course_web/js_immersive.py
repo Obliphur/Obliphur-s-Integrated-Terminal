@@ -1,100 +1,7 @@
 # -*- coding: utf-8 -*-
 """长期课程沉浸式精讲覆盖层与消息流逻辑。"""
 
-JS_IMMERSIVE = r"""let pendingPractice = null;
-async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen) {
-  const labelMap = {
-    oep: '高考数学',
-    physics: '高考物理',
-    chinese: '高考语文',
-    chemistry: '高考化学',
-    biology: '高考生物',
-    gaokao_english: '高考英语',
-  };
-  const genActionMap = {
-    oep: 'oep_generate_exercise',
-    physics: 'phys_generate_exercise',
-    chinese: 'chn_generate_exercise',
-    chemistry: 'chem_generate_exercise',
-    biology: 'bio_generate_exercise',
-    gaokao_english: 'gke_generate_exercise',
-  };
-  const setStatus = (msg) => {
-    if (subjectKey === 'oep') oepStatusMsg = msg;
-    else if (subjectKey === 'physics') physStatusMsg = msg;
-    else if (subjectKey === 'chinese') chnStatusMsg = msg;
-    else if (subjectKey === 'chemistry') chemStatusMsg = msg;
-    else if (subjectKey === 'biology') bioStatusMsg = msg;
-    else if (subjectKey === 'gaokao_english') gkeStatusMsg = msg;
-  };
-  const getSub = () => (state && state[subjectKey]) || {};
-  const pickEx = (s) => (s && (s.current_exercise || (Array.isArray(s.exercises) && s.exercises[0]))) || null;
-  const requestKey = subjectKey + ':' + moduleId;
-  if (pendingPractice === requestKey) return;
-  let curEx = pickEx(getSub());
-  let genErr = '';
-  if (!curEx && autoGen) {
-    pendingPractice = requestKey;
-    setStatus('正在生成首道题目…'); renderMain();
-    let r;
-    try {
-      r = await postAction({
-        type: genActionMap[subjectKey] || 'oep_generate_exercise',
-        subject: subjectKey, module_id: moduleId, use_ai: true,
-      });
-    } catch (err) {
-      r = { ok: false, error: String(err.message || err) };
-    }
-    if (pendingPractice !== requestKey) return;
-    pendingPractice = null;
-    setStatus('');
-    if (immersiveMode || currentView !== 'course' || state.active_course !== subjectKey ||
-        (getSub().selected_module || getSub().active_module_id) !== moduleId) {
-      await fetchState();
-      return;
-    }
-    if (r && r.ok) {
-      setStatus('');
-      if (r[subjectKey]) state[subjectKey] = r[subjectKey];
-      curEx = r.exercise || pickEx(getSub());
-    } else {
-      genErr = '出题失败：' + ((r && r.error) || '未知错误');
-      setStatus(genErr);
-    }
-  }
-  const subObj = getSub();
-  const subjLabel = subObj.label || labelMap[subjectKey] || subjectKey;
-  const modId = (curMod && curMod.id) || moduleId || subObj.selected_module || subObj.active_module_id || '';
-  const modName = (curMod && curMod.name) || '';
-  const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
-  const confirmed = !!(curEx && curEx.teacher_confirmed);
-  const initMsgs = [];
-  if (confirmed) {
-    initMsgs.push({
-      role: 'ai',
-      text: curQueue.length > 0
-        ? '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + curQueue.length + ' 题）。'
-        : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
-    });
-  }
-  immersiveMode = {
-    kind: 'practice',
-    subject: subjectKey,
-    moduleId: modId,
-    title: subjLabel + ' · ' + modId + (modName ? (' ' + modName) : '') + ' · 刷题',
-    refText: (curEx && curEx.stem) || '',
-    currentExercise: curEx,
-    queue: curQueue,
-    sentRefKey: null,
-    teacherConfirmed: confirmed,
-    messages: initMsgs,
-    busy: false,
-    error: genErr,
-  };
-  renderImmersiveOverlay();
-}
-
-function _sendImmersiveMessage(promptText, imageData) {
+JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
   if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
   const session = immersiveMode;
   const q = String(promptText || '').trim();
@@ -200,6 +107,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     lesson_mode: jobKind === 'lesson',
     lesson_id: jobLessonId,
     exercise_id: jobExId,
+    detached_resume: jobKind === 'practice' && !!immersiveMode.detached,
   }).then(r => {
     if (!r || !r.ok) {
       if (isSameImmersiveContext()) {
@@ -268,6 +176,7 @@ function _sendImmersiveMessage(promptText, imageData) {
         }
         if (jobKind === 'practice' && isConfirmed) {
           immersiveMode.teacherConfirmed = true;
+          retireImmersiveResume(jobSubject, jobExId);
           if (immersiveMode.currentExercise) {
             immersiveMode.currentExercise.teacher_confirmed = true;
           }
@@ -279,7 +188,7 @@ function _sendImmersiveMessage(promptText, imageData) {
           } else {
             immersiveMode.messages.push({
               role: 'ai',
-              text: '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
+              text: immersiveMode.detached ? '教师已确认本题完成。可返回本机练习。' : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
             });
           }
         }
@@ -425,7 +334,7 @@ function renderImmersiveOverlay() {
     '</div>';
 
   let headerRight = isCheck ? checkHeader(m) : '';
-  if (isPractice) {
+  if (isPractice && !m.detached) {
     if (!Array.isArray(m.queue)) m.queue = [];
     const qCnt = m.queue.length;
     const batchVal = Number(m.batchCount || 1);
@@ -622,6 +531,7 @@ function renderImmersiveOverlay() {
     }
     inpEl.oninput = () => {
       m.draftText = inpEl.value;
+      saveImmersiveResume(m);
       autoResize();
     };
     autoResize();
@@ -642,11 +552,12 @@ function renderImmersiveOverlay() {
 
   const exit = () => {
     if (locked) return;
+    const saved = flushResume();
     immersiveMode = null;
     const ov = document.getElementById('immersiveOverlayRoot');
     if (ov) ov.remove();
     if (isCheck) closeLessonCheck();
-    fetchState();
+    saved.then(() => fetchState());
   };
   document.getElementById('btnImExit').onclick = exit;
   if (isCheck) bindLessonCheck(root, m, inpEl, exit, locked);
@@ -661,6 +572,7 @@ function renderImmersiveOverlay() {
       return;
     }
     if (!val && !img) return;
+    flushResume();
     if (inp) inp.value = '';
     _sendImmersiveMessage(val, img);
   };
@@ -790,6 +702,7 @@ function renderImmersiveOverlay() {
       if (isCheck && next.length > 8000) return;
       inpEl.value = next;
       m.draftText = inpEl.value;
+      saveImmersiveResume(m);
       const pos = s + sym.length;
       inpEl.focus();
       try { inpEl.setSelectionRange(pos, pos); } catch (_) {}
@@ -889,7 +802,7 @@ function renderImmersiveOverlay() {
     });
   }
 
-  if (isPractice) {
+  if (isPractice && !m.detached) {
     _bindBasicModeToggles(root);
     const btnNextQ = document.getElementById('btnImNextQuestion');
     if (btnNextQ) {
@@ -928,6 +841,8 @@ function renderImmersiveOverlay() {
         m.draftText = '';
         m.pendingImage = '';
         m.currentExercise = nextEx;
+        m.questionNumber = (m.questionNumber || 1) + 1;
+        saveImmersiveResume(m, true);
         m.refText = (nextEx && nextEx.stem) || '';
         m.teacherConfirmed = false;
         m.sentRefKey = null;
@@ -992,6 +907,8 @@ function renderImmersiveOverlay() {
           if (r[m.subject]) state[m.subject] = r[m.subject];
           if (!hadCurrent && okCnt === 1) {
             m.currentExercise = newEx;
+            m.questionNumber = 1;
+            saveImmersiveResume(m, true);
             m.refText = newEx.stem || '';
           } else if (r[m.subject] && Array.isArray(r[m.subject].exercise_queue)) {
             m.queue = r[m.subject].exercise_queue.slice();

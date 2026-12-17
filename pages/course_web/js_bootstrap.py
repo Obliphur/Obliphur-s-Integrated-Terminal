@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """长期课程总览、外部题目、自定义课程、键盘演奏映射与 SSE 启动引导。"""
 
-JS_BOOTSTRAP = r"""function renderOverviewView(area) {
+JS_BOOTSTRAP = r"""window.addEventListener('pagehide', () => flushResume(true));
+window.addEventListener('blur', () => flushResume());
+function renderOverviewView(area) {
   const mus = (state && state.snapshot) || {};
   const lit = (state && state.lit_snapshot) || {};
   const eng = (state && state.eng_snapshot) || {};
@@ -15,6 +17,7 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
     const cid = c.id;
     const enabled = !!c.enabled;
     const active = enabled && cid === state.active_course;
+    const resume = enabled && state.resume?.[cid];
     const subject = { music: mus, literature: lit, english: eng }[cid];
     let progress = '';
     let details = '';
@@ -34,8 +37,10 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
       '<div class="card-hdr"><strong class="card-title">' + esc(c.name || cid) + '</strong>' +
       (enabled && !progress ? '' : '<span class="pill">' + (enabled ? esc(progress) : '未启用') + '</span>') + '</div>' +
       (enabled ? '<div class="dim">' + esc(details) + '</div>' : '') +
-      '<button class="btn' + (active ? ' btn-primary' : '') + '" ' + (enabled ? 'data-jump-course' : 'data-enable-course') +
-      '="' + esc(cid) + '">' + (active ? '继续学习' : enabled ? '进入课程' : '去启用') + '</button></section>';
+      (resume ? '<button class="btn btn-primary" data-resume="' + esc(cid) + '">继续' + esc(c.name || cid) +
+        ' · ' + (resume.kind === 'check' ? '课时检验' : '第 ' + Number(resume.number) + ' 题') + '</button>' : '') +
+      '<button class="btn' + (active && !resume ? ' btn-primary' : '') + '" ' + (enabled ? 'data-jump-course' : 'data-enable-course') +
+      '="' + esc(cid) + '">' + (active && !resume ? '继续学习' : enabled ? '进入课程' : '去启用') + '</button></section>';
   }).join('');
   area.innerHTML = '<div class="card-hdr"><div class="row"><h2 class="brand-title">学习总览</h2>' +
     '<span class="pill">已启用 ' + enabledCount + ' / ' + catalog.length + '</span></div>' +
@@ -45,6 +50,9 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
       '<span class="pill">实时记忆 ' + (ctx.live_memories || []).length + ' 条</span>' +
       '<span class="pill">思维触发点 ' + trgs.length + ' 条</span></div>';
 
+  area.querySelectorAll('[data-resume]').forEach(btn => {
+    btn.onclick = () => openCourseResume(btn.dataset.resume, state.resume[btn.dataset.resume]);
+  });
   document.querySelectorAll('[data-jump-course]').forEach(btn => {
     btn.onclick = async () => {
       currentView = 'course';
@@ -336,6 +344,7 @@ function releaseAllPianoKeys() {
 window.addEventListener('blur', releaseAllPianoKeys);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    flushResume();
     releaseAllPianoKeys();
     stopPerfTimers();
     if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
@@ -394,7 +403,7 @@ function connectSSE() {
   es.onerror = () => { try { es.close(); } catch (_) {} setTimeout(connectSSE, 1500); };
 }
 
-if ($('btnCourseExit')) $('btnCourseExit').onclick = () => postAction({ type: 'course_exit_page' });
+if ($('btnCourseExit')) $('btnCourseExit').onclick = async () => { await flushResume(); postAction({ type: 'course_exit_page' }); };
 if ($('btnCourseSidebar')) $('btnCourseSidebar').onclick = () => postAction({ type: 'course_toggle_sidebar' });
 fetchState();
 connectSSE();

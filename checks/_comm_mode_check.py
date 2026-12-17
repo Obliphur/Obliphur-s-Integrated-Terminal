@@ -1,5 +1,8 @@
 """沟通模式入口：未解锁也可见可点，窄窗口 / 大字号不挤掉，帮助说明可滚动。"""
 import os
+import shutil
+import subprocess
+from pathlib import Path
 import sys
 import tkinter as tk
 import zlib
@@ -327,5 +330,49 @@ finally:
     c.flush()
     c.voice.close()
     root.destroy()
+
+# 用本机 Edge 的真实布局检查倒读保位、分页窗口及按钮跳转，不访问服务端。
+edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
+if edge.is_file() and os.environ.get("OIT_CHECK_EDGE") == "1":
+    from pages.comm_web import _COMM_HTML
+    folder = Path(tempstore.mkdtemp("comm-scroll"))
+    html = folder / "scroll.html"
+    html.write_text(_COMM_HTML.replace("__TOKEN__", '"test"').split("/* SSE 实时更新与滚动定位 */")[0] + r"""
+function check(ok, what) { if (!ok) throw Error(what); }
+function render(first, last, who = "甲", clear_ts = 0) {
+  const messages = [];
+  for (let id = first; id <= last; ++id) messages.push({id, role:id === 93 ? "me" : "ai", text:"第"+id+"条"});
+  renderMessages({who_current:who, messages, has_more:first > 1, clear_ts});
+}
+try {
+  render(11,90); render(12,91);
+  check(atChatBottom() && newMessages.hidden, "底部跟随");
+  chatWrap.scrollTop = 200;
+  const y = () => chatWrap.querySelector('[data-msg-id="16"]').getBoundingClientRect().top;
+  const before = y();
+  render(13,92); render(1,92); render(1,108);
+  check(Math.abs(y()-before)<2 && unreadIds.length===16 && !newMessages.hidden, "窗口滑动和分页保位");
+  newMessages.click();
+  check(newMessages.hidden && chatWrap.querySelector('.highlight').dataset.msgId==='92' &&
+    Math.abs(chatWrap.querySelector('.highlight').getBoundingClientRect().top-chatWrap.getBoundingClientRect().top)<2, "首条定位");
+  render(1,109); render(1,109,"乙");
+  check(newMessages.hidden && atChatBottom(), "切人设");
+  chatWrap.scrollTop = 0; render(1,110,"乙");
+  chatWrap.scrollTop = chatWrap.scrollHeight; chatWrap.dispatchEvent(new Event("scroll"));
+  check(newMessages.hidden, "手动到底");
+  chatWrap.scrollTop = 0; render(1,111,"乙"); render(1,111,"乙",1);
+  check(newMessages.hidden && atChatBottom(), "清空");
+  document.body.textContent = "scroll-ok";
+} catch (error) { document.body.textContent = error.stack; }
+</script></body></html>""", encoding="utf-8")
+    # 独立用户目录，输出写文件，避免 Edge 子进程继承管道后阻塞读取。
+    output = folder / "result.html"
+    with output.open("wb") as out:
+        subprocess.run([str(edge), "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking",
+            "--user-data-dir=" + str(folder / "profile"), "--dump-dom", html.as_uri()],
+            stdout=out, stderr=subprocess.DEVNULL, timeout=25, check=True)
+    result = output.read_bytes()
+    assert b"<body>scroll-ok</body>" in result, result[-600:]
+    shutil.rmtree(folder, ignore_errors=True)
 
 print("Comm mode check OK")

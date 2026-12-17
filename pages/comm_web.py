@@ -310,8 +310,13 @@ _COMM_HTML = r"""<!DOCTYPE html>
   }
 
   /* 消息流 */
+  .chat-pane { flex: 1; min-height: 0; position: relative; }
+  .chat-pane .new-messages {
+    position: absolute; right: 14px; bottom: 10px; border-radius: 18px;
+    box-shadow: 0 2px 8px #0003;
+  }
   .chat-wrap {
-    flex: 1; min-height: 0;
+    height: 100%;
     overflow-y: auto;
     padding: 6px 4px 8px;
     display: flex; flex-direction: column; gap: 10px;
@@ -499,7 +504,10 @@ _COMM_HTML = r"""<!DOCTYPE html>
     <div class="tension-row" id="tensionRow" style="display:none;"></div>
   </div>
 
-  <div class="chat-wrap" id="chatWrap"></div>
+  <div class="chat-pane">
+    <div class="chat-wrap" id="chatWrap"></div>
+    <button class="btn btn-accent new-messages" id="newMessages" hidden></button>
+  </div>
 
   <div class="status-line" id="statusLine"></div>
 
@@ -543,7 +551,30 @@ let curLimit = 80;
 let lastMsgKey = "";
 let lastPersonaKey = "";
 let renderedIds = [];
-let firstRender = true;
+let conversation = null;
+let renderedMessages = [];
+let unreadIds = [];
+const chatWrap = document.getElementById("chatWrap");
+const newMessages = document.getElementById("newMessages");
+function atChatBottom() {
+  return chatWrap.scrollHeight - chatWrap.scrollTop - chatWrap.clientHeight <= 3;
+}
+function showUnread(ids) {
+  unreadIds = ids;
+  newMessages.hidden = !ids.length;
+  newMessages.textContent = `↓ ${ids.length}条新消息`;
+}
+chatWrap.addEventListener("scroll", () => {
+  if (unreadIds.length && atChatBottom()) showUnread([]);
+});
+newMessages.addEventListener("click", () => {
+  const row = chatWrap.querySelector(`[data-msg-id="${unreadIds[0]}"]`);
+  if (!row) return;
+  row.scrollIntoView({block: "start"});
+  row.classList.add("highlight");
+  setTimeout(() => row.classList.remove("highlight"), 1400);
+  showUnread([]);
+});
 
 function apiUrl(path) {
   const sep = path.includes("?") ? "&" : "?";
@@ -714,24 +745,34 @@ function buildMsgRow(m, st) {
 }
 
 function renderMessages(st) {
-  const wrap = document.getElementById("chatWrap");
-  const msgs = st.messages || [];
-  const pKey = `${st.who_current}|${st.show_avatar}|${st.me_avatar_url}|${st.ai_avatar_url}|${st.voice_enabled}`;
+  const wrap = chatWrap;
+  const key = JSON.stringify([st.who_current, st.clear_ts]);
+  const sameChat = conversation === key;
+  const atBottom = !sameChat || atChatBottom();
+  let msgs = st.messages || [];
+  // 动作回包只带最近 80 条；翻阅中还要保留被新消息挤出分页窗口的旧行。
+  if (sameChat && st.has_more && msgs.length) {
+    const start = renderedIds.indexOf(msgs[0].id);
+    if (start > 0 && (!atBottom || msgs.length < curLimit)) {
+      msgs = renderedMessages.slice(0, start).concat(msgs);
+      curLimit = Math.max(curLimit, msgs.length);
+    }
+  }
+  const pKey = `${key}|${st.show_avatar}|${st.me_avatar_url}|${st.ai_avatar_url}|${st.voice_enabled}`;
   const ids = msgs.map(m => m.id);
-  const sig = pKey + "|" + st.has_more + "|" + ids.join(",") + "|" + (msgs.length ? msgs[msgs.length - 1].text : "");
+  const sig = pKey + "|" + st.has_more + "|" + ids.join(",") + "|" + (msgs.at(-1)?.text || "");
   if (sig === lastMsgKey) return;
 
-  const atBottom = firstRender || (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 80;
-  const oldHeight = wrap.scrollHeight;
-  const oldTop = wrap.scrollTop;
-
-  // 同人设且仅尾部追加了新消息：增量 appendChild，零闪烁
-  const samePersona = (pKey === lastPersonaKey);
-  const isAppend = samePersona && renderedIds.length > 0 && ids.length >= renderedIds.length
-    && renderedIds.every((id, i) => ids[i] === id);
-
-  // 消息达到显示上限后，尾部新消息会挤掉最早的一条，长度不再增长。
-  const previousTail = samePersona && renderedIds.length ? ids.indexOf(renderedIds.at(-1)) : -1;
+  const previousTail = sameChat && renderedIds.length ? ids.indexOf(renderedIds.at(-1)) : -1;
+  const added = previousTail < 0 ? [] : msgs.slice(previousTail + 1)
+    .filter(m => m.role === "ai" && !renderedIds.includes(m.id)).map(m => m.id);
+  showUnread(atBottom || previousTail < 0 ? [] : unreadIds.filter(id => ids.includes(id)).concat(added));
+  if (!sameChat) curLimit = 80;
+  conversation = key;
+  renderedMessages = msgs;
+  // 只有样式、历史入口和原有消息均未变化时才增量追加。
+  const isAppend = pKey === lastPersonaKey && renderedIds.length > 0 && ids.length > renderedIds.length
+    && !!wrap.querySelector(".load-more") === !!st.has_more && renderedIds.every((id, i) => ids[i] === id);
   function messageRow(m, i) {
     const row = buildMsgRow(m, st);
     if (previousTail >= 0 && i > previousTail && atBottom && !document.hidden &&
@@ -741,7 +782,7 @@ function renderMessages(st) {
     }
     return row;
   }
-  if (isAppend && ids.length > renderedIds.length) {
+  if (isAppend) {
     const frag = document.createDocumentFragment();
     for (let i = renderedIds.length; i < msgs.length; i++) {
       frag.appendChild(messageRow(msgs[i], i));
@@ -754,9 +795,11 @@ function renderMessages(st) {
   }
 
   // 全量渲染（切换对象 / 清空 / 加载更早历史）
-  const wasPrepend = samePersona && renderedIds.length > 0 && ids.length > renderedIds.length
-    && ids[ids.length - 1] === renderedIds[renderedIds.length - 1];
-
+  // 全量重绘时用首个仍存在的可见气泡定位，不把尾部新增的高度算进偏移。
+  const top = wrap.getBoundingClientRect().top;
+  const anchor = !atBottom && Array.from(wrap.querySelectorAll(".msg-row")).find(row =>
+    row.getBoundingClientRect().bottom > top && ids.includes(Number(row.dataset.msgId)));
+  const offset = anchor && anchor.getBoundingClientRect().top - top;
   wrap.innerHTML = "";
   if (st.has_more) {
     const moreBtn = document.createElement("button");
@@ -776,15 +819,17 @@ function renderMessages(st) {
   renderedIds = ids;
   lastMsgKey = sig;
 
-  if (wasPrepend) {
-    wrap.scrollTop = oldTop + (wrap.scrollHeight - oldHeight);
-  } else if (atBottom || !samePersona) {
+  if (anchor) {
+    const row = wrap.querySelector(`[data-msg-id="${anchor.dataset.msgId}"]`);
+    wrap.scrollTop += row.getBoundingClientRect().top - top - offset;
+  } else if (atBottom || previousTail < 0) {
     wrap.scrollTop = wrap.scrollHeight;
   }
-  firstRender = false;
 }
 
 function applyState(st) {
+  // SSE 与动作回包可能乱序，不能让旧快照把已读消息再次变成新增。
+  if (STATE && BigInt(st.snapshot_ns || 0) < BigInt(STATE.snapshot_ns || 0)) return;
   STATE = st;
   applyTheme(st.colors);
 
@@ -907,8 +952,6 @@ function applyState(st) {
 /* 顶部与工具栏按钮绑定 */
 document.getElementById("cfgSelect").addEventListener("change", (e) => doAction({ type: "pick_config", id: e.target.value }));
 document.getElementById("whoSelect").addEventListener("change", (e) => {
-  curLimit = 80;
-  firstRender = true;
   doAction({ type: "pick_who", name: e.target.value });
 });
 document.getElementById("btnClear").addEventListener("click", () => doAction({ type: "clear" }));
@@ -970,7 +1013,7 @@ es.addEventListener("scroll_to", (ev) => {
   try {
     const d = JSON.parse(ev.data || "{}");
     const row = document.querySelector(`.msg-row[data-msg-id="${d.msg_id}"]`);
-    if (row) {
+    if (row && atChatBottom()) {
       row.scrollIntoView({ behavior: "smooth", block: "center" });
       row.classList.add("highlight");
       setTimeout(() => row.classList.remove("highlight"), 1400);

@@ -49,14 +49,78 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     val language = course.id in setOf("literature", "english")
     val unit = if (mode == "exam") "${topic.stage}.exam" else topic.id
     private val stateFile = File(dir, "course/course_state.json")
-    private val queueFile = File(dir, "course/android_practice/${course.id}_${track}_${unit}_$mode.json")
+    private val checkpoints = if (track == "study" && mode == "practice" && CourseProgressStore(dir).isGaokao(course.id))
+        CourseResumeStore(dir, course.id) else null
+    private val localFile = File(dir, "course/android_practice/${course.id}_${track}_${unit}_$mode.json")
+    private val singleFile = File(dir, "course/android_practice/${course.id}_single.json")
+    private var queueFile = localFile
 
-    fun load(): JSONObject? = Store.readObj(queueFile)
+    private fun JSONObject.questionId() = optString("resume_id").ifEmpty { getString("id") + ":" + getInt("index") }
+
+    private fun JSONObject.matches(saved: CourseResume): Boolean {
+        val row = optJSONArray("questions")?.optJSONObject(optInt("index")) ?: return false
+        return !has("result") && !row.optBoolean("ready") && questionId() == saved.id && row.optString("stem") == saved.stem
+    }
+
+    /** 同一题仅恢复草稿；另一台设备的题目使用独立的单题队列。 */
+    internal fun resume(saved: CourseResume): JSONObject {
+        require(checkpoints != null && saved.kind == "practice" && saved.module == unit && saved == checkpoints.read())
+        queueFile = localFile
+        val local = Store.readObj(localFile)
+        if (local != null && !local.has("result")) {
+            val index = local.optInt("index")
+            val rows = local.optJSONArray("questions")
+            if (rows != null && rows.optJSONObject(index)?.optBoolean("ready") == true &&
+                saved.id == local.optString("id") + ":" + (index + 1) && rows.optJSONObject(index + 1)?.optString("stem") == saved.stem) {
+                local.put("index", index + 1).put("revision", local.optInt("revision") + 1)
+                check(Store.write(localFile, local))
+            }
+        }
+        if (local?.matches(saved) != true) {
+            queueFile = singleFile
+            if (Store.readObj(singleFile)?.matches(saved) != true) {
+                val row = JSONObject().put("stem", saved.stem).put("draft", saved.draft)
+                val batch = JSONObject().put("id", UUID.randomUUID().toString()).put("index", 0)
+                    .put("questions", JSONArray().put(row)).put("difficulty", "同步练习")
+                    .put("resume_id", saved.id).put("number", saved.number).put("started", saved.ts)
+                check(Store.write(singleFile, batch))
+            }
+        }
+        return checkNotNull(load())
+    }
+
+    internal fun saveDraft(current: JSONObject, text: String): JSONObject = update(current) { batch, row ->
+        check(!row.optBoolean("ready") && !batch.has("result"))
+        row.put("draft", text)
+    }
+
+    fun load(): JSONObject? = Store.readObj(queueFile)?.apply {
+        val saved = checkpoints?.read()
+        if (saved?.kind == "practice" && saved.module == unit && matches(saved)) {
+            getJSONArray("questions").getJSONObject(getInt("index")).put("draft", saved.draft)
+        }
+    }
+
+    private fun checkpoint(batch: JSONObject, discard: Boolean = false) {
+        val store = checkpoints ?: return
+        val index = batch.getInt("index")
+        val questions = batch.getJSONArray("questions")
+        val pos = if (questions.getJSONObject(index).optBoolean("ready")) index + 1 else index
+        val row = questions.optJSONObject(pos)
+        check(store.update { old ->
+            if (discard || batch.has("result") || row == null) {
+                CourseResume(0).takeIf { old?.kind == "practice" && old.module == unit &&
+                    (old.id == batch.questionId() || old.id == batch.getString("id") + ":" + pos) }
+            } else CourseResume(0, "practice", unit, id = batch.optString("resume_id").ifEmpty { batch.getString("id") + ":" + pos },
+                stem = row.getString("stem"), draft = row.optString("draft"), number = batch.optInt("number", pos + 1))
+        })
+    }
 
     fun discard(current: JSONObject): Boolean {
         val saved = load() ?: return false
-        return saved.optString("id") == current.optString("id") &&
-            saved.optInt("revision") == current.optInt("revision") && !saved.has("result") && queueFile.delete()
+        if (saved.optString("id") != current.optString("id") || saved.optInt("revision") != current.optInt("revision") ||
+            saved.has("result") || !queueFile.delete()) return false
+        return runCatching { checkpoint(saved, discard = true) }.isSuccess
     }
 
     fun start(stems: List<String>, difficulty: String, questionPrompt: String = ""): JSONObject {
@@ -86,6 +150,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             .put("questions", JSONArray(questions))
             .put("difficulty", difficulty).put("started", System.currentTimeMillis())
         check(Store.write(queueFile, batch))
+        checkpoint(batch)
         return batch
     }
 
@@ -97,11 +162,13 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         change(batch, row)
         batch.put("revision", batch.optInt("revision") + 1)
         check(Store.write(queueFile, batch))
+        checkpoint(batch)
         return batch
     }
 
     fun answer(current: JSONObject, input: String, mark: CourseMark): JSONObject = update(current) { batch, row ->
         check(!row.optBoolean("ready") && !batch.has("result"))
+        if (checkpoints != null) row.remove("draft")
         row.put("answer", input).put("feedback", mark.feedback).put("score", mark.score)
             .put("grade", mark.grade).put("gates", JSONArray(mark.gates)).put("excellent", mark.excellentEligible)
             .put("ready", formal || mark.grade != "fail")
