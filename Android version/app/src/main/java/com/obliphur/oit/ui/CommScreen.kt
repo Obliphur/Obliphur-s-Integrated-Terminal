@@ -167,7 +167,6 @@ fun CommScreen(go: (String) -> Unit) {
         }
     }
     var askClear by remember { mutableStateOf(false) }
-    var showBook by remember(comm.pid, comm.clearTsForVoice()) { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
     var readingChoice by remember { mutableStateOf(false) }
     var musicReview by remember { mutableStateOf(false) }
@@ -384,7 +383,6 @@ fun CommScreen(go: (String) -> Unit) {
                         onClick = { cfgOpen = false; comm.setConfig(c.id) })
                 }
             }
-            TextButton({ showBook = true }, enabled = comm.pid.isNotBlank()) { Text("记忆簿", color = o.accent) }
             TextButton({ askClear = true }, enabled = comm.pid.isNotBlank()) { Text(tr("清空"), color = o.dim) }
         }
         // 对方现在在做什么 (按人设日程; 没有选人设时不显示): 小圆点的颜色跟着状态变
@@ -563,8 +561,7 @@ fun CommScreen(go: (String) -> Unit) {
         val why = comm.setJointDraft(terms, start)
         if (why.isEmpty()) { core.jointAsk = null; jointAsk = null } else core.toast(tr(why), "warn")
     } }
-    if (showBook) MemoryBookDialog(comm) { showBook = false }
-    if (askClear) Confirm(tr("清空"), "清空这个角色的聊天、归档和记忆簿？此操作会同步到其他设备。", true, { askClear = false }) { comm.clear() }
+    if (askClear) Confirm(tr("清空"), "清空这个角色的聊天、归档和相关记忆？此操作会同步到其他设备。", true, { askClear = false }) { comm.clear() }
     if (consentDlg) {
         val items = comm.burstConsentItemsFor()
         if (items.isNotEmpty()) {
@@ -715,7 +712,7 @@ private fun HelpDialog(onDismiss: () -> Unit) {
         Triple("↔", tr("反话标记"), tr("你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记，正文不按字面理解而由语境判断实际含义；含义不一定与字面相反，也不限于表示同意。它不会撤回或修改任何同意声明。")),
         Triple("📚", tr("阅读"), tr("选择「自己阅读」可独自打开书库；选择「发起 coread」会作为附件加入待发送内容，随下一条消息发送，待对方明确同意后才打开共读室。共读期间请在阅读网页聊天，结束后恢复沟通。手机需连接 Windows 的阅读服务。")),
         Triple("🛡", tr("同意声明"), tr("当且仅当当前人设有同意声明时在工具栏显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。")),
-        Triple("💬", tr("说教"), tr("你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案；主题会简短记入记忆卡，实际完成改变后才移除。")),
+        Triple("💬", tr("说教"), tr("你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案。")),
         Triple("📱 / 🎭", tr("聊天模式"), tr("输入框上方的 📱 / 🎭 按钮用于情景模拟。开启情景模拟采用申请制（📱 会把申请作为附件随下一条消息发出，或点「接受」同意对方申请），开启后显示 🎭，双方均可随时结束。模式按聊天对象保存。")),
         Triple("👀 / 🙈", tr("分享数据"), tr("🙈 会把请求作为附件加入待发送内容，随下一条消息询问对方；同意后才打开. 👀 表示已打开，去别的页面时对方会收到那一页上你们的数据；回到沟通自动关闭. 对方也可以发邀请，点「接受」才会打开.")),
         Triple("🔔 / 🔕", tr("主动发起"), tr("🔔 = 允许这个对象主动找你, 🔕 = 禁止.")),

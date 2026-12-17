@@ -1054,8 +1054,9 @@ object Ai {
     }
 
     /** 开着网络的一次请求 (三种方式见上). 失败抛 AiError. */
-    private fun webChat(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
-                        timeoutMs: Int, cache: Boolean, onUsage: ((Long, Long) -> Unit)?): String {
+    internal fun webChat(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
+                        timeoutMs: Int, cache: Boolean, onUsage: ((Long, Long) -> Unit)?,
+                        sourceUrls: MutableSet<String>? = null): String {
         checkProfile(p)
         fun used(d: JSONObject) { if (onUsage != null) runCatching { val (i, c) = usageOf(d); onUsage(i, c) } }
         var text = ""
@@ -1065,8 +1066,10 @@ object Ai {
                 for ((role, content) in messages) input.put(JSONObject().put("role", role).put("content", content))
                 val body = JSONObject().put("model", p.model).put("instructions", system).put("max_output_tokens", maxTokens)
                     .put("input", input).put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+                if (sourceUrls != null) body.put("include", JSONArray().put("web_search_call.action.sources"))
                 val d = send(p, body, timeoutMs, openaiRoot(p) + "/responses")
                 used(d)
+                sourceUrls?.addAll(responseSourceUrls(d))
                 text = responsesText(d)
             }
             "gemini" -> {
@@ -1074,6 +1077,7 @@ object Ai {
                 body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 val d = send(p, body, timeoutMs)
                 used(d)
+                sourceUrls?.addAll(geminiSourceUrls(d))
                 text = geminiText(d)
             }
             "anthropic" -> {
@@ -1083,6 +1087,7 @@ object Ai {
                     val d = send(p, body, timeoutMs)
                     used(d)
                     val content = d.optJSONArray("content") ?: JSONArray()
+                    sourceUrls?.addAll(anthropicSourceUrls(content))
                     text = anthropicFinalText(content)
                     if (d.optString("stop_reason") == "pause_turn") {       // 服务端搜得太久被暂停: 把到现在为止的内容原样带回去接着跑
                         body.getJSONArray("messages").put(JSONObject().put("role", "assistant").put("content", content))
@@ -1125,6 +1130,41 @@ object Ai {
         val clean = stripThink(text)
         if (clean.isBlank()) throw AiError("format", "模型没有返回内容")
         return clean
+    }
+
+    private fun responseSourceUrls(d: JSONObject): List<String> = buildList {
+        val out = d.optJSONArray("output") ?: return@buildList
+        for (i in 0 until out.length()) {
+            val item = out.optJSONObject(i) ?: continue
+            item.optJSONObject("action")?.optJSONArray("sources")?.let { sources ->
+                for (j in 0 until sources.length()) sources.optJSONObject(j)?.let { add(it.optString("url")) }
+            }
+            val content = item.optJSONArray("content") ?: continue
+            for (j in 0 until content.length()) {
+                val part = content.optJSONObject(j) ?: continue
+                val annotations = part.optJSONArray("annotations") ?: continue
+                for (k in 0 until annotations.length()) annotations.optJSONObject(k)?.let { a ->
+                    if (a.optString("type") == "url_citation") add(a.optString("url"))
+                }
+            }
+        }
+    }
+
+    private fun geminiSourceUrls(d: JSONObject): List<String> = buildList {
+        val candidates = d.optJSONArray("candidates") ?: return@buildList
+        for (i in 0 until candidates.length()) {
+            val chunks = candidates.optJSONObject(i)?.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks") ?: continue
+            for (j in 0 until chunks.length()) chunks.optJSONObject(j)?.optJSONObject("web")?.optString("uri")?.let(::add)
+        }
+    }
+
+    private fun anthropicSourceUrls(content: JSONArray): List<String> = buildList {
+        for (i in 0 until content.length()) {
+            val block = content.optJSONObject(i) ?: continue
+            if (block.optString("type") != "web_search_tool_result") continue
+            val rows = block.optJSONArray("content") ?: continue
+            for (j in 0 until rows.length()) rows.optJSONObject(j)?.optString("url")?.let(::add)
+        }
     }
 
     private val THINK_BLOCK_RE = Regex("<(think|thinking|thought)\\b[^>]*>.*?</\\1\\s*>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))

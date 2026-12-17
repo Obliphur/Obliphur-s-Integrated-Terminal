@@ -257,7 +257,8 @@ try:
                 assert i18n.tr("反话标记") in text and "irony" in text
                 assert i18n.tr(irony_help) in text
                 assert i18n.tr("阅读") in text and "coread" in text
-                assert i18n.tr("你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案；主题会简短记入记忆卡，实际完成改变后才移除。") in text
+                assert i18n.tr("你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案。") in text
+                assert "记忆簿" not in text and "记忆卡" not in text
                 assert "200" not in text
                 area = next(w for w in descendants(dlg) if isinstance(w, ScrollArea))
                 assert area.winfo_height() > 0

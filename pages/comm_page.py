@@ -115,7 +115,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         tk.Label(hdr, text=tr("💬  沟通"), bg=bg, fg=COLORS["text"],
                  font=config.font("h1", bold=True)).pack(side="left")
         ttk.Button(hdr, text=tr("清空"), width=5, command=self._clear).pack(side="right")
-        ttk.Button(hdr, text="记忆簿", width=7, command=self._memory_book).pack(side="right", padx=(0, 8))
         # 聊天对象: 换了就换成那个对象自己的聊天记录 (各聊各的)
         self.var_who = tk.StringVar()
         self._who_labels = []
@@ -628,9 +627,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         if atype == "open_room":
             if callable(self.on_room):
                 self.after(0, self.on_room)
-            return {"ok": True}
-        if atype == "memory_book":
-            self.after(0, self._memory_book)
             return {"ok": True}
         if atype == "clear":
             self.after(0, self._clear)
@@ -1631,13 +1627,6 @@ class CommPage(CommVoiceMixin, tk.Frame):
         ttk.Button(dlg.buttons, text=tr("取消"), command=dlg.cancel).pack(side="right", padx=(0, 8))
         dlg.wait()
 
-    def _memory_book(self):
-        from .comm_book_dialog import MemoryBookDialog
-        if not self.comm.persona_name():
-            toast.info("请先选择聊天对象。")
-            return
-        MemoryBookDialog(self.winfo_toplevel(), self.comm).wait()
-
     def _clear(self):
         if not self.comm.messages:
             return
@@ -1800,11 +1789,10 @@ class CommPage(CommVoiceMixin, tk.Frame):
         dlg = Modal(self.winfo_toplevel(), tr("帮助"), width=width, height=config.scaled(400))
         bg = COLORS["bg"]
         rows = (("❓", "帮助", "打开这个说明."),
-                ("📖", "记忆簿", "按聊天对象查看记忆、原文与变更时间线，可纠正、固定、设置跟进日期或禁止主动提及。"),
                 ("↔", "反话标记", "你或角色可在一条消息正文开头或结尾加独立的 irony，系统会隐藏标记，正文不按字面理解而由语境判断实际含义；含义不一定与字面相反，也不限于表示同意。它不会撤回或修改任何同意声明。"),
                 ("📚", "阅读", "选择「自己阅读」可独自打开书库；选择「发起 coread」会作为附件加入待发送内容，随下一条消息发送，待对方明确同意后才打开共读室。共读期间请在阅读网页聊天，结束后恢复沟通。手机需连接 Windows 的阅读服务。"),
                 ("🛡", "同意声明", "当且仅当当前人设有同意声明时在工具栏显示。勾选表示你希望对方依据人设实施对应内容，而不只是允许；未勾选项目不会使用。你可以随时逐项撤回。"),
-                ("💬", "说教", "你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案；主题会简短记入记忆卡，实际完成改变后才移除。"),
+                ("💬", "说教", "你可以请求对方针对现实中想改变的状态、行为、习惯或语言进行说教，分条分析问题与解决方案。"),
                 ("🏠", "情景房间", "沟通页为手机聊天，可随时私发给任意对象；点击 🏠 进入古早文字游戏风格的面对面情景房间，支持分人设房间、钥匙与反锁、牵手/跟随同行、位置互动，以及按音量（正常/轻语）决定谁能听见。"),
                 ("👀 / 🙈", "分享数据 (share data)", "🙈 会把请求作为附件加入待发送内容，随下一条消息询问对方；同意后才打开. 👀 表示已打开，去别的页面时对方会收到那一页上你们的数据；回到沟通自动关闭. 对方也可以发邀请，点「接受」才会打开."),
                 ("🔔 / 🔕", "主动发起", "🔔 = 允许这个对象主动找你, 🔕 = 禁止."),

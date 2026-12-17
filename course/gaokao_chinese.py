@@ -4,11 +4,7 @@
 from __future__ import annotations
 
 import copy
-import json
-import os
-import random
-import re
-import threading
+import time
 import uuid
 from datetime import datetime
 from typing import Any
@@ -16,6 +12,7 @@ from typing import Any
 from i18n import tr
 
 from .course_ai import call_model_text
+from . import classical_reading as reading
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
@@ -76,129 +73,6 @@ GAOKAO_CHINESE_MODULES: tuple[dict[str, Any], ...] = (
 CHINESE_MODULE_MAP = {m["id"]: m for m in GAOKAO_CHINESE_MODULES}
 
 
-# 课内必背文言文精读库（精选新高考高频核心篇目，支持点击词条查看简易注释）
-CLASSICAL_TEXTS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "quanxue",
-        "title": "劝学（节选）",
-        "author": "荀子",
-        "source": "必修上册 · 教考衔接高频",
-        "paragraphs": [
-            "君子曰：学不可以已。青，取之于蓝，而青于蓝；冰，水为之，而寒于水。木直中绳，𫐓以为轮，其曲中规。虽有槁暴，不复挺者，𫐓使之然也。故木受绳则直，金就砺则利，君子博学而日参省乎己，则知明而行无过矣。",
-            "吾尝终日而思矣，不如须臾之所学也；吾尝跂而望矣，不如登高之博见也。登高而招，臂非加长也，而见者远；顺风而呼，声非加疾也，而闻者彰。假舆马者，非利足也，而致千里；假舟楫者，非能水也，而绝江河。君子生非异也，善假于物也。",
-        ],
-        "notes": {
-            "已": "停止。",
-            "中绳": "合乎墨线（中，zhòng，合乎）。",
-            "𫐓": "同“煣”（róu），用火烘烤木材使之弯曲。",
-            "槁暴": "晒干（槁，枯；暴，pù，同“曝”，晒）。",
-            "就砺": "靠近磨刀石（就，接近、靠近；砺，磨刀石）。",
-            "参省": "检验、反省（参，cān，验、检查；省，xǐng，省察）。",
-            "知明": "智慧明达（知，zhì，同“智”）。",
-            "须臾": "片刻，一会儿。",
-            "跂": "踮起脚后跟（qì）。",
-            "疾": "劲疾、强（这里指声音宏大）。",
-            "彰": "清楚、明显。",
-            "假": "借助、利用。",
-            "致": "到达。",
-            "绝": "横渡。",
-            "生": "同“性”，天性、资质。",
-        },
-    },
-    {
-        "id": "shishuo",
-        "title": "师说（节选）",
-        "author": "韩愈",
-        "source": "必修上册 · 教考衔接高频",
-        "paragraphs": [
-            "古之学者必有师。师者，所以传道受业解惑也。人非生而知之者，孰能无惑？惑而不从师，其为惑也，终不解矣。生乎吾前，其闻道也固先乎吾，吾从而师之；生乎吾后，其闻道也亦先乎吾，吾从而师之。吾师道也，夫庸知其年之先后生于吾乎？是故无贵无贱，无长无少，道之所存，师之所存也。",
-            "嗟乎！师道之不传也久矣！欲人之无惑也难矣！古之圣人，其出人也远矣，犹且从师而问焉；今之众人，其下圣人也亦远矣，而耻学于师。是故圣益圣，愚益愚。圣人之所以为圣，愚人之所以为愚，其皆出于此乎？",
-        ],
-        "notes": {
-            "学者": "古今异义：求学的人（今义指在学术上有一定成就的人）。",
-            "所以": "古今异义：用来……的（或“……的凭借”）。",
-            "受业": "教授学业（受，同“授”）。",
-            "固": "本来。",
-            "师之": "以之为师（师，名词意动用法）。",
-            "庸知": "哪管、岂管（庸，表示反问语气）。",
-            "无贵无贱": "无论尊贵还是卑贱（无，无论、不分）。",
-            "出人": "超出一般人。",
-            "众人": "古今异义：一般人、普通人。",
-            "耻学于师": "以向老师学习为耻（耻，形容词意动用法）。",
-            "益": "更加、越发。",
-            "其皆出于此乎": "大概都出于这个原因吧（其，表揣测语气，大概）。",
-        },
-    },
-    {
-        "id": "chibifu",
-        "title": "赤壁赋（节选）",
-        "author": "苏轼",
-        "source": "必修上册 · 教考衔接高频",
-        "paragraphs": [
-            "苏子曰：“客亦知夫水与月乎？逝者如斯，而未尝往也；盈虚者如彼，而卒莫消长也。盖将自其变者而观之，则天地曾不能以一瞬；自其不变者而观之，则物与我皆无尽也，而又何羡乎！且夫天地之间，物各有主，苟非吾之所有，虽一毫而莫取。惟江上之清风，与山间之明月，耳得之而为声，目遇之而成色，取之无禁，用之不竭，是造物者之无尽藏也，而吾与子之所共适。”",
-        ],
-        "notes": {
-            "逝者如斯": "流去的江水像这样（不断流逝）。",
-            "盈虚": "月圆和月缺（盈，满；虚，缺）。",
-            "卒": "终究、到底。",
-            "消长": "减少和增长（长，zhǎng）。",
-            "曾": "竟然、简直（读 zēng，加强否定语气）。",
-            "苟": "如果、假如。",
-            "虽": "即使。",
-            "莫取": "不取（莫，不要、不）。",
-            "造物者": "自然界（原指天地万物的主宰）。",
-            "无尽藏": "无穷无尽的宝藏（藏，zàng）。",
-            "共适": "共同享用（适，享有）。",
-        },
-    },
-    {
-        "id": "liuguolun",
-        "title": "六国论（节选）",
-        "author": "苏洵",
-        "source": "必修下册 · 史论思辨高频",
-        "paragraphs": [
-            "六国破灭，非兵不利，战不善，弊在赂秦。赂秦而力亏，破灭之道也。或曰：六国互丧，率赂秦耶？曰：不赂者以赂者丧。盖失强援，不能独完。故曰：弊在赂秦也。",
-            "秦以攻取之外，小则获邑，大则得城。较秦之所得，与战胜而得者，其实百倍；诸侯之所亡，与战败而亡者，其实亦百倍。则秦之所大欲，诸侯之所大患，固不在战矣。",
-        ],
-        "notes": {
-            "兵": "兵器、武器。",
-            "弊": "弊病、毛病。",
-            "赂秦": "割地贿赂秦国。",
-            "力亏": "国力亏损、削弱。",
-            "或曰": "有人说（或，有的人）。",
-            "互丧": "相继灭亡（互，交互、相继）。",
-            "率": "全都、一概。",
-            "独完": "独自保全。",
-            "其实": "古今异义：那实际情况（其，代词；实，实际）。",
-            "亡": "丧失、失去。",
-            "固": "本来。",
-        },
-    },
-    {
-        "id": "guoqinlun",
-        "title": "过秦论（节选）",
-        "author": "贾谊",
-        "source": "选择性必修中册 · 政论高频",
-        "paragraphs": [
-            "然秦以区区之地，致万乘之势，序八州而朝同列，百有余年矣；然后以六合为家，崤函为宫；一夫作难而七庙隳，身死人手，为天下笑者，何也？仁义不施而攻守之势异也。",
-        ],
-        "notes": {
-            "区区": "微小、狭小。",
-            "致": "达到、取得。",
-            "万乘": "兵车万辆，代指天子或大国（乘，shèng）。",
-            "序八州": "招致八州并使之依次朝拜（序，名词作动词，安排次序）。",
-            "朝同列": "使原来的诸侯同列来朝拜（朝，使动用法）。",
-            "六合": "天地四方，指天下。",
-            "作难": "起事、发难（指陈胜起义）。",
-            "七庙隳": "宗庙毁灭，指国家灭亡（隳，huī，毁坏）。",
-            "为天下笑": "被动句：被天下人耻笑。",
-        },
-    },
-)
-
-CLASSICAL_MAP = {t["id"]: t for t in CLASSICAL_TEXTS}
-
-
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -221,7 +95,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
         return {
             "version": 1,
             "selected_module": "C03",
-            "selected_classical": "quanxue",
+            "classical": {},
             "difficulty_target": 25,
             "novelty_target": 20,
             "module_targets": {},
@@ -240,8 +114,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             return st
         sel = str(raw.get("selected_module") or "C03")
         st["selected_module"] = sel if sel in CHINESE_MODULE_MAP else "C03"
-        cls = str(raw.get("selected_classical") or "quanxue")
-        st["selected_classical"] = cls if cls in CLASSICAL_MAP else "quanxue"
+        st["classical"] = reading.normalize(raw.get("classical"))
         st["difficulty_target"] = max(0, min(100, int(raw.get("difficulty_target", 25))))
         st["novelty_target"] = max(0, min(100, int(raw.get("novelty_target", 20))))
         if isinstance(raw.get("module_targets"), dict):
@@ -269,19 +142,44 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             self._save()
         return self.snapshot()
 
-    def set_classical(self, text_id: str) -> dict[str, Any]:
-        tid = str(text_id or "quanxue")
-        if tid not in CLASSICAL_MAP:
-            tid = "quanxue"
+    def _save_reading(self, previous: dict, items: list, selected: str) -> dict:
+        # 查找期间不持有课程锁；若期间换过篇单或收到同步，不让迟到的响应覆盖新进度。
         with self._lock:
-            self._state["selected_classical"] = tid
+            if self._state["classical"] is not previous:
+                raise RuntimeError("篇单已更新，请重新选择。")
+            stamp = max(previous.get("updated_ms", 0) + 1, time.time_ns() // 1_000_000)
+            self._state["classical"] = {"updated_ms": stamp, "items": items, "selected": selected}
             self._save()
-        return self.snapshot()
+            return self.snapshot()
+
+    def generate_classical_list(self, *, profile: dict | None = None) -> dict:
+        with self._lock:
+            previous = self._state["classical"]
+        items = reading.generate_list(profile, previous.get("items", []))
+        selected = previous.get("selected", "")
+        if not any(row["id"] == selected for row in items):
+            selected = ""
+        return self._save_reading(previous, items, selected)
+
+    def set_classical(self, text_id: str, *, profile: dict | None = None, reload: bool = False) -> dict:
+        with self._lock:
+            previous = self._state["classical"]
+            items = list(previous.get("items", []))
+            index = next((i for i, row in enumerate(items) if row["id"] == text_id), None)
+            if index is None:
+                raise ValueError("篇单已更新，请重新选择。")
+            if not reload and previous.get("selected") == text_id:
+                return self.snapshot()
+        if reload or not items[index].get("paragraphs"):
+            items[index] = reading.find_article(profile, items[index])
+        return self._save_reading(previous, items, text_id)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             sel = self._state["selected_module"]
-            cls = self._state["selected_classical"]
+            book = self._state["classical"]
+            items = book.get("items", [])
+            cls = book.get("selected", "")
             hist = self._state["history"]
             mod_hist = [h for h in hist if h.get("module_id") == sel]
             correct_cnt = sum(1 for h in mod_hist if h.get("is_correct") is True and not h.get("disputed"))
@@ -304,10 +202,9 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
                     for m in GAOKAO_CHINESE_MODULES
                 ],
                 "classical_list": [
-                    {"id": t["id"], "title": t["title"], "author": t["author"], "source": t["source"]}
-                    for t in CLASSICAL_TEXTS
+                    {**reading.metadata(row), "loaded": bool(row.get("paragraphs"))} for row in items
                 ],
-                "current_classical": copy.deepcopy(CLASSICAL_MAP.get(cls) or CLASSICAL_TEXTS[0]),
+                "current_classical": next((copy.deepcopy(row) for row in items if row["id"] == cls), None),
                 "current_index": copy.deepcopy(cur_idx),
                 "course_track": self._course_track_unlocked(sel),
                 "current_exercise": copy.deepcopy(self._state["exercises"].get(sel)),

@@ -193,8 +193,18 @@ class _GaokaoHandlersMixin:
         if atype == "chn_select_module":
             return {"ok": True, "chinese": self.gaokao_chinese.set_module(str(body.get("module_id") or "C03"))}
 
-        if atype == "chn_select_classical":
-            return {"ok": True, "chinese": self.gaokao_chinese.set_classical(str(body.get("text_id") or "quanxue"))}
+        if atype in ("chn_generate_classical_list", "chn_select_classical"):
+            try:
+                profile = self._ai_profile("generator")
+                if atype == "chn_generate_classical_list":
+                    snapshot = self.gaokao_chinese.generate_classical_list(profile=profile)
+                else:
+                    snapshot = self.gaokao_chinese.set_classical(
+                        str(body.get("text_id") or ""), profile=profile, reload=body.get("reload") is True,
+                    )
+                return {"ok": True, "chinese": snapshot}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
         if atype == "chn_generate_index":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")

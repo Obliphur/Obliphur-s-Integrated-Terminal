@@ -86,6 +86,79 @@ def _synth_events(notes, bpm: float = 60.0, pause_after: set[int] | None = None,
     return events
 
 
+def _check_classical():
+    """用两个独立的课程存储模拟选篇、查文和跨端同步，不访问外网。"""
+    import json
+    from unittest.mock import patch
+    from unittest import TestCase
+    from course import GaokaoChineseStore, CourseStore, classical_reading
+
+    check = TestCase()
+    profile = {"base_url": "https://api.openai.com/v1", "model": "test", "protocol": "openai"}
+    first = {"title": "陋室铭", "author": "刘禹锡", "source": "全唐文"}
+    second = {"title": "师说", "author": "韩愈", "source": "昌黎先生集"}
+    article = dict(first, found=True, source_url="https://example.org/loushiming", paragraphs=[
+        "山不在高，有仙则名。水不在深，有龙则灵。斯是陋室，惟吾德馨。",
+        "苔痕上阶绿，草色入帘青。谈笑有鸿儒，往来无白丁。"],
+        notes={"名": "出名", "灵": "灵验", "馨": "芳香", "鸿儒": "博学之士", "白丁": "平民", "不存在": "忽略"})
+    other = dict(second, found=True, source_url="https://example.org/shishuo", paragraphs=[
+        "古之学者必有师。师者，所以传道受业解惑也。人非生而知之者，孰能无惑？惑而不从师，其为惑也，终不解矣。"],
+        notes={"学者": "求学的人", "受业": "传授学业", "解惑": "解释疑难", "生而知之者": "天生懂得道理的人", "从师": "跟从老师学习"})
+
+    def reply(data, urls):
+        return {"output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(data),
+                "annotations": [{"type": "url_citation", "url": url} for url in urls]}]}]}
+
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2, \
+            patch("ai_assist.ai_http.check_profile"), patch("ai_assist.ai_http._send") as send:
+        store, peer = CourseStore(tmp), CourseStore(tmp2)
+        gc = GaokaoChineseStore(tmp, course_store=store)
+        remote = GaokaoChineseStore(tmp2, course_store=peer)
+        assert not gc.snapshot()["classical_list"] and not gc.snapshot()["current_classical"]
+        entries = {"items": [first, first, {}, second]}
+        with patch.object(classical_reading, "call_model_text", return_value=json.dumps(entries)):
+            listing = gc.generate_classical_list(profile=profile)
+        a, b = listing["classical_list"]
+        assert b["id"] == "9a5bed00bac7b51f" and not a["loaded"] and not listing["current_classical"]
+        old = store.sync_doc()["gaokao:chinese"]
+        assert peer.apply_sync_doc({"gaokao:chinese": old})
+        send.return_value = reply(article, [article["source_url"]])
+        snap = gc.set_classical(a["id"], profile=profile)
+        assert send.call_args.args[1]["tools"] == [{"type": "web_search"}]
+        assert len(snap["current_classical"]["notes"]) == 5
+        assert gc.set_classical(a["id"])["current_classical"] == snap["current_classical"]
+        assert send.call_count == 1
+        for bad in ({"found": False}, dict(article, source_url="https://example.org/other"),
+                    dict(article, author="其他"), dict(article, paragraphs=["略"]),
+                    dict(article, notes={"无此词": "释义"}), dict(article, source="")):
+            send.return_value = reply(bad, [article["source_url"]])
+            with check.assertRaises(RuntimeError):
+                gc.set_classical(a["id"], profile=profile, reload=True)
+        send.return_value = reply(article, [])
+        with check.assertRaises(RuntimeError):
+            gc.set_classical(a["id"], profile=profile, reload=True)
+        with patch.object(classical_reading, "call_model_text", return_value="{}"), check.assertRaises(RuntimeError):
+            gc.generate_classical_list(profile=profile)
+        assert gc.snapshot()["current_classical"] == snap["current_classical"]
+        assert GaokaoChineseStore(tmp, course_store=CourseStore(tmp)).snapshot()["current_classical"] == snap["current_classical"]
+        results = "1. 师说\n   https://example.org/shishuo\n   韩愈《师说》原文"
+        with patch("ai_assist.web_search", return_value=results) as search, \
+                patch("ai_assist.chat_messages", return_value=json.dumps(other)) as ask:
+            remote.set_classical(b["id"], profile={"model": "test"})
+            assert search.called and results in ask.call_args.args[2][0]["content"]
+        # 同一批次两台设备分别阅读不同文章；即使时间戳相同，也保留两个缓存。
+        left = store.sync_doc()["gaokao:chinese"]["classical"]
+        right = peer.sync_doc()["gaokao:chinese"]["classical"]
+        right["updated_ms"] = left["updated_ms"]
+        assert classical_reading.merge(left, right) == classical_reading.merge(right, left)
+        assert store.apply_sync_doc({"gaokao:chinese": {"classical": right}})
+        store.apply_sync_doc({"gaokao:chinese": old})
+        broken = dict(left, updated_ms=left["updated_ms"] + 1, selected=b["id"])
+        store.apply_sync_doc({"gaokao:chinese": {"classical": broken}})
+        assert all(item["loaded"] for item in gc.snapshot()["classical_list"])
+        assert gc.set_classical(b["id"])["current_classical"]["source_url"] == other["source_url"]
+
+
 def _check_practice_history(subjects):
     """从磁盘重新加载六科，检查实际发送的出题提示、队列与计分。"""
     import json
@@ -987,8 +1060,8 @@ def main():
 
                 gc = GaokaoChineseStore(tmp)
                 csnap = gc.snapshot()
-                assert len(csnap["modules"]) == 6 and len(csnap["classical_list"]) >= 5
-                assert csnap["current_classical"]["notes"]
+                assert len(csnap["modules"]) == 6
+                _check_classical()
                 cex = gc.generate_exercise("C03", profile=_mock_prof)
                 assert cex["source"] == "ai" and gc.submit_exercise("C03", answer=cex["expected_answer"])["is_correct"] is True
 
@@ -1050,7 +1123,7 @@ def main():
                     "openImmersivePractice",
                     "btnEnterPractice",
                     "btnPhysEnterPractice",
-                    "btnChnEnterPractice",
+                    "btnChnEnterPractice", "chn_generate_classical_list", "chn_select_classical",
                     "btnChemEnterPractice",
                     "btnBioEnterPractice",
                     "btnGkeEnterPractice",

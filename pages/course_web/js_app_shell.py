@@ -469,7 +469,10 @@ function renderTopMidi() {
     $('activeCourseTitle').textContent = activeDesc.name;
   }
   const GAOKAO_SUBJS = ['oep', 'physics', 'chinese', 'chemistry', 'biology', 'gaokao_english'];
+  if ($('stageBadge')) $('stageBadge').hidden = currentView !== 'course';
+  if (GAOKAO_SUBJS.includes(ac)) $('courseTopbar').style.display = 'none';
   if ($('navTabs')) {
+    $('navTabs').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === currentTab));
     $('navTabs').style.display = GAOKAO_SUBJS.includes(ac) ? 'none' : 'flex';
   }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
@@ -570,9 +573,17 @@ function daysSince(iso) {
   return isNaN(ms) ? 0 : Math.floor(ms / 86400000);
 }
 
+function scrollCourseToTop() {
+  const main = $('mainArea');
+  main.scrollTop = 0;
+  main.parentElement.scrollTop = 0; // 窄屏与低窗口由外层内容列滚动
+}
+
 function renderMain() {
   if (!state) return;
   const area = $('mainArea');
+  const route = currentView === 'course' ? state.active_course + '/' + currentTab : currentView;
+  if (area.dataset.route !== route) { scrollCourseToTop(); area.dataset.route = route; }
   if (currentView === 'overview') { renderOverviewView(area); return; }
   if (currentView === 'external') { renderExternalView(area); return; }
   if (currentView === 'teacher') { renderTeacherView(area, null); return; }

@@ -10,55 +10,40 @@ JS_BOOTSTRAP = r"""function renderOverviewView(area) {
   const dueExprs = (state && state.due_expressions_count) || 0;
   const catalog = (state && state.courses_catalog) || [];
 
-  const cards = catalog.map(c => {
+  const enabledCount = catalog.filter(c => c.enabled).length;
+  const cards = catalog.slice().sort((a, b) => Number(!!b.enabled) - Number(!!a.enabled)).map(c => {
     const cid = c.id;
     const enabled = !!c.enabled;
-    let title = esc(c.name || cid);
-    let sub = '';
-    if (cid === 'music') {
-      title = '音乐素养 · Stage ' + (mus.stage || 0);
-      sub = '今日课次：' + (mus.today_sessions || []).length + ' · 待巩固短板：' + (mus.weak_items || []).length;
-    } else if (cid === 'literature') {
-      title = '文学素养 · Stage ' + (lit.stage || 0);
-      sub = '今日课次：' + (lit.today_sessions || []).length + ' · 书架书目：' + (lit.bookshelf || []).length;
-    } else if (cid === 'english') {
-      title = '英语素养 · Stage ' + (eng.stage || 0);
-      sub = '今日课次：' + (eng.today_sessions || []).length + ' · 到期 SRS 表达：' + dueExprs;
+    const active = enabled && cid === state.active_course;
+    const subject = { music: mus, literature: lit, english: eng }[cid];
+    let progress = '';
+    let details = '';
+    if (subject) {
+      progress = '阶段 ' + (subject.stage || 0);
+      details = '今日 ' + (subject.today_sessions || []).length + ' 课次 · ' + (
+        cid === 'music' ? '待巩固 ' + (mus.weak_items || []).length + ' 项' :
+        cid === 'literature' ? '书架 ' + (lit.bookshelf || []).length + ' 本' :
+        '待复习 ' + dueExprs + ' 条');
     } else {
-      const subObj = (state && state[cid]) || {};
-      const selMod = subObj.selected_module || subObj.active_module_id || '—';
-      const st = subObj.stats || {};
-      const dueW = st.wrong_book_due || 0;
-      const totW = st.wrong_book_count || 0;
-      sub = '当前模块：' + esc(selMod) + ' · 状态：' + (enabled ? '已启用' : '未启用') +
-        (totW ? (' · 错题本：' + totW + (dueW ? ('（' + dueW + ' 到期）') : '')) : '');
+      const sub = state[cid] || {};
+      const stats = sub.stats || {};
+      progress = sub.selected_module || sub.active_module_id || '';
+      details = '错题 ' + (stats.wrong_book_count || 0) + ' 道 · 到期 ' + (stats.wrong_book_due || 0) + ' 道';
     }
-    const btnHtml = enabled
-      ? '<button class="btn" data-jump-course="' + esc(cid) + '">进入' + esc(c.name || cid) + '</button>'
-      : '<button class="btn" data-enable-course="' + esc(cid) + '">去启用' + esc(c.name || cid) + '</button>';
-    return '<div class="rec-card"><strong>[' + esc(c.short_label || cid) + '] ' + title + '</strong>' +
-      '<div class="dim">' + sub + '</div>' + btnHtml + '</div>';
+    return '<section class="card overview-course' + (active ? ' is-current' : '') + '">' +
+      '<div class="card-hdr"><strong class="card-title">' + esc(c.name || cid) + '</strong>' +
+      (enabled && !progress ? '' : '<span class="pill">' + (enabled ? esc(progress) : '未启用') + '</span>') + '</div>' +
+      (enabled ? '<div class="dim">' + esc(details) + '</div>' : '') +
+      '<button class="btn' + (active ? ' btn-primary' : '') + '" ' + (enabled ? 'data-jump-course' : 'data-enable-course') +
+      '="' + esc(cid) + '">' + (active ? '继续学习' : enabled ? '进入课程' : '去启用') + '</button></section>';
   }).join('');
-
-  let html = '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">跨学科学习总览</div><div class="dim">一屏查看全部 ' + catalog.length + ' 门学科进度、错题本、待复习表达与思维触发点。</div></div>' +
-    '<button class="btn btn-primary" id="btnExportArchive">导出学习档案 (JSON)</button></div>' +
-    '<div class="grid-2">' + cards + '</div>' +
-    '<div class="row" style="margin-top:4px">' +
-      '<span class="pill">统一教师对话：' + (ctx.total_exchanges || 0) + ' 轮</span>' +
-      '<span class="pill">实时记忆：' + (ctx.live_memories || []).length + ' 条</span>' +
-      '<span class="pill">Trigger 档案：' + trgs.length + ' 条</span>' +
-    '</div></div>';
-  area.innerHTML = html;
-  if (p && typeof OitVisual !== 'undefined' && typeof OitVisual.message === 'function') {
-    (p.history || []).forEach((h, idx) => {
-      const el = area.querySelector('[data-ext-reply-idx="' + idx + '"]');
-      if (el) {
-        el.innerHTML = '';
-        OitVisual.message(el, h.reply || '', renderSimpleMd);
-      }
-    });
-  }
+  area.innerHTML = '<div class="card-hdr"><div class="row"><h2 class="brand-title">学习总览</h2>' +
+    '<span class="pill">已启用 ' + enabledCount + ' / ' + catalog.length + '</span></div>' +
+    '<button class="btn" id="btnExportArchive">导出学习档案 (JSON)</button></div>' +
+    '<div class="overview-grid">' + cards + '</div>' +
+    '<div class="row"><span class="pill">教师对话 ' + esc(ctx.total_exchanges || 0) + ' 轮</span>' +
+      '<span class="pill">实时记忆 ' + (ctx.live_memories || []).length + ' 条</span>' +
+      '<span class="pill">思维触发点 ' + trgs.length + ' 条</span></div>';
 
   document.querySelectorAll('[data-jump-course]').forEach(btn => {
     btn.onclick = async () => {

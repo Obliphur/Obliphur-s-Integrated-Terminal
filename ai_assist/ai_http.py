@@ -893,7 +893,7 @@ def _anthropic_final_text(content: list) -> str:
 
 
 def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener, max_tokens: int,
-              temperature: float, cache: bool, on_usage) -> str:
+              temperature: float, cache: bool, on_usage, *, source_urls: set[str] | None = None) -> str:
     """开着网络的一次请求 (三种方式见上). 失败抛 AIError."""
     check_profile(profile)
     mode = web_mode(profile)
@@ -905,18 +905,49 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             except Exception:       # noqa: BLE001
                 pass
 
+    def collect_urls(data):
+        if source_urls is None:
+            return
+        # 只从服务商标记的搜索引用读取 URL，不采纳模型正文自己写的链接。
+        for item in data.get("output") or []:
+            if not isinstance(item, dict):
+                continue
+            for part in item.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                for citation in part.get("annotations") or []:
+                    if isinstance(citation, dict) and citation.get("type") == "url_citation":
+                        source_urls.add(str(citation.get("url") or ""))
+            action = item.get("action") if isinstance(item.get("action"), dict) else {}
+            for citation in action.get("sources") or []:
+                if isinstance(citation, dict):
+                    source_urls.add(str(citation.get("url") or ""))
+        for candidate in data.get("candidates") or []:
+            meta = candidate.get("groundingMetadata") or {}
+            for chunk in meta.get("groundingChunks") or []:
+                source_urls.add(str((chunk.get("web") or {}).get("uri") or ""))
+        for block in data.get("content") or []:
+            if block.get("type") == "web_search_tool_result":
+                for result in block.get("content") or []:
+                    if isinstance(result, dict):
+                        source_urls.add(str(result.get("url") or ""))
+
     if mode == "responses":
         body = {"model": profile["model"], "instructions": system, "max_output_tokens": max_tokens,
                 "input": [{"role": m["role"], "content": m["content"]} for m in messages],
                 "tools": [{"type": "web_search"}]}
+        if source_urls is not None:
+            body["include"] = ["web_search_call.action.sources"]
         data = _send(profile, body, timeout, opener, url=responses_url(profile))
         used(data)
+        collect_urls(data)
         text = _responses_text(data)
     elif mode == "gemini":                                # 原生 Gemini: 服务端 google_search 工具
         body = _gemini_body(profile, system, messages, max_tokens, temperature, False)
         body["tools"] = [{"google_search": {}}]
         data = _send(profile, body, timeout, opener)
         used(data)
+        collect_urls(data)
         text = _gemini_text(data)
     elif mode == "anthropic":
         msgs = list(messages)
@@ -927,6 +958,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             data = _send(profile, body, timeout, opener)
             used(data)
             content = data.get("content") if isinstance(data.get("content"), list) else []
+            collect_urls(data)
             text = _anthropic_final_text(content)
             if data.get("stop_reason") == "pause_turn":       # 服务端搜得太久被暂停: 把到现在为止的内容原样带回去接着跑
                 msgs = msgs + [{"role": "assistant", "content": content}]

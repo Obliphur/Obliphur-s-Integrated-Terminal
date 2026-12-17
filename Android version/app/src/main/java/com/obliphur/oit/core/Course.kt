@@ -431,6 +431,21 @@ class CourseProgressStore(private val dataDir: File) {
         return courses.optJSONObject(courseId) ?: JSONObject().also { courses.put(courseId, it) }
     }
 
+    internal fun classicalReading(): ClassicalReading = ClassicalReading.parse(Store.readObj(desktopStateFile)
+        ?.optJSONObject("courses")?.optJSONObject("chinese")?.optJSONObject("classical")) ?: ClassicalReading()
+
+    /** 网络请求在锁外完成。若等待期间另一台设备已换篇，则不覆盖新快照。 */
+    internal fun saveClassicalReading(reading: ClassicalReading): Boolean = synchronized(lessonLock) {
+        val root = Store.readObj(desktopStateFile) ?: if (desktopStateFile.exists()) return false else JSONObject()
+        val chinese = gaokaoObj(root, "chinese")
+        val previous = ClassicalReading.parse(chinese.optJSONObject("classical"))
+        if (reading.updatedMs != (previous?.updatedMs ?: 0L) || reading.items.isEmpty()) return false
+        if (previous == reading) return true
+        val next = reading.copy(updatedMs = maxOf(System.currentTimeMillis(), reading.updatedMs + 1))
+        chinese.put("classical", next.json())
+        Store.write(desktopStateFile, root)
+    }
+
     /** 将高考模块大纲与同步课表编译为连续微课轨道（与桌面端算法一致）。 */
     @Synchronized
     fun gaokaoTrack(courseId: String, topic: CourseTopic): GaokaoTrack {
@@ -786,6 +801,11 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
                 .put("lesson_progress", gobj.optJSONObject("lesson_progress") ?: JSONObject())
                 .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
+                .apply {
+                    if (gid == "chinese") ClassicalReading.parse(gobj.optJSONObject("classical"))?.let {
+                        put("classical", it.json())
+                    }
+                }
         }
         return out
     }
@@ -920,6 +940,14 @@ class CourseProgressStore(private val dataDir: File) {
                     val gid = key.removePrefix("gaokao:")
                     if (gid !in listOf("oep", "physics", "chinese", "chemistry", "biology", "gaokao_english")) continue
                     val gobj = courses.optJSONObject(gid) ?: JSONObject().also { courses.put(gid, it) }
+                    if (gid == "chinese") ClassicalReading.parse(value.optJSONObject("classical"))?.let { incoming ->
+                        val current = ClassicalReading.parse(gobj.optJSONObject("classical"))
+                        val merged = current?.merge(incoming) ?: incoming
+                        if (merged != current) {
+                            gobj.put("classical", merged.json())
+                            changed = true
+                        }
+                    }
                     val sel = value.optString("selected_module")
                     if (sel.isNotBlank()) {
                         when (gid) {

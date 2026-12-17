@@ -15,6 +15,72 @@ class CourseTest {
     private fun tmpDir(): File = Files.createTempDirectory("oit_course_test").toFile()
 
     @Test
+    fun classicalReadingRequiresAMatchingTextAndSyncsOnlyFreshSnapshots() {
+        val dir = tmpDir()
+        val peerDir = tmpDir()
+        try {
+            val store = CourseProgressStore(dir)
+            val peer = CourseProgressStore(peerDir)
+            val info = JSONObject().put("title", "师说").put("author", "韩愈").put("source", "昌黎先生集")
+            val other = JSONObject().put("title", "陋室铭").put("author", "刘禹锡").put("source", "全唐文")
+            val listed = store.classicalReading().request("") { _, _, sources ->
+                assertTrue(sources == null)
+                JSONObject().put("items", JSONArray().put(info).put(info).put(JSONObject()).put(other)).toString()
+            }
+            assertEquals(2, listed.items.size)
+            val id = listed.items.first().id
+            assertEquals("9a5bed00bac7b51f", id)
+            assertTrue(listed.current == null)
+            assertTrue(store.saveClassicalReading(listed))
+            val first = store.syncDoc()
+            val reading = store.classicalReading()
+            val article = JSONObject(info.toString()).put("found", true).put("source_url", "https://example.org/shishuo")
+                .put("paragraphs", JSONArray().put("古之学者必有师。师者，所以传道受业解惑也。人非生而知之者，孰能无惑？惑而不从师，其为惑也，终不解矣。"))
+                .put("notes", JSONObject().put("学者", "求学的人").put("受业", "传授学业").put("解惑", "解释疑难")
+                    .put("生而知之者", "天生懂得道理的人").put("从师", "跟从老师学习").put("不存在", "不应保留"))
+            val opened = reading.request(id) { _, _, sources ->
+                requireNotNull(sources).add("https://example.org/shishuo")
+                article.toString()
+            }
+            assertTrue(runCatching { reading.request(id) { _, _, _ -> article.toString() } }.isFailure)
+            assertTrue(runCatching { reading.request(id) { _, _, sources ->
+                requireNotNull(sources).add("https://example.org/unrelated")
+                article.toString()
+            } }.isFailure)
+            assertEquals(setOf("学者", "受业", "解惑", "生而知之者", "从师"), opened.current?.notes?.keys)
+            assertEquals(opened, opened.request(id) { _, _, _ -> error("命中缓存不应再调用 AI") })
+            assertTrue(store.saveClassicalReading(opened))
+            assertFalse(store.saveClassicalReading(reading))
+            val restored = CourseProgressStore(dir).classicalReading()
+            assertEquals(opened.current, restored.current)
+            for (bad in listOf("{}", "not JSON", article.put("title", "另一篇").toString(),
+                article.put("title", "师说").put("paragraphs", JSONArray().put("残句")).toString())) {
+                assertTrue(runCatching { restored.request(id, reload = true) { _, _, sources ->
+                    requireNotNull(sources).add("https://example.org/shishuo")
+                    bad
+                } }.isFailure)
+            }
+            assertTrue(peer.applySyncDoc(store.syncDoc()))
+            assertEquals(restored, peer.classicalReading())
+            val otherWork = listed.items.last().copy(sourceUrl = "https://example.org/loushiming",
+                paragraphs = listOf("山不在高，有仙则名。水不在深，有龙则灵。斯是陋室，惟吾德馨。苔痕上阶绿，草色入帘青。谈笑有鸿儒，往来无白丁。"),
+                notes = mapOf("名" to "出名", "灵" to "灵验", "馨" to "芳香", "鸿儒" to "博学之士", "白丁" to "平民"))
+            val concurrent = listed.copy(updatedMs = restored.updatedMs, selected = otherWork.id,
+                items = listOf(listed.items.first(), otherWork))
+            val merged = restored.merge(concurrent)
+            assertEquals(merged, concurrent.merge(restored))
+            assertEquals(2, merged.items.count { it.loaded })
+            peer.applySyncDoc(first)
+            val invalid = restored.json().put("updated_ms", restored.updatedMs + 1).put("selected", "wrong")
+            peer.applySyncDoc(mapOf("gaokao:chinese" to JSONObject().put("classical", invalid)))
+            assertEquals(restored, peer.classicalReading())
+        } finally {
+            dir.deleteRecursively()
+            peerDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun practiceQueueSurvivesReopenAndRejectsLateReplies() {
         val dir = tmpDir()
         try {

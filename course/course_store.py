@@ -1630,6 +1630,8 @@ class CourseStore:
                     "lesson_progress": copy.deepcopy(gobj.get("lesson_progress") or {}),
                     "lesson_catalog": catalog,
                 }
+                if gid == "chinese" and gobj.get("classical"):
+                    out["gaokao:chinese"]["classical"] = copy.deepcopy(gobj["classical"])
             return out
 
     def apply_sync_doc(self, changes: dict[str, Any]) -> bool:
@@ -1761,6 +1763,14 @@ class CourseStore:
                     if not isinstance(gobj, dict):
                         gobj = {}
                         courses[gid] = gobj
+                    if gid == "chinese" and val.get("classical"):
+                        from .classical_reading import merge, normalize
+                        local = normalize(gobj.get("classical"))
+                        remote = normalize(val["classical"])
+                        merged = merge(local, remote)
+                        if merged and merged != local:
+                            gobj["classical"] = merged
+                            changed = True
                     sel = str(val.get("selected_module") or "").strip()
                     if sel:
                         if gid == "oep":

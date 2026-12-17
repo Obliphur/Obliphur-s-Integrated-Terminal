@@ -487,7 +487,6 @@ _COMM_HTML = r"""<!DOCTYPE html>
     <div class="hdr-right">
       <select class="select" id="cfgSelect" title="AI 模型配置"></select>
       <select class="select" id="whoSelect" title="聊天对象"></select>
-      <button class="btn" id="btnMemoryBook">记忆簿</button>
       <button class="btn" id="btnClear">清空</button>
     </div>
   </div>
@@ -912,7 +911,6 @@ document.getElementById("whoSelect").addEventListener("change", (e) => {
   firstRender = true;
   doAction({ type: "pick_who", name: e.target.value });
 });
-document.getElementById("btnMemoryBook").addEventListener("click", () => doAction({ type: "memory_book" }));
 document.getElementById("btnClear").addEventListener("click", () => doAction({ type: "clear" }));
 document.getElementById("btnHelp").addEventListener("click", () => doAction({ type: "help" }));
 document.getElementById("btnRoom").addEventListener("click", () => doAction({ type: "open_room" }));
