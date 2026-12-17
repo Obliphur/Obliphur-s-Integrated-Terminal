@@ -99,6 +99,16 @@ with patch("pages.web_page.is_webview2_available", return_value=True), patch.obj
         state = send("tab", key)["state"]
         assert state["model"]["tab"] == key and "tree" not in state
         json.dumps(state)
+        fields = {r["id"]: r for r in state["model"]["fields"]}
+        if key == "daily":
+            assert fields["BEHAVIOR_MODE"]["group"] == "options"
+            assert [k for k, r in fields.items() if r["group"] == "sleep"] == keys
+        elif key == "net":
+            assert fields["COOLDOWN"]["group"] == "numbers"
+            assert [k for k, r in fields.items() if r["group"] == "weekday"] == list(config.WEEKDAY_KEYS)
+        elif key == "sound":
+            chime = fields["CHIME_WAV"]
+            assert chime["value"] == "__builtin__" and chime["value"] in dict(chime["options"])
     web.hide()
     assert not send("tab", "basic")["ok"]
     web.destroy()

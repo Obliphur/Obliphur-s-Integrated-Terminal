@@ -99,6 +99,8 @@ class SettingsModel(SettingsPage):
         number = spec['kind'] == 'num'
         options = self._field_options(key)
         value = self.sm.ui_number(key) if number else self._sounds.get(key, self.sm.value(key))
+        if key in EVENTS and not value:
+            value = '__builtin__'  # 旧配置以空串表示默认提示音，下拉框使用选项值。
         label = spec.get('short') or spec.get('label') or key
         if key in config.WEEKDAY_KEYS:
             if config.WEEKDAY_KEYS.index(key) == datetime.now().weekday():
@@ -111,6 +113,7 @@ class SettingsModel(SettingsPage):
         return dict(id=key, label=label, value=str(value), kind='select' if options and spec['kind']!='instant' else 'text',
                     options=[[v, lab] for v, (_, lab) in options.items()], unit=spec.get('unit',''),
                     pending=pending, badge=self._badge(key)[0], sound=key in EVENTS,
+                    group=spec.get('group') or ('numbers' if number else 'options'),
                     instant=spec['kind']=='choice' and spec['apply']==APPLY_INSTANT,
                     ack=self._ack.get(key, 0))
 
@@ -232,23 +235,63 @@ class SettingsModel(SettingsPage):
 
 
 CSS = r"""
-#body{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0}
-.st-tabs,.st-foot,.st-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.st-tabs{padding-bottom:12px;gap:5px}
-.st-tabs button{font-size:.92em;padding:6px 10px}
-.st-main{overflow-y:auto;min-height:0;flex:1;padding-right:6px;scrollbar-gutter:stable}
-.st-main .card{padding:14px 16px;margin:0 0 10px;border-radius:9px}
-.st-line{padding:7px 0;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.55}
+#body{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0;container-type:inline-size;overflow-wrap:anywhere}
+.app{max-width:84em;margin:auto;padding:16px clamp(10px,2.4vw,30px) 12px}
+.st-tabs{display:grid;grid-template-columns:repeat(13,auto);gap:5px;padding-bottom:12px}
+.st-tabs button{font-size:.92em;padding:7px .45em;font-weight:600;white-space:nowrap}
+.st-tabs button:not(.accent){border-color:transparent;background:transparent;color:var(--text-dim)}
+.st-tabs button:not(.accent):hover{background:var(--bg-card);color:var(--accent);border-color:var(--border)}
+.st-main{overflow-y:auto;min-height:0;flex:1;scrollbar-gutter:stable;padding-right:4px}
+.st-main::-webkit-scrollbar,.st-tabs::-webkit-scrollbar{width:7px}
+.st-main::-webkit-scrollbar-thumb,.st-tabs::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+.st-main .card{padding:2px 1em;margin:0 0 12px;border-radius:9px;line-height:1.5}
+.st-main .card:last-child{margin-bottom:0}
+.card>strong{display:block;padding:10px 0 4px;font-size:1.05em}
+.st-line,.st-info,.st-name,.st-editor,.st-actions,.st-pending,.st-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.st-line{padding:10px 0;column-gap:1em;justify-content:space-between}
 .st-line+.st-line{border-top:1px solid var(--border)}
-.st-line label{flex:1 1 155px;min-width:0}
-.st-line input:not([type=checkbox]),.st-line select,.st-line textarea{max-width:100%;width:min(310px,100%);box-sizing:border-box}
-.st-line input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px}
-.st-line textarea{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;min-height:92px;padding:8px;resize:vertical;flex:1 1 300px}
-.st-line small,.st-foot span{color:var(--text-dim);font-size:.88em}
-.st-line .st-pending{color:var(--warn);flex-basis:100%}
-.st-line .st-number{width:7em!important;text-align:right}
-.st-foot{padding:10px 0 2px}.st-foot span{margin-right:auto}
+.st-info,.st-name{flex:1 1 10em;min-width:0;gap:4px .8em;white-space:pre-wrap}
+.st-info span{flex:auto;text-align:right}
+.st-info:only-child{flex-basis:100%}
+.st-info+.st-actions{margin-left:auto}
+.st-actions{max-width:100%}
+.st-actions button,.st-foot button{max-width:100%;padding:6px .75em}
+.st-editor{width:min(100%,20em);justify-content:flex-end}
+.st-editor input:not([type=checkbox]),.st-editor select,.st-editor textarea{min-width:0;flex:1 1 8em;width:100%;max-width:100%}
+.st-editor input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;margin:0}
+.st-editor textarea{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:5px;min-height:92px;padding:8px;resize:vertical}
+.st-textarea .st-editor{width:100%}
+.st-toggle .st-editor{width:auto}
+.st-sound .st-name{flex-basis:12em}
+.st-sound label{min-width:6em}
+.st-sound .st-editor{flex:1 1 24em;max-width:32em}
+.st-number .st-editor{width:auto;max-width:100%;flex-wrap:nowrap;margin-left:auto}
+.st-number input:not([type=checkbox]){width:7em;flex:0 1 7em;text-align:right;font-variant-numeric:tabular-nums}
+.st-number .st-unit{flex:0 0 2.2em;color:var(--text-dim)}
+.st-name small,.st-foot span{color:var(--text-dim);font-size:.88em}
+.st-pending{color:var(--warn);flex-basis:100%;justify-content:space-between}
+.st-pending button{font-size:.9em}
+.st-foot{padding-top:10px;border-top:1px solid var(--border);margin-top:10px}
+.st-foot span{flex:1 1 12em}
 .st-foot:empty{display:none}
+@container (max-width:55em){.st-tabs{grid-template-columns:repeat(7,auto)}}
+@container (max-width:41em){
+  .st-sound .st-name{flex-basis:100%}
+  .st-sound .st-editor{max-width:100%}
+}
+@container (max-width:34em){
+  .st-main .card{padding:2px .75em}
+  .st-editor,.st-foot span{flex-basis:100%}
+  .st-toggle .st-editor,.st-number .st-editor{flex-basis:auto}
+  .st-foot{justify-content:flex-end}
+}
+@container (max-width:31em){.st-tabs{grid-template-columns:repeat(5,auto);max-height:28vh;overflow:auto}}
+@container (max-width:24em){
+  .st-tabs{grid-template-columns:repeat(auto-fit,minmax(4.6em,1fr))}
+  .st-foot{gap:5px;padding-top:6px;margin-top:6px}
+  .st-foot button{font-size:.86em;padding:6px .4em}
+  .st-editor,.st-actions{gap:5px}
+}
 """
 JS = r"""
 const root=$('body');
@@ -273,16 +316,15 @@ if(changed){
 }
 const tab=m.tab;
 const save=data=>action(tab,'save',data);
-function renderRow(parent,r,field){
-  const row=add(parent,'div','st-line');
-  if(r.kind==='button'){
-    const b=btn(row,r.label,()=>action(r.id,'card',''));b.disabled=!!r.disabled;
-    if(r.value)add(row,'small','',r.value);return;
-  }
-  const label=add(row,'label','',r.label||'');
-  if(!r.kind||r.kind==='label'){if(r.value)add(row,'span','',r.value);return}
-  if(r.badge)add(row,'small','',r.badge);
-  const el=add(row,r.kind==='select'?'select':r.kind==='textarea'?'textarea':'input');
+function renderEditor(row,r,field){
+  row.classList.add('st-'+r.kind);
+  if(r.sound)row.classList.add('st-sound');
+  if(field&&r.group!=='options')row.classList.add('st-number');
+  const name=add(row,'div','st-name');
+  const label=add(name,'label','',r.label||'');
+  if(r.badge)add(name,'small','',r.badge);
+  const editor=add(row,'div','st-editor');
+  const el=add(editor,r.kind==='select'?'select':r.kind==='textarea'?'textarea':'input');
   el.dataset.key=r.id;el.id='field-'+r.id;label.htmlFor=el.id;el.disabled=!!r.disabled;
   const draft=field?drafts.get(r.id):null;
   const val=draft?.value??r.value??'';
@@ -297,33 +339,86 @@ function renderRow(parent,r,field){
   function stage(){save({[r.id]:read()})}
   el.oninput=()=>drafts.set(r.id,{value:read(),ack:r.ack});
   if(r.instant)el.onchange=stage;
-  if(r.unit){el.classList.add('st-number');add(row,'span','',r.unit)}
-  if(r.sound){btn(row,'选择音频…',()=>action(r.id,'pick'));btn(row,'试听',()=>action(r.id,'preview',read()))}
+  if(r.unit)add(editor,'span','st-unit',r.unit);
   if(!r.instant){
-    btn(row,'提交',stage);
+    const actions=add(editor,'div','st-actions');
+    if(r.sound){
+      btn(actions,'选择音频…',()=>action(r.id,'pick'));
+      btn(actions,'试听',()=>action(r.id,'preview',read()));
+    }
+    btn(actions,'提交',stage);
     el.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)stage()};
   }
-  if(r.pending){add(row,'small','st-pending',r.pending);btn(row,'取消这项修改',()=>action(r.id,'cancel'))}
+  if(r.pending){
+    const pending=add(row,'div','st-pending');
+    add(pending,'small','',r.pending);
+    btn(pending,'取消这项修改',()=>action(r.id,'cancel'));
+  }
 }
-// 只更新内容改变的卡片，定时同步或闹钟倒计时不重建相邻输入框。
+// 连续操作共用一排，跟随前面的状态或标题，遇到下一项就另起一排。
+function renderCard(box,c){
+  let row=null,actions=null;
+  if(c.title&&!(c.rows.length===1&&c.rows[0].label===c.title)){
+    if(c.rows[0]?.kind==='button')row=add(box,'div','st-line');
+    add(row||box,'strong','',c.title);
+  }
+  for(const r of c.rows){
+    if(r.kind!=='button'){
+      actions=null;
+      row=add(box,'div','st-line');
+      if(r.kind==='label'){
+        const info=add(row,'div','st-info',r.label||'');
+        if(r.value)add(info,'span','',r.value);
+      }else{
+        renderEditor(row,r,false);
+        row=null;
+      }
+      continue;
+    }
+    if(!actions)actions=add(row||add(box,'div','st-line'),'div','st-actions');
+    const b=btn(actions,r.label,()=>action(r.id,'card',''));b.disabled=!!r.disabled;
+    if(r.value)add(actions,'small','',r.value);
+  }
+}
+// 按配置表分组选项和数值。逐行更新，避免倒计时和其他字段的提交打断输入。
 let index=0;
-function card(c,field=false){
+function card(c){
   const old=main.children[index++],sig=JSON.stringify(c);
   if(old?.sig===sig)return;
-  const focus=old?.contains(document.activeElement)?document.activeElement:null;
-  if(focus&&!field&&focus.matches('input:not([type=checkbox]),textarea,select'))return;
+  if(old?.contains(document.activeElement)&&document.activeElement.matches('input:not([type=checkbox]),textarea,select'))return;
   const box=document.createElement('section');box.className='card';box.sig=sig;
-  if(c.title)add(box,'strong','',c.title);
-  for(const r of c.rows)renderRow(box,r,field);
+  renderCard(box,c);
   if(old)old.replaceWith(box);else main.append(box);
 }
-for(const c of m.cards)card(c);
-for(const r of m.fields){
-  if(drafts.get(r.id)?.ack!==r.ack)drafts.delete(r.id);
-  card({rows:[r]},true);
+function fields(group,rows){
+  const title={sleep:'睡觉时间',weekday:'每日联网倍率'}[group];
+  let box=main.children[index++];
+  if(box?.dataset.group!==group){
+    const old=box;
+    box=document.createElement('section');box.className='card st-fields';box.dataset.group=group;
+    if(title)add(box,'strong','',title);
+    if(old)old.replaceWith(box);else main.append(box);
+  }
+  const offset=title?1:0;
+  rows.forEach((r,i)=>{
+    if(drafts.get(r.id)?.ack!==r.ack)drafts.delete(r.id);
+    const old=box.children[i+offset],sig=JSON.stringify(r);
+    if(old?.sig===sig)return;
+    const row=document.createElement('div');row.className='st-line';row.sig=sig;
+    renderEditor(row,r,true);
+    if(old)old.replaceWith(row);else box.append(row);
+  });
+  while(box.children.length>rows.length+offset)box.lastChild.remove();
 }
+const groups=new Map();
+for(const r of m.fields){
+  if(!groups.has(r.group))groups.set(r.group,[]);
+  groups.get(r.group).push(r);
+}
+if(tab!=='basic')for(const c of m.cards)card(c);
+for(const [group,rows] of groups)fields(group,rows);
+if(tab==='basic')for(const c of m.cards)card(c);
 while(main.children.length>index)main.lastChild.remove();
-if(changed)main.scrollTop=positions.get(tab)||0;
 if(m.fields.length){
   if(!foot.children.length){
     add(foot,'span');
@@ -335,4 +430,6 @@ if(m.fields.length){
   }
   foot.firstChild.textContent=m.status;foot.lastChild.disabled=!m.pending;
 }
+// 页脚决定滚动区的实际高度，在它就位后恢复位置，避免页尾向上跳。
+if(changed)main.scrollTop=positions.get(tab)||0;
 """
