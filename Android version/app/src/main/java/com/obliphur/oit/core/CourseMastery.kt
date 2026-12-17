@@ -26,9 +26,9 @@ internal object CourseMastery {
     // Android 的 JSONObject 接受未加引号的值；只允许扁平 JSON 字符串或布尔字段。
     private val field = Regex("""\s*"([a-z]+)"\s*:\s*(?:true|false|"(?:[^"\\\x00-\x1f]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+")\s*([,}])""")
 
-    private fun parse(raw: String, vararg keys: String): JSONObject {
+    internal fun parse(raw: String, vararg keys: String): JSONObject {
         val value = raw.trim()
-        val invalid = "检验回复格式有误，请重试"
+        val invalid = "课程回复格式有误，请重试"
         require(value.length in 3..32000 && value.first() == '{' && value.last() == '}') { invalid }
         var pos = 1
         val names = mutableSetOf<String>()

@@ -396,6 +396,50 @@ class CourseTest {
     private val passJson = """{"passed":true,"feedback":"正确","cause":"","detail":""}"""
 
     @Test
+    fun studioSupportsRevisionTeachBackRepairAndPrerequisiteRetry() {
+        val dir = tmpDir()
+        try {
+            val course = CourseCatalog.course("chinese")!!
+            val topic = CourseTopic("C03", "阅读写作", null, "阅读、写作", "论证", listOf("观点"), emptyList())
+            val track = CourseProgressStore(dir).gaokaoTrack(course.id, topic)
+            val lesson = track.lessons.last().copy(prerequisites = listOf(track.lessons.first().id))
+            assertEquals(listOf("阅读", "观点"), CourseStudio.candidates(topic, lesson, track))
+            var current = lesson
+            fun act(mode: String, answer: String, reply: String, goal: String = "", reset: Boolean = false) {
+                val next = CourseStudio.update(course, topic, current, mode, answer, goal, reset) { _, _, data ->
+                    if (answer == "第二稿") assertEquals("初稿", data.getJSONObject("上一稿与反馈").getString("text"))
+                    reply
+                }
+                current = current.copy(studio = next)
+            }
+            val feedback = """{"feedback":"说明理由"}"""
+            act("writing", "初稿", feedback, "主题")
+            assertTrue(runCatching { act("writing", "初稿", feedback) }.isFailure)
+            act("writing", "第二稿", feedback)
+            assertEquals(2, current.studio.getJSONObject("writing").getJSONArray("drafts").length())
+            assertFalse(lesson.studio.has("writing"))
+            repeat(6) { act("teach", "讲授", feedback) }
+            assertTrue(runCatching { act("teach", "讲授", feedback) }.isFailure)
+            act("repair", "", """{"question":"错误解答"}""")
+            assertTrue(runCatching { act("repair", "改正", """{"passed":"true","feedback":"合格"}""") }.isFailure)
+            act("repair", "改正", """{"passed":true,"feedback":"合格"}""")
+            act("prep", "", """{"focus":"观点","question":"诊断"}""")
+            act("prep", "答错", """{"passed":false,"feedback":"补习","question":"复测"}""")
+            val pending = current.studio.getJSONObject("prep")
+            assertEquals("诊断", pending.getString("previous"))
+            assertEquals("复测", pending.getString("question"))
+            act("prep", "改正", """{"passed":true,"feedback":"通过","question":""}""")
+            assertTrue(current.studio.getJSONObject("prep").getBoolean("passed"))
+            act("teach", "", "", reset = true)
+            assertFalse(current.studio.has("teach"))
+            assertTrue(current.studio.has("repair"))
+            assertTrue(current.mastery.length() == 0)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun gaokaoContinuousLessonTrackAndSync() {
         val dirA = tmpDir()
         val dirB = tmpDir()
@@ -452,6 +496,19 @@ class CourseTest {
             assertEquals(4, storeA.gaokaoTrack("chemistry", topic).lessons.first().mastery.getInt("level"))
             assertTrue(storeB.applySyncDoc(storeA.syncDoc()))
             assertEquals(4, storeB.gaokaoTrack("chemistry", topic).lessons.first().mastery.getInt("level"))
+            val workshop = storeB.gaokaoTrack("chemistry", topic).lessons.first()
+            val next = JSONObject().put("repair", JSONObject().put("question", "纠错题"))
+            assertTrue(runCatching { storeA.saveStudio("chemistry", resumed, next) }.isFailure)
+            assertTrue(storeB.saveStudio("chemistry", workshop, next))
+            assertTrue(runCatching { storeB.saveStudio("chemistry", workshop, next) }.isFailure)
+            val pending = storeB.syncDoc()
+            assertTrue(storeA.applySyncDoc(pending))
+            val synced = storeA.gaokaoTrack("chemistry", topic).lessons.first()
+            assertEquals("纠错题", synced.studio.getJSONObject("repair").getString("question"))
+            assertEquals(4, synced.mastery.getInt("level"))
+            assertTrue(storeA.saveStudio("chemistry", synced, JSONObject()))
+            storeA.applySyncDoc(pending)
+            assertFalse(storeA.gaokaoTrack("chemistry", topic).lessons.first().studio.has("repair"))
         } finally {
             dirA.deleteRecursively()
             dirB.deleteRecursively()

@@ -1845,6 +1845,46 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _restored = _reloaded.course_track_snapshot('H06')['lessons'][0]
         assert _restored['mastery'] == _mv and _restored['status'] == 'done'
         assert 'openLessonCheck' in _COURSE_HTML and 'data-track-check' in _COURSE_HTML
+        assert 'openLessonStudio' in _COURSE_HTML and 'openLessonVisual' in _COURSE_HTML
+
+        # 工坊与独立检验分开写入；模拟补习、更换复测题、过期回包和跨设备清空。
+        from course.lesson_studio import update_studio as _update_studio
+        import json as _studio_json
+
+        def _studio(section, action, raw, **args):
+            cur = _chem_a.course_track_snapshot('H06')['lessons'][0]['studio']
+            payload = {'section': section, 'action': action, 'rev': cur.get('rev', 0), **args}
+            with _patch('course.lesson_studio.call_model_text', return_value=raw):
+                return _chem_a.lesson_studio('H06', 'idx_H06_1', payload, {'mock': True})['studio']
+
+        _first = _studio('prep', 'start', '{"focus":"浓度","question":"基础题"}')
+        _assert_error(ValueError, _studio, 'prep', 'submit', '{"passed":"false"}', text='回答')
+        _assert_error(ValueError, _studio, 'prep', 'submit', '{"passed":false,"feedback":"补习","question":"基础题"}', text='回答')
+        _retry = _studio('prep', 'submit', '{"passed":false,"feedback":"补习","question":"新题"}', text='回答')
+        assert _retry['prep']['question'] == '新题' and _retry['prep']['previous'] == '基础题'
+        _assert_error(ValueError, _studio, 'prep', 'submit', _pass, rev=_first['rev'], text='答')
+        assert _studio('prep', 'submit', _pass, text='答')['prep']['passed']
+        _studio('repair', 'start', '{"question":"含错推导"}')
+        _studio('repair', 'submit', _pass, text='纠错')
+        _s = _studio('teach', 'submit', '{"feedback":"为什么？"}', text='讲解')
+        assert _s['repair']['passed'] and _s['teach']['turns'][0]['text'] == '讲解'
+        _assert_error(ValueError, _studio, 'writing', 'submit', _pass, text='跨科', topic='题目')
+        _older = _cs_a.sync_doc()
+        _cs_b.apply_sync_doc(_older)
+        _newer = _studio('teach', 'reset', '')
+        _cs_b.apply_sync_doc(_cs_a.sync_doc())
+        _cs_b.apply_sync_doc(_older)
+        _saved = GaokaoChemistryStore(_lc_b, course_store=CourseStore(_lc_b)).course_track_snapshot('H06')['lessons'][0]
+        assert _saved['studio'] == _newer and 'teach' not in _newer and _saved['mastery'] == _mv
+        for _lang in ('chinese', 'gaokao_english'):
+            _writing = dict(_saved, studio={})
+            with _patch('course.lesson_studio.call_model_text', return_value='{"feedback":"建议"}') as _mock:
+                for _n in range(5):
+                    _writing['studio'] = _update_studio(_writing, _lang, _lang, 'writing', 'submit',
+                                                       {'topic': '题目', 'text': str(_n)}, {'mock': True})
+                assert _studio_json.loads(_mock.call_args.args[2][0]['content'])['previous']['text'] == '3'
+                _assert_error(ValueError, _update_studio, _writing, _lang, _lang, 'writing', 'submit', {'text':'6'}, {'mock':True})
+                assert _mock.call_count == 5
 
         # Web 前端 HTML 包含连续微课轨道与沉浸上课流入口
         assert "openImmersiveLesson" in _COURSE_HTML and "_renderGaokaoCourseTrackCard" in _COURSE_HTML

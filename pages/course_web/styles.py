@@ -382,6 +382,9 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
   .lesson-check > * { flex-shrink: 0; }
   .lesson-check .row { flex-wrap: wrap; }
   .lesson-check::backdrop { background: var(--bg); }
+  .lesson-studio .studio-quote { white-space: pre-wrap; padding: 12px; background: var(--bg-sub); border-radius: 8px; }
+  .lesson-studio textarea, .lesson-studio select { display: block; width: 100%; margin-top: 6px; }
+  .lesson-studio summary { cursor: pointer; color: var(--accent); }
   .lesson-track {
     position: relative; display: flex; flex-direction: column; gap: 8px;
     padding-left: 22px; margin-top: 6px;

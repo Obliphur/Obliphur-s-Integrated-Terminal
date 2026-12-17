@@ -871,6 +871,10 @@ private fun Classroom(
                 MasteryPanel(course, topic, activeLesson, store, busy, { busy = it }, refresh)
             }
             if (activeLesson.mastery.has("active")) return
+            key(course.id, topic.id, activeLesson.id) {
+                LessonVisual(course.id)
+                CourseStudioPanel(course, topic, activeLesson, gaokaoTrack, store, busy, { busy = it }, refresh)
+            }
         }
         OitCard {
             Heading(tr("本章连续微课（已完成 {done}/{total} 节）", "done" to gaokaoTrack.completed, "total" to gaokaoTrack.total))

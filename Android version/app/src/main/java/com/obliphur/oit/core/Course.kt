@@ -53,6 +53,8 @@ data class GaokaoLesson(
     val passedBy: String,
     val reviewCount: Int,
     val mastery: JSONObject = JSONObject(),
+    val studio: JSONObject = JSONObject(),
+    val prerequisites: List<String> = emptyList(),
 )
 
 data class GaokaoTrack(
@@ -440,6 +442,7 @@ class CourseProgressStore(private val dataDir: File) {
         val savedLessons = lpRoot?.optJSONObject("lessons")
 
         data class RawItem(val id: String, val kind: String, val title: String, val goal: String, val summary: String, val pitfall: String)
+        val prerequisites = mutableMapOf<String, List<String>>()
         val ktList = mutableListOf<RawItem>()
         val memList = mutableListOf<RawItem>()
 
@@ -458,6 +461,7 @@ class CourseProgressStore(private val dataDir: File) {
                 if (title.isBlank() && summary.isBlank()) continue
                 val id = it.optString("id").ifBlank { "$mid-${kind.first().uppercaseChar()}-${(i + 1).toString().padStart(2, '0')}" }
                 val raw = RawItem(id, kind, title.ifBlank { summary.take(32) }, it.optString("goal").trim(), summary, it.optString("pitfall").trim())
+                prerequisites[id] = it.optJSONArray("prerequisites")?.strings().orEmpty()
                 if (kind == "memory") memList.add(raw) else ktList.add(raw)
             }
         }
@@ -530,6 +534,8 @@ class CourseProgressStore(private val dataDir: File) {
         val total = draft.size
         val lessons = draft.mapIndexed { idx, l ->
             l.copy(index = idx + 1, total = total,
+                prerequisites = (l.memoryIds.ifEmpty { listOf(l.id) }).flatMap { prerequisites[it].orEmpty() }.distinct(),
+                studio = savedLessons?.optJSONObject(l.id)?.optJSONObject("studio") ?: JSONObject(),
                 mastery = savedLessons?.optJSONObject(l.id)?.optJSONObject("mastery") ?: JSONObject())
         }
         val completed = lessons.count { it.status == "done" }
@@ -625,8 +631,14 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     /** 网络请求不持锁，写入时重读并核对版本，拒绝重复提交和过期回包。 */
+    fun saveMastery(courseId: String, lesson: GaokaoLesson, next: JSONObject): Boolean =
+        saveActivity(courseId, lesson, next, "mastery", lesson.mastery)
+
+    fun saveStudio(courseId: String, lesson: GaokaoLesson, next: JSONObject): Boolean =
+        saveActivity(courseId, lesson, next, "studio", lesson.studio)
+
     @Synchronized
-    fun saveMastery(courseId: String, lesson: GaokaoLesson, next: JSONObject): Boolean = synchronized(lessonLock) {
+    private fun saveActivity(courseId: String, lesson: GaokaoLesson, next: JSONObject, field: String, before: JSONObject): Boolean = synchronized(lessonLock) {
         require(isGaokao(courseId) && lesson.id.isNotBlank())
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val gobj = gaokaoObj(root, courseId)
@@ -634,9 +646,15 @@ class CourseProgressStore(private val dataDir: File) {
         val mp = lp.optJSONObject(lesson.moduleId) ?: JSONObject().also { lp.put(lesson.moduleId, it) }
         val lessons = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
         val row = lessons.optJSONObject(lesson.id) ?: JSONObject().put("status", lesson.status).also { lessons.put(lesson.id, it) }
-        val rev = row.optJSONObject("mastery")?.optLong("rev") ?: 0L
-        check(rev == lesson.mastery.optLong("rev")) { "检验进度已变化，请刷新后重试" }
-        row.put("mastery", next.put("rev", maxOf(System.currentTimeMillis(), rev + 1)))
+        val rev = row.optJSONObject(field)?.optLong("rev") ?: 0L
+        check(rev == before.optLong("rev")) { "课时进度已变化，请刷新后重试" }
+        if (field == "studio") {
+            val mastery = row.optJSONObject("mastery")
+            check(mastery?.has("active") != true && (mastery?.optLong("rev") ?: 0L) == lesson.mastery.optLong("rev")) {
+                "检验已变化，请刷新后重试"
+            }
+        }
+        row.put(field, JSONObject(next.toString()).put("rev", maxOf(System.currentTimeMillis(), rev + 1)))
         Store.write(desktopStateFile, root)
     }
 
@@ -949,10 +967,12 @@ class CourseProgressStore(private val dataDir: File) {
                                     if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
                                     changed = true
                                 } else {
-                                    val remote = rrow.optJSONObject("mastery")
-                                    if (remote != null && remote.optLong("rev") > (lrow.optJSONObject("mastery")?.optLong("rev") ?: 0L)) {
-                                        lrow.put("mastery", JSONObject(remote.toString()))
-                                        changed = true
+                                    for (field in listOf("mastery", "studio")) {
+                                        val remote = rrow.optJSONObject(field) ?: continue
+                                        if (remote.optLong("rev") > (lrow.optJSONObject(field)?.optLong("rev") ?: 0L)) {
+                                            lrow.put(field, JSONObject(remote.toString()))
+                                            changed = true
+                                        }
                                     }
                                     val rSt = rrow.optString("status", "todo")
                                     val lSt = lrow.optString("status", "todo")

@@ -139,6 +139,8 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
         '<div class="dim">' + esc(subtitle) + '</div>' +
       '</div>' +
       '<div class="row">' +
+        (['oep','physics','chemistry','biology'].includes(subjectKey)
+          ? '<button class="btn" data-track-visual>' + ({oep:'函数与切线',physics:'运动图像',chemistry:'化学平衡',biology:'稳态反馈'})[subjectKey] + '</button>' : '') +
         '<button class="btn" id="' + esc(genBtnId) + '">' + esc(genLabel) + '</button>' +
       '</div>' +
     '</div>';
@@ -187,6 +189,7 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
         '<div class="row" style="gap:6px;align-items:center">' +
           '<strong style="font-size:13px;color:var(--text-dim)">第 ' + ls.index + ' 节</strong>' +
           kindBadge + statusBadge +
+          (!(ls.mastery && ls.mastery.active) ? '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' : '') +
           '<button class="btn" data-track-check="' + esc(ls.id) + '">' + masteryLabel(ls.mastery) + '</button>' +
           '<strong style="font-size:13.5px;flex:1">' + esc(ls.title) + '</strong>' +
           '<button class="btn ' + (isActive ? 'btn-primary' : '') + '" style="padding:3px 10px;font-size:12px" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
@@ -240,6 +243,15 @@ function _bindGaokaoCourseTrack(area, subjectKey, obj, curMod, opts) {
     const b2 = $(genBtnId + '_start');
     if (b2) b2.onclick = () => runGen(true);
   }
+  area.querySelectorAll('[data-track-visual]').forEach(btn => {
+    btn.onclick = () => openLessonVisual(subjectKey, curMod);
+  });
+  area.querySelectorAll('[data-track-studio]').forEach(btn => {
+    btn.onclick = () => {
+      const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackStudio);
+      if (lesson) openLessonStudio(subjectKey, sel, lesson);
+    };
+  });
   area.querySelectorAll('[data-track-check]').forEach(btn => {
     btn.onclick = () => {
       const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackCheck);

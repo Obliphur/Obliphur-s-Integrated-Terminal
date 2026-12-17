@@ -1592,6 +1592,7 @@ class CourseStore:
                                 "goal": str(it.get("goal") or "")[:160],
                                 "summary": str(it.get("summary") or "")[:240],
                                 "pitfall": str(it.get("pitfall") or "")[:200],
+                                "prerequisites": list(it.get("prerequisites") or []),
                             }
                             for it in clist
                             if isinstance(it, dict) and str(it.get("kind") or "") != "memory"
@@ -1612,6 +1613,7 @@ class CourseStore:
                                 "goal": str(it.get("goal") or "")[:160],
                                 "summary": str(it.get("summary") or it.get("name") or "")[:240],
                                 "pitfall": str(it.get("pitfall") or "")[:200],
+                                "prerequisites": list(it.get("prerequisites") or []),
                             }
                             for it in entries
                             if isinstance(it, dict) and (it.get("name") or it.get("title"))
@@ -1810,6 +1812,7 @@ class CourseStore:
                                 changed = True
                     if isinstance(val.get("lesson_progress"), dict):
                         from .lesson_mastery import normalize_mastery, revision
+                        from .lesson_studio import normalize_studio
                         status_rank = {"todo": 0, "in_progress": 1, "done": 2}
                         dst_lp = gobj.setdefault("lesson_progress", {})
                         for lmid, rmp in val["lesson_progress"].items():
@@ -1834,6 +1837,10 @@ class CourseStore:
                                         lmp["current_lesson_id"] = r_cur
                                     changed = True
                                     continue
+                                remote = rrow.get("studio")
+                                if revision(remote) > revision(lrow.get("studio")):
+                                    lrow["studio"] = normalize_studio(remote)
+                                    changed = True
                                 remote = rrow.get("mastery")
                                 if revision(remote) > revision(lrow.get("mastery")):
                                     lrow["mastery"] = normalize_mastery(remote)
