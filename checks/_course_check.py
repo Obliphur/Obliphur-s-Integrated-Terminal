@@ -1363,6 +1363,8 @@ console.log('JS_MATH_OK');
         # 失败及重复点击都不能越过待练队列，教师忙碌时不能清空草稿。
         from pages.course_web import JS_CORE, JS_IMMERSIVE, JS_LESSON_TRACK, JS_GAOKAO, JS_APP_SHELL
         practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_IMMERSIVE + JS_LESSON_TRACK + JS_GAOKAO
+        from pages.course_web import JS_LESSON_CHECK
+        practice_js += JS_LESSON_CHECK
         practice_js += JS_APP_SHELL[JS_APP_SHELL.index("async function postAction("):JS_APP_SHELL.index("function sendAction(")]
         practice_js += r"""
 const assert = require('node:assert/strict');
@@ -1427,6 +1429,25 @@ async function run() {
   el.imChatInput.value='draft';
   el.btnImSend.onclick();
   assert.equal(el.imChatInput.value,'draft');
+  immersiveMode = null;
+  document.querySelector = () => area;
+  el.immersiveOverlayRoot.setAttribute = () => {};
+  el.imChatInput.focus = () => {};
+  el.imChatInput.value = '';
+  state.oep.current_exercise = {stem:'普通练习',solution:'泄漏解析'};
+  openLessonCheck('oep','M01',{id:'x',title:'课时',mastery:{rev:2,feedback:'历史反馈',
+    history:[{mode:'test'}],active:{mode:'test',stem:'检验题干',hints:[]}}});
+  const html = el.immersiveOverlayRoot.innerHTML;
+  assert(html.includes('immersive-stack') && html.includes('检验题干') && html.includes('提交作答'));
+  assert(!/泄漏解析|历史反馈|普通练习|data-im-quick|btnImNextAI|data-check="hint"/.test(html));
+  postAction = async payload => { sent = payload; return {ok:false,error:'重试'}; };
+  el.imChatInput.value = '作答';
+  el.btnImSend.onclick();
+  await Promise.resolve();
+  assert.equal(sent.type,'lesson_check');
+  assert.equal(sent.action,'submit');
+  assert.equal(sent.rev,2);
+  assert.equal(el.imChatInput.value,'作答');
   console.log('PRACTICE_UI_OK');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});

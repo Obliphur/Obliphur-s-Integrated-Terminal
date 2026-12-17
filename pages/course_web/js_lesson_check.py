@@ -1,4 +1,4 @@
-"""课时检验使用单独的模态层，作答时不展示教师、板书或往次反馈。"""
+"""课时检验复用沉浸式刷题外壳，同时保留独立出题、批改与进度记录。"""
 from course.lesson_mastery import CAUSES
 import json
 
@@ -16,129 +16,114 @@ function masteryLabel(m) {
   const action = m.active ? '继续' + checkModes[m.active.mode] : (checkDue(m) ? '复验到期' : '课时检验');
   return action + ' · ' + masteryLevels[m.level || 0];
 }
-function openLessonCheck(subject, moduleId, lesson, startMode) {
-  let m = lesson.mastery || {}, busy = false, draft = '', answerImage = '', abandoning = false;
-  const dialog = document.createElement('dialog');
-  dialog.className = 'lesson-check';
-  dialog.setAttribute('aria-label', '课时检验');
-  document.body.appendChild(dialog);
-  dialog.oncancel = e => { if (busy) e.preventDefault(); };
-  dialog.onclose = () => dialog.remove();
-  function button(action, text, value='', primary=false) {
-    return '<button class="btn' + (primary ? ' btn-primary' : '') + '" data-check="' + action + '" data-value="' + value + '">' + text + '</button>';
-  }
-  function draw() {
-    const a = m.active, recent = (m.history || []).slice().reverse();
-    let html = '<div class="row"><strong style="flex:1">' + esc(lesson.title) + '</strong>' +
-      '<span class="badge">' + masteryLevels[m.level || 0] + '</span>' + button('close','关闭') + '</div>';
-    if (a) {
-      html += '<strong>' + checkModes[a.mode] + (a.mode === 'practice' ? ' · L' + a.hints.length : ' · 无提示') + '</strong>' +
-        '<div>' + renderSimpleMd(a.stem) + '</div>' + a.hints.map((h,i) => '<div class="card">L' + (i+1) + '　' + renderSimpleMd(h) + '</div>').join('') +
-        '<textarea aria-label="答案与思路" rows="6" maxlength="8000" placeholder="写下答案和推理过程…"></textarea>' +
-        '<div class="row"><input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" data-check-image />' +
-        button('attach',answerImage ? '更换图片' : '附作答图片') +
-        (answerImage ? '<img alt="作答图片" style="max-width:150px;max-height:110px" data-preview>' + button('remove_image','移除图片') : '') +
-        '</div><div class="row">' +
-        button('submit','提交作答','',true);
-      if (a.mode === 'practice' && a.hints.length < 5) {
+function checkButton(action, text, value='', primary=false) {
+  return '<button class="btn' + (primary ? ' btn-primary' : '') + '" data-check="' + action + '" data-value="' + value + '">' + text + '</button>';
+}
+function checkHeader(m) {
+  const a = m.mastery.active;
+  return a
+    ? '<span>' + checkModes[a.mode] + (a.mode === 'practice' ? ' · L' + a.hints.length : ' · 无提示') + '</span>' +
+      checkButton('discard', m.abandoning ? '确认放弃' : '放弃本题')
+    : '<span>' + masteryLevels[m.mastery.level || 0] + '</span>';
+}
+function checkContent(m) {
+  const mastery = m.mastery, a = mastery.active;
+  let html = m.status ? '<div role="status" class="im-bubble ai">' + esc(m.status) + '</div>' : '';
+  if (a) {
+    if (a.mode === 'practice') {
+      html += a.hints.map((h,i) => '<div class="im-bubble ai">L' + (i+1) + '　' + renderSimpleMd(h) + '</div>').join('');
+      if (a.hints.length < 5) {
         const n = a.hints.length;
-        html += button('hint','L' + (n+1) + ' · ' + ['提醒条件','指出知识点','提示方法','关键步骤','完整解析'][n]);
+        html += '<div>' + checkButton('hint','L' + (n+1) + ' · ' + ['提醒条件','指出知识点','提示方法','关键步骤','完整解析'][n]) + '</div>';
       }
-      html += button('discard','放弃本题') + '</div>';
-    } else {
-      html += '<div class="row">' + button('start','独立检验','test',true) + button('start','辅助练习','practice');
-      if (m.source) html += button('start','错题变式','variant');
-      if (checkDue(m)) html += button('start','延迟复验','review',true);
-      html += '</div>';
-      if (m.due) html += '<div>复验日期　' + esc(m.due) + (checkDue(m) ? ' · 已到期' : '') + '</div>';
-      if (recent.length) {
-        const last = recent[0];
-        html += '<strong>' + checkModes[last.mode] + (last.passed ? ' · 通过' : ' · 待订正') + ' · L' + last.hint + '</strong>' +
-          '<details><summary>上次题目</summary>' + renderSimpleMd(m.last) + '</details><div>' + renderSimpleMd(m.feedback) + '</div>';
-      }
-      if (m.source) {
-        html += '<details><summary>最近错题</summary>' + renderSimpleMd(m.source) + '</details><div class="row">错因 ' +
-          '<select aria-label="错因">' + checkCauses.map(c => '<option' + (c === m.cause ? ' selected' : '') + '>' + c + '</option>').join('') +
-          '</select>' + button('correct','修正错因') + '</div>' + (m.detail ? '<div>' + esc(m.detail) + '</div>' : '');
-      }
-      if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 次作答</summary>' + recent.map(r =>
-        '<div>' + esc(r.day) + '　' + checkModes[r.mode] + '　L' + r.hint + '　' + (r.passed ? '通过' : esc(r.cause)) + '</div>').join('') + '</details>';
     }
-    dialog.innerHTML = html + '<div role="status"></div>';
-    const input = dialog.querySelector('textarea');
-    if (a && answerImage) dialog.querySelector('[data-preview]').src = answerImage;
-    if (input) { input.value = draft; input.focus(); }
+    return html;
   }
-  function setBusy(value) {
-    busy = value;
-    dialog.querySelectorAll('button, input, textarea, select').forEach(el => el.disabled = value);
+  const recent = (mastery.history || []).slice().reverse();
+  html += '<div class="row" style="flex-wrap:wrap">' + checkButton('start','独立检验','test',true) + checkButton('start','辅助练习','practice');
+  if (mastery.source) html += checkButton('start','错题变式','variant');
+  if (checkDue(mastery)) html += checkButton('start','延迟复验','review',true);
+  html += '</div>';
+  if (mastery.due) html += '<div>复验日期　' + esc(mastery.due) + (checkDue(mastery) ? ' · 已到期' : '') + '</div>';
+  if (recent.length) {
+    const last = recent[0];
+    html += '<div class="im-bubble ai"><strong>' + checkModes[last.mode] + (last.passed ? ' · 通过' : ' · 待订正') + ' · L' + last.hint + '</strong>' +
+      '<details><summary>上次题目</summary>' + renderSimpleMd(mastery.last) + '</details>' + renderSimpleMd(mastery.feedback) + '</div>';
   }
-  function attach(file) {
-    if (!file || busy || !m.active) return;
-    const status = dialog.querySelector('[role=status]');
-    if (file.size > 4 * 1024 * 1024) { status.textContent = '作答图片不能超过 4 MiB'; return; }
-    if (!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)) {
-      status.textContent = '仅支持 PNG / JPG / WEBP / GIF 图片'; return;
+  if (mastery.source) {
+    html += '<details><summary>最近错题</summary>' + renderSimpleMd(mastery.source) + '</details><div class="row" style="flex-wrap:wrap">错因 ' +
+      '<select aria-label="错因">' + checkCauses.map(c => '<option' + (c === mastery.cause ? ' selected' : '') + '>' + c + '</option>').join('') +
+      '</select>' + checkButton('correct','修正错因') + '</div>' + (mastery.detail ? '<div>' + esc(mastery.detail) + '</div>' : '');
+  }
+  if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 次作答</summary>' + recent.map(r =>
+    '<div>' + esc(r.day) + '　' + checkModes[r.mode] + '　L' + r.hint + '　' + (r.passed ? '通过' : esc(r.cause)) + '</div>').join('') + '</details>';
+  return html;
+}
+async function runLessonCheck(m, action, value='') {
+  if (immersiveMode !== m || m.busy || m.cameraBusy || m.imageReading) return;
+  if (action === 'discard' && !m.abandoning) {
+    m.abandoning = true;
+    renderImmersiveOverlay();
+    return;
+  }
+  m.abandoning = false;
+  m.busy = true;
+  m.error = '';
+  m.status = ({start:'出题中…',submit:'批改中…',hint:'准备提示中…'})[action] || '保存中…';
+  renderImmersiveOverlay();
+  try {
+    const r = await postAction({type:'lesson_check', subject:m.subject, module_id:m.moduleId, lesson_id:m.lessonId,
+      action, value, ...(action === 'submit' && m.pendingImage ? {image_data_url:m.pendingImage} : {}), rev:m.mastery.rev || 0});
+    if (!r.ok) { m.error = r.error || '请求失败'; return; }
+    m.mastery = r.mastery;
+    if (r[m.subject]) state[m.subject] = r[m.subject];
+    if (action !== 'hint') {
+      m.draftText = m.pendingImage = m.cameraPreview = '';
+      m.cameraOpen = false;
+      const input = document.getElementById('imChatInput');
+      if (input) input.value = '';
     }
-    setBusy(true);
-    status.textContent = '正在读取图片…';
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setBusy(false);
-      if (!reader.result) { status.textContent = '图片读取失败'; return; }
-      draft = dialog.querySelector('textarea').value;
-      answerImage = reader.result;
-      draw();
+  } finally {
+    m.busy = false;
+    m.status = '';
+    if (immersiveMode === m) {
+      renderImmersiveOverlay();
+      (document.getElementById('imChatInput') || document.getElementById('btnImExit'))?.focus();
+    }
+  }
+}
+function closeLessonCheck() {
+  document.querySelector('.app').inert = false;
+  document.getElementById('imImgLightbox')?.remove();
+  renderMain();
+}
+function bindLessonCheck(root, m, inpEl, exit, locked) {
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', '课时检验');
+  document.querySelector('.app').inert = true;
+  root.onkeydown = e => {
+    if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); exit(); }
+  };
+  root.querySelectorAll('[data-check]').forEach(btn => {
+    btn.onclick = () => {
+      const action = btn.dataset.check;
+      const value = action === 'correct' ? root.querySelector('select[aria-label="错因"]').value :
+        action === 'hint' ? inpEl.value : btn.dataset.value;
+      runLessonCheck(m, action, value);
     };
-    reader.readAsDataURL(file);
-  }
-  dialog.onchange = e => {
-    if (!e.target.matches('[data-check-image]')) return;
-    attach(e.target.files[0]);
-    e.target.value = '';
-  };
-  dialog.onpaste = e => {
-    const file = Array.from(e.clipboardData?.files || []).find(f => f.type.startsWith('image/'));
-    if (file && m.active) { e.preventDefault(); attach(file); }
-  };
-  dialog.onclick = async e => {
-    const btn = e.target.closest('[data-check]');
-    if (!btn || busy) return;
-    const action = btn.dataset.check;
-    if (action === 'attach') { dialog.querySelector('[data-check-image]').click(); return; }
-    if (action === 'close') { dialog.close(); return; }
-    if (action === 'discard' && !abandoning) {
-      abandoning = true;
-      btn.textContent = '确认放弃';
-      return;
-    }
-    abandoning = false;
-    const input = dialog.querySelector('textarea');
-    if (input) draft = input.value;
-    if (action === 'remove_image') { answerImage = ''; draw(); return; }
-    const status = dialog.querySelector('[role=status]');
-    if (action === 'submit' && !draft.trim() && !answerImage) { status.textContent = '请填写答案或附上作答图片'; return; }
-    const value = action === 'correct' ? dialog.querySelector('select').value :
-      (action === 'submit' || action === 'hint' ? draft : btn.dataset.value);
-    setBusy(true);
-    status.textContent = ({start:'出题中…',submit:'批改中…',hint:'准备提示中…'})[action] || '保存中…';
-    try {
-      const r = await postAction({type:'lesson_check', subject, module_id:moduleId, lesson_id:lesson.id, action, value,
-        ...(action === 'submit' && answerImage ? {image_data_url:answerImage} : {}), rev:m.rev || 0});
-      if (!r.ok) { status.textContent = r.error || '请求失败'; return; }
-      m = r.mastery;
-      if (action !== 'hint') { draft = ''; answerImage = ''; }
-      state[subject] = r[subject];
-      renderMain();
-      draw();
-    } finally {
-      setBusy(false);
-    }
-  };
-  draw();
-  dialog.showModal();
-  if (!m.active && startMode && Object.hasOwn(checkModes, startMode)) {
-    dialog.querySelector('[data-check="start"][data-value="' + startMode + '"]')?.click();
+  });
+  if (locked) root.querySelectorAll('button, textarea, select, input').forEach(el => el.disabled = true);
+}
+function openLessonCheck(subject, moduleId, lesson, startMode) {
+  if (immersiveMode) return;
+  immersiveMode = {kind:'check', subject, moduleId, lessonId:lesson.id, title:lesson.title,
+    mastery:lesson.mastery || {}, ctrlEnterSend:true};
+  renderImmersiveOverlay();
+  if (!immersiveMode.mastery.active && Object.hasOwn(checkModes, startMode)) {
+    document.querySelector('#immersiveOverlayRoot [data-check="start"][data-value="' + startMode + '"]')?.click();
+  } else {
+    (document.getElementById('imChatInput') || document.getElementById('btnImExit'))?.focus();
   }
 }
 """.replace('__CAUSES__', json.dumps(CAUSES, ensure_ascii=False))

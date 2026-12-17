@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -170,25 +168,21 @@ internal fun MasteryPanel(
             }
         }
     }
-    OitCard {
-        Heading("第 " + lesson.index + " 节 · " + lesson.title + " · " + Check.label(m))
-        if (running) Dim("正在处理…")
-        if (error.isNotBlank()) Dim(error, color = LocalOit.current.accent)
-        if (active != null) {
-            val shown = active.optJSONArray("hints")
-            val count = shown?.length() ?: 0
-            Dim(Check.modes[mode].orEmpty() + if (mode == "practice") " · L$count" else " · 无提示")
-            Dim(active.optString("stem"), color = LocalOit.current.text)
+    if (active != null) {
+        val shown = active.optJSONArray("hints").takeIf { mode == "practice" }
+        val count = shown?.length() ?: 0
+        CourseQuestionCard(active.optString("stem"), lesson.title + " · " +
+            Check.modes[mode].orEmpty() + if (mode == "practice") " · L$count" else " · 无提示")
+        OitCard {
             repeat(count) { i -> Dim("L" + (i + 1) + " · " + shown?.optString(i)) }
-            OutlinedTextField(value = answer, onValueChange = { answer = it.take(8000) }, enabled = !busy,
-                label = { Text("答案与思路") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+            CourseAnswerField(answer, !busy) { answer = it }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PlainButton(if (attachment == null) "附作答图片" else "更换作答图片", !busy) { pickAnswerImage.launch("image/*") }
                 if (attachment != null) PlainButton("移除图片", !busy) { attachment = null }
             }
             attachment?.let { Image(it.second, "作答图片", Modifier.heightIn(max = 140.dp)) }
+            AccentButton("提交作答", !busy && (answer.isNotBlank() || attachment != null), Modifier.fillMaxWidth()) { submit("grade") }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AccentButton("提交作答", !busy && (answer.isNotBlank() || attachment != null)) { submit("grade") }
                 if (mode == "practice" && count < Check.hints.size) {
                     PlainButton("L" + (count + 1) + " · " + Check.hints[count], !busy) { submit("hint") }
                 }
@@ -196,43 +190,50 @@ internal fun MasteryPanel(
                     if (abandoning) submit("discard") else abandoning = true
                 }
             }
-        } else {
-            if (m.optString("due").isNotBlank()) Dim("复验日期 · " + m.optString("due"))
-            val history = m.optJSONArray("history")
-            val size = history?.length() ?: 0
-            if (size > 0) {
-                val last = history?.optJSONObject(size - 1)
-                Dim(if (last?.optBoolean("passed") == true) "上次通过" else "上次未通过", color = LocalOit.current.accent)
-                Dim(m.optString("feedback"), color = LocalOit.current.text)
-            }
-            if (m.optString("source").isNotBlank()) {
-                Dim("最近错因 · " + m.optString("cause"))
-                Dim(m.optString("detail"))
-                PlainButton(if (correcting) "收起" else "更正错因", !busy) { correcting = !correcting }
-                if (correcting) {
-                    Dim(m.optString("source"))
-                    Check.causes.chunked(3).forEach { chunk ->
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            chunk.forEach { cause -> PlainButton(cause, !busy && cause != m.optString("cause")) { submit("correct", cause) } }
-                        }
+            if (running) Dim("正在处理…")
+            if (error.isNotBlank()) Dim(error, color = LocalOit.current.accent)
+        }
+        return
+    }
+    OitCard {
+        Heading("第 " + lesson.index + " 节 · " + lesson.title + " · " + Check.label(m))
+        if (running) Dim("正在处理…")
+        if (error.isNotBlank()) Dim(error, color = LocalOit.current.accent)
+        if (m.optString("due").isNotBlank()) Dim("复验日期 · " + m.optString("due"))
+        val history = m.optJSONArray("history")
+        val size = history?.length() ?: 0
+        if (size > 0) {
+            val last = history?.optJSONObject(size - 1)
+            Dim(if (last?.optBoolean("passed") == true) "上次通过" else "上次未通过", color = LocalOit.current.accent)
+            Dim(m.optString("feedback"), color = LocalOit.current.text)
+        }
+        if (m.optString("source").isNotBlank()) {
+            Dim("最近错因 · " + m.optString("cause"))
+            Dim(m.optString("detail"))
+            PlainButton(if (correcting) "收起" else "更正错因", !busy) { correcting = !correcting }
+            if (correcting) {
+                Dim(m.optString("source"))
+                Check.causes.chunked(3).forEach { chunk ->
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        chunk.forEach { cause -> PlainButton(cause, !busy && cause != m.optString("cause")) { submit("correct", cause) } }
                     }
                 }
             }
-            Check.modes.entries.filter { Check.allowed(m, it.key) }.chunked(2).forEach { pair ->
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { (action, label) ->
-                        if (action == "review" || action == "test") AccentButton(label, !busy) { submit(action) }
-                        else PlainButton(label, !busy) { submit(action) }
-                    }
+        }
+        Check.modes.entries.filter { Check.allowed(m, it.key) }.chunked(2).forEach { pair ->
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { (action, label) ->
+                    if (action == "review" || action == "test") AccentButton(label, !busy) { submit(action) }
+                    else PlainButton(label, !busy) { submit(action) }
                 }
             }
-            if (size > 0) {
-                PlainButton(if (showHistory) "收起记录" else "最近检验 · $size") { showHistory = !showHistory }
-                if (showHistory) for (i in size - 1 downTo 0) {
-                    val row = history?.optJSONObject(i) ?: continue
-                    Dim(row.optString("day") + " · " + Check.modes[row.optString("mode")] + " · L" + row.optInt("hint") +
-                        " · " + if (row.optBoolean("passed")) "通过" else row.optString("cause"))
-                }
+        }
+        if (size > 0) {
+            PlainButton(if (showHistory) "收起记录" else "最近检验 · $size") { showHistory = !showHistory }
+            if (showHistory) for (i in size - 1 downTo 0) {
+                val row = history?.optJSONObject(i) ?: continue
+                Dim(row.optString("day") + " · " + Check.modes[row.optString("mode")] + " · L" + row.optInt("hint") +
+                    " · " + if (row.optBoolean("passed")) "通过" else row.optString("cause"))
             }
         }
     }

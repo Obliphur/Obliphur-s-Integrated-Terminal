@@ -95,7 +95,7 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen) {
 }
 
 function _sendImmersiveMessage(promptText, imageData) {
-  if (!immersiveMode || immersiveMode.busy || immersiveMode.advancing) return;
+  if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
   const session = immersiveMode;
   const q = String(promptText || '').trim();
   const img = String(imageData || '').trim();
@@ -337,7 +337,10 @@ function renderImmersiveOverlay() {
   }
   const m = immersiveMode;
   const sub = (state && state[m.subject]) || {};
-  const ex = m.currentExercise || sub.current_exercise || (Array.isArray(sub.exercises) && sub.exercises[0]) || null;
+  const isCheck = m.kind === 'check';
+  const active = isCheck && m.mastery.active;
+  const locked = isCheck && (m.busy || m.cameraBusy || m.imageReading);
+  const ex = isCheck ? null : m.currentExercise || sub.current_exercise || (Array.isArray(sub.exercises) && sub.exercises[0]) || null;
   const isPractice = (m.kind === 'practice');
   const isLesson = (m.kind === 'lesson');
   const sendOnCtrlEnter = !!m.ctrlEnterSend;
@@ -348,11 +351,11 @@ function renderImmersiveOverlay() {
     chinese: ['“”', '《》', '——', '①', '②', '③'],
     gaokao_english: ['—', '“”', '①', '②', '③'],
   };
-  const chapExprs = (sub.current_index && Array.isArray(sub.current_index.expressions) && sub.current_index.expressions.length)
+  const chapExprs = (!isCheck && sub.current_index && Array.isArray(sub.current_index.expressions) && sub.current_index.expressions.length)
     ? sub.current_index.expressions
     : null;
   const syms = chapExprs || symMap[m.subject] || ['√', '²', '³', '±', '≤', '≥', '≠', 'π', 'θ', '∞', '∈', '⊆', '∪', '∩', '→'];
-  const quickPrompts = isPractice
+  const quickPrompts = isCheck ? [] : isPractice
     ? ['给个轻提示', '检查我这一步', '思路卡住了', '讲讲更简解法']
     : (isLesson
         ? ['开始微检验', '再举个直观例子', '这里没懂，慢一点', '帮我总结本节板书']
@@ -372,7 +375,7 @@ function renderImmersiveOverlay() {
       (m.pendingImage
         ? '<div class="row" style="gap:8px;align-items:center;background:var(--bg-sub);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">' +
             '<img id="imPendingThumb" src="' + m.pendingImage + '" title="点击查看大图预览" style="max-height:72px;max-width:160px;border-radius:4px;border:1px solid var(--border);cursor:zoom-in" />' +
-            '<span class="dim" style="font-size:12px">已附草稿/作答照片（点击缩略图可放大预览，随消息一起发给教师）</span>' +
+            (isCheck ? '' : '<span class="dim" style="font-size:12px">已附草稿/作答照片（点击缩略图可放大预览，随消息一起发给教师）</span>') +
             '<div class="spacer"></div>' +
             '<button class="btn" type="button" id="btnImPreviewImg" style="padding:2px 8px;font-size:12px">预览</button>' +
             '<button class="btn" type="button" id="btnImClearImg" style="padding:2px 8px;font-size:12px">移除</button>' +
@@ -406,9 +409,9 @@ function renderImmersiveOverlay() {
       '<div class="row" style="align-items:flex-end;gap:8px">' +
         '<textarea class="textarea" id="imChatInput" rows="2" placeholder="' +
           (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
-          '" style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
+          '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + ' style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
-          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>发送</button>' +
+          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (m.busy ? 'disabled' : '') + '>' + (isCheck ? '提交作答' : '发送') + '</button>' +
           '<div class="row" style="gap:4px">' +
             '<input type="file" id="imImgFile" accept="image/*" style="display:none" />' +
             '<button class="btn" type="button" id="btnImPickImg" title="上传手写草稿/题目截图" style="padding:2px 7px;font-size:11.5px">贴图</button>' +
@@ -421,7 +424,7 @@ function renderImmersiveOverlay() {
       '</div>' +
     '</div>';
 
-  let headerRight = '';
+  let headerRight = isCheck ? checkHeader(m) : '';
   if (isPractice) {
     if (!Array.isArray(m.queue)) m.queue = [];
     const qCnt = m.queue.length;
@@ -456,8 +459,8 @@ function renderImmersiveOverlay() {
   ).join('') + (m.busy ? '<div class="im-bubble ai">授课教师正在思考…</div>' : '');
 
   let bodyHtml = '';
-  if (isPractice) {
-    // 刷题模式：上方题目卡片 + 下方 IM 聊天流
+  if (isPractice || isCheck) {
+    // 刷题与检验共用题卡和输入栏。
     const exMeta = ex
       ? ((ex.difficulty != null && ex.novelty != null)
           ? ('（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + '）')
@@ -471,7 +474,7 @@ function renderImmersiveOverlay() {
         ).join('') + '</div>'
       : '';
     bodyHtml = '<div class="immersive-stack">' +
-      '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
+      (isCheck && !active ? '' : '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
         '<div class="card-hdr">' +
           '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + '</div>' +
           '<div class="row">' +
@@ -480,12 +483,12 @@ function renderImmersiveOverlay() {
           '</div>' +
         '</div>' +
         (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '') +
-        promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd((ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
-      '</div>' +
+        promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd(active ? active.stem : (ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
+      '</div>') +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +
-        '<div class="im-messages" id="imMessagesBox">' + (msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；授课教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
-        composerHtml +
+        '<div class="im-messages" id="imMessagesBox">' + (isCheck ? checkContent(m) : msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；授课教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
+        (isCheck && !active ? '' : composerHtml) +
       '</div>' +
     '</div>';
   } else if (isLesson) {
@@ -560,7 +563,28 @@ function renderImmersiveOverlay() {
     '</div>' + bodyHtml;
 
   const box = document.getElementById('imMessagesBox');
-  if (box) box.scrollTop = box.scrollHeight;
+  if (box && (!isCheck || active)) box.scrollTop = box.scrollHeight;
+
+  const readImage = (file) => {
+    if (immersiveMode !== m || (isCheck && (locked || m.imageReading))) return;
+    if (file.size > 4 * 1024 * 1024) { m.error = '图片不能超过 4 MiB。'; renderImmersiveOverlay(); return; }
+    if (isCheck && !['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)) {
+      m.error = '仅支持 PNG / JPG / WEBP / GIF 图片'; renderImmersiveOverlay(); return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (immersiveMode !== m) return;
+      m.imageReading = false;
+      if (reader.result) { m.pendingImage = String(reader.result); m.error = ''; }
+      else m.error = '图片读取失败';
+      renderImmersiveOverlay();
+    };
+    if (isCheck) {
+      m.imageReading = true;
+      renderImmersiveOverlay();
+    }
+    reader.readAsDataURL(file);
+  };
 
   const inpEl = document.getElementById('imChatInput');
   const autoResize = () => {
@@ -608,10 +632,7 @@ function renderImmersiveOverlay() {
           const f = it.getAsFile();
           if (f) {
             e.preventDefault();
-            if (f.size > 4 * 1024 * 1024) { m.error = '粘贴的图片不能超过 4 MiB。'; renderImmersiveOverlay(); return; }
-            const rd = new FileReader();
-            rd.onload = () => { m.pendingImage = String(rd.result || ''); renderImmersiveOverlay(); };
-            rd.readAsDataURL(f);
+            readImage(f);
             return;
           }
         }
@@ -619,22 +640,32 @@ function renderImmersiveOverlay() {
     };
   }
 
-  document.getElementById('btnImExit').onclick = () => {
+  const exit = () => {
+    if (locked) return;
     immersiveMode = null;
     const ov = document.getElementById('immersiveOverlayRoot');
     if (ov) ov.remove();
+    if (isCheck) closeLessonCheck();
     fetchState();
   };
+  document.getElementById('btnImExit').onclick = exit;
+  if (isCheck) bindLessonCheck(root, m, inpEl, exit, locked);
   const sendNow = () => {
-    if (m.busy || m.advancing) return;
+    if (locked || m.busy || m.advancing) return;
     const inp = document.getElementById('imChatInput');
     const val = inp ? inp.value.trim() : '';
     const img = m.pendingImage || '';
+    if (isCheck) {
+      if (!val && !img) { m.error = '请填写答案或附上作答图片'; renderImmersiveOverlay(); return; }
+      runLessonCheck(m, 'submit', val);
+      return;
+    }
     if (!val && !img) return;
     if (inp) inp.value = '';
     _sendImmersiveMessage(val, img);
   };
-  document.getElementById('btnImSend').onclick = sendNow;
+  const btnSend = document.getElementById('btnImSend');
+  if (btnSend) btnSend.onclick = sendNow;
   if (inpEl) {
     inpEl.onkeydown = (e) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -658,11 +689,7 @@ function renderImmersiveOverlay() {
     btnPickImg.onclick = () => fileImg.click();
     fileImg.onchange = () => {
       const f = fileImg.files && fileImg.files[0];
-      if (!f) return;
-      if (f.size > 4 * 1024 * 1024) { m.error = '图片不能超过 4 MiB。'; renderImmersiveOverlay(); return; }
-      const rd = new FileReader();
-      rd.onload = () => { m.pendingImage = String(rd.result || ''); renderImmersiveOverlay(); };
-      rd.readAsDataURL(f);
+      if (f) readImage(f);
     };
   }
   const btnClearImg = document.getElementById('btnImClearImg');
@@ -759,7 +786,9 @@ function renderImmersiveOverlay() {
       const sym = btn.getAttribute('data-im-sym') || '';
       const s = inpEl.selectionStart || 0;
       const e = inpEl.selectionEnd || 0;
-      inpEl.value = inpEl.value.slice(0, s) + sym + inpEl.value.slice(e);
+      const next = inpEl.value.slice(0, s) + sym + inpEl.value.slice(e);
+      if (isCheck && next.length > 8000) return;
+      inpEl.value = next;
       m.draftText = inpEl.value;
       const pos = s + sym.length;
       inpEl.focus();

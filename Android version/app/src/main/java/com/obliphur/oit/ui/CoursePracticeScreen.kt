@@ -26,6 +26,21 @@ internal fun QuestionPromptField(value: String, busy: Boolean, change: (String) 
 }
 
 @Composable
+internal fun CourseQuestionCard(stem: String, label: String) {
+    val o = LocalOit.current
+    OitCard(border = o.accent) {
+        Dim(label, color = o.accent)
+        SelectionContainer { Text(stem, color = o.text, fontSize = 18.sp, lineHeight = 27.sp) }
+    }
+}
+
+@Composable
+internal fun CourseAnswerField(value: String, enabled: Boolean, onChange: (String) -> Unit) {
+    OutlinedTextField(value, { onChange(it.take(8000)) }, Modifier.fillMaxWidth(), enabled = enabled,
+        label = { Text(tr("作答与推导")) }, minLines = 4, maxLines = 12)
+}
+
+@Composable
 internal fun CourseResult(grade: String, score: Double) {
     val o = LocalOit.current
     val label = when (grade) {
@@ -237,10 +252,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
         } else if (row != null) {
             val stem = row.questionText(row.getString("stem"))
             if (questions.length() > 1) CourseSteps(questions.length(), index)
-            OitCard(border = o.accent) {
-                Dim("${index + 1} / ${questions.length()}   ·   " + tr(current.getString("difficulty")), color = o.accent)
-                SelectionContainer { Text(stem, color = o.text, fontSize = 18.sp, lineHeight = 27.sp) }
-            }
+            CourseQuestionCard(stem, "${index + 1} / ${questions.length()}   ·   " + tr(current.getString("difficulty")))
             if (row.has("grade")) {
                 OitCard {
                     CourseResult(row.getString("grade"), row.getDouble("score"))
@@ -272,8 +284,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                 }
             } else {
                 Dim(row.optString("hint"), color = o.accent)
-                OutlinedTextField(input, { input = it.take(8000) }, Modifier.fillMaxWidth(), enabled = !busy,
-                    label = { Text(tr("作答与推导")) }, minLines = 4, maxLines = 12)
+                CourseAnswerField(input, !busy) { input = it }
                 AccentButton(tr("提交批改"), !busy && input.isNotBlank(), Modifier.fillMaxWidth()) {
                     val answer = input.trim()
                     runTask {
