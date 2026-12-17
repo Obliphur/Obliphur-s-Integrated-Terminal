@@ -3,7 +3,7 @@
 import tkinter as tk
 import calendar
 import random
-from datetime import datetime, timedelta
+from datetime import datetime
 from tkinter import ttk
 
 import config
@@ -33,8 +33,27 @@ class CalendarPage(tk.Frame):
         self.display_year = datetime.now().year
         self.display_month = datetime.now().month
         self.offset = 0            # 0 = 本月, -1 = 上月(只保留这两个月)
+        self._web_mode = False
+        self._model = None
         self.day_labels = []
-        self._build_ui()
+
+    def set_web_mode(self, enabled):
+        self._web_mode = enabled
+
+    def web_model(self):
+        if self._model is None:
+            self.refresh()
+        return self._model
+
+    def web_action(self, action):
+        if action in KINDS:
+            self.kind = action
+        elif action in ("prev", "current"):
+            self.offset = -1 if action == "prev" else 0
+        else:
+            return False
+        self.refresh()
+        return True
 
     def _build_ui(self):
         nav_frame = tk.Frame(self, bg=COLORS["bg"])
@@ -107,22 +126,14 @@ class CalendarPage(tk.Frame):
         self.kind = kind
         self.refresh()
 
-    def _kind_hours(self, kind: str, prefix: str, today: datetime) -> dict:
-        """这个月里有专注计时记录的那几天 (最近 7 天) 的某种时间的小时数 (休息 / 空闲 / 睡眠, MECHANICS 8.2).
-        更早的日子没有专注计时记录, 不写."""
-        floor = self.dm._focus_floor(today).date()
-        out = {}
-        for day in range(1, 32):
-            date_str = f"{prefix}-{day:02d}"
-            try:
-                d = datetime.strptime(date_str, "%Y-%m-%d")
-            except ValueError:
-                break
-            if d.date() < floor or d.date() > today.date():
-                continue
-            is_today = d.date() == today.date()
-            out[date_str] = self.dm.day_kinds(d, self.live() if is_today else None, today, True)[kind] / 3600.0
-        return out
+    def _kind_hours(self, kind, prefix, now):
+        floor = self.dm._focus_floor(now)
+        days = [datetime(self.display_year, self.display_month, day)
+                for day in range(1, calendar.monthrange(self.display_year, self.display_month)[1] + 1)]
+        days = [day for day in days if floor <= day <= now]
+        live = self.live() if prefix == now.strftime("%Y-%m") else None
+        data = self.dm.days_kinds(days, live, now)
+        return {day.strftime("%Y-%m-%d"): values[kind] / 3600 for day, values in data.items()}
 
     @smooth
     def _go(self, offset: int):
@@ -141,54 +152,46 @@ class CalendarPage(tk.Frame):
                 self.display_year, self.display_month = self.display_year - 1, 12
             else:
                 self.display_month -= 1
-        for btn, off in ((self.btn_prev, self.offset < 0), (self.btn_next, self.offset == 0)):
-            if btn.instate(["disabled"]) != off:
-                btn.state(["disabled" if off else "!disabled"])
-
-        title = tr("{year} 年 {month}").format(
-            year=self.display_year, month=MONTHS_ZH[self.display_month - 1]
-        )
-        seed = self.fog()
-        cfg(self.lbl_month_title, text="???" if seed is not None else title)
-        for kind, b in self.kind_btns.items():
-            cfg(b, text=tr(KIND_TEXT[kind]))
-            want = kind == self.kind
-            if b.instate(["disabled"]) != want:
-                b.state(["disabled" if want else "!disabled"])      # 现在看的这一种: 按钮按下 (灰)
-        self._apply_day_headers()
-
-        cal = calendar.monthcalendar(self.display_year, self.display_month)
-        today_str = datetime.now().strftime('%Y-%m-%d')
-
         prefix = f"{self.display_year}-{self.display_month:02d}"
-        month_data = {}
-        month_total = 0.0
-        for date_str, hours in self.dm.study_data.items():
-            if date_str.startswith(prefix):
-                month_data[date_str] = hours
-                month_total += hours
+        today = now.strftime("%Y-%m-%d")
+        title = tr("{year} 年 {month}").format(year=self.display_year, month=MONTHS_ZH[self.display_month - 1])
+        seed = self.fog()
         if seed is not None:
             rnd = random.Random(f"{seed}/{prefix}")
             month_data = {f"{prefix}-{d:02d}": round(rnd.uniform(FOG_MIN, FOG_MAX), 1)
-                          for d in range(1, 32) if f"{prefix}-{d:02d}" <= today_str}
-            cfg(self.lbl_month_total, text=tr("合计: ???"))
+                          for d in range(1, 32) if f"{prefix}-{d:02d}" <= today}
+            title, total = "???", tr("合计: ???")
         elif self.kind != "study":
             month_data = self._kind_hours(self.kind, prefix, now)
-            cfg(self.lbl_month_total, text=tr(TOTAL_TEXT[self.kind]).format(h=sum(month_data.values())))
+            total = tr(TOTAL_TEXT[self.kind]).format(h=sum(month_data.values()))
         else:
-            cfg(self.lbl_month_total, text=tr("合计: {h:.1f} h").format(h=month_total))
+            month_data = {k: v for k, v in self.dm.study_data.items() if k.startswith(prefix)}
+            total = tr("合计: {h:.1f} h").format(h=sum(month_data.values()))
 
-        for row_idx in range(6):
-            week = cal[row_idx] if row_idx < len(cal) else [0] * 7
-            for col_idx, day in enumerate(week):
-                lbl = self.cells[row_idx][col_idx]
-                if day == 0:
-                    cfg(lbl, text="", bg=COLORS["bg"])
-                    continue
-                date_str = f"{self.display_year}-{self.display_month:02d}-{day:02d}"
+        cells = []
+        for week in calendar.monthcalendar(self.display_year, self.display_month):
+            for day in week:
+                date_str = f"{prefix}-{day:02d}"
                 hours = month_data.get(date_str, 0.0)
-                is_today = date_str == today_str
-                cfg(lbl,
-                    text=f"{day}\n{hours:.1f}h" if hours > 0 else str(day),
-                    bg=COLORS["accent"] if is_today else COLORS["bg_card"],
-                    fg=COLORS["on_accent"] if is_today else COLORS["text"])
+                cells.append(f"{day}\n{hours:.1f}h" if hours > 0 else str(day) if day else "")
+        cells.extend([""] * (42 - len(cells)))
+        current = now.day if prefix == today[:7] else 0
+        self._model = {"view": "calendar", "title": title, "total": total, "days": DAYS, "cells": cells,
+                       "today": current, "kind": self.kind, "kinds": KIND_TEXT, "previous": self.offset < 0}
+        if self._web_mode:
+            return
+        # 只在原生路径创建控件；WebView 初始化失败时也能随时切回来。
+        if not hasattr(self, "cells"):
+            self._build_ui()
+        cfg(self.lbl_month_title, text=title)
+        cfg(self.lbl_month_total, text=total)
+        self._apply_day_headers()
+        for btn, off in ((self.btn_prev, self.offset < 0), (self.btn_next, self.offset == 0)):
+            btn.state(["disabled" if off else "!disabled"])
+        for kind, btn in self.kind_btns.items():
+            btn.state(["disabled" if kind == self.kind else "!disabled"])
+        for i, label in enumerate(cells):
+            is_today = label.split("\n", 1)[0] == str(current)
+            cfg(self.cells[i // 7][i % 7], text=label,
+                bg=COLORS["accent"] if is_today else COLORS["bg_card"] if label else COLORS["bg"],
+                fg=COLORS["on_accent"] if is_today else COLORS["text"])

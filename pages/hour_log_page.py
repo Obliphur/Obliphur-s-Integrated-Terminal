@@ -1,8 +1,6 @@
 
 
 import json
-import queue
-import threading
 import tkinter as tk
 from tkinter import ttk
 from datetime import datetime, timedelta
@@ -12,7 +10,7 @@ import i18n
 from config import COLORS
 from i18n import tr
 from .hour_log_web import _HOUR_LOG_HTML
-from .webview2_host import LocalWebServer, WebView2Host, is_webview2_available
+from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
 from .widgets import attach_smooth_scroll, cfg
 
 
@@ -87,8 +85,6 @@ class HourLogPage(tk.Frame):
         self._wv_host: WebView2Host | None = None
         self._wv_loading: tk.Label | None = None
         self._web_server: LocalWebServer | None = None
-        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._ui_poll_job = None
         self._wv_show_job = None
         self._scroll_seq = 0
         self._scroll_row = 0
@@ -109,7 +105,6 @@ class HourLogPage(tk.Frame):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-hourlog-web",
         )
-        self._schedule_ui_poll()
         self._wv_host = WebView2Host(
             self,
             bg=COLORS["bg"],
@@ -191,7 +186,7 @@ class HourLogPage(tk.Frame):
             return
         self._destroyed = True
         self._visible = False
-        for attr in ("_wv_show_job", "_ui_poll_job"):
+        for attr in ("_wv_show_job",):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -210,46 +205,8 @@ class HourLogPage(tk.Frame):
             except Exception:
                 pass
 
-    def _schedule_ui_poll(self):
-        if self._destroyed or not self._use_webview:
-            return
-        self._drain_ui_queue()
-        try:
-            delay = 50 if getattr(self, "_visible", False) else 300
-            self._ui_poll_job = self.after(delay, self._schedule_ui_poll)
-        except tk.TclError:
-            self._ui_poll_job = None
-
-    def _drain_ui_queue(self):
-        while not self._destroyed:
-            try:
-                fn, done, box = self._ui_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                box["val"] = fn()
-            except Exception as exc:
-                box["err"] = exc
-            finally:
-                done.set()
-
     def _call_on_ui(self, fn):
-        if self._destroyed:
-            return {"ok": False, "error": "closed"}
-        if threading.current_thread() is threading.main_thread():
-            return fn()
-        done = threading.Event()
-        box: dict = {}
-        self._ui_queue.put((fn, done, box))
-        try:
-            self.after(0, self._drain_ui_queue)
-        except (tk.TclError, RuntimeError):
-            pass
-        if not done.wait(timeout=15.0):
-            return {"ok": False, "error": "timeout"}
-        if "err" in box:
-            raise box["err"]
-        return box.get("val")
+        return call_on_ui(self, self, fn, timeout=15.0)
 
     def _build_web_state(self) -> dict:
         now = datetime.now()
@@ -558,7 +515,7 @@ class HourLogPage(tk.Frame):
             return
         if self._use_webview:
             self.view_date = self.dm.today_date
-            if self._web_server is not None:
+            if self._visible and self._web_server is not None:
                 self._web_server.notify("update")
             return
         if not self._tk_built:

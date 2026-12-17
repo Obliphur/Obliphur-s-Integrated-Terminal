@@ -612,6 +612,38 @@ class WebView2Host(tk.Frame):
             self.close()
 
 
+def call_on_ui(owner, widget, fn, timeout=5.0):
+    """请求到达时才唤醒主线程。已过期的排队操作不能在窗口恢复后补执行。"""
+    from concurrent.futures import Future, TimeoutError
+
+    def closed():
+        return owner._destroyed or not owner._use_webview
+
+    if closed():
+        return {"ok": False, "error": "closed"}
+    if threading.current_thread() is threading.main_thread():
+        return fn()
+    result = Future()
+
+    def run():
+        if not result.set_running_or_notify_cancel():
+            return
+        try:
+            result.set_result({"ok": False, "error": "closed"} if closed() else fn())
+        except Exception as exc:
+            result.set_exception(exc)
+
+    try:
+        widget.after(0, run)
+    except (tk.TclError, RuntimeError):
+        return {"ok": False, "error": "closed"}
+    try:
+        return result.result(timeout=timeout)
+    except TimeoutError:
+        result.cancel()
+        return {"ok": False, "error": "timeout"}
+
+
 class LocalWebServer:
     """通用 127.0.0.1 随机端口本地 HTTP + SSE 服务，供内嵌 WebView2 页面复用。"""
 

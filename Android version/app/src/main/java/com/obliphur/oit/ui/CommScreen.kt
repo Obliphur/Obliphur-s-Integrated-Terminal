@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,7 +50,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,9 +188,25 @@ fun CommScreen(go: (String) -> Unit) {
     var hasConsentRules by remember { mutableStateOf(comm.burstConsentRulesFor().isNotEmpty()) }
     var consentDlg by remember { mutableStateOf(false) }
     var ocrBusy by remember { mutableStateOf(false) }                          // 识别字体进行中
-    var pendingImage by remember { mutableStateOf<ByteArray?>(null) }
-    val pendingPreview = remember(pendingImage) { pendingImage?.let(::decodePreviewImage) }
+    val owner = comm.pid to comm.persona
+    var pendingImage by remember(owner) { mutableStateOf<ByteArray?>(null) }
+    var preparing by remember(owner) { mutableStateOf(false) }
+    val imageScope = androidx.compose.runtime.key(owner) { rememberCoroutineScope() }
+    var pickerOwner by remember { mutableStateOf(owner) }
+    val pendingPreview = pendingImage?.let { data -> asyncImage(data) { decodePreviewImage(data) } }
     val ocrCtx = androidx.compose.ui.platform.LocalContext.current
+    fun prepareImage(camera: File? = null, read: () -> ByteArray) {
+        preparing = true
+        imageScope.launch {
+            try {
+                pendingImage = withContext(Dispatchers.IO) { read() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                core.toast(tr(e.message ?: if (camera == null) "打不开这张图片." else "拍照失败."), "warn")
+            } finally { preparing = false }
+        }.invokeOnCompletion { camera?.delete() }
+    }
     // 🖼 识别字体: 选一张图片, 让模型读出上面的文字, 放进聊天框 (图片本身不会发出去, 也不会保存)
     val pickOcr = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -209,29 +227,20 @@ fun CommScreen(go: (String) -> Unit) {
     }
     val pickChatImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            pendingImage = loadOcrImage(ocrCtx, uri)
-        } catch (error: Exception) {
-            core.toast(tr(error.message ?: "打不开这张图片."), "warn")
-        }
+        if (pickerOwner == owner) prepareImage { loadOcrImage(ocrCtx, uri) }
     }
     var cameraFile by remember { mutableStateOf<File?>(null) }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = cameraFile
         cameraFile = null
-        try {
-            if (ok && file != null && file.isFile) {
-                pendingImage = file.readBytes()
-            }
-        } catch (error: Exception) {
-            core.toast(tr(error.message ?: "拍照失败."), "warn")
-        } finally { file?.delete() }
+        if (ok && file != null && pickerOwner == owner) prepareImage(file) { file.readBytes() } else file?.delete()
     }
     fun openCamera() {
         try {
             val dir = File(context.cacheDir, "comm_camera").apply { mkdirs() }
             val file = File(dir, "camera-${UUID.randomUUID()}.jpg")
             val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            pickerOwner = owner
             cameraFile = file
             takePicture.launch(uri)
         } catch (error: Exception) {
@@ -299,7 +308,24 @@ fun CommScreen(go: (String) -> Unit) {
             kotlinx.coroutines.delay(250)
         }
     }
-    val msgs = remember(ver) { comm.visible() }
+    val msgs = remember(owner, ver) { comm.visible() }
+    val title = remember(owner, ver) { comm.personaTitle(comm.personaName()) }
+    val showAvatar = comm.showAvatar
+    val mine = if (showAvatar) rememberAvatar(comm, "me", ver) else null
+    val theirs = if (showAvatar) rememberAvatar(comm, "ai", ver) else null
+    val myInitial = core.username.take(1).ifEmpty { "我" }
+    val theirInitial = title.take(1).ifEmpty { "?" }
+    val voiceEnabled = comm.voice.enabled
+    val playMessage: (ChatMsg) -> Unit = remember(comm) {
+        { m ->
+            if (comm.blocked().isEmpty()) {
+                if (comm.voice.playAllowed()) {
+                    voiceSession++
+                    comm.voice.play(comm.personaName(), m)
+                } else core.toast(tr("仅可在空闲或休息期间播放语音."), "warn")
+            }
+        }
+    }
     val list = rememberLazyListState()
     LaunchedEffect(comm.pid) {
         comm.voice.stop()
@@ -341,7 +367,7 @@ fun CommScreen(go: (String) -> Unit) {
             // 聊天对象: 换了就换成那个对象自己的聊天记录 (各聊各的)
             var whoOpen by remember { mutableStateOf(false) }
             Box(Modifier.weight(1f)) {
-                TextButton({ whoOpen = true }) { Text("▾  " + comm.personaTitle(comm.personaName()).ifEmpty { "—" }, color = o.dim, fontSize = 14.sp) }
+                TextButton({ whoOpen = true }) { Text("▾  " + title.ifEmpty { "—" }, color = o.dim, fontSize = 14.sp) }
                 androidx.compose.material3.DropdownMenu(whoOpen, { whoOpen = false }) {
                     for ((name, label) in comm.personaLabels()) androidx.compose.material3.DropdownMenuItem(
                         text = { Text(label, color = if (name == comm.personaName()) o.accent else o.text) },
@@ -372,7 +398,15 @@ fun CommScreen(go: (String) -> Unit) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 64.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(msgs.asReversed(), key = { "${it.id}:${it.uid}" }) { m -> Bubble(m) { if (comm.voice.playAllowed()) { voiceSession++; comm.voice.play(comm.personaName(), m) } else core.toast(tr("仅可在空闲或休息期间播放语音."), "warn") } }
+            items(msgs.size, key = { index ->
+                val m = msgs[msgs.lastIndex - index]
+                "${owner.first}:${m.id}:${m.uid}"
+            }) { index ->
+                val m = msgs[msgs.lastIndex - index]
+                val me = m.role == "me"
+                Bubble(m, m.at, m.ts, m.shown, if (me) mine else theirs, if (me) myInitial else theirInitial,
+                    if (!me && voiceEnabled) playMessage else null)
+            }
         }
         val blocked = comm.blocked()
         if (blocked.isNotEmpty() || comm.error.isNotEmpty()) Text(blocked.ifEmpty { tr(comm.error) }, color = o.danger, fontSize = 12.sp,
@@ -402,8 +436,8 @@ fun CommScreen(go: (String) -> Unit) {
             TextButton({ core.jointPickStart() }, contentPadding = tight) { Text("🤝", fontSize = 18.sp) }
             // 🖼 独立识字; 📎 将图片作为聊天消息发送
             TextButton({ if (!ocrBusy) pickOcr.launch("image/*") }, contentPadding = tight) { Text(if (ocrBusy) "…" else "🖼", fontSize = 18.sp) }
-            TextButton({ if (!ocrBusy) pickChatImage.launch("image/*") }, contentPadding = tight) { Text("📎", fontSize = 18.sp) }
-            TextButton({ openCamera() }, contentPadding = tight) { Text("📷", fontSize = 18.sp) }
+            TextButton({ if (!ocrBusy && !preparing) { pickerOwner = owner; pickChatImage.launch("image/*") } }, contentPadding = tight) { Text("📎", fontSize = 18.sp) }
+            TextButton({ if (!preparing) openCamera() }, contentPadding = tight) { Text("📷", fontSize = 18.sp) }
             TextButton({ pickScore.launch(arrayOf("*/*")) }, contentPadding = tight) { Text("🎼", fontSize = 18.sp) }
             TextButton({ musicReview = true }, contentPadding = tight) { Text("🎹", fontSize = 18.sp) }
             // ⏰ 共时闹钟: 闹钟的时间跟随这个对象的实际起床时间, 手动选响铃的设备; ⏰ = 现在这个对象是共时闹钟 / ⏲ 不是
@@ -472,12 +506,12 @@ fun CommScreen(go: (String) -> Unit) {
                 Modifier.size(96.dp, 72.dp).clip(RoundedCornerShape(4.dp)).border(1.dp, o.border, RoundedCornerShape(4.dp)),
                 contentScale = ContentScale.Fit)
             else Text("📎", color = o.dim)
-            TextButton({ pendingImage = null }, contentPadding = tight) { Text("✕", color = o.dim, fontSize = 16.sp) }
+            TextButton({ pendingImage = null }, enabled = !preparing, contentPadding = tight) { Text("✕", color = o.dim, fontSize = 16.sp) }
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(input, { input = it }, modifier = Modifier.weight(1f), maxLines = 4, enabled = blocked.isEmpty())
-            AccentButton(tr("发送"), enabled = blocked.isEmpty()) {
+            AccentButton(tr("发送"), enabled = blocked.isEmpty() && !preparing) {
                 val why = pendingImage?.let { comm.sendImage(it, input) } ?: comm.send(input)
                 if (why.isEmpty()) { input = ""; pendingImage = null } else if (why != "empty") report(why)
             }
@@ -783,14 +817,15 @@ private fun JointTimeDialog(terms: List<String>, onCancel: () -> Unit, onOk: (ja
 }
 
 @Composable
-private fun Bubble(m: ChatMsg, play: (() -> Unit)? = null) {
+private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: AvatarImage?, initial: String, play: ((ChatMsg) -> Unit)?) {
     val o = LocalOit.current
-    val comm = OitApp.instance.core.comm
     val mine = m.role == "me"
-    val when_ = m.bubbleTime()?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
+    val when_ = remember(at, ts, shown, mine) {
+        m.bubbleTime()?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top) {
-        if (comm.showAvatar && !mine) Avatar("ai", comm.personaTitle(comm.personaName()).take(1).ifEmpty { "?" }, 34)
+        if (avatar != null && !mine) Avatar(avatar, false, initial, 34)
         Column(Modifier.widthIn(max = 280.dp).padding(horizontal = 6.dp), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
             Column(
                 modifier = Modifier
@@ -800,34 +835,72 @@ private fun Bubble(m: ChatMsg, play: (() -> Unit)? = null) {
                     Text(it, color = if (mine) o.onAccent else o.text, fontSize = 15.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
-                if (!mine && comm.voice.enabled) Text("▶", color = o.dim, fontSize = 14.sp,
+                if (play != null) Text("▶", color = o.dim, fontSize = 14.sp,
                     modifier = Modifier.align(Alignment.Start)
                         .clickable(onClickLabel = tr("播放语音"), role = androidx.compose.ui.semantics.Role.Button) {
-                            if (comm.blocked().isEmpty()) play?.invoke()
+                            play(m)
                         }.padding(start = 4.dp, end = 6.dp, bottom = 2.dp))
             }
             Text(when_, color = o.dim, fontSize = 11.sp)
         }
-        if (comm.showAvatar && mine) Avatar("me", OitApp.instance.core.username.take(1).ifEmpty { "我" }, 34)
+        if (avatar != null && mine) Avatar(avatar, true, initial, 34)
+    }
+}
+
+// 图片状态归当前页面所有；换人设或源文件后，旧任务不能回填新状态。
+@Composable
+private fun asyncImage(source: Any, decode: () -> ImageBitmap?): ImageBitmap? {
+    var result by remember(source) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(source) {
+        result = withContext(Dispatchers.IO) { runCatching { decode() }.getOrNull() }
+    }
+    return result
+}
+
+private data class AvatarSource(val file: File, val modified: Long, val length: Long)
+private data class AvatarImage(val source: AvatarSource?, val image: ImageBitmap?)
+
+private fun decodeAvatar(file: File, limit: Int): ImageBitmap? {
+    val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeFile(file.path, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0) return null
+    options.inJustDecodeBounds = false
+    options.inSampleSize = 1
+    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > limit) options.inSampleSize *= 2
+    return android.graphics.BitmapFactory.decodeFile(file.path, options)?.asImageBitmap()
+}
+
+// 每个角色只探测一次文件变动，普通消息刷新不重新解码。
+@Composable
+private fun rememberAvatar(comm: Comm, who: String, version: Int, revision: Int = 0): AvatarImage {
+    val pid = comm.pid
+    val persona = comm.persona
+    return androidx.compose.runtime.key(pid, persona, who, revision) {
+        var source by remember { mutableStateOf<AvatarSource?>(null) }
+        LaunchedEffect(version) {
+            val next = withContext(Dispatchers.IO) {
+                comm.avatarPath(who)?.let { AvatarSource(it, it.lastModified(), it.length()) }
+            }
+            if (comm.pid == pid && comm.persona == persona) source = next
+        }
+        val current = source
+        val image = current?.let { asyncImage(it) { decodeAvatar(it.file, 192) } }
+        remember(current, image) { AvatarImage(current, image) }
     }
 }
 
 /** 头像: 选过图片就显示图片 (聊天里是方形), 否则是名字的第一个字. 点对方的头像可以看完整的大图. */
 @Composable
-private fun Avatar(who: String, fallback: String, size: Int) {
+private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: Int) {
     val o = LocalOit.current
     val comm = OitApp.instance.core.comm
-    val mine = who == "me"
-    val file = comm.avatarPath(who)
-    val image = remember(file?.path, file?.lastModified()) {
-        file?.let { runCatching { android.graphics.BitmapFactory.decodeFile(it.path)?.asImageBitmap() }.getOrNull() }
-    }
-    var full by remember(file?.path) { mutableStateOf(false) }
-    val fullFile = if (full) comm.avatarFullPath(who) else null
-    val fullImage = remember(fullFile?.path, fullFile?.lastModified()) {
-        fullFile?.let { runCatching { android.graphics.BitmapFactory.decodeFile(it.path)?.asImageBitmap() }.getOrNull() }
-    }
-    if (full) {
+    val image = avatar.image
+    var full by remember(avatar.source) { mutableStateOf(false) }
+    if (full && image != null) {
+        val fullImage = asyncImage(avatar) {
+            val file = comm.avatarFullPath("ai")
+            if (file == null || comm.avatarPath("ai") != avatar.source?.file) null else decodeAvatar(file, 2048)
+        }
         androidx.compose.ui.window.Dialog(onDismissRequest = { full = false }) {
             Box(Modifier.background(o.bg, RoundedCornerShape(10.dp)).padding(10.dp)) {
                 (fullImage ?: image)?.let {
@@ -862,6 +935,7 @@ fun CommSettings() {
     var personaProfile by remember { mutableStateOf<String?>(null) }
     var author by remember { mutableStateOf(false) }
     var avatarWho by remember { mutableStateOf("me") }
+    var avatarRevision by remember { mutableIntStateOf(0) }
     var cropUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) cropUri = uri }
 
@@ -1053,15 +1127,16 @@ fun CommSettings() {
         if (comm.showAvatar) for ((who, label) in listOf("me" to tr("我"), "ai" to tr("对方"))) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, color = o.text, modifier = Modifier.width(48.dp))
-                Avatar(who, "—", 40)
+                val avatar = rememberAvatar(comm, who, comm.version, avatarRevision)
+                Avatar(avatar, who == "me", "—", 40)
                 Box(Modifier.weight(1f))
                 PlainButton(tr("选择")) {
                     if (comm.personaName().isEmpty()) core.toast(tr("还没有选人设"), "warn")
                     else { avatarWho = who; pickImage.launch("image/*") }
                 }
-                if (comm.avatarPath(who) != null) {
+                if (avatar.source != null) {
                     Box(Modifier.size(6.dp))
-                    PlainButton(tr("移除")) { comm.removeAvatar(who) }
+                    PlainButton(tr("移除")) { comm.removeAvatar(who); avatarRevision++ }
                 }
             }
         }
@@ -1069,7 +1144,10 @@ fun CommSettings() {
     cropUri?.let { u ->
         AvatarCropDialog(u) { bmp, full ->
             cropUri = null
-            if (bmp != null && !comm.saveAvatar(avatarWho, bmp, full)) core.toast(tr("保存头像失败."), "warn")
+            if (bmp != null) {
+                if (!comm.saveAvatar(avatarWho, bmp, full)) core.toast(tr("保存头像失败."), "warn")
+                avatarRevision++
+            }
         }
     }
 

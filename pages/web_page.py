@@ -9,8 +9,6 @@ HTML，并把网页操作安全地调度回 Tk 主线程。这样页面可以统
 from __future__ import annotations
 
 import json
-import queue
-import threading
 import tkinter as tk
 from tkinter import font as tkfont
 from typing import Callable
@@ -21,7 +19,7 @@ from config import COLORS
 from i18n import tr
 from .contract_page import marks, palette as contract_palette, term_desc, term_short
 from .ui_perf import measure
-from .webview2_host import LocalWebServer, WebView2Host, is_webview2_available
+from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
 
 
 def _blend_hex(fg: str, bg: str, ratio: float = 0.45) -> str:
@@ -94,6 +92,9 @@ class WebPageAdapter(tk.Frame):
         self._native_host = tk.Frame(self, bg=COLORS["bg"])
         self._native_host.place(x=0, y=0, relwidth=1, relheight=1)
         self._delegate = builder(self._native_host)
+        self._model_page = callable(getattr(self._delegate, "web_model", None))
+        if self._model_page:
+            self._delegate.set_web_mode(self._use_webview)
         try:
             self._delegate.pack(fill="both", expand=True)
         except Exception:
@@ -101,8 +102,6 @@ class WebPageAdapter(tk.Frame):
                 self._delegate.grid(row=0, column=0, sticky="nsew")
             except Exception:
                 pass
-        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._ui_poll_job = None
         self._wv_show_job = None
         self._notify_job = None
         self._wv_started = False
@@ -159,7 +158,6 @@ class WebPageAdapter(tk.Frame):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body)),
             thread_name="oit-page-web",
         )
-        self._schedule_ui_poll()
         self._wv_host = WebView2Host(self, bg=COLORS["bg"], on_ready=self._on_webview_ready,
                                      on_error=self._fallback_to_tk)
         self._wv_host.pack(fill="both", expand=True)
@@ -183,7 +181,7 @@ class WebPageAdapter(tk.Frame):
             self._wv_host.sync_bounds()
         self._wv_host.set_visible(True)
         self.after(40, self._sync_webview_visible)
-        self._web_server.notify("update")
+        self._notify()
 
     def _on_webview_ready(self):
         if self._wv_loading is not None:
@@ -224,6 +222,8 @@ class WebPageAdapter(tk.Frame):
         if self._web_server is not None:
             self._web_server.stop()
             self._web_server = None
+        if self._model_page:
+            self._delegate.set_web_mode(False)
         self._native_host.pack(fill="both", expand=True)
         try:
             self._delegate.show()
@@ -281,7 +281,7 @@ class WebPageAdapter(tk.Frame):
             self._notify()
 
     def _notify(self):
-        if self._web_server is None or self._destroyed:
+        if not self._visible or self._web_server is None or self._destroyed:
             return
         if self._notify_job is not None:
             return
@@ -295,46 +295,8 @@ class WebPageAdapter(tk.Frame):
         if self._visible and self._web_server is not None and not self._destroyed:
             self._web_server.notify("update")
 
-    def _schedule_ui_poll(self):
-        if self._destroyed or not self._use_webview:
-            return
-        self._drain_ui_queue()
-        try:
-            delay = 50 if getattr(self, "_visible", False) else 300
-            self._ui_poll_job = self.after(delay, self._schedule_ui_poll)
-        except tk.TclError:
-            self._ui_poll_job = None
-
-    def _drain_ui_queue(self):
-        while not self._destroyed:
-            try:
-                fn, done, box = self._ui_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                box["val"] = fn()
-            except Exception as exc:
-                box["err"] = exc
-            finally:
-                done.set()
-
     def _call_on_ui(self, fn):
-        if self._destroyed:
-            return {"ok": False, "error": "closed"}
-        if threading.current_thread() is threading.main_thread():
-            return fn()
-        done = threading.Event()
-        box = {}
-        self._ui_queue.put((fn, done, box))
-        try:
-            self.after(0, self._drain_ui_queue)
-        except (tk.TclError, RuntimeError):
-            return {"ok": False, "error": "closed"}
-        if not done.wait(5.0):
-            return {"ok": False, "error": "timeout"}
-        if "err" in box:
-            raise box["err"]
-        return box.get("val")
+        return call_on_ui(self, self, fn)
 
     @staticmethod
     def _layout_info(children):
@@ -605,15 +567,23 @@ class WebPageAdapter(tk.Frame):
         return out[:200]
 
     def _build_state(self):
-        with measure(f"web.tree.{type(self._delegate).__name__}"):
+        stage = "model" if self._model_page else "tree"
+        with measure(f"web.{stage}.{type(self._delegate).__name__}"):
+            self._revision += 1
+            if self._model_page:
+                return {"model": self._delegate.web_model(), "colors": self._colors(),
+                        "revision": self._revision, "profile": config.dev_mode_enabled()}
             self._control_map = {}
             root = self._walk(self._delegate, "0", COLORS.get("bg", ""))
-            self._revision += 1
             return {"title": self._title, "colors": self._colors(), "tree": root,
                     "revision": self._revision, "profile": config.dev_mode_enabled()}
 
     def _handle_action(self, body):
         path = str(body.get("id") or "")
+        if self._model_page:
+            if body.get("type") != "invoke" or not self._delegate.web_action(path):
+                return {"ok": False, "error": "unknown_control"}
+            return {"ok": True, "state": self._build_state()}
         widget = self._control_map.get(path)
         if widget is None:
             return {"ok": False, "error": "unknown_control"}
@@ -649,7 +619,7 @@ class WebPageAdapter(tk.Frame):
         if event is not None and event.widget is not self:
             return
         self._destroyed = True
-        for attr in ("_ui_poll_job", "_wv_show_job", "_notify_job"):
+        for attr in ("_wv_show_job", "_notify_job"):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -675,7 +645,6 @@ class ContractWebPageAdapter(WebPageAdapter):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body)),
             thread_name="oit-contract-web",
         )
-        self._schedule_ui_poll()
         self._wv_host = WebView2Host(self, bg=COLORS["bg"], on_ready=self._on_webview_ready,
                                      on_error=self._fallback_to_tk)
         self._wv_host.pack(fill="both", expand=True)
@@ -804,8 +773,7 @@ class WebSidebar:
         self._visible = False
         self._host = None
         self._server = None
-        self._poll = None
-        self._ui_queue: queue.Queue = queue.Queue()
+        self._nav_job = None
         self._use_webview = is_webview2_available()
         if self._use_webview:
             self._server = LocalWebServer(
@@ -817,38 +785,9 @@ class WebSidebar:
             self._host = WebView2Host(master, bg=COLORS["bg_card"], on_ready=self._ready,
                                       on_error=lambda _reason: self.fallback())
             self._host.place(x=0, y=0, relwidth=1, relheight=1)
-            self._poll_queue()
 
-    def _call_on_ui(self, fn: Callable[[], Any]):
-        if self._destroyed:
-            return {"ok": False, "error": "destroyed"}
-        if threading.current_thread() is threading.main_thread():
-            return fn()
-        done = threading.Event()
-        box: dict[str, Any] = {}
-        self._ui_queue.put((fn, done, box))
-        try:
-            self.master.after(0, self._drain_ui_queue)
-        except (tk.TclError, RuntimeError):
-            return {"ok": False, "error": "ui_unavailable"}
-        if not done.wait(timeout=5.0):
-            return {"ok": False, "error": "timeout"}
-        if "err" in box:
-            raise box["err"]
-        return box.get("val")
-
-    def _drain_ui_queue(self):
-        while True:
-            try:
-                fn, done, box = self._ui_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                box["val"] = fn()
-            except Exception as exc:
-                box["err"] = exc
-            finally:
-                done.set()
+    def _call_on_ui(self, fn):
+        return call_on_ui(self, self.master, fn)
 
     @property
     def enabled(self):
@@ -860,14 +799,13 @@ class WebSidebar:
         self._server.start()
         self._host.start(self._server.url)
         self._host.set_visible(self._visible)
-        self._server.notify("update")
+        self.notify()
 
     def show(self):
         self._visible = True
         if self._host:
             self._host.set_visible(True)
-        if self._server:
-            self._server.notify("update")
+        self.notify()
 
     def hide(self):
         self._visible = False
@@ -875,7 +813,12 @@ class WebSidebar:
             self._host.set_visible(False)
 
     def notify(self):
-        if self._server:
+        if self._visible and self._server and not self._destroyed and self._nav_job is None:
+            self._nav_job = self.master.after_idle(self._flush_nav)
+
+    def _flush_nav(self):
+        self._nav_job = None
+        if self._visible and self._server and not self._destroyed:
             self._server.notify("update")
 
     def _state(self):
@@ -959,20 +902,11 @@ class WebSidebar:
             self._server.stop()
             self._server = None
 
-    def _poll_queue(self):
-        if self._destroyed:
-            return
-        self._drain_ui_queue()
-        try:
-            self._poll = self.master.after(30, self._poll_queue)
-        except tk.TclError:
-            self._poll = None
-
     def destroy(self):
         self._destroyed = True
-        if self._poll:
+        if self._nav_job:
             try:
-                self.master.after_cancel(self._poll)
+                self.master.after_cancel(self._nav_job)
             except tk.TclError:
                 pass
         if self._host:
@@ -1176,6 +1110,15 @@ input:focus,select:focus{border-color:var(--accent)}
 .rows{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:4px;overflow:hidden}
 .trow{padding:6px 10px;border-bottom:1px solid var(--border);background:var(--bg)}
 .trow:last-child{border-bottom:0}
+.month-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 16px}
+.month-head strong{font-size:20px;margin-right:auto}
+.month-head span{font-variant-numeric:tabular-nums;margin-right:8px;color:var(--text-dim)}
+.month-head button[aria-pressed=true]{background:var(--accent-fill);color:var(--on-accent-fill);opacity:1}
+.month-grid{display:grid;grid-template-columns:repeat(7,minmax(45px,1fr));gap:4px;text-align:center}
+.month-grid>div{display:grid;place-content:center;min-height:clamp(54px,11vh,98px);border-radius:5px;white-space:pre-line;line-height:1.55;font-variant-numeric:tabular-nums}
+.month-grid>div:not(:empty){background:var(--bg-card)}
+.month-grid>div.today:not(:empty){background:var(--accent-fill);color:var(--on-accent-fill);font-weight:600}
+.month-grid>span{padding:7px;color:var(--text-dim)}
 .body::-webkit-scrollbar{width:8px}
 .body::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
 </style></head><body><div class="app"><div id="body" class="body"></div></div><script>
@@ -1332,15 +1275,40 @@ function patch(parent,old,n,inGrid){
   old.children=next;
   return old;
 }
-let current=null,lastRevision=0;
+let current=null,lastRevision=0,month=null;
+function renderMonth(m){
+  if(!month){
+    const add=(parent,tag,text='')=>{const el=document.createElement(tag);el.textContent=text;parent.appendChild(el);return el};
+    const head=add($('body'),'div');head.className='month-head';
+    const title=add(head,'strong'),total=add(head,'span'),buttons={};
+    for(const [key,text] of Object.entries({...m.kinds,prev:'‹ 上月',current:'本月 ›'})){
+      const b=buttons[key]=add(head,'button',text);
+      b.onclick=()=>action(key);
+    }
+    const grid=add($('body'),'div');grid.className='month-grid';
+    m.days.forEach(d=>add(grid,'span',d));
+    month={title,total,buttons,cells:m.cells.map(()=>add(grid,'div'))};
+  }
+  month.title.textContent=m.title;month.total.textContent=m.total;
+  for(const [k,b] of Object.entries(month.buttons)){
+    b.disabled=k==='prev'?m.previous:k==='current'?!m.previous:k===m.kind;
+    if(k in m.kinds)b.setAttribute('aria-pressed',String(k===m.kind));
+  }
+  m.cells.forEach((v,i)=>{
+    const cell=month.cells[i];
+    if(cell.textContent!==v)cell.textContent=v;
+    cell.classList.toggle('today',m.today>0&&parseInt(v,10)===m.today);
+  });
+}
 function render(s){
-  if(!s||!s.tree||s.revision<=lastRevision)return;
+  if(!s||(!s.tree&&!s.model)||s.revision<=lastRevision)return;
   const start=performance.now();
   const ae=document.activeElement;
   const fid=ae?.dataset?.id;
   const sel=fid?ae.selectionStart:null;
   colors(s.colors);
-  current=patch($('body'),current,s.tree,false);
+  if(s.model?.view==='calendar')renderMonth(s.model);
+  else current=patch($('body'),current,s.tree,false);
   lastRevision=s.revision;
   if(fid&&!ae.isConnected){
     const el=document.querySelector('[data-id="'+CSS.escape(fid)+'"]');

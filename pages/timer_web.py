@@ -2,15 +2,13 @@
 """⏱ Focus Timer 原生 WebView2 页面（与沟通页同款本地 HTTP + SSE 架构，零 Tk 残留）。"""
 
 import json
-import queue
-import threading
 import tkinter as tk
 from typing import Callable
 
 import config
 from config import COLORS
 from i18n import tr
-from .webview2_host import LocalWebServer, WebView2Host, is_webview2_available
+from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
 
 
 class _StateProxy:
@@ -118,8 +116,6 @@ class TimerPage(tk.Frame):
         self._wv_host: WebView2Host | None = None
         self._wv_loading: tk.Label | None = None
         self._web_server: LocalWebServer | None = None
-        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._ui_poll_job = None
         self._wv_show_job = None
         self._notify_job = None
 
@@ -160,7 +156,6 @@ class TimerPage(tk.Frame):
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-timer-web",
         )
-        self._schedule_ui_poll()
         self._wv_host = WebView2Host(
             self,
             bg=COLORS["bg"],
@@ -178,7 +173,7 @@ class TimerPage(tk.Frame):
         self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
 
     def _schedule_notify(self):
-        if self._destroyed or not self._use_webview or self._web_server is None:
+        if self._destroyed or not self._visible or not self._use_webview or self._web_server is None:
             return
         if self._notify_job is not None:
             return
@@ -189,7 +184,7 @@ class TimerPage(tk.Frame):
 
     def _flush_notify(self):
         self._notify_job = None
-        if not self._destroyed and self._web_server is not None:
+        if self._visible and not self._destroyed and self._web_server is not None:
             self._web_server.notify("update")
 
     def _start_webview_after_show(self):
@@ -265,7 +260,6 @@ class TimerPage(tk.Frame):
                 except tk.TclError:
                     pass
             self._wv_show_job = self.after(60, self._start_webview_after_show)
-            self._schedule_notify()
 
     def hide(self):
         self._visible = False
@@ -283,7 +277,7 @@ class TimerPage(tk.Frame):
             return
         self._destroyed = True
         self._visible = False
-        for attr in ("_wv_show_job", "_ui_poll_job", "_notify_job"):
+        for attr in ("_wv_show_job", "_notify_job"):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -302,46 +296,8 @@ class TimerPage(tk.Frame):
             except Exception:
                 pass
 
-    def _schedule_ui_poll(self):
-        if self._destroyed or not self._use_webview:
-            return
-        self._drain_ui_queue()
-        try:
-            delay = 50 if getattr(self, "_visible", False) else 300
-            self._ui_poll_job = self.after(delay, self._schedule_ui_poll)
-        except tk.TclError:
-            self._ui_poll_job = None
-
-    def _drain_ui_queue(self):
-        while not self._destroyed:
-            try:
-                fn, done, box = self._ui_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                box["val"] = fn()
-            except Exception as exc:
-                box["err"] = exc
-            finally:
-                done.set()
-
     def _call_on_ui(self, fn):
-        if self._destroyed:
-            return {"ok": False, "error": "closed"}
-        if threading.current_thread() is threading.main_thread():
-            return fn()
-        done = threading.Event()
-        box: dict = {}
-        self._ui_queue.put((fn, done, box))
-        try:
-            self.after(0, self._drain_ui_queue)
-        except (tk.TclError, RuntimeError):
-            pass
-        if not done.wait(timeout=5.0):
-            return {"ok": False, "error": "timeout"}
-        if "err" in box:
-            raise box["err"]
-        return box.get("val")
+        return call_on_ui(self, self, fn)
 
     def _build_web_state(self) -> dict:
         app = self.app

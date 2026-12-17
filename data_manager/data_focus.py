@@ -14,7 +14,7 @@ from data_manager.data_common import (
 )
 
 
-def compute_focus_days(snapshot):
+def compute_focus_days(snapshot, live_day=None):
     """同一批日期只解析一次时间戳；只对与当天相交的记录拆分空闲和小时。"""
     fmt, recs, pause_as_idle, active, offline, daily = snapshot
     segs = []
@@ -29,10 +29,6 @@ def compute_focus_days(snapshot):
                 idle.setdefault(str(r.get("f") or ""), []).append((st, en))
         elif k in ("study", "break"):
             segs.append((k, st, en))             # 睡眠不画进专注计时条形图 (留白)
-    if active:
-        segs.append(active)
-        if offline:
-            idle.setdefault(active[1].strftime(fmt), []).extend(offline)
     idle_starts = {}
     for key in idle:
         try:
@@ -40,10 +36,13 @@ def compute_focus_days(snapshot):
         except ValueError:
             pass
 
-    def holes_for(st, en):
+    def holes_for(st, en, include_live):
         key = st.strftime(fmt)
-        return [(a, b) for fk, start in idle_starts.items() if fk == key or start <= st
-                for a, b in idle[fk] if b > st and a < en]
+        holes = [(a, b) for fk, start in idle_starts.items() if fk == key or start <= st
+                 for a, b in idle[fk] if b > st and a < en]
+        if include_live and offline and active[1].replace(microsecond=0) <= st:
+            holes.extend(offline)
+        return holes
 
     result = []
     for day0, extra in daily:
@@ -51,15 +50,21 @@ def compute_focus_days(snapshot):
         rest = [0.0] * 24
         bounds = [day0 + timedelta(hours=h) for h in range(25)]
         cut = []
-        for kind, st, en in (*segs, *extra):
+        # 日历沿用原口径：未结算段只绘入今天；统计图则可跨天。
+        live = [active] if active and (live_day is None or day0 == live_day) else []
+        for kind, st, en in (*segs, *live, *extra):
             if en <= day0 or st >= bounds[-1]:
                 continue
             if kind == "break":
                 cut.append((kind, st, en))
                 continue
-            cut += [(kind, a, b) for a, b in _subtract(st, en, holes_for(st, en))]
+            cut += [(kind, a, b) for a, b in _subtract(st, en, holes_for(st, en, bool(live)))]
         for kind, st, en in cut:
-            for h in range(24):
+            if en <= day0 or st >= bounds[-1]:
+                continue
+            first = max(st, day0).hour
+            last = 24 if en >= bounds[-1] else en.hour + 1
+            for h in range(first, last):
                 sec = (min(en, bounds[h + 1]) - max(st, bounds[h])).total_seconds()
                 if sec > 0:
                     (study if kind == "study" else rest)[h] += sec
@@ -256,28 +261,34 @@ class FocusMixin:
         pause_as_idle: 专注暂停的时段算空闲 (统计 / 日历用); False 时当作专注 (沟通的 [condition] 判定用, MECHANICS 6.9)."""
         now = now or datetime.now()
         day0 = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        end_of_day = day0 + timedelta(days=1)
-        limit = min(end_of_day, now)
-        span = max(0.0, (limit - day0).total_seconds())
-        hours = self.focus_hours(day, live if live and live[0] in ("study", "break") else None,
-                                 pause_as_idle)
-        study = sum(s for s, _r in hours)
-        rest = sum(r for _s, r in hours)
-        recs = list(self.focus_sessions)
-        for led in self.peer_ledgers() or []:
-            recs += [r for r in (led.get("focus") or []) if isinstance(r, dict)]
+        return self.days_kinds([day], live, now, pause_as_idle, live_day=day0)[day0]
+
+    def days_kinds(self, days, live, now, pause_as_idle=True, *, live_day=None):
+        """一次快照计算多日的四类时长；睡眠合并、暂停和跨日截断与单日共用。"""
+        if not days:
+            return {}
+        live_day = live_day or now.replace(hour=0, minute=0, second=0, microsecond=0)
+        focus = live if live and live[0] in ("study", "break") else None
+        snapshot = self.focus_snapshot(days, focus, pause_as_idle)
         spans = []
-        for r in recs:
-            if r.get("k") != "sleep":
-                continue
-            try:
-                spans.append((datetime.strptime(r["s"], self._TS), datetime.strptime(r["e"], self._TS)))
-            except (KeyError, TypeError, ValueError):
-                continue
+        for r in snapshot[1]:
+            if r.get("k") == "sleep":
+                try:
+                    spans.append((datetime.strptime(r["s"], self._TS), datetime.strptime(r["e"], self._TS)))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        sleep_spans = _merge_spans(spans)
+        live_spans = sleep_spans
         if live and live[0] == "sleep" and live[1] is not None:
-            spans.append((live[1], now))
-        sleep = 0.0
-        for a, b in _merge_spans(spans):
-            sleep += max(0.0, (min(b, limit) - max(a, day0)).total_seconds())
-        idle = max(0.0, span - study - rest - sleep)
-        return {"study": study, "break": rest, "sleep": sleep, "idle": idle}
+            live_spans = _merge_spans([*sleep_spans, (live[1], now)])
+        result = {}
+        for day0, hours in compute_focus_days(snapshot, live_day=live_day):
+            limit = min(day0 + timedelta(days=1), now)
+            span = max(0.0, (limit - day0).total_seconds())
+            study = sum(s for s, _ in hours)
+            rest = sum(r for _, r in hours)
+            intervals = live_spans if day0 == live_day else sleep_spans
+            sleep = sum(max(0.0, (min(b, limit) - max(a, day0)).total_seconds()) for a, b in intervals)
+            result[day0] = {"study": study, "break": rest, "sleep": sleep,
+                            "idle": max(0.0, span - study - rest - sleep)}
+        return result

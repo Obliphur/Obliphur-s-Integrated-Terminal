@@ -280,6 +280,56 @@ assert items == page.focus_cv.find_all() and WebPageAdapter._canvas_svg(page.foc
 page.fog = lambda: 42
 page.refresh()
 assert page._focus_cache is None and page.focus_cv._chart_svg is None
+# 日历：网页模式不创建单元格控件，不遍历控件树，回退后的原生文本一致。
+from unittest.mock import patch, Mock
+from pages.calendar_page import CalendarPage
+from pages.web_page import WebSidebar
+from data_manager.data_focus import FocusMixin
+
+class CalendarDM(FocusMixin):
+    study_data = {"2024-12-31": 2.5}
+    focus_sessions = [dict(k="sleep", s="2024-12-31 23:00:00", e="2025-01-01 01:00:00")]
+    def peer_ledgers(self):
+        return [{"focus": [dict(k="sleep", s="2025-01-01 00:30:00", e="2025-01-01 02:00:00")]}]
+
+class Clock(datetime):
+    @classmethod
+    def now(cls):
+        return cls(2025, 1, 1, 4)
+
+with patch("pages.web_page.is_webview2_available", return_value=False), patch("pages.calendar_page.datetime", Clock):
+    cal = WebPageAdapter(root, lambda parent: CalendarPage(parent, CalendarDM()))
+    delegate = cal._delegate
+    delegate.set_web_mode(True)
+    delegate.show()
+    def switch(key):
+        return cal._handle_action({"id": key, "type": "invoke"})["state"]["model"]
+    with patch.object(cal, "_walk", side_effect=AssertionError("日历不应读回控件")):
+        assert switch("sleep")["cells"][2] == "1\n2.0h"
+        assert switch("idle")["cells"][2] == "1\n2.0h"
+        switch("sleep")
+        assert "31\n1.0h" in switch("prev")["cells"]
+        assert "31\n2.5h" in switch("study")["cells"]
+        assert not delegate.winfo_children() and not cal._control_map
+        delegate.fog = lambda: 123
+        model = switch("current")
+        assert model["title"] == "???" and model["total"].endswith("???")
+        assert not cal._handle_action({"type": "invoke", "id": "bad"})["ok"]
+    delegate.set_web_mode(False)
+    delegate.refresh()
+    assert [lbl.cget("text") for row in delegate.cells for lbl in row] == model["cells"]
+    nav = WebSidebar(root, {}, lambda: [], lambda: "cal", lambda key: None)
+    nav._server = Mock()
+    nav.show()
+    for _ in range(10):
+        nav.notify()
+    root.update_idletasks()
+    nav._server.notify.assert_called_once_with("update")
+    nav.hide()
+    nav.notify()
+    root.update_idletasks()
+    assert nav._server.notify.call_count == 1
+    nav.destroy()
 root.destroy()
 shutil.rmtree(_TMP, ignore_errors=True)
-print("stats check OK (通过记录 / 违规记录 / 专注图异步刷新)")
+print("stats check OK (通过记录 / 违规记录 / 专注图异步刷新 / 日历 / 侧栏)")

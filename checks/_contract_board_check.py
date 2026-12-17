@@ -20,6 +20,13 @@ page = ContractPage(root, c)
 page.pack(fill="both", expand=True)
 page.refresh()
 root.update()
+# 分页在最后一次 Configure 后延迟 80ms 生效；不要拿布局期间的窄画布做断言。
+import time
+deadline = time.monotonic() + 2
+while getattr(page, "_resize_job", None) and time.monotonic() < deadline:
+    time.sleep(.01)
+    root.update()
+assert not getattr(page, "_resize_job", None), "合约布局未稳定"
 
 # 翻页后的分页: 1280 宽应该正好两页词条 + 一页组合
 assert page.pages == C.PAGES, page.pages
