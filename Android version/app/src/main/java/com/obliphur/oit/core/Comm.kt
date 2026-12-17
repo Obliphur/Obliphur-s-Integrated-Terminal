@@ -38,6 +38,16 @@ class ChatMsg(val id: Int, val role: String, val text: String, var at: String, v
     var chased = false
     var pinged = false
     var shown = 0L
+
+    /** 人设消息隔天才送达时显示送达时间，同日仍显示原定时间。 */
+    fun bubbleTime(): LocalDateTime? {
+        fun localTime(ms: Long) = ms.takeIf { it > 0L }?.let {
+            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+        }
+        val sent = parseIso(at) ?: localTime(ts)
+        val delivered = if (role == "ai") localTime(shown) else null
+        return if (delivered != null && (sent == null || delivered.toLocalDate() > sent.toLocalDate())) delivered else sent
+    }
 }
 
 /** 发给对方的计时器状态. state: focus / break / idle / sleep / out. */

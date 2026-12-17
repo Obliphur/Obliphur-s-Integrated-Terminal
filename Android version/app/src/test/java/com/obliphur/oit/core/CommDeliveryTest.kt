@@ -16,6 +16,22 @@ import java.util.concurrent.TimeUnit
 
 /** 分隔符完整气泡、字数延时、插话改写和本机待发存档。 */
 class CommDeliveryTest {
+    @Test fun bubbleTimeUsesDeliveryOnlyForOvernightReplies() {
+        val sent = LocalDateTime.of(2026, 12, 31, 23, 52)
+        val morning = sent.plusDays(1).withHour(5).withMinute(7)
+        fun millis(t: LocalDateTime) = t.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val m = ChatMsg(1, "ai", "", sent.iso(), ts = millis(sent))
+        assertEquals(sent, m.bubbleTime())
+        m.shown = millis(sent.plusMinutes(5))
+        assertEquals(sent, m.bubbleTime())
+        m.shown = millis(morning)
+        assertEquals(morning, m.bubbleTime())
+        assertEquals(sent.iso(), m.at)
+        m.at = ""
+        assertEquals(morning, m.bubbleTime())
+        assertEquals(sent, ChatMsg(2, "me", "", sent.iso()).apply { shown = millis(morning) }.bubbleTime())
+    }
+
     @Test fun visualDataSurvivesReplyCleanup() {
         val block = """```oit
 {"type":"bar","title":"“周报”","labels":["甲","乙"],"values":[1,2]}

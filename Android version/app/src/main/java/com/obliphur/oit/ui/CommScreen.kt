@@ -77,7 +77,6 @@ import com.obliphur.oit.core.CommData
 import com.obliphur.oit.core.CommSel
 import com.obliphur.oit.core.CommShift
 import com.obliphur.oit.core.CommText
-import com.obliphur.oit.core.parseIso
 import com.obliphur.oit.core.tr
 
 // ════════════════ 沟通 (MECHANICS 24) ════════════════
@@ -788,9 +787,7 @@ private fun Bubble(m: ChatMsg, play: (() -> Unit)? = null) {
     val o = LocalOit.current
     val comm = OitApp.instance.core.comm
     val mine = m.role == "me"
-    val when_ = (parseIso(m.at) ?: m.ts.takeIf { it > 0L }?.let {
-        java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
-    })?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
+    val when_ = m.bubbleTime()?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top) {
         if (comm.showAvatar && !mine) Avatar("ai", comm.personaTitle(comm.personaName()).take(1).ifEmpty { "?" }, 34)

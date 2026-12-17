@@ -14,9 +14,22 @@ import comm
 from ai_assist.ai_tools import pack
 from comm.comm_delivery import ReplyParts, reply_parts
 from comm.comm_reply import clean_reply, strip_irony, to_halfwidth
+from pages.comm_page import _message_time
 
 
 def main():
+    # 跨年后才送达的人设气泡，重载时也显示送达时间，不改写原始时间。
+    sent = datetime(2026, 12, 31, 23, 52)
+    morning = datetime(2027, 1, 1, 5, 7)
+    msg = dict(role="ai", at=sent.isoformat(), ts=int(sent.timestamp() * 1000))
+    assert _message_time(msg) == "23:52"
+    assert _message_time(dict(msg, shown=msg["ts"] + 300_000)) == "23:52"
+    msg["shown"] = int(morning.timestamp() * 1000)
+    restored = comm.Comm._norm_state({"messages": [msg]})["messages"][0]
+    assert _message_time(restored) == "05:07" and restored["at"] == sent.isoformat()
+    assert _message_time(dict(msg, at="")) == "05:07"
+    assert _message_time(dict(msg, role="me")) == "23:52"
+
     visual = '```oit\n{"type":"bar","title":"“周报”","labels":["甲","乙"],"values":[1,2]}\n```'
     message = "好。\n" + visual + "\n结束"
     assert clean_reply(message + "[waiting for reply]:[3]") == (message, 3)

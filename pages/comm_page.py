@@ -28,6 +28,26 @@ from .comm_web import CommWebServer
 from .webview2_host import WebView2Host, is_webview2_available
 
 
+def _message_time(m):
+    """人设消息隔天才送达时显示送达时间，同日仍显示原定时间。"""
+    def local_time(key):
+        try:
+            ms = int(m.get(key) or 0)
+            return datetime.fromtimestamp(ms / 1000) if ms > 0 else None
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+
+    try:
+        sent = datetime.fromisoformat(m["at"])
+    except (KeyError, TypeError, ValueError):
+        sent = local_time("ts")
+    if m.get("role") == "ai":
+        shown = local_time("shown")
+        if shown and (not sent or shown.date() > sent.date()):
+            sent = shown
+    return sent.strftime("%H:%M") if sent else ""
+
+
 def _take_camera_photo():
     """后台拍一张桌面摄像头照片，返回 PNG 字节。"""
     from camera_capture import capture
@@ -470,16 +490,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             img_url = ""
             if img_path and os.path.isfile(img_path):
                 img_url = self._media_url("chat_img", name=img_name)
-            try:
-                at_s = str(m.get("at") or "")
-                if at_s:
-                    when = datetime.fromisoformat(at_s).strftime("%H:%M")
-                elif int(m.get("ts") or 0) > 0:
-                    when = datetime.fromtimestamp(int(m["ts"]) / 1000).strftime("%H:%M")
-                else:
-                    when = ""
-            except (KeyError, ValueError, TypeError, OSError):
-                when = ""
+            when = _message_time(m)
             msgs_out.append({
                 "id": m["id"],
                 "role": m.get("role", "ai"),
@@ -1244,16 +1255,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             tk.Button(bubble, text="▶", command=lambda: self._voice_manual(m), bg=fill, fg=COLORS["text_dim"],
                       activebackground=fill, activeforeground=COLORS["accent"], relief="flat", bd=0,
                       padx=3, pady=0, cursor="hand2", font=config.font("small"), takefocus=True).pack(anchor="sw", padx=1, pady=1)
-        try:
-            at_s = str(m.get("at") or "")
-            if at_s:
-                when = datetime.fromisoformat(at_s).strftime("%H:%M")
-            elif int(m.get("ts") or 0) > 0:
-                when = datetime.fromtimestamp(int(m["ts"]) / 1000).strftime("%H:%M")
-            else:
-                when = ""
-        except (KeyError, ValueError, TypeError, OSError):
-            when = ""
+        when = _message_time(m)
         tk.Label(box, text=when, bg=bg, fg=COLORS["text_dim"], font=config.font("small")).pack(
             anchor="e" if mine else "w")
         self._bind_wheel(row)
