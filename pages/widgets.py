@@ -3,6 +3,8 @@
 import sys
 import tkinter as tk
 from contextlib import contextmanager
+from time import perf_counter
+import ui_motion
 from tkinter import ttk
 
 import config
@@ -180,6 +182,7 @@ class Modal(tk.Toplevel):
 
         self.bind("<Escape>", lambda e: self.cancel())
         self.protocol("WM_DELETE_WINDOW", self.cancel)
+        ui_motion.fade_in(self)
         self._center(parent, width, height)
         self.grab_set()
 
@@ -689,23 +692,20 @@ class _RegionCover:
 
 
 class _SmoothScroll:
-    """把 Canvas + Scrollbar + inner Frame 的滚动合并成按帧双缓冲切换:
-    1) inner 仅在宽高变化时才更新 scrollregion (滚动引起的 y 位移不反复算 bbox);
-    2) 高频滚轮 / 拖拽滚动条合并到单次 idle 刷新, 避免事件积压;
-    3) 每次实际滚动用 _RegionCover 盖住旧画面, 后台画完所有子控件后再整帧切出, 消除分块渲染.
-    """
+    """滚轮按实际时间缓出；细粒度输入、滚动条和程序定位可立即打断。"""
 
     def __init__(self, canvas: tk.Canvas, scrollbar, inner: tk.Frame, win_id: int):
         self.canvas = canvas
         self.scrollbar = scrollbar
         self.inner = inner
         self.win_id = win_id
-        self._cover = _RegionCover(canvas)
+        canvas.configure(yscrollincrement=1)
+        canvas.bind("<Unmap>", lambda _e: self._cancel_pending(), add="+")
         self._inner_size = None
         self._canvas_width = None
         self._pending_yview = None
-        self._pending_wheel = 0
-        self._wheel_accum = 0
+        self._motion = None
+        self._remainder = 0.0
         self._scroll_job = None
 
         self.on_after_scroll = None
@@ -736,6 +736,10 @@ class _SmoothScroll:
     def on_yview(self, *args):
         if not args:
             return self.canvas.yview()
+        self._motion = None
+        self._remainder = 0.0
+        if args[0] == "scroll" and len(args) >= 3 and args[2] == "units":
+            args = ("scroll", str(int(args[1]) * config.scaled(32)), "units")
         if args[0] == "scroll" and len(args) >= 3 and self._pending_yview \
                 and self._pending_yview[0] == "scroll" and self._pending_yview[2] == args[2]:
             try:
@@ -748,22 +752,37 @@ class _SmoothScroll:
         self._schedule()
 
     def on_wheel(self, event):
-        try:
-            lo, hi = self.canvas.yview()
-            if lo <= 0.0 and hi >= 1.0:
-                return "break"
-        except Exception:
-            pass
         delta = getattr(event, "delta", 0)
-        if not delta:
+        lo, hi = self.canvas.yview()
+        if not delta or hi - lo >= 1:
             return "break"
-        self._wheel_accum += -delta
-        steps = int(self._wheel_accum / 120)
-        if steps == 0:
+        height = max(1, self.inner.winfo_height())
+        pos = round(lo * height)
+        end = max(0, round(height * (1 - hi + lo)))
+        distance = -delta * config.scaled(64) / 120
+        motion = self._motion
+        fraction = self._remainder
+        if abs(delta) < 120 or ui_motion.reduced():
+            self._cancel_pending()
+            offset = distance + (fraction if fraction * distance > 0 else 0)
+            pixels = round(offset)
+            self._remainder = offset - pixels
+            if pixels:
+                self.canvas.yview_moveto((pos + pixels) / height)
+                self._after_scroll()
             return "break"
-        self._wheel_accum -= steps * 120
-        self._pending_wheel += steps
-        self._schedule()
+        # 保留已排队的帧，连续滚轮不能把第一次绘制一直往后推。
+        self._pending_yview = None
+        self._remainder = 0.0
+        self._motion = None
+        base = pos
+        if motion and motion[3] == pos and (motion[1] - pos) * distance > 0:
+            base = motion[1]
+        target = min(end, max(0, base + distance))
+        if target != pos:
+            since = motion[2] if motion and motion[0] == pos else perf_counter()
+            self._motion = (pos, target, since, pos)
+            self._schedule()
         return "break"
 
     def moveto(self, fraction: float):
@@ -780,8 +799,8 @@ class _SmoothScroll:
 
     def _cancel_pending(self):
         self._pending_yview = None
-        self._pending_wheel = 0
-        self._wheel_accum = 0
+        self._motion = None
+        self._remainder = 0.0
         if self._scroll_job is not None:
             try:
                 self.canvas.after_cancel(self._scroll_job)
@@ -796,39 +815,33 @@ class _SmoothScroll:
             except Exception:
                 self._scroll_job = None
 
-    def _apply_covered(self, action):
-        covered = self._cover.capture()
-        try:
-            action()
-            if covered:
-                settle(self.canvas, passes=1)
-        finally:
-            if covered:
-                self._cover.release()
-
     def _flush(self):
         self._scroll_job = None
-        yv = self._pending_yview
-        wh = self._pending_wheel
-        self._pending_yview = None
-        self._pending_wheel = 0
-        if yv is None and not wh:
+        if self._pending_yview is not None:
+            args, self._pending_yview = self._pending_yview, None
+            self.canvas.yview(*args)
+            self._after_scroll()
             return
-        try:
-            if not self.canvas.winfo_exists():
-                return
-        except Exception:
+        if self._motion is None:
             return
-
-        if yv is not None:
-            self.canvas.yview(*yv)
-        if wh:
-            self.canvas.yview_scroll(wh, "units")
-        self._after_scroll()
+        start, target, since, last = self._motion
+        height = max(1, self.inner.winfo_height())
+        if round(self.canvas.yview()[0] * height) != last:
+            self._motion = None
+            return
+        t = min(1.0, (perf_counter() - since) / .155)
+        pos = round(target + (start - target) * (1 - t) ** 3)
+        self._motion = None
+        if t < 1 and pos != target:
+            self._motion = (start, target, since, pos)
+            self._schedule()
+        if pos != last:
+            self.canvas.yview_moveto(pos / height)
+            self._after_scroll()
 
 
 def attach_smooth_scroll(canvas: tk.Canvas, scrollbar, inner: tk.Frame, win_id: int) -> _SmoothScroll:
-    """给任意 Canvas + Scrollbar + inner Frame 装上双缓冲防分块滚动."""
+    """给 Canvas + Scrollbar + inner Frame 接入统一滚动。"""
     return _SmoothScroll(canvas, scrollbar, inner, win_id)
 
 

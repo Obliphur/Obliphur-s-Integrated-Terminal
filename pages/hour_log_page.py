@@ -506,7 +506,7 @@ class HourLogPage(tk.Frame):
         self.update_idletasks()
         total = max(1, len(self.rows))
         row = min(max(row, 0), total - 1)
-        self.canvas.yview_moveto(max(0, row - 2) / float(total))
+        self._scroller.moveto(max(0, row - 2) / float(total))
 
     def _on_return(self, h: int, i: int = 0):
         if self._commit(h, i, enter=True) is False:

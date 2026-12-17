@@ -361,6 +361,7 @@ let es = null;
 function connectSSE() {
   if (es) { try { es.close(); } catch (_) {} }
   es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+  window.oitMotion?.bind(es);
   es.addEventListener('update', () => fetchState({fromSse: true}));
   es.addEventListener('lit_job', (ev) => {
     try {

@@ -248,6 +248,7 @@ let es = null;
 function connectSSE() {
   if (es) { try { es.close(); } catch (_) {} }
   es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+  window.oitMotion?.bind(es);
   es.addEventListener('update', () => fetchState());
   es.onerror = () => {
     try { es.close(); } catch (_) {}

@@ -8,6 +8,7 @@
 
 import ctypes
 import http.server
+import ui_motion
 import json
 import os
 import platform
@@ -685,7 +686,7 @@ class LocalWebServer:
                     return
                 path = parsed.path
                 if path in ("/", "/index.html"):
-                    html = srv_ref._html_provider(srv_ref.token)
+                    html = ui_motion.web_motion(srv_ref._html_provider(srv_ref.token))
                     self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path == "/api/state":

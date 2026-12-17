@@ -87,5 +87,35 @@ new = web._build_state()
 assert new["revision"] > state["revision"] and new["tree"]["children"][0]["id"] == entry_id
 assert web._handle_action({"type": "set", "id": entry_id, "value": "42"})["ok"]
 assert second.get() == "42"
+# 动效开关只影响这台设备；滚动能反向、立即定位，并接受不足一格的输入。
+from types import SimpleNamespace
+from pages.widgets import ScrollArea
+from devsync.devsync_util import LOCAL_SETTINGS
+import ui_motion
+assert "REDUCE_MOTION" in LOCAL_SETTINGS and "REDUCE_MOTION" in page._page_keys["basic"][0]
+win = tk.Toplevel(root)
+win.geometry("240x240+5000+5000")
+area = ScrollArea(win, height=180)
+area.pack(fill="both", expand=True)
+tk.Frame(area.inner, height=1800).pack()
+root.update()
+scroll = area._scroller
+scroll.moveto(.4)
+with patch("ui_motion.reduced", return_value=False):
+    scroll.on_wheel(SimpleNamespace(delta=-120))
+    first_job = scroll._scroll_job
+    scroll.on_wheel(SimpleNamespace(delta=-120))
+    assert first_job == scroll._scroll_job and scroll._motion[1] > scroll._motion[0]
+    scroll.on_wheel(SimpleNamespace(delta=120))
+    assert scroll._motion[1] < scroll._motion[0]
+    scroll.moveto(.5)
+    assert scroll._scroll_job is None and scroll._motion is None
+    before = area.canvas.yview()[0]
+    scroll.on_wheel(SimpleNamespace(delta=15))
+    assert area.canvas.yview()[0] < before and scroll._motion is None
+    ui_motion.fade_in(win)
+    win.destroy()
+assert sm.stage("REDUCE_MOTION", 1)[0] == "instant" and ui_motion.reduced()
+assert sm.stage("REDUCE_MOTION", 0)[0] == "instant"
 root.destroy()
 print("daily settings page check OK")

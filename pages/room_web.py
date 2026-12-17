@@ -2,6 +2,7 @@
 """情景房间本地 WebView2 服务与纯本地单页前端（零外部依赖，支持离线运行）。"""
 
 import http.server
+import ui_motion
 import json
 import queue
 import secrets
@@ -80,7 +81,7 @@ class RoomWebServer:
                     return
                 path = parsed.path
                 if path in ("/", "/index.html"):
-                    html = _ROOM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token))
+                    html = ui_motion.web_motion(_ROOM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token)))
                     self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path == "/api/state":
@@ -182,7 +183,10 @@ class RoomWebServer:
 
     def notify_update(self, reason: str = "refresh"):
         """通知所有已连接的 WebView2 前端增量拉取最新状态。"""
-        payload = f"event: update\ndata: {json.dumps({'reason': reason})}\n\n".encode("utf-8")
+        self.notify("update", {"reason": reason})
+
+    def notify(self, event, data):
+        payload = f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")
         with self._sse_lock:
             clients = list(self._sse_clients)
         for q in clients:
@@ -2769,6 +2773,7 @@ document.getElementById("entry").addEventListener("keydown", (e) => {
 /* 启动 SSE + 首屏拉取 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));
+window.oitMotion?.bind(es);
 es.addEventListener("update", () => fetchState());
 </script>
 </body>

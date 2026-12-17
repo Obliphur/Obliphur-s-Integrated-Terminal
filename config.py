@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1094"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1095"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
 COMM_REWARD_CARRY_PERCENT = 85          # 完成奖励填满循环后，剩余休息的结转百分比
@@ -261,6 +261,7 @@ COMM_MESSAGE_MILESTONES = (200, 400, 500, 1000)  # 达到后永久记入当前�
 AI_VOICE_AUTO_COUNT = 10                  # 打开沟通时自动播放的未播消息上限
 AI_VOICE_CLAUDIA_ID = "claudia1999"       # Claudia 专用音色；voice_id 区分大小写
 UPDATE_CHECK = 1                              # 打开程序时检查更新
+REDUCE_MOTION = 0                           # 桌面端减少动态效果，不同步
 FULLSCREEN_DEFAULT = 0                        # 打开程序时默认全屏 (设置 → 基本设置, 仅电脑, 不同步; F11 随时切换)
 FLOATING_HOTKEY = "Ctrl+X+C"                  # 悬浮窗网页工具面板全局快捷键
 FLOATING_WIDTH = 480                          # 悬浮窗默认宽度 (px)
@@ -555,6 +556,7 @@ DEFAULT_SETTINGS = {
     "WINDOW_LIMIT": WINDOW_LIMIT,
     "WINDOW_FOCUS_ENABLED": WINDOW_FOCUS_ENABLED,
     "FONT_SCALE": 0.9,
+    "REDUCE_MOTION": REDUCE_MOTION,
     "UPDATE_CHECK": UPDATE_CHECK,
     "FULLSCREEN_DEFAULT": FULLSCREEN_DEFAULT,
     "FLOATING_HOTKEY": FLOATING_HOTKEY,

@@ -3,6 +3,7 @@
 
 from visual_widgets import HEAD
 import http.server
+import ui_motion
 import json
 import mimetypes
 import os
@@ -83,7 +84,7 @@ class CommWebServer:
                     return
                 path = parsed.path
                 if path in ("/", "/index.html"):
-                    html = _COMM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token))
+                    html = ui_motion.web_motion(_COMM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token)))
                     self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path == "/api/state":
@@ -730,10 +731,21 @@ function renderMessages(st) {
   const isAppend = samePersona && renderedIds.length > 0 && ids.length >= renderedIds.length
     && renderedIds.every((id, i) => ids[i] === id);
 
+  // 消息达到显示上限后，尾部新消息会挤掉最早的一条，长度不再增长。
+  const previousTail = samePersona && renderedIds.length ? ids.indexOf(renderedIds.at(-1)) : -1;
+  function messageRow(m, i) {
+    const row = buildMsgRow(m, st);
+    if (previousTail >= 0 && i > previousTail && atBottom && !document.hidden &&
+        document.documentElement.hasAttribute('data-oit-motion')) {
+      row.animate([{opacity:.45,translate:'0 6px'},{opacity:1,translate:'0 0'}],
+                  {duration:155,easing:'cubic-bezier(.2,.7,.25,1)'});
+    }
+    return row;
+  }
   if (isAppend && ids.length > renderedIds.length) {
     const frag = document.createDocumentFragment();
     for (let i = renderedIds.length; i < msgs.length; i++) {
-      frag.appendChild(buildMsgRow(msgs[i], st));
+      frag.appendChild(messageRow(msgs[i], i));
     }
     wrap.appendChild(frag);
     renderedIds = ids;
@@ -758,7 +770,7 @@ function renderMessages(st) {
     wrap.appendChild(moreBtn);
   }
   const frag = document.createDocumentFragment();
-  for (const m of msgs) frag.appendChild(buildMsgRow(m, st));
+  msgs.forEach((m, i) => frag.appendChild(messageRow(m, i)));
   wrap.appendChild(frag);
 
   lastPersonaKey = pKey;
@@ -954,6 +966,7 @@ document.getElementById("entry").addEventListener("paste", (e) => {
 /* SSE 实时更新与滚动定位 */
 fetchState();
 const es = new EventSource(apiUrl("/api/events"));
+window.oitMotion?.bind(es);
 es.addEventListener("update", () => fetchState());
 es.addEventListener("scroll_to", (ev) => {
   try {

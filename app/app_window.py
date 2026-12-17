@@ -744,6 +744,7 @@ class WindowMixin(SidebarMixin):
             self._prescript_back = getattr(self, "current_page", "timer")
         if key == "course" and getattr(self, "current_page", "") != "course":
             self._course_back = getattr(self, "current_page", "timer")
+        entering = key != getattr(self, "current_page", None)
         self.current_page = key
         # 进入 / 退出指令页: 记成事件并马上同步一次, 其他设备跟着进入 / 退出 (MECHANICS 22.8); 跟着别的设备做的不再发回去
         on_now = key == "prescript"
@@ -839,6 +840,10 @@ class WindowMixin(SidebarMixin):
             self.refresh_reset()
             if hasattr(self.pages["reset"], "show"):
                 self.pages["reset"].show()
+        if entering:
+            server = getattr(target, "_web_server", None)
+            if server is not None:
+                server.notify("motion", {"off": bool(config.REDUCE_MOTION), "enter": True})
         if key != "comm":
             self.comm.set_viewing(False)
         try:

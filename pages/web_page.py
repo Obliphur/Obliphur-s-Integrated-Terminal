@@ -799,6 +799,7 @@ class WebSidebar:
         self.current_get = current_get
         self.on_select = on_select
         self.on_reorder = on_reorder
+        self._nav_revision = 0
         self._destroyed = False
         self._visible = False
         self._host = None
@@ -878,6 +879,7 @@ class WebSidebar:
             self._server.notify("update")
 
     def _state(self):
+        self._nav_revision += 1
         current = self.current_get()
         look = "settings" if current == "ach" else ("comm" if current == "room" else current)
         P = contract_palette()
@@ -918,6 +920,7 @@ class WebSidebar:
             "divider_at": divider_at,
             "items": [{"key": k, "label": self.labels[k], "dim": i >= divider_at} for i, k in enumerate(order)],
             "current": look,
+            "revision": self._nav_revision,
         }
 
     def _action(self, body):
@@ -992,7 +995,11 @@ body.is-dragging,body.is-dragging *{cursor:move !important}
 .item{width:100%;border:0;border-radius:0;background:transparent;color:var(--side-text);padding:11px 14px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:inherit;line-height:1.25;transition:background-color .1s ease,color .1s ease;touch-action:none}
 .item:hover{background:var(--side-hover)}
 .item.dim{color:var(--side-dim)}
-.item.active,.item.dim.active,.item.active:hover{background:var(--side-active-bg);color:var(--side-active-fg);font-weight:600}
+.item.active,.item.dim.active,.item.active:hover{background:transparent;color:var(--side-active-fg);font-weight:600}
+.item{position:relative;z-index:1}
+.nav-mark{position:absolute;inset:0 0 auto;pointer-events:none;background:var(--side-active-bg)}
+html[data-oit-motion] .nav-mark.ready{transition:transform 155ms cubic-bezier(.2,.8,.2,1)}
+html:not([data-oit-motion]) .item{transition:none}
 .divider-wrap{width:100%;height:12px;display:flex;align-items:center;padding:0 10px;cursor:ns-resize;touch-action:none}
 .divider{width:100%;height:2px;background:var(--side-divider);pointer-events:none}
 .nav-entry.dragging{opacity:.6;outline:1px solid var(--side-accent)}
@@ -1002,7 +1009,38 @@ const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);
 let drag=null,pendingState=null;
 function css(c,sz){for(const[k,v]of Object.entries(c||{})){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}if(sz)document.documentElement.style.setProperty('--nav-size',sz+'px')}
 async function postAction(payload){try{const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const j=await r.json();if(j&&j.state){pendingState=null;render(j.state)}else if(pendingState){const s=pendingState;pendingState=null;render(s)}}catch(e){if(pendingState){const s=pendingState;pendingState=null;render(s)}}}
-function selectPage(key){return postAction({type:'select',key})}
+let selecting=false,queuedKey=null,navRevision=0,layoutSig='';
+function highlight(key){
+  const mark=$('navMark');
+  if(!mark)return;
+  let active=null;
+  for(const b of $('nav').querySelectorAll('button.item')){
+    const selected=b.dataset.key===key;
+    b.classList.toggle('active',selected);
+    if(selected){active=b;b.setAttribute('aria-current','page')}else b.removeAttribute('aria-current');
+  }
+  mark.hidden=!active;
+  if(active){
+    mark.style.height=active.offsetHeight+'px';
+    mark.style.transform='translateY('+active.offsetTop+'px)';
+    if(!mark.classList.contains('ready'))requestAnimationFrame(()=>mark.classList.add('ready'));
+  }
+}
+async function selectPage(key){
+  queuedKey=key;
+  highlight(key);
+  if(selecting)return;
+  selecting=true;
+  try{
+    while(queuedKey!==null){
+      const target=queuedKey;queuedKey=null;
+      await postAction({type:'select',key:target});
+    }
+  }finally{
+    selecting=false;
+    if(pendingState){const s=pendingState;pendingState=null;render(s)}else load();
+  }
+}
 function reorderItem(key,before){return postAction({type:'reorder',key,before})}
 function cleanupDrag(){if(!drag)return;drag.el.classList.remove('dragging');document.body.classList.remove('is-dragging');const ind=$('dropIndicator');if(ind)ind.style.display='none';try{if(drag.el.hasPointerCapture&&drag.el.hasPointerCapture(drag.pointerId))drag.el.releasePointerCapture(drag.pointerId)}catch(e){}drag=null}
 function attachDrag(el,key){
@@ -1065,11 +1103,23 @@ function makeDivider(){
 }
 function render(s){
   if(!s)return;
-  if(drag){pendingState=s;return}
+  if(s.revision<navRevision)return;
+  navRevision=s.revision;
+  if(drag||selecting){pendingState=s;return}
   css(s.colors,s.font_size);
   const n=$('nav');
-  n.replaceChildren();
   const items=s.items||[];
+  const sig=JSON.stringify([items.map(x=>x.key),s.divider_at]);
+  if(sig===layoutSig){
+    n.querySelectorAll('button.item').forEach((b,i)=>{
+      if(b.textContent!==items[i].label)b.textContent=items[i].label;
+      b.classList.toggle('dim',!!items[i].dim);
+    });
+    highlight(s.current);return;
+  }
+  layoutSig=sig;
+  const mark=document.createElement('div');mark.id='navMark';mark.className='nav-mark';
+  n.replaceChildren(mark);
   const divAt=Math.max(0,Math.min(Number.isFinite(s.divider_at)?s.divider_at:items.length,items.length));
   for(let i=0;i<=items.length;i++){
     if(i===divAt)n.appendChild(makeDivider());
@@ -1088,9 +1138,10 @@ function render(s){
   ind.id='dropIndicator';
   ind.className='drop-indicator';
   n.appendChild(ind);
+  highlight(s.current);
 }
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}
-const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));es.onmessage=load;load();
+const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));window.oitMotion?.bind(es);es.addEventListener('update',load);load();
 </script></body></html>'''
 
 
@@ -1298,7 +1349,7 @@ function render(s){
   if(s.profile)console.debug('[UI] web.patch',performance.now()-start,'ms');
 }
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}
-const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));es.onmessage=load;load();
+const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));window.oitMotion?.bind(es);es.addEventListener('update',load);load();
 </script></body></html>'''
 
 
@@ -1308,5 +1359,5 @@ _CONTRACT_HTML = r'''<!doctype html>
 :root{--bg:#1f2023;--text:#f2f2f2;--dim:#9a9ca1;--line:#c8202f;--board:#d6d7da;--band:#2c2d31;--band-text:#ececec;--band-dim:#9a9ca1;--tile:#45474d;--tile-text:#f4f4f4;--tile-rim:#6b6d73;--tile-on:#1d6fc4;--tile-on-text:#fff;--tile-on-rim:#9cc8ff;--tile-off:#bdbec1;--tile-off-text:#8e9095;--tile-off-rim:#a9aaad;--tile-rand:#f2b33d;--tile-rand-text:#141416;--tile-rand-rim:#ffd27a;--tile-ban:#7c3aed;--tile-ban-text:#fff;--tile-ban-rim:#c4a1ff;--sel:#141416;--sel-text:#f2f2f2;--sel-dim:#77797e;--bar:#26272b;--start:#9e1b28;--start-hover:#bf2433;--start-text:#fff;--start-off:#4a4b51;--start-off-text:#8e9095;--clear:#3a3b40;--clear-hover:#4a4b51;--clear-text:#ececec;--danger:#ff4d5a;--idle:#f2b33d;--live:#18181b;--live-rim:#c8202f;--hint:#2c2d31;--nav:#ececec;--nav-off:#55575c}
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:14.5px "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}button{font:inherit;border:1px solid var(--clear);background:var(--clear);color:var(--clear-text);padding:7px 14px;border-radius:3px;cursor:pointer}button:hover{background:var(--clear-hover)}button:disabled{opacity:.45;cursor:not-allowed}.app{height:100%;display:flex;flex-direction:column;padding:16px 22px 12px;gap:8px}.head{display:flex;align-items:center;gap:10px;min-height:31px}.tag{background:var(--line);color:#fff;padding:4px 8px;font-weight:700;font-size:12px}.title{font-size:22px;font-weight:700}.brand{color:var(--dim);font-weight:700;font-size:12px;letter-spacing:1px}.head-state{margin-left:auto;color:var(--danger);font-weight:700}.rules{margin-left:auto;border:1px solid var(--line);background:var(--live);padding:8px 12px;white-space:pre-wrap;color:var(--dim);font-size:12px;max-width:440px}.rule-title{color:var(--danger);font-weight:700}.line{height:2px;background:var(--line)}.live{border:2px solid var(--live-rim);background:var(--live);padding:8px 14px;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center}.left{font-size:24px;font-weight:700}.viol{margin-left:auto;color:var(--danger);font-size:17px;font-weight:700}.live-sub{width:100%;color:var(--dim);white-space:pre-wrap}.idle{color:var(--idle);font-weight:700}.board-wrap{flex:1;min-height:220px;overflow:hidden;background:var(--board);color:var(--band-text);display:flex;flex-direction:column}.board{display:flex;flex:1;min-height:0;overflow:hidden}.band{width:112px;flex:0 0 112px;background:var(--band);display:flex;flex-direction:column;padding:10px 8px}.band-title{writing-mode:vertical-rl;transform:rotate(180deg);color:var(--band-dim);font-weight:700;letter-spacing:1px;margin:auto}.band-sub{writing-mode:vertical-rl;transform:rotate(180deg);color:var(--band-text);font-weight:700;margin:auto}.nav{display:flex;justify-content:space-between;align-items:center;color:var(--nav);padding-top:8px}.nav button{background:transparent;border:0;color:var(--nav);font-size:20px;padding:0 4px}.tiles{flex:1;min-width:0;overflow:auto;display:grid;gap:6px;padding:14px 16px;align-content:start;justify-content:start}.tile{position:relative;display:flex;align-items:center;justify-content:center;text-align:center;white-space:pre-wrap;cursor:pointer;clip-path:polygon(22% 2%,78% 2%,98% 50%,78% 98%,22% 98%,2% 50%);border:0;background:var(--t-rim,var(--tile-rim));padding:2px;height:62px;font-size:12.5px;font-weight:700;line-height:1.2}.tile-in{width:100%;height:100%;clip-path:inherit;background:var(--t-bg,var(--tile));color:var(--t-fg,var(--tile-text));display:flex;align-items:center;justify-content:center;padding:4px 6px}.tile:hover{filter:brightness(1.12)}.combo-grid{flex:1;min-width:0;overflow:auto;display:grid;grid-template-columns:repeat(2,minmax(180px,1fr));gap:9px;padding:12px}.combo{background:var(--sel);border:1px solid var(--tile-rim);padding:12px;min-height:105px}.combo.done{border-color:var(--accent,#a5f3ff)}.combo-name{font-weight:700;font-size:16px}.combo-need{color:var(--sel-dim);margin-top:8px;font-size:13.5px}.combo-desc{color:var(--sel-text);margin-top:7px;white-space:pre-wrap;font-size:13.5px}.selected{width:100%;background:var(--sel);color:var(--sel-text);padding:10px 14px;max-height:175px;overflow-y:auto;overflow-x:hidden;flex-shrink:0}.selected-title{color:var(--sel-dim);font-weight:700;margin-bottom:6px;font-size:13px}.selected-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}.selected-row{padding:4px 6px;white-space:pre-wrap;cursor:pointer;font-size:13.5px;line-height:1.4}.selected-row.void{color:var(--sel-dim)}.selected-row.rand{color:var(--tile-rand)}.bottom{background:var(--bar);display:flex;align-items:center;gap:18px;padding:9px 14px}.level-label{color:var(--dim);font-size:12px}.level{font-size:22px;font-weight:700}.info{white-space:pre-wrap;color:var(--text);font-size:13.5px}.bottom-actions{margin-left:auto;display:flex;align-items:flex-end;gap:6px;flex-direction:column}.block{color:var(--dim);font-size:12px;white-space:pre-wrap;text-align:right}.start{background:var(--start);color:var(--start-text);font-size:16px;font-weight:700;padding:9px 22px;border:0}.start:hover{background:var(--start-hover)}.start.off{background:var(--start-off);color:var(--start-off-text);cursor:default}.last{color:var(--dim);font-size:12px;padding:2px 4px}.hidden{display:none}@media(max-width:760px){.rules{display:none}.band{width:78px;flex-basis:78px}.selected-grid{grid-template-columns:1fr}.bottom{gap:8px;padding:7px}.info{display:none}}
 </style></head><body><div class="app"><div class="head"><div id="tag" class="tag"></div><div class="title" id="title"></div><div class="brand" id="brand"></div><div class="head-state" id="state"></div><div class="rules"><span class="rule-title">合约期间</span><br><span id="rules"></span></div></div><div class="line"></div><div id="live" class="live hidden"><div id="left" class="left"></div><div id="viol" class="viol"></div><div id="liveSub" class="live-sub"></div><div id="idle" class="idle"></div><div id="recRow" class="live-sub hidden" style="display:flex;align-items:center;gap:10px;color:var(--danger);font-weight:700"><span id="recText"></span><button id="stopRec" class="hidden" style="margin-left:auto"></button></div></div><div class="board-wrap"><div class="board"><div class="band"><div id="bandTitle" class="band-title">CONTRACT LIST</div><div id="bandSub" class="band-sub">可选词条</div><div class="nav"><button id="prev">◀</button><span id="page"></span><button id="next">▶</button></div></div><div id="tiles" class="tiles"></div><div id="combos" class="combo-grid hidden"></div></div><div id="selected" class="selected"></div></div><div id="last" class="last"></div><div class="bottom"><button id="clear">🗑 清空</button><div><div class="level-label">危机等级</div><div id="level" class="level">0</div></div><div id="info" class="info"></div><div class="bottom-actions"><div id="block" class="block"></div><div id="invBox" class="hidden" style="display:flex;gap:8px"><button id="reject"></button><button id="accept" class="start"></button></div><button id="start" class="start"></button></div></div></div><script>
-const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);let curActive=false;function css(c){for(const[k,v]of Object.entries(c||{})){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}}async function act(type,extra={}){try{const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type,...extra})});const j=await r.json();if(j.state)render(j.state)}catch(e){}}function render(s){if(!s)return;curActive=!!s.active;css(s.colors);$('tag').textContent=s.tag||'';$('title').textContent=s.title||'';$('brand').textContent=s.brand||'';$('state').textContent=s.state||'';$('rules').textContent=(s.rules||[]).join('\n');$('page').textContent=s.page+' / '+s.page_count;$('prev').disabled=s.page<=1;$('next').disabled=s.page>=s.page_count;$('live').classList.toggle('hidden',!s.active);$('left').textContent=s.left||'';$('viol').textContent=s.viol||'';$('liveSub').textContent=s.live||'';$('idle').textContent=s.idle||'';const hasRec=!!(s.rec_text||s.stop_rec);$('recRow').classList.toggle('hidden',!hasRec);$('recRow').style.display=hasRec?'flex':'none';$('recText').textContent=s.rec_text||'';$('stopRec').textContent=s.stop_rec_label||'■ 终止录像';$('stopRec').classList.toggle('hidden',!s.stop_rec);$('bandTitle').textContent=s.combo_page?'CONTRACT EFFECT':'CONTRACT LIST';$('bandSub').textContent=s.combo_page?'词条组合':'可选词条';$('tiles').classList.toggle('hidden',s.combo_page);$('combos').classList.toggle('hidden',!s.combo_page);$('clear').classList.toggle('hidden',s.active||s.invite);$('level').textContent=s.level||'0';$('info').textContent=s.info||'';$('block').textContent=s.block||'';$('last').textContent=s.last||'';const inv=!!s.invite&&!s.active;$('invBox').classList.toggle('hidden',!inv);$('invBox').style.display=inv?'flex':'none';$('accept').textContent=s.accept_label||'接受';$('reject').textContent=s.reject_label||'拒绝';const b=$('start');b.classList.toggle('hidden',inv);b.textContent=s.button||'';b.classList.toggle('off',!!s.button_disabled);b.disabled=!!s.button_disabled&&!s.active;const tg=$('tiles');tg.replaceChildren();tg.style.gridTemplateColumns='repeat('+(s.cols||1)+',minmax(64px,82px))';(s.tiles||[]).forEach(t=>{const b=document.createElement('button');b.className='tile';b.style.setProperty('--t-bg',t.fill);b.style.setProperty('--t-fg',t.fg);b.style.setProperty('--t-rim',t.rim);b.style.gridColumn=(t.col+1);b.style.gridRow=(t.row+1);b.title=t.desc;const inner=document.createElement('span');inner.className='tile-in';inner.textContent=t.mark+'\n'+t.name;b.appendChild(inner);b.onclick=()=>act('tile',{id:t.id});tg.appendChild(b)});$('combos').replaceChildren();(s.combos||[]).forEach(c=>{const x=document.createElement('div');x.className='combo '+(c.state==='done'?'done':'');x.style.borderColor=c.color;const badge=c.state==='done'?' <small>已达成</small>':(c.state==='locked'?' <small>未解锁</small>':'');x.innerHTML='<div class="combo-name" style="color:'+c.color+'">'+c.name+badge+'</div><div class="combo-need">需要 '+c.need+'</div><div class="combo-desc">'+c.desc+'</div>';$('combos').appendChild(x)});const sel=$('selected');sel.innerHTML='<div class="selected-title">CONTRACT SELECTED · 已选中词条</div>';const sg=document.createElement('div');sg.className='selected-grid';(s.selected||[]).forEach(x=>{const r=document.createElement('div');r.className='selected-row'+(x.void?' void':'')+(x.rand?' rand':'');r.textContent=x.mark+'  '+x.text;r.onclick=()=>x.tid&&act('selected',{tid:x.tid,rand:x.rand});sg.appendChild(r)});sel.appendChild(sg)}async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}$('prev').onclick=()=>act('flip',{step:-1});$('next').onclick=()=>act('flip',{step:1});$('clear').onclick=()=>act('clear');$('start').onclick=()=>act(curActive?'end':'start');$('accept').onclick=()=>act('respond',{accept:true});$('reject').onclick=()=>act('respond',{accept:false});$('stopRec').onclick=()=>act('stop_rec');const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));es.onmessage=load;load();
+const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);let curActive=false;function css(c){for(const[k,v]of Object.entries(c||{})){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}}async function act(type,extra={}){try{const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type,...extra})});const j=await r.json();if(j.state)render(j.state)}catch(e){}}function render(s){if(!s)return;curActive=!!s.active;css(s.colors);$('tag').textContent=s.tag||'';$('title').textContent=s.title||'';$('brand').textContent=s.brand||'';$('state').textContent=s.state||'';$('rules').textContent=(s.rules||[]).join('\n');$('page').textContent=s.page+' / '+s.page_count;$('prev').disabled=s.page<=1;$('next').disabled=s.page>=s.page_count;$('live').classList.toggle('hidden',!s.active);$('left').textContent=s.left||'';$('viol').textContent=s.viol||'';$('liveSub').textContent=s.live||'';$('idle').textContent=s.idle||'';const hasRec=!!(s.rec_text||s.stop_rec);$('recRow').classList.toggle('hidden',!hasRec);$('recRow').style.display=hasRec?'flex':'none';$('recText').textContent=s.rec_text||'';$('stopRec').textContent=s.stop_rec_label||'■ 终止录像';$('stopRec').classList.toggle('hidden',!s.stop_rec);$('bandTitle').textContent=s.combo_page?'CONTRACT EFFECT':'CONTRACT LIST';$('bandSub').textContent=s.combo_page?'词条组合':'可选词条';$('tiles').classList.toggle('hidden',s.combo_page);$('combos').classList.toggle('hidden',!s.combo_page);$('clear').classList.toggle('hidden',s.active||s.invite);$('level').textContent=s.level||'0';$('info').textContent=s.info||'';$('block').textContent=s.block||'';$('last').textContent=s.last||'';const inv=!!s.invite&&!s.active;$('invBox').classList.toggle('hidden',!inv);$('invBox').style.display=inv?'flex':'none';$('accept').textContent=s.accept_label||'接受';$('reject').textContent=s.reject_label||'拒绝';const b=$('start');b.classList.toggle('hidden',inv);b.textContent=s.button||'';b.classList.toggle('off',!!s.button_disabled);b.disabled=!!s.button_disabled&&!s.active;const tg=$('tiles');tg.replaceChildren();tg.style.gridTemplateColumns='repeat('+(s.cols||1)+',minmax(64px,82px))';(s.tiles||[]).forEach(t=>{const b=document.createElement('button');b.className='tile';b.style.setProperty('--t-bg',t.fill);b.style.setProperty('--t-fg',t.fg);b.style.setProperty('--t-rim',t.rim);b.style.gridColumn=(t.col+1);b.style.gridRow=(t.row+1);b.title=t.desc;const inner=document.createElement('span');inner.className='tile-in';inner.textContent=t.mark+'\n'+t.name;b.appendChild(inner);b.onclick=()=>act('tile',{id:t.id});tg.appendChild(b)});$('combos').replaceChildren();(s.combos||[]).forEach(c=>{const x=document.createElement('div');x.className='combo '+(c.state==='done'?'done':'');x.style.borderColor=c.color;const badge=c.state==='done'?' <small>已达成</small>':(c.state==='locked'?' <small>未解锁</small>':'');x.innerHTML='<div class="combo-name" style="color:'+c.color+'">'+c.name+badge+'</div><div class="combo-need">需要 '+c.need+'</div><div class="combo-desc">'+c.desc+'</div>';$('combos').appendChild(x)});const sel=$('selected');sel.innerHTML='<div class="selected-title">CONTRACT SELECTED · 已选中词条</div>';const sg=document.createElement('div');sg.className='selected-grid';(s.selected||[]).forEach(x=>{const r=document.createElement('div');r.className='selected-row'+(x.void?' void':'')+(x.rand?' rand':'');r.textContent=x.mark+'  '+x.text;r.onclick=()=>x.tid&&act('selected',{tid:x.tid,rand:x.rand});sg.appendChild(r)});sel.appendChild(sg)}async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}$('prev').onclick=()=>act('flip',{step:-1});$('next').onclick=()=>act('flip',{step:1});$('clear').onclick=()=>act('clear');$('start').onclick=()=>act(curActive?'end':'start');$('accept').onclick=()=>act('respond',{accept:true});$('reject').onclick=()=>act('respond',{accept:false});$('stopRec').onclick=()=>act('stop_rec');const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));window.oitMotion?.bind(es);es.addEventListener('update',load);load();
 </script></body></html>'''

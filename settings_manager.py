@@ -268,6 +268,13 @@ SETTINGS_SCHEMA = [
         "desc": "即时生效.整体缩放界面字号,适配不同分辨率.",
     },
     {
+        "key": "REDUCE_MOTION", "label": "减少动态效果",
+        "kind": "choice", "apply": APPLY_INSTANT,
+        "choices": [("0", "跟随系统"), ("1", "开启")],
+        "fmt": lambda v: "开启" if int(v) else "跟随系统",
+        "desc": "仅此电脑，立即生效。",
+    },
+    {
         "key": "THEME", "label": "界面主题",
         "kind": "choice", "apply": APPLY_INSTANT,
         "choices": [

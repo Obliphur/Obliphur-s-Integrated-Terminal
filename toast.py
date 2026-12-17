@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import config
+import ui_motion
 from i18n import tr
 
 
@@ -65,10 +66,7 @@ class Toast(tk.Toplevel):
 
         self.overrideredirect(True)
         self.attributes("-topmost", True)
-        try:
-            self.attributes("-alpha", 0.97)
-        except Exception:
-            pass
+        ui_motion.fade_in(self, .97)
 
         outer = tk.Frame(self, bg=accent, bd=0, highlightthickness=0)
         outer.pack(fill="both", expand=True)
@@ -218,6 +216,7 @@ class Confirm(tk.Toplevel):
             btns, text=cancel_text or tr("取消"), command=self._cancel
         ).pack(side="right", padx=(0, config.scaled(8)))
 
+        ui_motion.fade_in(self)
         self._center(master)
         try:
             self.grab_set()
@@ -320,6 +319,7 @@ class Notice(tk.Toplevel):
             ttk.Button(btns, text=text, style="Accent.TButton" if accent else "TButton",
                        command=lambda c=cb: self._press(c)).pack(
                 side="right", padx=(config.scaled(8), 0))
+        ui_motion.fade_in(self)
         self._place(master)
 
     def _place(self, master):
@@ -412,6 +412,7 @@ class NamePrompt(tk.Toplevel):
                               state="disabled")
         self.btn.pack(side="right")
         self.var.trace_add("write", lambda *_: self._changed())
+        ui_motion.fade_in(self)
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()

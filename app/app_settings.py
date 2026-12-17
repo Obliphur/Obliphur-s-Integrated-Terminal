@@ -162,6 +162,13 @@ class SettingsMixin:
 
     def on_settings_changed(self, status: str = "", key: str = None):
         self.update_settings_badge()
+        if key in ("REDUCE_MOTION", None):
+            # 已经打开的页面直接切换，不用为动效重建窗口或清空草稿。
+            servers = [getattr(pg, "_web_server", None) for pg in self.pages.values()]
+            servers.append(getattr(getattr(self, "web_sidebar", None), "_server", None))
+            for server in servers:
+                if server is not None:
+                    server.notify("motion", {"off": bool(config.REDUCE_MOTION)})
         if "rules" in self.pages and key in ("FILTER_MODE", "NET_MODE", None):
             self.pages["rules"].refresh(force=True)
         if key in ("NET_MODE", None) and self.net.sync_mode():
