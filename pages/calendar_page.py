@@ -45,7 +45,10 @@ class CalendarPage(tk.Frame):
             self.refresh()
         return self._model
 
-    def web_action(self, action):
+    def web_action(self, body):
+        if body.get("type") != "invoke":
+            return False
+        action = body.get("id")
         if action in KINDS:
             self.kind = action
         elif action in ("prev", "current"):

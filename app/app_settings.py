@@ -147,13 +147,10 @@ class SettingsMixin:
         self.root.destroy()
 
     def update_log_badge(self):
-        b = self.nav_btns.get("log")
-        if not b:
+        if not getattr(self, "nav_labels", {}).get("log"):
             return
-        if not self.dm.hour_enabled:
-            cfg(b, text=self.nav_labels["log"] + "  (off)")
-        else:
-            cfg(b, text=self.nav_labels["log"] + (" ●" if self.dm.awaiting_slot() else ""))
+        suffix = "  (off)" if not self.dm.hour_enabled else (" ●" if self.dm.awaiting_slot() else "")
+        self._sidebar_label("log", suffix)
 
     def on_hour_log_toggle(self, enabled: bool):
         self.update_log_badge()
@@ -195,11 +192,10 @@ class SettingsMixin:
                 self._sync_hour_log_setting()
 
     def update_settings_badge(self):
-        b = self.nav_btns.get("settings")
-        if not b:
+        if not getattr(self, "nav_labels", {}).get("settings"):
             return
         mark = ""
         staged = self.settings.staged_count()
         if staged:
             mark += f"  ⏳{staged}"
-        cfg(b, text=self.nav_labels["settings"] + mark)
+        self._sidebar_label("settings", mark)

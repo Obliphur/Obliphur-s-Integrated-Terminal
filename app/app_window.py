@@ -356,7 +356,7 @@ class WindowMixin(SidebarMixin):
         side.configure(width=config.scaled(180))
         side.pack_propagate(False)
         self.sidebar = side
-        tk.Frame(side, bg=card, height=14).pack()
+
 
         self.nav_btns = {}
 
@@ -377,25 +377,15 @@ class WindowMixin(SidebarMixin):
             "comm": tr("💬  沟通"),
             "reset": tr("🔄  重置")
         })
-        for key, label in self.nav_labels.items():
-            b = tk.Button(
-                side, text=label, anchor="w", width=15,
-                font=config.font("nav"), relief="flat", bd=0,
-                padx=14, pady=12, cursor="hand2",
-                takefocus=True
-            )
-            b.pack(fill="x", pady=(0, 2))
-            self.nav_btns[key] = b
-        self._build_sidebar_order()
         self.web_sidebar = WebSidebar(
             self.sidebar, self.nav_labels,
             order_get=lambda: self.sidebar_order,
             current_get=lambda: getattr(self, "current_page", "timer"),
             on_select=self.show_page,
-            on_reorder=self.reorder_sidebar,
+            on_reorder=self.reorder_sidebar, on_fallback=self._native_nav,
         )
+        self._build_sidebar_order()
         if self.web_sidebar.enabled:
-            self._pack_nav()
             self.web_sidebar.start()
 
         self.content = tk.Frame(self.shell, bg=bg)
@@ -403,6 +393,9 @@ class WindowMixin(SidebarMixin):
         self.content.grid_rowconfigure(0, weight=1)
         self.content.grid_columnconfigure(0, weight=1)
 
+        from pages import achievements_model, stats_model, net_model, reset_model, prescript_model
+        from pages.settings_page import web_model as settings_model
+        from pages.contract_model import ContractModel
         self.pages = _LazyPages()
         self.pages.add_factory("course", lambda: CoursePage(
             self.content, self.dm.data_dir, comm=self.comm, show_page=self.show_page,
@@ -412,8 +405,10 @@ class WindowMixin(SidebarMixin):
             toggle_sidebar=self._toggle_course_sidebar))
         if self._prescript_enabled():
             # 指令页整页盖在窗口上 (遮住侧边栏), 不放进 content 的 grid.
-            self.pages.add_factory("prescript", lambda: PrescriptPage(
-                self.shell, self.prescripts, on_exit=self._exit_prescript))
+            self.pages.add_factory("prescript", lambda: WebPageAdapter(
+                self.shell, lambda p: PrescriptPage(p, self.prescripts, on_exit=self._exit_prescript),
+                model=lambda p: prescript_model.PrescriptModel(p, self.prescripts, on_exit=self._exit_prescript),
+                renderer=prescript_model))
         yield
 
         # 只有当前页挂在界面上 (grid), 其余页 grid_remove:
@@ -428,8 +423,8 @@ class WindowMixin(SidebarMixin):
         self.pages.add_factory("cal", make_cal)
         yield
         def make_stats():
-            def build(parent):
-                page = StatsPage(parent, self.dm, self.net, focus_live=self._focus_live)
+            def build(parent, cls=StatsPage):
+                page = cls(parent, self.dm, self.net, focus_live=self._focus_live)
                 page.fog = self._fog_seed
                 page.journal_get = self.prescripts.journal_view
                 page.journal_set = self.prescripts.note_journal
@@ -438,7 +433,8 @@ class WindowMixin(SidebarMixin):
                 page.contract_log = lambda: self.contract.history
                 page.violation_log = lambda: self.dm.recent_violations()
                 return page
-            return WebPageAdapter(self.content, build, tr("📊  统计"))
+            return WebPageAdapter(self.content, build, tr("📊  统计"),
+                                  model=lambda p: build(p, stats_model.StatsModel), renderer=stats_model)
         self.pages.add_factory("stats", make_stats)
         yield
         self.pages.add_factory("log", lambda: HourLogPage(
@@ -453,8 +449,8 @@ class WindowMixin(SidebarMixin):
             rest=lambda a, b, text: self.contract.rest_cell(a, b, text, self.dm.auto_text_for_key),
             sealed=lambda a, b: self.contract.hour_sealed(a, b)))
         yield
-        def build_contract(parent):
-            return ContractPage(parent, self.contract, on_start=self.start_contract,
+        def build_contract(parent, cls=ContractPage):
+            return cls(parent, self.contract, on_start=self.start_contract,
                                 on_abandon=self.abandon_contract,
                                 blocked=self.contract_block,
                                 net_used=lambda: self.net.used_all,
@@ -466,10 +462,11 @@ class WindowMixin(SidebarMixin):
                                 on_pick=self._warn_pick_term, on_joint_pick=self._joint_pick_done,
                                 invite_fn=self._joint_invite_info, on_invite=self._joint_invite_respond,
                                 locked_fn=lambda: self.comm.joint_state() == "yes")
-        self.pages.add_factory("contract", lambda: ContractWebPageAdapter(self.content, build_contract, tr("⚔  合约")))
+        self.pages.add_factory("contract", lambda: ContractWebPageAdapter(
+            self.content, build_contract, tr("⚔  合约"), model=lambda p: build_contract(p, ContractModel)))
 
-        def build_settings(parent):
-            return SettingsPage(
+        def build_settings(parent, cls=SettingsPage):
+            return cls(
                 parent, self.settings,
                 on_changed=self.on_settings_changed, on_sound=self.play_chime,
                 on_dev_mode=self.on_dev_toggled,
@@ -492,12 +489,16 @@ class WindowMixin(SidebarMixin):
                 on_open_floating_picker=lambda: getattr(self, "floating_tools", None) and self.floating_tools.open_picker(),
                 on_calibrate_floating_size=lambda cb=None: getattr(self, "floating_tools", None) and self.floating_tools.open_size_calibrator(cb),
             )
-        self.pages.add_factory("settings", lambda: WebPageAdapter(self.content, build_settings, tr("⚙  设置")))
+        self.pages.add_factory("settings", lambda: WebPageAdapter(
+            self.content, build_settings, tr("⚙  设置"),
+            model=lambda p: build_settings(p, settings_model.SettingsModel), renderer=settings_model))
         yield
         # 成就 (MECHANICS 17): 单独一页, 左侧导航里没有它 (由 设置 → 基本设置 的"🏆 成就"按钮打开)
         self.pages.add_factory("ach", lambda: WebPageAdapter(
             self.content, lambda parent: AchievementsPage(
-                parent, self.ach, on_back=lambda: self.show_page("settings")), tr("🏆  成就")))
+                parent, self.ach, on_back=lambda: self.show_page("settings")), tr("🏆  成就"),
+            model=lambda p: achievements_model.AchievementsModel(p, self.ach, on_back=lambda: self.show_page("settings")),
+            renderer=achievements_model))
         yield
         def make_comm():
             page = CommPage(
@@ -523,7 +524,8 @@ class WindowMixin(SidebarMixin):
                 page = tk.Frame(parent, bg=bg)
                 self._build_net_page(page)
                 return page
-            return WebPageAdapter(self.content, build, tr("🌐  联网申请"))
+            return WebPageAdapter(self.content, build, tr("🌐  联网申请"),
+                                  model=lambda p: net_model.NetModel(p, self), renderer=net_model)
         self.pages.add_factory("net", make_net)
         yield
         def make_timer():
@@ -536,7 +538,8 @@ class WindowMixin(SidebarMixin):
                 page = tk.Frame(parent, bg=bg)
                 self._build_reset_page(page)
                 return page
-            return WebPageAdapter(self.content, build, tr("🔄  重置"))
+            return WebPageAdapter(self.content, build, tr("🔄  重置"),
+                                  model=lambda p: reset_model.ResetModel(p, self), renderer=reset_model)
         self.pages.add_factory("reset", make_reset)
         # share data: 页面下方的聊天悬浮窗 (第 1 行), 和盖在原页面上的"AI 的数据" (第 0 行, 在所有页面上面)
         self.share_dock = ShareDock(self.content, self.comm, on_view=lambda: self._share_sync_ui(True))

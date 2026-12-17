@@ -901,7 +901,6 @@ class StatsPage(tk.Frame):
         if sig == self._focus_sig:
             return False
         self._focus_sig = sig
-        cv._chart_svg = None
         cv.delete("all")
         self._focus_geom = None
         if not self._focus_days or w < 50:

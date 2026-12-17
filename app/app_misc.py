@@ -186,8 +186,11 @@ class MiscMixin:
             self._log_window(f"ERROR    unbind {type(e).__name__}: {e}")
 
     def _on_confirm_change(self, *_):
-        ok = self.var_confirm.get().strip() == "RESET"
-        self.btn_reset.state(["!disabled" if ok else "disabled"])
+        # 变量在应用初始化时已绑定；页面懒加载或使用网页时没有原生按钮。
+        button = getattr(self, "btn_reset", None)
+        if button is not None and button.winfo_exists():
+            ok = self.var_confirm.get().strip() == "RESET"
+            button.state(["!disabled" if ok else "disabled"])
 
     def refresh_reset(self):
         self.var_confirm.set("")

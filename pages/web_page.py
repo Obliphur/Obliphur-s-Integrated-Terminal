@@ -1,23 +1,16 @@
 # -*- coding: utf-8 -*-
-"""通用页面 WebView2 外壳。
-
-现有页面的业务逻辑仍由 Tk 页面对象持有；这里把它的控件树投影到本地
-HTML，并把网页操作安全地调度回 Tk 主线程。这样页面可以统一使用计时器 /
-沟通页的 WebView2 体验，同时在没有 WebView2 时保留原来的界面。
-"""
+"""页面宿主：WebView2 直接使用业务模型；仅在缺少运行时或初始化失败时创建 Tk 页面。"""
 
 from __future__ import annotations
 
 import json
 import tkinter as tk
-from tkinter import font as tkfont
 from typing import Callable
 
 import config
-import contract as C
 from config import COLORS
 from i18n import tr
-from .contract_page import marks, palette as contract_palette, term_desc, term_short
+from .contract_page import palette as contract_palette
 from .ui_perf import measure
 from .webview2_host import call_on_ui, LocalWebServer, WebView2Host, is_webview2_available
 
@@ -36,86 +29,54 @@ def _blend_hex(fg: str, bg: str, ratio: float = 0.45) -> str:
     return fg
 
 
-def _text(widget) -> str:
-    for key in ("text", "label"):
-        try:
-            value = widget.cget(key)
-            if value is not None:
-                return str(value)
-        except Exception:
-            pass
-    return ""
-
-
-_FONT_CACHE: dict[object, tuple[int, bool]] = {}
-
-
-def _font_info(widget) -> tuple[int, bool]:
-    try:
-        f = widget.cget("font")
-        if not f:
-            return (0, False)
-        key = str(f)
-        cached = _FONT_CACHE.get(key)
-        if cached is not None:
-            return cached
-        actual = tkfont.Font(font=f).actual()
-        res = (abs(int(actual.get("size", 0))), str(actual.get("weight", "")).lower() == "bold")
-        _FONT_CACHE[key] = res
-        return res
-    except Exception:
-        return (0, False)
-
-
-def _cget_str(widget, key: str) -> str:
-    try:
-        v = widget.cget(key)
-        return str(v) if v is not None else ""
-    except Exception:
-        return ""
-
-
 class WebPageAdapter(tk.Frame):
-    """把一个已有页面适配成 WebView2 页面。
+    """原生工厂只用于回退。模型与网页渲染器成对注册，页面数据不依赖窗口布局。"""
 
-    ``builder`` 接收一个隐藏的 Tk 容器并返回原页面对象。所有原页面方法
-    和属性通过代理继续暴露给 app，避免迁移期间破坏状态机和自检。
-    """
-
-    def __init__(self, master, builder: Callable[[tk.Frame], object], title: str = ""):
+    def __init__(self, master, builder: Callable, title="", *, model=None, renderer=None):
         super().__init__(master, bg=COLORS["bg"])
         object.__setattr__(self, "_web_adapter_ready", False)
         self._destroyed = False
         self._visible = False
         self._title = title
         self._use_webview = is_webview2_available()
-        self._native_host = tk.Frame(self, bg=COLORS["bg"])
-        self._native_host.place(x=0, y=0, relwidth=1, relheight=1)
-        self._delegate = builder(self._native_host)
-        self._model_page = callable(getattr(self._delegate, "web_model", None))
-        if self._model_page:
-            self._delegate.set_web_mode(self._use_webview)
-        try:
-            self._delegate.pack(fill="both", expand=True)
-        except Exception:
-            try:
-                self._delegate.grid(row=0, column=0, sticky="nsew")
-            except Exception:
-                pass
+        self._builder = builder
+        self._renderer = renderer
+        self._native_host = None
+        self._delegate = None
         self._wv_show_job = None
         self._notify_job = None
         self._wv_started = False
         self._wv_host: WebView2Host | None = None
         self._wv_loading: tk.Label | None = None
         self._web_server: LocalWebServer | None = None
-        self._control_map: dict[str, object] = {}
         self._revision = 0
-        if hasattr(self._delegate, "on_chart_changed"):
-            self._delegate.on_chart_changed = self.notify_changed
+        if self._use_webview:
+            self._delegate = (model or builder)(self)
+            if hasattr(self._delegate, "set_web_mode"):
+                self._delegate.set_web_mode(True)
+            if hasattr(self._delegate, "notify_changed"):
+                self._delegate.notify_changed = self.notify_changed
+        else:
+            self._build_native()
         self.bind("<Destroy>", self._on_destroy, add="+")
         if self._use_webview:
             self._build_webview()
         object.__setattr__(self, "_web_adapter_ready", True)
+
+    def _build_native(self):
+        previous = self._delegate
+        tab = getattr(previous, "_tab", None)
+        if previous is not None:
+            if hasattr(previous, "hide"):
+                previous.hide()
+            if isinstance(previous, tk.Widget):
+                previous.destroy()
+        self._native_host = tk.Frame(self, bg=COLORS["bg"])
+        self._native_host.pack(fill="both", expand=True)
+        self._delegate = self._builder(self._native_host)
+        self._delegate.pack(fill="both", expand=True)
+        if tab and hasattr(self._delegate, "show_tab"):
+            self._delegate.show_tab(tab)
 
     def __getattr__(self, name):
         delegate = self.__dict__.get("_delegate")
@@ -152,8 +113,9 @@ class WebPageAdapter(tk.Frame):
         }
 
     def _build_webview(self):
+        html = model_html(self._renderer)
         self._web_server = LocalWebServer(
-            html_provider=lambda tok: _GENERIC_HTML.replace("__TOKEN__", json.dumps(tok)),
+            html_provider=lambda tok: html.replace("__TOKEN__", json.dumps(tok)),
             get_state=lambda: self._call_on_ui(self._build_state),
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body)),
             thread_name="oit-page-web",
@@ -176,6 +138,8 @@ class WebPageAdapter(tk.Frame):
             self._web_server.start()
             self._wv_host.lift()
             self._wv_host.start(self._web_server.url)
+            if not self._use_webview or self._wv_host is None:
+                return
         else:
             self._wv_host.lift()
             self._wv_host.sync_bounds()
@@ -222,26 +186,15 @@ class WebPageAdapter(tk.Frame):
         if self._web_server is not None:
             self._web_server.stop()
             self._web_server = None
-        if self._model_page:
-            self._delegate.set_web_mode(False)
-        self._native_host.pack(fill="both", expand=True)
-        try:
-            self._delegate.show()
-        except Exception:
-            try:
-                self._delegate.refresh()
-            except Exception:
-                pass
+        self._build_native()
+        if self._visible:
+            self.show()
 
     def show(self):
         self._visible = True
-        try:
-            self._delegate.show()
-        except AttributeError:
-            try:
-                self._delegate.refresh()
-            except Exception:
-                pass
+        show = getattr(self._delegate, "show", None) or getattr(self._delegate, "refresh", None)
+        if show:
+            show()
         if self._use_webview:
             if self._wv_show_job:
                 try:
@@ -259,7 +212,7 @@ class WebPageAdapter(tk.Frame):
 
     def hide(self):
         self._visible = False
-        if hasattr(self._delegate, "on_chart_changed"):
+        if hasattr(self._delegate, "hide"):
             self._delegate.hide()
         if self._wv_show_job:
             try:
@@ -298,322 +251,20 @@ class WebPageAdapter(tk.Frame):
     def _call_on_ui(self, fn):
         return call_on_ui(self, self, fn)
 
-    @staticmethod
-    def _layout_info(children):
-        sides = set()
-        grid_cols = set()
-        grid_rows = set()
-        mgrs = set()
-        for ch in children:
-            try:
-                mgr = ch.winfo_manager()
-                if mgr:
-                    mgrs.add(mgr)
-                if mgr == "pack":
-                    sides.add(ch.pack_info().get("side", "top"))
-                elif mgr == "grid":
-                    info = ch.grid_info()
-                    grid_cols.add(int(info.get("column", 0)))
-                    grid_rows.add(int(info.get("row", 0)))
-            except Exception:
-                pass
-        if grid_cols and (len(grid_cols) > 1 or len(grid_rows) > 1):
-            return ("grid", max(grid_cols) + 1)
-        if sides and sides.issubset({"left", "right"}):
-            return ("row", 0)
-        if mgrs == {"place"} and len(children) > 1:
-            return ("row", 0)
-        return ("col", 0)
-
-    @staticmethod
-    def _canvas_svg(canvas):
-        # 仅缓存主动标记失效的统计图；其它画布仍实时读取。
-        cached = getattr(canvas, "_chart_svg", None)
-        if cached is not None:
-            return cached
-        try:
-            items = canvas.find_all()
-        except Exception:
-            return None
-        if not items:
-            return None
-        try:
-            w = max(int(canvas.winfo_width()), int(float(canvas.cget("width") or 0)), 1)
-            h = max(int(canvas.winfo_height()), int(float(canvas.cget("height") or 0)), 1)
-        except Exception:
-            w, h = 200, 120
-        shapes = []
-        chart = hasattr(canvas, "_chart_svg")
-        for iid in (items if chart else items[:600]):
-            try:
-                t = canvas.type(iid)
-                coords = [round(float(x), 1) for x in canvas.coords(iid)]
-                if not coords:
-                    continue
-                if t == "rectangle" and len(coords) >= 4:
-                    shapes.append({
-                        "t": "rect", "x": min(coords[0], coords[2]), "y": min(coords[1], coords[3]),
-                        "w": abs(coords[2] - coords[0]), "h": abs(coords[3] - coords[1]),
-                        "fill": _cget_str(canvas, "bg") if canvas.itemcget(iid, "fill") == "" else canvas.itemcget(iid, "fill"),
-                        "stroke": canvas.itemcget(iid, "outline"),
-                        "no_fill": canvas.itemcget(iid, "fill") == "",
-                    })
-                elif t == "oval" and len(coords) >= 4:
-                    shapes.append({
-                        "t": "oval", "cx": (coords[0] + coords[2]) / 2, "cy": (coords[1] + coords[3]) / 2,
-                        "rx": abs(coords[2] - coords[0]) / 2, "ry": abs(coords[3] - coords[1]) / 2,
-                        "fill": canvas.itemcget(iid, "fill"), "stroke": canvas.itemcget(iid, "outline"),
-                    })
-                elif t == "arc" and len(coords) >= 4:
-                    shapes.append({
-                        "t": "arc", "cx": (coords[0] + coords[2]) / 2, "cy": (coords[1] + coords[3]) / 2,
-                        "rx": abs(coords[2] - coords[0]) / 2, "ry": abs(coords[3] - coords[1]) / 2,
-                        "start": float(canvas.itemcget(iid, "start") or 0),
-                        "extent": float(canvas.itemcget(iid, "extent") or 90),
-                        "style": str(canvas.itemcget(iid, "style") or "pieslice"),
-                        "fill": canvas.itemcget(iid, "fill"), "stroke": canvas.itemcget(iid, "outline"),
-                    })
-                elif t == "line" and len(coords) >= 4:
-                    shapes.append({
-                        "t": "line", "pts": coords,
-                        "stroke": canvas.itemcget(iid, "fill"),
-                        "sw": canvas.itemcget(iid, "width"),
-                    })
-                elif t == "polygon" and len(coords) >= 6:
-                    shapes.append({
-                        "t": "poly", "pts": coords,
-                        "fill": canvas.itemcget(iid, "fill"), "stroke": canvas.itemcget(iid, "outline"),
-                    })
-                elif t == "text" and len(coords) >= 2:
-                    shapes.append({
-                        "t": "text", "x": coords[0], "y": coords[1],
-                        "text": canvas.itemcget(iid, "text"),
-                        "fill": canvas.itemcget(iid, "fill"),
-                        "anchor": canvas.itemcget(iid, "anchor"),
-                    })
-            except Exception:
-                continue
-        if not shapes:
-            return None
-        result = {"w": w, "h": h, "bg": _cget_str(canvas, "bg"), "shapes": shapes}
-        if chart:
-            canvas._chart_svg = result
-        return result
-
-    def _walk(self, widget, path="0", parent_bg=""):
-        self._control_map[path] = widget
-        kind = widget.winfo_class().lower()
-        if kind.startswith("t"):
-            kind = kind[1:]
-        if kind == "scrollbar":
-            return {"id": path, "kind": "skip", "text": "", "children": []}
-        try:
-            if kind == "label" and widget.bind("<Button-1>"):
-                kind = "button"
-        except Exception:
-            pass
-
-        bg = _cget_str(widget, "bg")
-        fg = _cget_str(widget, "fg")
-        style_name = _cget_str(widget, "style")
-        size, bold = _font_info(widget)
-        is_card = False
-        border_col = ""
-        if kind in ("frame", "labelframe"):
-            try:
-                ht = int(widget.cget("highlightthickness") or 0)
-            except Exception:
-                ht = 0
-            if ht > 0:
-                is_card = True
-                border_col = _cget_str(widget, "highlightbackground")
-            elif bg and bg == COLORS.get("bg_card") and parent_bg != bg:
-                is_card = True
-
-        node = {
-            "id": path,
-            "kind": kind,
-            "text": _text(widget),
-            "children": [],
-        }
-        try:
-            if widget.winfo_manager() == "grid":
-                gi = widget.grid_info()
-                node["gr"] = int(gi.get("row", 0))
-                node["gc"] = int(gi.get("column", 0))
-                cs = int(gi.get("columnspan", 1))
-                if cs > 1:
-                    node["gcs"] = cs
-        except Exception:
-            pass
-
-        if is_card:
-            node["card"] = True
-            if bg and bg.startswith("#"):
-                node["bg"] = bg
-            if border_col and border_col.startswith("#"):
-                node["border"] = border_col
-        if fg and fg.startswith("#"):
-            node["fg"] = fg
-        if bg and bg.startswith("#") and kind in ("button", "label"):
-            node["bg"] = bg
-        if kind == "label":
-            anc = _cget_str(widget, "anchor")
-            if anc == "center":
-                try:
-                    mgr = widget.winfo_manager()
-                    p_anc = widget.pack_info().get("anchor", "center") if mgr == "pack" else "center"
-                except Exception:
-                    p_anc = "center"
-                if p_anc == "center":
-                    node["align"] = "center"
-            elif anc == "e":
-                node["align"] = "right"
-        if style_name:
-            if "Accent" in style_name:
-                node["variant"] = "accent"
-            elif "Danger" in style_name:
-                node["variant"] = "danger"
-        if size:
-            node["size"] = size
-        if bold:
-            node["bold"] = True
-
-        if kind == "text":
-            try:
-                node["value"] = widget.get("1.0", "end-1c")
-                node["disabled"] = str(widget.cget("state")) == "disabled"
-            except Exception:
-                node["value"] = ""
-        elif kind == "progressbar":
-            try:
-                node["value"] = float(widget.cget("value") or 0)
-                node["max"] = float(widget.cget("maximum") or 100)
-            except Exception:
-                node["value"], node["max"] = 0.0, 100.0
-        elif kind in ("entry", "spinbox", "combobox"):
-            try:
-                node["value"] = widget.get()
-            except Exception:
-                node["value"] = ""
-            if kind == "combobox":
-                try:
-                    node["options"] = list(widget.cget("values"))
-                except Exception:
-                    node["options"] = []
-        elif kind == "treeview":
-            try:
-                node["rows"] = self._tree_rows(widget)
-            except Exception:
-                node["rows"] = []
-        elif kind in ("checkbutton", "radiobutton"):
-            try:
-                var_name = widget.cget("variable")
-                if var_name:
-                    val = widget.tk.globalgetvar(var_name)
-                    if kind == "radiobutton":
-                        node["checked"] = str(val) == str(widget.cget("value"))
-                    else:
-                        node["checked"] = bool(int(val)) if str(val).isdigit() else bool(val)
-            except Exception:
-                pass
-
-        if kind in ("button", "checkbutton", "radiobutton", "entry", "spinbox", "combobox", "scale"):
-            try:
-                node["disabled"] = "disabled" in widget.state()
-            except Exception:
-                try:
-                    node["disabled"] = str(widget.cget("state")) == "disabled"
-                except Exception:
-                    node["disabled"] = False
-
-        try:
-            all_children = widget.winfo_children()
-            if kind == "canvas":
-                raw_children = list(all_children)
-            else:
-                raw_children = [ch for ch in all_children if ch.winfo_manager()]
-        except Exception:
-            raw_children = []
-
-        if kind == "canvas" and not raw_children:
-            svg = self._canvas_svg(widget)
-            if svg:
-                node["svg"] = svg
-
-        if raw_children:
-            layout, cols = self._layout_info(raw_children)
-            if layout != "col":
-                node["layout"] = layout
-            if cols:
-                node["cols"] = cols
-
-        # 隐藏前面的兄弟节点时，后面的输入框仍须保留原来的身份。
-        for child in raw_children:
-            child_node = self._walk(child, str(child), bg or parent_bg)
-            if child_node.get("kind") == "skip":
-                continue
-            if child_node.get("text") or child_node.get("children") or child_node.get("svg") or child_node.get("kind") in (
-                    "button", "checkbutton", "radiobutton", "entry", "spinbox", "combobox", "text",
-                    "treeview", "separator", "progressbar"):
-                node["children"].append(child_node)
-        return node
-
-    def _tree_rows(self, tree):
-        out = []
-        for iid in tree.get_children(""):
-            vals = tree.item(iid)
-            out.append({"text": vals.get("text", ""), "values": list(vals.get("values", ()))})
-        return out[:200]
-
     def _build_state(self):
-        stage = "model" if self._model_page else "tree"
-        with measure(f"web.{stage}.{type(self._delegate).__name__}"):
+        with measure(f"web.model.{type(self._delegate).__name__}"):
             self._revision += 1
-            if self._model_page:
-                return {"model": self._delegate.web_model(), "colors": self._colors(),
-                        "revision": self._revision, "profile": config.dev_mode_enabled()}
-            self._control_map = {}
-            root = self._walk(self._delegate, "0", COLORS.get("bg", ""))
-            return {"title": self._title, "colors": self._colors(), "tree": root,
-                    "revision": self._revision, "profile": config.dev_mode_enabled()}
+            return {"model": self._delegate.web_model(), "colors": self._colors(),
+                    "revision": self._revision, "profile": config.dev_mode_enabled(),
+                    "font_size": max(12, round(15 * float(config.UI_SCALE or 1)))}
 
     def _handle_action(self, body):
-        path = str(body.get("id") or "")
-        if self._model_page:
-            if body.get("type") != "invoke" or not self._delegate.web_action(path):
-                return {"ok": False, "error": "unknown_control"}
-            return {"ok": True, "state": self._build_state()}
-        widget = self._control_map.get(path)
-        if widget is None:
-            return {"ok": False, "error": "unknown_control"}
-        kind = widget.winfo_class().lower()
-        if kind.startswith("t"):
-            kind = kind[1:]
-        try:
-            if body.get("type") == "set" and kind in ("entry", "spinbox", "combobox", "text"):
-                value = str(body.get("value") or "")
-                if kind == "combobox":
-                    widget.set(value)
-                    widget.event_generate("<<ComboboxSelected>>")
-                elif kind == "text":
-                    widget.delete("1.0", "end")
-                    widget.insert("1.0", value)
-                    widget.event_generate("<FocusOut>")
-                else:
-                    widget.delete(0, "end")
-                    widget.insert(0, value)
-                    widget.event_generate("<Return>")
-            elif hasattr(widget, "invoke"):
-                widget.invoke()
-            else:
-                widget.event_generate("<Button-1>")
-            # 同步操作直接返回新状态；下拉框可能延迟提交，保留合并后的二次通知。
-            if kind == "combobox":
-                self._notify()
-            return {"ok": True, "state": self._build_state()}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "state": self._build_state()}
+        if not isinstance(body, dict) or not self._visible or self._destroyed:
+            return {"ok": False, "error": "inactive"}
+        accepted = self._delegate.web_action(body)
+        if self._destroyed or not self._visible:
+            return {"ok": bool(accepted)}
+        return {"ok": bool(accepted), "state": self._build_state()}
 
     def _on_destroy(self, event=None):
         if event is not None and event.widget is not self:
@@ -652,108 +303,8 @@ class ContractWebPageAdapter(WebPageAdapter):
                                     fg=COLORS["text_dim"], font=config.contract_font("body"))
         self._wv_loading.place(relx=0.5, rely=0.5, anchor="center")
 
-    @staticmethod
-    def _label(widget, default=""):
-        try:
-            return str(widget.cget("text") or default)
-        except Exception:
-            return default
-
     def _build_state(self):
-        d = self._delegate
-        p = d.P
-        state = {
-            "theme": d.theme,
-            "colors": {k: p.get(k, COLORS.get(k, "")) for k in (
-                "bg", "text", "dim", "line", "board", "band", "band_text", "band_dim",
-                "tile", "tile_text", "tile_rim", "tile_on", "tile_on_text", "tile_on_rim",
-                "tile_off", "tile_off_text", "tile_off_rim", "tile_rand", "tile_rand_text",
-                "tile_rand_rim", "tile_ban", "tile_ban_text", "tile_ban_rim", "sel", "sel_text",
-                "sel_dim", "bar", "start", "start_hover", "start_text", "start_off",
-                "start_off_text", "clear", "clear_hover", "clear_text", "danger", "idle",
-                "live", "live_rim", "hint", "nav", "nav_off", "badge_hi", "badge_hi_text",
-                "badge_lo", "badge_lo_text")},
-            "title": tr("⚔  合约"), "brand": p.get("brand", ""),
-            "tag": tr(p.get("tag_name", "")), "page": d.page + 1, "page_count": d._page_count(),
-            "combo_page": d._on_combo_page(), "tiles": [], "cols": 1, "rows": 1,
-            "combos": [], "selected": [],
-            "level": self._label(d.lbl_level, "0"), "info": self._label(d.lbl_info),
-            "state": tr("合约进行中") if d.c.active else self._label(d.lbl_state), "left": self._label(d.lbl_left),
-            "viol": self._label(d.lbl_viol), "live": self._label(d.lbl_live),
-            "idle": self._label(d.lbl_idle), "last": self._label(d.lbl_last),
-            "block": "" if d.c.active or not d.lbl_block.winfo_manager() else self._label(d.lbl_block),
-            "rules": [self._label(x) for x in d.lbl_rules],
-            "active": bool(d.c.active), "button": self._label(d.btn_end if d.c.active else d.btn_start),
-            "button_disabled": bool(getattr(d, "_start_off", False)) and not d.c.active,
-            "invite": bool(d._inv_on()),
-            "accept_label": tr("接受"), "reject_label": tr("拒绝"),
-            "rec_text": self._label(d.lbl_rec),
-            "stop_rec": bool(d.btn_stop_rec.winfo_manager()),
-            "stop_rec_label": tr("■ 终止录像"),
-        }
-        if d._on_combo_page():
-            for combo, st in d._combos():
-                state["combos"].append({
-                    "id": combo["id"], "name": tr(combo["name"]), "state": st,
-                    "need": " · ".join(tr(C.req_name(r)) for r in combo["reqs"]),
-                    "desc": d._combo_desc(combo), "color": d._combo_color(combo),
-                })
-        else:
-            a, b = d.pages[d.page]
-            max_col = 1
-            max_row = 1
-            for tid, _g, lv, _n, _desc, _x in C.TERMS:
-                col, row = C.LAYOUT[tid]
-                if not a <= col < b:
-                    continue
-                c_idx = col - a
-                max_col = max(max_col, c_idx + 1)
-                max_row = max(max_row, row + 1)
-                st = d._tile_state.get(tid, (("tile", "tile_text", "tile_rim"), ""))[0]
-                state["tiles"].append({
-                    "id": tid, "level": lv, "mark": marks(lv), "name": term_short(tid),
-                    "desc": term_desc(tid), "col": c_idx, "row": row,
-                    "fill": p.get(st[0], p["tile"]),
-                    "fg": p.get(st[1], p["tile_text"]), "rim": p.get(st[2], p["tile_rim"]),
-                })
-            state["cols"] = max_col
-            state["rows"] = max_row
-        for lv, text, void, rand, tid in d._rows(d._selected()):
-            state["selected"].append({
-                "level": lv, "mark": marks(lv) or "—", "text": text, "void": void,
-                "rand": bool(rand), "tid": tid,
-            })
-        return state
-
-    def _handle_action(self, body):
-        d = self._delegate
-        typ = str(body.get("type") or "")
-        try:
-            if typ == "tile":
-                d._click(str(body.get("id") or ""))
-            elif typ == "flip":
-                d._flip(int(body.get("step") or 0))
-            elif typ == "clear":
-                d._clear()
-            elif typ == "start":
-                d._start()
-            elif typ == "end" and d.on_abandon:
-                d.on_abandon()
-            elif typ == "respond":
-                d._respond(bool(body.get("accept")))
-            elif typ == "stop_rec" and d.on_stop_screen:
-                d.on_stop_screen()
-            elif typ == "selected" and body.get("tid"):
-                if d.on_close_rand and body.get("rand"):
-                    d.on_close_rand(body["tid"])
-                elif d.on_lift_ban:
-                    d.on_lift_ban(body["tid"])
-            else:
-                return {"ok": False, "error": "unknown_action"}
-            self.after_idle(self._notify)
-            return {"ok": True, "state": self._build_state()}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc), "state": self._build_state()}
+        return self._delegate.web_model()
 
 
 class WebSidebar:
@@ -761,9 +312,11 @@ class WebSidebar:
 
     def __init__(self, master, labels: dict[str, str], order_get: Callable[[], list[str]],
                  current_get: Callable[[], str], on_select: Callable[[str], None],
-                 on_reorder: Callable[[str, str | None], Any] | None = None):
+                 on_reorder: Callable[[str, str | None], Any] | None = None, on_fallback=None):
         self.master = master
-        self.labels = labels
+        self.labels = dict(labels)
+        self._windows = {}
+        self.on_fallback = on_fallback
         self.order_get = order_get
         self.current_get = current_get
         self.on_select = on_select
@@ -811,6 +364,15 @@ class WebSidebar:
         self._visible = False
         if self._host:
             self._host.set_visible(False)
+
+    def set_windows(self, windows):
+        self._windows = {str(window): (window, title) for window, title in windows}
+        self.notify()
+
+    def badge(self, key, label):
+        if self.labels.get(key) != label:
+            self.labels[key] = label
+            self.notify()
 
     def notify(self):
         if self._visible and self._server and not self._destroyed and self._nav_job is None:
@@ -864,10 +426,21 @@ class WebSidebar:
             "items": [{"key": k, "label": self.labels[k], "dim": i >= divider_at} for i, k in enumerate(order)],
             "current": look,
             "revision": self._nav_revision,
+            "windows": [(key, title) for key, (_, title) in self._windows.items()],
         }
 
     def _action(self, body):
         body = body or {}
+        if body.get("type") in ("restore", "close"):
+            entry = self._windows.get(str(body.get("key")))
+            if not entry or not entry[0].winfo_exists():
+                return {"ok": False}
+            window = entry[0]
+            if body["type"] == "restore":
+                window.restore()
+            else:
+                window.cancel()
+            return {"ok": True, "state": self._state()}
         if body.get("type") == "reorder":
             key = str(body.get("key") or "")
             raw_before = body.get("before")
@@ -901,6 +474,8 @@ class WebSidebar:
         if self._server:
             self._server.stop()
             self._server = None
+        if not self._destroyed and self.on_fallback:
+            self.on_fallback()
 
     def destroy(self):
         self._destroyed = True
@@ -936,6 +511,10 @@ html[data-oit-motion] .nav-mark.ready{transition:transform 155ms cubic-bezier(.2
 html:not([data-oit-motion]) .item{transition:none}
 .divider-wrap{width:100%;height:12px;display:flex;align-items:center;padding:0 10px;cursor:ns-resize;touch-action:none}
 .divider{width:100%;height:2px;background:var(--side-divider);pointer-events:none}
+.min-windows{margin-top:auto;padding:16px 8px 0}
+.min-windows>div{display:flex;gap:4px;margin-top:5px}
+.min-windows button{background:var(--side-hover);color:var(--side-text);border:0;border-radius:4px;font:inherit;cursor:pointer;padding:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.min-windows button:first-child{flex:1;min-width:0;text-align:left}
 .nav-entry.dragging{opacity:.6;outline:1px solid var(--side-accent)}
 .drop-indicator{position:absolute;left:2px;right:2px;height:2px;background:var(--side-accent);pointer-events:none;display:none;z-index:10}
 </style></head><body><div class="nav" id="nav"></div><script>
@@ -1043,7 +622,7 @@ function render(s){
   css(s.colors,s.font_size);
   const n=$('nav');
   const items=s.items||[];
-  const sig=JSON.stringify([items.map(x=>x.key),s.divider_at]);
+  const sig=JSON.stringify([items.map(x=>x.key),s.divider_at,s.windows]);
   if(sig===layoutSig){
     n.querySelectorAll('button.item').forEach((b,i)=>{
       if(b.textContent!==items[i].label)b.textContent=items[i].label;
@@ -1072,11 +651,28 @@ function render(s){
   ind.id='dropIndicator';
   ind.className='drop-indicator';
   n.appendChild(ind);
+  if(s.windows?.length){
+    const dock=document.createElement('div');dock.className='min-windows';n.append(dock);
+    for(const [key,title] of s.windows){
+      const row=document.createElement('div');dock.append(row);
+      for(const [type,text] of [['restore',title],['close','×']]){
+        const b=document.createElement('button');b.textContent=text;b.title=type==='close'?'关闭':title;
+        b.onclick=()=>postAction({key,type});row.append(b);
+      }
+    }
+  }
   highlight(s.current);
 }
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}
 const es=new EventSource('/api/events?token='+encodeURIComponent(TOKEN));window.oitMotion?.bind(es);es.addEventListener('update',load);load();
 </script></body></html>'''
+
+
+def model_html(renderer):
+    if renderer is None:
+        return _GENERIC_HTML
+    return (_GENERIC_HTML.replace("</style>", renderer.CSS + "\n</style>", 1)
+            .replace("/*__VIEW__*/", renderer.JS, 1))
 
 
 _GENERIC_HTML = r'''<!doctype html>
@@ -1124,158 +720,17 @@ input:focus,select:focus{border-color:var(--accent)}
 </style></head><body><div class="app"><div id="body" class="body"></div></div><script>
 const TOKEN=__TOKEN__;const $=id=>document.getElementById(id);const SVG_NS='http://www.w3.org/2000/svg';
 function colors(c){if(!c)return;for(const [k,v] of Object.entries(c)){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}}
-async function action(id,type='invoke',value=''){try{const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,type,value})});const j=await r.json();if(j.state)render(j.state)}catch(e){}}
-function renderSvg(svg){
-  const el=document.createElementNS(SVG_NS,'svg');
-  el.setAttribute('viewBox','0 0 '+svg.w+' '+svg.h);
-  el.style.width=svg.w<=32?svg.w+'px':'100%';
-  el.style.maxWidth=svg.w+'px';
-  el.style.height=svg.h+'px';
-  el.classList.add('svg-wrap');
-  if(svg.bg&&svg.bg.startsWith('#'))el.style.background=svg.bg;
-  (svg.shapes||[]).forEach(sh=>{
-    if(sh.t==='rect'){
-      const r=document.createElementNS(SVG_NS,'rect');
-      r.setAttribute('x',sh.x);r.setAttribute('y',sh.y);r.setAttribute('width',sh.w);r.setAttribute('height',sh.h);
-      r.setAttribute('fill',sh.no_fill?'none':(sh.fill||'none'));
-      if(sh.stroke)r.setAttribute('stroke',sh.stroke);
-      el.appendChild(r);
-    }else if(sh.t==='oval'){
-      const o=document.createElementNS(SVG_NS,'ellipse');
-      o.setAttribute('cx',sh.cx);o.setAttribute('cy',sh.cy);o.setAttribute('rx',sh.rx);o.setAttribute('ry',sh.ry);
-      o.setAttribute('fill',sh.fill||'none');if(sh.stroke)o.setAttribute('stroke',sh.stroke);
-      el.appendChild(o);
-    }else if(sh.t==='arc'){
-      if(Math.abs(sh.extent)>=359.9){
-        const o=document.createElementNS(SVG_NS,'ellipse');
-        o.setAttribute('cx',sh.cx);o.setAttribute('cy',sh.cy);o.setAttribute('rx',sh.rx);o.setAttribute('ry',sh.ry);
-        o.setAttribute('fill',sh.fill||'none');if(sh.stroke)o.setAttribute('stroke',sh.stroke);
-        el.appendChild(o);
-      }else{
-        const a1=sh.start*Math.PI/180,a2=(sh.start+sh.extent)*Math.PI/180;
-        const x1=sh.cx+sh.rx*Math.cos(a1),y1=sh.cy-sh.ry*Math.sin(a1);
-        const x2=sh.cx+sh.rx*Math.cos(a2),y2=sh.cy-sh.ry*Math.sin(a2);
-        const lg=Math.abs(sh.extent)>180?1:0,sw=sh.extent>=0?0:1;
-        let d='';
-        if(sh.style==='arc'){d=`M ${x1} ${y1} A ${sh.rx} ${sh.ry} 0 ${lg} ${sw} ${x2} ${y2}`}
-        else if(sh.style==='chord'){d=`M ${x1} ${y1} A ${sh.rx} ${sh.ry} 0 ${lg} ${sw} ${x2} ${y2} Z`}
-        else{d=`M ${sh.cx} ${sh.cy} L ${x1} ${y1} A ${sh.rx} ${sh.ry} 0 ${lg} ${sw} ${x2} ${y2} Z`}
-        const p=document.createElementNS(SVG_NS,'path');
-        p.setAttribute('d',d);p.setAttribute('fill',sh.style==='arc'?'none':(sh.fill||'none'));
-        if(sh.stroke)p.setAttribute('stroke',sh.stroke);
-        el.appendChild(p);
-      }
-    }else if(sh.t==='line'){
-      const p=document.createElementNS(SVG_NS,'polyline');
-      const pts=[];for(let i=0;i+1<sh.pts.length;i+=2)pts.push(sh.pts[i]+','+sh.pts[i+1]);
-      p.setAttribute('points',pts.join(' '));p.setAttribute('fill','none');
-      p.setAttribute('stroke',sh.stroke||'currentColor');if(sh.sw)p.setAttribute('stroke-width',sh.sw);
-      el.appendChild(p);
-    }else if(sh.t==='poly'){
-      const p=document.createElementNS(SVG_NS,'polygon');
-      const pts=[];for(let i=0;i+1<sh.pts.length;i+=2)pts.push(sh.pts[i]+','+sh.pts[i+1]);
-      p.setAttribute('points',pts.join(' '));p.setAttribute('fill',sh.fill||'none');
-      if(sh.stroke)p.setAttribute('stroke',sh.stroke);
-      el.appendChild(p);
-    }else if(sh.t==='text'){
-      const t=document.createElementNS(SVG_NS,'text');
-      t.setAttribute('x',sh.x);t.setAttribute('y',sh.y);t.textContent=sh.text||'';
-      t.setAttribute('fill',sh.fill||'currentColor');t.setAttribute('font-size','11');
-      const a=sh.anchor||'center';
-      t.setAttribute('text-anchor',a.includes('w')?'start':(a.includes('e')?'end':'middle'));
-      t.setAttribute('dominant-baseline',a.includes('n')?'hanging':(a.includes('s')?'auto':'central'));
-      el.appendChild(t);
-    }
-  });
-  return el;
+let actions=Promise.resolve();
+function action(id,type='invoke',value=''){
+  const body=JSON.stringify({id,type,value});
+  actions=actions.then(async()=>{
+    const r=await fetch('/api/action?token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body});
+    const j=await r.json();if(j.state)render(j.state);return j;
+  }).catch(err=>{console.error(err);return {ok:false}});
+  return actions;
 }
-function control(n){
-  const k=n.kind||'';
-  if(k==='separator'){const d=document.createElement('div');d.className='sep';return d}
-  if(k==='progressbar'){
-    const p=document.createElement('div');p.className='pbar';
-    const f=document.createElement('div');f.className='pbar-fill';
-    const pct=n.max>0?Math.max(0,Math.min(100,(n.value/n.max)*100)):0;
-    f.style.width=pct+'%';p.appendChild(f);return p;
-  }
-  if(k==='checkbutton'||k==='radiobutton'){
-    const b=document.createElement('button');b.className='check'+(n.checked?' on':'');
-    b.textContent=(n.checked?'✓ ':'○ ')+(n.text||'');b.disabled=!!n.disabled;
-    b.onclick=()=>action(n.id);return b;
-  }
-  if(k.includes('button')){
-    const b=document.createElement('button');b.className='control'+(n.variant?' '+n.variant:'');
-    b.textContent=n.text||'操作';b.disabled=!!n.disabled;
-    if(!n.variant&&n.bg)b.style.background=n.bg;if(!n.variant&&n.fg)b.style.color=n.fg;if(n.bold)b.style.fontWeight='700';
-    b.onclick=()=>action(n.id);return b;
-  }
-  if(k==='entry'||k==='spinbox'){
-    const i=document.createElement('input');i.dataset.id=n.id;i.value=n.value||'';i.disabled=!!n.disabled;
-    i.onchange=()=>action(n.id,'set',i.value);i.onkeydown=e=>{if(e.key==='Enter')action(n.id,'set',i.value)};return i;
-  }
-  if(k==='combobox'){
-    const s=document.createElement('select');(n.options||[]).forEach(x=>{const o=document.createElement('option');o.textContent=x;o.value=x;s.appendChild(o)});
-    s.value=n.value||'';s.onchange=()=>action(n.id,'set',s.value);return s;
-  }
-  if(k==='text'){
-    const ta=document.createElement('textarea');ta.dataset.id=n.id;ta.value=n.value||'';ta.disabled=!!n.disabled;
-    ta.rows=4;ta.style.cssText='width:100%;min-height:76px;resize:vertical;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:inherit';
-    ta.onchange=()=>action(n.id,'set',ta.value);return ta;
-  }
-  return null;
-}
-function shell(n,inGrid){
-  const wrap=document.createElement('div');
-  const cls=[];
-  if(n.card)cls.push('card');
-  cls.push(n.layout==='grid'?'grid':(n.layout==='row'?'row':'col'));
-  wrap.className=cls.join(' ');
-  if(n.layout==='grid'&&n.cols)wrap.style.gridTemplateColumns='repeat('+n.cols+',minmax(0,1fr))';
-  if(inGrid&&typeof n.gc==='number'){
-    wrap.style.gridColumn=(n.gc+1)+(n.gcs?' / span '+n.gcs:'');
-    if(typeof n.gr==='number')wrap.style.gridRow=(n.gr+1);
-  }
-  if(n.card){if(n.bg)wrap.style.background=n.bg;if(n.border)wrap.style.borderColor=n.border}
-  if(n.svg)wrap.appendChild(renderSvg(n.svg));
-  const c=control(n);
-  if(c){wrap.appendChild(c)}
-  else if(n.text){
-    const l=document.createElement('div');l.className='label';l.textContent=n.text;
-    if(n.fg)l.style.color=n.fg;if(n.bg)l.style.background=n.bg;if(n.bold)l.style.fontWeight='700';
-    if(n.align){l.style.textAlign=n.align;l.style.width='100%'}
-    if(n.size&&n.size>=14)l.style.fontSize=(n.size+2)+'px';
-    wrap.appendChild(l);
-  }
-  if(n.rows&&n.rows.length){
-    const rs=document.createElement('div');rs.className='rows';
-    n.rows.forEach(r=>{const x=document.createElement('div');x.className='trow';x.textContent=[r.text,...(r.values||[])].filter(Boolean).join('  ');rs.appendChild(x)});
-    wrap.appendChild(rs);
-  }
-  return wrap;
-}
-// 只比较本节点的属性。按 Tk 控件标识复用子树，保留焦点、草稿和滚动位置。
-function patch(parent,old,n,inGrid){
-  const {children=[],...own}=n;
-  const sig=JSON.stringify([inGrid,own]);
-  if(!old || old.sig!==sig){
-    const el=shell(n,inGrid);
-    if(old)old.el.replaceWith(el);else parent.appendChild(el);
-    old={el,sig,children:new Map(),offset:el.childElementCount};
-  }
-  const next=new Map();
-  for(const child of children){
-    next.set(child.id,patch(old.el,old.children.get(child.id),child,n.layout==='grid'));
-  }
-  for(const [id,row] of old.children)if(!next.has(id))row.el.remove();
-  let i=old.offset;
-  for(const {el} of next.values()){
-    const at=old.el.children[i++];
-    if(at!==el)old.el.insertBefore(el,at||null);
-  }
-  old.children=next;
-  return old;
-}
-let current=null,lastRevision=0,month=null;
+let lastRevision=0,month=null;
+function renderView(m){/*__VIEW__*/}
 function renderMonth(m){
   if(!month){
     const add=(parent,tag,text='')=>{const el=document.createElement(tag);el.textContent=text;parent.appendChild(el);return el};
@@ -1301,19 +756,12 @@ function renderMonth(m){
   });
 }
 function render(s){
-  if(!s||(!s.tree&&!s.model)||s.revision<=lastRevision)return;
+  if(!s?.model||s.revision<=lastRevision)return;
   const start=performance.now();
-  const ae=document.activeElement;
-  const fid=ae?.dataset?.id;
-  const sel=fid?ae.selectionStart:null;
   colors(s.colors);
-  if(s.model?.view==='calendar')renderMonth(s.model);
-  else current=patch($('body'),current,s.tree,false);
+  if(s.font_size)document.body.style.fontSize=s.font_size+'px';
+  if(s.model.view==='calendar')renderMonth(s.model);else renderView(s.model);
   lastRevision=s.revision;
-  if(fid&&!ae.isConnected){
-    const el=document.querySelector('[data-id="'+CSS.escape(fid)+'"]');
-    if(el){el.focus({preventScroll:true});if(sel!==null&&el.setSelectionRange)el.setSelectionRange(sel,sel)}
-  }
   if(s.profile)console.debug('[UI] web.patch',performance.now()-start,'ms');
 }
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}

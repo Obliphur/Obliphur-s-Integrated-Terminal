@@ -37,6 +37,34 @@ class SidebarMixin:
         self._sidebar_prefs = Path(self.dm.data_dir) / "ui_prefs.json"
         self._nav_prefs = self._sidebar_prefs
         self.sidebar_order = normalize_order(_read_prefs(self._sidebar_prefs).get("sidebar_order"), DEFAULT_ORDER)
+        self._nav_widgets = {}
+        self._init_minimized_dock()
+        if not self.web_sidebar.enabled:
+            self._native_nav()
+
+    def _sidebar_label(self, key, suffix):
+        label = self.nav_labels[key] + suffix
+        web = getattr(self, "web_sidebar", None)
+        if web is not None and web.enabled:
+            web.badge(key, label)
+        elif key in self.nav_btns:
+            from pages.widgets import cfg
+            cfg(self.nav_btns[key], text=label)
+
+    def _native_nav(self):
+        if self.nav_btns:
+            return
+        side = self.sidebar
+        tk.Frame(side, bg=COLORS['bg_card'], height=14).pack()
+        for key, label in self.nav_labels.items():
+            b = tk.Button(
+                side, text=label, anchor="w", width=15,
+                font=config.font("nav"), relief="flat", bd=0,
+                padx=14, pady=12, cursor="hand2",
+                takefocus=True
+            )
+            b.pack(fill="x", pady=(0, 2))
+            self.nav_btns[key] = b
         self.nav_divider = tk.Frame(self.sidebar, height=12, bg=COLORS["bg_card"], cursor="sb_v_double_arrow")
         self.nav_divider.pack_propagate(False)
         self.nav_line = tk.Frame(self.nav_divider, height=2, bg=COLORS["text_dim"])
@@ -54,12 +82,12 @@ class SidebarMixin:
                 widget.bind("<Return>", lambda e, k=key: self._nav_activate(k))
                 widget.bind("<space>", lambda e, k=key: self._nav_activate(k))
         self._pack_nav()
-        self._init_minimized_dock()
+        self._render_minimized_dock()
 
     def _init_minimized_dock(self):
         if not hasattr(self, "_minimized_windows"):
             self._minimized_windows = []
-        self._min_dock = tk.Frame(self.sidebar, bg=COLORS["bg_card"])
+        self._min_dock = None
         if hasattr(self, "root") and self.root is not None:
             self.root._oit_window_dock = self
         self._render_minimized_dock()
@@ -87,10 +115,16 @@ class SidebarMixin:
             return False
 
     def _render_minimized_dock(self):
+        self._minimized_windows = [(w, t) for w, t in getattr(self, "_minimized_windows", []) if self._win_alive(w)]
+        web = getattr(self, "web_sidebar", None)
+        if web and web.enabled:
+            web.set_windows(self._minimized_windows)
+            return
         dock = getattr(self, "_min_dock", None)
+        if dock is None and self._minimized_windows:
+            self._min_dock = dock = tk.Frame(self.sidebar, bg=COLORS["bg_card"])
         if dock is None or not self._win_alive(dock):
             return
-        self._minimized_windows = [(w, t) for w, t in getattr(self, "_minimized_windows", []) if self._win_alive(w)]
         for child in dock.winfo_children():
             child.destroy()
         if not self._minimized_windows:

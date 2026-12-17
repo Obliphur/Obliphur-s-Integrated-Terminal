@@ -8,7 +8,6 @@ import os
 import threading
 import time
 import tkinter as tk
-from datetime import datetime
 from tkinter import ttk
 
 import config
@@ -18,8 +17,9 @@ import linkd
 import securefile
 import srcguard
 import toast
-from config import COLORS, ON_BREAK, fmt_hm, fmt_ms
+from config import COLORS, ON_BREAK, fmt_hm
 from i18n import tr
+from pages.net_model import NetModel, net_mode, net_snapshot
 from pages.widgets import cfg, hide_pack, show_pack
 
 
@@ -131,6 +131,10 @@ class NetMixin:
             style="Danger.TButton",
             command=self.on_net_upgrade
         )
+
+        # WebView 启动后才失败时，窗口已经执行过首次刷新。
+        if self.pages.get("net") is not None:
+            self.refresh_net(force=True)
 
     def on_net_request(self):
         ok, minutes, reason = self._read_net_form()
@@ -266,13 +270,6 @@ class NetMixin:
         self.refresh_net(force=True)
         self._contract_quick()
 
-    def _net_set_status(self, text: str, color: str):
-        # 状态后面写上当前的断网方式, 一眼能看出是不是"代理-全屏蔽 (Proxy block-all)"
-        text = f"{text}  ·  {tr(self.settings.display_value('NET_MODE', config.NET_MODE))}"
-        cfg(self.net_lbl_status, text=text)
-        if self.net_dot_canvas.itemcget(self.net_dot_id, "fill") != color:
-            self.net_dot_canvas.itemconfig(self.net_dot_id, fill=color)
-
     def _net_bar_set(self, n):
         mx, val = max(1.0, n.today_total), float(n.quota_used)
         try:
@@ -285,13 +282,17 @@ class NetMixin:
             self.net_bar["value"] = val
 
     def refresh_net(self, force: bool = False):
-        n = self.net
-        # 开发者模式在界面上不显示: 照常显示成离线
-        mode = "offline" if n.mode == "dev" else n.mode
-        if not hasattr(self, "net_ctrl"):
+        mode = net_mode(self.net)
+        ctrl = getattr(self, "net_ctrl", None)
+        # 主题重建会重置页面注册表，不能刷新上一次布局遗留的模型或控件。
+        if ctrl is None or self.pages.get("net") is None:
             self._net_view = mode
             return
+        if isinstance(ctrl, NetModel):
+            ctrl.refresh()
+            return
 
+        data = net_snapshot(self, mode)
         view_changed = mode != self._net_view or force
         if view_changed:
             self._net_view = mode
@@ -302,77 +303,28 @@ class NetMixin:
             else:
                 hide_pack(self.net_form)
                 show_pack(self.net_ctrl, anchor="w")
-                cfg(self.btn_net_ctrl,
-                    text=tr("✕  取消申请") if mode == "pending" else tr("■  结束本次会话")
-                )
+                cfg(self.btn_net_ctrl, text=data["ctrl"])
                 if mode == "pending":
-                    cfg(self.btn_net_upgrade,
-                        text=tr("⚡  改为快速访问(×{a:g})").format(a=config.QUICK_MULTIPLIER))
                     show_pack(self.btn_net_upgrade, side="left", padx=(8, 0))
                 else:
                     hide_pack(self.btn_net_upgrade)
 
-        time_changed = False
         if mode == "offline":
-            self._net_set_status(tr("离线"), COLORS["text_dim"])
-            cfg(self.net_lbl_time, text=tr("离线"))
-            if n.remaining < 60:
-                cfg(self.net_lbl_sub, text=tr("今天的额度已用完."))
-                cfg(self.btn_net_req, state="disabled")
-            else:
-                cfg(self.net_lbl_sub, text="")
-                cfg(self.btn_net_req, state="!disabled")
-            cfg(self.btn_net_quick,
-                text=tr("⚡  快速访问(×{a:g})").format(a=config.QUICK_MULTIPLIER),
-                state="!disabled" if n.quick_left >= 60 else "disabled")
-            cfg(self.btn_net_loan,
-                state="!disabled" if n.loan_left >= 60 else "disabled")
+            cfg(self.btn_net_quick, text=data["quick"])
+            for key, button in (("request", self.btn_net_req), ("quick", self.btn_net_quick),
+                                ("loan", self.btn_net_loan)):
+                button.state(["!disabled" if data["enabled"][key] else "disabled"])
         elif mode == "pending":
-            p = n.pending
-            self._net_set_status(tr("冷静期中 —— 仍可取消"), COLORS["warn"])
-            time_changed = cfg(self.net_lbl_time, text=fmt_ms(p["at"] - time.time()))
-            start_at = datetime.fromtimestamp(p["at"]).strftime("%H:%M")
-            cfg(self.net_lbl_sub,
-                text=tr("已申请 {m} 分钟 · {at} 联网").format(m=p['minutes'], at=start_at)
-            )
-        else:
-            self._net_set_status(tr("联网中"), COLORS["success"])
-            time_changed = cfg(self.net_lbl_time, text=fmt_ms(n.grant_left))
-            if n.grant_quick:
-                cfg(self.net_lbl_sub,
-                    text=tr("⚡ 快速访问 ×{a:g}").format(
-                        a=n.grant_rate)
-                )
-            else:
-                cfg(self.net_lbl_sub, text="")
-
-        self._net_bar_set(n)
-        cfg(self.net_lbl_quota,
-            text=tr("今日已用: {used} / {total}     今日剩余: {left}     可快速访问: {quick}").format(
-                used=fmt_hm(n.quota_used), total=fmt_hm(n.today_total),
-                left=fmt_hm(n.remaining), quick=fmt_hm(n.quick_left))
-        )
-        bits = []
-        mult = n.quota_multiplier
-        if abs(mult - 1.0) > 1e-9:
-            bits.append(tr("今天的联网倍率 ×{m}: 每日额度 {base} → 今天 {quota}").format(
-                m=f"{mult:g}", base=fmt_hm(float(config.DAILY_LIMIT)), quota=fmt_hm(n.limit)))
-        if abs(n.outing_factor - 1.0) > 1e-9:
-            bits.append(tr("外出: 今天只能用总额度的 {p}% (总额度 {full} → 能用 {total})").format(
-                p=f"{n.outing_factor * 100:g}", full=fmt_hm(n.full_total), total=fmt_hm(n.today_total)))
-        if n.outing_cooldown < 1.0:
-            bits.append(tr("外出中: 联网冷静期 ×{f}").format(f=f"{n.outing_cooldown:g}"))
-        if n.bonus_all > 0:
-            bits.append(tr("今天已借 {bonus},明天将扣 {cost}(明天剩余 {left})").format(
-                bonus=fmt_hm(n.bonus_all), cost=fmt_hm(n.tomorrow_used_all),
-                left=fmt_hm(n.tomorrow_remaining)))
-        if n.debt_all > 0:
-            bits.append(tr("今天要先还昨天借的 {debt}").format(debt=fmt_hm(n.debt_all)))
-        if n.gift_all > 0:
-            bits.append(tr("今天合约奖励的联网额度 {t}", t=fmt_hm(n.gift_all)))
-        cfg(self.net_lbl_debt, text="\n".join(bits))
-        if view_changed or time_changed:
-            self.pages["net"].notify_changed()
+            cfg(self.btn_net_upgrade, text=data["upgrade"])
+        color = COLORS[{"offline": "text_dim", "pending": "warn", "online": "success"}[mode]]
+        if self.net_dot_canvas.itemcget(self.net_dot_id, "fill") != color:
+            self.net_dot_canvas.itemconfig(self.net_dot_id, fill=color)
+        cfg(self.net_lbl_status, text=data["status"])
+        cfg(self.net_lbl_time, text=data["clock"])
+        cfg(self.net_lbl_sub, text=data["sub"])
+        self._net_bar_set(self.net)
+        cfg(self.net_lbl_quota, text=data["quota"])
+        cfg(self.net_lbl_debt, text=data["debt"])
 
     def _safe_minutes(self):
         try:

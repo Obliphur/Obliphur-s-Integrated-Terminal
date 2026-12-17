@@ -186,9 +186,8 @@ class PagesMixin:
         toast.info(tr("休息只剩 1 分钟了"))
 
     def update_comm_badge(self):
-        b = getattr(self, "nav_btns", {}).get("comm")
-        if b:
-            cfg(b, text=self.nav_labels["comm"] + (" ●" if self.comm.unread else ""))
+        if getattr(self, "nav_labels", {}).get("comm"):
+            self._sidebar_label("comm", " ●" if self.comm.unread else "")
 
 
     # ---- 规则: 设置 → 联网 里的弹窗 ----

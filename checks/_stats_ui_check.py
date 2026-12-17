@@ -273,13 +273,11 @@ root.deiconify()
 root.update()
 items = page.focus_cv.find_all()
 assert len(items) > 600
-svg = WebPageAdapter._canvas_svg(page.focus_cv)
-assert len(svg["shapes"]) == len(items)
 page._draw_focus()
-assert items == page.focus_cv.find_all() and WebPageAdapter._canvas_svg(page.focus_cv) is svg
+assert items == page.focus_cv.find_all()
 page.fog = lambda: 42
 page.refresh()
-assert page._focus_cache is None and page.focus_cv._chart_svg is None
+assert page._focus_cache is None
 # 日历：网页模式不创建单元格控件，不遍历控件树，回退后的原生文本一致。
 from unittest.mock import patch, Mock
 from pages.calendar_page import CalendarPage
@@ -300,17 +298,19 @@ class Clock(datetime):
 with patch("pages.web_page.is_webview2_available", return_value=False), patch("pages.calendar_page.datetime", Clock):
     cal = WebPageAdapter(root, lambda parent: CalendarPage(parent, CalendarDM()))
     delegate = cal._delegate
+    cal._visible = True
     delegate.set_web_mode(True)
     delegate.show()
     def switch(key):
         return cal._handle_action({"id": key, "type": "invoke"})["state"]["model"]
-    with patch.object(cal, "_walk", side_effect=AssertionError("日历不应读回控件")):
+    assert not hasattr(cal, "_walk")
+    with patch.object(delegate, "_build_ui", side_effect=AssertionError("日历不应构建原生控件")):
         assert switch("sleep")["cells"][2] == "1\n2.0h"
         assert switch("idle")["cells"][2] == "1\n2.0h"
         switch("sleep")
         assert "31\n1.0h" in switch("prev")["cells"]
         assert "31\n2.5h" in switch("study")["cells"]
-        assert not delegate.winfo_children() and not cal._control_map
+        assert not delegate.winfo_children()
         delegate.fog = lambda: 123
         model = switch("current")
         assert model["title"] == "???" and model["total"].endswith("???")

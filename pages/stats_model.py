@@ -1,0 +1,528 @@
+"""统计页的网页模型。只借用宿主的定时器，不创建或读取 Tk 控件。"""
+
+import random
+from datetime import datetime, timedelta
+
+import contract as C
+from config import COLORS, fmt_hm
+from data_manager import month_prefixes
+from data_manager.data_focus import compute_focus_days
+from i18n import tr
+from .contract_page import marks, term_line, term_short
+from .stats_page import (JOURNAL_FLAG, JOURNAL_TEXT, OTHER_BELOW, PALETTE, StatsPage,
+                         _focus_worker, _level_text, journal_wait)
+from .ui_perf import measure
+
+
+_TABS = (("journal", "📖  日志"), ("log", "📝  整点记录"), ("net", "🌐  联网理由"),
+         ("focus", "⏱  专注计时"), ("window", "🪟  窗口"), ("contracts", "⚔  合约"))
+
+
+def _terms(rows, combos):
+    """保留记录的组合顺序、降级前名称和失效标记。"""
+    result = []
+    for level, tid, void, orig in rows:
+        combo = C.COMBOS_BY_ID.get(combos.get(tid)) if not void else None
+        color = ""
+        if combo:
+            key = combo["color"]
+            color = "#d9a400" if key == "yellow" else C.COMBO_COLORS[key]
+        text = term_line(tid)
+        if orig:
+            text += tr("   [原 {name}]", name=term_short(orig))
+        if void:
+            text += "   [已失效]"
+        result.append({"marks": marks(level) or "—", "text": text, "void": void, "color": color,
+                       "combo": combo["name"] if combo else "", "effect": combo["desc"] if combo else ""})
+    return result
+
+
+class StatsModel:
+    # 仅复用不涉及控件的统计口径，原生页仍可独立回退。
+    _data = StatsPage._data
+    _color = StatsPage._color
+    _other_text = StatsPage._other_text
+    _contract_rows_data = StatsPage._contract_rows_data
+    _violation_rows_data = StatsPage._violation_rows_data
+
+    def __init__(self, master, data_manager, net_guard, focus_live=None):
+        self.master = master
+        self.dm = data_manager
+        self.net = net_guard
+        self.focus_live = focus_live
+        self.notify_changed = None
+        self.fog = lambda: None
+        self.contract_log = lambda: []
+        self.violation_log = lambda: []
+        self.journal_logs = lambda: []
+        self.journal_get = lambda: self.dm.daily_flag(JOURNAL_FLAG)
+        self.journal_set = lambda now: self.dm.set_daily_flag(JOURNAL_FLAG, now.strftime("%Y-%m-%dT%H:%M:%S"))
+        self.journal_synced = None
+        self.page = "log"
+        self.mode = {"log": "pct", "net": "pct", "window": "pct"}
+        self.month = "this"
+        self.device = "all"
+        self.contract_mode = "done"
+        self._journal_open = False
+        self._model = None
+        self._seed = None
+        self._hidden = False
+        self._focus_days = []
+        self._focus_cache = self._pending = None
+        self._focus_job = self._focus_poll = self._tick = None
+
+    def show(self):
+        # 重进时不能因上次停留在日志而消耗阅读机会。
+        self._hidden = self._journal_open = False
+        self.page = "log"
+        self.refresh()
+
+    def hide(self):
+        self._hidden = True
+        self._journal_open = False
+        self._stop_focus()
+        self._model = {"view": "stats", "hidden": True}
+
+    def web_model(self):
+        if not self._hidden and (self._model is None or self._seed != self.fog()):
+            self.refresh()
+        return self._model
+
+    def _tabs(self):
+        return {key: tr(label) for key, label in _TABS if key != "log" or self.dm.hour_enabled}
+
+    def _devices(self):
+        devices = {"all": "全部设备"}
+        devices.update((k, "本机" if k == "self" else n) for k, n in self.dm.window_devices())
+        return devices if len(devices) > 2 else {}
+
+    def web_action(self, body):
+        if self._hidden or not isinstance(body, dict) or body.get("type", "invoke") != "invoke":
+            return False
+        key, value = body.get("id"), body.get("value")
+        if not isinstance(value, str):
+            return False
+        if key == "page" and value in self._tabs():
+            if value == "contracts":
+                self.contract_mode = "done"
+            if value != "journal":
+                self._journal_open = False
+            self.page = value
+        elif key == "month" and self.page in self.mode and value in ("this", "last"):
+            self.month = value
+        elif key == "mode" and self.page in self.mode and value in ("pct", "total"):
+            self.mode[self.page] = value
+        elif key == "device" and self.page == "window" and value in self._devices():
+            self.device = value
+        elif key == "contract_mode" and self.page == "contracts" and value in ("done", "violations"):
+            self.contract_mode = value
+        else:
+            return False
+        self.refresh()
+        return True
+
+    def refresh(self):
+        if self._hidden:
+            return
+        tabs = self._tabs()
+        if self.page not in tabs:
+            self.page = "net"
+        self._seed = self.fog()
+        if self.page != "focus":
+            self._stop_focus()
+        model = {"view": "stats", "title": tr("📊  统计"), "page": self.page, "tabs": tabs}
+        if self.page == "journal":
+            model.update(self._journal())
+        elif self.page == "contracts":
+            model["contract_mode"] = self.contract_mode
+            if self.contract_mode == "violations":
+                model.update(heading=tr("⚠  违规记录"), violations=self._violation_rows_data())
+            else:
+                model.update(heading=tr("⚔  合约记录"), detail_title=tr("⚔  合约词条"))
+                model["contracts"] = [
+                    {"level": _level_text(a, b), "joint": tr("🤝 {who}", who=who) if who else "",
+                     "terms": _terms(terms, combos)}
+                    for (a, b), terms, combos, who in self._contract_rows_data()]
+        elif self.page == "focus":
+            self._load_focus()
+            model.update(self._focus_chart())
+        else:
+            if self.page == "window":
+                devices = self._devices()
+                if self.device not in devices:
+                    self.device = "all"
+                model.update(devices=devices, device=self.device)
+            model.update(self._pie())
+        self._model = model
+
+    def _journal(self):
+        if self._seed is not None:
+            return {"text": "???"}
+        if not self._journal_open:
+            now = datetime.now()
+            left = journal_wait(self.journal_get(), now)
+            if left > 0:
+                return {"text": "已经看过了.", "note": f"{fmt_hm(left)} 之后才能再看."}
+            self.journal_set(now)
+            self._journal_open = True
+            if self.journal_synced:
+                self.journal_synced()
+        return {"text": tr(JOURNAL_TEXT), "note": "2 小时只能看一次.",
+                "logs": [(str(day), str(text)) for day, text in self.journal_logs()]}
+
+    def _pie(self):
+        this, last = month_prefixes()
+        label, prefix = ("上月", last) if self.month == "last" else ("本月", this)
+        pct = self.mode[self.page] == "pct"
+        items = sorted(self._data(prefix).items(), key=lambda pair: (-pair[1], pair[0]))
+        total = sum(v for _, v in items)
+        main = [(k, v) for k, v in items if total > 0 and v / total >= OTHER_BELOW][:len(PALETTE)]
+        other = items[len(main):]
+        slices = []
+        if other and total > 0:
+            main.append(("???" if self._seed is not None else "其他", sum(v for _, v in other)))
+        for i, (name, seconds) in enumerate(main):
+            grouped = bool(other) and i == len(main) - 1
+            color = COLORS["chart_other"] if grouped else self._color(i, name)
+            ratio = seconds / total
+            value = f"{ratio:.1%}" if pct else fmt_hm(seconds)
+            tip = self._other_text({"other": other, "grand": total}) if grouped else ""
+            slices.append({"name": name, "value": value, "ratio": ratio, "color": color, "tip": tip,
+                           "ink": COLORS["text_dim" if color == COLORS["chart_empty"] else "on_accent"],
+                           "label": (f"{ratio:.0%}" if pct else value) if ratio >= .06 else ""})
+        return {"heading": f"{label} · {prefix}", "month": self.month, "mode": self.mode[self.page],
+                "total": f"合计 {fmt_hm(total)} · {len(items)} 项", "slices": slices, "empty": COLORS["chart_empty"]}
+
+    def _stop_focus(self):
+        for timer in (self._focus_poll, self._tick):
+            if timer is not None:
+                self.master.after_cancel(timer)
+        if self._focus_job is not None:
+            self._focus_job.cancel()
+        self._focus_job = self._pending = self._focus_poll = self._tick = None
+
+    def _focus_tick(self):
+        self._tick = None
+        if self.page == "focus" and not self._hidden:
+            self.refresh()
+            if self.notify_changed:
+                self.notify_changed()
+
+    def _load_focus(self):
+        now = datetime.now()
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        days = [today - timedelta(days=i) for i in range(self.dm.FOCUS_DAYS)]
+        if self._seed is not None:
+            self._stop_focus()
+            self._focus_cache = None
+            self._focus_days = []
+            for day in days:
+                rnd = random.Random(f"{self._seed}/focus/{day:%Y-%m-%d}")
+                hours = []
+                for h in range(24):
+                    st = rnd.choice((0, 0, rnd.uniform(0, 3600), 3600))
+                    br = rnd.uniform(0, 3600 - st)
+                    hours.append((st, br) if day + timedelta(hours=h) <= now else (0, 0))
+                self._focus_days.append((day, hours))
+        else:
+            live = self.focus_live() if self.focus_live else None
+            with measure("focus.snapshot"):
+                snapshot = self.dm.focus_snapshot(days, live)
+            if snapshot != self._pending:
+                if self._focus_job is not None:
+                    self._stop_focus()
+                if snapshot != self._focus_cache:
+                    # 跨日或刚退出黑雾时，等待新快照期间不展示旧数据。
+                    if self._focus_cache is None or not self._focus_days or self._focus_days[0][0] != today:
+                        self._focus_days = []
+                    self._pending = snapshot
+                    self._focus_job = _focus_worker.submit(compute_focus_days, snapshot)
+                    self._focus_poll = self.master.after(12, self._finish_focus)
+        if self._tick is None:
+            self._tick = self.master.after(60000, self._focus_tick)
+
+    def _finish_focus(self):
+        self._focus_poll = None
+        job = self._focus_job
+        if job is None:
+            return
+        if not job.done():
+            self._focus_poll = self.master.after(12, self._finish_focus)
+            return
+        snapshot = self._pending
+        self._focus_job = self._pending = None
+        if self.fog() is not None or snapshot[-1][0][0].date() != datetime.now().date():
+            self.refresh()
+        else:
+            self._focus_days = job.result()
+            self._focus_cache = snapshot
+            self._model = {**self._model, **self._focus_chart()}
+        if self.notify_changed:
+            self.notify_changed()
+
+    def _focus_chart(self):
+        now = datetime.now()
+        fog = self._seed is not None
+        days = []
+        minute = StatsPage._fmt_min
+        for i, (day, hours) in enumerate(self._focus_days):
+            bars = []
+            for h, (st, br) in enumerate(hours):
+                future = day + timedelta(hours=h) > now
+                blank = max(0, 3600 - st - br)
+                body = ("尚未到来" if future else
+                        f"专注 {minute(st)} 分 · 休息 {minute(br)} 分 · 空白 {minute(blank)} 分")
+                date = "???" if fog else day.strftime("%m-%d")
+                tip = f"{date}  {h:02d}:00–{(h + 1) % 24:02d}:00\n{body}"
+                bars.append([st, br, future, tip])
+            days.append({"day": StatsPage._day_label(day, i == 0, fog), "hours": bars,
+                         "study": fmt_hm(sum(s for s, _ in hours)), "rest": fmt_hm(sum(b for _, b in hours))})
+        return {"days": days, "study": COLORS["focus_study"], "rest": COLORS["focus_break"],
+                "empty": COLORS["chart_empty"], "future": COLORS["chart_future"]}
+
+
+CSS = r"""
+.st-view{font-variant-numeric:tabular-nums;line-height:1.5;overflow-wrap:anywhere}
+.st-view h2,.st-view h3{margin:0;font-size:20px}.st-view h3{font-size:17px}
+.st-line,.st-choices,.st-key,.st-record{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.st-line{justify-content:space-between;margin-bottom:12px}.st-choices{gap:5px}
+.st-choices button{font-size:14px;padding:6px 10px}
+.st-choices button[aria-pressed=true]{background:var(--accent-fill);border-color:var(--accent-fill);color:var(--on-accent-fill);font-weight:600}
+.st-sub{margin-left:auto;font-size:14px;color:var(--text-dim)}
+.st-sub button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+.st-panel,.st-dialog{border:1px solid var(--border);border-radius:8px;padding:16px;background:var(--bg-card);color:var(--text)}
+.st-panel h3,.st-dialog h3{margin-bottom:10px}
+.st-article{white-space:pre-wrap;line-height:1.7;user-select:text}
+.st-dim,.st-time{color:var(--text-dim);font-size:14px}
+.st-entry{padding:10px 0;border-top:1px solid var(--border);margin-top:8px}
+.st-entry:last-child{padding-bottom:0}.st-accent{color:var(--accent);font-weight:600}
+.st-record{gap:14px;width:100%;margin-top:8px;padding:14px;text-align:left}
+.st-record strong{font-size:19px}.st-record span:last-child{margin-left:auto}
+.st-dialog{width:min(660px,92vw);max-height:88vh;overflow:auto;padding:20px}
+.st-dialog::backdrop{background:rgba(0,0,0,.38)}
+.st-term{display:grid;grid-template-columns:4em 1fr;gap:8px;margin:9px 0;white-space:pre-wrap}
+.st-term b{font-size:13px}.st-dialog button{display:block;margin:16px 0 0 auto}
+.st-pie{display:grid;grid-template-columns:minmax(0,1fr) minmax(245px,1fr);gap:18px;align-items:center}
+.st-pie svg{width:100%;max-width:410px;justify-self:center;display:block}
+.st-pie text{font-weight:600;pointer-events:none}.st-pie path:hover,.st-pie circle:hover{filter:brightness(1.1)}
+.st-legend{max-height:max(240px,100vh - 245px);overflow:auto;font-size:14px;padding:2px 4px}
+.st-item{display:grid;align-items:center;grid-template-columns:auto 1fr auto;gap:9px;padding:6px;border-radius:4px}
+.st-item:hover,.st-item:focus-visible{background:var(--bg)}
+.st-dot{display:inline-block;width:12px;height:12px;border-radius:3px;flex:none}
+.st-days{overflow-x:auto;font-size:13px;padding:10px 0}
+.st-day{display:grid;grid-template-columns:93px 1fr 108px;align-items:center;gap:9px;min-width:493px}
+.st-day+.st-day{margin-top:clamp(8px,2vh,22px)}
+.st-hours{display:grid;position:relative;grid-template-columns:repeat(24,1fr)}
+.st-axis{color:var(--text-dim);height:12px;font-size:12px}.st-axis span{position:absolute}
+.st-day:not(:nth-child(2)){color:var(--text-dim)}.st-day:nth-child(2)>span{font-weight:600}
+.st-hour{padding:0 10%;height:clamp(30px,calc((100vh - 345px) / 7),68px)}
+.st-bar{display:flex;height:100%;flex-direction:column-reverse;overflow:hidden;border-radius:2px}
+.st-hour:hover .st-bar{outline:1px solid var(--accent)}
+.st-tip{position:fixed;z-index:10;pointer-events:none;background:var(--text);color:var(--bg);font-size:13px;
+ white-space:pre-wrap;max-width:min(460px,94vw);max-height:96vh;overflow:hidden;line-height:1.35;border-radius:5px;padding:7px 10px}
+@media(max-width:640px){.st-pie{grid-template-columns:1fr}.st-pie svg{max-width:300px}.st-legend{max-height:none}}
+"""
+
+
+JS = r"""
+const root=$('body');
+if(m.hidden){root.replaceChildren();return}
+const old=root.querySelector('.st-view');
+const signature=JSON.stringify(m);
+if(old?.signature===signature)return;
+const scroll=root.scrollTop, legendScroll=old?.querySelector('.st-legend')?.scrollTop||0;
+const daysScroll=old?.querySelector('.st-days')?.scrollLeft||0;
+const active=document.activeElement?.dataset?.statsKey;
+const controls=new Map();
+function el(parent,tag,cls='',text=''){
+  const node=document.createElement(tag);
+  if(cls)node.className=cls;
+  if(text!=='')node.textContent=text;
+  if(parent)parent.appendChild(node);
+  return node;
+}
+function key(node,id){node.dataset.statsKey=id;controls.set(id,node)}
+function choices(parent,id,options,sub=false){
+  const group=el(parent,'div','st-choices'+(sub?' st-sub':''));
+  if(id==='mode')el(group,'span','','显示:');
+  for(const [value,label] of Object.entries(options)){
+    const b=el(group,'button','',label);
+    key(b,id+':'+value);
+    b.setAttribute('aria-pressed',String(m[id]===value));
+    b.onclick=()=>action(id,'invoke',value);
+  }
+}
+function dot(parent,color){el(parent,'i','st-dot').style.backgroundColor=color}
+const view=el(null,'section','st-view');
+view.signature=signature;
+const tip=el(view,'div','st-tip');
+tip.hidden=true;
+function hover(node,text){
+  node.setAttribute('aria-label',text);
+  function show(x,y){
+    if(tip.textContent!==text)tip.textContent=text;
+    tip.hidden=false;
+    const w=tip.offsetWidth,h=tip.offsetHeight;
+    tip.style.left=Math.max(4,x+w+18<innerWidth?x+13:x-w-9)+'px';
+    tip.style.top=Math.max(4,y+h+18<innerHeight?y+13:y-h-9)+'px';
+  }
+  node.onpointermove=e=>show(e.clientX,e.clientY);
+  node.onpointerleave=node.onblur=()=>tip.hidden=true;
+  node.onfocus=()=>{const r=node.getBoundingClientRect();show(r.left,r.bottom)};
+}
+view.addEventListener('wheel',()=>tip.hidden=true,{passive:true});
+const head=el(view,'header','st-line');
+el(head,'h2','',m.title);
+if(m.month)choices(head,'month',{last:'上月',this:'本月'});
+const nav=el(view,'div','st-line');
+choices(nav,'page',m.tabs);
+if(m.mode)choices(nav,'mode',{pct:'占比',total:'总时间'},true);
+if(m.contract_mode)choices(nav,'contract_mode',{done:'通过记录',violations:'违规记录'},true);
+if(m.devices && Object.keys(m.devices).length)choices(el(view,'div','st-line'),'device',m.devices);
+const panel=el(view,'section','st-panel');
+function entries(rows,empty){
+  if(!rows.length)el(panel,'div','st-dim',empty);
+  for(const [at,text] of rows){
+    const entry=el(panel,'article','st-entry');
+    el(entry,'div',m.logs?'st-accent':'st-time',at);
+    el(entry,'div','st-article',text);
+  }
+}
+function details(rec){
+  const dialog=el(view,'dialog','st-dialog');
+  dialog.setAttribute('aria-label',m.detail_title);
+  el(dialog,'h3','',m.detail_title);
+  el(dialog,'div','st-accent','等级 '+rec.level);
+  let combo='';
+  for(const t of rec.terms){
+    if(t.combo && t.combo!==combo){
+      const name=el(dialog,'strong','',t.combo);
+      name.style.color=t.color;
+      name.title=t.effect;
+    }
+    combo=t.combo;
+    const term=el(dialog,'div','st-term');
+    term.style.color=t.void?'var(--text-dim)':t.color;
+    const marks=el(term,'b','',t.marks);
+    if(!t.void&&!t.color)marks.style.color='var(--accent)';
+    el(term,'span','',t.text);
+  }
+  el(dialog,'button','accent','关闭').onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  dialog.showModal();
+}
+function pie(){
+  const line=el(panel,'div','st-line');
+  el(line,'strong','',m.heading);
+  el(line,'span','st-dim',m.total);
+  const body=el(panel,'div','st-pie');
+  function svg(parent,tag,attrs){
+    const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+    parent.appendChild(node);
+    return node;
+  }
+  const chart=svg(body,'svg',{viewBox:'0 0 340 340'});
+  const legend=el(body,'div','st-legend');
+  const point=(angle,r)=>[170+r*Math.sin(angle),170-r*Math.cos(angle)];
+  const label=(x,y,text,color)=>{
+    const t=svg(chart,'text',{x,y,fill:color,'text-anchor':'middle','dominant-baseline':'central','font-size':13});
+    t.textContent=text;
+  };
+  if(!m.slices.length){
+    svg(chart,'circle',{cx:170,cy:170,r:165,fill:m.empty});
+    label(170,170,'暂无数据','var(--text-dim)');
+    return;
+  }
+  let start=0;
+  const labels=[];
+  for(const item of m.slices){
+    const end=start+item.ratio*2*Math.PI;
+    let shape;
+    if(item.ratio>=1)shape=svg(chart,'circle',{cx:170,cy:170,r:165,fill:item.color});
+    else {
+      const d=`M170,170 L${point(start,165)} A165,165 0 ${item.ratio>.5?1:0} 1 ${point(end,165)} Z`;
+      shape=svg(chart,'path',{d,fill:item.color,stroke:'var(--bg-card)','stroke-width':2});
+    }
+    if(item.label)labels.push([...point((start+end)/2,item.ratio>=1?0:102),item.label,item.ink]);
+    start=end;
+    const row=el(legend,'div','st-item');
+    dot(row,item.color);
+    el(row,'span','',item.name);
+    el(row,'b','',item.value);
+    const text=item.name+'    '+item.value+(item.tip?'\n'+item.tip:'');
+    hover(shape,text);
+    if(item.tip){row.tabIndex=0;key(row,'other');hover(row,text)}
+  }
+  for(const args of labels)label(...args);
+}
+function focusChart(){
+  const keys=el(nav,'div','st-line st-sub');
+  for(const [name,color] of [['专注',m.study],['休息',m.rest],['空白',m.empty]]){
+    const item=el(keys,'span','st-key');
+    dot(item,color);
+    el(item,'span','',name);
+  }
+  const days=el(panel,'div','st-days');
+  const top=el(days,'div','st-day');
+  el(top,'span');
+  const axis=el(top,'div','st-hours st-axis');
+  for(let h=0;h<=24;h+=3){
+    const tick=el(axis,'span','',String(h).padStart(2,'0'));
+    if(h===24)tick.style.right='0';else tick.style.left=h/24*100+'%';
+  }
+  for(const day of m.days){
+    const row=el(days,'div','st-day');
+    el(row,'span','',day.day);
+    const hours=el(row,'div','st-hours');
+    for(const [st,br,future,text] of day.hours){
+      const hour=el(hours,'div','st-hour');
+      const bar=el(hour,'div','st-bar');
+      bar.style.backgroundColor=future?m.future:m.empty;
+      for(const [sec,color] of [[st,m.study],[br,m.rest]]){
+        if(!sec)continue;
+        const part=el(bar,'i');
+        part.style.height=sec/36+'%';
+        part.style.backgroundColor=color;
+      }
+      hover(hour,text);
+    }
+    const totals=el(row,'div');
+    el(totals,'b','','专注 '+day.study).style.color=m.study;
+    el(totals,'div','','休息 '+day.rest).style.color=m.rest;
+  }
+}
+if(m.page==='journal'){
+  el(panel,'h3','',m.tabs.journal);
+  el(panel,'div','st-article',m.text);
+  if(m.note)el(panel,'div','st-dim',m.note);
+  if(m.logs)entries(m.logs,'还没有日志.');
+}else if(m.page==='contracts'){
+  el(panel,'h3','',m.heading);
+  if(m.violations)entries(m.violations,'还没有违规记录.');
+  else {
+    if(!m.contracts.length)el(panel,'div','st-dim','还没有顺利完成的合约.');
+    m.contracts.forEach((rec,i)=>{
+      const b=el(panel,'button','st-record');
+      key(b,'record:'+i);
+      el(b,'span','st-dim','等级');
+      el(b,'strong','st-accent',rec.level);
+      if(rec.joint)el(b,'span','st-accent',rec.joint);
+      el(b,'span','st-dim','点击查看词条');
+      b.onclick=()=>details(rec);
+    });
+  }
+}else if(m.page==='focus')focusChart();
+else pie();
+const section=m.page+':'+(m.contract_mode||'');
+const same=old?.section===section;
+view.section=section;
+root.replaceChildren(view);
+root.scrollTop=same?scroll:0;
+if(same){
+  const legend=view.querySelector('.st-legend'),days=view.querySelector('.st-days');
+  if(legend)legend.scrollTop=legendScroll;
+  if(days)days.scrollLeft=daysScroll;
+}
+controls.get(active)?.focus({preventScroll:true});
+"""

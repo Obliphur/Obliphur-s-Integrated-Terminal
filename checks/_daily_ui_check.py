@@ -73,20 +73,36 @@ with patch.object(page, "_sync_num", wraps=page._sync_num) as sync_num:
 page.show_tab("daily")
 assert row["var"].get() == "22:31"
 
-# 通用网页控件编号不应随兄弟节点的显隐而发生变化。
+# 正常路径不创建原生设置控件；保留按页提交、验证和等待规则。
 from pages.web_page import WebPageAdapter
-with patch("pages.web_page.is_webview2_available", return_value=False):
-    web = WebPageAdapter(root, tk.Frame)
-first, second = tk.Label(web._delegate, text="标题"), tk.Entry(web._delegate)
-first.pack()
-second.pack()
-state = web._build_state()
-entry_id = state["tree"]["children"][-1]["id"]
-first.pack_forget()
-new = web._build_state()
-assert new["revision"] > state["revision"] and new["tree"]["children"][0]["id"] == entry_id
-assert web._handle_action({"type": "set", "id": entry_id, "value": "42"})["ok"]
-assert second.get() == "42"
+from pages.settings_page import web_model
+import json
+with patch("pages.web_page.is_webview2_available", return_value=True), patch.object(WebPageAdapter, "_build_webview"):
+    web = WebPageAdapter(root, lambda p: SettingsPage(p, sm),
+                         model=lambda p: web_model.SettingsModel(p, sm, data_dir=tempfile.mkdtemp()),
+                         renderer=web_model)
+    web.show()
+    assert web._native_host is None and not web._delegate.winfo_children()
+    assert not hasattr(web, "_walk")
+    def send(op, key, value=""):
+        return web._handle_action(dict(type=op, id=key, value=value))
+    assert send("tab", "daily")["ok"]
+    assert not send("save", "daily", {"THEME": "classic"})["ok"]
+    assert not send("save", "net", {"SLEEP_MON": "23:15"})["ok"]
+    with patch("toast.warn") as warn, patch("toast.success"):
+        send("save", "daily", {"SLEEP_MON": "25:66"})
+        assert warn.called and not sm.is_staged("SLEEP_MON")
+        assert send("save", "daily", {"SLEEP_MON": "23:30"})["ok"]
+        assert sm.is_staged("SLEEP_MON") or sm.ui_number("SLEEP_MON") == "23:30"
+        send("cancel", "SLEEP_MON")
+    for key in ("basic", "timer", "log", "window", "daily", "sound", "net", "floating"):
+        state = send("tab", key)["state"]
+        assert state["model"]["tab"] == key and "tree" not in state
+        json.dumps(state)
+    web.hide()
+    assert not send("tab", "basic")["ok"]
+    web.destroy()
+
 # 动效开关只影响这台设备；滚动能反向、立即定位，并接受不足一格的输入。
 from types import SimpleNamespace
 from pages.widgets import ScrollArea

@@ -1,0 +1,282 @@
+"""设置的沟通、AI 模型子页。网页只接收展示字段，原生对话框仍在本地操作。"""
+
+import os
+from functools import partial
+
+from .settings_comm import CommSettingsMixin
+from .settings_record import RecordSettingsMixin
+
+
+_MODELS = (
+    ("main", "聊天模型（主模型）"), ("ocr", "识字模型"), ("review", "评判模型"),
+    ("memory", "记忆整理模型"), ("image", "生图模型（小屋记录）"),
+)
+_ROOM_NUMBERS = (
+    ("room_npc_interval", "触发间隔（秒）", 10, 300, 30),
+    ("room_npc_prob", "每次触发概率（%）", 5, 100, 30),
+    ("room_npc_idle_min", "注意力半衰期（分钟）", 1, 120, 15),
+)
+
+
+class _Page(CommSettingsMixin):
+    """一次构造同时产生行和允许的操作，不把回调或整个配置交给网页。"""
+
+    def __init__(self, owner, request=None):
+        self.owner = owner
+        self.request = request
+        self.comm = owner.comm
+        self.cards = []
+        self.actions = {}
+        if self.comm is None:
+            return
+        if owner._tab == "models":
+            self._models()
+        elif owner._tab == "comm":
+            if request is None or request == "persona" or request == "primary_persona" or request.startswith(("persona.", "partner.")):
+                self._personas()
+            self._preferences()
+            self._room()
+            if request is None or request == "show_avatar" or ".avatar." in request:
+                self._avatars()
+
+    # 复用原生对话框，不构造旧设置页的任何控件。
+    _open_uri = staticmethod(RecordSettingsMixin._open_uri)
+
+    def winfo_toplevel(self):
+        return self.owner.winfo_toplevel()
+
+    def _refresh_avatars(self):
+        pass  # 同步操作统一由 handle 刷新。
+
+    def _refresh_snapshot_refs(self):
+        # 标注参考图的对话框在 handle 返回后才完成保存。
+        self.owner.refresh()
+
+    def _section(self, title):
+        self.cards.append({"title": title, "rows": []})
+
+    def _label(self, label, value=""):
+        self.cards[-1]["rows"].append({"kind": "label", "label": label, "value": value})
+
+    def _row(self, kind, key, label, value, action, *, disabled=False, options=None):
+        row = {"kind": kind, "id": key, "label": label, "value": value, "disabled": disabled}
+        if options is not None:
+            row["options"] = [[v, text] for v, text in options]
+        self.cards[-1]["rows"].append(row)
+        if not disabled and self.request == key:
+            self.actions[key] = (row, action)
+
+    def _button(self, key, label, action, *, disabled=False):
+        self._row("button", key, label, "", action, disabled=disabled)
+
+    def _toggle(self, key, label, enabled):
+        def save(value):
+            if key == "user_adult":
+                self.comm.set_user_adult(value == "1")
+            else:
+                self.comm.set_cfg(**{key: value == "1"})
+
+        self._row("toggle", key, label, "1" if enabled else "0", save)
+
+    def _models(self):
+        ai = self.comm.ai
+        self._section("新增/修改 AI 配置")
+        self._button("models.api", "设置", self._comm_api)
+        # configs 只提供可见的配置摘要。不要读取或传递含密钥的 profile。
+        main = ai.config_for("")
+        visible = {item["id"]: item for item in ai.configs()}
+        for role, title in _MODELS:
+            self._section(title)
+            cid = main if role == "main" else ai.task_assign.get(role, "")
+            item = visible.get(cid)
+            text = "跟随聊天模型" if role != "main" else "—"
+            if item:
+                text = f"{item['name']} · {item.get('model') or '—'}"
+            self._label("当前配置", text)
+            self._button(f"models.{role}", "选择", partial(self._pick_task_model, role, title),
+                         disabled=role == "main" and not visible)
+
+    def _show_restore(self, current):
+        """定时刷新不反复解码内置档案；实际还原前仍按最新内容校验。"""
+        import comm
+        if current != comm.DEFAULT_PERSONA or self.request is not None:
+            return self.request in (None, "persona.restore") and self.comm.claudia_differs()
+        names = (comm.DEFAULT_PERSONA, comm.DEFAULT_BACKGROUND, comm.DEFAULT_ROUTINE,
+                 comm.DEFAULT_EXAMPLE, comm.DEFAULT_PROFILE)
+        folder = self.comm.personas
+        try:
+            stats = (os.stat(os.path.join(folder, n)) for n in names)
+            sig = (folder, tuple((s.st_mtime_ns, s.st_size) for s in stats))
+        except OSError:
+            return self.comm.claudia_differs()
+        cached = getattr(self.owner, "_web_restore_state", None)
+        if cached is None or cached[0] != sig:
+            cached = self.owner._web_restore_state = (sig, self.comm.claudia_differs())
+        return cached[1]
+
+    def _personas(self):
+        import comm
+        from comm.comm_persona import read_partner_profile
+
+        c = self.comm
+        labels = comm.persona_labels(comm.list_personas(c.personas))
+        current = c.persona_name()
+        self._section("人设")
+        self._row("select", "persona", "当前人设", current, lambda v: c.set_cfg(persona=v),
+                  options=labels, disabled=not labels)
+        rec = {"claudia": "Claude", "gemina": "Gemini", "charlotte": "ChatGPT"}.get(
+            comm.persona_title(current).strip().casefold())
+        if rec:
+            self._label(f"推荐使用{rec}")
+        self._button("persona.profile", "打开人设简介", self._comm_open_persona_profile, disabled=not current)
+        self._button("persona.create", "创建人设", self._comm_create_persona)
+        self._button("persona.import", "导入", self._comm_import)
+        self._button("persona.folder", "打开文件夹", self._comm_open_folder)
+        if self._show_restore(current):
+            self._label("Claudia 的内容和默认人设不一样")
+            self._button("persona.restore", "还原", self._comm_restore_claudia)
+
+        self._section("主人设与伴侣设定")
+        primary = c.primary_persona()
+        people = [(n, lab) for n, lab in labels
+                  if comm.persona_title(n).strip().casefold() != comm.ASSISTANT_TITLE]
+        self._row("select", "primary_persona", "主人设", primary, c.set_primary_persona,
+                  options=[("", "无（纯友谊）"), *people])
+        for name, label in people:
+            if name == primary:
+                continue
+            partner = c.partner_config(name)
+            self._row("select", f"partner.mode:{name}", f"{label} · 伴侣状态", partner["mode"],
+                      lambda v, n=name: c.set_partner_config(n, mode=v), options=self._partner_mode_choices())
+            self._row("select", f"partner.freq:{name}", f"{label} · 伴侣话题频率", partner["freq"],
+                      lambda v, n=name: c.set_partner_config(n, freq=v), options=self._partner_freq_choices(),
+                      disabled=partner["mode"] not in ("partnered", "natural"))
+            if read_partner_profile(c.personas, name):
+                self._button(f"partner.profile:{name}", f"{label} · 伴侣档案",
+                             partial(self._comm_open_partner_profile, name))
+
+    def _preferences(self):
+        import comm
+
+        c = self.comm
+        self._section("我的身份背景")
+        profile = str(c.cfg.get("user_profile") or "")
+
+        def save_profile(value):
+            text = value.strip()[:comm.MAX_PROFILE]
+            if text != profile:
+                c.set_cfg(user_profile=text)
+
+        self._row("textarea", "user_profile", "身份背景", profile, save_profile)
+        self._toggle("user_adult", "我已满 18 岁（成年状态，同步至已绑定设备）", c.user_adult())
+        self._section("解答图片")
+        self._toggle("answer_images", "使用解答图片模式", c.answer_images_on())
+        self._section("主动发起")
+        self._toggle("bg_pro", "允许非正在聊天的人发起对话", c.bg_on())
+        self._section("主动谈话语言")
+        lang = c.pro_lang()
+        options = [("", "不指定")] + [(s, s) for s in comm.PRO_LANGS]
+        custom = lang if lang not in comm.PRO_LANGS else ""
+        if custom:
+            options.append((custom, custom))
+
+        def save_lang(value):
+            text = value.strip()[:comm.MAX_PRO_LANG]
+            if text == "不指定":
+                text = ""
+            if text != lang:
+                c.set_cfg(pro_lang=text)
+
+        self._row("select", "pro_lang", "主动谈话语言", lang, save_lang, options=options)
+        self._row("text", "pro_lang.custom", "自定义语言", custom, save_lang)
+        self._section("日程跟随")
+        self._toggle("sched_follow", "开启日程跟随", c.sf_on())
+
+    def _room(self):
+        c = self.comm
+        self._section("情景房间 · 角色对话")
+        self._toggle("room_npc_chat", "允许非玩家角色自动行动 / 对话", c.cfg.get("room_npc_chat", False))
+        self._toggle("room_npc_always_api", "每次行动都调用 API", c.cfg.get("room_npc_always_api", True))
+        self._toggle("room_auto_enter", "默认页面为小屋", c.cfg.get("room_auto_enter", True))
+        self._toggle("room_react_to_move", "对移动作出反应", c.cfg.get("room_react_to_move", False))
+        for key, label, low, high, default in _ROOM_NUMBERS:
+            self._row("text", key, f"{label} {low}–{high}", str(c.cfg.get(key) or default),
+                      lambda v, k=key: c.set_cfg(**{k: int(v)}))
+
+        refs = getattr(c, "snapshot_refs", None)
+        if refs is None:
+            return
+        self._section("小屋记录 · 参考图库")
+        self._button("refs.add", "＋ 添加参考图", self._comm_add_snapshot_ref)
+        items = refs.list_refs()
+        if not items:
+            self._label("尚未添加参考图")
+        for item in items:
+            rid = item["id"]
+            label = f"[{item['tag']}] {item['file']}"
+            if item.get("note"):
+                label += f" · {item['note']}"
+            self._button(f"refs.remove:{rid}", f"移除 · {label}", partial(refs.remove, rid))
+
+    def _avatars(self):
+        c = self.comm
+        self._section("头像")
+        show = bool(c.cfg.get("show_avatar"))
+        self._toggle("show_avatar", "显示头像", show)
+        if not show:
+            return
+        current = c.persona_name()
+        for who, label in (("me", "我"), ("ai", "对方")):
+            # 把目标人设绑定到操作，切换人设后拒绝旧页面的移除请求。
+            key = f"avatar.{who}:{current}"
+            has_avatar = bool(current and c.avatar_path(who))
+            self._button(f"pick.{key}", f"{label} · 选择头像", partial(self._comm_pick_avatar, who),
+                         disabled=not current)
+            self._button(f"view.{key}", f"{label} · 预览头像", partial(self._view_avatar, who),
+                         disabled=not has_avatar)
+            self._button(f"remove.{key}", f"{label} · 移除头像", partial(self._comm_remove_avatar, who),
+                         disabled=not has_avatar)
+
+    def _view_avatar(self, who):
+        from ..comm_page import CommPage
+        CommPage._show_image(self.owner, self.comm.avatar_path(who))
+
+
+def cards(self) -> list:
+    return _Page(self).cards
+
+
+def handle(self, id, value) -> bool:
+    """按当前状态重建可用操作，拒绝跨页、失效、禁用和不在候选项中的请求。"""
+    if not isinstance(id, str) or not id or len(id) > 512:
+        return False
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    entry = _Page(self, id).actions.get(id)
+    if entry is None:
+        return False
+    row, action = entry
+    kind = row["kind"]
+    if kind == "button":
+        if value:
+            return False
+        action()
+    else:
+        if kind == "toggle" and value not in ("0", "1"):
+            return False
+        if kind == "select" and not any(value == v for v, _ in row["options"]):
+            return False
+        if kind == "text":
+            if not value.isprintable():
+                return False
+            for key, _, low, high, _ in _ROOM_NUMBERS:
+                if id == key and not (len(value) <= 3 and value.isascii() and value.isdecimal()
+                                      and low <= int(value) <= high):
+                    return False
+        action(value)
+    self.refresh()
+    return True
