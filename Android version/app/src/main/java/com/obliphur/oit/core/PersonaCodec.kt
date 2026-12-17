@@ -26,7 +26,8 @@ object PersonaCodec {
     fun protectedName(name: String): Boolean {
         val base = name.lowercase().removeSuffix(".bak")
         val stem = base.substringBeforeLast('.')
-        return base.substringAfterLast('.') in listOf("txt", "md") && (stem == "claudia" || stem.startsWith("claudia_"))
+        return (base.substringAfterLast('.') in listOf("txt", "md") || PersonaTemplates.isFileName(base)) &&
+            (stem == "claudia" || stem.startsWith("claudia_"))
     }
 
     private fun xor(data: ByteArray, nonce: ByteArray): ByteArray {
@@ -69,7 +70,9 @@ object PersonaCodec {
         return MAGIC + payload.chunked(96).joinToString("\n") + "\n"
     }
 
-    fun read(file: File): String = file.bufferedReader(Charsets.UTF_8).use { reader ->
+    fun read(file: File): String = file.bufferedReader(Charsets.UTF_8).use { read(it) }
+
+    internal fun read(reader: java.io.Reader): String {
         val out = StringBuilder()
         val buf = CharArray(4096)
         while (out.length <= MAX_STORED) {
@@ -77,7 +80,8 @@ object PersonaCodec {
             if (n < 0) break
             out.append(buf, 0, n)
         }
-        decode(out.toString())
+        require(out.length <= MAX_STORED)
+        return decode(out.toString())
     }
 
     fun write(file: File, text: String) {

@@ -10,6 +10,7 @@ from comm.comm_prompt import prefix_prompt, native_persona_text
 import shutil
 import zlib
 import config
+from .comm_templates import TEMPLATE_SUFFIX, CompiledTemplate, parse_template, validate_template
 from .persona_codec import MAX_PERSONA, read_file, write_file, migrate_file
 
 SHIFT_LO, SHIFT_HI = 0, 24 * 60 - 1   # 存档只校验合法钟点；新请求的范围由人设模板决定
@@ -355,7 +356,7 @@ def list_personas(folder: str) -> list:
     try:
         names = [n for n in os.listdir(folder)
                  if n.lower().endswith(PERSONA_EXT) and n.lower() != "readme.md"
-                 and not is_profile_name(n) and not is_partner_profile_name(n)
+                 and not is_profile_name(n) and not is_legacy_template(n)
                  and os.path.isfile(os.path.join(folder, n))]
     except OSError:
         return []
@@ -444,8 +445,20 @@ def read_persona(folder: str, name: str) -> str:
         return read_file(os.path.join(folder, name)).strip()
     except (OSError, ValueError):
         return ""
-ROUTINE_SUFFIX = "_templates"         # 模板文件: 人设 X.txt 的配套文件 X_templates.txt
-ROUTINE_OLD_SUFFIX = "_routine"       # 旧版日程文件名, 读取时兼容
+
+
+def is_template_file(name: str) -> bool:
+    return len(name) > len(TEMPLATE_SUFFIX) and name.lower().endswith(TEMPLATE_SUFFIX)
+
+
+def is_legacy_template(name: str) -> bool:
+    return name.lower().endswith(("_templates.txt", "_templates.md", "_routine.txt", "_routine.md"))
+
+
+def is_persona_file(name: str) -> bool:
+    return is_template_file(name) or (name.lower().endswith(PERSONA_EXT) and not is_legacy_template(name))
+
+
 COMPANION_SEP = "_"                    # 配套文件: 人设 X.txt 旁边的 X_名字.txt (不出现在人设列表里, 最后和 X.txt 合并成一份关于 X 的文件发给模型)
 PROFILE_SUFFIX = "_profile.txt"
 PARTNER_PROFILE_SUFFIX = "_partner_profile.txt"
@@ -560,8 +573,12 @@ def companion_base(folder: str, name: str) -> str:
     """配套文件 X_名字.txt → 它的人设文件名 X.txt / X.md (同文件夹里真的有才算; 有好几个可能时取最长的 X; 不是配套文件 = "")."""
     if not name or name != os.path.basename(name) or name.lower() == "readme.md" or is_profile_name(name):
         return ""
-    stem, ext = os.path.splitext(name)
-    if ext.lower() not in PERSONA_EXT:
+    stem = os.path.splitext(name)[0]
+    if is_template_file(name):
+        base = name[:-len(TEMPLATE_SUFFIX)]
+        return next((base + e for e in PERSONA_EXT if not is_profile_name(base + e)
+                     and not is_legacy_template(base + e) and os.path.isfile(os.path.join(folder, base + e))), "")
+    if not is_persona_file(name):
         return ""
     i = len(stem)
     while True:
@@ -583,7 +600,7 @@ def is_companion_name(folder: str, name: str) -> bool:
 def companion_files(folder: str) -> list:
     """文件夹里所有的配套文件名."""
     try:
-        names = [n for n in os.listdir(folder) if n.lower().endswith(PERSONA_EXT) and n.lower() != "readme.md"
+        names = [n for n in os.listdir(folder) if is_persona_file(n) and n.lower() != "readme.md"
                  and os.path.isfile(os.path.join(folder, n))]
     except OSError:
         return []
@@ -594,42 +611,22 @@ def companions_of(folder: str, name: str) -> list:
     """人设文件 name 的所有配套文件名 (按文件名顺序: 合并发给模型的顺序)."""
     if not name or name != os.path.basename(name):
         return []
-    selected = routine_name_of(folder, name)
     return [n for n in companion_files(folder) if companion_base(folder, n) == name
             and not is_partner_profile_name(n)
-            and not n.lower().endswith("_wardrobe.txt")
-            and not (selected and os.path.splitext(selected)[0].endswith(ROUTINE_SUFFIX)
-                     and os.path.splitext(n)[0].endswith(ROUTINE_OLD_SUFFIX))]
+            and not n.lower().endswith("_wardrobe.txt")]
 
 
 def routine_name_of(folder: str, name: str) -> str:
-    """人设文件 name 配套的模板文件名 (兼容旧版 _routine)."""
-    if not name or name != os.path.basename(name):
+    """只查找名称明确对应的 X_templates.json。"""
+    if (not name or name != os.path.basename(name) or not name.lower().endswith(PERSONA_EXT)
+            or not is_persona_file(name) or is_profile_name(name) or name.lower() == "readme.md"):
         return ""
-    stem = os.path.splitext(name)[0]
-    for suffix in (ROUTINE_SUFFIX, ROUTINE_OLD_SUFFIX):
-        for e in PERSONA_EXT:
-            cand = stem + suffix + e
-            if os.path.isfile(os.path.join(folder, cand)):
-                return cand
-    return ""
+    candidate = os.path.splitext(name)[0] + TEMPLATE_SUFFIX
+    return candidate if os.path.isfile(os.path.join(folder, candidate)) else ""
 
 
 def read_routine(folder: str, name: str) -> str:
-    rn = routine_name_of(folder, name)
-    return read_persona(folder, rn) if rn else ""
-
-
-def is_template_companion(folder: str, base_name: str, companion_name: str) -> bool:
-    """判断 companion_name 是否为 base_name 的程序模板文件（_templates / _routine）。"""
-    if not companion_name:
-        return False
-    rn = routine_name_of(folder, base_name)
-    if rn and companion_name.casefold() == rn.casefold():
-        return True
-    stem = os.path.splitext(companion_name)[0].casefold()
-    base_stem = os.path.splitext(base_name)[0].casefold()
-    return stem in (base_stem + ROUTINE_SUFFIX, base_stem + ROUTINE_OLD_SUFFIX)
+    return _read_template(folder, name).timing
 
 
 def read_persona_prompt(folder: str, name: str) -> str:
@@ -637,16 +634,16 @@ def read_persona_prompt(folder: str, name: str) -> str:
     if is_profile_name(name):
         return ""
     from comm.comm_memory import extract_schedule_template, strip_machine_template_blocks
-    comps = [n for n in companions_of(folder, name) if not is_template_companion(folder, name, n)]
+    comps = [n for n in companions_of(folder, name) if not is_template_file(n)]
     parts = [read_persona(folder, name)] + [read_persona(folder, n) for n in comps]
-    sched = extract_schedule_template(read_routine(folder, name))
+    sched = extract_schedule_template(_read_template(folder, name).schedule)
     if sched:
         parts.append(sched)
     merged = "\n\n".join(x for x in parts if x)
     return strip_machine_template_blocks(merged)
 
 
-_RULES_CACHE: dict[tuple[str, str], tuple[tuple, str]] = {}
+_RULES_CACHE: dict[tuple[str, str], tuple[tuple, CompiledTemplate]] = {}
 
 
 def _file_sig(folder: str, fname: str) -> tuple:
@@ -661,19 +658,20 @@ def _file_sig(folder: str, fname: str) -> tuple:
 
 
 def read_persona_rules(folder: str, name: str) -> str:
-    """供 OIT 程序解析声明式规则的专用读取（带 mtime/size 缓存）：只读主人设与 _templates/_routine，跳过范例与背景文件。"""
+    """供 OIT 程序解析声明式规则的专用读取（带 mtime/size 缓存）：只读对应的 JSON 模板。"""
+    return _read_template(folder, name).rules
+
+
+def _read_template(folder: str, name: str) -> CompiledTemplate:
     if not folder or not name or name != os.path.basename(name) or is_profile_name(name):
-        return ""
+        return CompiledTemplate()
     rn = routine_name_of(folder, name)
-    sig = (_file_sig(folder, name), _file_sig(folder, rn))
+    sig = _file_sig(folder, rn)
     key = (folder, name)
     cached = _RULES_CACHE.get(key)
     if cached is not None and cached[0] == sig:
         return cached[1]
-    parts = [read_persona(folder, name)]
-    if rn:
-        parts.append(read_persona(folder, rn))
-    merged = "\n\n".join(x for x in parts if x)
+    merged = parse_template(read_persona(folder, rn)) if rn else CompiledTemplate()
     if len(_RULES_CACHE) > 64:
         _RULES_CACHE.clear()
     _RULES_CACHE[key] = (sig, merged)
@@ -689,12 +687,26 @@ def read_persona_full(folder: str, name: str) -> str:
 
 
 def import_persona(folder: str, src: str) -> str:
-    """把外面的一个文件复制进人设文件夹, 返回新的文件名 (重名时加序号); 不是 .txt / .md 返回 ""."""
+    """把外面的一个文件复制进人设文件夹, 返回新的文件名 (重名时加序号); 只接受人设文本或对应的 JSON 模板。"""
     base = os.path.basename(src)
     stem, ext = os.path.splitext(base)
-    if ext.lower() not in PERSONA_EXT or base.lower() == "readme.md" or is_profile_name(base):
+    if not is_persona_file(base) or base.lower() == "readme.md" or is_profile_name(base):
         return ""
     ensure_personas(folder)
+    if is_template_file(base):
+        owner = companion_base(folder, base)
+        if not owner:
+            return ""
+        base = persona_title(owner) + TEMPLATE_SUFFIX
+        if any(n.casefold() == base.casefold() for n in os.listdir(folder)):
+            return ""
+        try:
+            body = read_file(src)
+            validate_template(body)
+            write_file(os.path.join(folder, base), body)
+        except (OSError, ValueError, RecursionError):
+            return ""
+        return base
     name, n = base, 1
     while os.path.exists(os.path.join(folder, name)):
         n += 1

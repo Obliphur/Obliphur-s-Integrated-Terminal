@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tempstore
 tempstore.session("joint_valence_check")
 from comm import Comm
+from comm.comm_templates import template_rules
 from comm.comm_builtin import BUILTIN_PERSONAS
 from comm.comm_interaction import interaction_norm
 from comm.comm_rules import valence_event, valence_rules
@@ -18,13 +19,14 @@ calls = []
 declaration = "[valence:events]\njoint_completed:30\n[/valence:events]\n"
 
 
-def make(key, text=declaration):
+def make(key, reward=30):
     """使用隔离存档与可控时钟，禁止发真实请求。"""
     path = os.path.join(root, key)
     personas = os.path.join(path, "personas")
     os.makedirs(personas, exist_ok=True)
+    text = '{}' if reward is None else '{"blocks":{"valence:events":{"joint_completed":%d}}}' % reward
     for name, body in (("Claudia.txt", "Claudia"), ("Other.txt", "Other"),
-                       ("Claudia_templates.txt", text)):
+                       ("Claudia_templates.json", text)):
         with open(os.path.join(personas, name), "w", encoding="utf-8") as f:
             f.write(body)
     c = Comm(path, personas, now=lambda: clock[0], chat_fn=lambda *a, **k: calls.append(a) or "")
@@ -50,7 +52,7 @@ for invalid in ("", declaration.replace("30", "-1"), declaration.replace("30", "
                 declaration.replace("30", "X"), declaration + declaration,
                 declaration.replace("joint_completed:30", "joint_completed:30\njoint_completed:30")):
     assert valence_event(invalid, "joint_completed") == 0
-template = BUILTIN_PERSONAS["Claudia_templates.txt"]
+template = template_rules(BUILTIN_PERSONAS["Claudia_templates.json"])
 assert valence_event(template, "joint_completed") == 30
 assert "joint_completion" not in valence_rules(template), "真实奖励不能作为模型条件重复申报"
 
@@ -83,9 +85,8 @@ foreign.set_cfg(persona="Other.txt")
 assert foreign.joint_ended("joint", "completed")
 assert value(foreign, owner) == 30 and value(foreign) == 0
 
-for key, text, expected in (("custom", declaration.replace("30", "17"), 17),
-                            ("unset", "# no events", 0), ("disabled", declaration.replace("30", "0"), 0)):
-    item = make(key, text)
+for key, reward, expected in (("custom", 17, 17), ("unset", None, 0), ("disabled", 0, 0)):
+    item = make(key, reward)
     begin(item)
     assert item.joint_ended("joint", "completed") and value(item) == expected, (key, value(item))
 

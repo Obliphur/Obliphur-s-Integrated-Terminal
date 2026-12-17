@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from comm import Comm
+from comm.comm_templates import template_rules
 from comm.comm_builtin import (
     BUILTIN_PERSONAS,
     CHARLOTTE_PARTNER_PROFILE,
@@ -73,7 +74,7 @@ def main():
         (CHARLOTTE_ROUTINE, CHARLOTTE_PERSONA, "骑士"),
         (GEMINA_ROUTINE, GEMINA_PERSONA, "领航员"),
     ):
-        raw = BUILTIN_PERSONAS[rname]
+        raw = template_rules(BUILTIN_PERSONAS[rname])
         spec = partner_arc_rules(raw)
         assert spec and spec["name"] == expected_name
         assert len(spec["stages"]) == 4 and spec["stages"][-1]["id"] == "together"
@@ -95,7 +96,7 @@ def main():
 
     # 3. 话题频率控制：仅 natural 进入 [OIT_DAILY_PROGRESS]
     due_day = _pick_due_day(CHARLOTTE_PERSONA, date(2026, 12, 15))
-    raw_ch = BUILTIN_PERSONAS[CHARLOTTE_ROUTINE]
+    raw_ch = template_rules(BUILTIN_PERSONAS[CHARLOTTE_ROUTINE])
     note_ask = realism_note(
         raw_ch, CHARLOTTE_PERSONA, due_day, [], "", {}, False,
         now=datetime(due_day.year, due_day.month, due_day.day, 20, 0),

@@ -5,6 +5,7 @@ import com.obliphur.oit.ai.AiConfig
 import com.obliphur.oit.ai.AiError
 import com.obliphur.oit.ai.Profile
 import com.obliphur.oit.ai.ToolProtocol
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,10 +44,49 @@ class CommTest {
         return ToolProtocol.pack(text, "oit_reply", args)
     }
 
+    private fun fixtureTemplate(text: String): JSONObject {
+        val block = Regex("""(?ms)^\[([a-z][a-z0-9_:]*)\]\n(.*?)^\[/\1\]$""")
+        val schedule = JSONArray()
+        val settings = JSONObject()
+        val blocks = JSONObject()
+        for (m in block.findAll(text)) blocks.put(m.groupValues[1], JSONArray(m.groupValues[2].lines().filter { it.isNotBlank() }))
+        for (line in block.replace(text, "").lines()) {
+            if ("发起谈话概率:" in line) settings.put(line.substringBefore(':'), line.substringAfter(':'))
+            else if (Regex("""^(?:\[循环 |初始起点:|\d{1,2}:\d{2}[-–—~～]|\d+(?:min|h):)""").containsMatchIn(line)) schedule.put(line)
+        }
+        return JSONObject().put("schedule", schedule).put("settings", settings).put("blocks", blocks)
+    }
+
+    private fun templateFile(file: File) = File(file.parentFile, file.nameWithoutExtension + "_templates.json")
+
+    private fun writePersonaFixture(file: File, text: String) {
+        val title = text.lineSequence().firstOrNull { it.startsWith("你是") } ?: "测试人设"
+        PersonaCodec.write(file, title)
+        PersonaCodec.write(templateFile(file), fixtureTemplate(text).toString())
+    }
+
+    private fun importPersonaFixture(c: Comm, name: String, text: String) {
+        val title = text.lineSequence().firstOrNull { it.startsWith("你是") } ?: "测试人设"
+        val base = c.importPersona(name, title.byteInputStream())
+        assertTrue(base.isNotEmpty())
+        val template = templateFile(File(c.personas, base)).name
+        assertEquals(template, c.importPersona(template, fixtureTemplate(text).toString().byteInputStream()))
+    }
+
+    private fun updateTemplate(file: File, text: String) {
+        val data = if (file.isFile) JSONObject(PersonaCodec.read(file)) else fixtureTemplate("")
+        val extra = fixtureTemplate(text)
+        val blocks = data.getJSONObject("blocks")
+        val added = extra.getJSONObject("blocks")
+        for (key in added.keys()) blocks.put(key, added.get(key))
+        if (extra.getJSONArray("schedule").length() > 0) data.put("schedule", extra.getJSONArray("schedule"))
+        PersonaCodec.write(file, data.toString())
+    }
+
     private fun seedTestTension(file: File) {
-        val builtin = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)
-        if ("[tension]" !in PersonaCodec.read(file)) PersonaCodec.write(file, PersonaCodec.read(file) + "\n[tension]\n" +
-            CommRules.lines(builtin, "tension").joinToString("\n") +
+        val template = templateFile(file)
+        val builtin = PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))
+        updateTemplate(template, "[tension]\n" + CommRules.lines(builtin, "tension").joinToString("\n") +
             "\n[/tension]\n[tension:events]\njoint_hp_loss:[violation,15]\n[/tension:events]\n")
     }
 
@@ -119,7 +159,7 @@ class CommTest {
         assertEquals(2.0, c.visible().last().wait, 0.0)
         assertTrue("reference_template" in calls.last().second.last().second)
         assertTrue(c.messages.none { it.api.startsWith("\u001eOIT_TOOLS_V1:") })
-        c.importPersona("工具.txt", "你是测试.\n12:30-14:00:空闲\n18:30-19:00:午饭\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n".byteInputStream())
+        importPersonaFixture(c, "工具.txt", "你是测试.\n12:30-14:00:空闲\n18:30-19:00:午饭\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
         c.set(persona = "工具.txt")
         clock = LocalDateTime.of(2026, 12, 10, 13, 0)
         script.add(native("oit_joint_offer", JSONObject()))
@@ -293,37 +333,40 @@ class CommTest {
 
     /** 自定义模板、文件读取与无效配置回退。 */
     @Test
-    fun templateFileMigration() {
+    fun jsonTemplateIsTheOnlyRuleSource() {
         val td = Files.createTempDirectory("oit").toFile()
         val data = File(td, "d").apply { mkdirs() }
         val personas = File(td, "p")
-        val original = comm(data, personas)
-        original.flush(); original.voice.close()
-        File(personas, BuiltinPersonas.DEFAULT).writeText("自定义人设\n[condition]\nmessages:42\n[/condition]\n")
-        File(personas, BuiltinPersonas.ROUTINE).delete()
-        val oldRoutine = "初始起点:8:00\n2h:空闲\n# 自定义日程\n"
-        File(personas, "Claudia_routine.txt").writeText(oldRoutine)
-        File(personas, "Ann.txt").writeText("自定义")
-        File(personas, "Ann_routine.txt").writeText(oldRoutine)
-        File(personas, "Ann_templates.md").writeText("初始起点:9:00\n3h:空闲\n")
-        val migrated = comm(data, personas)
-        assertEquals("Ann_templates.md", migrated.routineNameOf("Ann.txt"))
-        assertFalse("Ann_routine.txt" in migrated.companionsOf("Ann.txt"))
-        assertFalse(File(personas, "Ann_templates.txt").exists())
-        File(personas, "Late.txt").writeText("晚到的旧人设")
-        File(personas, "Late_routine.txt").writeText(oldRoutine)
-        assertEquals("Late_routine.txt", migrated.routineNameOf("Late.txt"))
-        assertFalse(File(personas, "Claudia_routine.txt").exists())
-        assertTrue(migrated.readRoutine(BuiltinPersonas.DEFAULT).startsWith(oldRoutine.trim()))
-        assertFalse("[condition]" in migrated.readPersona(BuiltinPersonas.DEFAULT))
-        assertEquals(42, CommRules.conditions(migrated.readPersonaFull(BuiltinPersonas.DEFAULT))!!.msgs)
-        assertNull(migrated.checkPersonaChanges())
-        migrated.applyPersonaDoc(mapOf("Claudia_routine.txt" to oldRoutine + "[condition]\nmessages:1\n[/condition]"))
-        assertFalse("Claudia_routine.txt" in migrated.companionsOf(BuiltinPersonas.DEFAULT))
-        assertEquals(42, CommRules.conditions(migrated.readPersonaFull(BuiltinPersonas.DEFAULT))!!.msgs)
-        migrated.flush(); migrated.voice.close()
+        val c = comm(data, personas)
+        val legacy = "初始起点:8:00\n2h:旧日程机密"
+        File(personas, "甲.txt").writeText("你是甲。\n[typing]\nchar:0.1\n[/typing]")
+        for (suffix in listOf("_templates.txt", "_templates.md", "_routine.txt", "_routine.md"))
+            File(personas, "甲$suffix").writeText(legacy)
+        assertEquals("", c.routineNameOf("甲.txt"))
+        assertEquals("", c.readPersonaRules("甲.txt"))
+        val json = """{"schedule":["初始起点:9:00","2h:新日程"],"settings":{"空闲发起谈话概率":"45%","休息发起谈话概率":30},"blocks":{"typing":{"char":0.25},"life:arcs":["arc1:[3,5] 阶段A | 阶段B"]}}"""
+        val templateFile = File(personas, "甲_templates.json")
+        templateFile.writeText(json)
+        assertEquals(templateFile.name, c.routineNameOf("甲.txt"))
+        assertTrue(c.readPersonaFull("甲.txt").endsWith(json))
+        val rules = c.readPersonaRules("甲.txt")
+        assertEquals(PersonaTemplates.rules(json), rules)
+        assertEquals(CommRules.TypingDelay(0.25, null), CommRules.typingDelay(rules))
+        assertEquals(mapOf("idle" to 45.0, "rest" to 30.0), CommText.personaProbs(rules))
+        assertTrue("[life:arcs]\narc1:[3,5] 阶段A | 阶段B\n[/life:arcs]" in rules)
+        assertTrue("新日程" in c.readPersonaPrompt("甲.txt"))
+        for (bad in listOf("{", "[]", "{}", legacy, """{"schedule":"上课"}""", """{"schedule":[1]}""",
+            """{"settings":{"x":true}}""", """{"blocks":{"typing":{"char":[]}}}""",
+            """{"blocks":{"life:arcs":[null]}}""", """{"schedule":["上课"],"blocks":{"typing":1}}""")) {
+            templateFile.writeText(bad)
+            assertEquals(bad, "", c.readPersonaRules("甲.txt"))
+            val prompt = c.readPersonaPrompt("甲.txt")
+            assertTrue("你是甲" in prompt)
+            assertFalse("旧日程机密" in prompt || "新日程" in prompt || "[typing]" in prompt)
+        }
+        c.flush(); c.voice.close()
         val main = BuiltinPersonas.ALL.getValue(BuiltinPersonas.DEFAULT)
-        val templates = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)
+        val templates = PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))
         assertTrue(CommRules.tension(main).isEmpty())
         assertNull(CommRules.conditions(main))
         assertEquals(setOf("rumination", "boundary", "comfort", "violation", "sermon_resistance", "jealousy", "other"), CommRules.tension(templates).keys)
@@ -349,7 +392,7 @@ class CommTest {
         assertEquals(30, rules.getValue("comfort").first)
         for (value in listOf("x", "?", "0", "41", "-1", "NaN", ""))
             assertTrue(CommRules.tension(text.replace("[X]", "[$value]")).isEmpty())
-        File(c.personas, "变量.txt").writeText(text)
+        writePersonaFixture(File(c.personas, "变量.txt"), text)
         c.set(persona = "变量.txt", splitSend = false)
         script.add("听到了.[tension:1:other:12]")
         c.send("难以名状的心情"); wait(c)
@@ -384,7 +427,7 @@ class CommTest {
         assertEquals(listOf("comfort" to 15), CommInteraction.modelEvents("[tension:1:jealousy:40][tension:1:comfort:20]", 1, false, conditions = keys, related = false, relationRules = relRules))
         assertEquals(listOf("jealousy" to 75, "comfort" to 22), CommInteraction.modelEvents("[tension:1:jealousy:40][tension:1:comfort:20]", 1, false, conditions = keys, related = true, relationRules = relRules))
         assertEquals(listOf("jealousy" to 100), CommInteraction.modelEvents("[tension:1:jealousy:40]", 1, true, conditions = keys, related = true, relationRules = relRules))
-        File(c.personas, "亲密张力.txt").writeText(text)
+        writePersonaFixture(File(c.personas, "亲密张力.txt"), text)
         c.set(persona = "亲密张力.txt", splitSend = false)
         c.setPrimaryPersona("亲密张力.txt")
         script.add("知道了.[tension:1:jealousy:40]")
@@ -404,11 +447,12 @@ class CommTest {
     fun personaRuleTemplates() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").apply { mkdirs() }, File(td, "p"))
-        val file = File(c.personas, "规则.txt")
+        File(c.personas, "规则.txt").writeText("你是规则。")
+        val file = File(c.personas, "规则_templates.json")
         val template = "[condition]\nmessages:2\n[/condition]\n" +
             "[tension]\ndelight:[21] 分享让你欣喜的真实进展\n[/tension]\n" +
             "[tension:events]\njoint_hp_loss:[delight,7]\n[/tension:events]\n"
-        file.writeText(template)
+        file.writeText(fixtureTemplate(template).toString())
         c.set(persona = "规则.txt", splitSend = false)
         assertEquals(1, c.conditionState().size)
         assertFalse(c.conditionState().single().ok)
@@ -424,7 +468,7 @@ class CommTest {
                 "[condition]\nmessages:-1\n[/condition]", "[condition]\nmessages:1\nmessages:2\n[/condition]",
                 "[condition]\nunknown:1\n[/condition]", "[condition]\ntoday:NaN\n[/condition]")) {
             assertNull(CommRules.conditions(bad))
-            file.writeText(bad)
+            file.writeText(fixtureTemplate(bad).toString())
             assertFalse(c.conditionState().single().ok)
         }
         c.flush(); c.voice.close()
@@ -548,7 +592,7 @@ class CommTest {
         assertEquals("natural", c2.partnerConfig(BuiltinPersonas.CHARLOTTE).freq)
 
         // 验证 [partner:arc] 解析与自然发展阶段推进
-        val chRules = BuiltinPersonas.ALL.getValue(BuiltinPersonas.CHARLOTTE_ROUTINE)
+        val chRules = PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.CHARLOTTE_ROUTINE))
         val spec = CommRules.partnerArc(chRules)!!
         assertEquals("骑士", spec.name)
         assertEquals(4, spec.stages.size)
@@ -770,7 +814,7 @@ class CommTest {
         assertEquals("再问一次", c.visible().last().text)
         // 日程状态自动附加，首轮请求即包含性质与结束时刻
         val p2 = comm(File(td, "d2").also { it.mkdirs() }, File(td, "p2"))
-        p2.importPersona("时段.txt", "你是时段.\n08:00-12:00:上课\n12:00-13:00:空闲(午饭)\n".byteInputStream())
+        importPersonaFixture(p2, "时段.txt", "你是时段.\n08:00-12:00:上课\n12:00-13:00:空闲(午饭)\n")
         seedTestTension(File(p2.personas, "时段.txt"))
         p2.set(persona = "时段.txt")
         clock = LocalDateTime.of(2027, 5, 4, 9, 30)
@@ -788,7 +832,7 @@ class CommTest {
     fun modelTensionJudgment() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("时段.txt", "你是时段.\n13:00-14:00:特殊空闲\n14:00-18:00:空闲\n".byteInputStream())
+        importPersonaFixture(c, "时段.txt", "你是时段.\n13:00-14:00:特殊空闲\n14:00-18:00:空闲\n")
         seedTestTension(File(c.personas, "时段.txt"))
         c.set(persona = "时段.txt", splitSend = false)
         clock = LocalDateTime.of(2027, 5, 4, 13, 15)
@@ -863,7 +907,7 @@ class CommTest {
         assertEquals(10.0 + 50.0 / 96, CommInteraction(valence = 10.0, valenceDecayAt = now).roll(now + quarter, 20.0).valence, 1e-8)
         assertEquals(-20.0, CommInteraction(valence = -40.0, valenceDecayAt = now).roll(now + 100 * 86400000L, -20.0).valence, 1e-8)
         var d = CommInteraction()
-        val conditions = CommRules.tension(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)).keys
+        val conditions = CommRules.tension(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))).keys
         val choices = "[tension:1:boundary:30][tension:1:rumination:20][tension:1:rumination:40][tension:1:unknown:999999][tension:2:comfort:40]"
         val available = listOf("rumination" to 40, "boundary" to 30)
         assertEquals(available, CommInteraction.modelEvents(choices, 1, true, mapOf("rumination" to now + 1), now, conditions))
@@ -910,7 +954,7 @@ class CommTest {
     fun scenarioInteraction() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("时段.txt", "你是时段.\n13:00-14:00:特殊空闲\n".byteInputStream())
+        importPersonaFixture(c, "时段.txt", "你是时段.\n13:00-14:00:特殊空闲\n")
         seedTestTension(File(c.personas, "时段.txt"))
         c.set(persona = "时段.txt")
         clock = LocalDateTime.of(2027, 5, 4, 13, 15)
@@ -1033,9 +1077,9 @@ class CommTest {
             val dir = File(td, "d").also { it.mkdirs() }
             val personas = File(td, "p")
             var c = comm(dir, personas)
-            c.importPersona("睡后.txt", ("你是睡后.\n23:40-00:10:特殊空闲\n00:10-06:30:睡眠\n" +
-                "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n睡眠发起谈话概率:0%\n").byteInputStream())
-            if (useRt) c.importPersona("睡后_templates.txt", "初始起点:23:40\n30min:特殊空闲\n".byteInputStream())
+            importPersonaFixture(c, "睡后.txt", ("你是睡后.\n23:40-00:10:特殊空闲\n00:10-06:30:睡眠\n" +
+                "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n睡眠发起谈话概率:0%\n"))
+            if (useRt) updateTemplate(File(c.personas, "睡后_templates.json"), "初始起点:23:40\n30min:特殊空闲\n")
             seedTestTension(File(c.personas, "睡后.txt"))
             c.set(persona = "睡后.txt", splitSend = false)
             c.setMuted(true)
@@ -1086,8 +1130,8 @@ class CommTest {
         val dir = File(td, "d").also { it.mkdirs() }
         val personas = File(td, "p")
         val c = comm(dir, personas)
-        c.importPersona("早间.txt", ("你是早间.\n05:00-09:00:空闲\n13:00-14:00:空闲\n" +
-            "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n").byteInputStream())
+        importPersonaFixture(c, "早间.txt", ("你是早间.\n05:00-09:00:空闲\n13:00-14:00:空闲\n" +
+            "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n"))
         c.set(persona = "早间.txt", splitSend = false)
         val owner = Comm.pidOf("早间.txt")
         fun setDays(days: List<String>) {
@@ -1123,7 +1167,7 @@ class CommTest {
         }
         val end = LocalDateTime.of(2027, 5, 5, 13, 30).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         assertEquals(listOf("2027-05-04"), CommInteraction.parse(JSONObject().put("gain_until", end)).burstDays)
-        c.importPersona("早间_templates.txt", "初始起点:6:00\n6h:空闲\n".byteInputStream())
+        updateTemplate(File(c.personas, "早间_templates.json"), "初始起点:6:00\n6h:空闲\n")
         c.reloadSchedule()
         clock = LocalDateTime.of(2027, 5, 6, 8, 55)
         setDays(listOf("2027-05-05"))
@@ -1148,7 +1192,7 @@ class CommTest {
     fun burstGrowthConditions() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("特殊.txt", "你是特殊.\n13:00-14:00:特殊空闲\n".byteInputStream())
+        importPersonaFixture(c, "特殊.txt", "你是特殊.\n13:00-14:00:特殊空闲\n")
         seedTestTension(File(c.personas, "特殊.txt"))
         c.set(persona = "特殊.txt", splitSend = false)
         c.setMuted(true)
@@ -1191,9 +1235,9 @@ class CommTest {
             val dir = File(td, "d").also { it.mkdirs() }
             val personas = File(td, "p")
             var c = comm(dir, personas)
-            c.importPersona("引诱.txt", ("你是引诱.\n23:50-00:20:特殊空闲\n" +
-                "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n").byteInputStream())
-            if (useRt) c.importPersona("引诱_templates.txt", "初始起点:23:50\n30min:特殊空闲\n".byteInputStream())
+            importPersonaFixture(c, "引诱.txt", ("你是引诱.\n23:50-00:20:特殊空闲\n" +
+                "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n"))
+            if (useRt) updateTemplate(File(c.personas, "引诱_templates.json"), "初始起点:23:50\n30min:特殊空闲\n")
             seedTestTension(File(c.personas, "引诱.txt"))
             c.set(persona = "引诱.txt", splitSend = false)
             val owner = Comm.pidOf("引诱.txt")
@@ -1243,8 +1287,8 @@ class CommTest {
         clock = LocalDateTime.of(2027, 5, 4, 13, 0)
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("引诱.txt", ("你是引诱.\n13:00-14:00:特殊空闲\n" +
-            "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n").byteInputStream())
+        importPersonaFixture(c, "引诱.txt", ("你是引诱.\n13:00-14:00:特殊空闲\n" +
+            "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n"))
         seedTestTension(File(c.personas, "引诱.txt"))
         c.set(persona = "引诱.txt", splitSend = false)
         c.setMuted(true)
@@ -1295,8 +1339,8 @@ class CommTest {
         val dir = File(td, "d").also { it.mkdirs() }
         val personas = File(td, "p")
         val c = comm(dir, personas)
-        c.importPersona("特殊.txt", ("你是特殊.\n13:00-14:00:特殊空闲\n" +
-            "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n").byteInputStream())
+        importPersonaFixture(c, "特殊.txt", ("你是特殊.\n13:00-14:00:特殊空闲\n" +
+            "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n"))
         seedTestTension(File(c.personas, "特殊.txt"))
         c.set(persona = "特殊.txt", splitSend = false)
         clock = LocalDateTime.of(2027, 5, 4, 13, 20)
@@ -1361,7 +1405,7 @@ class CommTest {
         assertTrue(CommInteraction.parse(peer.syncDoc()["interaction:$owner"] as JSONObject).tension < 90)
         // 持续时间日程和后台对象同样必谈一次。
         clock = LocalDateTime.of(2027, 5, 7, 13, 20)
-        c.importPersona("特殊_templates.txt", "初始起点:12:00\n1h:空闲\n1h:特殊空闲\n10h:空闲\n".byteInputStream())
+        updateTemplate(File(c.personas, "特殊_templates.json"), "初始起点:12:00\n1h:空闲\n1h:特殊空闲\n10h:空闲\n")
         c.reloadSchedule()
         setTension(91)
         c.importPersona("空白.txt", "你是空白.".byteInputStream())
@@ -1372,9 +1416,9 @@ class CommTest {
         assertEquals(2, calls.size)
         assertTrue(state().specialUntil > 0L); assertEquals(0L, state().burstUntil)
         // 前台切换后，后台对象爆发到点自动结束并触发睡后必谈。
-        File(personas, "特殊_templates.txt").delete()
-        File(personas, "特殊.txt").writeText("你是特殊.\n13:00-14:00:特殊空闲\n14:00-23:00:睡眠\n" +
-            "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n睡眠发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n", Charsets.UTF_8)
+        writePersonaFixture(File(personas, "特殊.txt"), "你是特殊.\n13:00-14:00:特殊空闲\n14:00-23:00:睡眠\n" +
+            "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n睡眠发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n")
+        seedTestTension(File(c.personas, "特殊.txt"))
         val bg = state()
         val until = clock.withHour(14).withMinute(0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         c.applyDoc(mapOf("interaction:$owner" to bg.copy(tension = 95.0, burstUntil = until, burstSleepAfter = until,
@@ -1472,7 +1516,7 @@ class CommTest {
     fun sleepAllowsOutgoingButHolds() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("夜猫.txt", "你是夜猫.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n".byteInputStream())
+        importPersonaFixture(c, "夜猫.txt", "你是夜猫.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n")
         c.set(persona = "夜猫.txt")
         c.stateFn = { "sleep" }
         c.blocked = { "睡眠中不能使用沟通" }
@@ -1528,7 +1572,7 @@ class CommTest {
         assertTrue("12:30-13:00:空闲(午饭)" in CommText.readme())
         assertTrue("专注和休息只能用循环写法" in CommText.readme() && "[循环 7:00-12:00][100min]" in CommText.readme())
         assertTrue("7:00-8:40:专注" in CommText.readme() && "认不出来" in CommText.readme())
-        c.importPersona("带修饰.txt", "[循环 8:00-9:00][100min]\n9:00-10:00:午饭(便当)\n".byteInputStream())
+        importPersonaFixture(c, "带修饰.txt", "[循环 8:00-9:00][100min]\n9:00-10:00:午饭(便当)\n")
         c.set(persona = "带修饰.txt")
         clock = LocalDateTime.of(2026, 11, 3, 8, 30)
         assertEquals("专注中", c.otherStatusText())                    // 状态里不显示修饰
@@ -1629,8 +1673,8 @@ class CommTest {
         assertTrue(PersonaAuthor.intimacyLevelInfo(5).description.contains("破甲提示词"))
         assertTrue(PersonaAuthor.CONSENT_MODE_HINT.contains("希望对方依据当前人设实施"))
         assertEquals(setOf(3.0, 4.0, 4.5), PersonaAuthor.CONSENT_MODE_LEVELS)
-        val claudiaConsent = CommRules.burstConsent(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))
-        val claudiaItems = CommRules.burstConsentItems(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))
+        val claudiaConsent = CommRules.burstConsent(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)))
+        val claudiaItems = CommRules.burstConsentItems(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)))
         assertEquals(10, claudiaConsent.size)
         assertEquals(2.0, claudiaItems["daily_discipline"]?.level)
         assertTrue("intimate_shelter" in claudiaConsent)
@@ -1642,13 +1686,13 @@ class CommTest {
         assertEquals(4.0, claudiaItems["sensual_intimacy"]?.level)
         assertFalse("private_relief" in claudiaItems)
         assertFalse("sexual_imagination" in claudiaItems)
-        val charlotteItems = CommRules.burstConsentItems(BuiltinPersonas.ALL.getValue(BuiltinPersonas.CHARLOTTE_ROUTINE))
+        val charlotteItems = CommRules.burstConsentItems(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.CHARLOTTE_ROUTINE)))
         assertEquals(8, charlotteItems.size)
         assertEquals(6, charlotteItems.values.count { it.level == 3.0 })
         assertEquals(2, charlotteItems.values.count { it.level == 4.0 })
         assertFalse("private_relief" in charlotteItems)
         assertFalse("sexual_imagination" in charlotteItems)
-        val geminaItems = CommRules.burstConsentItems(BuiltinPersonas.ALL.getValue(BuiltinPersonas.GEMINA_ROUTINE))
+        val geminaItems = CommRules.burstConsentItems(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.GEMINA_ROUTINE)))
         assertEquals(7, geminaItems.size)
         assertEquals(5, geminaItems.values.count { it.level == 3.0 })
         assertEquals(2, geminaItems.values.count { it.level == 4.0 })
@@ -1690,12 +1734,13 @@ class CommTest {
                 assertFalse(lv.title.contains(name) || lv.description.contains(name) || lv.modelFit.contains(name))
             }
         }
-        val response = """{"persona":"你是乙","templates":"配套规则","profile":"AI 简介"}"""
+        val response = """{"persona":"你是乙","templates":{"blocks":{"typing":{"char":0.25}}},"profile":"AI 简介"}"""
         assertEquals("AI 简介", PersonaAuthor.parse(response, "").profile)
         val draft = PersonaAuthor.parse(response, "手写简介")
         val name = c.saveNewPersona("乙", draft)
         assertTrue(name in c.listPersonas())
-        assertEquals("你是乙\n\n配套规则", c.readPersonaFull(name))
+        assertEquals("你是乙\n\n${draft.templates}", c.readPersonaFull(name))
+        assertEquals(CommRules.TypingDelay(0.25, null), CommRules.typingDelay(c.readPersonaRules(name)))
         assertEquals("手写简介", c.readPersonaProfile(name))
     }
 
@@ -1790,10 +1835,10 @@ class CommTest {
         assertTrue("范例文件被改过: 显示还原按钮", c.claudiaDiffers())
         c.restoreClaudia()
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.EXAMPLE).trim(), c.readPersona(BuiltinPersonas.EXAMPLE))
-        File(cp, "Claudia_templates.txt").delete()
+        File(cp, "Claudia_templates.json").delete()
         assertTrue("缺文件也算和默认人设不一样", c.claudiaDiffers())
         c.restoreClaudia()
-        assertTrue("还原把缺的文件补上", !c.claudiaDiffers() && File(cp, "Claudia_templates.txt").isFile)
+        assertTrue("还原把缺的文件补上", !c.claudiaDiffers() && File(cp, "Claudia_templates.json").isFile)
         c.set(persona = "Assistant.txt")
         assertFalse("没选 Claudia: 不显示", c.claudiaDiffers())
         c.set(persona = "Claudia.txt")
@@ -1859,7 +1904,7 @@ class CommTest {
     fun sleepProactive() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("睡语.txt", "你是睡语.\n23:30-6:30:睡眠\n睡眠发起谈话概率:100%\n".byteInputStream())
+        importPersonaFixture(c, "睡语.txt", "你是睡语.\n23:30-6:30:睡眠\n睡眠发起谈话概率:100%\n")
         c.set(persona = "睡语.txt")
         c.snapshot = { CommSnap("idle") }
         clock = LocalDateTime.of(2028, 5, 1, 23, 34, 59)
@@ -1941,10 +1986,11 @@ class CommTest {
         assertNull(c.checkPersonaChanges())
         c.set(persona = "")
         File(td, "pp/Claudia.txt").delete()
-        File(td, "pp/Claudia_templates.txt").delete()
+        File(td, "pp/Claudia_templates.json").delete()
         File(td, "pp/Claudia_background.txt").delete()
         File(td, "pp/Claudia_example.txt").delete()
         File(td, "pp/Assistant.txt").delete()
+        File(td, "pp/Assistant_templates.json").delete()
         for (name in BuiltinPersonas.GEMINA_FILES + BuiltinPersonas.CHARLOTTE_FILES) File(td, "pp/$name").delete()
         c.flush()
         val c2 = Comm(dir, File(td, "pp"), { clock }) { _, _, _ -> "" }
@@ -1965,7 +2011,7 @@ class CommTest {
         val b = comm(File(td, "b").also { it.mkdirs() }, File(td, "pb"))
         a.device = { "aaaa" }; b.device = { "bbbb" }
         for (c in listOf(a, b)) {
-            c.importPersona("小夏.txt", "你是小夏\n长时间休息发起谈话概率:100%\n".byteInputStream())
+            importPersonaFixture(c, "小夏.txt", "你是小夏\n长时间休息发起谈话概率:100%\n")
             c.set(persona = "小夏.txt")
         }
         fun pull(src: Comm, dst: Comm) = dst.applyDoc(src.syncDoc())
@@ -2040,7 +2086,7 @@ class CommTest {
         val b0 = clock.plusHours(1).withMinute(0).withSecond(0).withNano(0)
         fun hm(t: LocalDateTime) = "%02d:%02d".format(t.hour, t.minute)
         val def = "你是小夏\n${hm(b0)}-${hm(b0.plusMinutes(30))}:空闲\n长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n"
-        a.importPersona("同步.txt", def.byteInputStream()); b.importPersona("同步.txt", def.byteInputStream())
+        importPersonaFixture(a, "同步.txt", def); importPersonaFixture(b, "同步.txt", def)
         a.set(persona = "同步.txt"); b.set(persona = "同步.txt")
         a.leader = { true }; b.leader = { false }
         val pa = mutableListOf<Int>(); val pb = mutableListOf<Int>()
@@ -2073,8 +2119,8 @@ class CommTest {
     fun proactive() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "personas"))
-        c.importPersona("长休.txt", ("你是小夏\n12:00-13:00:空闲\n14:00-15:00:空闲\n" +
-            "长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n").byteInputStream())
+        importPersonaFixture(c, "长休.txt", ("你是小夏\n12:00-13:00:空闲\n14:00-15:00:空闲\n" +
+            "长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n"))
         c.set(persona = "长休.txt")
         val pings = mutableListOf<Int>()
         c.onProactive = { pings.add(1) }
@@ -2097,14 +2143,14 @@ class CommTest {
         c.tick(); assertFalse("同一段空闲只主动发一次", c.busy)
         val pf = File(td, "personas/长休.txt")
         // 这段只剩不到 10 分钟: 不发
-        pf.writeText("你是小夏\n18:00-18:08:空闲\n长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n"); c.reloadSchedule()
+        writePersonaFixture(pf, "你是小夏\n18:00-18:08:空闲\n长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n"); c.reloadSchedule()
         assertNull("这段只剩不到 10 分钟: 不发", fireAfter(c, LocalDateTime.of(2027, 5, 4, 18, 0)))
         // 长时间休息发起谈话概率: 0% 不发 (这个时间点算处理过了)
-        pf.writeText("你是小夏\n12:00-13:00:空闲\n14:00-15:00:空闲\n长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n"); c.reloadSchedule()
+        writePersonaFixture(pf, "你是小夏\n12:00-13:00:空闲\n14:00-15:00:空闲\n长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n"); c.reloadSchedule()
         assertEquals(0.0, c.proPercent("long"), 0.0)
         assertNull(fireAfter(c, LocalDateTime.of(2027, 5, 4, 14, 0)))
         // 主动消息被拒绝: 什么也不留下
-        pf.writeText("你是小夏\n12:00-13:00:空闲\n16:00-17:00:空闲\n长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n"); c.reloadSchedule()
+        writePersonaFixture(pf, "你是小夏\n12:00-13:00:空闲\n16:00-17:00:空闲\n长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n"); c.reloadSchedule()
         script.add(CommText.REFUSE)
         assertNotNull(fireAfter(c, LocalDateTime.of(2027, 5, 4, 16, 0)))
         wait(c)
@@ -2114,7 +2160,7 @@ class CommTest {
         // 概率: 人设里写的; 没写默认 70%
         assertEquals(mapOf("long" to 70.0, "rest" to 30.0, "idle" to 20.0), CommText.personaProbs("长时间休息发起谈话概率:0.7\n休息发起谈话概率:30\n空闲发起谈话概率:20%"))
         assertEquals(70.0, Comm.defaultP("long"), 0.0)
-        pf.writeText("你是小夏\n"); c.reloadSchedule()
+        writePersonaFixture(pf, "你是小夏\n"); c.reloadSchedule()
         assertEquals(70.0, c.proPercent("long"), 0.0)
     }
 
@@ -2293,7 +2339,7 @@ class CommTest {
         val td = Files.createTempDirectory("oit").toFile()
         val pdir = File(td, "p").also { it.mkdirs() }
         val c = comm(File(td, "d").also { it.mkdirs() }, pdir)
-        c.importPersona("甲.txt", "你是甲.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n".byteInputStream())
+        importPersonaFixture(c, "甲.txt", "你是甲.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n")
         c.importPersona("乙.txt", "你是乙.\n".byteInputStream())
         c.snapshot = { CommSnap("idle") }
         assertTrue(c.bgPro)
@@ -2379,19 +2425,21 @@ class CommTest {
 
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("日程.txt", "你是小满.\n12:30-13:00:空闲\n[循环 19:00-21:18][100min]\n".byteInputStream())   // 19:00-20:40 专注, 20:40-21:18 休息
+        importPersonaFixture(c, "日程.txt", "你是小满.\n12:30-13:00:空闲\n[循环 19:00-21:18][100min]\n")   // 19:00-20:40 专注, 20:40-21:18 休息
         c.set(persona = "日程.txt")
         assertEquals(80.0 to 60.0, c.proPercent("idle") to c.proPercent("rest"))          // 人设里没写: 默认概率
-        assertEquals(mapOf("idle" to 20.0, "key" to 20.0, "special" to 60.0, "rest" to 20.0, "long" to 20.0, "sleep" to 50.0), CommText.personaProbs(BuiltinPersonas.ALL.getValue("Claudia.txt") + "\n" + BuiltinPersonas.ALL.getValue("Claudia_templates.txt")))   // Claudia: 20% / 20% / 20% / 50%
-        assertEquals(0.0, CommText.personaProbs(BuiltinPersonas.ALL.getValue("Assistant.txt"))["sleep"] ?: -1.0, 0.0)
+        assertEquals(mapOf("idle" to 20.0, "key" to 20.0, "special" to 60.0, "rest" to 20.0, "long" to 20.0, "sleep" to 50.0), CommText.personaProbs(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))))   // Claudia: 20% / 20% / 20% / 50%
+        assertEquals(0.0, CommText.personaProbs(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ASSISTANT_ROUTINE)))["sleep"] ?: -1.0, 0.0)
         assertEquals(mapOf("sleep" to 40.0), CommText.personaProbs("睡眠发起谈话概率:40%"))
         assertEquals(60.0, Comm.defaultP("sleep"), 0.0)
         assertEquals(mapOf("idle" to 12.5, "rest" to 40.0), CommText.personaProbs("空闲发起谈话概率:12.5%\n休息发起谈话概率 ： 0.4\n休息发起谈话概率:90%"))
         assertEquals(mapOf("idle" to 100.0, "rest" to 30.0), CommText.personaProbs("空闲发起谈话概率:1\n休息发起谈话概率:30"))
         assertEquals(mapOf("idle" to 100.0), CommText.personaProbs("空闲发起谈话概率:150%\n休息发起谈话概率:x"))
-        val p5 = File(td, "p/日程.txt")
-        fun setProbs(idle: String, rest: String) {                // 改人设文件里的概率行 (别的内容不动)
-            p5.writeText(p5.readLines().filter { "发起谈话概率" !in it }.joinToString("\n") + "\n空闲发起谈话概率:$idle\n休息发起谈话概率:$rest\n")
+        val p5 = File(td, "p/日程_templates.json")
+        fun setProbs(idle: String, rest: String) {
+            val data = JSONObject(PersonaCodec.read(p5))
+            data.put("settings", JSONObject().put("空闲发起谈话概率", idle).put("休息发起谈话概率", rest))
+            PersonaCodec.write(p5, data.toString())
             c.reloadSchedule()
         }
         setProbs("150%", "x")
@@ -2449,7 +2497,7 @@ class CommTest {
         // 相邻的日程段 (22:58 休息, 23:00 空闲) 不连着发
         val c2 = comm(File(td, "d2").also { it.mkdirs() }, File(td, "p2"))
         assertEquals("Claudia.txt", c2.personaName())
-        File(td, "p2/全发.txt").writeText(TEST_SCHEDULE_PERSONA
+        writePersonaFixture(File(td, "p2/全发.txt"), TEST_SCHEDULE_PERSONA
             .replace("空闲发起谈话概率:20%", "空闲发起谈话概率:100%").replace("休息发起谈话概率:20%", "休息发起谈话概率:100%")
             .replace("[循环 19:00-23:00][50min]", "[循环 19:00-23:00][100min]"))
         c2.set(persona = "全发.txt")
@@ -2466,7 +2514,9 @@ class CommTest {
             CommText.scheduleSegments(CommText.readme()))
         val log = { File(td, "d/comm.log").readText() }
         assertTrue("SCHEDULE 启动" in log() && "SCHEDULE 换人设: 空闲 1 段, 休息 1 段, 专注 1 段, 睡眠 0 段" in log())
-        File(td, "p/日程.txt").appendText("14:00-14:30:空闲\n")
+        val revised = JSONObject(PersonaCodec.read(p5))
+        revised.getJSONArray("schedule").put("14:00-14:30:空闲")
+        PersonaCodec.write(p5, revised.toString())
         c.clear()
         assertTrue("新对话: 人设改过的日程马上生效", "SCHEDULE 新对话: 空闲 2 段, 休息 1 段, 专注 1 段, 睡眠 0 段" in log())
     }
@@ -2692,7 +2742,7 @@ class CommTest {
         var seq = 0
         fun mk(name: String, text: String = JTXT): Comm {
             File(td, "p").mkdirs()
-            File(td, "p/" + name + ".txt").writeText(text)
+            writePersonaFixture(File(td, "p/" + name + ".txt"), text)
             val c = comm(File(td, "d" + (seq++)).also { it.mkdirs() }, File(td, "p"))
             c.set(persona = name + ".txt", splitSend = false)
             c.snapshot = { CommSnap("idle") }
@@ -2998,8 +3048,8 @@ class CommTest {
             assertEquals(CommRules.TypingDelay(), CommRules.typingDelay("[typing]\nchar:6\n[/typing]"))
             assertEquals(CommRules.TypingDelay(), CommRules.typingDelay("[typing]\nchar:0.1\nchar:0.2\n[/typing]"))
             assertEquals(CommRules.TypingDelay(), CommRules.typingDelay("[typing]\nother:0.1\n[/typing]"))
-            assertEquals(CommRules.TypingDelay(0.15, 0.3), CommRules.typingDelay(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)))
-            File(td, "p/小夏_templates.txt").writeText("[typing]\nchar:0.25\ncjk:0.5\n[/typing]\n")
+            assertEquals(CommRules.TypingDelay(0.15, 0.3), CommRules.typingDelay(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))))
+            File(td, "p/小夏_templates.json").writeText(fixtureTemplate("[typing]\nchar:0.25\ncjk:0.5\n[/typing]\n").toString())
             script.add("中a")
             assertEquals("", c.send("再"))
             wait(c)
@@ -3010,7 +3060,7 @@ class CommTest {
             clock = clock.plusNanos(750_000_000)
             c.tick()
             assertFalse(ov.hold)
-            File(td, "p/小夏_templates.txt").writeText("[typing]\nchar:0\ncjk:0\n[/typing]\n")
+            File(td, "p/小夏_templates.json").writeText(fixtureTemplate("[typing]\nchar:0\ncjk:0\n[/typing]\n").toString())
             script.add("立刻")
             assertEquals("", c.send("零"))
             wait(c)
@@ -3044,7 +3094,7 @@ class CommTest {
         val td = Files.createTempDirectory("oit_invite_delay").toFile()
         val instances = mutableListOf<Comm>()
         val pf = File(td, "p").apply { mkdirs() }
-        File(pf, "邀请.txt").writeText("你是邀请.\n12:30-14:00:空闲\n18:30-19:00:午饭\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
+        writePersonaFixture(File(pf, "邀请.txt"), "你是邀请.\n12:30-14:00:空闲\n18:30-19:00:午饭\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
         fun mk(name: String) = comm(File(td, name).apply { mkdirs() }, pf).also {
             it.set(persona = "邀请.txt", splitSend = false)
             it.snapshot = { CommSnap("idle") }
@@ -3103,7 +3153,7 @@ class CommTest {
         File(td, "p").mkdirs()
         var seq = 0
         fun mk(name: String, text: String): Comm {
-            File(td, "p/" + name + ".txt").writeText(text)
+            writePersonaFixture(File(td, "p/" + name + ".txt"), text)
             val c = comm(File(td, "d" + (seq++)).also { it.mkdirs() }, File(td, "p"))
             c.set(persona = name + ".txt", splitSend = false)
             c.snapshot = { CommSnap("idle") }
@@ -3714,7 +3764,7 @@ class CommTest {
     fun heldWhileAway() {
         val td = Files.createTempDirectory("oit").toFile()
         File(td, "p").mkdirs()
-        File(td, "p/存着.txt").writeText("你是存着.\n12:30-13:00:空闲\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
+        writePersonaFixture(File(td, "p/存着.txt"), "你是存着.\n12:30-13:00:空闲\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
         File(td, "p/不存.txt").writeText("你是不存.\n")
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
         c.set(persona = "存着.txt", splitSend = false)
@@ -3989,7 +4039,7 @@ class CommTest {
         val policy = "你是 AI 助手，不以 OIT 使用者身份生活。简单要求仅保留到当天结束，与关系状态无关。"
         c.importPersona("夜班.txt", policy.byteInputStream())
         val schedule = "初始起点:0:00\n24h:空闲\n"
-        c.importPersona("夜班_templates.txt", schedule.byteInputStream())
+        c.importPersona("夜班_templates.json", fixtureTemplate(schedule).toString().byteInputStream())
         c.set(persona = "夜班.txt", splitSend = false); c.setMuted(true)
         c.snapshot = { CommSnap("idle") }
         assertEquals(0 to 1439, c.shiftRange())
@@ -4006,21 +4056,21 @@ class CommTest {
         assertEquals("", c.shiftRequest(1080)); c.tick(); wait(c)
         assertEquals(1080, c.shifts().last().s)
         assertTrue(policy in calls.last().first && "勿言AI" !in calls.last().first)
-        val file = File(personas, "夜班_templates.txt")
-        file.writeText("$schedule\n$night")
+        val file = File(personas, "夜班_templates.json")
+        file.writeText(fixtureTemplate("$schedule\n$night").toString())
         assertTrue("之间" in c.shiftRequest(720))
         for (m in listOf(1320, 360, 0)) { assertEquals("", c.shiftRequest(m)); c.shiftCancel() }
         assertEquals("", c.shiftRequest(1320))
-        file.writeText(schedule + "\n[shift]\nrange:[4:00,9:00]\n[/shift]")
+        file.writeText(fixtureTemplate(schedule + "\n[shift]\nrange:[4:00,9:00]\n[/shift]").toString())
         val n = calls.size
         c.tick()
         assertFalse(c.shiftAsking()); assertEquals(n, calls.size)
         // 模拟发出后、同意返回前改限，再次校验不能写入。
-        file.writeText("$schedule\n$night")
+        file.writeText(fixtureTemplate("$schedule\n$night").toString())
         assertEquals("", c.shiftRequest(1320))
         script.add("[Yes]")
         c.tick()
-        file.writeText(schedule + "\n[shift]\nrange:[4:00,9:00]\n[/shift]")
+        file.writeText(fixtureTemplate(schedule + "\n[shift]\nrange:[4:00,9:00]\n[/shift]").toString())
         wait(c)
         assertEquals(1, c.shifts().size)
         val saved = c.syncDoc()["shift:${c.pid}"]!!
@@ -4047,18 +4097,18 @@ class CommTest {
         val c = comm(dir, File(td, "p"))
         assertEquals("Claudia.txt", c.personaName())
         assertEquals(listOf("Assistant.txt", "Charlotte.txt", "Claudia.txt", "Gemina.txt"), c.listPersonas())              // Claudia / Gemina / Charlotte 的 _templates 是配套文件, 不是人设
-        assertEquals(listOf("Charlotte_background.txt", "Charlotte_example.txt", "Charlotte_templates.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt", "Gemina_background.txt", "Gemina_example.txt", "Gemina_templates.txt"), c.companionFiles())
-        assertEquals("Claudia_templates.txt", c.routineNameOf("Claudia.txt"))
-        assertTrue(c.isCompanionName("Claudia_templates.txt") && c.isCompanionName("Claudia_background.txt") && !c.isCompanionName("Claudia.txt"))
-        assertEquals("Claudia.txt", c.baseOfCompanion("Claudia_templates.txt"))
+        assertEquals(listOf("Assistant_templates.json", "Charlotte_background.txt", "Charlotte_example.txt", "Charlotte_templates.json", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json", "Gemina_background.txt", "Gemina_example.txt", "Gemina_templates.json"), c.companionFiles())
+        assertEquals("Claudia_templates.json", c.routineNameOf("Claudia.txt"))
+        assertTrue(c.isCompanionName("Claudia_templates.json") && c.isCompanionName("Claudia_background.txt") && !c.isCompanionName("Claudia.txt"))
+        assertEquals("Claudia.txt", c.baseOfCompanion("Claudia_templates.json"))
         assertEquals("Claudia.txt", c.baseOfCompanion("Claudia_background.txt"))
-        assertEquals(listOf("Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt"), c.companionsOf("Claudia.txt"))
-        assertTrue(c.companionsOf("Assistant.txt").isEmpty())
+        assertEquals(listOf("Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json"), c.companionsOf("Claudia.txt"))
+        assertEquals(listOf("Assistant_templates.json"), c.companionsOf("Assistant.txt"))
         val full = c.readPersonaFull("Claudia.txt")
         assertTrue(full.startsWith("你将扮演一位文静") && "初始起点:6:30" in full && "联网时间理由列表" in full)
         assertTrue("这里是你的身份背景" in full && full.indexOf("这里是你的身份背景") < full.indexOf("初始起点:6:30"))     // 背景在日程前面 (按文件名顺序)
         assertTrue("Claudia 对话范例库" in full)
-        assertEquals(listOf("Claudia.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt").joinToString("\n\n") { c.readPersona(it) }, full)
+        assertEquals(listOf("Claudia.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json").joinToString("\n\n") { c.readPersona(it) }, full)
         // 配套文件: X_任意名字; 没有 X.txt 的 X_名字.txt 是普通人设; 取最长的 X; 下划线开头 / 结尾不算
         val cpd = File(td, "cp").also { it.mkdirs() }
         for ((n, t) in listOf("Ann.txt" to "A", "Ann_diary.md" to "D", "Ann_Bob.txt" to "B", "Ann_Bob_x.txt" to "X", "Zed_note.txt" to "Z", "Ann_.txt" to "E", "_x.txt" to "Q"))
@@ -4070,8 +4120,8 @@ class CommTest {
         assertEquals("Ann_Bob.txt", cc.baseOfCompanion("Ann_Bob_x.txt"))
         assertEquals("", cc.baseOfCompanion("Zed_note.txt"))
         assertEquals("A\n\nB\n\nD", cc.readPersonaFull("Ann.txt"))
-        assertEquals(c.readPersona("Assistant.txt"), c.readPersonaFull("Assistant.txt"))
-        assertTrue("Claudia_templates.txt" in c.personaDoc() && "Claudia_example.txt" in c.personaDoc() && "Claudia.txt" in c.personaDoc())    // 日程和范例文件随设备同步
+        assertEquals(listOf("Assistant.txt", "Assistant_templates.json").joinToString("\n\n") { c.readPersona(it) }, c.readPersonaFull("Assistant.txt"))
+        assertTrue("Claudia_templates.json" in c.personaDoc() && "Claudia_example.txt" in c.personaDoc() && "Claudia.txt" in c.personaDoc())    // 日程和范例文件随设备同步
         c.reloadSchedule("test")
         assertEquals(20.0 to 50.0, c.proPercent("idle") to c.proPercent("sleep"))            // 概率从日程文件里读
         val spec = Routine.parse(c.readRoutine("Claudia.txt"))!!
@@ -4158,10 +4208,10 @@ class CommTest {
         c.flush(); c2.flush()
         // 改日程文件 → 弹"修改人设"
         c.checkPersonaChanges()
-        File(td, "p/Claudia_templates.txt").let { PersonaCodec.write(it, PersonaCodec.read(it) + "\n") }
+        File(td, "p/Claudia_templates.json").let { PersonaCodec.write(it, PersonaCodec.read(it) + "\n") }
         val chg = c.checkPersonaChanges()
-        assertEquals("Claudia_templates.txt", chg!!.name)
-        c.resolvePersonaChange("Claudia_templates.txt", true)
+        assertEquals("Claudia_templates.json", chg!!.name)
+        c.resolvePersonaChange("Claudia_templates.json", true)
         // 旧版 (没有日程文件) 的 Claudia 升级: 没改过的换成新版 + 日程文件
         val up = File(td, "up").also { it.mkdirs() }
         val upp = File(td, "upp").also { it.mkdirs() }
@@ -4169,7 +4219,7 @@ class CommTest {
         File(up, "comm_config.json").writeText("""{"seeded":true,"assistant_seeded":true,"persona":"Claudia.txt","claudia_migrated":true}""")
         val cu = comm(up, upp)
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.DEFAULT).trim(), cu.readPersona("Claudia.txt"))
-        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cu.readPersona("Claudia_templates.txt"))   // 升级时补上日程文件
+        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cu.readPersona("Claudia_templates.json"))   // 升级时补上日程文件
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.BACKGROUND).trim(), cu.readPersona("Claudia_background.txt"))   // 升级时补上背景文件
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.EXAMPLE).trim(), cu.readPersona(BuiltinPersonas.EXAMPLE))
         assertTrue("Claudia_background.txt" !in cu.listPersonas())
@@ -4182,30 +4232,30 @@ class CommTest {
         File(md, "comm_config.json").writeText("""{"seeded":true,"assistant_seeded":true,"persona":"Claudia.txt","claudia_migrated":true}""")
         val cm = comm(md, mp)
         assertEquals("我自己改过的 Claudia", cm.readPersona("Claudia.txt"))
-        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cm.readPersona("Claudia_templates.txt"))   // Claudia 改过, 日程文件也要补上
+        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cm.readPersona("Claudia_templates.json"))   // Claudia 改过, 日程文件也要补上
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.BACKGROUND).trim(), cm.readPersona("Claudia_background.txt"))   // Claudia 改过, 背景文件也要补上
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.EXAMPLE).trim(), cm.readPersona(BuiltinPersonas.EXAMPLE))
         assertNull(cm.checkPersonaChanges())                                                                              // 补上日程 / 背景文件不弹修改人设
         File(mp, BuiltinPersonas.EXAMPLE).writeText("用户改过的范例")
         assertEquals("用户改过的范例", comm(md, mp).readPersona(BuiltinPersonas.EXAMPLE))
-        File(mp, "Claudia_templates.txt").writeText(TEST_OLD_ROUTINE)
+        File(mp, "Claudia_templates.json").writeText(TEST_OLD_ROUTINE)
         comm(md, mp)
-        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cm.readPersona("Claudia_templates.txt"))   // 更早的内置日程文件换成当前版本
-        File(mp, "Claudia_templates.txt").writeText(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE) + "\n我的日程")
+        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cm.readPersona("Claudia_templates.json"))   // 更早的内置日程文件换成当前版本
+        File(mp, "Claudia_templates.json").writeText("""{"schedule":["初始起点:8:00","2h:我的日程"]}""")
         comm(md, mp)
-        assertTrue(cm.readPersona("Claudia_templates.txt").endsWith("我的日程"))                                              // 用户改过的日程文件不动
+        assertEquals("""{"schedule":["初始起点:8:00","2h:我的日程"]}""", cm.readPersona("Claudia_templates.json"))                                              // 用户改过的日程文件不动
         // 弹窗点了"确定" (保留修改) 之后又改回了原样 (上一次见到的内置版本, 不在升级链里): 更新后照样换成新版
         val bd = File(td, "base").also { it.mkdirs() }
         val bp = File(td, "basep").also { it.mkdirs() }
         val oldC = BuiltinPersonas.ALL.getValue(BuiltinPersonas.DEFAULT) + "\n(上一版内置, 不在升级链里)"
-        val oldR = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE) + "\n(上一版内置日程, 不在升级链里)"
+        val oldR = """{"schedule":["初始起点:7:00","2h:空闲"]}"""
         fun crc(t: String) = "%08x".format(java.util.zip.CRC32().apply { update(t.trim().toByteArray(Charsets.UTF_8)) }.value)
         File(bp, "Claudia.txt").writeText(oldC)
-        File(bp, "Claudia_templates.txt").writeText(oldR)
+        File(bp, "Claudia_templates.json").writeText(oldR)
         File(bd, "comm_config.json").writeText("""{"seeded":true,"assistant_seeded":true,"persona":"Claudia.txt","claudia_migrated":true,"claudia_modified":true,"claudia_notified":"deadbeef","claudia_base":"${crc(oldC)}","routine_base":"${crc(oldR)}"}""")
         val cb = comm(bd, bp)
         assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.DEFAULT).trim(), cb.readPersona("Claudia.txt"))
-        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cb.readPersona("Claudia_templates.txt"))
+        assertEquals(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).trim(), cb.readPersona("Claudia_templates.json"))
         File(bp, "Claudia.txt").writeText("用户改过的另一个版本")
         comm(bd, bp)
         assertEquals("用户改过的另一个版本", cb.readPersona("Claudia.txt"))                                                   // 真改过的不覆盖
@@ -4252,7 +4302,7 @@ class CommTest {
     fun scheduleFollowAndLateRelease() {
         val td = Files.createTempDirectory("oit").toFile()
         File(td, "p").mkdirs()
-        File(td, "p/跟随.txt").writeText("你是跟随.\n12:30-13:00:空闲\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
+        writePersonaFixture(File(td, "p/跟随.txt"), "你是跟随.\n12:30-13:00:空闲\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
         val day = LocalDateTime.of(2026, 12, 10, 0, 0)
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
         c.set(persona = "跟随.txt", splitSend = false)
@@ -4300,7 +4350,7 @@ class CommTest {
         while (c.otherStatusDisplay().second == k3 && steps < 300) { clock = clock.plusMinutes(1); c.tick(); steps++ }
         assertEquals("用户外出中: 不问", 2, asked.size)
         // 合约改了对方的状态: 专注时发的消息不再等原来日程的休息
-        File(td, "p/延迟.txt").writeText("你是延迟.\n12:30-13:00:空闲\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
+        writePersonaFixture(File(td, "p/延迟.txt"), "你是延迟.\n12:30-13:00:空闲\n[循环 14:00-18:00][100min]\n23:30-6:30:睡眠\n")
         val d = comm(File(td, "d2").also { it.mkdirs() }, File(td, "p"))
         d.set(persona = "延迟.txt", splitSend = false)
         d.setMuted(true)
@@ -4336,7 +4386,7 @@ class CommTest {
         assertEquals("", c.coAlarmPid()); assertNull(c.coAlarmFn()); assertEquals("", c.coAlarmName())
         c.setCoAlarm(pid)
         assertEquals(pid, c.coAlarmPid()); assertEquals(listOf("devA"), c.coAlarmDevs()); assertNotNull(c.coAlarmFn()); assertEquals("Claudia", c.coAlarmName())
-        val spec = Routine.parse(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))!!
+        val spec = Routine.parse(PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)))!!
         val w1 = c.coAlarmFn()!!(clock)!!
         assertEquals(Routine.wakeAt(spec, java.time.LocalDate.of(2027, 6, 2), pid), w1)
         assertEquals(LocalDateTime.of(2027, 6, 2, 6, 26), w1)                                    // 桌面版算出来的 (电脑和手机必须一样)
@@ -4363,7 +4413,7 @@ class CommTest {
         c.setCoAlarm(pid)
         assertEquals(listOf("devA", "devB"), c.coAlarmDevs())                                     // 再打开时沿用原来选的设备
         // 旧式固定钟点日程的人设: 睡眠段的结束时刻就是起床时间
-        c.importPersona("老式.txt", "你是老式.\n23:30-6:45:睡眠\n".byteInputStream())
+        importPersonaFixture(c, "老式.txt", "你是老式.\n23:30-6:45:睡眠\n")
         val oldPid = Comm.pidOf("老式.txt")
         assertEquals(LocalDateTime.of(2027, 6, 2, 6, 45), c.wakeAfter(oldPid, LocalDateTime.of(2027, 6, 1, 12, 0)))
         assertEquals(LocalDateTime.of(2027, 6, 3, 6, 45), c.wakeAfter(oldPid, LocalDateTime.of(2027, 6, 2, 6, 45)))
@@ -4376,7 +4426,7 @@ class CommTest {
     fun delayedReceivePreservesTimestamp() {
         val td = Files.createTempDirectory("oit").toFile()
         val p = File(td, "p").also { it.mkdirs() }
-        File(p, "小满.txt").writeText("你是小满.\n06:30-07:00:空闲\n空闲发起谈话概率:100%\n")
+        writePersonaFixture(File(p, "小满.txt"), "你是小满.\n06:30-07:00:空闲\n空闲发起谈话概率:100%\n")
         val oldDelay = Comm.charDelay
         val oldCjk = Comm.charDelayCjk
         Comm.charDelay = 0.1
@@ -4432,7 +4482,7 @@ class CommTest {
     fun jointNonLeaderDoesNotDuplicate() {
         val td = Files.createTempDirectory("oit").toFile()
         val c = comm(File(td, "d").also { it.mkdirs() }, File(td, "p"))
-        c.importPersona("联合从端.txt", "你是测试人设.\n12:00-13:00:空闲\n".byteInputStream())
+        importPersonaFixture(c, "联合从端.txt", "你是测试人设.\n12:00-13:00:空闲\n")
         c.set(persona = "联合从端.txt", splitSend = false)
         var devId = "0698aaaa"
         var isLeader = true
@@ -4544,4 +4594,4 @@ private val TEST_SCHEDULE_PERSONA = """你将扮演一位文静,冷淡的17岁�
 """
 /** 假装的"上一版内置 Claudia" / "上一版内置日程". */
 private val TEST_OLD_CLAUDIA = BuiltinPersonas.ALL.getValue(BuiltinPersonas.DEFAULT) + "\n- 旧版的一行."
-private val TEST_OLD_ROUTINE = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).replace("合约记录难度:[20,30]", "合约记录难度:[10,20]")
+private val TEST_OLD_ROUTINE = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).replaceFirst("[20,30]", "[10,20]")

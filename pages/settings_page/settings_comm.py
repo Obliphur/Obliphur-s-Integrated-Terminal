@@ -398,14 +398,18 @@ class CommSettingsMixin:
         import comm as comm_mod
         path = filedialog.askopenfilename(
             title=tr("导入人设"), parent=self.winfo_toplevel(),
-            filetypes=[(tr("人设文件"), "*.txt *.md"), (tr("所有文件"), "*.*")])
+            filetypes=[(tr("人设文件"), "*.txt *.md *_templates.json"), (tr("所有文件"), "*.*")])
         if not path:
             return
         name = comm_mod.import_persona(self.comm.personas, path)
         if not name:
-            toast.warn(tr("只能导入 .txt / .md 文件."))
+            toast.warn(tr("请选择 .txt 人设、.md 人设，或与已有人设同名且未导入过的有效 _templates.json。"))
             return
-        self.comm.set_cfg(persona=name)
+        if comm_mod.is_template_file(name):
+            self.comm.reload_schedule("导入人设模板")
+            toast.ok(tr("人设模板已导入"))
+        else:
+            self.comm.set_cfg(persona=comm_mod.companion_base(self.comm.personas, name) or name)
         self._refresh_comm()
 
     def _comm_profile_later(self):

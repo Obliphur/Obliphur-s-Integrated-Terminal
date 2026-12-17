@@ -16,7 +16,40 @@ def _selftest():
         "daily_discipline": (2, "日常管教与监督")
     }
     from functools import partial
-    builtin_rules = BUILTIN_PERSONAS[DEFAULT_ROUTINE]
+    from comm.comm_templates import template_rules
+    from comm.comm_memory import parse_live_entries
+    builtin_rules = template_rules(BUILTIN_PERSONAS[DEFAULT_ROUTINE])
+
+    def fixture_template(text):
+        """把自检中的钟点日程与规则行装入配套 JSON。"""
+        data = {"schedule": [], "settings": {}, "blocks": {}}
+        blocks = re.compile(r"(?ms)^\[([a-z][a-z0-9_:]*)\]\n(.*?)^\[/\1\]$")
+        for block in blocks.finditer(text):
+            data["blocks"][block[1]] = [line for line in block[2].splitlines() if line.strip()]
+        for line in blocks.sub("", text).splitlines():
+            if "发起谈话概率:" in line:
+                key, value = line.split(":", 1)
+                data["settings"][key] = value
+            elif re.match(r"(?:\[循环 |初始起点:|\d{1,2}:\d{2}[-–—~～]|\d+(?:min|h):)", line):
+                data["schedule"].append(line)
+        return data
+
+    def write_template(path, data):
+        write_file(path, json.dumps(data, ensure_ascii=False))
+
+    def write_persona_fixture(path, text):
+        data = fixture_template(text)
+        write_file(path, text.splitlines()[0] if text.startswith("你是") else "测试人设")
+        write_template(os.path.splitext(path)[0] + "_templates.json", data)
+
+    def update_template(path, text):
+        data = json.loads(read_file(path))
+        extra = fixture_template(text)
+        data["blocks"].update(extra["blocks"])
+        if extra["schedule"]:
+            data["schedule"] = extra["schedule"]
+        write_template(path, data)
+
     test_tension = "\n[tension]\n" + "\n".join(f"{k}:[{v[0] if v[0] is not None else 'X'}] {v[1]}" for k, v in tension_rules(builtin_rules).items()) + "\n[/tension]\n[tension:events]\njoint_hp_loss:[violation,15]\n[/tension:events]\n"
     test_conditions = "\n" + builtin_rules[builtin_rules.index("[condition]"):builtin_rules.index("[/condition]") + len("[/condition]")] + "\n" + builtin_rules[builtin_rules.index("[condition:strict]"):builtin_rules.index("[/condition:strict]") + len("[/condition:strict]")] + "\n"
     globals()["CLAUDIA_LEGACIES"] = (TEST_OLD_CLAUDIA, TEST_SCHEDULE_PERSONA)       # 现在内置的升级链是空的: 自测里放两份假的旧版
@@ -197,7 +230,7 @@ def _selftest():
     c2.ai.set_profile("deepseek", api_key="k")
     c2.ai.provider = "deepseek"
     longp = os.path.join(folder, "长休.txt")
-    open(longp, "w", encoding="utf-8").write("你是小满.\n12:00-13:00:空闲\n14:00-15:00:空闲\n"
+    write_persona_fixture(longp, "你是小满.\n12:00-13:00:空闲\n14:00-15:00:空闲\n"
                                              "长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n")
     c2.set_cfg(persona="长休.txt")
     pings2 = []
@@ -232,18 +265,18 @@ def _selftest():
     c2.tick()
     assert not c2.busy, "同一段空闲只主动发一次"
     # 这段只剩不到 10 分钟: 不发
-    open(longp, "w", encoding="utf-8").write("你是小满.\n18:00-18:08:空闲\n"
+    write_persona_fixture(longp, "你是小满.\n18:00-18:08:空闲\n"
                                              "长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n")
     c2.reload_schedule()
     assert fire_after(c2, datetime(2027, 5, 4, 18, 0)) is None, "这段只剩不到 10 分钟: 不发"
     # 长时间休息发起谈话概率: 0% 不发 (这个时间点算处理过了)
-    open(longp, "w", encoding="utf-8").write("你是小满.\n12:00-13:00:空闲\n14:00-15:00:空闲\n"
+    write_persona_fixture(longp, "你是小满.\n12:00-13:00:空闲\n14:00-15:00:空闲\n"
                                              "长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n")
     c2.reload_schedule()
     assert c2.pro_percent("long") == 0.0 and fire_after(c2, datetime(2027, 5, 4, 14, 0)) is None
     assert "F2027-05-04T14:00" in c2._pro_done(), "没发也算处理过了"
     # 主动消息被拒绝: 什么也不留下
-    open(longp, "w", encoding="utf-8").write("你是小满.\n12:00-13:00:空闲\n16:00-17:00:空闲\n"
+    write_persona_fixture(longp, "你是小满.\n12:00-13:00:空闲\n16:00-17:00:空闲\n"
                                              "长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n")
     c2.reload_schedule()
     script.append(REFUSE)
@@ -253,8 +286,8 @@ def _selftest():
     # 概率: 人设里写的; 没写默认 70%
     assert persona_probs("长时间休息发起谈话概率:0.7\n休息发起谈话概率:30\n空闲发起谈话概率:20%") == {"long": 70.0, "rest": 30.0, "idle": 20.0}
     assert Comm.pro_percent.__name__ and PROACTIVE_P["long"] == 70
-    assert persona_probs(BUILTIN_PERSONAS["Claudia.txt"] + "\n" + BUILTIN_PERSONAS["Claudia_templates.txt"]) == {"idle": 20.0, "key": 20.0, "special": 60.0, "rest": 20.0, "long": 20.0, "sleep": 50.0}
-    open(longp, "w", encoding="utf-8").write("你是小满.\n")
+    assert persona_probs(builtin_rules) == {"idle": 20.0, "key": 20.0, "special": 60.0, "rest": 20.0, "long": 20.0, "sleep": 50.0}
+    write_persona_fixture(longp, "你是小满.\n")
     c2.reload_schedule()
     assert c2.pro_percent("long") == 70.0, "没写: 默认 70%"
 
@@ -390,7 +423,7 @@ def _selftest():
     assert read_profile(fresh_personas, CHARLOTTE_PERSONA) == BUILTIN_PERSONAS[CHARLOTTE_PROFILE].strip(), "同步不应删除自带 Charlotte_profile.txt"
     assert not cf.claudia_differs() and cf.check_persona_changes() is None
     cf.set_cfg(persona="")
-    for name in ("Claudia.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt", "Assistant.txt", *GEMINA_FILES, *CHARLOTTE_FILES):
+    for name in ("Claudia.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json", "Assistant.txt", "Assistant_templates.json", *GEMINA_FILES, *CHARLOTTE_FILES):
         os.remove(os.path.join(fresh_personas, name))
     cf.flush()
     cf2 = Comm(fresh_dir, fresh_personas, now=lambda: clock[0], chat_fn=fake)
@@ -496,11 +529,11 @@ def _selftest():
     mc.cfg["mem_auto_ts"] = mc.cfg["mem_live_ts"] = mc.cfg["mem_ts"]
     other.apply_doc(mc.sync_doc())
     assert other._state_of(pid_of("小夏.txt"))["mem_auto"] == "- 下周三考试"
-    assert other._state_of(pid_of("小夏.txt"))["mem_live"] == "- 这周内完成报名"
+    assert [body for _, body in parse_live_entries(other._state_of(pid_of("小夏.txt"))["mem_live"])] == ["这周内完成报名"]
     mc.apply_doc({"mem:" + pid_of("小夏.txt"): {"a": "- 喜欢钢琴", "e": "- 周末去看医生", "u": 5,
                                                 "t": int(mc.cfg["mem_ts"]) + 1}})
     assert mc.cfg["mem_auto"] == "- 喜欢钢琴"
-    assert mc.cfg["mem_live"] == "- 周末去看医生"
+    assert [body for _, body in parse_live_entries(mc.cfg["mem_live"])] == ["周末去看医生"]
     mc.apply_doc({"mem:" + pid_of("小夏.txt"): {"a": "- 旧的", "u": 1, "t": 1}})     # 更旧的不要
     assert mc.cfg["mem_auto"] == "- 喜欢钢琴"
     mc.flush(); mc2.flush(); lc.flush(); other.flush()
@@ -553,13 +586,13 @@ def _selftest():
     fixed_special = schedule_entries("23:40-23:59:特殊空闲\n23:59-06:30:睡眠\n")
     assert [(e["start"], e["end"]) for e in fixed_special] == [(1420, 1450), (1450, 1830)], "跨午夜特殊空闲固定半小时，冲突的睡眠起点后移"
     assert schedule_entries("13:00-15:00:特殊空闲")[0]["end"] == 810, "长于半小时的声明也统一为半小时"
-    open(os.path.join(folder, "时段.txt"), "w", encoding="utf-8").write(
+    write_persona_fixture(os.path.join(folder, "时段.txt"),
         "你是时段.\n08:00-12:00:上课\n12:00-13:00:空闲(午饭)\n13:00-14:00:特殊空闲\n14:00-18:00:空闲\n")
     os.makedirs(os.path.join(td, "st"))
     fixed = datetime(2027, 5, 4, 9, 30)
     stc = Comm(os.path.join(td, "st"), folder, now=lambda: fixed, chat_fn=fake)
     stc.ai.set_profile("deepseek", api_key="k")
-    open(os.path.join(folder, "时段.txt"), "a", encoding="utf-8").write(test_tension + test_conditions)
+    update_template(os.path.join(folder, "时段_templates.json"), test_tension + test_conditions)
     stc.set_cfg(persona="时段.txt")
     n_calls = len(calls)
     script.append("在上课.")
@@ -717,7 +750,7 @@ def _selftest():
     reload_st.flush(); peer_st.flush()
     # 爆发次日早间必谈：概率为零、迟到、短空闲及近期刚谈过均不跳过；静音延后。
     morning_clock = [datetime(2027, 5, 5, 5, 30)]
-    open(os.path.join(folder, "早间.txt"), "w", encoding="utf-8").write(
+    write_persona_fixture(os.path.join(folder, "早间.txt"),
         "你是早间.\n05:00-09:00:空闲\n13:00-14:00:空闲\n长时间休息发起谈话概率:0%\n空闲发起谈话概率:0%\n")
     morning_dir = os.path.join(td, "morning")
     morning = Comm(morning_dir, folder, now=lambda: morning_clock[0], chat_fn=fake)
@@ -755,7 +788,7 @@ def _selftest():
         assert not morning.busy and not morning.cfg["interaction"]["morning_day"]
     assert interaction_norm({"gain_until": gain_until})["burst_days"] == ["2027-05-04"]
     # 持续时间日程与后台对象走同一规则，按对象保存已触发日期。
-    open(os.path.join(folder, "早间_templates.txt"), "w", encoding="utf-8").write("初始起点:6:00\n6h:空闲\n")
+    update_template(os.path.join(folder, "早间_templates.json"), "初始起点:6:00\n6h:空闲\n")
     morning.reload_schedule()
     morning_clock[0] = datetime(2027, 5, 6, 8, 55)
     morning._interaction_set({"burst_days": ["2027-05-05"]})
@@ -991,16 +1024,16 @@ def _selftest():
     for use_rt in (False, True):
         sleep_clock = [datetime(2027, 5, 4, 23, 50)]
         sleep_name = "睡后.txt"
-        open(os.path.join(folder, sleep_name), "w", encoding="utf-8").write(
+        write_persona_fixture(os.path.join(folder, sleep_name),
             "你是睡后.\n23:40-00:10:特殊空闲\n00:10-06:30:睡眠\n"
             "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n睡眠发起谈话概率:0%\n")
-        rt_file = os.path.join(folder, "睡后_templates.txt")
+        rt_file = os.path.join(folder, "睡后_templates.json")
         if use_rt:
-            open(rt_file, "w", encoding="utf-8").write("初始起点:23:40\n30min:特殊空闲\n")
+            update_template(rt_file, "初始起点:23:40\n30min:特殊空闲\n")
         sleep_dir = os.path.join(td, "burst_sleep" + str(use_rt))
         sleeper = Comm(sleep_dir, folder, now=lambda: sleep_clock[0], chat_fn=fake)
         sleeper.ai.set_profile("deepseek", api_key="k")
-        open(os.path.join(folder, sleep_name), "a", encoding="utf-8").write(test_tension)
+        update_template(rt_file, test_tension)
         sleeper.set_cfg(persona=sleep_name, split_send=False)
         sleeper.set_muted(True)
         sleeper._interaction_set({"tension": 95})
@@ -1044,16 +1077,16 @@ def _selftest():
     # 高张力入场后前七分钟普通交流必谈；在途消息先结算，重启同步不重发。
     for use_rt in (False, True):
         lure_clock = [datetime(2027, 5, 4, 23, 50)]
-        open(os.path.join(folder, "引诱.txt"), "w", encoding="utf-8").write(
+        write_persona_fixture(os.path.join(folder, "引诱.txt"),
             "你是引诱.\n23:50-00:20:特殊空闲\n"
             "长时间休息发起谈话概率:0%\n特殊空闲发起谈话概率:0%\n")
-        lure_rt = os.path.join(folder, "引诱_templates.txt")
+        lure_rt = os.path.join(folder, "引诱_templates.json")
         if use_rt:
-            open(lure_rt, "w", encoding="utf-8").write("初始起点:23:50\n30min:特殊空闲\n")
+            update_template(lure_rt, "初始起点:23:50\n30min:特殊空闲\n")
         lure_dir = os.path.join(td, "lure" + str(use_rt))
         lure = Comm(lure_dir, folder, now=lambda: lure_clock[0], chat_fn=fake)
         lure.ai.set_profile("deepseek", api_key="k")
-        open(os.path.join(folder, "引诱.txt"), "a", encoding="utf-8").write(test_tension)
+        update_template(lure_rt, test_tension)
         lure.set_cfg(persona="引诱.txt", split_send=False)
         lure._interaction_set({"tension": 95})
         status = lure.other_status()
@@ -1185,7 +1218,9 @@ def _selftest():
     assert peer_special._interaction_prepare()["tension"] < 90
     # 持续时间日程、后台对象同样必谈，前台没有用户发言也不能算爆发。
     special_clock[0] = fixed2.replace(hour=13, minute=20) + timedelta(days=3)
-    open(os.path.join(folder, "时段_templates.txt"), "w", encoding="utf-8").write("初始起点:12:00\n1h:空闲\n1h:特殊空闲\n10h:空闲\n")
+    special_template = os.path.join(folder, "时段_templates.json")
+    fixed_special_template = read_file(special_template)
+    update_template(special_template, "初始起点:12:00\n1h:空闲\n1h:特殊空闲\n10h:空闲\n")
     special.reload_schedule()
     owner = special.pid
     special._interaction_set({"tension": 91, "day": special_clock[0].date().isoformat()})
@@ -1214,7 +1249,7 @@ def _selftest():
     special.clear()
     assert not special.cfg["interaction"]["skip_decay"]
     special.flush(); again_special.flush(); peer_special.flush()
-    os.remove(os.path.join(folder, "时段_templates.txt"))
+    write_file(special_template, fixed_special_template)
     # ---- 设备同步: 记录合并, 只有 leader 调用 AI / 重试, 清空一起清 ----
     dA, dB = os.path.join(td, "sa"), os.path.join(td, "sb")
     os.makedirs(dA)
@@ -1303,7 +1338,7 @@ def _selftest():
     assert not any(m["text"] == "家中设备的旧回复" for m in A.messages)
     # 主动消息: 同一段空闲只有一台发一次 (标记同步)
     b = (clock[0] + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-    open(os.path.join(folder, "同步.txt"), "w", encoding="utf-8").write(
+    write_persona_fixture(os.path.join(folder, "同步.txt"),
         f"你是小满.\n{b:%H:%M}-{b + timedelta(minutes=30):%H:%M}:空闲\n"
         "长时间休息发起谈话概率:100%\n空闲发起谈话概率:0%\n")
     A.set_cfg(persona="同步.txt")
@@ -1383,7 +1418,7 @@ def _selftest():
     assert cst.other_status_display(datetime(2026, 11, 2, 23, 59))[1] == "sleep"
     assert "09:18" not in cst.other_status_text(datetime(2026, 11, 2, 9, 0)) and "12:30" not in cst.other_status_text(datetime(2026, 11, 2, 12, 15)), "状态里不显示结束时间"
     assert cst.other_status(datetime(2026, 11, 2, 23, 59))["end"].day == 3, "跨零点: 到第二天 6:30"
-    open(os.path.join(folder, "带修饰.txt"), "w", encoding="utf-8").write("[循环 8:00-9:00][100min]\n9:00-10:00:午饭(便当)\n")
+    write_persona_fixture(os.path.join(folder, "带修饰.txt"), "[循环 8:00-9:00][100min]\n9:00-10:00:午饭(便当)\n")
     cst.set_cfg(persona="带修饰.txt")
     assert cst.other_status_text(datetime(2026, 11, 3, 8, 30)) == "专注中", "状态里不显示修饰"
     assert cst.other_status_text(datetime(2026, 11, 3, 9, 30)) == "空闲", "午饭算空闲"
@@ -1391,25 +1426,26 @@ def _selftest():
     cst.set_cfg(persona="无日程.txt")
     assert cst.other_status_text(datetime(2026, 11, 3, 15, 0)) == "空闲", "没有日程: 也算空闲"
     cst.flush()
-    open(os.path.join(folder, "日程.txt"), "w", encoding="utf-8").write("你是小满.\n12:30-13:00:空闲\n[循环 19:00-21:18][100min]\n")    # 19:00-20:40 专注, 20:40-21:18 休息
+    write_persona_fixture(os.path.join(folder, "日程.txt"), "你是小满.\n12:30-13:00:空闲\n[循环 19:00-21:18][100min]\n")    # 19:00-20:40 专注, 20:40-21:18 休息
     os.makedirs(os.path.join(td, "sched"))
     c5 = Comm(os.path.join(td, "sched"), folder, now=lambda: clock[0], chat_fn=fake)
     c5.ai.set_profile("deepseek", api_key="k")
     c5.ai.provider = "deepseek"
     c5.set_cfg(persona="日程.txt")
     assert (c5.pro_percent("idle"), c5.pro_percent("rest")) == (80, 60), "人设里没写: 默认概率"
-    assert persona_probs(BUILTIN_PERSONAS["Claudia.txt"] + "\n" + BUILTIN_PERSONAS["Claudia_templates.txt"]) == {"idle": 20.0, "key": 20.0, "special": 60.0, "rest": 20.0, "long": 20.0, "sleep": 50.0}, "Claudia: 20% / 20% / 20%"
+    assert persona_probs(builtin_rules) == {"idle": 20.0, "key": 20.0, "special": 60.0, "rest": 20.0, "long": 20.0, "sleep": 50.0}, "Claudia: 20% / 20% / 20%"
     assert persona_probs("空闲发起谈话概率:12.5%\n休息发起谈话概率 ： 0.4\n休息发起谈话概率:90%") == {"idle": 12.5, "rest": 40.0}
     assert persona_probs("睡眠发起谈话概率:40%") == {"sleep": 40.0} and PROACTIVE_P["sleep"] == 60
     assert c5.pro_percent("sleep") == 60, "没写: 默认睡眠 60%"
     assert persona_probs("空闲发起谈话概率:1\n休息发起谈话概率:30") == {"idle": 100.0, "rest": 30.0}, "不带 % 的: 小数 (<=1) 或百分数"
     assert persona_probs("空闲发起谈话概率:150%\n休息发起谈话概率:x") == {"idle": 100.0} and persona_probs("") == {}
-    p5 = os.path.join(folder, "日程.txt")
+    p5 = os.path.join(folder, "日程_templates.json")
 
-    def set_probs(c, idle=None, rest=None):                # 改人设文件里的概率行 (别的内容不动)
-        keep = [ln for ln in open(p5, encoding="utf-8").read().split("\n") if "发起谈话概率" not in ln]
-        extra = ([f"空闲发起谈话概率:{idle}"] if idle is not None else []) + ([f"休息发起谈话概率:{rest}"] if rest is not None else [])
-        open(p5, "w", encoding="utf-8").write("\n".join(keep + extra) + "\n")
+    def set_probs(c, idle=None, rest=None):
+        data = json.loads(read_file(p5))
+        data["settings"] = {key: value for key, value in (
+            ("空闲发起谈话概率", idle), ("休息发起谈话概率", rest)) if value is not None}
+        write_template(p5, data)
         c.reload_schedule()
     set_probs(c5, "150%", "x")
     assert (c5.pro_percent("idle"), c5.pro_percent("rest")) == (100, 60)
@@ -1476,7 +1512,7 @@ def _selftest():
     c6 = Comm(os.path.join(td, "adj"), folder, now=lambda: clock[0], chat_fn=fake)
     c6.ai.set_profile("deepseek", api_key="k")
     c6.ai.provider = "deepseek"
-    open(os.path.join(folder, "全发.txt"), "w", encoding="utf-8").write(
+    write_persona_fixture(os.path.join(folder, "全发.txt"),
         TEST_SCHEDULE_PERSONA.replace("空闲发起谈话概率:20%", "空闲发起谈话概率:100%").replace("休息发起谈话概率:20%", "休息发起谈话概率:100%")
         .replace("[循环 19:00-23:00][50min]", "[循环 19:00-23:00][100min]"))
     c6.set_cfg(persona="全发.txt")
@@ -1488,7 +1524,7 @@ def _selftest():
     assert fire_before(c6, datetime(2027, 4, 1, 23, 0)) is None, "刚发过, 23:00 的空闲段不再发"
     assert any(k.startswith("S2027-04-01T23:00") for k in c6._pro_done())
     # 用户睡眠 / 专注: 对方仍按日程主动发, 但消息先藏起来、不通知; 回到休息 / 空闲才显示 (+ 前 5 分钟没聊过的话响一声)
-    open(os.path.join(folder, "夜猫.txt"), "w", encoding="utf-8").write(
+    write_persona_fixture(os.path.join(folder, "夜猫.txt"),
         "你是夜猫.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n")
     os.makedirs(os.path.join(td, "sleep"))
     clock_before_sleep = clock[0]
@@ -1730,23 +1766,17 @@ def _selftest():
     cu.flush()
 
     # README 里的标准写法: 例子能被认出来; 打开 OIT / 换人设 / 新对话都会重新读人设日程
-    # 人设 README 跟随界面语言; 中文版里有"标准格式后添加修饰"的说明
+    assert "X_templates.json" in readme_text() and '"schedule":[' in readme_text()
     assert "格式和名词与标准用语相同才能识别与匹配." in readme_text() and "12:30-13:00:空闲(午饭)" in readme_text()
     assert "专注和休息只能用循环写法" in readme_text() and "[循环 7:00-12:00][100min]" in readme_text()
-    assert "7:00-8:40:专注" in readme_text() and "认不出来" in readme_text(), "README 说明逐段写的专注 / 休息认不出来"
-    i18n.set_language("en")
-    try:
-        en = readme_text()
-        assert en.startswith("How to write a persona prompt:") and "12:30-13:00:Idle(lunch)" in en
-        assert "Focus and rest can only be written with the cycle form" in en and "[Loop 7:00-12:00][100min]" in en
-        assert "The format and the standard wording must match to be recognized and matched." in en
-    finally:
-        i18n.set_language("zh")
+    assert "7:00-8:40:专注" in readme_text() and "认不出来" in readme_text()
     assert "日程的标准写法" in readme_text() and schedule_segments(readme_text()) == [
         ("focus", 420), ("rest", 520), ("focus", 558), ("rest", 658), ("focus", 696), ("idle", 750), ("sleep", 1410)]
     log5 = lambda: open(os.path.join(td, "sched", "comm.log"), encoding="utf-8").read()
     assert "SCHEDULE 启动" in log5() and "SCHEDULE 换人设: 空闲 1 段, 休息 1 段, 专注 1 段, 睡眠 0 段" in log5()
-    open(os.path.join(folder, "日程.txt"), "a", encoding="utf-8").write("14:00-14:30:空闲\n")
+    revised = json.loads(read_file(p5))
+    revised["schedule"].append("14:00-14:30:空闲")
+    write_template(p5, revised)
     c5.clear()
     assert "SCHEDULE 新对话: 空闲 2 段, 休息 1 段, 专注 1 段, 睡眠 0 段" in log5(), "新对话: 人设改过的日程马上生效"
     assert sorted(c5._segments()) == [("focus", 1140), ("idle", 750), ("idle", 840), ("rest", 1240)]
@@ -1798,7 +1828,7 @@ def _selftest():
     # ---- 非正在聊天的对象也会主动发消息 (开关 bg_pro, 默认开) / 每个对象可以禁止 (set_muted) ----
     bgp = os.path.join(td, "bgp")
     os.makedirs(bgp)
-    open(os.path.join(bgp, "甲.txt"), "w", encoding="utf-8").write("你是甲.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n")
+    write_persona_fixture(os.path.join(bgp, "甲.txt"), "你是甲.\n12:30-13:00:空闲\n空闲发起谈话概率:100%\n")
     open(os.path.join(bgp, "乙.txt"), "w", encoding="utf-8").write("你是乙.\n")
     os.makedirs(os.path.join(td, "bgd"))
     cb = Comm(os.path.join(td, "bgd"), bgp, now=lambda: clock[0], chat_fn=fake)
@@ -1928,10 +1958,10 @@ def _selftest():
     assert cc.claudia_differs(), "范例文件被改过: 显示还原按钮"
     cc.restore_claudia()
     assert read_persona(cpersonas, DEFAULT_EXAMPLE) == BUILTIN_PERSONAS[DEFAULT_EXAMPLE].strip()
-    os.remove(os.path.join(cpersonas, "Claudia_templates.txt"))
+    os.remove(os.path.join(cpersonas, "Claudia_templates.json"))
     assert cc.claudia_differs(), "缺文件也算和默认人设不一样"
     cc.restore_claudia()
-    assert not cc.claudia_differs() and os.path.isfile(os.path.join(cpersonas, "Claudia_templates.txt")), "还原把缺的文件补上"
+    assert not cc.claudia_differs() and os.path.isfile(os.path.join(cpersonas, "Claudia_templates.json")), "还原把缺的文件补上"
     cc.set_cfg(persona="Assistant.txt")
     assert not cc.claudia_differs(), "没选 Claudia: 不显示"
     cc.set_cfg(persona="Claudia.txt")
@@ -2058,7 +2088,7 @@ def _selftest():
             {"id": "sample_hat", "name": "备用帽子", "part": "head", "coverage": "N"},
             {"id": "sample_bag", "name": "随身包", "part": "external", "coverage": "N"},
         ], "outfit": {"body": ["sample_top"], "lower_body": ["sample_bottom"], "feet": ["sample_shoes"]}}
-        return json.dumps({"persona": "你是乙", "templates": "生效规则", "profile": "AI 简介",
+        return json.dumps({"persona": "你是乙", "templates": {"blocks": {"typing": {"char": 0.25}}}, "profile": "AI 简介",
                            "wardrobe": json.dumps(wardrobe, ensure_ascii=False)}, ensure_ascii=False)
 
     model = {"base_url": "https://example.com", "model": "test", "api_key": "k"}
@@ -2067,6 +2097,7 @@ def _selftest():
     manual = comm_author.generate(model, "丁", "学习大提琴", "手写标记", chat=fake_author, intimacy_level=4)
     saved = comm_author.save(psf, "丁", manual)
     assert os.path.isfile(os.path.join(psf, "丁_wardrobe.txt"))
+    assert typing_delay_rules(read_persona_rules(psf, saved)) == (0.25, None)
     assert saved in list_personas(psf) and read_profile(psf, saved) == "手写标记"
     packed = persona_system(psf, saved)
     assert "你是乙" in packed and "手写标记" not in packed and "AI 简介" not in packed
@@ -2087,7 +2118,7 @@ def _selftest():
     # IV. 人设睡眠开始后 5 分钟, 按睡眠发起谈话概率发一条
     clock_before_sleep_msg = clock[0]
     os.makedirs(os.path.join(td, "sleep_msg"))
-    open(os.path.join(folder, "睡语.txt"), "w", encoding="utf-8").write(
+    write_persona_fixture(os.path.join(folder, "睡语.txt"),
         "你是睡语.\n23:30-6:30:睡眠\n睡眠发起谈话概率:100%\n")
     sm = Comm(os.path.join(td, "sleep_msg"), folder, now=lambda: clock[0], chat_fn=fake)
     sm.ai.set_profile("deepseek", api_key="k")
@@ -2199,7 +2230,7 @@ def _selftest():
     # ---- 消息数量门槛是系统固定记忆，不受摘要重写、截断和设备计数差异影响 ----
     mf_dir = os.path.join(td, "milestones")
     mf = Comm(mf_dir, folder, now=lambda: clock[0], chat_fn=fake)
-    open(os.path.join(folder, "小夏.txt"), "a", encoding="utf-8").write(test_tension + test_conditions)
+    write_template(os.path.join(folder, "小夏_templates.json"), fixture_template(test_tension + test_conditions))
     mf.set_cfg(persona="小夏.txt")
     mf_other = Comm(os.path.join(td, "milestones_other"), folder, now=lambda: clock[0], chat_fn=fake)
     mf_other.set_cfg(persona="小夏.txt")
@@ -2241,7 +2272,7 @@ def _selftest():
     def joint_comm(name, text):
         d = os.path.join(td, "j_" + name)
         os.makedirs(d)
-        open(os.path.join(folder, name + ".txt"), "w", encoding="utf-8").write(text)
+        write_persona_fixture(os.path.join(folder, name + ".txt"), text)
         x = Comm(d, folder, now=lambda: clock[0], chat_fn=fake)
         x.ai.set_profile("deepseek", api_key="k")
         x.ai.provider = "deepseek"
@@ -3280,11 +3311,11 @@ def _selftest():
     assert typing_delay_rules("[typing]\nchar:6\n[/typing]") == (None, None)
     assert typing_delay_rules("[typing]\nchar:0.1\nchar:0.2\n[/typing]") == (None, None)
     assert typing_delay_rules("[typing]\nother:0.1\n[/typing]") == (None, None)
-    assert typing_delay_rules(BUILTIN_PERSONAS[DEFAULT_ROUTINE]) == (0.15, 0.3)
+    assert typing_delay_rules(builtin_rules) == (0.15, 0.3)
     ddp = os.path.join(td, "dd_personas")
     os.makedirs(ddp)
     open(os.path.join(ddp, "小春.txt"), "w", encoding="utf-8").write("你是小春.")
-    open(os.path.join(ddp, "小春_templates.txt"), "w", encoding="utf-8").write("[typing]\nchar:0.25\ncjk:0.5\n[/typing]\n")
+    write_template(os.path.join(ddp, "小春_templates.json"), {"blocks": {"typing": {"char": 0.25, "cjk": 0.5}}})
     os.makedirs(os.path.join(td, "dd_tpl"))
     cdp = Comm(os.path.join(td, "dd_tpl"), ddp, now=lambda: clock[0], chat_fn=fake)
     cdp.ai.set_profile("deepseek", api_key="k")
@@ -3293,7 +3324,7 @@ def _selftest():
     cdp.set_cfg(persona="小春.txt", split_send=False)
     m_ov = cdp._add("ai", "中a")
     assert m_ov.get("hold") and m_ov["due"] - cdp._ms() == 750
-    open(os.path.join(ddp, "小春_templates.txt"), "w", encoding="utf-8").write("[typing]\nchar:0\ncjk:0\n[/typing]\n")
+    write_template(os.path.join(ddp, "小春_templates.json"), {"blocks": {"typing": {"char": 0, "cjk": 0}}})
     m_zero = cdp._add("ai", "立刻")
     assert not m_zero.get("hold") and "due" not in m_zero
     cdp.flush()
@@ -3320,15 +3351,15 @@ def _selftest():
     cr.ai.set_profile("deepseek", api_key="k")
     cr.ai.provider = "deepseek"
     assert cr.persona_name() == "Claudia.txt" and list_personas(rt_personas) == ["Assistant.txt", "Charlotte.txt", "Claudia.txt", "Gemina.txt"], "Claudia_templates 是配套文件, 不是人设"
-    assert all(f in companion_files(rt_personas) for f in ("Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt")) and routine_name_of(rt_personas, "Claudia.txt") == "Claudia_templates.txt"
-    assert is_companion_name(rt_personas, "Claudia_templates.txt") and is_companion_name(rt_personas, "Claudia_background.txt") and not is_companion_name(rt_personas, "Claudia.txt")
-    assert base_persona_of(rt_personas, "Claudia_templates.txt") == "Claudia.txt" and base_persona_of(rt_personas, "Claudia_background.txt") == "Claudia.txt"
-    assert companions_of(rt_personas, "Claudia.txt") == ["Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt"] and companions_of(rt_personas, "Assistant.txt") == []
+    assert all(f in companion_files(rt_personas) for f in ("Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json")) and routine_name_of(rt_personas, "Claudia.txt") == "Claudia_templates.json"
+    assert is_companion_name(rt_personas, "Claudia_templates.json") and is_companion_name(rt_personas, "Claudia_background.txt") and not is_companion_name(rt_personas, "Claudia.txt")
+    assert companion_base(rt_personas, "Claudia_templates.json") == "Claudia.txt" and companion_base(rt_personas, "Claudia_background.txt") == "Claudia.txt"
+    assert companions_of(rt_personas, "Claudia.txt") == ["Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json"] and companions_of(rt_personas, "Assistant.txt") == ["Assistant_templates.json"]
     full = read_persona_full(rt_personas, "Claudia.txt")
-    assert full.startswith("你将扮演一位文静") and "初始起点:6:30" in full and "联网时间理由列表" in full, "routine 拼在人设后面发给模型"
+    assert full.startswith("你将扮演一位文静") and "初始起点:6:30" in full and "联网时间理由列表" in full, "完整读取保留模板 JSON 原文"
     assert "这里是你的身份背景" in full and full.index("这里是你的身份背景") < full.index("初始起点:6:30"), "背景文件也合并进去, 按文件名顺序: 背景在日程前面"
     assert "Claudia 对话范例库" in full
-    assert full == "\n\n".join([read_persona(rt_personas, n) for n in ("Claudia.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.txt")])
+    assert full == "\n\n".join([read_persona(rt_personas, n) for n in ("Claudia.txt", "Claudia_background.txt", "Claudia_example.txt", "Claudia_templates.json")])
     # 配套文件: X_任意名字; 没有 X.txt 的 X_名字.txt 是普通人设; 取最长的 X; readme 不算
     cp = os.path.join(td, "companion_personas")
     os.makedirs(cp)
@@ -3336,10 +3367,10 @@ def _selftest():
         open(os.path.join(cp, n), "w", encoding="utf-8").write(t)
     assert list_personas(cp) == ["_x.txt", "Ann.txt", "Ann_.txt", "Zed_note.txt"], list_personas(cp)
     assert companions_of(cp, "Ann.txt") == ["Ann_Bob.txt", "Ann_diary.md"] and companions_of(cp, "Ann_.txt") == []
-    assert base_persona_of(cp, "Ann_Bob_x.txt") == "Ann_Bob.txt" and base_persona_of(cp, "Zed_note.txt") == ""
+    assert companion_base(cp, "Ann_Bob_x.txt") == "Ann_Bob.txt" and companion_base(cp, "Zed_note.txt") == ""
     assert read_persona_full(cp, "Ann.txt") == "A\n\nB\n\nD"
-    assert read_persona_full(rt_personas, "Assistant.txt") == read_persona(rt_personas, "Assistant.txt")
-    assert "Claudia_templates.txt" in cr.persona_doc() and "Claudia_example.txt" in cr.persona_doc() and "Claudia.txt" in cr.persona_doc(), "日程和范例文件随设备同步"
+    assert read_persona_full(rt_personas, "Assistant.txt") == "\n\n".join(read_persona(rt_personas, n) for n in ("Assistant.txt", "Assistant_templates.json"))
+    assert "Claudia_templates.json" in cr.persona_doc() and "Claudia_example.txt" in cr.persona_doc() and "Claudia.txt" in cr.persona_doc(), "日程和范例文件随设备同步"
     cr.reload_schedule("test")
     assert cr._rt is not None and cr._entries() == [] and cr._segments() == []
     assert cr.pro_percent("idle") == 20.0 and cr.pro_percent("sleep") == 50.0, "概率从日程文件里读"
@@ -3505,9 +3536,7 @@ def _selftest():
     # ---- [condition] (1.0.392): 人设里的判定由 OIT 算, 返回当前进度 + 满足没有 ----
     assert info_tags(" [Condition] ") == ["condition"] and info_tags("好的") == []
     assert "先查询condition" in prefix_prompt()
-    if "[condition]" not in read_persona_full(cr.personas, cr.persona_name()):
-        condition_path = os.path.join(cr.personas, cr.persona_name())
-        write_file(condition_path, read_file(condition_path) + test_conditions)
+    assert "[condition]" in read_persona_rules(cr.personas, cr.persona_name())
     cr.user_day_fn = lambda d: (9 * 3600, 2 * 3600)               # 每天专注 9h, 空闲 2h
     stc = cr._rt_store_get()
     day_now = clock[0]
@@ -3691,11 +3720,11 @@ def _selftest():
     assert "你自己的 OIT 数据" in info_call and "【整点记录·今天】" in info_call and "<HH>" not in info_call and "格式模板" not in info_call, info_call
     # 改日程文件 → 弹"修改人设"
     cr.check_persona_changes()
-    template_path = os.path.join(rt_personas, "Claudia_templates.txt")
+    template_path = os.path.join(rt_personas, "Claudia_templates.json")
     write_file(template_path, read_file(template_path) + "\n")
     ch = cr.check_persona_changes()
-    assert ch and ch["name"] == "Claudia_templates.txt", ch
-    cr.resolve_persona_change("Claudia_templates.txt", True)
+    assert ch and ch["name"] == "Claudia_templates.json", ch
+    cr.resolve_persona_change("Claudia_templates.json", True)
     cr.flush()
     # 旧版 (没有日程文件) 的 Claudia 升级: 没改过的换成新版 + 日程文件
     up_dir, up_personas = os.path.join(td, "up355"), os.path.join(td, "up355_personas")
@@ -3705,7 +3734,7 @@ def _selftest():
     config.save_json_file(os.path.join(up_dir, "comm_config.json"), {"seeded": True, "assistant_seeded": True, "persona": "Claudia.txt", "claudia_migrated": True})
     cu = Comm(up_dir, up_personas, now=lambda: clock[0], chat_fn=fake)
     assert read_persona(up_personas, "Claudia.txt") == BUILTIN_PERSONAS[DEFAULT_PERSONA].strip()
-    assert read_persona(up_personas, "Claudia_templates.txt") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip(), "升级时补上日程文件"
+    assert read_persona(up_personas, "Claudia_templates.json") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip(), "升级时补上日程文件"
     assert read_persona(up_personas, "Claudia_background.txt") == BUILTIN_PERSONAS[DEFAULT_BACKGROUND].strip(), "升级时补上背景文件"
     assert read_persona(up_personas, DEFAULT_EXAMPLE) == BUILTIN_PERSONAS[DEFAULT_EXAMPLE].strip(), "升级时补上对话范例"
     assert "Claudia_background.txt" not in list_personas(up_personas) and read_persona_full(up_personas, "Claudia.txt").count("这里是你的身份背景") == 1
@@ -3717,16 +3746,16 @@ def _selftest():
     os.makedirs(bs_dir)
     os.makedirs(bs_personas)
     old_claudia = BUILTIN_PERSONAS[DEFAULT_PERSONA] + "\n(上一版内置, 不在升级链里)"
-    old_routine = BUILTIN_PERSONAS[DEFAULT_ROUTINE] + "\n(上一版内置日程, 不在升级链里)"
+    old_routine = '{"schedule":["初始起点:7:00","2h:空闲"]}'
     open(os.path.join(bs_personas, "Claudia.txt"), "w", encoding="utf-8", newline="\n").write(old_claudia)
-    open(os.path.join(bs_personas, "Claudia_templates.txt"), "w", encoding="utf-8", newline="\n").write(old_routine)
+    open(os.path.join(bs_personas, "Claudia_templates.json"), "w", encoding="utf-8", newline="\n").write(old_routine)
     config.save_json_file(os.path.join(bs_dir, "comm_config.json"), {"seeded": True, "assistant_seeded": True, "persona": "Claudia.txt", "claudia_migrated": True,
                                                                  "claudia_base": f"{zlib.crc32(old_claudia.strip().encode('utf-8')):08x}",
                                                                  "routine_base": f"{zlib.crc32(old_routine.strip().encode('utf-8')):08x}",
                                                                  "claudia_modified": True, "claudia_notified": "deadbeef"})
     cb = Comm(bs_dir, bs_personas, now=lambda: clock[0], chat_fn=fake)
     assert read_persona(bs_personas, "Claudia.txt") == BUILTIN_PERSONAS[DEFAULT_PERSONA].strip(), "改回上一次见到的内置版本: 更新后换成新版"
-    assert read_persona(bs_personas, "Claudia_templates.txt") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip()
+    assert read_persona(bs_personas, "Claudia_templates.json") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip()
     assert not cb.cfg["claudia_modified"] and cb.cfg["claudia_base"] == Comm._text_crc(BUILTIN_PERSONAS[DEFAULT_PERSONA])
     cb.flush()
     open(os.path.join(bs_personas, "Claudia.txt"), "w", encoding="utf-8", newline="\n").write("用户改过的另一个版本")
@@ -3741,7 +3770,7 @@ def _selftest():
     config.save_json_file(os.path.join(mod_dir, "comm_config.json"), {"seeded": True, "assistant_seeded": True, "persona": "Claudia.txt", "claudia_migrated": True})
     cm = Comm(mod_dir, mod_personas, now=lambda: clock[0], chat_fn=fake)
     assert read_persona(mod_personas, "Claudia.txt") == "我自己改过的 Claudia", "改过的 Claudia 不动"
-    assert read_persona(mod_personas, "Claudia_templates.txt") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip(), "Claudia 改过, 日程文件也要补上"
+    assert read_persona(mod_personas, "Claudia_templates.json") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip(), "Claudia 改过, 日程文件也要补上"
     assert read_persona(mod_personas, "Claudia_background.txt") == BUILTIN_PERSONAS[DEFAULT_BACKGROUND].strip(), "Claudia 改过, 背景文件也要补上"
     assert read_persona(mod_personas, DEFAULT_EXAMPLE) == BUILTIN_PERSONAS[DEFAULT_EXAMPLE].strip(), "Claudia 改过, 对话范例也要补上"
     assert cm.check_persona_changes() is None, "补上日程文件不弹修改人设"
@@ -3752,13 +3781,13 @@ def _selftest():
     cm._upgrade_example()
     assert read_persona(mod_personas, DEFAULT_EXAMPLE) == "用户改过的范例", "用户改过的对话范例不被覆盖"
     cm.flush()
-    open(os.path.join(mod_personas, "Claudia_templates.txt"), "w", encoding="utf-8", newline="\n").write(TEST_OLD_ROUTINE)
+    open(os.path.join(mod_personas, "Claudia_templates.json"), "w", encoding="utf-8", newline="\n").write(TEST_OLD_ROUTINE)
     cm2 = Comm(mod_dir, mod_personas, now=lambda: clock[0], chat_fn=fake)
-    assert read_persona(mod_personas, "Claudia_templates.txt") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip(), "更早的内置日程文件换成当前版本"
+    assert read_persona(mod_personas, "Claudia_templates.json") == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip(), "更早的内置日程文件换成当前版本"
     cm2.flush()
-    open(os.path.join(mod_personas, "Claudia_templates.txt"), "w", encoding="utf-8", newline="\n").write(BUILTIN_PERSONAS[DEFAULT_ROUTINE] + "\n我的日程")
+    open(os.path.join(mod_personas, "Claudia_templates.json"), "w", encoding="utf-8", newline="\n").write('{"schedule":["初始起点:8:00","2h:我的日程"]}')
     cm3 = Comm(mod_dir, mod_personas, now=lambda: clock[0], chat_fn=fake)
-    assert read_persona(mod_personas, "Claudia_templates.txt").endswith("我的日程"), "用户改过的日程文件不动"
+    assert read_persona(mod_personas, "Claudia_templates.json") == '{"schedule":["初始起点:8:00","2h:我的日程"]}', "用户改过的日程文件不动"
     cm3.flush()
     cr2.flush()
 
@@ -4038,15 +4067,16 @@ def _selftest():
         assert shift_range(bad) is None, bad
     shift_file = os.path.join(cs.personas, routine_name_of(cs.personas, cs.persona_name()))
     shift_original = read_file(shift_file)
-    shift_unlimited = re.sub(r"\[shift\].*?\[/shift\]", "", shift_original, flags=re.S)
+    shift_unlimited = json.loads(shift_original)
+    shift_unlimited["blocks"].pop("shift", None)
     try:
-        write_file(shift_file, shift_unlimited)
+        write_template(shift_file, shift_unlimited)
         assert cs.shift_range() == (0, 1439)
         script.append("[Yes]")
         assert cs.shift_request(18 * 60) == ""
         cs.tick(); wait(cs)
         assert cs.shifts()[-1]["s"] == 1080 and cs._rt.start_for(d2) == 1080
-        write_file(shift_file, shift_unlimited + "\n" + night_rule)
+        update_template(shift_file, night_rule)
         assert "之间" in cs.shift_request(12 * 60)
         for m in (1320, 360, 0):
             assert cs.shift_request(m) == ""
@@ -4103,14 +4133,14 @@ def _selftest():
     assert co2.co_alarm() == {} and co2.co_alarm_fn() is None, "关闭也同步"
     cr.set_co_alarm(cpid)
     assert cr.co_alarm_devs() == ["devA", "devB"], "再打开时沿用原来选的设备"
-    # 旧式固定钟点日程的人设: 睡眠段的结束时刻就是起床时间
-    with open(os.path.join(rt_personas, "老式.txt"), "w", encoding="utf-8") as f:
-        f.write("你是老式.\n23:30-6:45:睡眠\n")
+    # 固定钟点模板的人设: 睡眠段的结束时刻就是起床时间
+    write_persona_fixture(os.path.join(rt_personas, "老式.txt"), "你是老式.\n23:30-6:45:睡眠\n")
     old_pid = pid_of("老式.txt")
     assert cr.wake_after(old_pid, datetime(2027, 6, 1, 12, 0)) == datetime(2027, 6, 2, 6, 45)
     assert cr.wake_after(old_pid, datetime(2027, 6, 2, 6, 45)) == datetime(2027, 6, 3, 6, 45)
     assert cr.wake_after("00000000", datetime(2027, 6, 1)) is None
     os.remove(os.path.join(rt_personas, "老式.txt"))
+    os.remove(os.path.join(rt_personas, "老式_templates.json"))
     cr.set_co_alarm("")
     co2.flush()
 
@@ -4141,66 +4171,41 @@ def _selftest():
         migrate_folder(resolve_probe)
     assert open(os.path.join(resolve_probe, "Claudia.txt"), encoding="utf-8").read().startswith(PERSONA_MAGIC)
 
-    # 旧日程改名与条件归并不清聊天；自定义内容原样保留。
-    migrate_dir, migrate_folder = os.path.join(td, "template_migrate"), os.path.join(td, "template_personas")
-    mc = Comm(migrate_dir, migrate_folder, now=lambda: clock[0], chat_fn=fake)
-    mc._add("me", "保留的聊天")
-    mc.save_chat()
-    mc.flush()
-    old_main = "用户改过的人设\n[condition]\nmessages:42\n[/condition]\n"
-    old_rt = "初始起点:8:00\n2h:空闲\n# 自定义日程\n"
-    open(os.path.join(migrate_folder, DEFAULT_PERSONA), "w", encoding="utf-8").write(old_main)
-    os.remove(os.path.join(migrate_folder, DEFAULT_ROUTINE))
-    open(os.path.join(migrate_folder, "Claudia_routine.txt"), "w", encoding="utf-8").write(old_rt)
-    for fname, content in (("Ann.txt", "自定义"), ("Ann_routine.txt", old_rt), ("Ann_templates.md", "初始起点:9:00\n3h:空闲\n")):
-        open(os.path.join(migrate_folder, fname), "w", encoding="utf-8").write(content)
-    migrated = Comm(migrate_dir, migrate_folder, now=lambda: clock[0], chat_fn=fake)
-    assert not os.path.exists(os.path.join(migrate_folder, "Claudia_routine.txt"))
-    assert routine_name_of(migrate_folder, "Ann.txt") == "Ann_templates.md"
-    assert "Ann_routine.txt" not in companions_of(migrate_folder, "Ann.txt")
-    assert not os.path.exists(os.path.join(migrate_folder, "Ann_templates.txt"))
-    open(os.path.join(migrate_folder, "Late.txt"), "w", encoding="utf-8").write("晚到的旧人设")
-    open(os.path.join(migrate_folder, "Late_routine.txt"), "w", encoding="utf-8").write(old_rt)
-    assert routine_name_of(migrate_folder, "Late.txt") == "Late_routine.txt"
+    # 不回退到主人设、旧版 TXT/MD 或 _routine；旧配套文件也不进模型提示。
+    legacy_personas = os.path.join(td, "legacy_templates")
+    os.makedirs(legacy_personas)
+    legacy_main = "你是甲。\n[typing]\nchar:0.1\n[/typing]"
+    legacy_text = "初始起点:8:00\n2h:旧日程机密"
+    write_file(os.path.join(legacy_personas, "甲.txt"), legacy_main)
+    for suffix in ("_templates.txt", "_templates.md", "_routine.txt", "_routine.md"):
+        write_file(os.path.join(legacy_personas, "甲" + suffix), legacy_text)
+    assert not routine_name_of(legacy_personas, "甲.txt")
+    assert not read_persona_rules(legacy_personas, "甲.txt")
+    json_path = os.path.join(legacy_personas, "甲_templates.json")
+    write_file(json_path, '{"schedule":["初始起点:9:00","2h:新日程"],"blocks":{"typing":{"char":0.25}}}')
+    assert routine_name_of(legacy_personas, "甲.txt") == "甲_templates.json"
+    assert read_persona_full(legacy_personas, "甲.txt").endswith(read_file(json_path))
+    assert typing_delay_rules(read_persona_rules(legacy_personas, "甲.txt")) == (0.25, None)
+    assert "新日程" in read_persona_prompt(legacy_personas, "甲.txt")
+    for bad in ("{", "[]", "{}", '{"blocks":{"typing":{"char":true}}}', legacy_text):
+        write_file(json_path, bad)
+        assert not read_persona_rules(legacy_personas, "甲.txt"), bad
+        prompt = read_persona_prompt(legacy_personas, "甲.txt")
+        assert "你是甲" in prompt and "旧日程机密" not in prompt and "新日程" not in prompt
+        assert "[typing]" not in prompt
 
-    assert read_persona(migrate_folder, DEFAULT_ROUTINE).startswith(old_rt.strip())
-    assert "[condition]" not in read_persona(migrate_folder, DEFAULT_PERSONA)
-    assert condition_rules(read_persona_full(migrate_folder, DEFAULT_PERSONA))[0]["msgs"] == 42
-    assert migrated.messages[0]["text"] == "保留的聊天" and migrated.check_persona_changes() is None
-    migrated.flush()
-    # 未改过的旧内置内容仍可经原 CRC 升级，模板齐全且不重复。
-    builtin_dir, builtin_folder = os.path.join(td, "builtin_migrate"), os.path.join(td, "builtin_personas")
-    bc = Comm(builtin_dir, builtin_folder, now=lambda: clock[0], chat_fn=fake)
-    previous_main = BUILTIN_PERSONAS[DEFAULT_PERSONA] + test_conditions + test_tension
-    previous_routine = BUILTIN_PERSONAS[DEFAULT_ROUTINE].split("【关系条件】")[0]
-    bc.cfg["claudia_base"] = bc._text_crc(previous_main)
-    bc.cfg["routine_base"] = bc._text_crc(previous_routine)
-    bc.save_cfg(); bc.flush()
-    open(os.path.join(builtin_folder, DEFAULT_PERSONA), "w", encoding="utf-8").write(previous_main)
-    os.remove(os.path.join(builtin_folder, DEFAULT_ROUTINE))
-    open(os.path.join(builtin_folder, "Claudia_routine.txt"), "w", encoding="utf-8").write(previous_routine)
-    upgraded = Comm(builtin_dir, builtin_folder, now=lambda: clock[0], chat_fn=fake)
-    assert read_persona(builtin_folder, DEFAULT_PERSONA) == BUILTIN_PERSONAS[DEFAULT_PERSONA].strip()
-    assert read_persona(builtin_folder, DEFAULT_ROUTINE) == BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip()
-    builtin_full = read_persona_full(builtin_folder, DEFAULT_PERSONA)
     from comm.comm_rules import tension_relationship_rules
-    assert set(tension_rules(builtin_full)) == {"rumination", "boundary", "comfort", "violation", "sermon_resistance", "jealousy", "other"}
-    assert tension_relationship_rules(builtin_full) == {"jealousy": (True, 2.5)}
-    assert valence_rules(builtin_full)["sermon_resistance"][0] is None
-    assert valence_rules(builtin_full)["sermon_willingness"][0] is None
-    assert upgraded.check_persona_changes() is None
-    upgraded.flush()
-    # 新文件优先，旧文件即使从旧设备再次同步来也不重复加入模型上下文。
-    migrated.apply_persona_doc({"Claudia_routine.txt": old_rt + test_conditions})
-    assert "Claudia_routine.txt" not in companions_of(migrate_folder, DEFAULT_PERSONA)
-    assert condition_rules(read_persona_full(migrate_folder, DEFAULT_PERSONA))[0]["msgs"] == 42
-    migrated.flush()
+    assert set(tension_rules(builtin_rules)) == {"rumination", "boundary", "comfort", "violation", "sermon_resistance", "jealousy", "other"}
+    assert tension_relationship_rules(builtin_rules) == {"jealousy": (True, 2.5)}
+    assert valence_rules(builtin_rules)["sermon_resistance"][0] is None
+    assert valence_rules(builtin_rules)["sermon_willingness"][0] is None
 
     # 自定义条件来自文件，未知条件不能绕过白名单，冷却保留自定义键。
     from comm.comm_rules import tension_event
-    rules_file = os.path.join(folder, "泛用.txt")
+    write_file(os.path.join(folder, "泛用.txt"), "你是泛用。")
+    rules_file = os.path.join(folder, "泛用_templates.json")
     custom = "[condition]\nmessages:2\n[/condition]\n[tension]\ndelight:[21] 分享让你欣喜的真实进展\n[/tension]\n[tension:events]\njoint_hp_loss:[delight,7]\n[/tension:events]\n"
-    open(rules_file, "w", encoding="utf-8").write(custom)
+    write_template(rules_file, fixture_template(custom))
     rc = Comm(os.path.join(td, "rules"), folder, now=lambda: clock[0], chat_fn=fake)
     rc.ai.set_profile("deepseek", api_key="k")
     rc.set_cfg(persona="泛用.txt", split_send=False)
@@ -4220,7 +4225,7 @@ def _selftest():
                 "[condition]\nmessages:-1\n[/condition]", "[condition]\nmessages:1\nmessages:2\n[/condition]",
                 "[condition]\nunknown:1\n[/condition]", "[condition]\ntoday:NaN\n[/condition]"):
         assert condition_rules(bad) is None
-        open(rules_file, "w", encoding="utf-8").write(bad)
+        write_template(rules_file, fixture_template(bad))
         assert not rc.condition_state()[0][4]
     rc.flush()
     # X 不设固定参考值；数值由模型决定，照常结算、冷却和去掉标记。
@@ -4230,7 +4235,7 @@ def _selftest():
     assert variable_rules["other"][0] is None and variable_rules["comfort"][0] == 30
     for value in ("x", "?", "0", "41", "-1", "NaN", ""):
         assert not tension_rules(variable_text.replace("[X]", f"[{value}]"))
-    open(os.path.join(folder, "变量.txt"), "w", encoding="utf-8").write(variable_text)
+    write_persona_fixture(os.path.join(folder, "变量.txt"), variable_text)
     variable = Comm(os.path.join(td, "variable_tension"), folder, now=lambda: clock[0], chat_fn=fake)
     variable.ai.set_profile("deepseek", api_key="k")
     variable.set_cfg(persona="变量.txt", split_send=False)
@@ -4257,7 +4262,7 @@ def _selftest():
     assert tension_model_events("[tension:1:jealousy:40][tension:1:comfort:20]", 1, False, conditions={"jealousy", "comfort"}, related=False, relation_rules=rel_parsed) == [("comfort", 15)]
     assert tension_model_events("[tension:1:jealousy:40][tension:1:comfort:20]", 1, False, conditions={"jealousy", "comfort"}, related=True, relation_rules=rel_parsed) == [("jealousy", 75), ("comfort", 22)]
     assert tension_model_events("[tension:1:jealousy:40]", 1, True, conditions={"jealousy", "comfort"}, related=True, relation_rules=rel_parsed) == [("jealousy", 100)]
-    open(os.path.join(folder, "亲密张力.txt"), "w", encoding="utf-8").write(rel_text)
+    write_persona_fixture(os.path.join(folder, "亲密张力.txt"), rel_text)
     rel_comm = Comm(os.path.join(td, "rel_tension"), folder, now=lambda: clock[0], chat_fn=fake)
     rel_comm.ai.set_profile("deepseek", api_key="k")
     rel_comm.set_cfg(persona="亲密张力.txt", split_send=False)

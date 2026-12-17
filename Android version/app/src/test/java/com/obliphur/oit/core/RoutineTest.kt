@@ -61,7 +61,7 @@ class RoutineTest {
     }
 
     // 起床波动是 [-5,0]; 这里仍用 [-20,10] 测 (期望值是按它算的, 电脑和手机必须一样), 新范围见 CommTest.coAlarm
-    private val text = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE).also { assertTrue("睡眠结束时间波动:[-5,0]" in it) }.replace("睡眠结束时间波动:[-5,0]", "睡眠结束时间波动:[-20,10]")
+    private val text = PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)).also { assertTrue("睡眠结束时间波动:[-5,0]" in it) }.replace("睡眠结束时间波动:[-5,0]", "睡眠结束时间波动:[-20,10]")
     private val spec = Routine.parse(text)!!
 
     private fun fmt(s: RtSeg) = "${s.kind} %02d %02d:%02d-%02d %02d:%02d ${s.label}${if (s.gap) " gap" else ""}".format(

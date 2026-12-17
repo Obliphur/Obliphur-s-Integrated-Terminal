@@ -16,8 +16,8 @@ class RoutineRewardCommTest {
         try {
             val personas = File(root, "personas").also { it.mkdirs() }
             File(personas, "Reader.txt").writeText("你是 Reader。")
-            File(personas, "Reader_templates.txt").writeText(
-                "初始起点:7:00\n[循环 300min][100min]\n60min:空闲\n[循环 300min][100min]\n30min:特殊空闲")
+            File(personas, "Reader_templates.json").writeText(
+                """{"schedule":["初始起点:7:00","[循环 300min][100min]","60min:空闲","[循环 300min][100min]","30min:特殊空闲"]}""")
             var clock = LocalDateTime.of(2026, 11, 20, 10, 0)
             fun make(name: String): Comm {
                 val dir = File(root, name).also { it.mkdirs() }

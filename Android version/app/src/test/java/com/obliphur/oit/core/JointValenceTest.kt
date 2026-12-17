@@ -20,7 +20,7 @@ class JointValenceTest {
             declaration.replace("30", "X"), declaration + declaration,
             declaration.replace("joint_completed:30", "joint_completed:30\njoint_completed:30")))
             assertEquals(0, CommRules.valenceEvent(bad, "joint_completed"))
-        val template = BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE)
+        val template = PersonaTemplates.rules(BuiltinPersonas.ALL.getValue(BuiltinPersonas.ROUTINE))
         assertEquals(30, CommRules.valenceEvent(template, "joint_completed"))
         assertFalse(CommRules.valence(template).containsKey("joint_completion"))
     }
@@ -31,12 +31,13 @@ class JointValenceTest {
         try {
             var clock = LocalDateTime.of(2026, 11, 20, 23, 59)
             var calls = 0
-            fun make(key: String, template: String = declaration): Comm {
+            fun make(key: String, reward: Int? = 30): Comm {
                 val dir = File(root, key).also { it.mkdirs() }
                 val personas = File(dir, "personas").also { it.mkdirs() }
                 File(personas, "Claudia.txt").writeText("Claudia")
                 File(personas, "Other.txt").writeText("Other")
-                File(personas, "Claudia_templates.txt").writeText(template)
+                File(personas, "Claudia_templates.json").writeText(
+                    if (reward == null) "{}" else """{"blocks":{"valence:events":{"joint_completed":$reward}}}""")
                 return Comm(dir, personas, { clock }) { _, _, _ -> calls++; "" }.also {
                     it.set(persona = "Claudia.txt", splitSend = false)
                     it.stateFn = { "idle" }
@@ -88,9 +89,9 @@ class JointValenceTest {
             assertTrue(foreign.jointEnded("joint", "completed"))
             assertEquals(30.0, interaction(foreign, owner).valence, 1e-8)
             assertEquals(0.0, interaction(foreign).valence, 1e-8)
-            for ((key, template, expected) in listOf(Triple("custom", declaration.replace("30", "17"), 17.0),
-                Triple("unset", "# no events", 0.0), Triple("disabled", declaration.replace("30", "0"), 0.0))) {
-                val item = make(key, template)
+            for ((key, reward, expected) in listOf(Triple("custom", 17, 17.0),
+                Triple("unset", null, 0.0), Triple("disabled", 0, 0.0))) {
+                val item = make(key, reward)
                 begin(item)
                 assertTrue(item.jointEnded("joint", "completed"))
                 assertEquals(expected, interaction(item).valence, 1e-8)

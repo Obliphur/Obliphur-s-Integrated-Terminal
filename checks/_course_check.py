@@ -801,10 +801,10 @@ def main():
             # 9. Claudia 亲密关系条件：所有长期课程均全部通过（courses:all）
             from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_ROUTINE
             from comm.comm_rules import condition_rules
-            from comm.persona_codec import decode as decode_persona
+            from comm.comm_templates import template_rules
             from comm import Comm
 
-            cl_tmpl = decode_persona(BUILTIN_PERSONAS[DEFAULT_ROUTINE])
+            cl_tmpl = template_rules(BUILTIN_PERSONAS[DEFAULT_ROUTINE])
             cond_norm = condition_rules(cl_tmpl, strict=False)
             cond_strict = condition_rules(cl_tmpl, strict=True)
             assert cond_norm and "courses" in cond_norm[1]

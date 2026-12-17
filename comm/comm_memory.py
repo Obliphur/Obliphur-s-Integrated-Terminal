@@ -62,7 +62,7 @@ _SCHED_LINE_RE = re.compile(
 
 
 def extract_schedule_template(text: str) -> str:
-    """从 _templates/_routine 中仅提取日程模板行，不含张力/效价/概率/数据生成等机读规则。"""
+    """从 JSON 的 schedule 中仅提取日程模板行，不含张力/效价/概率/数据生成等机读规则。"""
     cleaned = strip_machine_template_blocks(text)
     if not cleaned:
         return ""

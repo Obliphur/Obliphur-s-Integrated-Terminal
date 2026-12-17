@@ -933,7 +933,9 @@ def api_edge_case_checks():
     root = Path(tempstore.mkdtemp("misc", prefix="comm-api-edge-"))
     (root / "personas").mkdir()
     (root / "personas" / "A.txt").write_text("你是A。\n", encoding="utf-8")
-    (root / "personas" / "B.txt").write_text("你是B。\n12:00-13:00:空闲\n空闲发起谈话概率:100%\n", encoding="utf-8")
+    (root / "personas" / "B.txt").write_text("你是B。", encoding="utf-8")
+    (root / "personas" / "B_templates.json").write_text(
+        '{"schedule":["12:00-13:00:空闲"],"settings":{"空闲发起谈话概率":"100%"}}', encoding="utf-8")
     captured = []
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/n6sAAAAASUVORK5CYII=")
 

@@ -989,7 +989,11 @@ fun CommSettings() {
             }
         }.getOrNull() ?: "persona.txt"
         val saved = runCatching { ctx.contentResolver.openInputStream(uri)?.use { comm.importPersona(name, it) } }.getOrNull() ?: ""
-        if (saved.isEmpty()) core.toast(tr("只能导入 .txt / .md 文件."), "warn") else comm.set(persona = saved)
+        when {
+            saved.isEmpty() -> core.toast(tr("无法导入。请选择 .txt / .md 人设，或已有角色尚未安装的有效 _templates.json。"), "warn")
+            com.obliphur.oit.core.PersonaTemplates.isFileName(saved) -> core.toast(tr("人设模板已导入"))
+            saved in comm.listPersonas() -> comm.set(persona = saved)
+        }
     }
 
     OitCard {

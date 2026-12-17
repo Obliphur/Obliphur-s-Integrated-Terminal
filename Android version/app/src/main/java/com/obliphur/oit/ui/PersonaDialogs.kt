@@ -141,7 +141,7 @@ internal fun PersonaAuthorDialog(comm: Comm, onDismiss: () -> Unit, onSave: (Str
                     OutlinedTextField(preview.persona, { draft = preview.copy(persona = it) }, Modifier.fillMaxWidth(),
                         label = { Text(tr("人设正文")) }, minLines = 4, maxLines = 8)
                     OutlinedTextField(preview.templates, { draft = preview.copy(templates = it) }, Modifier.fillMaxWidth(),
-                        label = { Text(tr("配套模板（可选）")) }, minLines = 2, maxLines = 5)
+                        label = { Text(tr("配套模板 JSON（可选）")) }, minLines = 2, maxLines = 5)
                     OutlinedTextField(preview.profile, { draft = preview.copy(profile = it) }, Modifier.fillMaxWidth(),
                         label = { Text(tr("人设简介")) }, minLines = 2, maxLines = 5)
                 }

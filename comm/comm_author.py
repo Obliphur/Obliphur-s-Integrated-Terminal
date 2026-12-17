@@ -8,7 +8,8 @@ from pathlib import Path
 
 import ai_assist
 from .comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_EXAMPLE, DEFAULT_ROUTINE, DEFAULT_PROFILE
-from .comm_persona import PROFILE_SUFFIX, ROUTINE_SUFFIX, companion_base, list_personas
+from .comm_templates import TEMPLATE_SUFFIX, compile_template, validate_template
+from .comm_persona import PROFILE_SUFFIX, companion_base, list_personas
 from .comm_prompt import prefix_prompt
 from .persona_codec import MAX_PERSONA, decode, encode, protected_name, read_file as read_persona_file
 
@@ -58,7 +59,7 @@ CONSENT_MODE_HINT = (
 )
 
 CONSENT_TEMPLATE_SPEC = (
-    "在 templates 中生成标准化 [consent]...[/consent] 区块（每行「英文小写下划线id:[3、4或4.5] 简短中文项名」，"
+    "在 templates.blocks.consent 中生成有序数组（每项为「英文小写下划线id:[3、4或4.5] 简短中文项名」），"
     "参考内置模板结构并按新角色人设定制 1–9 项，最多 12 项；"
     "3 级项用 [3] 标记，4 级轻度 NSFW 感官亲密项用 [4] 标记，4.5 级隐私部位接触/含蓄生理需求项用 [4.5] 标记，"
     "界面会以不同背景色区分 3/4/4.5 级同意项）；"
@@ -180,6 +181,8 @@ def draft_parts(draft: Draft):
     )
     if not parts[0] or not parts[2] or any(len(part) > MAX_PERSONA for part in parts):
         raise ValueError("人设正文或简介为空，或内容过长。")
+    if parts[1]:
+        validate_template(parts[1])
     return parts
 
 
@@ -188,7 +191,9 @@ def _parse_draft(reply: str, manual_profile: str = "") -> Draft:
     try:
         data = json.loads(cleaned)
         persona = data.get("persona", "")
-        templates = data.get("templates", "")
+        templates = data.get("templates", {})
+        compile_template(templates)
+        templates = json.dumps(templates, ensure_ascii=False, indent=2)
         profile = data.get("profile", "")
         background = data.get("background", "")
         example = data.get("example", "")
@@ -273,7 +278,7 @@ def revise(profile, title: str, current: Draft, instruction: str,
             "persona": current.persona,
             "background": current.background,
             "example": current.example,
-            "templates": current.templates,
+            "templates": json.loads(current.templates) if current.templates.strip() else {},
             "profile": current.profile,
             "wardrobe": current.wardrobe,
         },
@@ -300,7 +305,7 @@ def all_file_names(folder: str, title: str):
     base = title + ".txt"
     background = title + "_background.txt"
     example = title + "_example.txt"
-    templates = title + ROUTINE_SUFFIX + ".txt"
+    templates = title + TEMPLATE_SUFFIX
     profile = title + PROFILE_SUFFIX
     wardrobe = title + "_wardrobe.txt"
     title_key = title.casefold()

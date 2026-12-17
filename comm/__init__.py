@@ -52,7 +52,9 @@ from .comm_builtin import (
 )
 from .comm_persona import is_profile_name, profile_files, other_profiles_text
 from .comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, MENTAL_WORDS, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text
-from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, ROUTINE_SUFFIX, ROUTINE_OLD_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
+from .comm_persona import is_persona_file, is_template_file
+from .comm_templates import validate_template
+from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
 from .comm_const import *
 from .comm_rules import typing_delay_rules
 
@@ -238,7 +240,6 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self._dream_results = []
         self._dream_next = 0          # 下一次可以尝试 Dreaming 的时刻 (毫秒)
         self.load()
-        self._migrate_template_files()
         ensure_personas(self.personas)
         if not self.cfg.get("seeded"):                      # 第一次运行: 放进自带的人设, 还没选过人设就默认选 Claudia
             seed_builtin(self.personas)
@@ -260,6 +261,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 seed_builtin(self.personas, fname)
             self.cfg["charlotte_seeded"] = True
             self.save_cfg()
+        if os.path.isfile(os.path.join(self.personas, ASSISTANT_PERSONA)):
+            seed_builtin(self.personas, "Assistant_templates.json")
         self._upgrade_assistant_prompt()
         self._migrate_claudia()
         self._upgrade_claudia_prompt()
@@ -1426,54 +1429,6 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
     def _claudia_path(self) -> str:
         return os.path.join(self.personas, DEFAULT_PERSONA)
 
-    def _migrate_template_files(self):
-        """旧日程改名；Claudia 已有条件移入模板，保留用户修改与聊天记录。"""
-        for old in companion_files(self.personas):
-            stem, ext = os.path.splitext(old)
-            if not stem.endswith(ROUTINE_OLD_SUFFIX):
-                continue
-            target_stem = stem[:-len(ROUTINE_OLD_SUFFIX)] + ROUTINE_SUFFIX
-            new = target_stem + ext
-            if any(os.path.exists(os.path.join(self.personas, target_stem + e)) for e in PERSONA_EXT):
-                continue
-            try:
-                os.rename(os.path.join(self.personas, old), os.path.join(self.personas, new))
-                backup = self._persona_backup_path(old)
-                if os.path.isfile(backup):
-                    os.replace(backup, self._persona_backup_path(new))
-            except (OSError, ValueError):
-                continue
-        current = self._read_persona_raw(DEFAULT_PERSONA)
-        template = self._read_persona_raw(DEFAULT_ROUTINE)
-        if current is None or template is None:
-            return
-        from .comm_rules import rule_lines
-        original, previous = current, template
-        known_main = self._text_crc(current) == self.cfg.get("claudia_base")
-        known_template = self._text_crc(template) == self.cfg.get("routine_base")
-        for section in ("condition", "condition:strict", "tension", "tension:events"):
-            if not rule_lines(current, section) or rule_lines(template, section):
-                continue
-            pattern = re.compile(r"(?mi)^\[" + re.escape(section) + r"\]\r?$.*?^\[/" + re.escape(section) + r"\]\r?$\n?", re.S)
-            match = pattern.search(current)
-            if match:
-                template = template.rstrip() + "\n\n" + match[0].strip() + "\n"
-                current = current[:match.start()] + current[match.end():]
-        if template != previous:
-            if not self._write_persona_raw(DEFAULT_ROUTINE, template):
-                return
-            self._backup_persona_file(DEFAULT_ROUTINE)
-            if known_main and known_template:
-                self.cfg["routine_base"] = self._text_crc(template)
-        if current != original:
-            if not self._write_persona_raw(DEFAULT_PERSONA, current):
-                return
-            self._backup_persona_file(DEFAULT_PERSONA)
-            if known_main:
-                self.cfg["claudia_base"] = self._text_crc(current)
-        if current != original or template != previous:
-            self.save_cfg()
-
     def _write_claudia_builtin(self, force: bool = True):
         """force=False (自动升级): 日程文件只在缺 / 是更早的内置版本时才换, 用户改过的不动."""
         try:
@@ -1862,7 +1817,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 continue
             if is_profile_name(name) != profiles:
                 continue
-            if os.path.splitext(name)[1].lower() not in PERSONA_EXT or name.lower() == "readme.md":
+            if not is_persona_file(name) or name.lower() == "readme.md":
                 continue
             path = os.path.join(self.personas, name)
             try:
@@ -1881,6 +1836,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                         pass
                     continue
                 new = decode_persona(str(text))
+                if is_template_file(name):
+                    validate_template(new)
                 try:
                     old = read_file(path)
                 except (OSError, ValueError):
@@ -2358,7 +2315,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 return False
             self._relationship_clothing_pending.add(actor_id)
         try:
-            persona_text = read_persona_full(self.personas, actor_id)
+            persona_text = read_persona_prompt(self.personas, actor_id)
             profile = self.profile(actor_id)
             wardrobe = (self.room_store.rooms.get("my_home") or {}).get("wardrobe") or {}
             recipient_items = {item["id"]: item for item in wardrobe.get("items", []) if item.get("id")}
@@ -2744,5 +2701,5 @@ TEST_SCHEDULE_PERSONA = """你将扮演一位文静,冷淡的17岁大小姐Claud
 3. 某个时间点你理应处于专注,但用户 3 分钟以内还在和你聊天:说明要进入专注,然后停止对话.
 """      # 带完整日程的老格式人设 (日程写在提示词里)
 TEST_OLD_CLAUDIA = BUILTIN_PERSONAS[DEFAULT_PERSONA] + "\n- 旧版的一行."      # 假装的"上一版内置 Claudia"
-TEST_OLD_ROUTINE = BUILTIN_PERSONAS[DEFAULT_ROUTINE].replace("合约记录难度:[20,30]", "合约记录难度:[10,20]")      # 假装的"上一版内置日程"
+TEST_OLD_ROUTINE = BUILTIN_PERSONAS[DEFAULT_ROUTINE].replace("[20,30]", "[10,20]", 1)      # 假装的"上一版内置日程"
 assert TEST_OLD_CLAUDIA != BUILTIN_PERSONAS[DEFAULT_PERSONA] and TEST_OLD_ROUTINE != BUILTIN_PERSONAS[DEFAULT_ROUTINE]

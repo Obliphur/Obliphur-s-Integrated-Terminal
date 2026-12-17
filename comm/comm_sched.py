@@ -27,7 +27,7 @@ from comm.comm_schedule import PROACTIVE_P, seg_kind, seg_detail, schedule_entri
 from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEFAULT_MIN, NET_MAX_MIN, WAIT_MAX_MIN, _BRACKET_RE, _CUT_N_RE, _CUT_RE, _EMPTY_WRAP_RE, _NET_RE, _WAIT_RE, clean_reply, cut_minutes, net_minutes, to_halfwidth
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
 from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, JOINT_RULE, rest_function_text, prefix_prompt
-from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, ROUTINE_SUFFIX, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, import_persona
+from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, import_persona
 from comm.comm_util import (OIT_TAG, COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
                        is_claudia, is_refusal, stamp, urlsplit_host, info_tags, joint_answer, _joint_time, clip_message,
                        cache_layout, oit_text, first_turn, api_messages, sanitize_mem)
@@ -43,8 +43,8 @@ class SchedMixin:
         sig = (st.st_mtime_ns, st.st_size, self._companion_sig(name))
         hit = self._bg_seg.get(name)
         if not hit or hit[0] != sig:
-            text = read_persona_full(self.personas, name)
-            rt = routine.parse(read_routine(self.personas, name))
+            text = read_routine(self.personas, name)
+            rt = routine.parse(text)
             hit = self._bg_seg[name] = (sig, [] if rt else schedule_entries(text), persona_probs(text), rt)
         if hit[3]:
             hit[3].set_shifts(shift_pairs(self._state_of(pid_of(name)).get("shift")))       # 起点平移 (1.0.402)
@@ -256,8 +256,8 @@ class SchedMixin:
         sig = (name, st.st_mtime_ns, st.st_size, self._companion_sig(name))
         if sig != self._seg_sig:
             self._seg_sig = sig
-            text = read_persona_full(self.personas, name)
-            self._rt = routine.parse(read_routine(self.personas, name))
+            text = read_routine(self.personas, name)
+            self._rt = routine.parse(text)
             if self._rt:                                       # 有日程文件: 日程走 routine (按持续时间算), 旧的"每天重复的钟点"不再读
                 self._entry_cache, self._loop_cache, self._seg_cache = [], [], []
             else:

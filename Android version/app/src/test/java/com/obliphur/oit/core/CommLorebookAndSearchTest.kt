@@ -171,7 +171,7 @@ class CommLorebookAndSearchTest {
                 localCalls += 1
                 "手机兜底回复"
             }
-            File(pDir, "Claudia_templates.txt").delete()
+            File(pDir, "Claudia_templates.json").delete()
             c.reloadSchedule()
             c.pcOnline = { pcUp }
             c.leader = { !pcUp }

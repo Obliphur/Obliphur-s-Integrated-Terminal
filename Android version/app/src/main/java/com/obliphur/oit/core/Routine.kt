@@ -9,7 +9,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 
-/** 日程引擎 (1.0.355; 同桌面版 routine.py): 读 <人设>_routine.txt, 按"持续时间"一项接一项地算出对方每天的日程, 并生成对方的 OIT 数据.
+/** 日程引擎 (1.0.355; 同桌面版 routine.py): 读 <人设>_templates.json 的编译结果, 按"持续时间"一项接一项地算出对方每天的日程, 并生成对方的 OIT 数据.
  *  每天的波动由 (人设 + 日期) 的 sha256 决定, 电脑和手机算出来一模一样. 所有数据实时算, 只给已经发生的部分; 算过的存下来 (RoutineStore). */
 
 /** 日程里的一段 (绝对时间). kind = focus / rest / idle / sleep; loop = 第几个循环段生成的 (-1 没有); gap = 睡眠延迟留下的空档; n = 循环的每轮专注分钟. */

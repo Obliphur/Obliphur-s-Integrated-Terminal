@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """验证第二步记忆系统升级：
-1. persona_system 自动剥离纯机读模板块（保留 [tension]/[valence] 与日程正文，不影响 read_persona_full 规则解析）；
+1. persona_system 自动剥离纯机读模板块（保留日程正文，区分配套原文与编译后的规则）；
 2. mem_live 短 ID 分配与多形式定位（E1/#E1/[#E1]/正文），兼容 callback_note；
 3. 双端拆分 mem_auto_ts / mem_live_ts 独立合并（互不覆盖）及旧端单时间戳兼容；
 4. 超出 KEEP=600 的本地冷归档 JSONL、L4 归档索引指针、oit_memory_search 检索与 clear 清理；
@@ -112,15 +112,24 @@ def main():
     try:
         # 1. templates 读取机制：persona_system 彻底排除 _templates 文件并剥离单文件机读块，read_persona_rules 带缓存读取规则
         from comm.comm_persona import read_persona_prompt, read_persona_rules
-        sample_tpl = (
-            "08:00-09:00:晨间阅读\n"
-            "[循环 210min][60min]\n"
-            "[life:arcs]\narc1:[3,5] 阶段A | 阶段B\n[/life:arcs]\n"
-            "[anti_repeat]\nwindow=10\nmin_hits=3\nforbid=秘密禁词\n[/anti_repeat]\n"
-            "[callback]\nlookahead_days: 0\nexpire_days: 2\nmax_due: 2\n[/callback]\n"
-            "[tension]\ncond_a:[20] 张力说明\n[/tension]\n"
-            "[valence]\nval_a:[10] 效价说明\n[/valence]\n"
-        )
+        from comm.comm_templates import template_rules
+        sample_json = json.dumps({
+            "schedule": ["08:00-09:00:晨间阅读", "[循环 210min][60min]"],
+            "settings": {"空闲发起谈话概率": "45%", "休息发起谈话概率": 30},
+            "blocks": {
+                "life:arcs": ["arc1:[3,5] 阶段A | 阶段B"],
+                "anti_repeat": ["window=10", "min_hits=3", "forbid=秘密禁词"],
+                "callback": {"lookahead_days": 0, "expire_days": 2, "max_due": 2},
+                "tension": {"cond_a": "[20] 张力说明"},
+                "valence": {"val_a": "[10] 效价说明"},
+            },
+        }, ensure_ascii=False)
+        sample_tpl = template_rules(sample_json)
+        assert "空闲发起谈话概率:45%" in sample_tpl and "休息发起谈话概率:30" in sample_tpl
+        for bad in ("", "{", "[]", "{}", "[typing]", '{"schedule":"上课"}', '{"schedule":[1]}',
+                    '{"settings":{"x":true}}', '{"blocks":{"typing":{"char":[]}}}',
+                    '{"blocks":{"life:arcs":[null]}}', '{"schedule":["上课"],"blocks":{"typing":1}}'):
+            assert not template_rules(bad), bad
         stripped = strip_machine_template_blocks(sample_tpl)
         assert "晨间阅读" in stripped
         assert "[life:arcs]" not in stripped and "阶段A" not in stripped
@@ -133,13 +142,14 @@ def main():
             f.write("你是测试角色。\n")
         with open(os.path.join(personas_dir, "TestP_background.txt"), "w", encoding="utf-8") as f:
             f.write("这是角色背景。\n")
-        with open(os.path.join(personas_dir, "TestP_templates.txt"), "w", encoding="utf-8") as f:
-            f.write(sample_tpl)
+        with open(os.path.join(personas_dir, "TestP_templates.json"), "w", encoding="utf-8") as f:
+            f.write(sample_json)
         raw_full = read_persona_full(personas_dir, "TestP.txt")
         rules_txt = read_persona_rules(personas_dir, "TestP.txt")
         prompt_txt = read_persona_prompt(personas_dir, "TestP.txt")
         sys_prompt = persona_system(personas_dir, "TestP.txt")
-        assert "[life:arcs]" in raw_full and "秘密禁词" in raw_full
+        assert raw_full.endswith(sample_json) and "[life:arcs]" not in raw_full
+        assert rules_txt == sample_tpl
         assert "[life:arcs]" in rules_txt and "张力说明" in rules_txt and "这是角色背景" not in rules_txt
         assert "你是测试角色" in prompt_txt and "这是角色背景" in prompt_txt
         assert "晨间阅读" in prompt_txt and "[循环 210min][60min]" in prompt_txt and "全部可以用于" in prompt_txt
@@ -318,14 +328,15 @@ def main():
             c_up = comm.Comm(up_tmp, up_p, now=lambda: now_t[0])
             c_up.flush()
             # 模拟老用户：builtin_bases 为旧版 CRC 且模板缺失同意声明
-            old_tpl = "【日程】\n08:00-09:00 idle\n"
-            with open(os.path.join(up_p, "Gemina_templates.txt"), "w", encoding="utf-8", newline="\n") as f:
+            old_tpl = '{"schedule":["08:00-09:00:空闲"]}'
+            custom_tpl = '{"schedule":["08:00-09:00:用户自定义"]}'
+            with open(os.path.join(up_p, "Gemina_templates.json"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(old_tpl)
-            with open(os.path.join(up_p, "Charlotte_templates.txt"), "w", encoding="utf-8", newline="\n") as f:
-                f.write("用户自定义的 Charlotte 模板\n")
+            with open(os.path.join(up_p, "Charlotte_templates.json"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(custom_tpl)
             c_up.cfg["builtin_bases"] = {
-                "Gemina_templates.txt": comm.Comm._text_crc(old_tpl),
-                "Charlotte_templates.txt": "00000000",
+                "Gemina_templates.json": comm.Comm._text_crc(old_tpl),
+                "Charlotte_templates.json": "00000000",
             }
             c_up.save_cfg()
             c_up.flush()
@@ -333,8 +344,8 @@ def main():
             c_up2.set_persona("Gemina.txt")
             consent_rules = c_up2.burst_consent_rules_for()
             assert "sensual_intimacy" in consent_rules and "sensual_whisper" in consent_rules and "private_relief" not in consent_rules and "sexual_imagination" not in consent_rules, "未修改的旧版 Gemina_templates 应自动升级补齐同意声明"
-            with open(os.path.join(up_p, "Charlotte_templates.txt"), encoding="utf-8") as f:
-                assert f.read().strip() == "用户自定义的 Charlotte 模板", "用户手动改过的内置配套文件绝不能被覆盖"
+            with open(os.path.join(up_p, "Charlotte_templates.json"), encoding="utf-8") as f:
+                assert f.read().strip() == custom_tpl, "用户手动改过的内置配套文件绝不能被覆盖"
             # CRLF 归一化与 Claudia claudia_differs() 假阳性防护
             c_up2.set_persona("Claudia.txt")
             assert not c_up2.claudia_differs(), "默认 Claudia 不应误报与默认人设不同"

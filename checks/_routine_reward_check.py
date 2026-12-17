@@ -17,8 +17,8 @@ personas = os.path.join(root, "personas")
 os.makedirs(personas)
 with open(os.path.join(personas, "Reader.txt"), "w", encoding="utf-8") as f:
     f.write("你是 Reader。")
-with open(os.path.join(personas, "Reader_templates.txt"), "w", encoding="utf-8") as f:
-    f.write("初始起点:7:00\n[循环 300min][100min]\n60min:空闲\n[循环 300min][100min]\n30min:特殊空闲")
+with open(os.path.join(personas, "Reader_templates.json"), "w", encoding="utf-8") as f:
+    f.write('{"schedule":["初始起点:7:00","[循环 300min][100min]","60min:空闲","[循环 300min][100min]","30min:特殊空闲"]}')
 
 
 def make(name):

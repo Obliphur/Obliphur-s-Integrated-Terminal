@@ -29,7 +29,7 @@ def _is_source_path(path: str) -> bool:
 def protected_name(name: str) -> bool:
     """Claudia 本体与配套文件（包括旧模板名）保存为密文。"""
     stem, ext = os.path.splitext(name.lower().removesuffix(".bak"))
-    return ext in (".txt", ".md") and (stem == "claudia" or stem.startswith("claudia_"))
+    return (ext in (".txt", ".md") or (ext == ".json" and stem.endswith("_templates"))) and (stem == "claudia" or stem.startswith("claudia_"))
 
 
 def _xor(data: bytes, nonce: bytes) -> bytes:

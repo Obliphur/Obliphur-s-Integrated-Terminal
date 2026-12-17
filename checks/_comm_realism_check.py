@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from comm import Comm
+from comm.comm_templates import template_rules
 from comm.comm_builtin import BUILTIN_PERSONAS, CLAUDIA_LEGACY_CRCS, CHARLOTTE_ROUTINE, DEFAULT_PERSONA, DEFAULT_ROUTINE, GEMINA_ROUTINE
 from comm.comm_memory import strip_machine_template_blocks
 from comm.comm_realism import (
@@ -35,9 +36,9 @@ from comm.comm_rules import (
 
 def main():
     # 1. 内置 Claudia 模板解析与源文件同步
-    tmpl = BUILTIN_PERSONAS[DEFAULT_ROUTINE]
+    tmpl = template_rules(BUILTIN_PERSONAS[DEFAULT_ROUTINE])
     claudia = BUILTIN_PERSONAS[DEFAULT_PERSONA]
-    assert tmpl.strip() == (ROOT / "personas" / "Claudia_templates.txt").read_text(encoding="utf-8").strip()
+    assert BUILTIN_PERSONAS[DEFAULT_ROUTINE].strip() == (ROOT / "personas" / "Claudia_templates.json").read_text(encoding="utf-8").strip()
     assert claudia.strip() == (ROOT / "personas" / "Claudia.txt").read_text(encoding="utf-8").strip()
     assert "17ef1035" in CLAUDIA_LEGACY_CRCS[DEFAULT_PERSONA]
     assert "8eca2974" in CLAUDIA_LEGACY_CRCS[DEFAULT_ROUTINE]
@@ -45,8 +46,8 @@ def main():
     arcs = life_arcs_rules(tmpl)
     assert len(arcs) == 3 and "piano_piece" in arcs and "reading_book" in arcs and "english_calligraphy" in arcs
     assert persona_clock_rules(tmpl) is None
-    assert persona_clock_rules(BUILTIN_PERSONAS[GEMINA_ROUTINE]) == {"birth": "2007-06-02"}
-    assert persona_clock_rules(BUILTIN_PERSONAS[CHARLOTTE_ROUTINE]) == {"birth": "2004-11-30"}
+    assert persona_clock_rules(template_rules(BUILTIN_PERSONAS[GEMINA_ROUTINE])) == {"birth": "2007-06-02"}
+    assert persona_clock_rules(template_rules(BUILTIN_PERSONAS[CHARLOTTE_ROUTINE])) == {"birth": "2004-11-30"}
     assert persona_milestones_rules(tmpl) == []
     assert trend_rules(tmpl) == {"window": 7, "min_days": 3, "delta_pct": 15}
     assert callback_rules(tmpl) == {"lookahead_days": 0, "expire_days": 2, "max_due": 2}

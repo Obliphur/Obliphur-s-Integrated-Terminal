@@ -204,7 +204,7 @@ def create_persona(parent, comm):
                 ("persona", tr("主人设 (.txt)"), draft.persona),
                 ("background", tr("背景 (_background.txt)"), draft.background),
                 ("example", tr("范例 (_example.txt)"), draft.example),
-                ("templates", tr("模板 (_templates.txt)"), draft.templates),
+                ("templates", tr("模板 (_templates.json)"), draft.templates),
                 ("profile", tr("简介 (_profile.txt)"), draft.profile),
                 ("wardrobe", tr("衣柜 (_wardrobe.txt)"), draft.wardrobe),
             )

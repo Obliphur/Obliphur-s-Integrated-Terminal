@@ -36,7 +36,7 @@ interface Host {
     /** 永远不锁的应用 (设置, 电话, 权限确认 …); whitelist: 白名单模式下系统自带的应用也不锁. */
     fun lockExempt(pkg: String, whitelist: Boolean): Boolean
     fun openPage(page: String)
-    /** 沟通的人设文件夹 (用户自己往里放 .txt / .md); null = 放在数据目录里. */
+    /** 沟通的人设文件夹 （可放 .txt / .md 人设及配套 _templates.json）; null = 放在数据目录里. */
     fun personasDir(): File? = null
 
 

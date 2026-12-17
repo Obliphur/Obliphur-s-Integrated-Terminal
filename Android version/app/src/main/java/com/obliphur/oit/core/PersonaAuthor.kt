@@ -34,7 +34,7 @@ object PersonaAuthor {
         "启用后，模型会为 3、4、4.5 档内容生成标准化同意声明（复用内置模板）；勾选表示用户希望对方依据当前人设实施对应内容，而不只是允许；用户可随时逐项撤回。同意声明适用于所有符合人设的情境，不受张力阶段限制；未勾选内容不会使用。"
 
     const val CONSENT_TEMPLATE_SPEC =
-        "在 templates 中生成标准化 [consent]...[/consent] 区块（每行「英文小写下划线id:[3、4或4.5] 简短中文项名」，参考内置模板并按新角色人设定制 1–9 项，最多 12 项；3、4、4.5 级仍用对应标记，界面以不同背景色区分）；并在 persona 正文说明：用户勾选表示希望角色依据人设实施对应内容，而不只是允许；用户可随时管理或撤回，未勾选项目不得使用、试探或绕过。声明适用于所有符合人设的情境，不依赖张力阶段；所有已同意内容仍受人设、关系条件及其他边界约束。"
+        "把 templates.blocks.consent 写成标准化规则行数组（每行「英文小写下划线id:[3、4或4.5] 简短中文项名」，参考内置模板并按新角色人设定制 1–9 项，最多 12 项；3、4、4.5 级仍用对应标记，界面以不同背景色区分）；并在 persona 正文说明：用户勾选表示希望角色依据人设实施对应内容，而不只是允许；用户可随时管理或撤回，未勾选项目不得使用、试探或绕过。声明适用于所有符合人设的情境，不依赖张力阶段；所有已同意内容仍受人设、关系条件及其他边界约束。"
 
     const val INTIMACY_MODEL_SUMMARY =
         "模型适配参考：Claude / ChatGPT 适合 1–3 级 · Gemini 适合 1–4.5 级 · 5 级需无审查模型（OIT 不自带破甲提示词）"
@@ -101,6 +101,9 @@ object PersonaAuthor {
                 listOf(clean.persona, clean.templates, clean.profile).all { it.length <= PersonaCodec.MAX_PERSONA }) {
                 "人设正文或简介为空，或内容过长。"
             }
+            require(clean.templates.isEmpty() || PersonaTemplates.parse(clean.templates) != null) {
+                "配套模板必须是有效的人设模板 JSON 对象。"
+            }
             return clean
         }
     }
@@ -121,6 +124,7 @@ object PersonaAuthor {
         val levelJson: Any = if (intimacy.level % 1.0 == 0.0) intimacy.level.toInt() else intimacy.level
         val requirements = JSONObject()
             .put("name", title)
+            .put("mode", "brief")
             .put("intimacy_level", levelJson)
             .put("intimacy_label", intimacy.title)
             .put("intimacy_policy", intimacy.promptRule)
@@ -130,8 +134,9 @@ object PersonaAuthor {
         if (effConsent) requirements.put("consent_template_spec", CONSENT_TEMPLATE_SPEC)
         val body = (listOf("【OIT 聊天前置协议】", CommText.prefixPrompt(), "【Claudia 参考文件】") +
             references + listOf("【用户创作要求】", requirements.toString())).joinToString("\n\n")
-        val reply = Ai.chatMessages(model, ToolProtocol.resource("persona_author.txt"), listOf("user" to body),
-            maxTokens = 8192)
+        val system = ToolProtocol.resource("persona_author.txt") +
+            "\n\nAndroid 草稿只需输出 persona、templates、profile，省略 background、example 和 wardrobe。"
+        val reply = Ai.chatMessages(model, system, listOf("user" to body), maxTokens = 8192)
         return parse(reply, manualProfile)
     }
 
@@ -141,7 +146,8 @@ object PersonaAuthor {
             val data = JSONObject(body)
             fun field(key: String) = if (data.has(key)) data.get(key) as String else ""
             val generatedProfile = field("profile")
-            Draft(field("persona"), field("templates"), manualProfile.ifBlank { generatedProfile }).checked()
+            val templates = if (data.has("templates")) data.getJSONObject("templates") else JSONObject()
+            Draft(field("persona"), templates.toString(2), manualProfile.ifBlank { generatedProfile }).checked()
         }.getOrElse { throw IllegalArgumentException("模型没有返回完整的人设草稿，请重新生成。", it) }
     }
 
@@ -150,10 +156,11 @@ object PersonaAuthor {
         require(stem.isNotEmpty() && stem.length <= 80 && !stem.endsWith('.') &&
             stem.none { it < ' ' || it in "<>:\"/\\|?*" } &&
             !Regex("CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]", RegexOption.IGNORE_CASE)
-                .matches(stem.substringBefore('.').trimEnd()) && !isProfile("$stem.txt")) {
+                .matches(stem.substringBefore('.').trimEnd()) && !isProfile("$stem.txt") &&
+            !PersonaTemplates.isLegacyFileName("$stem.txt")) {
             "人设名称无效。"
         }
-        val names = listOf("$stem.txt", stem + "_templates.txt", stem + PROFILE_SUFFIX)
+        val names = listOf("$stem.txt", stem + PersonaTemplates.SUFFIX, stem + PROFILE_SUFFIX)
         val existing = folder.list().orEmpty().map { it.lowercase() }.toSet()
         require((names + "$stem.md").none { it.lowercase() in existing } &&
             !comm.isCompanionName(names.first()) &&
