@@ -1845,6 +1845,35 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _restored = _reloaded.course_track_snapshot('H06')['lessons'][0]
         assert _restored['mastery'] == _mv and _restored['status'] == 'done'
         assert 'openLessonCheck' in _COURSE_HTML and 'data-track-check' in _COURSE_HTML
+        from course.lesson_profile import lesson_profile as _profile
+        from course.lesson_mastery import normalize_mastery as _norm
+        _ev = _restored['profile']
+        assert (_ev['total'], _ev['independent'], _ev['passed'], _ev['assisted']) == (4, 3, 2, 1)
+        assert _ev['causes'] == {'条件遗漏': 1}
+        assert _profile(_restored, _mv['due'])['action'] == 'review'
+        _sample = dict(_restored, mastery=_stable)
+        assert _profile(_sample, (_due_day + _Delta(days=14)).isoformat())['action'] == 'lesson'
+        assert _profile(_sample, (_due_day + _Delta(days=15)).isoformat())['action'] == 'test'
+        _sample = dict(_restored, mastery={}, status='todo')
+        assert not _profile(_sample, '2026-12-31')['guide']
+        _fail_raw = '{"passed":false,"feedback":"再想想","cause":"概念误解","detail":"条件不符"}'
+        for _i in range(14):
+            _day = _Date(2026, 12, 30) + _Delta(days=_i)
+            with _patch('course.lesson_mastery.call_model_text', return_value='{"stem":"题%d"}' % _i) as _gen:
+                _sample['mastery'] = _advance(_sample, '化学', 'start', 'test', {'mock': True}, today=_day)
+                if _i == 2:
+                    assert '基础情境' in _gen.call_args.args[1]
+            with _patch('course.lesson_mastery.call_model_text', return_value=_fail_raw if _i < 2 else _pass):
+                _sample['mastery'] = _advance(_sample, '化学', 'submit', '答', {'mock': True}, today=_day)
+            _point = _profile(_sample, _day.isoformat())
+            assert _point['total'] == _i + 1
+            if _i < 2:
+                assert _point['action'] == ('variant', 'prep')[_i]
+        assert _sample['mastery']['archive']['total'] == 4 and len(_sample['mastery']['history']) == 10
+        assert _norm(_sample['mastery']) == _sample['mastery'] and _point['passed'] == 12
+        _sample['mastery'] = _advance(_sample, '化学', 'correct', '运算失误', None)
+        assert _profile(_sample, _day.isoformat())['causes'] == {'运算失误': 1, '概念误解': 1}
+        assert 'data-track-plan' in _COURSE_HTML and '本节个性化授课策略' in _COURSE_HTML
         assert 'openLessonStudio' in _COURSE_HTML and 'openLessonVisual' in _COURSE_HTML
 
         # 工坊与独立检验分开写入；模拟补习、更换复测题、过期回包和跨设备清空。

@@ -1,0 +1,112 @@
+"""高考微课：保留长期累计量，结合近期作答决定下一步。只从已提交的检验计算。"""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import date
+
+
+COUNTS = ('total', 'independent', 'passed', 'assisted', 'reviews')
+
+
+def _day(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (ValueError, TypeError):
+        return ''
+
+
+def archive(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    result = {k: raw[k] if type(raw.get(k)) is int and raw[k] > 0 else 0 for k in COUNTS}
+    causes = raw.get('causes')
+    result['causes'] = {k: v for k, v in causes.items() if isinstance(k, str) and 0 < len(k) <= 12
+                        and type(v) is int and v > 0} if isinstance(causes, dict) else {}
+    for k in ('last_day', 'last_independent'):
+        result[k] = _day(raw.get(k))
+    return result
+
+
+def accumulate(raw, rows):
+    stats = archive(raw)
+    for row in rows:
+        day = _day(row['day'])
+        stats['total'] += 1
+        stats['last_day'] = day or stats['last_day']
+        if row['mode'] != 'practice':
+            stats['independent'] += 1
+            if row['passed']:
+                stats['passed'] += 1
+                stats['last_independent'] = day or stats['last_independent']
+                stats['reviews'] += int(row['mode'] == 'review')
+        elif row['hint'] > 0:
+            stats['assisted'] += 1
+        if not row['passed'] and row['cause']:
+            cause = row['cause']
+            stats['causes'][cause] = stats['causes'].get(cause, 0) + 1
+    return stats
+
+
+def lesson_profile(lesson, today):
+    m = lesson['mastery']
+    rows = m.get('history', [])
+    stats = accumulate(m.get('archive'), rows)
+    independent = [r for r in rows if r['mode'] != 'practice']
+    stats['recent'] = [r['passed'] for r in independent[-5:]]
+    recent = rows[-1] if rows else None
+    repeated = len(rows) >= 2 and not any(r['passed'] for r in rows[-2:])
+    passed_prep = lesson.get('studio', {}).get('prep', {}).get('passed')
+    last = stats['last_independent']
+    elapsed = (date.fromisoformat(today) - date.fromisoformat(last)).days if last else 0
+    level = m.get('level', 0)
+    stale = elapsed > 14
+    cause = recent['cause'] if recent and not recent['passed'] else ''
+    cause_label = '（' + cause + '）' if cause else ''
+    if m.get('active'):
+        plan = (0, 'continue', '有一道题尚未提交')
+    elif level in (4, 5) and '' < m.get('due', '') <= today:
+        plan = (1, 'review', '已到延迟复验日，换个情境试试')
+    elif repeated and not passed_prep:
+        plan = (2, 'prep', '最近两次都没通过' + cause_label + '，先检查前置知识')
+    elif recent and not recent['passed']:
+        plan = (3, 'variant' if m.get('source') else 'practice', '上次未通过' + cause_label + '，换道题验证')
+    elif level < 4 and (level == 3 or lesson['status'] == 'done'):
+        plan = (4, 'test', '已做辅助练习，试一次无提示作答' if level == 3 else '已学完，尚未独立验证')
+    elif level >= 4 and stale:
+        plan = (5, 'test', f'距离上次独立通过已有 {elapsed} 天，抽查记忆')
+    else:
+        plan = (6, 'lesson', '按课表继续')
+
+    guide = difficulty = ''
+    if repeated and not passed_prep:
+        guide = '先用一个基础辨析检查前置概念，再拆成单步示例，不要直接跳到综合题。'
+        difficulty = '用基础情境只检验一个关键步骤，保留本节核心考点。'
+    elif recent and not recent['passed']:
+        guide = '先用正反例对比澄清上一次的误区，再让学生解释关键一步。'
+        difficulty = '保持核心要求，去掉无关干扰，聚焦上次出错的判断。'
+    elif level == 3 or (recent and recent['hint'] > 0):
+        guide = '逐步撤去提示，先让学生说出第一步及依据，等待回答再讲。'
+        difficulty = '用条件明确的同类新题，要求自行选方法并说明依据。'
+    elif level >= 4 and (stale or plan[1] == 'review'):
+        guide = '从闭卷回忆和陌生例子开始，学生作答后再补讲。'
+        difficulty = '换情境，考查能否不依靠记忆题面独立运用。'
+    elif len(independent) >= 2 and all(r['passed'] for r in independent[-2:]):
+        guide = '压缩重复讲解，重点追问适用边界和跨情境迁移。'
+        difficulty = '增加一层条件转译，考查迁移；不要超出高中课程。'
+    elif recent:
+        guide = '让学生先解释解法依据，再补充边界条件。'
+        difficulty = '保持难度，改变设问。'
+    if cause and cause != '待确认':
+        guide += f'上次错因记录：{cause}。先核对，勿当成定论。'
+        difficulty += f'针对可能的{cause}，不在题干披露诊断。'
+    stats.update(priority=plan[0], action=plan[1], reason=plan[2], guide=guide, difficulty=difficulty)
+    return stats
+
+
+def summary(profiles):
+    totals = {k: sum(p[k] for p in profiles) for k in COUNTS}
+    causes = Counter()
+    for p in profiles:
+        causes.update(p['causes'])
+    totals['causes'] = dict(causes.most_common(3))
+    totals['tested'] = sum(p['independent'] > 0 for p in profiles)
+    return totals

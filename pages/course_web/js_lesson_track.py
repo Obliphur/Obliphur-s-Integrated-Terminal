@@ -110,6 +110,47 @@ function _moduleBtnInner(m, track) {
   return esc(m.id + ' ' + m.name) + tag;
 }
 
+function profileStats(p) {
+  if (!p || !p.total) return '未验证';
+  const ratio = p.independent ? '独立通过 ' + p.passed + '/' + p.independent : '尚无独立检验';
+  return ratio + ' · 用过提示 ' + p.assisted + ' 次 · 复验通过 ' + p.reviews + ' 次';
+}
+function profileCauses(p) {
+  const causes = Object.entries(p.causes || {}).sort((a,b) => b[1]-a[1]).slice(0,3);
+  return causes.length ? '<div>常见错因　' + causes.map(([c,n])=>esc(c) + ' × ' + n).join('　') + '</div>' : '';
+}
+function renderLessonProfile(track) {
+  const p = track.profile;
+  if (!p) return '';
+  const mods = Object.values(track.modules_progress || {});
+  const lessons = track.lessons || [];
+  const suggested = lessons.find(x => x.id === track.recommended_id);
+  let html = '<details class="lit-details"><summary>长期掌握画像 · ' + profileStats(p) + '</summary>';
+  html += '<strong>本学科 · 已独立检验 ' + p.tested + ' 节</strong>' + profileCauses(p);
+  for (const mod of mods) {
+    if (mod.profile?.total) html += '<div class="row"><strong>' + esc(mod.name) + '</strong>' + profileStats(mod.profile) + '</div>';
+  }
+  html += '<strong>本章知识点</strong>';
+  for (const lesson of lessons) {
+    const item = lesson.profile;
+    if (!item) continue;
+    const recent = item.recent.map(ok => ok ? '✓' : '×').join('　');
+    const level = ({3:'辅助运用',4:'独立运用',5:'灵活运用',6:'稳定掌握'})[lesson.mastery?.level] || '未验证';
+    html += '<div class="card"><strong>' + esc(lesson.title) + ' · ' + level + '</strong><div>' + profileStats(item) + '</div>' +
+      (recent ? '<div>近期独立作答（旧 → 新）　' + recent + '</div>' : '') +
+      (item.last_independent ? '<div>上次独立通过　' + esc(item.last_independent) + '</div>' : '') +
+      profileCauses(item) + (item.guide ? '<div>授课调整　' + esc(item.guide) + '</div>' : '') + '</div>';
+  }
+  html += '</details>';
+  if (suggested) {
+    const labels = {continue:'继续作答',review:'延迟复验',prep:'前置补习',variant:'错题变式',practice:'辅助练习',test:'独立检验'};
+    html += '<div class="lesson-resume-bar"><div style="flex:1"><strong>本章建议 · ' + esc(suggested.title) + '</strong><div>' +
+      esc(suggested.profile.reason) + '</div></div><button class="btn btn-primary" data-track-plan="' + esc(suggested.id) + '">' +
+      labels[suggested.profile.action] + '</button></div>';
+  }
+  return html;
+}
+
 function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
   const track = (obj && obj.course_track) || {};
   const lessons = Array.isArray(track.lessons) ? track.lessons : [];
@@ -145,6 +186,7 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
       '</div>' +
     '</div>';
 
+  html += renderLessonProfile(track);
   // 顶部断点续学卡
   html += '<div class="lesson-resume-bar">' +
     '<div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:5px">' +
@@ -243,6 +285,15 @@ function _bindGaokaoCourseTrack(area, subjectKey, obj, curMod, opts) {
     const b2 = $(genBtnId + '_start');
     if (b2) b2.onclick = () => runGen(true);
   }
+  area.querySelectorAll('[data-track-plan]').forEach(btn => {
+    btn.onclick = () => {
+      const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackPlan);
+      if (!lesson) return;
+      const action = lesson.profile.action;
+      if (action === 'prep') openLessonStudio(subjectKey, sel, lesson, 'prep');
+      else openLessonCheck(subjectKey, sel, lesson, action);
+    };
+  });
   area.querySelectorAll('[data-track-visual]').forEach(btn => {
     btn.onclick = () => openLessonVisual(subjectKey, curMod);
   });

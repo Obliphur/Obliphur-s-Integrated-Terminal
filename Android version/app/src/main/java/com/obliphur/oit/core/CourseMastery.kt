@@ -65,14 +65,22 @@ internal object CourseMastery {
 
     fun correct(m: JSONObject, cause: String): JSONObject {
         require(cause in causes && !m.has("active") && m.optString("source").isNotBlank())
+        val previous = m.optString("cause")
         val next = JSONObject(m.toString()).put("cause", cause)
-        val history = next.optJSONArray("history") ?: return next
+        val history = next.optJSONArray("history") ?: JSONArray()
         for (i in history.length() - 1 downTo 0) {
             val row = history.optJSONObject(i) ?: continue
             if (row.opt("passed") == false) {
                 row.put("cause", cause)
-                break
+                return next
             }
+        }
+        // 最近一次错题已移出十条明细，纠正分类时只转移一笔归档计数。
+        val counts = next.optJSONObject("archive")?.optJSONObject("causes") ?: return next
+        val oldCount = counts.optInt(previous)
+        if (previous != cause && previous in causes && oldCount > 0) {
+            if (oldCount == 1) counts.remove(previous) else counts.put(previous, oldCount - 1)
+            counts.put(cause, counts.optInt(cause) + 1)
         }
         return next
     }
@@ -107,7 +115,11 @@ internal object CourseMastery {
         val history = next.optJSONArray("history") ?: JSONArray()
         history.put(JSONObject().put("day", day.toString()).put("mode", mode).put("hint", count)
             .put("passed", passed).put("cause", cause))
-        while (history.length() > 10) history.remove(0)
+        while (history.length() > 10) {
+            val row = history.remove(0) as? JSONObject ?: continue
+            val archive = next.optJSONObject("archive") ?: JSONObject().also { next.put("archive", it) }
+            CourseProfile.accumulate(archive, row)
+        }
         return next.put("history", history)
     }
 }

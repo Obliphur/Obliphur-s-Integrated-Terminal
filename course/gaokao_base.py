@@ -21,6 +21,7 @@ from .gaokao_rubric import (
 from .storage import CourseSubjectStore
 from .lesson_mastery import advance, normalize_mastery, revision
 from .lesson_studio import normalize_studio, prerequisites, update_studio
+from .lesson_profile import lesson_profile, summary
 
 SRS_WRONG_INTERVALS = (1, 3, 7, 14, 30)
 MAX_WRONG_BOOK = 120
@@ -506,17 +507,30 @@ class GaokaoSubjectStore(CourseSubjectStore):
         cur_lid = saved_cur if (saved_cur in lesson_ids) else next_lid
 
         mods_iter = modules if modules is not None else self.modules_tuple
-        modules_progress: dict[str, dict[str, int]] = {}
+        modules_progress = {}
+        all_profiles = []
         for m in mods_iter:
             m_id = m["id"]
             ml = lessons if m_id == mid else self._compile_lessons_unlocked(m_id)
+            profiles = [lesson_profile(x, today) for x in ml]
+            all_profiles.extend(profiles)
+            if m_id == mid:
+                for item, profile in zip(ml, profiles):
+                    item['profile'] = profile
             modules_progress[m_id] = {
+                "profile": summary(profiles),
+                "name": m.get('name', m_id),
                 "done": sum(1 for x in ml if x["status"] == "done"),
                 "total": len(ml),
                 "reviews_due": sum(1 for x in ml if '' < x['mastery'].get('due', '') <= today),
             }
 
+        suggested = min((x for x in lessons if x['profile']['priority'] < 6),
+                        key=lambda x: (x['profile']['priority'], x['mastery'].get('due') or '', x['index']),
+                        default=None)
         return {
+            "recommended_id": suggested['id'] if suggested else '',
+            "profile": summary(all_profiles),
             "module_id": mid,
             "module_name": str(mod.get("name") or mid),
             "lessons": lessons,
@@ -758,6 +772,10 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 cur_l = next((x for x in track["lessons"] if x["id"] == track["current_lesson_id"]), None)
                 cur_part = f"，当前停在第 {cur_l['index']} 节《{cur_l['title']}》" if cur_l else ""
                 lines.append(f"连续课程进度：本模块已完成 {track['completed']}/{track['total']} 节{cur_part}")
+            stats = track['profile']
+            if stats['total']:
+                lines.append(f"本学科课时检验：独立通过 {stats['passed']}/{stats['independent']} 次，"
+                             f"使用提示 {stats['assisted']} 次，复验通过 {stats['reviews']} 次。")
             if mod_hist:
                 lines.append(f"本模块已练：{len(mod_hist)} 题（正确 {mod_ok}）")
             if mem_cnt:

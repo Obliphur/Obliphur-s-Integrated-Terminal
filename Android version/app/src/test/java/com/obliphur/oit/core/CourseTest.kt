@@ -396,6 +396,78 @@ class CourseTest {
     private val passJson = """{"passed":true,"feedback":"正确","cause":"","detail":""}"""
 
     @Test
+    fun profileAccumulatesOnlyEvictedAttemptsAndAdaptsWithoutChangingProgress() {
+        val dir = tmpDir()
+        val other = tmpDir()
+        try {
+            val day = java.time.LocalDate.of(2026, 12, 30)
+            val topic = CourseTopic("H06", "平衡", null, "平衡", "浓度", emptyList(), (1..7).map { "规律$it" })
+            val store = CourseProgressStore(dir)
+            val track = store.gaokaoTrack("chemistry", topic)
+            val lesson = track.lessons.first()
+            val engine = CourseMastery
+            var m = lesson.mastery
+            fun point() = CourseProfile.point(lesson.copy(mastery = m), day)
+            assertEquals(CourseProfile.Action.STUDY, point().action)
+            assertEquals("", point().teaching)
+            val wrong = """{"passed":false,"feedback":"重试","cause":"条件遗漏","detail":"遗漏"}"""
+            fun grade(n: Int, mode: String, reply: String, at: java.time.LocalDate = day) {
+                m = engine.start(m, mode, """{"stem":"题$n"}""", at)
+                if (mode == "practice") m = engine.hint(m, """{"hint":"提示"}""")
+                m = engine.grade(m, reply, at)
+            }
+            grade(1, "practice", passJson)
+            assertEquals(CourseProfile.Action.TEST, point().action)
+            grade(2, "test", wrong)
+            assertEquals(CourseProfile.Action.VARIANT, point().action)
+            grade(3, "variant", wrong)
+            assertEquals(CourseProfile.Action.PREP, point().action)
+            assertTrue(point().exercise.contains("条件遗漏"))
+            val prep = org.json.JSONObject().put("prep", org.json.JSONObject().put("passed", true))
+            assertEquals(CourseProfile.Action.VARIANT, CourseProfile.point(lesson.copy(mastery = m, studio = prep), day).action)
+            grade(4, "test", passJson)
+            val check = lesson.copy(mastery = m)
+            val due = day.plusDays(3)
+            assertEquals(CourseProfile.Action.REVIEW, CourseProfile.point(check, due).action)
+            val active = lesson.copy(mastery = engine.start(m, "review", """{"stem":"复验"}""", due))
+            assertEquals(CourseProfile.Action.RESUME, CourseProfile.chapter(track.copy(lessons = listOf(check, active)), due).next?.action)
+            grade(5, "review", passJson, due)
+            for (n in 6..10) grade(n, "test", passJson, due)
+            assertFalse(m.has("archive"))
+            for (n in 11..15) grade(n, "test", passJson, due)
+            assertEquals(5, m.getJSONObject("archive").getInt("total"))
+            assertEquals(10, m.getJSONArray("history").length())
+            assertEquals(15, point().total)
+            assertEquals(14, point().independent)
+            assertEquals(12, point().passed)
+            assertEquals(1, point().assisted)
+            assertEquals(1, point().reviews)
+            assertEquals("条件遗漏×2", point().recurring)
+            val fixed = engine.correct(m, "概念误解")
+            val counts = fixed.getJSONObject("archive").getJSONObject("causes")
+            assertEquals(1, counts.getInt("条件遗漏"))
+            assertEquals(1, counts.getInt("概念误解"))
+            assertEquals(2, m.getJSONObject("archive").getJSONObject("causes").getInt("条件遗漏"))
+            val restored = engine.correct(fixed, "条件遗漏")
+            assertFalse(restored.getJSONObject("archive").getJSONObject("causes").has("概念误解"))
+            assertEquals("条件遗漏×2", CourseProfile.point(lesson.copy(mastery = restored), due).recurring)
+            assertEquals(CourseProfile.Action.STUDY, CourseProfile.point(lesson.copy(mastery = m), due.plusDays(14)).action)
+            assertEquals(CourseProfile.Action.RETEST, CourseProfile.point(lesson.copy(mastery = m), due.plusDays(15)).action)
+            assertEquals(6, m.getInt("level"))
+            assertTrue(store.saveMastery("chemistry", lesson, m))
+            val storeB = CourseProgressStore(other)
+            repeat(2) { storeB.applySyncDoc(store.syncDoc()) }
+            val profile = storeB.courseProfiles("chemistry", listOf(topic), due).single().second
+            assertEquals(15, profile.points.first().total)
+            assertEquals(12, profile.passed)
+            assertEquals(1, profile.stable)
+        } finally {
+            dir.deleteRecursively()
+            other.deleteRecursively()
+        }
+    }
+
+    @Test
     fun studioSupportsRevisionTeachBackRepairAndPrerequisiteRetry() {
         val dir = tmpDir()
         try {

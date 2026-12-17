@@ -16,7 +16,7 @@ function masteryLabel(m) {
   const action = m.active ? '继续' + checkModes[m.active.mode] : (checkDue(m) ? '复验到期' : '课时检验');
   return action + ' · ' + masteryLevels[m.level || 0];
 }
-function openLessonCheck(subject, moduleId, lesson) {
+function openLessonCheck(subject, moduleId, lesson, startMode) {
   let m = lesson.mastery || {}, busy = false, draft = '', abandoning = false;
   const dialog = document.createElement('dialog');
   dialog.className = 'lesson-check';
@@ -100,5 +100,8 @@ function openLessonCheck(subject, moduleId, lesson) {
   };
   draw();
   dialog.showModal();
+  if (!m.active && startMode && Object.hasOwn(checkModes, startMode)) {
+    dialog.querySelector('[data-check="start"][data-value="' + startMode + '"]')?.click();
+  }
 }
 """.replace('__CAUSES__', json.dumps(CAUSES, ensure_ascii=False))

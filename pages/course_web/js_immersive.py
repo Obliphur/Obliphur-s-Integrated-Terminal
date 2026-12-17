@@ -152,6 +152,7 @@ function _sendImmersiveMessage(promptText, imageData) {
       ctxPrefix =
         '【连续微课上下文】\n' +
         '学科模块：' + (immersiveMode.title || '') + '\n' +
+        (lsn.profile?.guide ? '本节个性化授课策略：' + lsn.profile.guide + '\n' : '') +
         '学习目标：' + (lsn.goal || '') + '\n' +
         (lsn.summary ? ('本节要点：\n' + lsn.summary + '\n') : '') +
         (lsn.pitfall ? ('易错边界：' + lsn.pitfall + '\n') : '') +

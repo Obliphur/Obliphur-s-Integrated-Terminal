@@ -434,9 +434,19 @@ class CourseProgressStore(private val dataDir: File) {
     /** 将高考模块大纲与同步课表编译为连续微课轨道（与桌面端算法一致）。 */
     @Synchronized
     fun gaokaoTrack(courseId: String, topic: CourseTopic): GaokaoTrack {
-        val mid = topic.id
         val root = Store.readObj(desktopStateFile)
-        val gobj = root?.optJSONObject("courses")?.optJSONObject(courseId)
+        return compileTrack(courseId, topic, root?.optJSONObject("courses")?.optJSONObject(courseId))
+    }
+
+    /** 一次读取整科，避免按章节反复解析相同的存档。 */
+    @Synchronized
+    internal fun courseProfiles(courseId: String, topics: List<CourseTopic>, today: LocalDate): List<Pair<CourseTopic, CourseProfile.Chapter>> {
+        val data = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)
+        return topics.map { it to CourseProfile.chapter(compileTrack(courseId, it, data), today) }
+    }
+
+    private fun compileTrack(courseId: String, topic: CourseTopic, gobj: JSONObject?): GaokaoTrack {
+        val mid = topic.id
         val memSet = gobj?.optJSONArray("memorized_ids")?.strings()?.toSet().orEmpty()
         val lpRoot = gobj?.optJSONObject("lesson_progress")?.optJSONObject(mid)
         val savedLessons = lpRoot?.optJSONObject("lessons")

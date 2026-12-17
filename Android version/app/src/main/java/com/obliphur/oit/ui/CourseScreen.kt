@@ -40,6 +40,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.delay
 import com.obliphur.oit.core.CourseCatalog
 import com.obliphur.oit.core.CourseMastery
+import com.obliphur.oit.core.CourseProfile
 import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
@@ -200,6 +201,13 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         CourseNav(listOf("today" to tr("今日"), "teacher" to tr("教师对话"),
             "outline" to tr("大纲"), "archive" to tr("档案")), section, ::navigate)
 
+        if (selectedTopic == null && section == "outline" && activeTrack == "study" && store.isGaokao(course.id)) {
+            SubjectProfile(store, course.id, topics, refresh, today) { topic ->
+                activeTopicId = topic.id
+                if (topic.id in unlocked) store.setActiveTopic(course.id, activeTrack, topic.id)
+                refresh++
+            }
+        }
         if (selectedTopic != null || section == "teacher" || section == "external") {
             val unit = selectedTopic?.id ?: section
             drafts.SaveableStateProvider("${course.id}:$activeTrack:$unit") {
@@ -240,6 +248,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                     store = store,
                     turns = turns,
                     gaokaoTrack = gaokaoTrack,
+                    day = today,
                     activeLessonId = activeLessonId,
                     onSelectLesson = { lid ->
                         activeLessonId = lid
@@ -759,6 +768,7 @@ private fun Classroom(
     store: CourseProgressStore,
     turns: List<JSONObject>,
     gaokaoTrack: GaokaoTrack? = null,
+    day: String,
     activeLessonId: String = "",
     onSelectLesson: (String) -> Unit = {},
     refresh: () -> Unit,
@@ -810,6 +820,8 @@ private fun Classroom(
                             if (curLesson.goal.isNotBlank()) appendLine("学习目标：${curLesson.goal}")
                             if (curLesson.summary.isNotBlank()) appendLine("本节要点：\n${curLesson.summary}")
                             if (curLesson.pitfall.isNotBlank()) appendLine("易错边界：${curLesson.pitfall}")
+                            val approach = CourseProfile.point(curLesson).teaching
+                            if (approach.isNotBlank()) appendLine("【本节教学调整】" + approach)
                             if (prevLesson != null) {
                                 appendLine("上一节衔接：第 ${prevLesson.index} 节《${prevLesson.title}》" +
                                     if (prevLesson.note.isNotBlank()) "，板书：${prevLesson.note}" else "")
@@ -867,6 +879,9 @@ private fun Classroom(
     if (gaokaoTrack != null && topic != null && gaokaoTrack.lessons.isNotEmpty()) {
         val palette = LocalOit.current
         if (activeLesson != null) {
+            if (!activeLesson.mastery.has("active")) {
+                ChapterProfile(gaokaoTrack, activeLesson.id, busy, day, onSelectLesson)
+            }
             key(course.id, topic.id, activeLesson.id) {
                 MasteryPanel(course, topic, activeLesson, store, busy, { busy = it }, refresh)
             }

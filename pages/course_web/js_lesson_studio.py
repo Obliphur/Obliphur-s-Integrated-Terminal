@@ -1,9 +1,9 @@
 """六科训练面板；已提交内容由课时存档维护，未提交内容仅在本次对话框内保留。"""
 JS_LESSON_STUDIO = r"""
-function openLessonStudio(subject, moduleId, lesson) {
+function openLessonStudio(subject, moduleId, lesson, initialSection) {
   const names = {teach:'反向授课', repair:'纠错挑战', prep:'前置补习'};
   if (['chinese','gaokao_english'].includes(subject)) names.writing = '多稿修改';
-  let section = names.writing ? 'writing' : 'teach';
+  let section = names[initialSection] ? initialSection : (names.writing ? 'writing' : 'teach');
   let studio = lesson.studio || {}, busy = false, confirming = false;
   const pending = {};
   const dialog = document.createElement('dialog');

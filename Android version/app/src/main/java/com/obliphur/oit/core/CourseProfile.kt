@@ -1,0 +1,113 @@
+package com.obliphur.oit.core
+
+import org.json.JSONObject
+import java.time.LocalDate
+
+/** archive 只含移出明细的计数；读画像时在副本上叠加仍可纠错的最近十次。 */
+internal object CourseProfile {
+    enum class Action(val label: String) {
+        RESUME("继续作答"), REVIEW("延迟复验"), PREP("前置补习"), VARIANT("错因变式"),
+        TEST("独立检验"), RETEST("独立复测"), STUDY("按进度学习")
+    }
+
+    data class Point(
+        val lesson: GaokaoLesson, val total: Int, val independent: Int, val passed: Int,
+        val assisted: Int, val reviews: Int, val lastDay: String, val lastIndependent: String,
+        val recurring: String, val trend: String, val action: Action, val reason: String,
+        val teaching: String, val exercise: String,
+    )
+
+    data class Chapter(val points: List<Point>, val next: Point?) {
+        val due = points.count { it.action == Action.REVIEW }
+        val measured = points.count { it.total > 0 }
+        val stable = points.count { it.lesson.mastery.optInt("level") == 6 }
+        val independent = points.sumOf { it.independent }
+        val passed = points.sumOf { it.passed }
+    }
+
+    private fun date(value: String): LocalDate? = runCatching { LocalDate.parse(value) }.getOrNull()
+    private fun JSONObject.count(key: String) = optInt(key).coerceAtLeast(0)
+    private fun JSONObject.increment(key: String) = put(key, count(key) + 1)
+    private fun valid(row: JSONObject) = row.optString("mode") in CourseMastery.modes && row.opt("passed") is Boolean
+
+    fun accumulate(archive: JSONObject, row: JSONObject) {
+        if (!valid(row)) return
+        val mode = row.optString("mode")
+        val passed = row.optBoolean("passed")
+        val independent = mode != "practice"
+        val day = date(row.optString("day"))?.toString()
+        for (key in listOf("independent", "passed", "assisted", "reviews")) {
+            if (!archive.has(key)) archive.put(key, 0)
+        }
+        if (!archive.has("last_independent")) archive.put("last_independent", "")
+        if (!archive.has("last_day")) archive.put("last_day", "")
+        val causes = archive.optJSONObject("causes") ?: JSONObject().also { archive.put("causes", it) }
+        archive.increment("total")
+        if (day != null) archive.put("last_day", day)
+        if (independent) {
+            archive.increment("independent")
+            if (passed) {
+                archive.increment("passed")
+                if (day != null) archive.put("last_independent", day)
+                if (mode == "review") archive.increment("reviews")
+            }
+        } else if (row.optInt("hint") > 0) archive.increment("assisted")
+        val cause = row.optString("cause")
+        if (!passed && cause in CourseMastery.causes) causes.increment(cause)
+    }
+
+    fun point(lesson: GaokaoLesson, today: LocalDate = LocalDate.now()): Point {
+        val m = lesson.mastery
+        val archive = m.optJSONObject("archive")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val history = m.optJSONArray("history")
+        val recent = (0 until (history?.length() ?: 0)).mapNotNull { history?.optJSONObject(it) }.filter(::valid)
+        recent.forEach { accumulate(archive, it) }
+        val total = archive.count("total")
+        val independent = archive.count("independent").coerceAtMost(total)
+        val passed = archive.count("passed").coerceAtMost(independent)
+        val assisted = archive.count("assisted").coerceAtMost(total - independent)
+        val last = archive.optString("last_independent")
+        val causes = archive.optJSONObject("causes") ?: JSONObject()
+        val recurring = CourseMastery.causes.filter { it != "待确认" && causes.count(it) >= 2 }
+            .sortedByDescending { causes.count(it) }.take(2).joinToString("、") { it + "×" + causes.count(it) }
+        val trend = recent.filter { it.optString("mode") != "practice" }.takeLast(5)
+            .joinToString(" → ") { if (it.optBoolean("passed")) "对" else "错" }
+        val errors = recent.takeLastWhile { !it.optBoolean("passed") }.size
+        val prepPassed = lesson.studio.optJSONObject("prep")?.optBoolean("passed") == true
+        val stale = date(last)?.isBefore(today.minusDays(14)) == true
+        val (action, reason) = when {
+            m.has("active") -> Action.RESUME to "有未提交的检验"
+            CourseMastery.due(m, today) -> Action.REVIEW to "复验已到期 · " + m.optString("due")
+            errors >= 2 && !prepPassed -> Action.PREP to "连续" + errors + "次未通过，先查缺再练习"
+            errors > 0 && CourseMastery.allowed(m, "variant") -> Action.VARIANT to
+                if (errors >= 2 && prepPassed) "已通过前置补习，换情境检验" else "上次未通过，换一道题再试"
+            errors > 0 -> Action.TEST to "上次未通过，换题检验"
+            m.optInt("level") == 3 || (total > 0 && independent == 0) -> Action.TEST to "辅助练习后需独立验证"
+            lesson.status == "done" && total == 0 -> Action.TEST to "课时已完成，尚无检验记录"
+            stale -> Action.RETEST to "距离上次独立通过已超过14天"
+            else -> Action.STUDY to "按原课表继续"
+        }
+        val cause = recent.lastOrNull()?.optString("cause")?.takeIf { it in CourseMastery.causes && it != "待确认" }
+        val lastHint = recent.lastOrNull()?.optInt("hint") ?: 0
+        val (teaching, exercise) = when {
+            total == 0 -> "" to ""
+            action == Action.PREP -> "先用一个小问题检查前置概念，再分步讲透首处易错点。" to "先考一个必要基础，减少无关条件。"
+            errors > 0 -> "围绕上次错因，用正反例对照，引导学生解释依据。" to "保留关键考点，降低计算负担，换一个情境。"
+            lastHint > 0 || m.optInt("level") == 3 -> "先请学生回忆第一步，逐步撤去上次的帮助。" to "用常规难度检验同一方法，避免额外干扰。"
+            stale || action == Action.REVIEW -> "先让学生闭卷复述，再补讲遗漏。" to "保持原考点，换材料检查延迟迁移。"
+            passed >= 2 && m.optInt("level") >= 4 -> "略过重复演算，追问方法的适用边界。" to "适度增加迁移要求，改换设问而非增加算量。"
+            else -> "让学生先解释解法依据，再补充边界条件。" to "采用同难度的新设问。"
+        }
+        val focus = cause?.let { "复核" + it + "。" } ?: ""
+        return Point(lesson, total, independent, passed, assisted, archive.count("reviews"), archive.optString("last_day"),
+            last, recurring, trend, action, reason, teaching + focus, exercise + focus)
+    }
+
+    fun chapter(track: GaokaoTrack, today: LocalDate = LocalDate.now()): Chapter {
+        val points = track.lessons.map { point(it, today) }
+        val target = points.filter { it.action != Action.STUDY }.minWithOrNull(
+            compareBy<Point> { it.action.ordinal }.thenBy { it.lesson.mastery.optString("due") }.thenBy { it.lesson.index }
+        ) ?: points.firstOrNull { it.lesson.id == track.nextLessonId && !track.allDone }
+        return Chapter(points, target)
+    }
+}

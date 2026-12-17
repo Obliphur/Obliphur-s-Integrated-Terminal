@@ -7,6 +7,7 @@ import time
 from datetime import date, timedelta
 
 from .course_ai import call_model_text
+from .lesson_profile import accumulate, archive, lesson_profile
 
 CAUSES = ('知识缺失', '概念误解', '条件遗漏', '建模困难', '思路缺失', '推理断裂', '运算失误', '表达不规范', '待确认')
 MODES = ('practice', 'test', 'variant', 'review')
@@ -34,6 +35,8 @@ def normalize_mastery(data):
         due = ''
     m = {k: _text(data.get(k)) for k in ('source', 'last', 'feedback', 'detail')}
     history = data.get('history')
+    if isinstance(data.get('archive'), dict):
+        m['archive'] = archive(data['archive'])
     m.update(rev=revision(data), level=level, due=due, history=[],
              cause=data.get('cause') if data.get('cause') in CAUSES else '')
     for row in history[-10:] if isinstance(history, list) else []:
@@ -95,7 +98,9 @@ def _grade(m, active, answer, context, profile, today):
         if not m['due'] and m['level'] < 6:
             m['due'] = (today + timedelta(days=3)).isoformat()
     row = dict(day=today.isoformat(), mode=mode, passed=passed, hint=len(active['hints']), cause='' if passed else m['cause'])
-    m['history'] = (m['history'] + [row])[-10:]
+    if len(m['history']) >= 10:
+        m['archive'] = accumulate(m.get('archive'), m['history'][:-9])
+    m['history'] = m['history'][-9:] + [row]
     del m['active']
 
 
@@ -110,6 +115,7 @@ def advance(lesson, subject, action, value, profile, *, today=None):
             raise ValueError('尚未到复验日期')
     if action == 'start' and not active and mode in MODES:
         task = '出一道材料完整、自洽且可用文字作答的短题，检验本节核心能力，要求说明理由。只返回 {"stem":"题干"}，不附答案或提示。不要复用旧题。'
+        task += lesson_profile(lesson, today.isoformat())['difficulty']
         context['last'] = m.get('last', '')
         if mode == 'variant':
             if not m.get('source'):
@@ -132,11 +138,17 @@ def advance(lesson, subject, action, value, profile, *, today=None):
     elif action == 'discard' and active:
         del m['active']
     elif action == 'correct' and not active and m.get('source') and value in CAUSES:
+        previous = m.get('cause')
         m.update(cause=value, detail='')
         for row in reversed(m['history']):
             if not row['passed']:
                 row['cause'] = value
                 break
+        else:
+            causes = m.get('archive', {}).get('causes', {})
+            if causes.get(previous, 0):
+                causes[previous] -= 1
+                causes[value] = causes.get(value, 0) + 1
     else:
         raise ValueError('当前检验不支持该操作，请刷新后重试')
     m['rev'] = max(revision(m) + 1, time.time_ns() // 1_000_000)
