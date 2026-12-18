@@ -60,11 +60,25 @@ function checkContent(m) {
       '<select aria-label="错因">' + checkCauses.map(c => '<option' + (c === mastery.cause ? ' selected' : '') + '>' + c + '</option>').join('') +
       '</select>' + checkButton('correct','修正错因') + '</div>' + (mastery.detail ? '<div>' + esc(mastery.detail) + '</div>' : '');
   }
-  if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 项作答</summary>' + recent.map(r =>
-    '<div>' + esc(r.day) + '　' + checkModes[r.mode] + '　L' + r.hint + '　' + esc(r.point || '') + '　' + (r.passed ? '通过' : esc(r.excluded || r.cause)) + '</div>').join('') + '</details>';
+  if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 项作答</summary>' + recent.map(r => {
+    const key = esc((r.session || '') + ':' + (r.part || 1));
+    let review = '<span>　复核状态：' + esc(r.review_state || '未复核') + '</span>';
+    if (r.review_state === '争议中') review += '<div class="row" style="flex-wrap:wrap">' +
+      checkButton('review','维持原判',key + '|uphold') + checkButton('review','改判通过',key + '|pass') +
+      checkButton('review','改判未通过',key + '|fail') + checkButton('review','题目作废',key + '|void') + '</div>';
+    else if (r.review_state !== '已作废') review += checkButton('dispute','冻结争议',key);
+    return '<div><strong>' + esc(r.day) + '　' + checkModes[r.mode] + '　' + esc(r.point || '') + '　' +
+      (r.passed ? '通过' : esc(r.excluded || r.cause)) + '</strong>' + review +
+      (r.stem ? '<details><summary>题目与作答证据</summary><div>' + renderSimpleMd(r.stem) + '</div><div>' + esc(r.answer || '') + '</div></details>' : '') + '</div>';
+  }).join('') + '</details>';
   return html;
 }
 async function runLessonCheck(m, action, value='') {
+  if (action === 'review') {
+    const [target, decision] = value.split('|');
+    action = decision === 'pass' ? 'review_pass' : decision === 'fail' ? 'review_fail' : decision === 'void' ? 'void_question' : 'uphold';
+    value = target + (decision === 'fail' ? '|待确认' : '');
+  }
   if (immersiveMode !== m || m.busy || m.cameraBusy || m.imageReading) return;
   if ((action === 'start' && value === 'test') || action === 'cancelType') {
     m.chooseTest = action === 'start';

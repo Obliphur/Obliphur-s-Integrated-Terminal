@@ -301,6 +301,38 @@ def _check_course_resume():
         assert 'physics' not in local.resumes()
 
 
+def _check_review_lifecycle():
+    import json
+    from course.lesson_mastery import advance, normalize_mastery
+    from course.lesson_profile import lesson_profile
+    from unittest.mock import patch
+    lesson = dict(title='导数', goal='', summary='', status='done', mastery={})
+    with patch('course.lesson_mastery._ask', side_effect=[{'stem':'争议综合题','point1':'求导','point2':'单调性','point3':'参数','difficulty':'40','innovation':'20'},
+            {'part1':'通过','part2':'通过','part3':'条件遗漏','feedback':'逐项反馈','detail':'漏临界点'}]):
+        m = advance(lesson, '数学', 'start', 'test3', {})
+        m = advance({**lesson, 'mastery': m}, '数学', 'submit', '答卷', {})
+    sid = m['history'][0]['session']
+    m = normalize_mastery(json.loads(json.dumps(m)))
+    frozen = advance({**lesson, 'mastery': m}, '数学', 'dispute', f'{sid}:3', {})
+    assert all(r['review_state'] == '争议中' for r in [frozen['history'][2]])
+    assert lesson_profile({**lesson, 'mastery': frozen}, '2026-12-18')['points'].get('参数', [0, 0]) == [0, 0]
+    corrected = advance({**lesson, 'mastery': frozen}, '数学', 'review_pass', f'{sid}:3', {})
+    stats = lesson_profile({**lesson, 'mastery': corrected}, '2026-12-18')
+    assert corrected['level'] == 4 and stats['points']['参数'] == [1, 1]
+    frozen = advance({**lesson, 'mastery': corrected}, '数学', 'dispute', f'{sid}:3', {})
+    voided = advance({**lesson, 'mastery': frozen}, '数学', 'void_question', f'{sid}:3', {})
+    assert voided['history'][2]['excluded'] == '题目作废'
+    assert lesson_profile({**lesson, 'mastery': voided}, '2026-12-18')['points'].get('参数', [0, 0]) == [0, 0]
+    # 同一同步文档换设备载入后，复核标记、版本、原答证据均保持一致。
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        from course import CourseStore
+        left, right = CourseStore(a), CourseStore(b)
+        left._state['courses']['physics'] = {'lesson_progress': {'H01': {'lessons': {'L1': {'mastery': voided}}}}}
+        assert right.apply_sync_doc(left.sync_doc())
+        synced = right._state['courses']['physics']['lesson_progress']['H01']['lessons']['L1']['mastery']
+        assert normalize_mastery(synced) == voided
+
+
 def _check_session_evidence():
     import json
     from unittest.mock import patch
@@ -346,6 +378,7 @@ def _check_session_evidence():
 
 
 def main():
+    _check_review_lifecycle()
     _check_session_evidence()
     _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:

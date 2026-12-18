@@ -499,6 +499,24 @@ class CourseTest {
     private val passJson = """{"passed":true,"feedback":"正确","cause":"","detail":""}"""
 
     @Test
+    fun disputedAttemptCanBeFrozenAndVoidedWithoutAffectingProfile() {
+        val day = java.time.LocalDate.of(2026, 12, 30)
+        val question = org.json.JSONObject().put("stem", "争议题").put("point1", "求导").put("point2", "单调性")
+            .put("point3", "参数").put("difficulty", "40").put("innovation", "20")
+        val marks = org.json.JSONObject().put("part1", "通过").put("part2", "通过").put("part3", "条件遗漏")
+            .put("feedback", "逐项反馈").put("detail", "漏临界点")
+        var m = CourseMastery.start(org.json.JSONObject(), "test", question.toString(), day, parts = 3, pilot = true)
+        m = CourseMastery.grade(m, marks.toString(), day)
+        val row = m.getJSONArray("history").getJSONObject(2)
+        val sid = row.getString("session")
+        m = CourseMastery.review(m, sid, 3, "dispute")
+        assertEquals("争议中", m.getJSONArray("history").getJSONObject(2).getString("review_state"))
+        m = CourseMastery.review(m, sid, 3, "void")
+        assertEquals("题目作废", m.getJSONArray("history").getJSONObject(2).getString("excluded"))
+        assertEquals(4, m.getInt("level"))
+    }
+
+    @Test
     fun profileAccumulatesOnlyEvictedAttemptsAndAdaptsWithoutChangingProgress() {
         val dir = tmpDir()
         val other = tmpDir()
@@ -599,11 +617,11 @@ class CourseTest {
             assertTrue(runCatching { act("repair", "改正", """{"passed":"true","feedback":"合格"}""") }.isFailure)
             act("repair", "改正", """{"passed":true,"feedback":"合格"}""")
             act("prep", "", """{"focus":"观点","question":"诊断"}""")
-            act("prep", "答错", """{"passed":false,"feedback":"补习","question":"复测"}""")
+            act("prep", "答错", """{"passed":false,"feedback":"补习","question":"复测","outcome":"confirmed"}""")
             val pending = current.studio.getJSONObject("prep")
             assertEquals("诊断", pending.getString("previous"))
             assertEquals("复测", pending.getString("question"))
-            act("prep", "改正", """{"passed":true,"feedback":"通过","question":""}""")
+            act("prep", "改正", """{"passed":true,"feedback":"通过","question":"","outcome":"ruled_out"}""")
             assertTrue(current.studio.getJSONObject("prep").getBoolean("passed"))
             act("teach", "", "", reset = true)
             assertFalse(current.studio.has("teach"))

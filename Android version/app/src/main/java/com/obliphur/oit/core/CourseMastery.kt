@@ -74,6 +74,49 @@ internal object CourseMastery {
         return next
     }
 
+    fun review(m: JSONObject, session: String, part: Int, action: String, cause: String = ""): JSONObject {
+        require(session.isNotBlank() && part in 1..5 && action in setOf("dispute", "uphold", "pass", "fail", "void"))
+        val next = JSONObject(m.toString())
+        val row = next.optJSONArray("history")?.let { history ->
+            (0 until history.length()).mapNotNull { history.optJSONObject(it) }.firstOrNull {
+                it.optString("session") == session && it.optInt("part") == part
+            }
+        } ?: error("找不到这条检验记录，请刷新后重试")
+        if (action == "dispute") {
+            require(row.optString("review_state") !in setOf("争议中", "已作废"))
+            row.put("review_state", "争议中").put("original_passed", row.optBoolean("passed"))
+                .put("original_cause", row.optString("cause")).put("original_detail", row.optString("detail"))
+                .remove("cause")
+        } else {
+            require(row.optString("review_state") == "争议中") { "请先冻结争议记录，再提交复核结果" }
+            when (action) {
+                "uphold" -> row.put("review_state", "已复核").put("passed", row.optBoolean("original_passed"))
+                    .put("cause", row.optString("original_cause"))
+                "pass" -> row.put("review_state", "已改判").put("passed", true).put("cause", "")
+                "fail" -> row.put("review_state", "已改判").put("passed", false)
+                    .put("cause", cause.takeIf { it in causes } ?: "待确认")
+                "void" -> row.put("review_state", "已作废").put("excluded", "题目作废").put("cause", "")
+            }
+            listOf("original_passed", "original_cause", "original_detail").forEach(row::remove)
+        }
+        val baseline = next.optInt("baseline_level", next.optInt("level"))
+        var level = baseline
+        var due = next.optString("baseline_due", next.optString("due"))
+        val history = next.optJSONArray("history") ?: JSONArray()
+        for (i in 0 until history.length()) {
+            val item = history.optJSONObject(i) ?: continue
+            if (item.optString("review_state") in setOf("争议中", "已作废") || item.has("excluded")) continue
+            when {
+                item.optString("mode") == "practice" && item.optBoolean("passed") -> level = maxOf(3, level)
+                item.optString("mode") == "test" && !item.optBoolean("passed") -> { level = 0; due = "" }
+                item.optString("mode") == "review" && item.optBoolean("passed") -> { level = 6; due = "" }
+                item.optString("mode") == "variant" && item.optBoolean("passed") && level >= 4 -> level = maxOf(5, level)
+                item.optString("mode") == "test" && item.optBoolean("passed") -> level = maxOf(4, level)
+            }
+        }
+        return next.put("level", level).put("due", due)
+    }
+
     fun correct(m: JSONObject, cause: String): JSONObject {
         require(cause in causes && !m.has("active") && m.optString("source").isNotBlank())
         val previous = m.optString("cause")
@@ -121,9 +164,15 @@ internal object CourseMastery {
             "判定与诊断不一致，请重试"
         }
         val stem = active.content("stem", 4000)
+        val old = m.optInt("level").takeIf { it in levels } ?: 0
         val next = JSONObject(m.toString()).put("last", stem).put("feedback", result.content("feedback"))
         next.remove("active")
-        val old = m.optInt("level").takeIf { it in levels } ?: 0
+        if (!next.has("baseline_level")) {
+            next.put("baseline_level", old).put("baseline_due", m.optString("due"))
+                .put("baseline_at", (m.optJSONArray("history")?.let { history ->
+                    (0 until history.length()).mapNotNull { history.optJSONObject(it)?.optLong("submitted")?.takeIf { stamp -> stamp > 0 } }.minOrNull()
+                } ?: submitted))
+        }
         val level = when {
             !passed && parts > 1 -> old
             !passed -> 0
@@ -147,6 +196,7 @@ internal object CourseMastery {
                 .put("session", sid).put("part", i + 1).put("complete", passed).put("submitted", submitted)
                 .put("version", sid).put("review_state", "未复核")
                 .put("passed", v == "通过").put("cause", if (v in causes) v else "")
+                .put("stem", active.getString("stem")).put("answer", raw.take(8000)).put("detail", detail)
             if (point.isNotBlank()) row.put("point", point)
             for (key in listOf("difficulty", "innovation")) if (active.has(key)) row.put(key, active.getString(key))
             if (v == "前问影响" || v == "关键提示") row.put("excluded", v)

@@ -162,7 +162,7 @@ internal fun MasteryPanel(
     var showHistory by remember { mutableStateOf(false) }
     var abandoning by remember(active) { mutableStateOf(false) }
     var chooseTest by remember(lesson, active) { mutableStateOf(false) }
-    fun submit(action: String, cause: String = "", parts: Int = 1) {
+    fun submit(action: String, cause: String = "", parts: Int = 1, session: String = "", part: Int = 1) {
         if (busy || running || !flush()) return
         chooseTest = false
         val response = answer.trim()
@@ -179,6 +179,7 @@ internal fun MasteryPanel(
                 val saved = withContext(Dispatchers.IO) {
                     val next = when (action) {
                         "correct" -> Check.correct(m, cause)
+                        "review" -> Check.review(m, session, part, cause)
                         "discard" -> JSONObject(m.toString()).apply { remove("active") }
                         else -> checkRequest(action, course, topic, lesson, store, response, attachedImage, parts)
                     }
@@ -268,8 +269,22 @@ internal fun MasteryPanel(
             PlainButton(if (showHistory) "收起记录" else "最近检验 · $size 项") { showHistory = !showHistory }
             if (showHistory) for (i in size - 1 downTo 0) {
                 val row = history?.optJSONObject(i) ?: continue
-                Dim(row.optString("day") + " · " + Check.modes[row.optString("mode")] + " · L" + row.optInt("hint") +
-                    " · " + row.optString("point") + " " + if (row.optBoolean("passed")) "通过" else row.optString("excluded", row.optString("cause")))
+                OitCard {
+                    Dim(row.optString("day") + " · " + Check.modes[row.optString("mode")] + " · " + row.optString("point") +
+                        " " + if (row.optBoolean("passed")) "通过" else row.optString("excluded", row.optString("cause")))
+                    Dim("复核状态 · " + row.optString("review_state", "未复核"))
+                    if (row.optString("review_state") == "争议中") {
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            PlainButton("维持原判") { submit("review", "uphold", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("改判通过") { submit("review", "pass", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("改判未通过") { submit("review", "fail", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("题目作废") { submit("review", "void", session = row.optString("session"), part = row.optInt("part", 1)) }
+                        }
+                    } else if (row.optString("review_state") != "已作废") {
+                        PlainButton("冻结争议") { submit("review", "dispute", session = row.optString("session"), part = row.optInt("part", 1)) }
+                    }
+                    if (row.optString("stem").isNotBlank()) Dim("题目：" + row.optString("stem") + "\n作答：" + row.optString("answer"))
+                }
             }
         }
     }

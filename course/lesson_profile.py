@@ -24,7 +24,7 @@ def sessions(rows):
 
 
 def verdict(group):
-    eligible = [r for r in group if not r.get('excluded')]
+    eligible = [r for r in group if not r.get('excluded') and r.get('review_state') not in ('争议中', '已作废')]
     return next((r for r in reversed(eligible) if not r['passed']), (eligible or group)[-1])
 
 
@@ -41,6 +41,11 @@ def archive(raw):
                         and type(v) is int and v > 0} if isinstance(causes, dict) else {}
     for k in ('last_day', 'last_independent'):
         result[k] = _day(raw.get(k))
+    result['records'] = [dict(row) for row in raw.get('records', [])
+                         if isinstance(row, dict) and row.get('mode') in ('practice', 'test', 'variant', 'review')
+                         and type(row.get('passed')) is bool]
+    if isinstance(raw.get('legacy'), dict):
+        result['legacy'] = {k: v for k, v in archive(raw['legacy']).items() if k not in ('records', 'legacy')}
     return result
 
 
@@ -54,16 +59,20 @@ def accumulate(raw, rows):
             for key in ('answer_ms', 'wait_ms'):
                 stats[key] += first.get(key, 0)
         for row in group:
+            if row.get('review_state') in ('争议中', '已作废'):
+                continue
             if row.get('point') and row['mode'] != 'practice' and not row.get('excluded'):
                 counts = stats['points'].setdefault(row['point'], [0, 0])
                 counts[0] += 1
                 counts[1] += int(row['passed'])
     for row in (r for g in groups for r in g):
+        if row.get('review_state') in ('争议中', '已作废'):
+            continue
         day = _day(row['day'])
         stats['total'] += 1
         stats['last_day'] = day or stats['last_day']
-        if row.get('excluded'):
-            stats['assisted'] += int(row['excluded'] == '关键提示')
+        if row.get('excluded') or row.get('review_state') in ('争议中', '已作废'):
+            stats['assisted'] += int(row.get('excluded') == '关键提示')
             continue
         if row['mode'] != 'practice':
             stats['independent'] += 1
@@ -86,10 +95,10 @@ def lesson_profile(lesson, today):
     stats = accumulate(m.get('archive'), rows)
     groups = sessions(rows)
     weak = [r.get('point') or f"第{r['part']}项" for r in groups[-1]
-            if not r['passed'] and 'part' in r and not r.get('excluded')] if groups else []
+            if not r['passed'] and 'part' in r and not r.get('excluded') and r.get('review_state') != '争议中'] if groups else []
     pending = [r.get('point') or f"第{r['part']}项" for r in groups[-1]
-               if r.get('excluded')] if groups else []
-    rows = [verdict(g) for g in groups if any(not r.get('excluded') for r in g)]
+               if r.get('excluded') or r.get('review_state') == '争议中'] if groups else []
+    rows = [verdict(g) for g in groups if any(not r.get('excluded') and r.get('review_state') not in ('争议中', '已作废') for r in g)]
     independent = [r for r in rows if r['mode'] != 'practice']
     stats['recent'] = [r['passed'] for r in independent[-5:]]
     recent = rows[-1] if rows else None

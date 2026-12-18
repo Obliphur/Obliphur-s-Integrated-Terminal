@@ -41,7 +41,7 @@ internal object CourseProfile {
     }
 
     fun accumulate(archive: JSONObject, row: JSONObject) {
-        if (!valid(row)) return
+        if (!valid(row) || row.optString("review_state") in setOf("争议中", "已作废")) return
         val mode = row.optString("mode")
         val passed = row.optBoolean("passed")
         val independent = mode != "practice"
@@ -89,10 +89,10 @@ internal object CourseProfile {
         val groups = sessions(history)
         groups.flatten().forEach { accumulate(archive, it) }
         val recent = groups.mapNotNull { group ->
-            val eligible = group.filterNot { it.has("excluded") }
+            val eligible = group.filterNot { it.has("excluded") || it.optString("review_state") in setOf("争议中", "已作废") }
             eligible.lastOrNull { !it.optBoolean("passed") } ?: eligible.lastOrNull()
         }
-        val weak = groups.lastOrNull().orEmpty().filter { !it.optBoolean("passed") && it.has("part") && !it.has("excluded") }
+        val weak = groups.lastOrNull().orEmpty().filter { !it.optBoolean("passed") && it.has("part") && !it.has("excluded") && it.optString("review_state") != "争议中" }
             .map { it.optString("point").ifBlank { "第" + it.optInt("part") + "项" } }.distinct()
         val pending = groups.lastOrNull().orEmpty().filter { it.has("excluded") }
             .map { it.optString("point").ifBlank { "第" + it.optInt("part") + "项" } }.distinct()
@@ -112,7 +112,7 @@ internal object CourseProfile {
         val prepRecord = lesson.studio.optJSONObject("prep")
         val prepOutcome = prepRecord?.optString("outcome").orEmpty()
         val prepPassed = prepRecord?.optBoolean("passed") == true && prepOutcome != "ruled_out"
-        val prepResolved = prepOutcome in setOf("confirmed", "ruled_out")
+        val prepResolved = prepOutcome in setOf("confirmed", "ruled_out") || prepPassed
         val stale = date(last)?.isBefore(today.minusDays(14)) == true
         val (action, baseReason) = when {
             m.has("active") -> Action.RESUME to "有未提交的检验"
