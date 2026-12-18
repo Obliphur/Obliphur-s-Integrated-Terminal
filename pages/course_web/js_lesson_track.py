@@ -180,8 +180,8 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
         '<div class="dim">' + esc(subtitle) + '</div>' +
       '</div>' +
       '<div class="row">' +
-        (['oep','physics','chemistry','biology'].includes(subjectKey)
-          ? '<button class="btn" data-track-visual>' + ({oep:'函数与切线',physics:'运动图像',chemistry:'化学平衡',biology:'稳态反馈'})[subjectKey] + '</button>' : '') +
+        (['physics','chemistry','biology'].includes(subjectKey)
+          ? '<button class="btn" data-track-visual>' + ({physics:'运动图像',chemistry:'化学平衡',biology:'稳态反馈'})[subjectKey] + '</button>' : '') +
         '<button class="btn" id="' + esc(genBtnId) + '">' + esc(genLabel) + '</button>' +
       '</div>' +
     '</div>';

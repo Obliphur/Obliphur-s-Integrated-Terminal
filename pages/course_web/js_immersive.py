@@ -340,7 +340,6 @@ function renderImmersiveOverlay() {
     const batchVal = Number(m.batchCount || 1);
     headerRight =
       _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
-      '<button class="btn" id="btnImStagedPage">暂存题目</button>' +
       (m.currentExercise && m.currentExercise.stem
         ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>暂存并跳过</button>'
         : '') +
@@ -808,13 +807,6 @@ function renderImmersiveOverlay() {
 
   if (isPractice && !m.detached) {
     _bindBasicModeToggles(root);
-    const stagedPageBtn = document.getElementById('btnImStagedPage');
-    if (stagedPageBtn) stagedPageBtn.onclick = () => {
-      if (m.busy || m.genBusy || m.advancing) return;
-      immersiveMode = null;
-      stagedPage = true;
-      renderMain();
-    };
     const btnSkipQ = document.getElementById('btnImSkipQuestion');
     if (btnSkipQ) {
       btnSkipQ.onclick = async () => {

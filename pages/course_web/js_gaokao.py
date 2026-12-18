@@ -49,11 +49,10 @@ function bindPracticeDrafts(ex, ...fields) {
 
 function _gaokaoWrongBookHtml(subjKey, sub) {
   const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book : [];
-  const stagedEntry = '<div class="row" style="justify-content:flex-end;margin:8px 0"><button class="btn" data-open-staged="' + esc(subjKey) + '">暂存题目</button></div>';
-  if (!wb.length) return stagedEntry;
+  if (!wb.length) return '';
   const today = new Date().toISOString().slice(0, 10);
   const dueCnt = wb.filter(w => String((w && w.next_review_day) || '') <= today).length;
-  return stagedEntry + '<div class="card"><div class="card-hdr">' +
+  return '<div class="card"><div class="card-hdr">' +
     '<div><div class="card-title">错题本复习（' + wb.length + ' 题' + (dueCnt ? ' · ' + dueCnt + ' 题已到期' : '') + '）</div>' +
     '<div class="dim">按间隔重复提醒复习；彻底弄懂后点击「已掌握」移出错题本。</div></div>' +
   '</div><div style="display:flex;flex-direction:column;gap:8px">' +
@@ -81,11 +80,6 @@ function _gaokaoWrongBookHtml(subjKey, sub) {
 }
 function _bindGaokaoWrongBook(area, subjKey, sub) {
   const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book.slice().reverse() : [];
-  area.querySelectorAll('[data-open-staged]').forEach(btn => btn.onclick = () => {
-    state.active_course = btn.getAttribute('data-open-staged') || subjKey;
-    stagedPage = true;
-    renderMain();
-  });
   area.querySelectorAll('[data-wb-resolve]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const eid = btn.getAttribute('data-wb-resolve') || '';
@@ -171,22 +165,34 @@ function renderScienceModuleView(area, subjectKey) {
   });
 }
 
+const STAGED_SUBJECTS = {
+  oep: '高考数学', physics: '高考物理', chinese: '高考语文',
+  chemistry: '高考化学', biology: '高考生物', gaokao_english: '高考英语',
+};
 async function renderStagedQuestions(area) {
-  const subject = state.active_course || 'oep';
-  const r = await postAction({ type: 'practice_list_staged', subject });
-  if (currentView !== 'course' || !stagedPage) return;
-  const rows = (r && r.staged_questions) || [];
-  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">暂存题目（' + rows.length + '）</div>' +
-    '<button class="btn" id="btnStagedBack">返回课程</button></div>' +
-    (rows.length ? rows.map((ex, idx) => '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span><span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div><button class="btn btn-primary" data-unstage="' + idx + '">取消暂存并加入题目池</button></div><div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>').join('') : '<div class="dim">目前没有暂存题目。</div>') + '</div>';
-  const back = document.getElementById('btnStagedBack');
-  if (back) back.onclick = () => { stagedPage = false; renderMain(); };
+  const subjects = Object.keys(STAGED_SUBJECTS);
+  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">暂存题目</div></div><div class="dim">正在读取各学科暂存题目…</div></div>';
+  const results = await Promise.all(subjects.map(async subject => {
+    const result = await postAction({ type: 'practice_list_staged', subject });
+    return [subject, (result && result.staged_questions) || []];
+  }));
+  if (currentView !== 'staged') return;
+  const grouped = new Map(results);
+  const total = results.reduce((n, [, rows]) => n + rows.length, 0);
+  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">暂存题目（' + total + '）</div></div>' +
+    subjects.map(subject => {
+      const rows = grouped.get(subject) || [];
+      return '<details class="lit-details" open style="margin-top:10px"><summary><strong>' + esc(STAGED_SUBJECTS[subject]) + '（' + rows.length + '）</strong></summary>' +
+        (rows.length ? rows.map((ex, idx) => '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span><span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div><button class="btn btn-primary" data-unstage-subject="' + subject + '" data-unstage="' + idx + '">取消暂存并加入题目池</button></div><div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>').join('') : '<div class="dim" style="margin:8px 0">目前没有暂存题目。</div>') + '</details>';
+    }).join('') + '</div>';
   area.querySelectorAll('[data-unstage]').forEach(btn => btn.onclick = async () => {
-    const ex = rows[Number(btn.getAttribute('data-unstage'))];
+    const subject = btn.getAttribute('data-unstage-subject');
+    const ex = (grouped.get(subject) || [])[Number(btn.getAttribute('data-unstage'))];
     if (!ex) return;
     btn.disabled = true;
-    await postAction({ type: 'practice_restore_staged', subject, module_id: ex.module_id, exercise_id: ex.id });
-    renderStagedQuestions(area);
+    const result = await postAction({ type: 'practice_restore_staged', subject, module_id: ex.module_id, exercise_id: ex.id });
+    if (result && result.ok) renderStagedQuestions(area);
+    else btn.disabled = false;
   });
 }
 

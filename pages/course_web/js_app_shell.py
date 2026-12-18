@@ -457,6 +457,7 @@ function renderTopMidi() {
       style: '教师风格',
       models: '模型配置',
       modules: '课程管理',
+      staged: '暂存题目',
     };
     $('headerCourseLabel').textContent = currentView === 'course'
       ? (activeDesc ? activeDesc.name : '长期课程')
@@ -582,7 +583,7 @@ function scrollCourseToTop() {
 function renderMain() {
   if (!state) return;
   const area = $('mainArea');
-  const route = currentView === 'course' ? state.active_course + '/' + currentTab + (stagedPage ? '/staged' : '') : currentView;
+  const route = currentView === 'course' ? state.active_course + '/' + currentTab : currentView;
   if (area.dataset.route !== route) { scrollCourseToTop(); area.dataset.route = route; }
   if (currentView === 'overview') { renderOverviewView(area); return; }
   if (currentView === 'external') { renderExternalView(area); return; }
@@ -590,6 +591,7 @@ function renderMain() {
   if (currentView === 'style') { renderStyleView(area); return; }
   if (currentView === 'models') { renderModelsView(area); return; }
   if (currentView === 'modules') { renderModulesView(area); return; }
+  if (currentView === 'staged') { renderStagedQuestions(area); return; }
   if (workspace) {
     if (workspace.mode === 'theory') renderTheoryWorkspace(area);
     else if (workspace.mode === 'literature') renderLitWorkspace(area);
@@ -601,7 +603,6 @@ function renderMain() {
   }
   const ac = state.active_course || 'music';
   if (immersiveMode) { renderImmersiveOverlay(); return; }
-  if (stagedPage) { renderStagedQuestions(area); return; }
   const oldOv = document.getElementById('immersiveOverlayRoot');
   if (oldOv) oldOv.remove();
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }

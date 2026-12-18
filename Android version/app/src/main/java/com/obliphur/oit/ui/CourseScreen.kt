@@ -953,7 +953,7 @@ private fun Classroom(
             }
             if (activeLesson.mastery.has("active")) return
             key(course.id, topic.id, activeLesson.id) {
-                LessonVisual(course.id)
+                if (course.id != "oep") LessonVisual(course.id)
                 CourseStudioPanel(course, topic, activeLesson, gaokaoTrack, store, busy, { busy = it }, refresh)
             }
         }
