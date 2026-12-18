@@ -2095,11 +2095,16 @@ run().catch(e=>{console.error(e);process.exitCode=1});
 
         _first = _studio('prep', 'start', '{"focus":"浓度","question":"基础题"}')
         _assert_error(ValueError, _studio, 'prep', 'submit', '{"passed":"false"}', text='回答')
-        _assert_error(ValueError, _studio, 'prep', 'submit', '{"passed":false,"feedback":"补习","question":"基础题"}', text='回答')
-        _retry = _studio('prep', 'submit', '{"passed":false,"feedback":"补习","question":"新题"}', text='回答')
+        _assert_error(ValueError, _studio, 'prep', 'submit', '{"passed":false,"feedback":"补习","question":"基础题","outcome":"confirmed"}', text='回答')
+        _retry = _studio('prep', 'submit', '{"passed":false,"feedback":"补习","question":"新题","outcome":"confirmed"}', text='回答')
         assert _retry['prep']['question'] == '新题' and _retry['prep']['previous'] == '基础题'
-        _assert_error(ValueError, _studio, 'prep', 'submit', _pass, rev=_first['rev'], text='答')
-        assert _studio('prep', 'submit', _pass, text='答')['prep']['passed']
+        _assert_error(ValueError, _studio, 'prep', 'submit', '{"passed":true,"feedback":"通过","question":"","outcome":"ruled_out"}', rev=_first['rev'], text='答')
+        _ruled_out = _studio('prep', 'submit', '{"passed":true,"feedback":"通过","question":"","outcome":"ruled_out"}', text='答')
+        assert _ruled_out['prep']['passed'] and _ruled_out['prep']['outcome'] == 'ruled_out'
+        _sample['studio'] = {'prep': _ruled_out['prep']}
+        _assertion = _profile(_sample, _day.isoformat())
+        assert '排除候选错因' in _assertion['evidence']
+        assert '未通过' in _assertion['reason'] or _assertion['action'] != 'prep'
         _studio('repair', 'start', '{"question":"含错推导"}')
         _studio('repair', 'submit', _pass, text='纠错')
         _s = _studio('teach', 'submit', '{"feedback":"为什么？"}', text='讲解')

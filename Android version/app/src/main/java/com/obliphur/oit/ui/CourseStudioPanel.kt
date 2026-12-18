@@ -138,7 +138,16 @@ private fun StudioActivity(
         }
     }
     if ((prep || mode == "repair") && state != null) {
-        if (prep) Heading(state.optString("focus"))
+        if (prep) {
+            Heading(state.optString("focus"))
+            val outcome = when (state.optString("outcome")) {
+                "confirmed" -> "确认候选错因"
+                "ruled_out" -> "排除候选错因"
+                "inconclusive" -> "证据不足"
+                else -> ""
+            }
+            if (outcome.isNotBlank()) Dim("诊断结论 · " + outcome)
+        }
         val question = state.optString("question")
         if (!prep) Dim(question, color = LocalOit.current.text)
         if (state.optString("text").isNotBlank()) {

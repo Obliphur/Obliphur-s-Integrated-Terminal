@@ -141,7 +141,8 @@ function renderLessonProfile(track) {
       Object.entries(item.points || {}).map(([name, counts]) => '<div>' + esc(name) + '　' + counts[1] + '/' + counts[0] + '</div>').join('') +
       (recent ? '<div>最近独立检验场次（旧 → 新）　' + recent + '</div>' : '') +
       (item.last_independent ? '<div>上次独立通过　' + esc(item.last_independent) + '</div>' : '') +
-      profileCauses(item) + (item.guide ? '<div>授课调整　' + esc(item.guide) + '</div>' : '') + '</div>';
+      (item.evidence ? '<div>建议依据　' + esc(item.evidence) + '</div>' : '') + profileCauses(item) +
+      (item.guide ? '<div>授课调整　' + esc(item.guide) + '</div>' : '') + '</div>';
   }
   html += '</details>';
   if (suggested) {

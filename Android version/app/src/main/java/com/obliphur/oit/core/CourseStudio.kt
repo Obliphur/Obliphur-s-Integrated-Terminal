@@ -88,12 +88,15 @@ internal object CourseStudio {
                 require(!state.optBoolean("passed"))
                 val question = state.text("question")
                 data.put("前置知识", state.text("focus", 150)).put("诊断题", question)
-                val result = ask("grade", "核查答案与思路，passed 表示是否通过。通过时 feedback 讲清与本课的关联，question 为空字符串。否则 feedback 定位缺口并用具体例子补习，question 给同一前置点的新题，不附答案。", "passed", "feedback", "question")
+                val result = ask("grade", "判断答案是否确认或排除本次候选错因。outcome 只能是 confirmed（答错且证据支持候选）、ruled_out（独立答对，排除候选）、inconclusive（含糊或证据不足）。passed 表示诊断题是否答对。通过时 feedback 说明候选未被证实并与本课关联，question 为空字符串；未通过时定位缺口并补习，question 给同前置点的新题，不附答案。仅返回 passed、feedback、question、outcome。", "passed", "feedback", "question", "outcome")
                 val pass = result.passed()
                 val retry = if (pass) "" else result.text("question")
                 require(if (pass) result.opt("question") == "" else retry != question && retry != state.optString("previous")) { "复测题无效，请重试" }
+                val outcome = result.optString("outcome")
+                require(outcome in setOf("confirmed", "ruled_out", "inconclusive") &&
+                    (outcome != "ruled_out" || pass) && (outcome != "confirmed" || !pass)) { "诊断结论与作答结果不一致，请重试" }
                 state.put("previous", question).put("text", answer).put("feedback", result.text("feedback"))
-                    .put("passed", pass).put("question", retry)
+                    .put("passed", pass).put("question", retry).put("outcome", outcome)
             }
         }
         return next

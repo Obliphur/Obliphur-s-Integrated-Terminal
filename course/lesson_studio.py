@@ -38,7 +38,8 @@ def normalize_studio(raw):
         out[key] = dict(question=_text(item['question']), text=_text(item.get('text'), 3000),
                         feedback=_text(item.get('feedback')), passed=item.get('passed') is True)
         if key == 'prep':
-            out[key].update(focus=_text(item.get('focus'), 150), previous=_text(item.get('previous')))
+            out[key].update(focus=_text(item.get('focus'), 150), previous=_text(item.get('previous')),
+                            outcome=item.get('outcome') if item.get('outcome') in ('confirmed', 'ruled_out', 'inconclusive') else '')
     return out
 
 
@@ -127,7 +128,10 @@ def update_studio(lesson, subject, course_id, section, action, inputs, profile):
         task = ('独立核对题目后批改，允许等价表达。仅返回 {"passed":布尔值,"feedback":"具体点评","question":"复测题或空串"}。'
                 '题目有误或不能判定时 passed 为 null。')
         if section == 'prep':
-            task += '未通过时反馈中针对错误进行简短补习，另出一道同前置点不同情境的复测题，不带答案。通过则说明如何衔接本课。'
+            task += ('判断作答是否确认或排除本次候选错因。只返回 passed、feedback、question、outcome；'
+                     'outcome 必须是 confirmed（答错且证据支持候选错因）、ruled_out（独立答对，排除该候选）、'
+                     'inconclusive（作答含糊、题目有歧义或证据不足）。仅在 confirmed 时针对缺口简短补习并出同前置点不同情境复测题；'
+                     'ruled_out 时明确说明该候选未被证实、转查其他原因，不额外记作掌握。')
         else:
             task += '核对是否找对首处错误、说明依据且正确修正。未通过只提示方向，不揭晓答案，允许重试。'
         reply = _ask(profile, task, dict(context, exercise=old, answer=text))
@@ -136,6 +140,11 @@ def update_studio(lesson, subject, course_id, section, action, inputs, profile):
             raise ValueError('无法可靠判定，请重试或重新出题')
         old.update(text=text, feedback=_required(reply, 'feedback'), passed=passed)
         if section == 'prep':
+            outcome = reply.get('outcome')
+            if (outcome not in ('confirmed', 'ruled_out', 'inconclusive') or
+                    (outcome == 'ruled_out' and not passed) or (outcome == 'confirmed' and passed)):
+                raise ValueError('诊断结论与作答结果不一致，请重试')
+            old['outcome'] = outcome
             old['previous'] = old['question']
             if passed:
                 old['question'] = ''

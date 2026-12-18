@@ -94,7 +94,9 @@ def lesson_profile(lesson, today):
     stats['recent'] = [r['passed'] for r in independent[-5:]]
     recent = rows[-1] if rows else None
     repeated = len(rows) >= 2 and not any(r['passed'] for r in rows[-2:])
-    passed_prep = lesson.get('studio', {}).get('prep', {}).get('passed')
+    prep_record = lesson.get('studio', {}).get('prep', {})
+    passed_prep = prep_record.get('passed') and prep_record.get('outcome') != 'ruled_out'
+    prep_resolved = prep_record.get('outcome') in ('confirmed', 'ruled_out')
     last = stats['last_independent']
     elapsed = (date.fromisoformat(today) - date.fromisoformat(last)).days if last else 0
     level = m.get('level', 0)
@@ -105,7 +107,7 @@ def lesson_profile(lesson, today):
         plan = (0, 'continue', '有一道题尚未提交')
     elif level in (4, 5) and '' < m.get('due', '') <= today:
         plan = (1, 'review', '已到延迟复验日，换个情境试试')
-    elif repeated and not passed_prep:
+    elif repeated and not prep_resolved:
         plan = (2, 'prep', '最近两次都没通过' + cause_label + '，先检查前置知识')
     elif recent and not recent['passed']:
         plan = (3, 'variant' if m.get('source') else 'practice', '上次未通过' + cause_label + '，换道题验证')
@@ -147,7 +149,25 @@ def lesson_profile(lesson, today):
         plan = (*plan[:2], focus + '。' + plan[2])
         guide += focus + '。'
         difficulty += focus + '。仅针对上述目标出短题。'
-    stats.update(priority=plan[0], action=plan[1], reason=plan[2], guide=guide, difficulty=difficulty)
+    evidence = []
+    if recent:
+        day = _day(recent.get('day'))
+        evidence.append((day + ' ' if day else '') + ('通过' if recent['passed'] else '未通过'))
+        if recent.get('point'):
+            evidence.append('目标：' + recent['point'])
+        if recent.get('cause'):
+            evidence.append('错因：' + recent['cause'])
+        if recent.get('hint'):
+            evidence.append('使用提示 L' + str(recent['hint']))
+    if repeated:
+        evidence.append('连续未通过场次：' + str(len(rows[-2:])))
+    if passed_prep:
+        evidence.append('前置诊断通过：' + (prep_record.get('focus') or '候选前置点'))
+    elif prep_record.get('outcome') == 'ruled_out':
+        evidence.append('短题排除候选错因：' + (prep_record.get('focus') or '前置点') + '，转查其他原因')
+    elif prep_record.get('outcome') == 'inconclusive':
+        evidence.append('短题证据不足，暂不调整掌握判断')
+    stats.update(priority=plan[0], action=plan[1], reason=plan[2], evidence='；'.join(evidence), guide=guide, difficulty=difficulty)
     return stats
 
 

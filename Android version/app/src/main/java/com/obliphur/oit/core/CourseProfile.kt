@@ -109,13 +109,16 @@ internal object CourseProfile {
         val trend = recent.filter { it.optString("mode") != "practice" }.takeLast(5)
             .joinToString(" → ") { if (it.optBoolean("passed")) "对" else "错" }
         val errors = recent.takeLastWhile { !it.optBoolean("passed") }.size
-        val prepPassed = lesson.studio.optJSONObject("prep")?.optBoolean("passed") == true
+        val prepRecord = lesson.studio.optJSONObject("prep")
+        val prepOutcome = prepRecord?.optString("outcome").orEmpty()
+        val prepPassed = prepRecord?.optBoolean("passed") == true && prepOutcome != "ruled_out"
+        val prepResolved = prepOutcome in setOf("confirmed", "ruled_out")
         val stale = date(last)?.isBefore(today.minusDays(14)) == true
-        val (action, reason) = when {
+        val (action, baseReason) = when {
             m.has("active") -> Action.RESUME to "有未提交的检验"
             pending.isNotEmpty() && weak.isEmpty() -> Action.TEST to "独立验证"
             CourseMastery.due(m, today) -> Action.REVIEW to "复验已到期 · " + m.optString("due")
-            errors >= 2 && !prepPassed -> Action.PREP to "连续" + errors + "次未通过，先查缺再练习"
+            errors >= 2 && !prepResolved -> Action.PREP to "连续" + errors + "次未通过，先查缺再练习"
             errors > 0 && CourseMastery.allowed(m, "variant") -> Action.VARIANT to
                 if (errors >= 2 && prepPassed) "已通过前置补习，换情境检验" else "上次未通过，换一道题再试"
             errors > 0 -> Action.TEST to "上次未通过，换题检验"
@@ -124,6 +127,21 @@ internal object CourseProfile {
             stale -> Action.RETEST to "距离上次独立通过已超过14天"
             else -> Action.STUDY to "按原课表继续"
         }
+        val evidenceParts = mutableListOf<String>()
+        recent.lastOrNull()?.let { row ->
+            row.optString("day").takeIf { it.isNotBlank() }?.let(evidenceParts::add)
+            row.optString("point").takeIf { it.isNotBlank() }?.let { evidenceParts.add("目标：$it") }
+            row.optString("cause").takeIf { it.isNotBlank() }?.let { evidenceParts.add("错因：$it") }
+            if (row.optInt("hint") > 0) evidenceParts.add("使用提示 L${row.optInt("hint")}")
+            evidenceParts.add(if (row.optBoolean("passed")) "最近通过" else "最近未通过")
+        }
+        if (errors >= 2) evidenceParts.add("连续未通过场次：$errors")
+        when (prepOutcome) {
+            "confirmed" -> evidenceParts.add("短题确认：${prepRecord?.optString("focus")}")
+            "ruled_out" -> evidenceParts.add("短题排除候选：${prepRecord?.optString("focus")}，转查其他原因")
+            "inconclusive" -> evidenceParts.add("短题证据不足，暂不调整掌握判断")
+        }
+        val reason = baseReason + evidenceParts.takeIf { it.isNotEmpty() }?.joinToString("；", prefix = " · ").orEmpty()
         val cause = recent.lastOrNull()?.optString("cause")?.takeIf { it in CourseMastery.causes && it != "待确认" }
         val lastHint = recent.lastOrNull()?.optInt("hint") ?: 0
         val (teaching, exercise) = when {

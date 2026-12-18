@@ -52,7 +52,8 @@ function openLessonStudio(subject, moduleId, lesson, initialSection) {
           start = '生成含错解答';
         }
       } else {
-        if (prep) html += '<strong>' + esc(current.focus) + '</strong>';
+        if (prep) html += '<strong>' + esc(current.focus) + '</strong>' +
+          (current.outcome ? '<div>诊断结论　' + esc(({confirmed:'确认候选错因',ruled_out:'排除候选错因',inconclusive:'证据不足'})[current.outcome] || '待确认') + '</div>' : '');
         if (current.feedback) {
           html += history('上次作答', (prep ? renderSimpleMd(current.previous) : '') + quote(current.text)) +
             '<strong>' + (current.passed ? '通过' : (prep ? '补习' : '再试一次')) + '</strong><div>' + renderSimpleMd(current.feedback) + '</div>';
