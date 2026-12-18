@@ -214,7 +214,8 @@ def _check_practice_history(subjects):
                 st.set_module(mid)
             assert st.set_targets(difficulty=51)["module_targets"][mid]["difficulty_target"] == 51
             assert difficulty_band(21) != difficulty_band(31)
-            assert difficulty_band(91)[0].endswith("90–99）")
+            assert difficulty_band(91) == difficulty_band(100)
+            assert difficulty_band(100)[0].endswith("90–100）")
             for i in range(32):
                 ex = ask(mid, i >= 30, "  侧重推理  " if i == 30 else "")
                 if i == 30:

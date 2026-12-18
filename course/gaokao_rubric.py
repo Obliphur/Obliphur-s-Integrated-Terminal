@@ -106,7 +106,7 @@ def difficulty_band(diff: int) -> tuple[str, str]:
         (100, "顶档选拔", "高阶构造、陌生条件转译或严密长链论证，定位全卷压轴最后一问。"),
     )
     idx = min(9, d // 10)
-    lo, hi = idx * 10, min(100, idx * 10 + 9)
+    lo, hi = idx * 10, 100 if idx == 9 else idx * 10 + 9
     name, desc = bands[idx][1:]
     return (f"{name}（{lo}–{hi}）", desc)
 

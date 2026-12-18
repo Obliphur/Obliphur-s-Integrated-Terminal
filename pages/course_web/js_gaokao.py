@@ -1,7 +1,45 @@
 # -*- coding: utf-8 -*-
 """长期课程高考六科（数/理/化/生/语/英）模块视图与基础模式控件。"""
 
-JS_GAOKAO = r"""// 页面重绘或切换模块时，按题号保留未提交的答案和过程。
+import json
+from itertools import groupby
+
+from course.gaokao_rubric import difficulty_band, novelty_band
+
+
+def _reference_bands(band):
+    """从命题标尺直接生成各档上限、名称与说明。"""
+    return [(max(values), name, desc)
+            for (name, desc), values in groupby(range(101), band)]
+
+
+JS_GAOKAO = "const targetBands = " + json.dumps({
+    "difficulty": _reference_bands(difficulty_band),
+    "novelty": _reference_bands(novelty_band),
+}, ensure_ascii=False) + r""";
+function openTargetGuide() {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'target-guide';
+  dialog.setAttribute('aria-label', '难度 / 创新度区间参考');
+  function section(axis, title) {
+    const input = document.querySelector('[data-target-axis="' + axis + '"]');
+    const value = input ? Number(input.value) : null;
+    const bands = targetBands[axis];
+    const current = value == null ? -1 : bands.findIndex(([max]) => value <= max);
+    return '<section><h3>' + title + (input ? ' · ' + value : '') + '</h3>' +
+      bands.map(([, name, desc], i) =>
+        '<div' + (i === current ? ' aria-current="true"><strong>当前 · ' : '><strong>') +
+        esc(name) + '</strong><div>' + esc(desc) + '</div></div>').join('') + '</section>';
+  }
+  dialog.innerHTML = '<form method="dialog" class="row"><strong>难度 / 创新度区间参考</strong>' +
+    '<button class="btn" style="margin-left:auto">关闭</button></form><div class="target-columns">' +
+    section('difficulty', '难度') + section('novelty', '创新度') + '</div>';
+  dialog.onclose = () => dialog.remove();
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+const targetGuideButton = '<button type="button" class="btn" onclick="openTargetGuide()">区间参考</button>';
+// 页面重绘或切换模块时，按题号保留未提交的答案和过程。
 const practiceDrafts = new Map();
 const questionPrompts = new Map();
 function promptField(mid) {
@@ -118,7 +156,7 @@ function renderScienceModuleView(area, subjectKey) {
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
         _basicModeCtrlHtml(subjectKey, sub) +
-        promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
       '</div>' +
     '</div>' +
     '<div class="row" style="gap:4px">' +
@@ -285,7 +323,7 @@ function renderGaokaoEnglishModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
         '<button class="btn" id="btnGkeAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -409,7 +447,7 @@ function renderBiologyModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
         '<button class="btn" id="btnBioAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -536,7 +574,7 @@ function renderChemistryModuleView(area) {
       '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
         '<button class="btn" id="btnChemAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -666,7 +704,7 @@ function renderPhysicsModuleView(area) {
       '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
       '<div class="row">' +
         '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnPhysEnterPractice">进入沉浸刷题</button>' +
+        promptField(sel) + '<button class="btn btn-primary" id="btnPhysEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
         '<button class="btn" id="btnPhysAskTeacher">进入授课教师对话</button>' +
       '</div>' +
     '</div>' +
@@ -853,7 +891,7 @@ function renderChineseModuleView(area) {
   let html = '<div class="card-hdr chn-modes"><div class="tabs">' +
     '<button class="tab' + (reading ? ' active' : '') + '" id="btnChnModeClassical">文言文精读</button>' +
     '<button class="tab' + (!reading ? ' active' : '') + '" id="btnChnModeModule">高考板块与练题</button></div>' +
-    '<div class="row">' + promptField(sel) + '<button class="btn" id="btnChnEnterPractice">进入沉浸刷题</button></div></div>' +
+    '<div class="row">' + promptField(sel) + '<button class="btn" id="btnChnEnterPractice">进入沉浸刷题</button>' + targetGuideButton + '</div></div>' +
     (chnStatusMsg ? '<div class="ok-banner">' + esc(chnStatusMsg) + '</div>' : '');
 
   function bindModes() {

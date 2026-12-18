@@ -184,6 +184,16 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
   .badge-excellent { color: var(--pill-fg); border-color: var(--pill-border); background: var(--bg-pill-accent); }
   .badge-fail { color: var(--err); border-color: var(--err-border); background: var(--err-bg); }
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .target-guide {
+    width: min(900px, 92vw); max-height: 85vh; padding: 0 18px 16px;
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: 14px;
+  }
+  .target-guide::backdrop { background: rgba(0,0,0,.35); }
+  .target-guide form { position: sticky; top: 0; padding: 12px 0; background: var(--bg-card); border-bottom: 1px solid var(--border); }
+  .target-columns { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(320px,100%),1fr)); gap: 18px; }
+  .target-columns h3 { margin: 12px 0 4px; color: var(--accent); }
+  .target-columns section > div { padding: 8px 10px; line-height: 1.6; border-radius: 8px; }
+  .target-columns [aria-current] { background: var(--bg-pill-accent); box-shadow: inset 3px 0 var(--accent); }
   .spacer { flex: 1; }
   .phase-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .phase-step {
