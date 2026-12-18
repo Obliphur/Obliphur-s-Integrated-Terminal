@@ -1996,6 +1996,19 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert 'openLessonCheck' in _COURSE_HTML and 'data-track-check' in _COURSE_HTML
         from course.lesson_profile import lesson_profile as _profile
         from course.lesson_mastery import normalize_mastery as _norm
+        import json as _parts_json
+        for _n in (3, 5):
+            _multi = dict(_lesson, mastery={})
+            _marks = {f'part{i}': '条件遗漏' if i == 2 else '通过' for i in range(1, _n + 1)}
+            _marks.update(feedback='逐项点评', detail='第二项漏条件')
+            with _patch('course.lesson_mastery.call_model_text', side_effect=[
+                    '{"stem":"跨课时题"}', _pass, _parts_json.dumps(_marks)]):
+                _multi['mastery'] = _norm(_advance(_multi, '化学', 'start', f'test{_n}', {'mock': True}))
+                assert _multi['mastery']['active']['parts'] == _n
+                _assert_error(ValueError, _advance, _multi, '化学', 'submit', '答', {'mock': True})
+                _graded_multi = _advance(_multi, '化学', 'submit', '答', {'mock': True})
+                assert [r['passed'] for r in _graded_multi['history']] == [i != 2 for i in range(1, _n + 1)]
+                assert _graded_multi['cause'] == '条件遗漏' and 'active' not in _graded_multi
         _ev = _restored['profile']
         assert (_ev['total'], _ev['independent'], _ev['passed'], _ev['assisted']) == (4, 3, 2, 1)
         assert _ev['causes'] == {'条件遗漏': 1}
