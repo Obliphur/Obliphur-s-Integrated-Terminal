@@ -163,7 +163,7 @@ def _check_practice_history(subjects):
     """从磁盘重新加载六科，检查实际发送的出题提示、队列与计分。"""
     import json
     from unittest.mock import patch
-    from course.gaokao_rubric import format_dedup_hint, question_metadata, restore_practice_state, update_module_targets
+    from course.gaokao_rubric import difficulty_band, format_dedup_hint, question_metadata, restore_practice_state, update_module_targets
 
     assert question_metadata({"question_type": "choice", "options": ["x", "y"]}) == {
         "question_type": "choice", "options": [{"label": "A", "text": "x"}, {"label": "B", "text": "y"}],
@@ -181,6 +181,9 @@ def _check_practice_history(subjects):
               "exercise_queue": {"M01": [{"stem": "排队题", "id": "two"}]}}
     migrated = {"exercises": legacy["exercises"]}
     restore_practice_state(migrated, legacy)
+    staged_state = {}
+    restore_practice_state(staged_state, {"staged_questions": {"M01": [{"id": "stage1", "stem": "暂存题"}]}})
+    assert staged_state["staged_questions"]["M01"][0]["id"] == "stage1"
     assert [e["stem"] for e in migrated["recent_questions"]["M01"]] == ["更早的题", "旧题", "排队题"]
     assert "末尾设问" in format_dedup_hint(["材料" * 500 + "末尾设问"])
     assert not format_dedup_hint([])
@@ -210,6 +213,8 @@ def _check_practice_history(subjects):
             else:
                 st.set_module(mid)
             assert st.set_targets(difficulty=51)["module_targets"][mid]["difficulty_target"] == 51
+            assert difficulty_band(21) != difficulty_band(31)
+            assert difficulty_band(91)[0].endswith("90–99）")
             for i in range(32):
                 ex = ask(mid, i >= 30, "  侧重推理  " if i == 30 else "")
                 if i == 30:

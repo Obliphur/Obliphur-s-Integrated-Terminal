@@ -6,6 +6,7 @@ const TOKEN = __TOKEN__;
 let state = null;
 let currentTab = 'today';
 let currentView = 'course'; // 'course' | 'teacher' | 'style' | 'models' | 'modules'
+let stagedPage = false;
 let teacherBusy = false;
 let teacherError = '';
 let teacherStatus = '';

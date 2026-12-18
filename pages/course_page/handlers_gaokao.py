@@ -278,6 +278,50 @@ class _GaokaoHandlersMixin:
                 return res
 
         # ---- 跨学科通用刷题与错题本动作 ----
+        if atype == "practice_list_staged":
+            subj = str(body.get("subject") or "oep")
+            store = self._practice_store(subj)
+            if store is None:
+                return {"ok": False, "error": "unknown_subject"}
+            with store._lock:
+                staged = store._state.get("staged_questions") or {}
+                return {"ok": True, "staged_questions": [dict(ex, module_id=mid) for mid, items in staged.items() for ex in items]}
+
+        if atype in ("practice_stage_exercise", "practice_restore_staged"):
+            subj = str(body.get("subject") or "oep")
+            store = self._practice_store(subj)
+            if store is None:
+                return {"ok": False, "error": "unknown_subject"}
+            with store._lock:
+                snap = store.snapshot()
+                mid = str(body.get("module_id") or snap.get("selected_module") or snap.get("active_module_id") or "")
+                staged_by_module = store._state.setdefault("staged_questions", {})
+                staged = staged_by_module.setdefault(mid, [])
+                if atype == "practice_stage_exercise":
+                    current = snap.get("current_exercise") or {}
+                    expected_id = str(body.get("exercise_id") or "")
+                    if not current or (expected_id and current.get("id") != expected_id):
+                        return {"ok": False, "error": tr("题目或队列已变化，请重新进入刷题。"), subj: snap}
+                    staged.append(current)
+                    exercises = store._state.setdefault("exercises", {})
+                    slot = exercises.get(mid)
+                    if isinstance(slot, list):
+                        exercises[mid] = [ex for ex in slot if ex.get("id") != current.get("id")]
+                    elif isinstance(slot, dict) and slot.get("id") == current.get("id"):
+                        exercises.pop(mid, None)
+                    store._save()
+                    nxt = store.next_exercise(mid)
+                    fresh = store.snapshot()
+                    return {"ok": True, "exercise": nxt, "staged_questions": staged, subj: fresh}
+                ex_id = str(body.get("exercise_id") or "")
+                item = next((ex for ex in staged if str(ex.get("id") or "") == ex_id), None)
+                if not item:
+                    return {"ok": False, "error": "暂存题目已不存在。", subj: snap}
+                staged.remove(item)
+                store._state.setdefault("exercise_queue", {}).setdefault(mid, []).append(item)
+                store._save()
+                return {"ok": True, "staged_questions": staged, subj: store.snapshot()}
+
         if atype == "practice_next_exercise":
             subj = str(body.get("subject") or "oep")
             store = self._practice_store(subj)

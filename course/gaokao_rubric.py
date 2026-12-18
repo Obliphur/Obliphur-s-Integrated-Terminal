@@ -93,30 +93,22 @@ def update_module_targets(
 def difficulty_band(diff: int) -> tuple[str, str]:
     """将难度值（0–100）映射为新高考真题题位与能力要求。"""
     d = max(0, min(100, int(diff)))
-    if d <= 25:
-        return (
-            "课本基础 / 送分题位（0–25）",
-            "对标选择前 4 题、填空第 1 题或大题第 (1) 问；单知识点直接应用必背概念/公式/规律，条件直给、计算极简、无隐含陷阱。",
-        )
-    if d <= 45:
-        return (
-            "基础巩固 / 中低档题位（26–45）",
-            "对标选择第 5–6 题或常规大题前两问；2 个基础知识点串联，标准课内模型，计算量小，侧重熟悉通法。",
-        )
-    if d <= 65:
-        return (
-            "中档主力 / 标准大题位（46–65）",
-            "对标选择第 7 题、多选前 2 题或解答题中档主力题；需完整解题模型与规范步骤，包含 1 个高频易错点或边界条件。",
-        )
-    if d <= 80:
-        return (
-            "选填压轴 / 解答次压轴位（66–80）",
-            "对标单选第 8 题、多选/填空压轴或解答题倒数第 2 题；多模块综合、含隐含条件、临界状态或分类讨论，区分度明显。",
-        )
-    return (
-        "全卷压轴 / 高阶选拔位（81–100）",
-        "对标全卷最后 1 题压轴问（如导数/圆锥曲线/电磁复合场/多重平衡/科研探究压轴）；需高阶构造、深度建模或严密逻辑论证。",
+    bands = (
+        (10, "课本直接应用", "单一知识点、条件直给，完成基础概念或公式的直接识别与代入。"),
+        (20, "基础变式", "单一核心知识点，增加一步简单变形或常见辨析，不设隐含陷阱。"),
+        (30, "基础巩固", "对标常规基础题，需连续完成两步课内推理或基础计算。"),
+        (40, "低档综合", "串联两个熟悉知识点，模型标准，计算量较小，侧重通法。"),
+        (50, "中档起步", "需识别典型模型并组织完整步骤，包含一个常见易错点。"),
+        (60, "中档主力", "对标新高考中档题，需多步推理、规范表达和边界检查。"),
+        (70, "中高档综合", "跨知识点综合，需处理一个隐含条件、参数关系或分类讨论。"),
+        (80, "选填压轴 / 解答次压轴", "多模块综合，出现临界状态或多分支讨论，区分度明显。"),
+        (90, "高阶压轴", "深度建模或策略选择，需连续论证并综合多个关键结论。"),
+        (100, "顶档选拔", "高阶构造、陌生条件转译或严密长链论证，定位全卷压轴最后一问。"),
     )
+    idx = min(9, d // 10)
+    lo, hi = idx * 10, min(100, idx * 10 + 9)
+    name, desc = bands[idx][1:]
+    return (f"{name}（{lo}–{hi}）", desc)
 
 
 def novelty_band(nov: int) -> tuple[str, str]:
@@ -222,6 +214,12 @@ def restore_practice_state(state: dict, raw: dict) -> None:
     state["exercise_queue"] = {
         mid: [dict(ex) for ex in items if isinstance(ex, dict) and ex.get("stem")]
         for mid, items in (queues.items() if isinstance(queues, dict) else ())
+        if isinstance(items, list)
+    }
+    staged = raw.get("staged_questions")
+    state["staged_questions"] = {
+        mid: [dict(ex) for ex in items if isinstance(ex, dict) and ex.get("stem")]
+        for mid, items in (staged.items() if isinstance(staged, dict) else ())
         if isinstance(items, list)
     }
     archive = raw.get("recent_questions")

@@ -49,10 +49,11 @@ function bindPracticeDrafts(ex, ...fields) {
 
 function _gaokaoWrongBookHtml(subjKey, sub) {
   const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book : [];
-  if (!wb.length) return '';
+  const stagedEntry = '<div class="row" style="justify-content:flex-end;margin:8px 0"><button class="btn" data-open-staged="' + esc(subjKey) + '">暂存题目</button></div>';
+  if (!wb.length) return stagedEntry;
   const today = new Date().toISOString().slice(0, 10);
   const dueCnt = wb.filter(w => String((w && w.next_review_day) || '') <= today).length;
-  return '<div class="card"><div class="card-hdr">' +
+  return stagedEntry + '<div class="card"><div class="card-hdr">' +
     '<div><div class="card-title">错题本复习（' + wb.length + ' 题' + (dueCnt ? ' · ' + dueCnt + ' 题已到期' : '') + '）</div>' +
     '<div class="dim">按间隔重复提醒复习；彻底弄懂后点击「已掌握」移出错题本。</div></div>' +
   '</div><div style="display:flex;flex-direction:column;gap:8px">' +
@@ -80,6 +81,11 @@ function _gaokaoWrongBookHtml(subjKey, sub) {
 }
 function _bindGaokaoWrongBook(area, subjKey, sub) {
   const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book.slice().reverse() : [];
+  area.querySelectorAll('[data-open-staged]').forEach(btn => btn.onclick = () => {
+    state.active_course = btn.getAttribute('data-open-staged') || subjKey;
+    stagedPage = true;
+    renderMain();
+  });
   area.querySelectorAll('[data-wb-resolve]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const eid = btn.getAttribute('data-wb-resolve') || '';
@@ -162,6 +168,25 @@ function renderScienceModuleView(area, subjectKey) {
         if (firstId) openImmersiveLesson(subjectKey, sel, firstId, { curMod, autoStart: true });
       }
     },
+  });
+}
+
+async function renderStagedQuestions(area) {
+  const subject = state.active_course || 'oep';
+  const r = await postAction({ type: 'practice_list_staged', subject });
+  if (currentView !== 'course' || !stagedPage) return;
+  const rows = (r && r.staged_questions) || [];
+  area.innerHTML = '<div class="card"><div class="card-hdr"><div class="card-title">暂存题目（' + rows.length + '）</div>' +
+    '<button class="btn" id="btnStagedBack">返回课程</button></div>' +
+    (rows.length ? rows.map((ex, idx) => '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span><span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div><button class="btn btn-primary" data-unstage="' + idx + '">取消暂存并加入题目池</button></div><div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>').join('') : '<div class="dim">目前没有暂存题目。</div>') + '</div>';
+  const back = document.getElementById('btnStagedBack');
+  if (back) back.onclick = () => { stagedPage = false; renderMain(); };
+  area.querySelectorAll('[data-unstage]').forEach(btn => btn.onclick = async () => {
+    const ex = rows[Number(btn.getAttribute('data-unstage'))];
+    if (!ex) return;
+    btn.disabled = true;
+    await postAction({ type: 'practice_restore_staged', subject, module_id: ex.module_id, exercise_id: ex.id });
+    renderStagedQuestions(area);
   });
 }
 

@@ -340,8 +340,9 @@ function renderImmersiveOverlay() {
     const batchVal = Number(m.batchCount || 1);
     headerRight =
       _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
+      '<button class="btn" id="btnImStagedPage">暂存题目</button>' +
       (m.currentExercise && m.currentExercise.stem
-        ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>跳过本题</button>'
+        ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>暂存并跳过</button>'
         : '') +
       (m.teacherConfirmed && qCnt > 0
         ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
@@ -807,22 +808,42 @@ function renderImmersiveOverlay() {
 
   if (isPractice && !m.detached) {
     _bindBasicModeToggles(root);
+    const stagedPageBtn = document.getElementById('btnImStagedPage');
+    if (stagedPageBtn) stagedPageBtn.onclick = () => {
+      if (m.busy || m.genBusy || m.advancing) return;
+      immersiveMode = null;
+      stagedPage = true;
+      renderMain();
+    };
     const btnSkipQ = document.getElementById('btnImSkipQuestion');
     if (btnSkipQ) {
-      btnSkipQ.onclick = () => {
+      btnSkipQ.onclick = async () => {
         if (m.genBusy || m.busy || m.advancing) return;
-        m.teacherConfirmed = true;
-        if (m.currentExercise) m.currentExercise.teacher_confirmed = true;
-        m.error = '';
-        m.messages.push({
-          role: 'ai',
-          text: m.queue && m.queue.length
-            ? '好，先跳过这题。建议把难度调低一些，再继续练习。'
-            : '好，先跳过这题。当前没有待练题，建议把难度调低一些，再生成下一题。',
-        });
+        m.advancing = true;
+        btnSkipQ.disabled = true;
+        let r;
+        try {
+          r = await postAction({ type: 'practice_stage_exercise', subject: m.subject, module_id: m.moduleId, exercise_id: m.currentExercise && m.currentExercise.id });
+        } catch (err) {
+          m.error = String(err.message || err);
+        }
+        m.advancing = false;
+        if (immersiveMode !== m) return;
+        if (!r || !r.ok) {
+          m.error = m.error || (r && r.error) || '暂存失败，请重试。';
+          renderImmersiveOverlay();
+          return;
+        }
+        if (r[m.subject]) state[m.subject] = r[m.subject];
+        m.queue = (r[m.subject] && r[m.subject].exercise_queue) || [];
+        m.currentExercise = r.exercise || null;
+        m.teacherConfirmed = false;
+        m.sentRefKey = null;
+        m.refText = (m.currentExercise && m.currentExercise.stem) || '';
+        m.draftText = '';
+        m.pendingImage = '';
+        m.messages.push({ role: 'ai', text: '这题已暂存，之后可在「暂存题目」页面取消暂存并立即加入题目池。建议把难度调低一些，再继续练习。' });
         renderImmersiveOverlay();
-        const nextBtn = document.getElementById('btnImNextQuestion');
-        if (nextBtn) nextBtn.click();
       };
     }
     const btnNextQ = document.getElementById('btnImNextQuestion');

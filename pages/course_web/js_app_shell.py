@@ -582,7 +582,7 @@ function scrollCourseToTop() {
 function renderMain() {
   if (!state) return;
   const area = $('mainArea');
-  const route = currentView === 'course' ? state.active_course + '/' + currentTab : currentView;
+  const route = currentView === 'course' ? state.active_course + '/' + currentTab + (stagedPage ? '/staged' : '') : currentView;
   if (area.dataset.route !== route) { scrollCourseToTop(); area.dataset.route = route; }
   if (currentView === 'overview') { renderOverviewView(area); return; }
   if (currentView === 'external') { renderExternalView(area); return; }
@@ -601,6 +601,7 @@ function renderMain() {
   }
   const ac = state.active_course || 'music';
   if (immersiveMode) { renderImmersiveOverlay(); return; }
+  if (stagedPage) { renderStagedQuestions(area); return; }
   const oldOv = document.getElementById('immersiveOverlayRoot');
   if (oldOv) oldOv.remove();
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
