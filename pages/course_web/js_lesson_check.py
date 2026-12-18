@@ -39,6 +39,11 @@ function checkContent(m) {
     }
     return html;
   }
+  if (m.chooseTest) {
+    return html + '<strong>选择独立检验题型</strong><div class="row" style="flex-wrap:wrap">' +
+      checkButton('type','普通题 · 1 项','test',true) + checkButton('type','综合题 · 3 项','test3') +
+      checkButton('type','更长题 · 5 项','test5') + checkButton('cancelType','返回') + '</div>';
+  }
   const recent = (mastery.history || []).slice().reverse();
   html += '<div class="row" style="flex-wrap:wrap">' + checkButton('start','独立检验','test',true) + checkButton('start','辅助练习','practice');
   if (mastery.source) html += checkButton('start','错题变式','variant');
@@ -47,7 +52,7 @@ function checkContent(m) {
   if (mastery.due) html += '<div>复验日期　' + esc(mastery.due) + (checkDue(mastery) ? ' · 已到期' : '') + '</div>';
   if (recent.length) {
     const last = recent[0];
-    html += '<div class="im-bubble ai"><strong>' + checkModes[last.mode] + (last.passed ? ' · 通过' : ' · 待订正') + ' · L' + last.hint + '</strong>' +
+    html += '<div class="im-bubble ai"><strong>' + checkModes[last.mode] + (mastery.feedback?.startsWith('分项结果') ? '' : last.passed ? ' · 通过' : ' · 待订正') + ' · L' + last.hint + '</strong>' +
       '<details><summary>上次题目</summary>' + renderSimpleMd(mastery.last) + '</details>' + renderSimpleMd(mastery.feedback) + '</div>';
   }
   if (mastery.source) {
@@ -61,6 +66,16 @@ function checkContent(m) {
 }
 async function runLessonCheck(m, action, value='') {
   if (immersiveMode !== m || m.busy || m.cameraBusy || m.imageReading) return;
+  if ((action === 'start' && value === 'test') || action === 'cancelType') {
+    m.chooseTest = action === 'start';
+    renderImmersiveOverlay();
+    document.querySelector(m.chooseTest ? '[data-check="type"]' : '[data-check="start"]')?.focus();
+    return;
+  }
+  if (action === 'type') {
+    m.chooseTest = false;
+    action = 'start';
+  }
   if (action === 'discard' && !m.abandoning) {
     m.abandoning = true;
     renderImmersiveOverlay();

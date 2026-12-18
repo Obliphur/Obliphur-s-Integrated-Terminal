@@ -12,6 +12,20 @@ import java.nio.file.Files
 import java.time.LocalDate
 
 class CourseTest {
+    @Test fun independentTestParts() {
+        for (n in listOf(3, 5)) {
+            val attempt = CourseMastery.start(JSONObject(), "test", """{"stem":"分项题"}""", parts = n)
+            val marks = JSONObject().put("feedback", "讲评").put("detail", "第二项漏条件")
+            for (i in 1..n) marks.put("part$i", if (i == 2) "条件遗漏" else "通过")
+            val result = CourseMastery.grade(attempt, marks.toString())
+            val history = result.getJSONArray("history")
+            assertEquals(n, history.length())
+            for (i in 0 until n) assertEquals(i != 1, history.getJSONObject(i).getBoolean("passed"))
+            marks.remove("part2")
+            assertTrue(runCatching { CourseMastery.grade(attempt, marks.toString()) }.isFailure)
+        }
+    }
+
     private fun tmpDir(): File = Files.createTempDirectory("oit_course_test").toFile()
 
     @Test

@@ -48,7 +48,11 @@ def normalize_mastery(data):
     if isinstance(active, dict) and active.get('mode') in MODES and _text(active.get('stem')):
         hints = active.get('hints')
         if isinstance(hints, list) and (not hints or active['mode'] == 'practice'):
+            if active['mode'] == 'test' and active.get('parts', 1) not in (1, 3, 5):
+                raise ValueError('独立检验分项数无效')
             m['active'] = dict(mode=active['mode'], stem=_text(active['stem']), hints=[_text(h) for h in hints[:5]])
+            if active['mode'] == 'test' and active.get('parts') in (3, 5):
+                m['active']['parts'] = active['parts']
     return m
 
 
@@ -84,10 +88,22 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
         raise ValueError('请填写答案或附上作答图片')
     if len(answer) > 8000:
         raise ValueError('文字答案不能超过 8000 字')
-    result = _ask(profile, '先独立求解再核对作答，允许等价解法。返回 '
+    parts = active.get('parts', 1)
+    task = ('先独立求解再核对作答，允许等价解法。返回 '
                   '{"passed":true或false,"feedback":"具体评价与下一步建议","cause":"错因","detail":"首处偏差及依据"}。'
-                  '未通过时依据作答诊断，证据不足选待确认，错因限：' + '、'.join(CAUSES) + '。无法判定或题目有误时 passed 返回 null。',
+                  '未通过时依据作答诊断，证据不足选待确认，错因限：' + '、'.join(CAUSES) + '。无法判定或题目有误时 passed 返回 null。')
+    if parts > 1:
+        fields = '、'.join(f'part{i}' for i in range(1, parts + 1))
+        task = (f'独立求解并逐项判定，不连带扣分。返回字段 {fields}，按题号分别填“通过”或一个错因：'
+                + '、'.join(CAUSES) + '。无法判定填 null。另返回 feedback 字符串逐项讲评，detail 字符串说明最后一个未通过项的偏差，全部通过填空字符串。')
+    result = _ask(profile, task,
                   dict(context, stem=active['stem'], answer=answer), image_data_url)
+    outcomes = [result.get(f'part{i}') for i in range(1, parts + 1)] if parts > 1 else []
+    if outcomes:
+        if any(v != '通过' and v not in CAUSES for v in outcomes):
+            raise ValueError('分项判定不完整，已保留本题，请重试')
+        result['cause'] = next((v for v in reversed(outcomes) if v != '通过'), '')
+        result['passed'] = not result['cause']
     passed = result.get('passed')
     if type(passed) is not bool:
         raise ValueError('无法可靠判分，已保留本题，可重试或放弃换题')
@@ -105,9 +121,15 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
         if not m['due'] and m['level'] < 6:
             m['due'] = (today + timedelta(days=3)).isoformat()
     row = dict(day=today.isoformat(), mode=mode, passed=passed, hint=len(active['hints']), cause='' if passed else m['cause'])
-    if len(m['history']) >= 10:
-        m['archive'] = accumulate(m.get('archive'), m['history'][:-9])
-    m['history'] = m['history'][-9:] + [row]
+    rows = [row]
+    if outcomes:
+        rows = [dict(row, passed=v == '通过', cause='' if v == '通过' else v) for v in outcomes]
+        summary = '、'.join(f'{i}. {v}' for i, v in enumerate(outcomes, 1))
+        m['feedback'] = f'分项结果 {outcomes.count("通过")}/{parts}　{summary}\n\n' + m['feedback']
+    history = m['history'] + rows
+    if len(history) > 10:
+        m['archive'] = accumulate(m.get('archive'), history[:-10])
+    m['history'] = history[-10:]
     del m['active']
 
 
@@ -116,13 +138,18 @@ def advance(lesson, subject, action, value, profile, *, today=None, image_data_u
     m = copy.deepcopy(lesson.get('mastery') or dict(level=0, due='', history=[]))
     active = m.get('active')
     context = dict(subject=subject, title=lesson['title'], goal=lesson['goal'], summary=lesson['summary'])
-    mode = active['mode'] if active else value
+    parts = {'test3': 3, 'test5': 5}.get(value, 1) if action == 'start' else 1
+    mode = active['mode'] if active else ('test' if parts > 1 else value)
     if mode == 'review' and action in ('start', 'submit'):
         if m['level'] < 4 or not m['due'] or m['due'] > today.isoformat():
             raise ValueError('尚未到复验日期')
     if action == 'start' and not active and mode in MODES:
         task = '出一道材料完整、自洽且可用文字作答的短题，检验本节核心能力，要求说明理由。只返回 {"stem":"题干"}，不附答案或提示。不要复用旧题。'
-        task += lesson_profile(lesson, today.isoformat())['difficulty']
+        if parts > 1:
+            task = (f'出一道有完整材料的综合题，含恰好 {parts} 个编号、可独立评分的部分，可各含多问。'
+                    '由你选择考点，以本节为主，可跨课时综合，不让前问错误影响后问。只返回 {"stem":"完整题干"}，不附答案或提示。不要复用旧题。')
+        else:
+            task += lesson_profile(lesson, today.isoformat())['difficulty']
         context['last'] = m.get('last', '')
         if mode == 'variant':
             if not m.get('source'):
@@ -135,6 +162,8 @@ def advance(lesson, subject, action, value, profile, *, today=None, image_data_u
         if stem in (m.get('last'), m.get('source')):
             raise ValueError('题目重复，请重新出题')
         m['active'] = dict(mode=mode, stem=stem, hints=[])
+        if parts > 1:
+            m['active']['parts'] = parts
     elif action == 'hint' and active and mode == 'practice' and len(active['hints']) < 5:
         idx = len(active['hints'])
         task = '只返回 {"hint":"本级提示"}。' + HINTS[idx] + ('，不得给出最终答案。' if idx < 4 else '。')
