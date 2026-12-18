@@ -340,6 +340,9 @@ function renderImmersiveOverlay() {
     const batchVal = Number(m.batchCount || 1);
     headerRight =
       _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
+      (m.currentExercise && m.currentExercise.stem
+        ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>跳过本题</button>'
+        : '') +
       (m.teacherConfirmed && qCnt > 0
         ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
         : '') +
@@ -804,6 +807,24 @@ function renderImmersiveOverlay() {
 
   if (isPractice && !m.detached) {
     _bindBasicModeToggles(root);
+    const btnSkipQ = document.getElementById('btnImSkipQuestion');
+    if (btnSkipQ) {
+      btnSkipQ.onclick = () => {
+        if (m.genBusy || m.busy || m.advancing) return;
+        m.teacherConfirmed = true;
+        if (m.currentExercise) m.currentExercise.teacher_confirmed = true;
+        m.error = '';
+        m.messages.push({
+          role: 'ai',
+          text: m.queue && m.queue.length
+            ? '好，先跳过这题。建议把难度调低一些，再继续练习。'
+            : '好，先跳过这题。当前没有待练题，建议把难度调低一些，再生成下一题。',
+        });
+        renderImmersiveOverlay();
+        const nextBtn = document.getElementById('btnImNextQuestion');
+        if (nextBtn) nextBtn.click();
+      };
+    }
     const btnNextQ = document.getElementById('btnImNextQuestion');
     if (btnNextQ) {
       btnNextQ.onclick = async () => {
