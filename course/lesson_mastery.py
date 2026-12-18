@@ -4,10 +4,11 @@ from __future__ import annotations
 import copy
 import json
 import time
+import uuid
 from datetime import date, timedelta
 
 from .course_ai import call_model_text
-from .lesson_profile import accumulate, archive, lesson_profile
+from .lesson_profile import accumulate, archive, lesson_profile, sessions
 
 CAUSES = ('知识缺失', '概念误解', '条件遗漏', '建模困难', '思路缺失', '推理断裂', '运算失误', '表达不规范', '待确认')
 MODES = ('practice', 'test', 'variant', 'review')
@@ -39,11 +40,21 @@ def normalize_mastery(data):
         m['archive'] = archive(data['archive'])
     m.update(rev=revision(data), level=level, due=due, history=[],
              cause=data.get('cause') if data.get('cause') in CAUSES else '')
-    for row in history[-10:] if isinstance(history, list) else []:
+    for row in history[-50:] if isinstance(history, list) else []:
         if (isinstance(row, dict) and row.get('mode') in MODES and type(row.get('passed')) is bool
                 and type(row.get('hint')) is int and 0 <= row['hint'] <= 5):
             m['history'].append(dict(day=_text(row.get('day'), 10), mode=row['mode'], hint=row['hint'],
                                      passed=row['passed'], cause=_text(row.get('cause'), 12)))
+            item = m['history'][-1]
+            if _text(row.get('session'), 64) and type(row.get('part')) is int and 1 <= row['part'] <= 5:
+                item.update(session=_text(row['session'], 64), part=row['part'], complete=row.get('complete') is not False)
+                for key in ('point', 'excluded', 'difficulty', 'innovation', 'version', 'review_state'):
+                    if _text(row.get(key)):
+                        item[key] = _text(row[key], 80)
+                for key in ('submitted', 'answer_ms', 'wait_ms'):
+                    if type(row.get(key)) is int and row[key] >= 0:
+                        item[key] = row[key]
+    m['history'] = [r for g in sessions(m['history'])[-10:] for r in g]
     active = data.get('active')
     if isinstance(active, dict) and active.get('mode') in MODES and _text(active.get('stem')):
         hints = active.get('hints')
@@ -53,6 +64,12 @@ def normalize_mastery(data):
             m['active'] = dict(mode=active['mode'], stem=_text(active['stem']), hints=[_text(h) for h in hints[:5]])
             if active['mode'] == 'test' and active.get('parts') in (3, 5):
                 m['active']['parts'] = active['parts']
+            for key in ('session', 'difficulty', 'innovation', 'point1', 'point2', 'point3', 'point4', 'point5'):
+                if _text(active.get(key)):
+                    m['active'][key] = _text(active[key], 80)
+            for key in ('started', 'wait_ms', 'hint_ms'):
+                if type(active.get(key)) is int and active[key] >= 0:
+                    m['active'][key] = active[key]
     return m
 
 
@@ -96,22 +113,28 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
         fields = '、'.join(f'part{i}' for i in range(1, parts + 1))
         task = (f'独立求解并逐项判定，不连带扣分。返回字段 {fields}，按题号分别填“通过”或一个错因：'
                 + '、'.join(CAUSES) + '。无法判定填 null。另返回 feedback 字符串逐项讲评，detail 字符串说明最后一个未通过项的偏差，全部通过填空字符串。')
+    submitted = time.time_ns() // 1_000_000
+    if parts > 1:
+        task += '可确认方法正确仍判通过。受前问牵连无法确认填“前问影响”，依赖关键提示填“关键提示”。'
     result = _ask(profile, task,
-                  dict(context, stem=active['stem'], answer=answer), image_data_url)
+                  dict(context, stem=active['stem'], targets=[active.get(f'point{i}') for i in range(1, parts + 1)], answer=answer), image_data_url)
     outcomes = [result.get(f'part{i}') for i in range(1, parts + 1)] if parts > 1 else []
     if outcomes:
-        if any(v != '通过' and v not in CAUSES for v in outcomes):
+        if any(v not in ('通过', '前问影响', '关键提示') and v not in CAUSES for v in outcomes):
             raise ValueError('分项判定不完整，已保留本题，请重试')
-        result['cause'] = next((v for v in reversed(outcomes) if v != '通过'), '')
-        result['passed'] = not result['cause']
+        result['cause'] = next((v for v in reversed(outcomes) if v in CAUSES), '')
+        result['passed'] = all(v == '通过' for v in outcomes)
     passed = result.get('passed')
     if type(passed) is not bool:
         raise ValueError('无法可靠判分，已保留本题，可重试或放弃换题')
     m.update(last=active['stem'], feedback=_required(result, 'feedback'))
     if not passed:
-        if result.get('cause') not in CAUSES:
-            raise ValueError('错因格式无效，请重新提交')
-        m.update(level=0, due='', source=active['stem'], cause=result['cause'], detail=_required(result, 'detail'))
+        if not outcomes or result.get('cause'):
+            if result.get('cause') not in CAUSES:
+                raise ValueError('错因格式无效，请重新提交')
+            m.update(source=active['stem'], cause=result['cause'], detail=_required(result, 'detail'))
+        if not outcomes:
+            m.update(level=0, due='')
     elif mode == 'practice':
         m['level'] = max(3, m['level'])
     elif mode == 'review':
@@ -120,16 +143,32 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
         m['level'] = max(m['level'], 5 if mode == 'variant' and m['level'] >= 4 else 4)
         if not m['due'] and m['level'] < 6:
             m['due'] = (today + timedelta(days=3)).isoformat()
-    row = dict(day=today.isoformat(), mode=mode, passed=passed, hint=len(active['hints']), cause='' if passed else m['cause'])
-    rows = [row]
-    if outcomes:
-        rows = [dict(row, passed=v == '通过', cause='' if v == '通过' else v) for v in outcomes]
-        summary = '、'.join(f'{i}. {v}' for i, v in enumerate(outcomes, 1))
-        m['feedback'] = f'分项结果 {outcomes.count("通过")}/{parts}　{summary}\n\n' + m['feedback']
-    history = m['history'] + rows
-    if len(history) > 10:
-        m['archive'] = accumulate(m.get('archive'), history[:-10])
-    m['history'] = history[-10:]
+    row = dict(day=today.isoformat(), mode=mode, hint=len(active['hints']))
+    sid = active.get('session') or uuid.uuid4().hex
+    hint_ms = active.get('hint_ms', 0)
+    wait = active.get('wait_ms', 0) + hint_ms + max(0, time.time_ns() // 1_000_000 - submitted)
+    elapsed = max(0, submitted - active.get('started', submitted) - hint_ms)
+    rows = []
+    labels = []
+    for i, mark in enumerate(outcomes or ['通过' if passed else result['cause']], 1):
+        point = active.get(f'point{i}', '')
+        item = dict(row, session=sid, part=i, point=point, complete=passed, submitted=submitted,
+                    version=sid, review_state='未复核', difficulty=active.get('difficulty'),
+                    innovation=active.get('innovation'), passed=mark == '通过', cause=mark if mark in CAUSES else '')
+        if mark in ('前问影响', '关键提示'):
+            item['excluded'] = mark
+        if i == 1:
+            item.update(answer_ms=elapsed, wait_ms=wait)
+        rows.append(item)
+        labels.append(f'{i}. {point} {mark}')
+    timing = f'作答 {elapsed//1000} 秒 · 等待 {wait//1000} 秒'
+    if outcomes or active.get('point1'):
+        summary = f'分项结果 1 场、{parts} 项、{sum(r["passed"] for r in rows)} 项通过'
+        m['feedback'] = summary + '\n' + '、'.join(labels) + '\n' + timing + '\n\n' + m['feedback']
+    groups = sessions(m['history'] + rows)
+    if len(groups) > 10:
+        m['archive'] = accumulate(m.get('archive'), [r for g in groups[:-10] for r in g])
+    m['history'] = [r for g in groups[-10:] for r in g]
     del m['active']
 
 
@@ -158,16 +197,29 @@ def advance(lesson, subject, action, value, profile, *, today=None, image_data_u
             context.update(source=m['source'], cause=m['cause'])
         if mode == 'review':
             task += '这是延迟复验，使用陌生情境验证同一知识点。'
-        stem = _required(_ask(profile, task, context), 'stem')
+        scope = lesson['title'] + lesson['goal'] + lesson['summary']
+        pilot = ('数学' in subject and '导数' in scope) or ('物理' in subject and '圆周运动' in scope)
+        keys = [f'point{i}' for i in range(1, parts + 1)] + ['difficulty', 'innovation'] if pilot else []
+        if pilot:
+            task += '修正返回格式：除 stem 外必须返回字符串字段 ' + ','.join(keys) + '。先按题号确定知识点，使用学科/知识点短名，沿用已有名称。难度与创新度填估计值。'
+            context['known'] = list(lesson_profile(lesson, today.isoformat())['points'])[-50:]
+        requested = time.time_ns() // 1_000_000
+        question = _ask(profile, task, context)
+        stem = _required(question, 'stem')
+        started = time.time_ns() // 1_000_000
         if stem in (m.get('last'), m.get('source')):
             raise ValueError('题目重复，请重新出题')
-        m['active'] = dict(mode=mode, stem=stem, hints=[])
+        m['active'] = dict(mode=mode, stem=stem, hints=[], session=uuid.uuid4().hex,
+                           started=started, wait_ms=max(0, started-requested),
+                           **{k: _required(question, k)[:80] for k in keys})
         if parts > 1:
             m['active']['parts'] = parts
     elif action == 'hint' and active and mode == 'practice' and len(active['hints']) < 5:
         idx = len(active['hints'])
         task = '只返回 {"hint":"本级提示"}。' + HINTS[idx] + ('，不得给出最终答案。' if idx < 4 else '。')
+        requested = time.time_ns() // 1_000_000
         result = _ask(profile, task, dict(context, stem=active['stem'], previous=active['hints'], draft=value[:8000]))
+        active['hint_ms'] = active.get('hint_ms', 0) + max(0, time.time_ns() // 1_000_000 - requested)
         active['hints'].append(_required(result, 'hint'))
     elif action == 'submit' and active:
         _grade(m, active, value.strip(), context, profile, today, image_data_url)
@@ -177,7 +229,7 @@ def advance(lesson, subject, action, value, profile, *, today=None, image_data_u
         previous = m.get('cause')
         m.update(cause=value, detail='')
         for row in reversed(m['history']):
-            if not row['passed']:
+            if not row['passed'] and not row.get('excluded'):
                 row['cause'] = value
                 break
         else:

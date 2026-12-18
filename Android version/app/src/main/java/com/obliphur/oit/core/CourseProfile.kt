@@ -14,7 +14,7 @@ internal object CourseProfile {
         val lesson: GaokaoLesson, val total: Int, val independent: Int, val passed: Int,
         val assisted: Int, val reviews: Int, val lastDay: String, val lastIndependent: String,
         val recurring: String, val trend: String, val action: Action, val reason: String,
-        val teaching: String, val exercise: String,
+        val teaching: String, val exercise: String, val evidence: JSONObject,
     )
 
     data class Chapter(val points: List<Point>, val next: Point?) {
@@ -30,6 +30,16 @@ internal object CourseProfile {
     private fun JSONObject.increment(key: String) = put(key, count(key) + 1)
     private fun valid(row: JSONObject) = row.optString("mode") in CourseMastery.modes && row.opt("passed") is Boolean
 
+    fun sessions(history: org.json.JSONArray?): List<List<JSONObject>> {
+        val groups = linkedMapOf<Any, MutableMap<Int, JSONObject>>()
+        for (i in 0 until (history?.length() ?: 0)) {
+            val row = history?.optJSONObject(i)?.takeIf(::valid) ?: continue
+            val key: Any = row.optString("session").takeIf { it.isNotBlank() } ?: i
+            groups.getOrPut(key) { linkedMapOf() }[row.optInt("part", 1)] = row
+        }
+        return groups.values.map { it.values.toList() }
+    }
+
     fun accumulate(archive: JSONObject, row: JSONObject) {
         if (!valid(row)) return
         val mode = row.optString("mode")
@@ -44,11 +54,27 @@ internal object CourseProfile {
         val causes = archive.optJSONObject("causes") ?: JSONObject().also { archive.put("causes", it) }
         archive.increment("total")
         if (day != null) archive.put("last_day", day)
+        if (row.optInt("part") == 1 && row.has("session")) {
+            archive.increment("sessions")
+            for (key in listOf("answer_ms", "wait_ms")) archive.put(key, archive.optLong(key) + row.optLong(key))
+        }
+        if (row.has("excluded")) {
+            if (row.optString("excluded") == "关键提示") archive.increment("assisted")
+            return
+        }
         if (independent) {
+            val key = row.optString("point")
+            if (key.isNotBlank()) {
+                val points = archive.optJSONObject("points") ?: JSONObject().also { archive.put("points", it) }
+                val counts = points.optJSONArray(key) ?: org.json.JSONArray().put(0).put(0)
+                counts.put(0, counts.optInt(0) + 1)
+                if (passed) counts.put(1, counts.optInt(1) + 1)
+                points.put(key, counts)
+            }
             archive.increment("independent")
             if (passed) {
                 archive.increment("passed")
-                if (day != null) archive.put("last_independent", day)
+                if (day != null && row.optBoolean("complete", true)) archive.put("last_independent", day)
                 if (mode == "review") archive.increment("reviews")
             }
         } else if (row.optInt("hint") > 0) archive.increment("assisted")
@@ -60,8 +86,18 @@ internal object CourseProfile {
         val m = lesson.mastery
         val archive = m.optJSONObject("archive")?.let { JSONObject(it.toString()) } ?: JSONObject()
         val history = m.optJSONArray("history")
-        val recent = (0 until (history?.length() ?: 0)).mapNotNull { history?.optJSONObject(it) }.filter(::valid)
-        recent.forEach { accumulate(archive, it) }
+        val groups = sessions(history)
+        groups.flatten().forEach { accumulate(archive, it) }
+        val recent = groups.mapNotNull { group ->
+            val eligible = group.filterNot { it.has("excluded") }
+            eligible.lastOrNull { !it.optBoolean("passed") } ?: eligible.lastOrNull()
+        }
+        val weak = groups.lastOrNull().orEmpty().filter { !it.optBoolean("passed") && it.has("part") && !it.has("excluded") }
+            .map { it.optString("point").ifBlank { "第" + it.optInt("part") + "项" } }.distinct()
+        val pending = groups.lastOrNull().orEmpty().filter { it.has("excluded") }
+            .map { it.optString("point").ifBlank { "第" + it.optInt("part") + "项" } }.distinct()
+        val target = (if (weak.isEmpty()) "" else "待补强：" + weak.joinToString("、") + "。") +
+            (if (pending.isEmpty()) "" else "待短题确认：" + pending.joinToString("、") + "。")
         val total = archive.count("total")
         val independent = archive.count("independent").coerceAtMost(total)
         val passed = archive.count("passed").coerceAtMost(independent)
@@ -77,6 +113,7 @@ internal object CourseProfile {
         val stale = date(last)?.isBefore(today.minusDays(14)) == true
         val (action, reason) = when {
             m.has("active") -> Action.RESUME to "有未提交的检验"
+            pending.isNotEmpty() && weak.isEmpty() -> Action.TEST to "独立验证"
             CourseMastery.due(m, today) -> Action.REVIEW to "复验已到期 · " + m.optString("due")
             errors >= 2 && !prepPassed -> Action.PREP to "连续" + errors + "次未通过，先查缺再练习"
             errors > 0 && CourseMastery.allowed(m, "variant") -> Action.VARIANT to
@@ -95,12 +132,12 @@ internal object CourseProfile {
             errors > 0 -> "围绕上次错因，用正反例对照，引导学生解释依据。" to "保留关键考点，降低计算负担，换一个情境。"
             lastHint > 0 || m.optInt("level") == 3 -> "先请学生回忆第一步，逐步撤去上次的帮助。" to "用常规难度检验同一方法，避免额外干扰。"
             stale || action == Action.REVIEW -> "先让学生闭卷复述，再补讲遗漏。" to "保持原考点，换材料检查延迟迁移。"
-            passed >= 2 && m.optInt("level") >= 4 -> "略过重复演算，追问方法的适用边界。" to "适度增加迁移要求，改换设问而非增加算量。"
+            recent.filter { it.optString("mode") != "practice" }.takeLast(2).count { it.optBoolean("passed") } == 2 && m.optInt("level") >= 4 -> "略过重复演算，追问方法的适用边界。" to "适度增加迁移要求，改换设问而非增加算量。"
             else -> "让学生先解释解法依据，再补充边界条件。" to "采用同难度的新设问。"
         }
         val focus = cause?.let { "复核" + it + "。" } ?: ""
         return Point(lesson, total, independent, passed, assisted, archive.count("reviews"), archive.optString("last_day"),
-            last, recurring, trend, action, reason, teaching + focus, exercise + focus)
+            last, recurring, trend, action, target + reason, teaching + focus + target, exercise + focus + target, archive)
     }
 
     fun chapter(track: GaokaoTrack, today: LocalDate = LocalDate.now()): Chapter {

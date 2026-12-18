@@ -47,21 +47,29 @@ internal object CourseMastery {
         return value
     }
 
-    fun start(m: JSONObject, mode: String, raw: String, day: LocalDate = LocalDate.now(), parts: Int = 1): JSONObject {
+    fun start(m: JSONObject, mode: String, raw: String, day: LocalDate = LocalDate.now(), parts: Int = 1,
+              pilot: Boolean = false, requested: Long = System.currentTimeMillis()): JSONObject {
         require(parts == 1 || (mode == "test" && parts in listOf(3, 5)))
         require(!m.has("active") && allowed(m, mode, day)) { "当前不能开始这项检验" }
-        val stem = parse(raw, "stem").content("stem", 4000)
+        val extra = if (pilot) (1..parts).map { "point$it" } + listOf("difficulty", "innovation") else emptyList()
+        val question = parse(raw, "stem", *extra.toTypedArray())
+        val stem = question.content("stem", 4000)
+        val started = System.currentTimeMillis()
         require(stem != m.optString("last") && stem != m.optString("source")) { "题目重复，请重新出题" }
         return JSONObject(m.toString()).put("active", JSONObject().put("mode", mode).put("stem", stem).put("hints", JSONArray()).apply {
+            put("session", java.util.UUID.randomUUID().toString())
+            put("started", started).put("wait_ms", (started - requested).coerceAtLeast(0L))
+            extra.forEach { put(it, question.content(it, 4000).take(80)) }
             if (parts > 1) put("parts", parts)
         })
     }
 
-    fun hint(m: JSONObject, raw: String): JSONObject {
+    fun hint(m: JSONObject, raw: String, requested: Long = System.currentTimeMillis()): JSONObject {
         val next = JSONObject(m.toString())
         val active = next.getJSONObject("active")
         val shown = active.getJSONArray("hints")
         require(active.getString("mode") == "practice" && shown.length() < hints.size) { "该题不提供更多提示" }
+        active.put("hint_ms", active.optLong("hint_ms") + (System.currentTimeMillis() - requested).coerceAtLeast(0L))
         shown.put(parse(raw, "hint").content("hint"))
         return next
     }
@@ -73,7 +81,7 @@ internal object CourseMastery {
         val history = next.optJSONArray("history") ?: JSONArray()
         for (i in history.length() - 1 downTo 0) {
             val row = history.optJSONObject(i) ?: continue
-            if (row.opt("passed") == false) {
+            if (row.opt("passed") == false && !row.has("excluded")) {
                 row.put("cause", cause)
                 return next
             }
@@ -88,7 +96,8 @@ internal object CourseMastery {
         return next
     }
 
-    fun grade(m: JSONObject, raw: String, day: LocalDate = LocalDate.now()): JSONObject {
+    fun grade(m: JSONObject, raw: String, day: LocalDate = LocalDate.now(),
+              submitted: Long = System.currentTimeMillis()): JSONObject {
         val active = m.getJSONObject("active")
         val mode = active.getString("mode")
         val count = active.getJSONArray("hints").length()
@@ -99,16 +108,16 @@ internal object CourseMastery {
         val result = if (parts == 1) parse(raw, "passed", "cause", "detail", "feedback")
             else parse(raw, *(keys + listOf("detail", "feedback")).toTypedArray())
         val outcomes = if (parts == 1) emptyList() else keys.map { key ->
-            result.content(key).also { require(it == "通过" || it in causes) { "分项判定无效，请重试" } }
+            result.content(key).also { require(it in listOf("通过", "前问影响", "关键提示") || it in causes) { "分项判定无效，请重试" } }
         }
         if (outcomes.isNotEmpty()) {
-            val failure = outcomes.lastOrNull { it != "通过" }
-            result.put("passed", failure == null).put("cause", failure.orEmpty())
+            val failure = outcomes.lastOrNull { it in causes }
+            result.put("passed", outcomes.all { it == "通过" }).put("cause", failure.orEmpty())
         }
         val passed = result.opt("passed") as? Boolean ?: error("缺少明确的判定，请重试")
         val cause = result.opt("cause") as? String ?: error("错因格式有误，请重试")
         val detail = result.opt("detail") as? String ?: error("诊断格式有误，请重试")
-        require(if (passed) cause.isEmpty() && detail.isEmpty() else cause in causes && detail.isNotBlank() && detail.length <= 2000) {
+        require(if (passed) cause.isEmpty() && detail.isEmpty() else (cause in causes && detail.isNotBlank() || outcomes.isNotEmpty() && cause.isEmpty()) && detail.length <= 2000) {
             "判定与诊断不一致，请重试"
         }
         val stem = active.content("stem", 4000)
@@ -116,6 +125,7 @@ internal object CourseMastery {
         next.remove("active")
         val old = m.optInt("level").takeIf { it in levels } ?: 0
         val level = when {
+            !passed && parts > 1 -> old
             !passed -> 0
             mode == "practice" -> maxOf(3, old)
             mode == "review" -> 6
@@ -125,21 +135,35 @@ internal object CourseMastery {
         next.put("level", level).put("due", if (level in 4..5) {
             m.optString("due").takeIf { old >= 4 && it.isNotBlank() } ?: day.plusDays(3).toString()
         } else "")
-        if (!passed) next.put("cause", cause).put("detail", detail).put("source", stem)
+        if (!passed && cause.isNotEmpty()) next.put("cause", cause).put("detail", detail).put("source", stem)
         val history = next.optJSONArray("history") ?: JSONArray()
-        if (outcomes.isNotEmpty()) {
-            val summary = outcomes.mapIndexed { i, v -> "${i + 1}. $v" }.joinToString("、")
-            next.put("feedback", "分项结果 ${outcomes.count { it == "通过" }}/$parts　$summary\n\n" + next.getString("feedback"))
+        val sid = active.optString("session").ifBlank { java.util.UUID.randomUUID().toString() }
+        val wait = active.optLong("wait_ms") + active.optLong("hint_ms") + (System.currentTimeMillis() - submitted).coerceAtLeast(0L)
+        val elapsed = (submitted - active.optLong("started", submitted) - active.optLong("hint_ms")).coerceAtLeast(0L)
+        val marks = outcomes.ifEmpty { listOf(if (passed) "通过" else cause) }
+        val labels = marks.mapIndexed { i, v ->
+            val point = active.optString("point" + (i + 1))
+            val row = JSONObject().put("day", day.toString()).put("mode", mode).put("hint", count)
+                .put("session", sid).put("part", i + 1).put("complete", passed).put("submitted", submitted)
+                .put("version", sid).put("review_state", "未复核")
+                .put("passed", v == "通过").put("cause", if (v in causes) v else "")
+            if (point.isNotBlank()) row.put("point", point)
+            for (key in listOf("difficulty", "innovation")) if (active.has(key)) row.put(key, active.getString(key))
+            if (v == "前问影响" || v == "关键提示") row.put("excluded", v)
+            if (i == 0) row.put("answer_ms", elapsed).put("wait_ms", wait)
+            history.put(row)
+            (i + 1).toString() + ". $point $v"
         }
-        for (v in outcomes.ifEmpty { listOf(if (passed) "通过" else cause) }) {
-            history.put(JSONObject().put("day", day.toString()).put("mode", mode).put("hint", count)
-                .put("passed", v == "通过").put("cause", if (v == "通过") "" else v))
+        if (parts > 1 || active.has("point1")) {
+            val summary = "分项结果 1 场、$parts 项、" + marks.count { it == "通过" } + " 项通过"
+            val timing = "作答 " + elapsed / 1000 + " 秒 · 等待 " + wait / 1000 + " 秒"
+            next.put("feedback", summary + "\n" + labels.joinToString("、") + "\n" + timing + "\n\n" + next.getString("feedback"))
         }
-        while (history.length() > 10) {
-            val row = history.remove(0) as? JSONObject ?: continue
+        val groups = CourseProfile.sessions(history)
+        for (group in groups.dropLast(10)) {
             val archive = next.optJSONObject("archive") ?: JSONObject().also { next.put("archive", it) }
-            CourseProfile.accumulate(archive, row)
+            group.forEach { CourseProfile.accumulate(archive, it) }
         }
-        return next.put("history", history)
+        return next.put("history", JSONArray(groups.takeLast(10).flatten()))
     }
 }

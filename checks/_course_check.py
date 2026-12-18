@@ -301,7 +301,52 @@ def _check_course_resume():
         assert 'physics' not in local.resumes()
 
 
+def _check_session_evidence():
+    import json
+    from unittest.mock import patch
+    from course.lesson_mastery import advance, normalize_mastery
+    from course.lesson_profile import lesson_profile
+
+    for subject, title in [('数学', '导数'), ('物理', '圆周运动')]:
+        old = dict(mode='test', hint=0, passed=True, day='2026-12-01', cause='')
+        lesson = dict(title=title, goal='', summary='', status='done',
+                      mastery=dict(rev=1, level=5, due='2027-01-01', history=[old]))
+        question = dict(stem='综合', difficulty='50', innovation='30')
+        marks = dict(feedback='点评', detail='遗漏边界')
+        for i in range(1, 6):
+            question[f'point{i}'] = f'{subject}/{title}{i}'
+            marks[f'part{i}'] = '条件遗漏' if i == 4 else '通过'
+        with patch('course.lesson_mastery._ask', side_effect=[question, marks]):
+            lesson['mastery'] = advance(lesson, subject, 'start', 'test5', {})
+            active = lesson['mastery']['active']
+            result = advance(lesson, subject, 'submit', '解答', {})
+        assert result['level'] == 5 and result['due'] == '2027-01-01'
+        assert '1 场、5 项、4 项通过' in result['feedback']
+        result['history'] += result['history'][1:]
+        lesson['mastery'] = normalize_mastery(json.loads(json.dumps(result)))
+        stats = lesson_profile(lesson, '2026-12-18')
+        assert stats['sessions'] == 1 and stats['recent'] == [True, False]
+        assert stats['passed'] == 5 and stats['independent'] == 6
+        assert len(stats['points']) == 5 and stats['points'][question['point4']] == [1, 0]
+        assert question['point4'] in stats['reason'] and question['point5'] not in stats['reason']
+        assert stats['answer_ms'] >= 0 and stats['wait_ms'] >= 0
+        lesson['mastery']['active'] = active
+        marks.update(part2='前问影响', part3='关键提示')
+        with patch('course.lesson_mastery._ask', return_value=marks):
+            lesson['mastery'] = advance(lesson, subject, 'submit', '解答', {})
+        stats = lesson_profile(lesson, '2026-12-18')
+        assert stats['sessions'] == 1 and stats['independent'] == 4 and stats['assisted'] == 1
+        for i in range(10):
+            with patch('course.lesson_mastery._ask', side_effect=[dict(question, stem=str(i)), marks]):
+                lesson['mastery'] = advance(lesson, subject, 'start', 'test5', {})
+                lesson['mastery'] = advance(lesson, subject, 'submit', '解答', {})
+        stats = lesson_profile(lesson, '2026-12-18')
+        assert stats['sessions'] == 11 and stats['points'][question['point4']] == [11, 0]
+        assert len(lesson['mastery']['history']) == 50 and len(stats['recent']) == 5
+
+
 def main():
+    _check_session_evidence()
     _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. CourseStore 持久化、解锁、短板与日报闭环

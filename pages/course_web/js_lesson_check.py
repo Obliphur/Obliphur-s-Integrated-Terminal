@@ -60,8 +60,8 @@ function checkContent(m) {
       '<select aria-label="错因">' + checkCauses.map(c => '<option' + (c === mastery.cause ? ' selected' : '') + '>' + c + '</option>').join('') +
       '</select>' + checkButton('correct','修正错因') + '</div>' + (mastery.detail ? '<div>' + esc(mastery.detail) + '</div>' : '');
   }
-  if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 次作答</summary>' + recent.map(r =>
-    '<div>' + esc(r.day) + '　' + checkModes[r.mode] + '　L' + r.hint + '　' + (r.passed ? '通过' : esc(r.cause)) + '</div>').join('') + '</details>';
+  if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 项作答</summary>' + recent.map(r =>
+    '<div>' + esc(r.day) + '　' + checkModes[r.mode] + '　L' + r.hint + '　' + esc(r.point || '') + '　' + (r.passed ? '通过' : esc(r.excluded || r.cause)) + '</div>').join('') + '</details>';
   return html;
 }
 async function runLessonCheck(m, action, value='') {

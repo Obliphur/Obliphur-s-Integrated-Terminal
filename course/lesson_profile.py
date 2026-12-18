@@ -15,9 +15,27 @@ def _day(value):
         return ''
 
 
+def sessions(rows):
+    """旧档每条独立保留。新档按场次、分项去重，重放以最后一次为准。"""
+    groups = {}
+    for i, row in enumerate(rows):
+        groups.setdefault(row.get('session') or i, {})[row.get('part', 1)] = row
+    return [list(group.values()) for group in groups.values()]
+
+
+def verdict(group):
+    eligible = [r for r in group if not r.get('excluded')]
+    return next((r for r in reversed(eligible) if not r['passed']), (eligible or group)[-1])
+
+
 def archive(raw):
     raw = raw if isinstance(raw, dict) else {}
     result = {k: raw[k] if type(raw.get(k)) is int and raw[k] > 0 else 0 for k in COUNTS}
+    result['points'] = {k: [v[0], v[1]] for k, v in raw.get('points', {}).items()
+                        if isinstance(k, str) and isinstance(v, list) and len(v) == 2
+                        and all(type(n) is int and n >= 0 for n in v)} if isinstance(raw.get('points'), dict) else {}
+    for key in ('sessions', 'answer_ms', 'wait_ms'):
+        result[key] = raw[key] if type(raw.get(key)) is int and raw[key] > 0 else 0
     causes = raw.get('causes')
     result['causes'] = {k: v for k, v in causes.items() if isinstance(k, str) and 0 < len(k) <= 12
                         and type(v) is int and v > 0} if isinstance(causes, dict) else {}
@@ -28,15 +46,31 @@ def archive(raw):
 
 def accumulate(raw, rows):
     stats = archive(raw)
-    for row in rows:
+    groups = sessions(rows)
+    for group in groups:
+        first = group[0]
+        if first.get('session'):
+            stats['sessions'] += 1
+            for key in ('answer_ms', 'wait_ms'):
+                stats[key] += first.get(key, 0)
+        for row in group:
+            if row.get('point') and row['mode'] != 'practice' and not row.get('excluded'):
+                counts = stats['points'].setdefault(row['point'], [0, 0])
+                counts[0] += 1
+                counts[1] += int(row['passed'])
+    for row in (r for g in groups for r in g):
         day = _day(row['day'])
         stats['total'] += 1
         stats['last_day'] = day or stats['last_day']
+        if row.get('excluded'):
+            stats['assisted'] += int(row['excluded'] == '关键提示')
+            continue
         if row['mode'] != 'practice':
             stats['independent'] += 1
             if row['passed']:
                 stats['passed'] += 1
-                stats['last_independent'] = day or stats['last_independent']
+                if row.get('complete', True):
+                    stats['last_independent'] = day or stats['last_independent']
                 stats['reviews'] += int(row['mode'] == 'review')
         elif row['hint'] > 0:
             stats['assisted'] += 1
@@ -50,6 +84,12 @@ def lesson_profile(lesson, today):
     m = lesson['mastery']
     rows = m.get('history', [])
     stats = accumulate(m.get('archive'), rows)
+    groups = sessions(rows)
+    weak = [r.get('point') or f"第{r['part']}项" for r in groups[-1]
+            if not r['passed'] and 'part' in r and not r.get('excluded')] if groups else []
+    pending = [r.get('point') or f"第{r['part']}项" for r in groups[-1]
+               if r.get('excluded')] if groups else []
+    rows = [verdict(g) for g in groups if any(not r.get('excluded') for r in g)]
     independent = [r for r in rows if r['mode'] != 'practice']
     stats['recent'] = [r['passed'] for r in independent[-5:]]
     recent = rows[-1] if rows else None
@@ -98,6 +138,15 @@ def lesson_profile(lesson, today):
     if cause and cause != '待确认':
         guide += f'上次错因记录：{cause}。先核对，勿当成定论。'
         difficulty += f'针对可能的{cause}，不在题干披露诊断。'
+    if weak or pending:
+        focus = '待补强：' + '、'.join(dict.fromkeys(weak)) if weak else ''
+        if pending:
+            focus += ' 待短题确认：' + '、'.join(dict.fromkeys(pending))
+            if not weak and not m.get('active'):
+                plan = (3, 'test', '独立验证')
+        plan = (*plan[:2], focus + '。' + plan[2])
+        guide += focus + '。'
+        difficulty += focus + '。仅针对上述目标出短题。'
     stats.update(priority=plan[0], action=plan[1], reason=plan[2], guide=guide, difficulty=difficulty)
     return stats
 

@@ -137,7 +137,9 @@ function renderLessonProfile(track) {
     const recent = item.recent.map(ok => ok ? '✓' : '×').join('　');
     const level = ({3:'辅助运用',4:'独立运用',5:'灵活运用',6:'稳定掌握'})[lesson.mastery?.level] || '未验证';
     html += '<div class="card"><strong>' + esc(lesson.title) + ' · ' + level + '</strong><div>' + profileStats(item) + '</div>' +
-      (recent ? '<div>近期独立作答（旧 → 新）　' + recent + '</div>' : '') +
+      (item.sessions ? '<div>已计时 ' + item.sessions + ' 场 · 作答 ' + Math.floor(item.answer_ms/1000) + ' 秒 · 等待 ' + Math.floor(item.wait_ms/1000) + ' 秒</div>' : '') +
+      Object.entries(item.points || {}).map(([name, counts]) => '<div>' + esc(name) + '　' + counts[1] + '/' + counts[0] + '</div>').join('') +
+      (recent ? '<div>最近独立检验场次（旧 → 新）　' + recent + '</div>' : '') +
       (item.last_independent ? '<div>上次独立通过　' + esc(item.last_independent) + '</div>' : '') +
       profileCauses(item) + (item.guide ? '<div>授课调整　' + esc(item.guide) + '</div>' : '') + '</div>';
   }

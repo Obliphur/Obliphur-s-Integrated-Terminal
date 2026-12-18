@@ -26,6 +26,29 @@ class CourseTest {
         }
     }
 
+    @Test fun sessionEvidence() {
+        val question = JSONObject().put("stem", "导数").put("difficulty", "50").put("innovation", "30")
+        val marks = JSONObject().put("feedback", "讲评").put("detail", "遗漏边界")
+        for (i in 1..5) {
+            question.put("point$i", "数学/导数$i")
+            marks.put("part$i", if (i == 4) "条件遗漏" else "通过")
+        }
+        val m = JSONObject().put("level", 5).put("due", "2027-01-01")
+        val attempt = CourseMastery.start(m, "test", question.toString(), parts = 5, pilot = true)
+        val result = CourseMastery.grade(attempt, marks.toString())
+        assertEquals(5, result.getInt("level"))
+        assertEquals("2027-01-01", result.getString("due"))
+        assertTrue(result.getString("feedback").contains("1 场、5 项、4 项通过"))
+        val replay = result.put("active", attempt.getJSONObject("active"))
+        val history = CourseMastery.grade(replay, marks.toString()).getJSONArray("history")
+        assertEquals(5, history.length())
+        val stats = JSONObject()
+        CourseProfile.sessions(history).flatten().forEach { CourseProfile.accumulate(stats, it) }
+        assertEquals(1, stats.getInt("sessions"))
+        assertEquals(4, stats.getInt("passed"))
+        assertEquals(0, stats.getJSONObject("points").getJSONArray("数学/导数4").getInt(1))
+    }
+
     private fun tmpDir(): File = Files.createTempDirectory("oit_course_test").toFile()
 
     @Test
