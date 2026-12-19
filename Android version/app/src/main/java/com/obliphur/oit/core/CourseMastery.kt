@@ -93,28 +93,87 @@ internal object CourseMastery {
                 "uphold" -> row.put("review_state", "已复核").put("passed", row.optBoolean("original_passed"))
                     .put("cause", row.optString("original_cause"))
                 "pass" -> row.put("review_state", "已改判").put("passed", true).put("cause", "")
-                "fail" -> row.put("review_state", "已改判").put("passed", false)
-                    .put("cause", cause.takeIf { it in causes } ?: "待确认")
+                "fail" -> {
+                    row.put("review_state", "已改判").put("passed", false)
+                        .put("cause", cause.takeIf { it in causes } ?: "待确认")
+                    if (row.optString("cause") == "待确认") row.put("detail", "复核后确认未通过，错因待补充。")
+                }
                 "void" -> row.put("review_state", "已作废").put("excluded", "题目作废").put("cause", "")
             }
             listOf("original_passed", "original_cause", "original_detail").forEach(row::remove)
         }
-        val baseline = next.optInt("baseline_level", next.optInt("level"))
-        var level = baseline
-        var due = next.optString("baseline_due", next.optString("due"))
-        val history = next.optJSONArray("history") ?: JSONArray()
-        for (i in 0 until history.length()) {
-            val item = history.optJSONObject(i) ?: continue
-            if (item.optString("review_state") in setOf("争议中", "已作废") || item.has("excluded")) continue
+        return recompute(next, row)
+    }
+
+    // 整场决定等级，分项独立计数。按原提交时间重放，避免复核旧题覆盖后续结果。
+    private fun recompute(next: JSONObject, reviewed: JSONObject? = null): JSONObject {
+        val groups = CourseProfile.sessions(next.optJSONArray("history"))
+        val archived = CourseProfile.sessions(next.optJSONObject("archive")?.optJSONArray("records"))
+        if (!next.has("baseline_level")) {
+            next.put("baseline_level", next.optInt("level").takeIf { it in levels } ?: 0)
+                .put("baseline_due", next.optString("due"))
+            groups.mapNotNull { it.first().optLong("submitted").takeIf { t -> t > 0 } }
+                .minOrNull()?.let { next.put("baseline_at", it) }
+        }
+        var level = next.optInt("baseline_level")
+        var due = next.optString("baseline_due")
+        val cutoff = next.optLong("baseline_at")
+        var latestError: JSONObject? = null
+        for (group in (archived + groups).sortedBy { it.first().optLong("submitted") }) {
+            val first = group.first()
+            if (first.has("submitted") && first.optLong("submitted") < cutoff) continue
+            val valid = group.filterNot { it.optString("review_state") == "已作废" }
+            if (valid.isEmpty()) continue
+            for (row in valid) {
+                if (!row.optBoolean("passed") && row.optString("stem").isNotBlank() &&
+                    row.optString("review_state") != "争议中" && !row.has("excluded")) latestError = row
+            }
+            val pending = valid.any { it.optString("review_state") == "争议中" || it.has("excluded") }
+            val passed = !pending && valid.all { it.optBoolean("passed") }
+            if (first.has("session")) group.forEach { it.put("complete", passed) }
+            if (pending) continue
+            val mode = first.optString("mode")
             when {
-                item.optString("mode") == "practice" && item.optBoolean("passed") -> level = maxOf(3, level)
-                item.optString("mode") == "test" && !item.optBoolean("passed") -> { level = 0; due = "" }
-                item.optString("mode") == "review" && item.optBoolean("passed") -> { level = 6; due = "" }
-                item.optString("mode") == "variant" && item.optBoolean("passed") && level >= 4 -> level = maxOf(5, level)
-                item.optString("mode") == "test" && item.optBoolean("passed") -> level = maxOf(4, level)
+                !passed -> if (group.size == 1) {
+                    level = 0
+                    due = ""
+                }
+                mode == "practice" -> level = maxOf(3, level)
+                mode == "review" -> {
+                    level = 6
+                    due = ""
+                }
+                else -> {
+                    level = maxOf(level, if (mode == "variant" && level >= 4) 5 else 4)
+                    if (due.isBlank() && level < 6) {
+                        due = runCatching { LocalDate.parse(first.getString("day")).plusDays(3).toString() }.getOrDefault("")
+                    }
+                }
+            }
+        }
+        if (reviewed != null) {
+            if (latestError != null) {
+                next.put("source", latestError.optString("stem")).put("cause", latestError.optString("cause"))
+                    .put("detail", latestError.optString("detail"))
+            } else if (next.optString("source") == reviewed.optString("stem")) {
+                next.put("source", "").put("cause", "").put("detail", "")
+            }
+        }
+        val (pending, finished) = groups.dropLast(10).partition { group ->
+            group.any { it.optString("review_state") == "争议中" }
+        }
+        if (finished.isNotEmpty()) {
+            val archive = next.optJSONObject("archive") ?: JSONObject().also { next.put("archive", it) }
+            // 旧档只有汇总值。保留这份基线，供桌面端重建归档时使用。
+            if (!archive.has("legacy")) archive.put("legacy", JSONObject(archive.toString()).apply { remove("records") })
+            val records = archive.optJSONArray("records") ?: JSONArray().also { archive.put("records", it) }
+            for (group in finished) for (row in group) {
+                CourseProfile.accumulate(archive, row)
+                records.put(row)
             }
         }
         return next.put("level", level).put("due", due)
+            .put("history", JSONArray((pending + groups.takeLast(10)).flatten()))
     }
 
     fun correct(m: JSONObject, cause: String): JSONObject {
@@ -124,7 +183,7 @@ internal object CourseMastery {
         val history = next.optJSONArray("history") ?: JSONArray()
         for (i in history.length() - 1 downTo 0) {
             val row = history.optJSONObject(i) ?: continue
-            if (row.opt("passed") == false && !row.has("excluded")) {
+            if (row.opt("passed") == false && !row.has("excluded") && row.optString("review_state") != "争议中") {
                 row.put("cause", cause)
                 return next
             }
@@ -140,7 +199,7 @@ internal object CourseMastery {
     }
 
     fun grade(m: JSONObject, raw: String, day: LocalDate = LocalDate.now(),
-              submitted: Long = System.currentTimeMillis()): JSONObject {
+              submitted: Long = System.currentTimeMillis(), answer: String = ""): JSONObject {
         val active = m.getJSONObject("active")
         val mode = active.getString("mode")
         val count = active.getJSONArray("hints").length()
@@ -164,26 +223,8 @@ internal object CourseMastery {
             "判定与诊断不一致，请重试"
         }
         val stem = active.content("stem", 4000)
-        val old = m.optInt("level").takeIf { it in levels } ?: 0
         val next = JSONObject(m.toString()).put("last", stem).put("feedback", result.content("feedback"))
         next.remove("active")
-        if (!next.has("baseline_level")) {
-            next.put("baseline_level", old).put("baseline_due", m.optString("due"))
-                .put("baseline_at", (m.optJSONArray("history")?.let { history ->
-                    (0 until history.length()).mapNotNull { history.optJSONObject(it)?.optLong("submitted")?.takeIf { stamp -> stamp > 0 } }.minOrNull()
-                } ?: submitted))
-        }
-        val level = when {
-            !passed && parts > 1 -> old
-            !passed -> 0
-            mode == "practice" -> maxOf(3, old)
-            mode == "review" -> 6
-            mode == "variant" && old >= 4 -> maxOf(5, old)
-            else -> maxOf(4, old)
-        }
-        next.put("level", level).put("due", if (level in 4..5) {
-            m.optString("due").takeIf { old >= 4 && it.isNotBlank() } ?: day.plusDays(3).toString()
-        } else "")
         if (!passed && cause.isNotEmpty()) next.put("cause", cause).put("detail", detail).put("source", stem)
         val history = next.optJSONArray("history") ?: JSONArray()
         val sid = active.optString("session").ifBlank { java.util.UUID.randomUUID().toString() }
@@ -196,7 +237,7 @@ internal object CourseMastery {
                 .put("session", sid).put("part", i + 1).put("complete", passed).put("submitted", submitted)
                 .put("version", sid).put("review_state", "未复核")
                 .put("passed", v == "通过").put("cause", if (v in causes) v else "")
-                .put("stem", active.getString("stem")).put("answer", raw.take(8000)).put("detail", detail)
+                .put("stem", active.getString("stem")).put("answer", answer.take(8000)).put("detail", detail)
             if (point.isNotBlank()) row.put("point", point)
             for (key in listOf("difficulty", "innovation")) if (active.has(key)) row.put(key, active.getString(key))
             if (v == "前问影响" || v == "关键提示") row.put("excluded", v)
@@ -209,11 +250,6 @@ internal object CourseMastery {
             val timing = "作答 " + elapsed / 1000 + " 秒 · 等待 " + wait / 1000 + " 秒"
             next.put("feedback", summary + "\n" + labels.joinToString("、") + "\n" + timing + "\n\n" + next.getString("feedback"))
         }
-        val groups = CourseProfile.sessions(history)
-        for (group in groups.dropLast(10)) {
-            val archive = next.optJSONObject("archive") ?: JSONObject().also { next.put("archive", it) }
-            group.forEach { CourseProfile.accumulate(archive, it) }
-        }
-        return next.put("history", JSONArray(groups.takeLast(10).flatten()))
+        return recompute(next.put("history", history))
     }
 }

@@ -70,7 +70,7 @@ def accumulate(raw, rows):
             continue
         day = _day(row['day'])
         stats['total'] += 1
-        stats['last_day'] = day or stats['last_day']
+        stats['last_day'] = max(day, stats['last_day'])
         if row.get('excluded') or row.get('review_state') in ('争议中', '已作废'):
             stats['assisted'] += int(row.get('excluded') == '关键提示')
             continue
@@ -79,7 +79,7 @@ def accumulate(raw, rows):
             if row['passed']:
                 stats['passed'] += 1
                 if row.get('complete', True):
-                    stats['last_independent'] = day or stats['last_independent']
+                    stats['last_independent'] = max(day, stats['last_independent'])
                 stats['reviews'] += int(row['mode'] == 'review')
         elif row['hint'] > 0:
             stats['assisted'] += 1

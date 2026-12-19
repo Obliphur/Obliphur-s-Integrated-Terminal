@@ -48,7 +48,7 @@ def normalize_mastery(data):
             m['baseline_due'] = date.fromisoformat(_text(data.get('baseline_due'))).isoformat()
         except ValueError:
             m['baseline_due'] = ''
-    for row in history[-50:] if isinstance(history, list) else []:
+    for row in history if isinstance(history, list) else []:
         if (isinstance(row, dict) and row.get('mode') in MODES and type(row.get('passed')) is bool
                 and type(row.get('hint')) is int and 0 <= row['hint'] <= 5):
             m['history'].append(dict(day=_text(row.get('day'), 10), mode=row['mode'], hint=row['hint'],
@@ -68,10 +68,8 @@ def normalize_mastery(data):
                 for key in ('submitted', 'answer_ms', 'wait_ms'):
                     if type(row.get(key)) is int and row[key] >= 0:
                         item[key] = row[key]
-    groups = sessions(m['history'])
-    keep = groups[-10:]
-    keep_ids = {id(group) for group in keep}
-    m['history'] = [r for i, group in enumerate(groups) if id(group) in keep_ids or any(r.get('review_state') == '争议中' for r in group) for r in group]
+    # 按场次去重后再限制最近十场，冻结中的整场另行保留。
+    _trim_history(m)
     active = data.get('active')
     if isinstance(active, dict) and active.get('mode') in MODES and _text(active.get('stem')):
         hints = active.get('hints')
@@ -141,42 +139,73 @@ def _archive_groups(raw, groups):
     return _rebuild_archive(dict(legacy=legacy, records=records))
 
 
-def _recompute_mastery(m):
-    """从首次记录时的基线重放可用证据；争议与作废项不参与掌握判断。"""
-    if type(m.get('baseline_level')) is not int:
-        return
+def _trim_history(m):
+    groups = sessions(m['history'])
+    pending, finished = [], []
+    for group in groups[:-10]:
+        target = pending if any(r.get('review_state') == '争议中' for r in group) else finished
+        target.append(group)
+    if finished:
+        m['archive'] = _archive_groups(m.get('archive'), finished)
+    m['history'] = [r for group in pending + groups[-10:] for r in group]
+
+
+def _recompute_mastery(m, reviewed=None):
+    """分项各自计数，只有整场通过才能提升课时等级。复核与初判共用同一套规则。"""
     level = m['baseline_level']
     due = m.get('baseline_due', '')
-    records = list(m.get('archive', {}).get('records', [])) + list(m.get('history', []))
     cutoff = m.get('baseline_at', 0)
-    if type(cutoff) is int and cutoff:
-        records = [r for r in records if type(r.get('submitted')) is not int or r['submitted'] >= cutoff]
-    records.sort(key=lambda r: (r.get('submitted', 0), r.get('day', ''), r.get('session', ''), r.get('part', 0)))
-    for row in records:
-        if row.get('review_state') in ('争议中', '已作废') or row.get('excluded'):
+    groups = sessions(m.get('archive', {}).get('records', []) + m['history'])
+    groups.sort(key=lambda g: g[0].get('submitted') if type(g[0].get('submitted')) is int else 0)
+    latest_error = None
+    for group in groups:
+        first = group[0]
+        stamp = first.get('submitted')
+        if type(stamp) is int and stamp < cutoff:
             continue
-        if row.get('review_state') in ('已改判', '已复核') and type(row.get('passed')) is bool:
-            passed = row['passed']
-        else:
-            passed = row.get('passed') is True
-        mode = row.get('mode')
-        if mode == 'practice' and passed:
+        valid = [r for r in group if r.get('review_state') != '已作废']
+        if not valid:
+            continue
+        for row in valid:
+            if not row['passed'] and row.get('stem') and row.get('review_state') != '争议中' and not row.get('excluded'):
+                latest_error = row
+        pending = any(r.get('review_state') == '争议中' or r.get('excluded') for r in valid)
+        passed = not pending and all(r['passed'] for r in valid)
+        if first.get('session'):
+            for row in group:
+                row['complete'] = passed
+        if pending:
+            continue
+        mode = first['mode']
+        if not passed:
+            if len(group) == 1:
+                level, due = 0, ''
+        elif mode == 'practice':
             level = max(3, level)
-        elif not passed and mode == 'test' and row.get('complete', True):
-            level, due = 0, ''
-        elif passed and mode == 'review':
+        elif mode == 'review':
             level, due = 6, ''
-        elif passed and mode == 'variant':
-            if level >= 4:
-                level = max(5, level)
-        elif passed and mode == 'test':
-            level = max(4, level)
+        else:
+            level = max(level, 5 if mode == 'variant' and level >= 4 else 4)
             if not due and level < 6:
                 try:
-                    due = (date.fromisoformat(row['day']) + timedelta(days=3)).isoformat()
+                    due = (date.fromisoformat(first['day']) + timedelta(days=3)).isoformat()
                 except (ValueError, KeyError, TypeError):
                     pass
     m.update(level=level, due=due)
+    if reviewed is not None:
+        if latest_error:
+            m.update(source=latest_error['stem'], cause=latest_error.get('cause', ''), detail=latest_error.get('detail', ''))
+        elif m.get('source') == reviewed.get('stem'):
+            m.update(source='', cause='', detail='')
+
+
+def _ensure_baseline(m):
+    if type(m.get('baseline_level')) is not int:
+        m['baseline_level'] = m.get('level', 0)
+        m['baseline_due'] = m.get('due', '')
+        stamps = [r['submitted'] for r in m['history'] if type(r.get('submitted')) is int]
+        if stamps:
+            m['baseline_at'] = min(stamps)
 
 
 def _find_review_row(m, value):
@@ -194,6 +223,7 @@ def _find_review_row(m, value):
 
 def _apply_review(m, action, value):
     row, decision = _find_review_row(m, value)
+    _ensure_baseline(m)
     if action == 'dispute':
         if row.get('review_state') in ('争议中', '已作废'):
             raise ValueError('该记录当前不能再次冻结')
@@ -220,9 +250,9 @@ def _apply_review(m, action, value):
         row.pop('original_passed', None)
         row.pop('original_cause', None)
         row.pop('original_detail', None)
+    _recompute_mastery(m, row)
     if row in m.get('archive', {}).get('records', []):
         m['archive'] = _rebuild_archive(m['archive'])
-    _recompute_mastery(m)
 
 
 def _grade(m, active, answer, context, profile, today, image_data_url=''):
@@ -253,27 +283,13 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
     passed = result.get('passed')
     if type(passed) is not bool:
         raise ValueError('无法可靠判分，已保留本题，可重试或放弃换题')
-    if type(m.get('baseline_level')) is not int:
-        m['baseline_level'] = m.get('level', 0) if m.get('level') in (3, 4, 5, 6) else 0
-        m['baseline_due'] = m.get('due', '') if isinstance(m.get('due'), str) else ''
-        existing_stamps = [r.get('submitted') for r in m.get('history', []) if type(r.get('submitted')) is int]
-        m['baseline_at'] = min(existing_stamps, default=submitted)
+    _ensure_baseline(m)
+    m.setdefault('baseline_at', submitted)
     m.update(last=active['stem'], feedback=_required(result, 'feedback'))
-    if not passed:
-        if not outcomes or result.get('cause'):
-            if result.get('cause') not in CAUSES:
-                raise ValueError('错因格式无效，请重新提交')
-            m.update(source=active['stem'], cause=result['cause'], detail=_required(result, 'detail'))
-        if not outcomes:
-            m.update(level=0, due='')
-    elif mode == 'practice':
-        m['level'] = max(3, m['level'])
-    elif mode == 'review':
-        m.update(level=6, due='')
-    else:
-        m['level'] = max(m['level'], 5 if mode == 'variant' and m['level'] >= 4 else 4)
-        if not m['due'] and m['level'] < 6:
-            m['due'] = (today + timedelta(days=3)).isoformat()
+    if not passed and (not outcomes or result.get('cause')):
+        if result.get('cause') not in CAUSES:
+            raise ValueError('错因格式无效，请重新提交')
+        m.update(source=active['stem'], cause=result['cause'], detail=_required(result, 'detail'))
     row = dict(day=today.isoformat(), mode=mode, hint=len(active['hints']))
     sid = active.get('session') or uuid.uuid4().hex
     hint_ms = active.get('hint_ms', 0)
@@ -283,7 +299,7 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
     labels = []
     for i, mark in enumerate(outcomes or ['通过' if passed else result['cause']], 1):
         point = active.get(f'point{i}', '')
-        item = dict(row, session=sid, part=i, point=point, complete=passed or parts == 1, submitted=submitted,
+        item = dict(row, session=sid, part=i, point=point, complete=passed, submitted=submitted,
                     version=sid, review_state='未复核', difficulty=active.get('difficulty'),
                     innovation=active.get('innovation'), passed=mark == '通过', cause=mark if mark in CAUSES else '',
                     stem=active['stem'], answer=answer, detail=result.get('detail', ''))
@@ -297,13 +313,7 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
     if outcomes or active.get('point1'):
         summary = f'分项结果 1 场、{parts} 项、{sum(r["passed"] for r in rows)} 项通过'
         m['feedback'] = summary + '\n' + '、'.join(labels) + '\n' + timing + '\n\n' + m['feedback']
-    groups = sessions(m['history'] + rows)
-    archived = [g for g in groups[:-10] if not any(r.get('review_state') == '争议中' for r in g)]
-    if archived:
-        m['archive'] = _archive_groups(m.get('archive'), archived)
-    recent = groups[-10:]
-    pending = [g for g in groups[:-10] if any(r.get('review_state') == '争议中' for r in g)]
-    m['history'] = [r for g in pending + recent for r in g]
+    m['history'].extend(rows)
     del m['active']
     _recompute_mastery(m)
 

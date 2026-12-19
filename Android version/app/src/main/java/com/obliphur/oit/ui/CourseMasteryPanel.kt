@@ -101,7 +101,7 @@ private fun checkRequest(
             temperature = if (role == "generate") 0.7 else 0.1)
     } finally { Ai.imageLocal.remove() }
     return when (action) {
-        "grade" -> Check.grade(m, raw, submitted = requested)
+        "grade" -> Check.grade(m, raw, submitted = requested, answer = answer)
         "hint" -> Check.hint(m, raw, requested)
         else -> Check.start(m, action, raw, parts = parts, pilot = pilot, requested = requested)
     }
@@ -179,7 +179,7 @@ internal fun MasteryPanel(
                 val saved = withContext(Dispatchers.IO) {
                     val next = when (action) {
                         "correct" -> Check.correct(m, cause)
-                        "review" -> Check.review(m, session, part, cause)
+                        "adjudicate" -> Check.review(m, session, part, cause)
                         "discard" -> JSONObject(m.toString()).apply { remove("active") }
                         else -> checkRequest(action, course, topic, lesson, store, response, attachedImage, parts)
                     }
@@ -275,13 +275,13 @@ internal fun MasteryPanel(
                     Dim("复核状态 · " + row.optString("review_state", "未复核"))
                     if (row.optString("review_state") == "争议中") {
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            PlainButton("维持原判") { submit("review", "uphold", session = row.optString("session"), part = row.optInt("part", 1)) }
-                            PlainButton("改判通过") { submit("review", "pass", session = row.optString("session"), part = row.optInt("part", 1)) }
-                            PlainButton("改判未通过") { submit("review", "fail", session = row.optString("session"), part = row.optInt("part", 1)) }
-                            PlainButton("题目作废") { submit("review", "void", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("维持原判") { submit("adjudicate", "uphold", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("改判通过") { submit("adjudicate", "pass", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("改判未通过") { submit("adjudicate", "fail", session = row.optString("session"), part = row.optInt("part", 1)) }
+                            PlainButton("题目作废") { submit("adjudicate", "void", session = row.optString("session"), part = row.optInt("part", 1)) }
                         }
                     } else if (row.optString("review_state") != "已作废") {
-                        PlainButton("冻结争议") { submit("review", "dispute", session = row.optString("session"), part = row.optInt("part", 1)) }
+                        PlainButton("冻结争议") { submit("adjudicate", "dispute", session = row.optString("session"), part = row.optInt("part", 1)) }
                     }
                     if (row.optString("stem").isNotBlank()) Dim("题目：" + row.optString("stem") + "\n作答：" + row.optString("answer"))
                 }
