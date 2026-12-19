@@ -333,6 +333,58 @@ def _check_review_lifecycle():
         assert normalize_mastery(synced) == voided
 
 
+def _check_mastery_replay():
+    from datetime import date
+    from unittest.mock import patch
+    from course.lesson_mastery import advance, normalize_mastery
+    from course.lesson_profile import lesson_profile
+
+    day = date(2026, 12, 30)
+    lesson = dict(title='检验', goal='', summary='', status='done', mastery={})
+
+    def act(action, value):
+        lesson['mastery'] = advance(lesson, '物理', action, value, {}, today=day)
+        return lesson['mastery']
+
+    def grade(mode, stem, **result):
+        with patch('course.lesson_mastery._ask', side_effect=[dict(stem=stem), dict(feedback='讲评', **result)]):
+            act('start', mode)
+            return act('submit', '我的答案')
+
+    m = grade('test3', '综合题', part1='通过', part2='通过', part3='条件遗漏', detail='漏条件')
+    assert (m['level'], m['due']) == (0, '')
+    key = m['history'][2]['session'] + ':3'
+    act('dispute', key)
+    m = act('review_pass', key)
+    assert (m['level'], m['due']) == (4, '2027-01-02')
+    assert not m['source'] and not m['cause']
+    assert lesson_profile(lesson, day.isoformat())['last_independent'] == day.isoformat()
+    act('dispute', key)
+    m = act('review_fail', key + '|待确认')
+    assert m['level'] == 0 and not m['due'] and m['source'] == '综合题'
+    act('dispute', key)
+    act('review_pass', key)
+    day = date(2027, 1, 2)
+    m = grade('review', '复验', passed=False, cause='条件遗漏', detail='漏条件')
+    assert (m['level'], m['due']) == (0, '')
+    assert lesson_profile(lesson, day.isoformat())['action'] == 'variant'
+    m = grade('variant', '变式', passed=True)
+    assert (m['level'], m['due']) == (4, '2027-01-05')
+
+    lesson['mastery'] = {}
+    m = grade('test', '首题', passed=False, cause='条件遗漏', detail='漏条件')
+    key = m['history'][0]['session'] + ':1'
+    act('dispute', key)
+    for i in range(10):
+        grade('test5', str(i), **{f'part{j}': '通过' for j in range(1, 6)})
+    lesson['mastery'] = normalize_mastery(lesson['mastery'])
+    assert len(lesson['mastery']['history']) == 51
+    assert lesson_profile(lesson, day.isoformat())['independent'] == 50
+    m = act('uphold', key)
+    assert m['level'] == 4 and len(m['history']) == 50
+    assert lesson_profile(lesson, day.isoformat())['independent'] == 51
+
+
 def _check_session_evidence():
     import json
     from unittest.mock import patch
@@ -379,6 +431,7 @@ def _check_session_evidence():
 
 def main():
     _check_review_lifecycle()
+    _check_mastery_replay()
     _check_session_evidence()
     _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:

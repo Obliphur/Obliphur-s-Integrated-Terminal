@@ -498,6 +498,54 @@ class CourseTest {
 
     private val passJson = """{"passed":true,"feedback":"正确","cause":"","detail":""}"""
 
+    @Test fun gradeAndReviewUseTheSameSessionRules() {
+        val day = LocalDate.of(2026, 12, 30)
+        val marks = """{"part1":"通过","part2":"通过","part3":"条件遗漏","detail":"漏条件","feedback":"讲评"}"""
+        val attempt = CourseMastery.start(JSONObject(), "test", """{"stem":"综合题"}""", day, parts = 3)
+        var m = CourseMastery.grade(attempt, marks, day, answer = "我的答案")
+        val row = m.getJSONArray("history").getJSONObject(2)
+        assertEquals("我的答案", row.getString("answer"))
+        assertEquals(0, m.getInt("level"))
+        val sid = row.getString("session")
+        m = CourseMastery.review(m, sid, 3, "dispute")
+        m = CourseMastery.review(m, sid, 3, "pass")
+        assertEquals(4, m.getInt("level"))
+        assertEquals("2027-01-02", m.getString("due"))
+        assertEquals("", m.optString("source"))
+        m = CourseMastery.review(CourseMastery.review(m, sid, 3, "dispute"), sid, 3, "fail")
+        assertEquals(0, m.getInt("level"))
+        assertEquals("综合题", m.getString("source"))
+        m = CourseMastery.review(CourseMastery.review(m, sid, 3, "dispute"), sid, 3, "pass")
+        val stats = JSONObject()
+        CourseProfile.sessions(m.getJSONArray("history")).flatten().forEach { CourseProfile.accumulate(stats, it) }
+        assertEquals(day.toString(), stats.getString("last_independent"))
+        val due = day.plusDays(3)
+        val review = CourseMastery.start(m, "review", """{"stem":"复验"}""", due)
+        val failed = CourseMastery.grade(review, """{"passed":false,"cause":"条件遗漏","detail":"漏条件","feedback":"重试"}""", due)
+        assertEquals(0, failed.getInt("level"))
+        assertEquals("", failed.getString("due"))
+        assertEquals("", failed.getJSONArray("history").getJSONObject(3).optString("answer"))
+    }
+
+    @Test fun disputedSessionSurvivesFiftyMoreParts() {
+        val day = LocalDate.of(2026, 12, 30)
+        val first = CourseMastery.start(JSONObject(), "test", """{"stem":"首题"}""", day)
+        val failed = CourseMastery.grade(first, """{"passed":false,"cause":"条件遗漏","detail":"漏条件","feedback":"重试"}""", day)
+        val sid = failed.getJSONArray("history").getJSONObject(0).getString("session")
+        var m = CourseMastery.review(failed, sid, 1, "dispute")
+        val marks = JSONObject().put("feedback", "讲评").put("detail", "")
+        for (i in 1..5) marks.put("part$i", "通过")
+        repeat(10) {
+            val attempt = CourseMastery.start(m, "test", """{"stem":"题$it"}""", day, parts = 5)
+            m = CourseMastery.grade(attempt, marks.toString(), day)
+        }
+        assertEquals(51, m.getJSONArray("history").length())
+        m = CourseMastery.review(JSONObject(m.toString()), sid, 1, "uphold")
+        assertEquals(4, m.getInt("level"))
+        assertEquals(50, m.getJSONArray("history").length())
+        assertEquals(1, m.getJSONObject("archive").getInt("independent"))
+    }
+
     @Test
     fun disputedAttemptCanBeFrozenAndVoidedWithoutAffectingProfile() {
         val day = java.time.LocalDate.of(2026, 12, 30)

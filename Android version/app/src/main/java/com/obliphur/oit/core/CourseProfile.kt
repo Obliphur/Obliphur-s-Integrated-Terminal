@@ -3,7 +3,7 @@ package com.obliphur.oit.core
 import org.json.JSONObject
 import java.time.LocalDate
 
-/** archive 只含移出明细的计数；读画像时在副本上叠加仍可纠错的最近十次。 */
+/** 归档保存已结算场次；读画像时在副本上叠加最近十场和仍待复核的场次。 */
 internal object CourseProfile {
     enum class Action(val label: String) {
         RESUME("继续作答"), REVIEW("延迟复验"), PREP("前置补习"), VARIANT("错因变式"),
@@ -41,7 +41,7 @@ internal object CourseProfile {
     }
 
     fun accumulate(archive: JSONObject, row: JSONObject) {
-        if (!valid(row) || row.optString("review_state") in setOf("争议中", "已作废")) return
+        if (!valid(row)) return
         val mode = row.optString("mode")
         val passed = row.optBoolean("passed")
         val independent = mode != "practice"
@@ -52,12 +52,13 @@ internal object CourseProfile {
         if (!archive.has("last_independent")) archive.put("last_independent", "")
         if (!archive.has("last_day")) archive.put("last_day", "")
         val causes = archive.optJSONObject("causes") ?: JSONObject().also { archive.put("causes", it) }
-        archive.increment("total")
-        if (day != null) archive.put("last_day", day)
         if (row.optInt("part") == 1 && row.has("session")) {
             archive.increment("sessions")
             for (key in listOf("answer_ms", "wait_ms")) archive.put(key, archive.optLong(key) + row.optLong(key))
         }
+        if (row.optString("review_state") in setOf("争议中", "已作废")) return
+        archive.increment("total")
+        if (day != null && day > archive.optString("last_day")) archive.put("last_day", day)
         if (row.has("excluded")) {
             if (row.optString("excluded") == "关键提示") archive.increment("assisted")
             return
@@ -74,7 +75,7 @@ internal object CourseProfile {
             archive.increment("independent")
             if (passed) {
                 archive.increment("passed")
-                if (day != null && row.optBoolean("complete", true)) archive.put("last_independent", day)
+                if (day != null && day > archive.optString("last_independent") && row.optBoolean("complete", true)) archive.put("last_independent", day)
                 if (mode == "review") archive.increment("reviews")
             }
         } else if (row.optInt("hint") > 0) archive.increment("assisted")
@@ -94,7 +95,7 @@ internal object CourseProfile {
         }
         val weak = groups.lastOrNull().orEmpty().filter { !it.optBoolean("passed") && it.has("part") && !it.has("excluded") && it.optString("review_state") != "争议中" }
             .map { it.optString("point").ifBlank { "第" + it.optInt("part") + "项" } }.distinct()
-        val pending = groups.lastOrNull().orEmpty().filter { it.has("excluded") }
+        val pending = groups.lastOrNull().orEmpty().filter { it.has("excluded") || it.optString("review_state") == "争议中" }
             .map { it.optString("point").ifBlank { "第" + it.optInt("part") + "项" } }.distinct()
         val target = (if (weak.isEmpty()) "" else "待补强：" + weak.joinToString("、") + "。") +
             (if (pending.isEmpty()) "" else "待短题确认：" + pending.joinToString("、") + "。")
