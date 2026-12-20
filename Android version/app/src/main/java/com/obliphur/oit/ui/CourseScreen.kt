@@ -608,9 +608,13 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
     }
     var mode by remember { mutableStateOf("notes") }
     var turnLimit by remember(course.id) { mutableIntStateOf(10) }
-    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录"), "scores" to tr("考核成绩"), "errors" to tr("错题本")), mode) {
+    Segmented(listOf("notes" to tr("学习笔记"), "practice" to tr("课堂记录"), "scores" to tr("考核成绩"), "errors" to tr("错题本"), "materials" to "复习资料"), mode) {
         mode = it
         turnLimit = 10
+    }
+    if (mode == "materials") {
+        CourseMaterials(course.id, store)
+        return
     }
     if (mode == "errors") {
         var reviewed by rememberSaveable { mutableStateOf(false) }
@@ -683,6 +687,71 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
     }
     if (limit < sessions.size) PlainButton(tr("加载更多")) { limit += 20 }
     if (sessions.isEmpty()) OitCard { Dim(tr("学习记录会显示在这里。")) }
+}
+
+@Composable
+private fun CourseMaterials(course: String, store: CourseProgressStore) {
+    val palette = LocalOit.current
+    val scope = rememberCoroutineScope()
+    var rows by remember(course) { mutableStateOf(emptyList<JSONObject>()) }
+    var busy by remember(course) { mutableStateOf(true) }
+    var error by remember(course) { mutableStateOf(false) }
+    var limit by remember(course) { mutableIntStateOf(10) }
+    val today = LocalDate.now()
+    suspend fun refresh() {
+        rows = withContext(Dispatchers.IO) { store.learningMaterials(course) }
+        busy = false
+    }
+    LaunchedEffect(course) {
+        refresh()
+        while (true) {
+            kotlinx.coroutines.delay(20_000)
+            if (!busy) rows = withContext(Dispatchers.IO) { store.learningMaterials(course) }
+        }
+    }
+    val due = rows.filter { !it.has("cue") && it.optString("next_review_day") <= today.toString() }
+    val options = buildList {
+        add("due" to "到期复习 · ${due.size}")
+        if (course == "english") add("phrase" to "表达库")
+        if (!store.isGaokao(course)) add("prompt" to "薄弱项")
+        add("cue" to "思维触发点")
+    }
+    var section by remember(course) { mutableStateOf("due") }
+    Segmented(options, section) { section = it; limit = 10 }
+    if (error) Dim("记录已变化或保存失败，请重新确认", color = palette.danger)
+    val items = if (section == "due") due else rows.filter { it.has(section) }
+    if (items.isEmpty() && !busy) Dim(if (section == "due") "暂无到期复习" else "暂无记录")
+    for (row in items.take(limit)) {
+        val id = row.optString("id")
+        val rev = row.optString("sync_rev")
+        var reveal by remember(id, rev, section) { mutableStateOf(false) }
+        OitCard {
+            Heading(row.optString("phrase", row.optString("prompt", row.optString("cue"))))
+            if (row.has("cue")) {
+                Text(row.optString("strategy"), color = palette.text)
+            } else {
+                Dim("复习日期 · " + row.optString("next_review_day", "今天"))
+                val detail = listOf("note", "before", "after", "target").map { row.optString(it) }
+                    .filter { it.isNotBlank() && it != "null" }.joinToString("\n")
+                if (detail.isNotBlank()) {
+                    PlainButton(if (reveal) "收起" else "查看内容") { reveal = !reveal }
+                    if (reveal) Text(detail, color = palette.text)
+                }
+                if (section == "due") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (hit in listOf(true, false)) {
+                        PlainButton(if (hit) "记得" else "未掌握", !busy) {
+                            busy = true
+                            scope.launch {
+                                error = !withContext(Dispatchers.IO) { store.reviewMaterial(course, id, rev, hit) }
+                                refresh()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (limit < items.size) PlainButton("加载更多") { limit += 10 }
 }
 
 private fun trackLabel(courseId: String, track: String): String = when (courseId to track) {
@@ -962,8 +1031,33 @@ private fun Classroom(
             if (activeLesson != null) {
                 Dim(tr("当前课时：第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), color = palette.text)
                 if (activeLesson.goal.isNotBlank()) Dim(activeLesson.goal, Modifier.padding(top = 4.dp), size = 12)
-                if (activeLesson.note.isNotBlank()) {
-                    Dim(tr("已存板书：") + activeLesson.note, Modifier.padding(top = 6.dp), size = 12)
+                key(course.id, topic.id, activeLesson.id) {
+                    var editing by remember { mutableStateOf(false) }
+                    var draft by remember { mutableStateOf("") }
+                    var savedNote by remember { mutableStateOf("") }
+                    var failed by remember { mutableStateOf(false) }
+                    if (editing) {
+                        OutlinedTextField(draft, { draft = it.take(2000) }, Modifier.fillMaxWidth(),
+                            enabled = !busy, label = { Text("板书笔记") })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AccentButton("保存笔记", !busy) {
+                                failed = !store.saveGaokaoLessonNote(course.id, topic.id, activeLesson.id, draft, savedNote)
+                                editing = failed
+                                refresh()
+                            }
+                            PlainButton("清空", !busy && draft.isNotBlank()) { draft = "" }
+                            PlainButton("取消", !busy) { editing = false }
+                        }
+                        if (failed) Dim("笔记已变化或保存失败，请重新确认", color = palette.danger)
+                    } else {
+                        if (activeLesson.note.isNotBlank()) Dim(tr("已存板书：") + activeLesson.note)
+                        PlainButton("编辑板书", !busy) {
+                            savedNote = activeLesson.note
+                            draft = savedNote
+                            failed = false
+                            editing = true
+                        }
+                    }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     AccentButton(tr(if (activeLesson.status == "done") "复习本节" else "开始上课"), !busy) {

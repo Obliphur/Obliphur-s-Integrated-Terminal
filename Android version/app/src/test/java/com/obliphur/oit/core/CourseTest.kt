@@ -12,6 +12,66 @@ import java.nio.file.Files
 import java.time.LocalDate
 
 class CourseTest {
+    @Test fun resetAndNoteEditsSurviveOldSnapshots() {
+        val a = tmpDir()
+        val b = tmpDir()
+        try {
+            val left = CourseProgressStore(a)
+            val right = CourseProgressStore(b)
+            fun row(store: CourseProgressStore) = (store.syncDoc()["gaokao:chemistry"] as JSONObject)
+                .getJSONObject("lesson_progress").getJSONObject("H06").getJSONObject("lessons").getJSONObject("L")
+            assertTrue(left.completeGaokaoLesson("chemistry", "H06", "L", "teacher", "初始"))
+            val old = left.syncDoc()
+            assertTrue(right.applySyncDoc(old))
+            assertTrue(right.saveGaokaoLessonNote("chemistry", "H06", "L", "异端修改"))
+            assertTrue(left.resetGaokaoLesson("chemistry", "H06", "L"))
+            left.applySyncDoc(right.syncDoc())
+            assertEquals("异端修改", row(left).getString("note"))
+            assertFalse(left.saveGaokaoLessonNote("chemistry", "H06", "L", "旧草稿", "初始"))
+            assertTrue(left.saveGaokaoLessonNote("chemistry", "H06", "L", ""))
+            right.applySyncDoc(left.syncDoc())
+            right.applySyncDoc(old)
+            val restored = row(CourseProgressStore(b))
+            assertEquals("todo", restored.getString("status"))
+            for (field in listOf("completed_at", "passed_by", "note")) assertEquals("", restored.getString(field))
+            right.completeGaokaoLesson("chemistry", "H06", "L", note = "新笔记")
+            left.applySyncDoc(right.syncDoc())
+            left.applySyncDoc(old)
+            assertEquals("done", row(left).getString("status"))
+            assertEquals("新笔记", row(left).getString("note"))
+        } finally {
+            a.deleteRecursively()
+            b.deleteRecursively()
+        }
+    }
+
+    @Test fun reviewMaterialsKeepSchedulesAndGraduations() {
+        val dir = tmpDir()
+        try {
+            val store = CourseProgressStore(dir)
+            val day = LocalDate.of(2026, 12, 31)
+            val doc = JSONObject()
+                .put("expression_bank", JSONArray().put(JSONObject().put("id", "e").put("phrase", "test")))
+                .put("weak:music", JSONArray().put(JSONObject().put("id", "w").put("prompt", "音名")))
+                .put("triggers", JSONArray().put(JSONObject().put("id", "t").put("course", "english").put("cue", "过去时间")))
+            val old = mapOf("prog:learning" to doc)
+            assertTrue(store.applySyncDoc(old))
+            assertEquals(2, store.learningMaterials("english").size)
+            assertTrue(store.reviewMaterial("english", "e", "", true, day))
+            assertFalse(store.reviewMaterial("english", "e", "", true, day.plusDays(2)))
+            for (offset in listOf(0L, 1L, 4L)) {
+                val weak = store.learningMaterials("music").single()
+                assertTrue(store.reviewMaterial("music", "w", weak.optString("sync_rev"), true, day.plusDays(offset)))
+            }
+            store.applySyncDoc(old)
+            val restored = CourseProgressStore(dir)
+            assertTrue(restored.learningMaterials("music").isEmpty())
+            val export = restored.syncDoc()["prog:learning"] as JSONObject
+            assertEquals("2027-01-01", export.getJSONArray("expression_bank").getJSONObject(0).getString("next_review_day"))
+            assertEquals("w", export.getJSONArray("removed").getString(0))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun independentTestParts() {
         for (n in listOf(3, 5)) {
             val attempt = CourseMastery.start(JSONObject(), "test", """{"stem":"分项题"}""", parts = n)
