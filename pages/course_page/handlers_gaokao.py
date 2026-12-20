@@ -385,7 +385,7 @@ class _GaokaoHandlersMixin:
                     role = {"start": "generator", "submit": "evaluator", "hint": "teacher"}.get(action)
                     res = store.lesson_check(mid, lid, action, str(body.get("value") or ""),
                                              body.get("rev"), self._ai_profile(role) if role else None,
-                                             str(body.get("image_data_url") or "") if action == "submit" else "")
+                                             (body.get("image_data_url") or "") if action == "submit" else "")
                 elif atype == "lesson_start":
                     res = store.start_lesson(mid, lid)
                 elif atype == "lesson_complete":

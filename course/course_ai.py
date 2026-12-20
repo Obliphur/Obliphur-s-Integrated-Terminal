@@ -253,11 +253,23 @@ def _normalize_course_id(course: str) -> str:
     return _COURSE_ID_ALIASES.get(cid, cid)
 
 
-def _build_image_user_content(prof: dict[str, Any], img_data_url: str, prompt_text: str,
+def _build_image_user_content(prof: dict[str, Any], img_data_url: str | list[str], prompt_text: str,
                               *, max_bytes: int | None = None) -> Any:
     """将 data:image/... 解码并封装为多模态用户消息块。"""
     import ai_assist
 
+    if isinstance(img_data_url, list):
+        blocks = []
+        for url in img_data_url:
+            if not isinstance(url, str):
+                raise ValueError("作答图片无效，请重新上传。")
+            image, text = _build_image_user_content(prof, url, prompt_text, max_bytes=max_bytes)
+            blocks.append(image)
+        if blocks:
+            blocks.append(text)
+        return blocks or prompt_text
+    if not isinstance(img_data_url, str):
+        raise ValueError("作答图片无效，请重新上传。")
     header, _, encoded = img_data_url.partition(",")
     if not header.startswith("data:image/") or not header.endswith(";base64") or not encoded:
         raise ValueError("作答图片无效，请重新上传。")
@@ -1291,11 +1303,11 @@ class CourseAIStore:
         unit_info: str = "",
         learner_summary: str = "",
         request_id: str = "",
-        image_data: str = "",
+        image_data: str | list[str] = "",
         fallback_profile: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         q = str(prompt or "").strip()
-        img = str(image_data or "").strip()
+        img = image_data.strip() if isinstance(image_data, str) else image_data
         if not q and not img:
             raise ValueError("请输入要向授课教师提问的内容或粘贴作答截图。")
         req_id = str(request_id or uuid.uuid4().hex)
@@ -1310,7 +1322,7 @@ class CourseAIStore:
             unit_info=unit_info,
             learner_summary=learner_summary,
         )
-        if img and img.startswith("data:image/"):
+        if img:
             user_content: Any = _build_image_user_content(
                 prof, img, q or "请看我附上的作答/草稿图片并点评。"
             )

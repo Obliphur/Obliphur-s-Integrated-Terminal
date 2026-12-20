@@ -1188,13 +1188,14 @@ def main():
                         course="oep",
                         course_label="数学",
                         prompt="请看我的作答。",
-                        image_data=png_data_url,
+                        image_data=[png_data_url, png_data_url],
                         fallback_profile=profile,
                     )
                     sent_messages = captured_teacher_messages[-1]
                     assert "历史标准答案" not in str(sent_messages)
                     assert "历史标准解析" not in str(sent_messages)
                     image_content = sent_messages[-1]["content"]
+                    assert len(image_content) == 3 and image_content[0] == image_content[1] and "text" in image_content[2]
                     if expected_image_type == "anthropic_image":
                         assert any(
                             isinstance(part, dict) and part.get("type") == "image"
@@ -1685,6 +1686,29 @@ async function run() {
   assert.equal(draftRequest.resume.id,'two');
   assert.equal(draftRequest.resume.number,2);
   assert.equal(draftRequest.resume.draft,'draft');
+  global.FileReader = class {
+    readAsDataURL(file) { this.result = file.src; queueMicrotask(() => this.onloadend()); }
+  };
+  const file = src => ({src, type:'image/png', size:20});
+  el.imImgFile.files = [file('A'), file('B')];
+  el.imImgFile.onchange();
+  await new Promise(resolve => setImmediate(resolve));
+  el.imChatInput.onpaste({clipboardData:{items:['C','D'].map(src => ({
+    type:'image/png', getAsFile:()=>file(src)
+  }))}, preventDefault(){}});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const image of ['E','F']) {
+    postAction = async()=>({ok:true,image});
+    await el.btnImCamShot.onclick();
+    el.btnImCamUse.onclick();
+  }
+  assert.deepEqual(m.pendingImages,['A','B','C','D','E','F']);
+  postAction = async payload => { sent = payload; return {ok:false,error:'重试'}; };
+  el.imChatInput.value = '';
+  el.btnImSend.onclick();
+  await Promise.resolve();
+  assert.deepEqual(sent.image,['A','B','C','D','E','F']);
+  assert.deepEqual(m.pendingImages,sent.image);
   immersiveMode = null;
   document.querySelector = () => area;
   el.immersiveOverlayRoot.setAttribute = () => {};
@@ -1697,12 +1721,14 @@ async function run() {
   assert(html.includes('immersive-stack') && html.includes('检验题干') && html.includes('提交作答'));
   assert(!/泄漏解析|历史反馈|普通练习|data-im-quick|btnImNextAI|data-check="hint"/.test(html));
   postAction = async payload => { sent = payload; return {ok:false,error:'重试'}; };
+  immersiveMode.pendingImages = ['G','H'];
   el.imChatInput.value = '作答';
   el.btnImSend.onclick();
   await Promise.resolve();
   assert.equal(sent.type,'lesson_check');
   assert.equal(sent.action,'submit');
   assert.equal(sent.rev,2);
+  assert.deepEqual(sent.image_data_url,['G','H']);
   assert.equal(el.imChatInput.value,'作答');
   console.log('PRACTICE_UI_OK');
 }
@@ -2196,10 +2222,11 @@ run().catch(e=>{console.error(e);process.exitCode=1});
             _img_model.assert_not_called()
             for _proto, _key in [('openai', 'image_url'), ('anthropic', 'source'), ('gemini', 'inline_data')]:
                 _answer = '' if _proto == 'openai' else '见图'
-                _graded = _advance(_attempt, '化学', 'submit', _answer, {'protocol': _proto}, image_data_url=_png1x1)
+                _graded = _advance(_attempt, '化学', 'submit', _answer, {'protocol': _proto}, image_data_url=[_png1x1, _png1x1])
                 _parts = _content_for_protocol(_img_model.call_args.args[2][0]['content'], _proto)
                 assert _key in _parts[0] and _png1x1.split(',')[1] in str(_parts[0])
-                assert _image_json.loads(_parts[1]['text'])['answer'] == _answer
+                assert len(_parts) == 3 and _parts[0] == _parts[1]
+                assert _image_json.loads(_parts[2]['text'])['answer'] == _answer
                 assert _graded['level'] == 4 and 'active' not in _graded and 'iVBORw0' not in str(_graded)
             _advance(_attempt, '化学', 'submit', '文字答案', {'mock': True})
             assert isinstance(_img_model.call_args.args[2][0]['content'], str)
