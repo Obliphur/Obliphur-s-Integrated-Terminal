@@ -464,6 +464,15 @@ class CourseStore:
                     state["courses"]["english"] = ec
                 else:
                     state["courses"][cid] = copy.deepcopy(cdata)
+                    progress = state["courses"][cid].get("lesson_progress")
+                    if isinstance(progress, dict):
+                        from .lesson_mastery import compact_evidence
+                        for module in progress.values():
+                            lessons = module.get("lessons") if isinstance(module, dict) else None
+                            if isinstance(lessons, dict):
+                                for row in lessons.values():
+                                    if isinstance(row, dict):
+                                        compact_evidence(row.get("mastery"))
         return state
 
     def _save(self):
@@ -1893,7 +1902,7 @@ class CourseStore:
                                 fallback[mid] = copy.deepcopy(items)
                                 changed = True
                     if isinstance(val.get("lesson_progress"), dict):
-                        from .lesson_mastery import normalize_mastery, revision
+                        from .lesson_mastery import compact_evidence, normalize_mastery, revision
                         from .lesson_studio import normalize_studio
                         dst_lp = gobj.setdefault("lesson_progress", {})
                         for lmid, rmp in val["lesson_progress"].items():
@@ -1914,6 +1923,7 @@ class CourseStore:
                                 lrow = lmp["lessons"].get(slid)
                                 if not isinstance(lrow, dict):
                                     lmp["lessons"][slid] = copy.deepcopy(rrow)
+                                    compact_evidence(lmp["lessons"][slid].get("mastery"))
                                     if r_cur:
                                         lmp["current_lesson_id"] = r_cur
                                     changed = True

@@ -834,6 +834,11 @@ class CourseProgressStore(private val dataDir: File) {
                 "oep" -> gobj.optJSONObject("selected_modules")?.optString("oep").orEmpty()
                 else -> gobj.optString("selected_module")
             }.ifBlank { gobj.optString("active_module_id") }
+            val progress = gobj.optJSONObject("lesson_progress") ?: JSONObject()
+            for (mid in progress.keys()) {
+                val lessons = progress.optJSONObject(mid)?.optJSONObject("lessons") ?: continue
+                for (lid in lessons.keys()) CourseMastery.compactEvidence(lessons.optJSONObject(lid)?.optJSONObject("mastery"))
+            }
             out["gaokao:$gid"] = JSONObject()
                 .put("selected_module", sel)
                 .put("basic_mode", gobj.optBoolean("basic_mode", false))
@@ -841,7 +846,7 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("novelty_target", gobj.optInt("novelty_target", 20))
                 .put("memorized_ids", gobj.optJSONArray("memorized_ids") ?: JSONArray())
                 .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
-                .put("lesson_progress", gobj.optJSONObject("lesson_progress") ?: JSONObject())
+                .put("lesson_progress", progress)
                 .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
                 .apply {
                     if (checkpoint != null) put("resume", checkpoint.json())
@@ -1046,14 +1051,18 @@ class CourseProgressStore(private val dataDir: File) {
                                 val rrow = rLessons.optJSONObject(lid) ?: return@forEach
                                 val lrow = lLessons.optJSONObject(lid)
                                 if (lrow == null) {
-                                    lLessons.put(lid, JSONObject(rrow.toString()))
+                                    val copy = JSONObject(rrow.toString())
+                                    CourseMastery.compactEvidence(copy.optJSONObject("mastery"))
+                                    lLessons.put(lid, copy)
                                     if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
                                     changed = true
                                 } else {
                                     for (field in listOf("mastery", "studio")) {
                                         val remote = rrow.optJSONObject(field) ?: continue
                                         if (remote.optLong("rev") > (lrow.optJSONObject(field)?.optLong("rev") ?: 0L)) {
-                                            lrow.put(field, JSONObject(remote.toString()))
+                                            val copy = JSONObject(remote.toString())
+                                            if (field == "mastery") CourseMastery.compactEvidence(copy)
+                                            lrow.put(field, copy)
                                             changed = true
                                         }
                                     }

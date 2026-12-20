@@ -564,7 +564,8 @@ class CourseTest {
         val attempt = CourseMastery.start(JSONObject(), "test", """{"stem":"综合题"}""", day, parts = 3)
         var m = CourseMastery.grade(attempt, marks, day, answer = "我的答案")
         val row = m.getJSONArray("history").getJSONObject(2)
-        assertEquals("我的答案", row.getString("answer"))
+        assertFalse(row.has("answer"))
+        assertEquals("我的答案", CourseMastery.expandedHistory(m).getJSONObject(2).getString("answer"))
         assertEquals(0, m.getInt("level"))
         val sid = row.getString("session")
         m = CourseMastery.review(m, sid, 3, "dispute")
@@ -585,6 +586,35 @@ class CourseTest {
         assertEquals(0, failed.getInt("level"))
         assertEquals("", failed.getString("due"))
         assertEquals("", failed.getJSONArray("history").getJSONObject(3).optString("answer"))
+    }
+
+    @Test fun sharedEvidenceSurvivesArchiveAndReview() {
+        val day = LocalDate.of(2026, 12, 30)
+        val answer = "同一份原始答案".repeat(40)
+        val marks = JSONObject().put("feedback", "讲评").put("detail", "")
+        for (i in 1..5) marks.put("part$i", "通过")
+        var m = JSONObject()
+        repeat(14) { n ->
+            val attempt = CourseMastery.start(m, "test", """{"stem":"综合题$n"}""", day, parts = 5)
+            val before = attempt.toString()
+            m = CourseMastery.grade(attempt, marks.toString(), day, answer = answer)
+            assertEquals(before, attempt.toString())
+        }
+        assertEquals(14, m.toString().split(answer).size - 1)
+        assertEquals(20, m.getJSONObject("archive").getInt("independent"))
+        assertFalse(CourseProfile.totals(m.getJSONObject("archive")).has("records"))
+        val expanded = CourseMastery.expandedHistory(m)
+        assertTrue(expanded.objects().all { it.getString("answer") == answer })
+        val sid = expanded.getJSONObject(0).getString("session")
+        val legacy = JSONObject(m.toString()).put("history", expanded)
+        val disputed = CourseMastery.review(legacy, sid, 5, "dispute")
+        val corrected = CourseMastery.review(JSONObject(disputed.toString()), sid, 5, "fail")
+        val row = CourseMastery.expandedHistory(corrected).getJSONObject(4)
+        assertEquals(answer, row.getString("answer"))
+        assertEquals("综合题4", corrected.getString("source"))
+        assertTrue(row.getString("detail").isNotBlank())
+        assertTrue(CourseMastery.expandedHistory(corrected).getJSONObject(0).optString("detail").isBlank())
+        assertEquals(14, corrected.toString().split(answer).size - 1)
     }
 
     @Test fun disputedSessionSurvivesFiftyMoreParts() {
@@ -676,6 +706,7 @@ class CourseTest {
             val counts = fixed.getJSONObject("archive").getJSONObject("causes")
             assertEquals(1, counts.getInt("条件遗漏"))
             assertEquals(1, counts.getInt("概念误解"))
+            assertEquals("概念误解", fixed.getJSONObject("archive").getJSONArray("records").getJSONObject(2).getString("cause"))
             assertEquals(2, m.getJSONObject("archive").getJSONObject("causes").getInt("条件遗漏"))
             val restored = engine.correct(fixed, "条件遗漏")
             assertFalse(restored.getJSONObject("archive").getJSONObject("causes").has("概念误解"))

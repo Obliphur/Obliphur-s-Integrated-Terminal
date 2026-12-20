@@ -44,7 +44,9 @@ function checkContent(m) {
       checkButton('type','普通题 · 1 项','test',true) + checkButton('type','综合题 · 3 项','test3') +
       checkButton('type','更长题 · 5 项','test5') + checkButton('cancelType','返回') + '</div>';
   }
-  const recent = (mastery.history || []).slice().reverse();
+  const history = mastery.history || [];
+  const heads = new Map(history.filter(r => r.part === 1).map(r => [r.session, r]));
+  const recent = history.slice().reverse();
   html += '<div class="row" style="flex-wrap:wrap">' + checkButton('start','独立检验','test',true) + checkButton('start','辅助练习','practice');
   if (mastery.source) html += checkButton('start','错题变式','variant');
   if (checkDue(mastery)) html += checkButton('start','延迟复验','review',true);
@@ -61,6 +63,11 @@ function checkContent(m) {
       '</select>' + checkButton('correct','修正错因') + '</div>' + (mastery.detail ? '<div>' + esc(mastery.detail) + '</div>' : '');
   }
   if (recent.length) html += '<details><summary>最近 ' + recent.length + ' 项作答</summary>' + recent.map(r => {
+    const head = heads.get(r.session);
+    if (head && Array.isArray(r.shared)) {
+      r = { ...r };
+      for (const field of ['stem', 'answer']) if (r.shared.includes(field)) r[field] = head[field];
+    }
     const key = esc((r.session || '') + ':' + (r.part || 1));
     let review = '<span>　复核状态：' + esc(r.review_state || '未复核') + '</span>';
     if (r.review_state === '争议中') review += '<div class="row" style="flex-wrap:wrap">' +

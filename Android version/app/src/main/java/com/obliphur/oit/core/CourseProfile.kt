@@ -40,6 +40,15 @@ internal object CourseProfile {
         return groups.values.map { it.values.toList() }
     }
 
+    // 画像只读取归档计数，避免复制题干、答案及旧版统计基线。
+    fun totals(source: JSONObject?): JSONObject {
+        if (source == null) return JSONObject()
+        val keys = source.keys().asSequence().filterNot { it in setOf("records", "legacy", "compact") }.toList()
+        val stats = JSONObject()
+        for (key in keys) stats.put(key, source.get(key))
+        return JSONObject(stats.toString())
+    }
+
     fun accumulate(archive: JSONObject, row: JSONObject) {
         if (!valid(row)) return
         val mode = row.optString("mode")
@@ -85,7 +94,7 @@ internal object CourseProfile {
 
     fun point(lesson: GaokaoLesson, today: LocalDate = LocalDate.now()): Point {
         val m = lesson.mastery
-        val archive = m.optJSONObject("archive")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val archive = totals(m.optJSONObject("archive"))
         val history = m.optJSONArray("history")
         val groups = sessions(history)
         groups.flatten().forEach { accumulate(archive, it) }

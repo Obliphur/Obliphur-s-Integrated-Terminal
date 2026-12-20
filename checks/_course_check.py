@@ -333,6 +333,43 @@ def _check_review_lifecycle():
         assert normalize_mastery(synced) == voided
 
 
+def _check_shared_evidence():
+    import json
+    from unittest.mock import patch
+    from course.lesson_mastery import advance, normalize_mastery, _evidence
+    from course.lesson_profile import lesson_profile
+
+    lesson = dict(title='检验', goal='', summary='', status='done', mastery={})
+    answer = '同一份原始答案' * 40
+    marks = dict(feedback='讲评', detail='', **{f'part{i}': '通过' for i in range(1, 6)})
+    with patch('course.lesson_mastery._ask') as ask:
+        for n in range(14):
+            ask.return_value = dict(stem=f'综合题{n}')
+            lesson['mastery'] = advance(lesson, '物理', 'start', 'test5', {})
+            ask.return_value = marks
+            with patch('course.lesson_mastery._rebuild_archive', side_effect=AssertionError):
+                lesson['mastery'] = advance(lesson, '物理', 'submit', answer, {})
+    m = lesson['mastery']
+    raw = json.dumps(m, ensure_ascii=False)
+    assert raw.count(answer) == 14 and m['archive']['independent'] == 20
+    profile = lesson_profile(lesson, '2026-12-30')
+    assert profile['passed'] == 70 and 'records' not in profile and 'legacy' not in profile
+    old = json.loads(raw)
+    old['archive'].pop('compact')
+    for rows in (old['history'], old['archive']['records']):
+        _evidence(rows, expand=True)
+        assert all(row['answer'] == answer for row in rows)
+    assert normalize_mastery(old) == m
+    for row in (m['history'][0], m['archive']['records'][0]):
+        key = row['session'] + ':5'
+        lesson['mastery'] = advance(lesson, '物理', 'dispute', key, {})
+        lesson['mastery'] = advance(lesson, '物理', 'review_fail', key, {})
+        assert lesson['mastery']['source'] == row['stem']
+        assert json.dumps(lesson['mastery'], ensure_ascii=False).count(answer) == 14
+        assert lesson_profile(lesson, '2026-12-30')['passed'] == 69
+        lesson['mastery'] = m
+
+
 def _check_learning_sync():
     from course import CourseStore, GaokaoChemistryStore
 
@@ -483,6 +520,7 @@ def main():
     _check_review_lifecycle()
     _check_mastery_replay()
     _check_learning_sync()
+    _check_shared_evidence()
     _check_session_evidence()
     _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:
@@ -2217,6 +2255,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert _norm(_sample['mastery']) == _sample['mastery'] and _point['passed'] == 12
         _sample['mastery'] = _advance(_sample, '化学', 'correct', '运算失误', None)
         assert _profile(_sample, _day.isoformat())['causes'] == {'运算失误': 1, '概念误解': 1}
+        assert _sample['mastery']['archive']['records'][1]['cause'] == '运算失误'
         assert 'data-track-plan' in _COURSE_HTML and '本节个性化授课策略' in _COURSE_HTML
         assert 'openLessonStudio' in _COURSE_HTML and 'openLessonVisual' in _COURSE_HTML
 
