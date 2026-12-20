@@ -521,6 +521,22 @@ class CoreTest {
         assertEquals(0.5, dm.study["2026-03-02"]!!, 1e-9)
     }
 
+    @Test
+    fun studyAcrossMidnights() {
+        val dm = DataStore(tmp(), { 3600.0 }, { "Sleeping" })
+        val start = LocalDateTime.of(2026, 12, 30, 23, 0)
+        dm.addStudySession(start, start.plusHours(26), 780.0)
+        assertEquals(mapOf("2026-12-30" to 0.5, "2026-12-31" to 12.0, "2027-01-01" to 0.5), dm.study)
+        dm.addStudySession(start, start.minusDays(1), 30.0)
+        assertEquals(1.0, dm.study.getValue("2026-12-30"), 1e-9)
+
+        dm.study.clear()
+        val leap = LocalDateTime.of(2028, 2, 28, 23, 0)
+        dm.addStudySession(leap, leap.plusHours(25), 1500.0)
+        dm.addStudySession(leap, leap.plusDays(3), 0.0)
+        assertEquals(mapOf("2028-02-28" to 1.0, "2028-02-29" to 24.0), dm.study)
+    }
+
     /** 睡眠是单独的一种时间 (MECHANICS 23): 日历的四种时间, 睡眠期间的小时自动记成"睡眠", 默认内容跟随语言并合并. */
     @Test
     fun sleepKindAndAutoText() {
