@@ -433,7 +433,8 @@ object ToolProtocol {
         search: Boolean,
         roomAction: Boolean = false,
         readingTools: Boolean = true,
-        answerImage: Boolean = true
+        answerImage: Boolean = true,
+        profile: Profile? = null
     ): JSONObject {
         val converted = JSONArray()
         var pending: JSONObject? = null
@@ -479,7 +480,7 @@ object ToolProtocol {
                 })
                 pending = null
             } else if (img != null && idx == imgIndex && role == "user") {
-                val parts = Ai.imageContent(protocol, img, content)
+                val parts = if (profile == null) Ai.imageContent(protocol, img, content) else Ai.imageContent(profile, img, content)
                 converted.put(if (protocol == "gemini") JSONObject().put("role", "user").put("parts", parts) else JSONObject().put("role", "user").put("content", parts))
             } else converted.put(if (protocol == "gemini") JSONObject().put("role", if (role == "assistant") "model" else "user").put("parts", JSONArray().put(JSONObject().put("text", content))) else JSONObject().put("role", role).put("content", content))
         }
@@ -613,7 +614,7 @@ object ToolProtocol {
                         onDelta(text)
                     }
                 } else onDelta
-                val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS, readingTools = readingTools, answerImage = answerImage)
+                val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS, readingTools = readingTools, answerImage = answerImage, profile = p)
                 try {
                     response = if (useStream) Ai.sendStream(p, body, timeoutMs, deltaHook!!) else Ai.send(p, body, timeoutMs)
                     if (!useStream) Ai.checkResponseFinish(response, p.protocol)

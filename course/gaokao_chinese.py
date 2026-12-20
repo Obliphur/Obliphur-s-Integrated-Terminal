@@ -11,6 +11,7 @@ from typing import Any
 
 from i18n import tr
 
+from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from . import classical_reading as reading
 from .gaokao_rubric import (
@@ -292,7 +293,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             + dedup_hint
         )
         usr_p += "\n\n" + EXERCISE_JSON_RULE
-        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        raw = call_model_text(practice_profile(profile, diff, nov, prompt=question_prompt), sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         answer = exercise_answer(obj)
         try:
@@ -362,7 +363,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
                     "再点评文本依据抓准度、概念界定与表述精准度（200字以内），指出空泛套话。"
                 )
                 usr_p = f"题干：{question_text(ex)}\n参考答案：{exp_clean}\n学生答案：{ans_clean}\n作答思路：{process[:2000]}"
-                raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(practice_profile(evaluator_profile, question=ex), sys_p, [{"role": "user", "content": usr_p}])
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     is_ok = verdict

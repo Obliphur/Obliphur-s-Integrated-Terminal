@@ -220,6 +220,18 @@ object Ai {
                      cache: Boolean = false, onUsage: ((Long, Long) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
                      tools: Boolean = false, onDelta: ((String) -> Unit)? = null,
                      readingTools: Boolean = true, answerImage: Boolean = true): String {
+        val level = p.requestEffort
+        val enabled = if (level.isEmpty()) think else level != "default"
+        val limit = if (enabled && level.isNotEmpty()) maxOf(16384, maxTokens) else maxTokens
+        return sendMessages(p, system, messages, limit, temperature, timeoutMs, cache, onUsage, enabled, web,
+            tools, onDelta, readingTools, answerImage)
+    }
+
+    private fun sendMessages(p: Profile, system: String, messages: List<Pair<String, String>>,
+                     maxTokens: Int = MAX_TOKENS, temperature: Double = 0.2, timeoutMs: Int = 90_000,
+                     cache: Boolean = false, onUsage: ((Long, Long) -> Unit)? = null, think: Boolean = false, web: Boolean = false,
+                     tools: Boolean = false, onDelta: ((String) -> Unit)? = null,
+                     readingTools: Boolean = true, answerImage: Boolean = true): String {
         if (tools) return ToolProtocol.chat(p, system, messages, maxTokens, temperature, timeoutMs, cache, onUsage, think, web, onDelta, readingTools, answerImage)
         // web = true: 这一次开着网络 (沟通 规则 XIV 的限时网络, 方式见 webMode); 服务商的接口不认搜索 (400 / 404 / 405 / 422) 时,
         // 不联网再答一次, 并在系统提示里说明没能联网 (同 ai_assist.chat_messages)
@@ -334,7 +346,7 @@ object Ai {
 
     private val ADAPTIVE_RE = Regex("claude[-_ ]?(opus|sonnet|haiku)[-_ ]?(\\d+)(?:[-_.](\\d{1,2})(?!\\d))?", RegexOption.IGNORE_CASE)
     private val ADAPTIVE_NAME_RE = Regex("claude[-_ ]?(fable|mythos)", RegexOption.IGNORE_CASE)
-    private val OPENAI_REASONING_RE = Regex("^(?:openai/)?(?:o[134]|gpt-5)(?:$|[-_.])", RegexOption.IGNORE_CASE)
+    private val OPENAI_REASONING_RE = Regex("^(?:openai/)?(?:o[134]|gpt-[5-9])(?:$|[-_.])", RegexOption.IGNORE_CASE)
 
     fun isOpenAiReasoning(model: String): Boolean = OPENAI_REASONING_RE.containsMatchIn(model.trim())
 
@@ -392,7 +404,18 @@ object Ai {
         return parts.put(prompt)
     }
 
-    private fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray = imageContent(p.protocol, img, text)
+    internal fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray {
+        val parts = imageContent(p.protocol, img.prepared(p.quality), text)
+        if (familyOf(p) == "chatgpt" || isOpenAiReasoning(p.model)) {
+            val detail = when (p.quality) {
+                "high", "original" -> "high"
+                "economy" -> "low"
+                else -> return parts
+            }
+            for (i in 0 until parts.length()) parts.getJSONObject(i).optJSONObject("image_url")?.put("detail", detail)
+        }
+        return parts
+    }
 
     /** 测试用: 带这张图片的识别请求体长什么样 (不发出去). */
     internal fun requestBodyForTest(p: Profile, data: ByteArray): String {
@@ -442,6 +465,11 @@ object Ai {
     }
 
     internal fun buildBody(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
+                          cache: Boolean, thinkOff: Boolean, thinkOn: Boolean): JSONObject {
+        return p.applyEffort(baseBody(p, system, messages, maxTokens, temperature, cache, thinkOff, thinkOn))
+    }
+
+    private fun baseBody(p: Profile, system: String, messages: List<Pair<String, String>>, maxTokens: Int, temperature: Double,
                           cache: Boolean, thinkOff: Boolean, thinkOn: Boolean): JSONObject {
         val fam = familyOf(p)
         if (p.protocol == "gemini") return geminiBody(p, system, messages, maxTokens, temperature, thinkOn)
@@ -1071,6 +1099,10 @@ object Ai {
                 for ((role, content) in messages) input.put(JSONObject().put("role", role).put("content", content))
                 val body = JSONObject().put("model", p.model).put("instructions", system).put("max_output_tokens", maxTokens)
                     .put("input", input).put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+                if (p.requestEffort !in listOf("", "default") && isOpenAiReasoning(p.model)) {
+                    val level = p.applyEffort(JSONObject()).optString("reasoning_effort")
+                    if (level.isNotEmpty()) body.put("reasoning", JSONObject().put("effort", level))
+                }
                 if (sourceUrls != null) body.put("include", JSONArray().put("web_search_call.action.sources"))
                 val d = send(p, body, timeoutMs, openaiRoot(p) + "/responses")
                 used(d)
@@ -1078,7 +1110,7 @@ object Ai {
                 text = responsesText(d)
             }
             "gemini" -> {
-                val body = geminiBody(p, system, messages, maxTokens, temperature)
+                val body = p.applyEffort(geminiBody(p, system, messages, maxTokens, temperature))
                 body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 val d = send(p, body, timeoutMs)
                 used(d)
@@ -1086,7 +1118,7 @@ object Ai {
                 text = geminiText(d)
             }
             "anthropic" -> {
-                val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, false)
+                val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, p.requestEffort !in listOf("", "default"))
                 body.put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)))
                 for (round in 0..WEB_PAUSE_ROUNDS) {
                     val d = send(p, body, timeoutMs)
@@ -1102,7 +1134,7 @@ object Ai {
                 }
             }
             else -> {
-                val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, false)
+                val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, p.requestEffort !in listOf("", "default"))
                 body.put("tools", JSONArray().put(webTool()))
                 for (round in 0..WEB_ROUNDS) {
                     if (round >= WEB_ROUNDS) body.put("tool_choice", "none")          // 搜够了: 这一次必须直接答
@@ -1434,7 +1466,11 @@ object Ai {
 }
 
 data class Profile(val provider: String, val baseUrl: String, val protocol: String, val model: String, val apiKey: String,
-                   val family: String = "", val preset: String = "", val kind: String = "api")
+                   val family: String = "", val preset: String = "", val kind: String = "api",
+                   val effort: String = "auto", val imageQuality: String = "auto", val taskEffort: String = "") {
+    val requestEffort get() = if (effort == "auto") taskEffort else effort
+    val quality get() = if (imageQuality != "auto") imageQuality else if (taskEffort.isEmpty()) "standard" else "original"
+}
 
 data class AiCfg(val id: String, val name: String)
 
@@ -1492,7 +1528,7 @@ class AiConfig(private val file: File) {
                 }
                 profiles[k] = Profile(preset, base, if (preset == "custom") o.optString("protocol").takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!,
                     o.optString("model", def.model), Ai.decryptKey(o.optString("api_key", "")), fam, preset,
-                    o.optString("kind", "api"))
+                    o.optString("kind", "api"), o.optString("effort", "auto"), o.optString("image_quality", "auto"))
             }
         }
         if (profiles.isEmpty()) { defaults(); return }
@@ -1642,7 +1678,7 @@ class AiConfig(private val file: File) {
         val ps = JSONObject()
         for ((k, p) in profiles) ps.put(k, JSONObject().put("base_url", p.baseUrl).put("protocol", p.protocol)
             .put("model", p.model).put("family", p.family).put("preset", p.preset)
-            .put("kind", p.kind)
+            .put("kind", p.kind).put("effort", p.effort).put("image_quality", p.imageQuality)
             .put("api_key", runCatching { Ai.encryptKey(p.apiKey) }.getOrDefault("")))
         val ord = JSONArray()
         order.forEach { ord.put(it) }

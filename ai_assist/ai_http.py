@@ -266,7 +266,12 @@ def _gemini_body(profile: dict, system: str, messages: list, max_tokens: int, te
     return body
 
 
-def _build_body(profile: dict, system: str, messages: list, max_tokens: int, temperature: float,
+def _build_body(profile, system, messages, max_tokens, temperature, cache, think_off=True, think_on=False):
+    from .quality import apply_effort
+    return apply_effort(profile, _base_body(profile, system, messages, max_tokens, temperature, cache, think_off, think_on))
+
+
+def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temperature: float,
                 cache: bool, think_off: bool = True, think_on: bool = False) -> dict:
     """请求体 + 这个模型自己的策略. 每家的思考 / 缓存字段都只出现在自己那一支里:
     Anthropic 只认 cache_control 和 thinking; OpenAI 不认 thinking 字段 (带了可能 400), 缓存用 prompt_cache_key;
@@ -896,6 +901,8 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
               temperature: float, cache: bool, on_usage, *, source_urls: set[str] | None = None) -> str:
     """开着网络的一次请求 (三种方式见上). 失败抛 AIError."""
     check_profile(profile)
+    from .quality import effort, apply_effort
+    thinking = effort(profile) not in ("", "default")
     mode = web_mode(profile)
 
     def used(data):
@@ -936,6 +943,8 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
         body = {"model": profile["model"], "instructions": system, "max_output_tokens": max_tokens,
                 "input": [{"role": m["role"], "content": m["content"]} for m in messages],
                 "tools": [{"type": "web_search"}]}
+        if thinking and is_openai_reasoning(profile):
+            body["reasoning"] = {"effort": apply_effort(profile, {})["reasoning_effort"]}
         if source_urls is not None:
             body["include"] = ["web_search_call.action.sources"]
         data = _send(profile, body, timeout, opener, url=responses_url(profile))
@@ -943,7 +952,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
         collect_urls(data)
         text = _responses_text(data)
     elif mode == "gemini":                                # 原生 Gemini: 服务端 google_search 工具
-        body = _gemini_body(profile, system, messages, max_tokens, temperature, False)
+        body = _build_body(profile, system, messages, max_tokens, temperature, cache, False, thinking)
         body["tools"] = [{"google_search": {}}]
         data = _send(profile, body, timeout, opener)
         used(data)
@@ -953,7 +962,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
         msgs = list(messages)
         text = ""
         for _ in range(WEB_PAUSE_ROUNDS + 1):
-            body = _build_body(profile, system, msgs, max_tokens, temperature, cache, False, False)
+            body = _build_body(profile, system, msgs, max_tokens, temperature, cache, False, thinking)
             body["tools"] = [dict(WEB_TOOL_ANTHROPIC)]
             data = _send(profile, body, timeout, opener)
             used(data)
@@ -968,7 +977,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
         msgs = list(messages)
         text = ""
         for rnd in range(WEB_ROUNDS + 1):
-            body = _build_body(profile, system, msgs, max_tokens, temperature, cache, False, False)
+            body = _build_body(profile, system, msgs, max_tokens, temperature, cache, False, thinking)
             body["tools"] = [WEB_FUNCTION]
             if rnd >= WEB_ROUNDS:
                 body["tool_choice"] = "none"                   # 搜够了: 这一次必须直接答
@@ -1215,6 +1224,11 @@ def shrink_image(data: bytes, max_side: int = CHAT_IMAGE_MAX_SIDE) -> bytes:
 
 def image_content(profile: dict, data: bytes, mime: str, text: str) -> list:
     """一条带图片的用户消息的 content (各协议的写法不同)."""
+    from .quality import quality
+    mode = quality(profile)
+    if mode != "original":
+        data = shrink_image(data, {"economy": 1536, "standard": 2560, "high": 4096}.get(mode, 2560))
+        mime = image_mime(data) or mime
     b64 = base64.b64encode(data).decode("ascii")
     protocol = profile.get("protocol")
     if protocol == "anthropic":
@@ -1222,7 +1236,11 @@ def image_content(profile: dict, data: bytes, mime: str, text: str) -> list:
                 {"type": "text", "text": text}]
     if protocol == "gemini":
         return [{"inlineData": {"mimeType": mime, "data": b64}}, {"text": text}]
-    return [{"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+    url = {"url": f"data:{mime};base64,{b64}"}
+    if family_of(profile) == "chatgpt" or is_openai_reasoning(profile):
+        if mode in ("high", "original", "economy"):
+            url["detail"] = "low" if mode == "economy" else "high"
+    return [{"type": "image_url", "image_url": url},
             {"type": "text", "text": text}]
 
 

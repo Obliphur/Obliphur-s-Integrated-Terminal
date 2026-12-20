@@ -754,7 +754,6 @@ class FlowMixin:
         self._active_image = image
         self._answer_image_pending = None
         if image and msgs and msgs[-1]["role"] == "user":
-            image = ai_assist.shrink_image(image)
             mime = ai_assist.image_mime(image)
             if mime:
                 msgs[-1]["content"] = ai_assist.image_content(profile, image, mime, str(msgs[-1]["content"]))

@@ -3,6 +3,7 @@
 
 JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
   if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
+  let practiceAxes = null;
   const session = immersiveMode;
   const q = String(promptText || '').trim();
   const img = Array.isArray(imageData) ? imageData : (imageData ? [imageData] : []);
@@ -35,6 +36,7 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
     const subObj = (state && state[jobSubject]) || {};
     const curEx = immersiveMode.currentExercise || subObj.current_exercise || (Array.isArray(subObj.exercises) && subObj.exercises[0]) || null;
     jobExId = (curEx && curEx.id) ? String(curEx.id) : '';
+    if (curEx) practiceAxes = [curEx.difficulty, curEx.novelty];
     const stemText = (curEx && questionContext(curEx)) || immersiveMode.refText || '';
     const refKey = (curEx && curEx.id) ? ('id:' + curEx.id) : ('stem:' + stemText);
     const needFullCtx = !!(stemText && immersiveMode.sentRefKey !== refKey);
@@ -108,7 +110,7 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
   };
 
   postAction({
-    type: 'ai_teacher_ask',
+    type: 'ai_teacher_ask', practice_axes: practiceAxes,
     course: jobSubject,
     unit: jobModuleId,
     prompt: ctxPrefix,

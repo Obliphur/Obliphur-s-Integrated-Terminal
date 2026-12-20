@@ -173,12 +173,12 @@ def find_article(profile, chosen: dict) -> dict:
         if not sources:
             raise RuntimeError("未搜到原文来源，请重试或另选篇目。")
         prompt += "\n联网搜索结果：\n" + results
-        raw = ai_assist.chat_messages(profile, system, [{"role": "user", "content": prompt}],
+        raw = ai_assist.chat_messages(dict(profile, _task_effort="high", _course=True), system, [{"role": "user", "content": prompt}],
                                       timeout=240, max_tokens=8000, temperature=0.1)
     else:
         # 直接调用带引用的搜索接口，避免普通聊天在联网失败后自动退回离线回答。
-        raw = _web_chat(profile, system, [{"role": "user", "content": prompt}], timeout=240, opener=None,
-                        max_tokens=8000, temperature=0.1, cache=False, on_usage=None, source_urls=sources)
+        raw = _web_chat(dict(profile, _task_effort="high", _course=True), system, [{"role": "user", "content": prompt}], timeout=240, opener=None,
+                        max_tokens=16384, temperature=0.1, cache=False, on_usage=None, source_urls=sources)
     data = _reply(raw)
     work = _work(data, article=True) if data.get("found") is True else None
     if not work or work["id"] != chosen["id"] or work["source_url"] not in sources:

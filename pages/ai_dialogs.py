@@ -126,11 +126,20 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
     btn_fetch = ttk.Button(mrow, text=tr("获取模型列表"))
     btn_fetch.pack(side="left", padx=(8, 0))
 
-    effort_label = _label(b, tr("CLI 思考强度"))
-    effort_var = tk.StringVar(value="auto")
+    effort_label = _label(b, tr("推理强度"))
+    levels = dict(zip(("auto", "default", "minimal", "low", "medium", "high", "xhigh", "max"),
+                      ("自动", "服务商默认", "极低", "低", "中", "高", "极高", "最高")))
+    qualities = dict(zip(("auto", "economy", "standard", "high", "original"), ("自动", "节省", "标准", "高清", "原图")))
+    effort_var = tk.StringVar(value="自动")
     effort_box = ttk.Combobox(b, textvariable=effort_var,
-                              values=["auto", "low", "medium", "high", "xhigh", "max"], state="readonly")
+                              values=list(levels.values()), state="readonly")
 
+    effort_label.pack(fill="x")
+    effort_box.pack(fill="x", pady=(2, 4))
+    _label(b, tr("图片质量")).pack(fill="x")
+    quality_var = tk.StringVar(value="自动")
+    quality_box = ttk.Combobox(b, textvariable=quality_var, state="readonly", values=list(qualities.values()))
+    quality_box.pack(fill="x", pady=(2, 4))
     key_box = tk.Frame(b, bg=COLORS["bg"])
     key_box.pack(fill="x")
     _label(key_box, tr("API Key")).pack(fill="x")
@@ -193,7 +202,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
             cfg.rename_config(cid, name)
         cfg.set_profile(cid, preset=preset_key(), base_url=var_url.get(), model=cb_model.get(),
                         api_key=var_key.get(), family=family_of_ui(), protocol=ent_proto.get(),
-                        effort=effort_var.get())
+                        effort=list(levels)[effort_box.current()], image_quality=list(qualities)[quality_box.current()])
 
     def load():
         cid = state["cid"]
@@ -208,14 +217,13 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         var_url.set(prof["base_url"])
         cb_model.config(values=ai_assist.models_for(prof))
         cb_model.set(prof["model"])
-        effort_var.set(prof.get("effort") or "auto")
+        effort_var.set(levels.get(prof.get("effort"), "自动"))
+        quality_var.set(qualities.get(prof.get("image_quality"), "自动"))
         cb_family.set(tr(ai_assist.FAMILY_LABELS[state["family"]]))
         cb_family.config(state="readonly" if preset == "custom" else "disabled")
         set_proto(prof["protocol"])
         ent_url.config(state="normal" if preset == "custom" else "readonly")
         if preset in ai_assist.CLI_PROVIDERS:
-            effort_label.pack(fill="x", pady=(2, 0))
-            effort_box.pack(fill="x", pady=(2, 8))
             current_model = prof.get("model") or tr("订阅模型")
             cb_model.config(values=ai_assist.models_for(prof))
             cb_model.set(current_model)
@@ -226,8 +234,6 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
             note.config(text=tr("使用本机 {name} 的订阅登录状态；可选择或拉取可用模型（留作「订阅模型」则沿用 CLI 默认）。")
                         .format(name=_provider_label(preset)))
         else:
-            effort_label.pack_forget()
-            effort_box.pack_forget()
             ent_key.config(state="normal")
             btn_fetch.state(["!disabled"])
             cli_fields(False)
@@ -257,14 +263,9 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         set_proto("cli" if k in ai_assist.CLI_PROVIDERS else ai_assist.FAMILY_PROTOCOL[state["family"]])
         cb_model.config(values=ai_assist.models_for(dict(prof, provider=k)))
         cb_model.set(prof["model"])
-        effort_var.set(prof.get("effort") or "auto")
+        effort_var.set(levels.get(prof.get("effort"), "自动"))
+        quality_var.set(qualities.get(prof.get("image_quality"), "自动"))
         ent_url.config(state="normal" if k == "custom" else "readonly")
-        if k in ai_assist.CLI_PROVIDERS:
-            effort_label.pack(fill="x", pady=(2, 0))
-            effort_box.pack(fill="x", pady=(2, 8))
-        else:
-            effort_label.pack_forget()
-            effort_box.pack_forget()
         ent_key.config(state="disabled" if k in ai_assist.CLI_PROVIDERS else "normal")
         btn_fetch.state(["!disabled"])
         cli_fields(k in ai_assist.CLI_PROVIDERS)

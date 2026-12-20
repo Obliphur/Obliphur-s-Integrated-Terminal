@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .gaokao_rubric import (
     EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
@@ -217,7 +218,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         with self._lock:
             dedup_hint = practice_hint(self._state, mid, question_prompt)
         raw_text = call_model_text(
-            prof,
+            practice_profile(prof, eff_diff, eff_nov),
             "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
             [{"role": "user", "content": prompt + dedup_hint + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
@@ -285,7 +286,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         if prof:
             try:
                 raw_fb = call_model_text(
-                    prof,
+                    practice_profile(prof, question=target),
                     (
                         "你是新高考英语资深阅卷老师。客观题逐题核对并点明语法/语篇依据；"
                         "写作题（应用文 15 分 / 读后续写 25 分 / 概要写作 25 分·60词左右）按新高考五档标准给预估分；"

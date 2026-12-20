@@ -46,7 +46,7 @@ internal fun CourseClassicalPanel(store: CourseProgressStore, refresh: Int, onCh
                         val id = store.teacherSettings().optString("generate")
                         val profile = if (config.configs().any { it.id == id }) config.profile(id) else config.profile()
                         when {
-                            sources == null -> Ai.chatMessages(profile, system, listOf("user" to text),
+                            sources == null -> Ai.chatMessages(profile.copy(taskEffort = "high"), system, listOf("user" to text),
                                 maxTokens = 1800, temperature = 0.75)
                             Ai.webLocal(profile) -> {
                                 val chosen = requireNotNull(work)
@@ -55,10 +55,10 @@ internal fun CourseClassicalPanel(store: CourseProgressStore, refresh: Int, onCh
                                     row.getOrNull(1)?.trim()?.takeIf { it.startsWith("https://") }?.let { sources.add(it) }
                                 }
                                 check(sources.isNotEmpty()) { "未搜到原文来源，请重试或另选篇目" }
-                                Ai.chatMessages(profile, system, listOf("user" to (text + "\n联网搜索结果：\n" + results)),
+                                Ai.chatMessages(profile.copy(taskEffort = "high"), system, listOf("user" to (text + "\n联网搜索结果：\n" + results)),
                                     maxTokens = 8000, temperature = 0.1, timeoutMs = 240000)
                             }
-                            else -> Ai.webChat(profile, system, listOf("user" to text), 8000, 0.1, 240000,
+                            else -> Ai.webChat(profile.copy(taskEffort = "high"), system, listOf("user" to text), 16384, 0.1, 240000,
                                 cache = false, onUsage = null, sourceUrls = sources)
                         }
                     }

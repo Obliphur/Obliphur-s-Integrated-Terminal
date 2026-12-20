@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
@@ -314,7 +315,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         with self._lock:
             dedup_hint = practice_hint(self._state, mid, question_prompt)
         raw_text = call_model_text(
-            prof,
+            practice_profile(prof, eff_diff, eff_nov),
             "你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。",
             [{"role": "user", "content": prompt + dedup_hint + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
@@ -383,7 +384,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         if prof:
             try:
                 raw_fb = call_model_text(
-                    prof,
+                    practice_profile(prof, question=target),
                     (
                         "你是严谨的高考化学阅卷老师，按新高考采分细则逐问批改学生作答："
                         "严格核查化学用语规范（状态、条件、可逆号、ΔH 正负号、有机结构简式价键与氢原子数）、计算过程与原理表述。"
