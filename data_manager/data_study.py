@@ -73,25 +73,20 @@ class StudyMixin:
         if duration_minutes <= 0:
             return
 
-        start_date = wall_start.strftime('%Y-%m-%d')
-        end_date = wall_end.strftime('%Y-%m-%d')
-
-        if start_date == end_date:
-            hours = duration_minutes / 60.0
-            self.study_data[start_date] = self.study_data.get(start_date, 0.0) + hours
-        else:
-            midnight = wall_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-            first_part = (midnight - wall_start).total_seconds() / 60.0
-            second_part = (wall_end - midnight).total_seconds() / 60.0
-            total = first_part + second_part
-            if total > 0:
-                hours_first = duration_minutes * (first_part / total) / 60.0
-                hours_second = duration_minutes * (second_part / total) / 60.0
-                self.study_data[start_date] = self.study_data.get(start_date, 0.0) + hours_first
-                self.study_data[end_date] = self.study_data.get(end_date, 0.0) + hours_second
-            else:
-                hours = duration_minutes / 60.0
-                self.study_data[start_date] = self.study_data.get(start_date, 0.0) + hours
+        # 按每个零点的累计比例拆分，最后一天收余量，保留扣除暂停后的有效时长。
+        hours = duration_minutes / 60.0
+        cursor = wall_start
+        credited = 0.0
+        while cursor.date() < wall_end.date():
+            midnight = cursor.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+            through_midnight = hours * ((midnight - wall_start) / (wall_end - wall_start))
+            day = cursor.strftime('%Y-%m-%d')
+            self.study_data[day] = self.study_data.get(day, 0.0) + (through_midnight - credited)
+            credited = through_midnight
+            cursor = midnight
+        if hours > credited:
+            day = cursor.strftime('%Y-%m-%d')
+            self.study_data[day] = self.study_data.get(day, 0.0) + (hours - credited)
 
         self.save_study_data()
 

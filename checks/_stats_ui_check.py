@@ -9,6 +9,8 @@ import re
 import shutil
 import tempfile
 import tkinter as tk
+from datetime import datetime
+from unittest.mock import patch
 
 # 用临时目录当用户目录: 检查不会碰真实的数据 (违规记录要写文件)
 _TMP = tempfile.mkdtemp(prefix="oit_stats_check_")
@@ -25,6 +27,21 @@ from pages.stats_page import StatsPage, CONTRACT_ROWS, VIOLATION_ROWS, _level_te
 root = tk.Tk()
 root.withdraw()
 dm = DataManager()
+
+
+# 按墙钟比例分配扣除暂停后的有效时长，跨年、闰日和零点结束均不能漏记或多记。
+with patch.object(dm, "study_data", {}), patch.object(dm, "save_study_data") as save:
+    start = datetime(2026, 12, 30, 23)
+    dm.add_study_session(start, datetime(2027, 1, 1, 1), 780)
+    assert dm.study_data == {"2026-12-30": 0.5, "2026-12-31": 12.0, "2027-01-01": 0.5}
+    save.assert_called_once_with()
+    dm.add_study_session(start, datetime(2026, 12, 29, 23), 30)
+    assert dm.study_data["2026-12-30"] == 1.0
+    dm.study_data.clear()
+    dm.add_study_session(datetime(2028, 2, 28, 23), datetime(2028, 3, 1), 1500)
+    dm.add_study_session(start, datetime(2027, 1, 1), 0)
+    assert dm.study_data == {"2028-02-28": 1.0, "2028-02-29": 24.0}
+    assert save.call_count == 3
 
 
 class _Net:

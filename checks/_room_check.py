@@ -7,6 +7,7 @@ import random
 import sys
 import tempfile
 import tkinter as tk
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -914,24 +915,26 @@ def main():
         assert t_ear > t_gaze and t_ear_sec > t_ear
 
         # 5b. 回归：apply_room_action_vt 不应双重计算冷却惩罚
-        import shutil as _shutil
-        import comm as _comm
-        vt_tmp = tempfile.mkdtemp(prefix="oit_room_vt_")
-        vt_p = os.path.join(vt_tmp, "personas")
-        os.makedirs(vt_p, exist_ok=True)
-        try:
-            c_vt = _comm.Comm(vt_tmp, vt_p)
-            c_vt.set_persona("Claudia.txt")
-            c_vt.snapshot = lambda: {"state": "break"}
-            import config as _cfg
-            dv, dt = c_vt.apply_room_action_vt("Claudia.txt", [{"part": "耳畔", "secret": False}])
-            expected_t = int(t_ear * _cfg.COMM_TENSION_DAILY_RATE)
-            assert dt == expected_t, f"首次小屋动作张力应为 {expected_t}（无双重冷却衰减），实际 {dt}"
-            cd = c_vt._interaction_prepare(_comm.pid_of("Claudia.txt"))["gain_cooldowns"].get(c_ear, 0)
-            assert cd - c_vt._ms() <= _cfg.COMM_TENSION_GAIN_COOLDOWN_SECONDS * 1000 + 5000, "首次冷却应为 2 小时而非 4 小时"
-            c_vt.flush(); c_vt.voice.close()
-        finally:
-            _shutil.rmtree(vt_tmp, ignore_errors=True)
+        import config as _cfg
+        now = datetime(2026, 12, 20, 14)
+        for label, expected_t in (("日常", int(t_ear * _cfg.COMM_TENSION_DAILY_RATE)), ("特殊空闲", t_ear)):
+            with tempfile.TemporaryDirectory(dir=tmp) as vt_tmp:
+                vt_p = os.path.join(vt_tmp, "personas")
+                os.makedirs(vt_p)
+                c_vt = comm_mod.Comm(vt_tmp, vt_p, now=lambda: now)
+                try:
+                    c_vt.set_persona("Claudia.txt")
+                    c_vt.snapshot = lambda: {"state": "break"}
+                    status = {"kind": "idle", "label": label, "begin": now - timedelta(minutes=1),
+                              "end": now + timedelta(minutes=10)}
+                    with patch.object(c_vt, "other_status", return_value=status):
+                        _, dt = c_vt.apply_room_action_vt("Claudia.txt", [{"part": "耳畔", "secret": False}])
+                    assert dt == expected_t, f"{label}首次小屋动作张力应为 {expected_t}，实际 {dt}"
+                    cd = c_vt._interaction_prepare(comm_mod.pid_of("Claudia.txt"))["gain_cooldowns"][c_ear]
+                    assert cd - c_vt._ms() == _cfg.COMM_TENSION_GAIN_COOLDOWN_SECONDS * 1000, "首次只应计一次冷却"
+                finally:
+                    c_vt.flush()
+                    c_vt.voice.close()
 
         # 6. AI 建房与自主行动 / silent 回复解析
         gen = parse_generated_room('{"name":"旧书店","ascii_map":["┌──[书架]──┐","└──[门]──┘"]}', "书店")

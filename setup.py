@@ -15,6 +15,7 @@ OIT 正在运行时不装 (关闭 OIT 会断网又恢复, 升级请用 OIT 自�
     setup.exe /S [/D=安装位置]       静默安装 (没有界面, 日志在 %TEMP%\\oit-setup.log)
       选项  /nodesktop /nostart 不建桌面 / 开始菜单快捷方式   /nopython 没有 Python 也不去下载   /nopip 不装可选依赖
              /nobluetoothmidi 不装蓝牙 MIDI 支持   /run 装完打开 OIT
+    python setup.py --version-index  生成 build/setup/version-index.md
     python setup.py --selftest       自检 (不真的安装)
     python setup.py --payload 文件   用 git 里跟踪的文件打出 payload.zip (release.py 用)
 """
@@ -118,6 +119,59 @@ class SetupError(Exception):
     pass
 
 
+# ---------- 发布时的本地版本索引 ----------
+
+VERSION_NOTES = {
+    "1.0.1117": "按天分摊跨日学习时长，固定小屋自检日程，生成版本索引",
+    "1.0.1116": "合并重复的检验证据，保留分项答案和统计",
+    "1.0.1115": "同步双端的课程进度和独立检验记录",
+    "1.0.1114": "修复延迟复习冲突、判分一致性和争议记录保留",
+}
+
+
+def version_index(root: str = HERE) -> str:
+    """从已提交的版本号和相邻版本的文件差异生成索引，保留合并分支上的中间版本。"""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, timeout=30,
+                                       encoding="utf-8", errors="replace", stderr=subprocess.PIPE)
+
+    log = git("log", "-60", "--full-history", "--diff-merges=first-parent", "--format=%x00%H",
+              "-U0", "-G^APP_VERSION", "--", "config.py")
+    versions = {}
+    for entry in log.split("\0")[1:]:
+        commit, _, patch = entry.partition("\n")
+        match = re.search(r'^\+APP_VERSION\s*=\s*"(\d+\.\d+\.\d+)"', patch, re.M)
+        if match:
+            versions.setdefault(match[1], commit)
+    if not versions:
+        raise SetupError("Git 历史中未找到版本号")
+
+    lines = ["# OIT 版本索引", "", "| 版本 | 提交 | 涉及模块 | 主要修改或文件 |", "|---|---|---|---|"]
+    entries = list(versions.items())
+    for i, (version, commit) in enumerate(entries[:20]):
+        if i + 1 < len(entries):
+            changes = git("diff", "--name-only", "-z", entries[i + 1][1], commit)
+        else:
+            changes = git("diff-tree", "--root", "--no-commit-id", "-r", "--name-only", "-z", commit)
+        paths = [p for p in changes.split("\0") if p and p not in ("config.py", "Android version/app/build.gradle.kts")]
+        modules = sorted({"安卓" if p.startswith("Android version/") else p.split("/")[0] for p in paths})
+        names = list(dict.fromkeys(os.path.basename(p) for p in paths))
+        summary = VERSION_NOTES.get(version) or "、".join(names[:6]) or "版本配置"
+        if version not in VERSION_NOTES and len(names) > 6:
+            summary += f" 等，共 {len(paths)} 个文件"
+        lines.append(f"| {version} | {commit[:10]} | {'、'.join(modules) or '配置'} | {summary} |")
+    return "\n".join(lines) + "\n"
+
+
+def write_version_index(directory: str, root: str = HERE):
+    text = version_index(root)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "version-index.md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"版本索引已写入 {path}")
+
+
 # ---------- 安装包里的程序文件 ----------
 
 def tracked_files(root: str = HERE):
@@ -139,6 +193,14 @@ def build_payload(zip_path: str, root: str = HERE) -> int:
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in files:
             z.write(os.path.join(root, p), p)
+    # 发布用的索引留在构建目录，不随安装包分发，也不因历史缺失阻断打包。
+    output = os.path.dirname(os.path.abspath(zip_path))
+    release_dir = os.path.abspath(os.path.join(root, "build", "setup"))
+    if os.path.normcase(output) == os.path.normcase(release_dir):
+        try:
+            write_version_index(output, root)
+        except (OSError, subprocess.SubprocessError, SetupError) as exc:
+            print(f"未生成版本索引，{exc}")
     return len(files)
 
 
@@ -618,6 +680,9 @@ def main(argv=None):
     if "--selftest" in argv:
         print(_selftest())
         return 0
+    if "--version-index" in argv:
+        write_version_index(os.path.join(HERE, "build", "setup"))
+        return 0
     if "--payload" in argv:
         print(build_payload(argv[argv.index("--payload") + 1]), "files")
         return 0
@@ -648,6 +713,10 @@ def _selftest():
         assert not any(f.startswith("personas/") for f in files)
         z = os.path.join(d, "payload.zip")
         assert build_payload(z) == len(files)
+        index = version_index()
+        rows = [row for row in index.splitlines() if row.startswith("| ")][1:]
+        versions = [row.split("|")[1].strip() for row in rows]
+        assert versions and len(versions) == len(set(versions))
         v = payload_version(z)
         assert re.match(r"\d+\.\d+\.\d+$", v), v
         # 解压: 文件都在, 路径穿越被拒绝
