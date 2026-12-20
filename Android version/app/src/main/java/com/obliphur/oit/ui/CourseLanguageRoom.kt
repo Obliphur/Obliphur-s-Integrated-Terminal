@@ -162,7 +162,7 @@ internal fun CoursePractice.reviewLanguage(store: CourseProgressStore, row: JSON
         严格返回 JSON {"dimensions":[20,20,20,20],"feedback":"具体评语","hard_gate_failed":[]}。
         严重偏题、编造原文证据等未达标条件列入 hard_gate_failed，合格时为空。
     """.trimIndent(), JSONObject().put("stem", row.getString("stem")).put("material", material)
-        .put("answer", answer).toString())
+        .put("answer", answer).toString(), if (writing != null) "英语写作" else "语文阅读", row.getString("stem"))
     return runCatching {
         val result = JSONObject(raw.removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
         val values = result.getJSONArray("dimensions")
