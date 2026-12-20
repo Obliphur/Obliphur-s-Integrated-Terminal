@@ -2,6 +2,8 @@ package com.obliphur.oit.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.OutlinedTextField
@@ -125,6 +127,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     var difficulty by rememberSaveable { mutableStateOf("基础") }
     var note by rememberSaveable(practice.unit, practice.mode) { mutableStateOf("") }
     var custom by rememberSaveable(practice.unit, practice.track) { mutableStateOf(false) }
+    val attachments = remember(practice, current?.optString("id"), index) { mutableStateListOf<AnswerImage>() }
     val builtIn = practice.language && (!custom || practice.formal)
     var excerpt by rememberSaveable(practice.unit) { mutableStateOf("") }
     var genre by rememberSaveable(practice.unit) { mutableStateOf("free") }
@@ -300,17 +303,25 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
             } else {
                 Dim(row.optString("hint"), color = o.accent)
                 CourseAnswerField(input, !busy) { input = it }
-                AccentButton(tr("提交批改"), !busy && input.isNotBlank(), Modifier.fillMaxWidth()) {
-                    val answer = input.trim()
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnswerImages(attachments, busy, { busy = it }, { error = it })
+                }
+                AccentButton(tr("提交批改"), !busy && (input.isNotBlank() || attachments.isNotEmpty()), Modifier.fillMaxWidth()) {
+                    val images = attachments.map { it.bytes }
+                    val answer = input.trim().ifEmpty { "（作答见附图）" }
                     val original = input
                     runTask {
                         val pending = if (gaokao && original != row.optString("draft")) practice.saveDraft(current, original) else current
-                        practice.answer(pending, answer, practice.review(store, stem, answer, label))
+                        val mark = withAnswerImages(images) { practice.review(store, stem, answer, label) }
+                        practice.answer(pending, answer, mark)
                     }
                 }
                 if (!practice.formal) PlainButton(tr("提示"), !busy) {
+                    val images = attachments.map { it.bytes }
                     runTask {
-                        val hint = practice.askModel(store, "teacher", "针对题目给一条简短提示，不给最终答案。", stem + "\n" + input)
+                        val hint = withAnswerImages(images) {
+                            practice.askModel(store, "teacher", "针对题目给一条简短提示，不给最终答案。", stem + "\n" + input)
+                        }
                         practice.update(current) { _, item -> item.put("hint", hint).put("draft", input) }
                     }
                 }

@@ -654,12 +654,14 @@ class LocalWebServer:
         handle_action: Callable[[dict], dict],
         thread_name: str = "oit-web",
         extra_get: Callable[[str], tuple[int, bytes, str] | None] | None = None,
+        max_body_bytes: int = 10 * 1024 * 1024,
     ):
         self._html_provider = html_provider
         self._get_state = get_state
         self._handle_action = handle_action
         self._thread_name = thread_name
         self._extra_get = extra_get
+        self._max_body_bytes = max_body_bytes
         self.token = secrets.token_urlsafe(16)
         self._server: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -752,7 +754,7 @@ class LocalWebServer:
                     return
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
-                    if length < 0 or length > 10 * 1024 * 1024:
+                    if length < 0 or length > srv_ref._max_body_bytes:
                         self._send_json(413, {"ok": False, "error": "payload_too_large"})
                         return
                     raw = self.rfile.read(length) if length else b"{}"

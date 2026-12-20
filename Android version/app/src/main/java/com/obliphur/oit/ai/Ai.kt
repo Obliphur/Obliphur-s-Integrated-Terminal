@@ -353,7 +353,7 @@ object Ai {
         else JSONObject().put("type", "enabled").put("budget_tokens", THINK_BUDGET)
 
     // ---- 识别字体 (沟通 🖼, 同 ai_assist.ocr_image): 图片只发给模型一次, 不存下来, 也不进聊天记录 ----
-    class ImagePart(val mime: String, val b64: String)
+    class ImagePart(val mime: String, val b64: String, val additional: List<ImagePart> = emptyList())
     /** 这个线程里的下一次请求, 最后一条用户消息带上这张图片 (请求线程开头设置, 用完清掉; chatFn 的签名不变). */
     val imageLocal = ThreadLocal<ImagePart?>()
     const val OCR_MAX_BYTES = 4_500_000                 // 图片文件最大多大 (Anthropic 接口的上限是 5 MB)
@@ -376,16 +376,21 @@ object Ai {
     }
 
     /** 一条带图片的用户消息的 content (各协议的写法不同). */
-    internal fun imageContent(protocol: String, img: ImagePart, text: String): JSONArray =
-        if (protocol == "anthropic") JSONArray()
-            .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", img.mime).put("data", img.b64)))
-            .put(JSONObject().put("type", "text").put("text", text))
-        else if (protocol == "gemini") JSONArray()
-            .put(JSONObject().put("inlineData", JSONObject().put("mimeType", img.mime).put("data", img.b64)))
-            .put(JSONObject().put("text", text))
-        else JSONArray()
-            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:${img.mime};base64,${img.b64}")))
-            .put(JSONObject().put("type", "text").put("text", text))
+    internal fun imageContent(protocol: String, img: ImagePart, text: String): JSONArray {
+        val parts = JSONArray()
+        for (part in listOf(img) + img.additional) {
+            parts.put(when (protocol) {
+                "anthropic" -> JSONObject().put("type", "image").put("source", JSONObject()
+                    .put("type", "base64").put("media_type", part.mime).put("data", part.b64))
+                "gemini" -> JSONObject().put("inlineData", JSONObject().put("mimeType", part.mime).put("data", part.b64))
+                else -> JSONObject().put("type", "image_url").put("image_url", JSONObject()
+                    .put("url", "data:${part.mime};base64,${part.b64}"))
+            })
+        }
+        val prompt = JSONObject().put("text", text)
+        if (protocol != "gemini") prompt.put("type", "text")
+        return parts.put(prompt)
+    }
 
     private fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray = imageContent(p.protocol, img, text)
 

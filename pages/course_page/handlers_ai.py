@@ -128,7 +128,7 @@ class _AIHandlersMixin:
             desc = self.registry.get(course)
             course_label = desc.name if desc else course
             prompt = str(body.get("prompt") or "").strip()
-            image_data = str(body.get("image") or "").strip()
+            image_data = body.get("image") or ""
             unit = str(body.get("unit") or "")
             unit_info = str(body.get("unit_info") or "")
             exercise_id = str(body.get("exercise_id") or "")

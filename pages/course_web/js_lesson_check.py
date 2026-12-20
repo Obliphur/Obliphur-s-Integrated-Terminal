@@ -109,13 +109,14 @@ async function runLessonCheck(m, action, value='') {
   renderImmersiveOverlay();
   try {
     const r = await postAction({type:'lesson_check', subject:m.subject, module_id:m.moduleId, lesson_id:m.lessonId,
-      action, value, ...(action === 'submit' && m.pendingImage ? {image_data_url:m.pendingImage} : {}), rev:m.mastery.rev || 0});
+      action, value, ...(action === 'submit' && m.pendingImages?.length ? {image_data_url:m.pendingImages} : {}), rev:m.mastery.rev || 0});
     if (!r.ok) { m.error = r.error || '请求失败'; return; }
     const oldRev = m.mastery.rev;
     m.mastery = r.mastery;
     if (r[m.subject]) state[m.subject] = r[m.subject];
     if (action !== 'hint') {
-      m.draftText = m.pendingImage = m.cameraPreview = '';
+      m.pendingImages = [];
+      m.draftText = m.cameraPreview = '';
       m.cameraOpen = false;
       const input = document.getElementById('imChatInput');
       if (input) input.value = '';

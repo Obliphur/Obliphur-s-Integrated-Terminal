@@ -254,6 +254,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             get_state=self._build_live_web_state,
             handle_action=self._dispatch_web_action,
             thread_name="oit-course-web",
+            max_body_bytes=32 * 1024 * 1024,
             extra_get=self._serve_extra_get,
         )
         self._schedule_ui_poll()
