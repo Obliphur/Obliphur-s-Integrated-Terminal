@@ -47,6 +47,64 @@ internal object CourseMastery {
         return value
     }
 
+    private val sharedFields = listOf("stem", "answer", "detail")
+
+    // 仅合并与第一项相同的证据，保留分项独有的诊断。
+    private fun evidence(groups: List<List<JSONObject>>, expand: Boolean) {
+        for (group in groups) {
+            if (group.size < 2) continue
+            val first = group.firstOrNull { it.optInt("part") == 1 } ?: continue
+            for (row in group) {
+                if (row === first) continue
+                val fields = row.optJSONArray("shared")?.strings().orEmpty()
+                row.remove("shared")
+                val shared = JSONArray()
+                for (key in sharedFields) {
+                    if (key in fields && !row.has(key) && first.has(key)) row.put(key, first.get(key))
+                    if (!expand && row.has(key) && row.opt(key) == first.opt(key)) {
+                        row.remove(key)
+                        shared.put(key)
+                    }
+                }
+                if (shared.length() > 0) row.put("shared", shared)
+            }
+        }
+    }
+
+    // 仅用于刚读取或复制的存档，避免旧版明细在同步时继续重复传输。
+    fun compactEvidence(m: JSONObject?) {
+        if (m == null) return
+        evidence(CourseProfile.sessions(m.optJSONArray("history")), false)
+        val archive = m.optJSONObject("archive") ?: return
+        if (!archive.optBoolean("compact")) {
+            evidence(CourseProfile.sessions(archive.optJSONArray("records")), false)
+            archive.put("compact", true)
+        }
+    }
+
+    fun expandedHistory(m: JSONObject): JSONArray {
+        val history = m.optJSONArray("history")?.let { JSONArray(it.toString()) } ?: JSONArray()
+        evidence(CourseProfile.sessions(history), true)
+        return history
+    }
+
+    // 归档证据不可变，追加时只复制数组。复核和旧档迁移需要改写分项时才复制明细。
+    private fun copyForUpdate(m: JSONObject, replay: Boolean = false): JSONObject {
+        val data = JSONObject()
+        m.keys().forEach { if (it != "archive") data.put(it, m.get(it)) }
+        val next = JSONObject(data.toString())
+        val old = m.optJSONObject("archive") ?: return next
+        val archive = CourseProfile.totals(old)
+        old.optJSONObject("legacy")?.let { archive.put("legacy", it) }
+        val records = old.optJSONArray("records") ?: JSONArray()
+        if (replay || !old.optBoolean("compact")) {
+            val copy = JSONArray(records.toString())
+            evidence(CourseProfile.sessions(copy), replay)
+            archive.put("records", copy)
+        } else archive.put("records", records)
+        return next.put("archive", archive.put("compact", true))
+    }
+
     fun start(m: JSONObject, mode: String, raw: String, day: LocalDate = LocalDate.now(), parts: Int = 1,
               pilot: Boolean = false, requested: Long = System.currentTimeMillis()): JSONObject {
         require(parts == 1 || (mode == "test" && parts in listOf(3, 5)))
@@ -56,7 +114,7 @@ internal object CourseMastery {
         val stem = question.content("stem", 4000)
         val started = System.currentTimeMillis()
         require(stem != m.optString("last") && stem != m.optString("source")) { "题目重复，请重新出题" }
-        return JSONObject(m.toString()).put("active", JSONObject().put("mode", mode).put("stem", stem).put("hints", JSONArray()).apply {
+        return copyForUpdate(m).put("active", JSONObject().put("mode", mode).put("stem", stem).put("hints", JSONArray()).apply {
             put("session", java.util.UUID.randomUUID().toString())
             put("started", started).put("wait_ms", (started - requested).coerceAtLeast(0L))
             extra.forEach { put(it, question.content(it, 4000).take(80)) }
@@ -65,7 +123,7 @@ internal object CourseMastery {
     }
 
     fun hint(m: JSONObject, raw: String, requested: Long = System.currentTimeMillis()): JSONObject {
-        val next = JSONObject(m.toString())
+        val next = copyForUpdate(m)
         val active = next.getJSONObject("active")
         val shown = active.getJSONArray("hints")
         require(active.getString("mode") == "practice" && shown.length() < hints.size) { "该题不提供更多提示" }
@@ -76,7 +134,8 @@ internal object CourseMastery {
 
     fun review(m: JSONObject, session: String, part: Int, action: String, cause: String = ""): JSONObject {
         require(session.isNotBlank() && part in 1..5 && action in setOf("dispute", "uphold", "pass", "fail", "void"))
-        val next = JSONObject(m.toString())
+        val next = copyForUpdate(m, replay = true)
+        evidence(CourseProfile.sessions(next.optJSONArray("history")), true)
         val row = next.optJSONArray("history")?.let { history ->
             (0 until history.length()).mapNotNull { history.optJSONObject(it) }.firstOrNull {
                 it.optString("session") == session && it.optInt("part") == part
@@ -106,20 +165,21 @@ internal object CourseMastery {
     }
 
     // 整场决定等级，分项独立计数。按原提交时间重放，避免复核旧题覆盖后续结果。
-    private fun recompute(next: JSONObject, reviewed: JSONObject? = null): JSONObject {
+    private fun recompute(next: JSONObject, reviewed: JSONObject? = null, append: Boolean = false): JSONObject {
         val groups = CourseProfile.sessions(next.optJSONArray("history"))
-        val archived = CourseProfile.sessions(next.optJSONObject("archive")?.optJSONArray("records"))
+        val archived = if (append) emptyList() else CourseProfile.sessions(next.optJSONObject("archive")?.optJSONArray("records"))
         if (!next.has("baseline_level")) {
             next.put("baseline_level", next.optInt("level").takeIf { it in levels } ?: 0)
                 .put("baseline_due", next.optString("due"))
             groups.mapNotNull { it.first().optLong("submitted").takeIf { t -> t > 0 } }
                 .minOrNull()?.let { next.put("baseline_at", it) }
         }
-        var level = next.optInt("baseline_level")
-        var due = next.optString("baseline_due")
+        var level = next.optInt(if (append) "level" else "baseline_level")
+        var due = next.optString(if (append) "due" else "baseline_due")
         val cutoff = next.optLong("baseline_at")
         var latestError: JSONObject? = null
-        for (group in (archived + groups).sortedBy { it.first().optLong("submitted") }) {
+        val attempts = if (append) groups.takeLast(1) else (archived + groups).sortedBy { it.first().optLong("submitted") }
+        for (group in attempts) {
             val first = group.first()
             if (first.has("submitted") && first.optLong("submitted") < cutoff) continue
             val valid = group.filterNot { it.optString("review_state") == "已作废" }
@@ -159,14 +219,17 @@ internal object CourseMastery {
                 next.put("source", "").put("cause", "").put("detail", "")
             }
         }
+        evidence(groups, false)
+        if (!append) evidence(archived, false)
         val (pending, finished) = groups.dropLast(10).partition { group ->
             group.any { it.optString("review_state") == "争议中" }
         }
         if (finished.isNotEmpty()) {
             val archive = next.optJSONObject("archive") ?: JSONObject().also { next.put("archive", it) }
             // 旧档只有汇总值。保留这份基线，供桌面端重建归档时使用。
-            if (!archive.has("legacy")) archive.put("legacy", JSONObject(archive.toString()).apply { remove("records") })
-            val records = archive.optJSONArray("records") ?: JSONArray().also { archive.put("records", it) }
+            if (!archive.has("legacy")) archive.put("legacy", CourseProfile.totals(archive))
+            val records = JSONArray(archive.optJSONArray("records")?.objects().orEmpty())
+            archive.put("records", records).put("compact", true)
             for (group in finished) for (row in group) {
                 CourseProfile.accumulate(archive, row)
                 records.put(row)
@@ -179,7 +242,7 @@ internal object CourseMastery {
     fun correct(m: JSONObject, cause: String): JSONObject {
         require(cause in causes && !m.has("active") && m.optString("source").isNotBlank())
         val previous = m.optString("cause")
-        val next = JSONObject(m.toString()).put("cause", cause)
+        val next = copyForUpdate(m).put("cause", cause).put("detail", "")
         val history = next.optJSONArray("history") ?: JSONArray()
         for (i in history.length() - 1 downTo 0) {
             val row = history.optJSONObject(i) ?: continue
@@ -188,12 +251,24 @@ internal object CourseMastery {
                 return next
             }
         }
-        // 最近一次错题已移出十条明细，纠正分类时只转移一笔归档计数。
-        val counts = next.optJSONObject("archive")?.optJSONObject("causes") ?: return next
-        val oldCount = counts.optInt(previous)
-        if (previous != cause && previous in causes && oldCount > 0) {
-            if (oldCount == 1) counts.remove(previous) else counts.put(previous, oldCount - 1)
-            counts.put(cause, counts.optInt(cause) + 1)
+        // 更正归档明细，同时更新汇总。只有找不到明细时才调整旧档基线。
+        val archive = next.optJSONObject("archive") ?: return next
+        val records = archive.optJSONArray("records")?.objects().orEmpty()
+        val index = records.indexOfLast { !it.optBoolean("passed") && !it.has("excluded") &&
+            it.optString("review_state") != "争议中" && it.optString("cause") == previous }
+        if (index >= 0) {
+            val updated = JSONArray(records)
+            updated.put(index, JSONObject(records[index].toString()).put("cause", cause))
+            archive.put("records", updated)
+        } else archive.optJSONObject("legacy")?.let { archive.put("legacy", JSONObject(it.toString())) }
+        val totals = if (index >= 0) listOf(archive) else listOfNotNull(archive, archive.optJSONObject("legacy"))
+        for (stats in totals) {
+            val counts = stats.optJSONObject("causes") ?: continue
+            val oldCount = counts.optInt(previous)
+            if (previous != cause && previous in causes && oldCount > 0) {
+                if (oldCount == 1) counts.remove(previous) else counts.put(previous, oldCount - 1)
+                counts.put(cause, counts.optInt(cause) + 1)
+            }
         }
         return next
     }
@@ -223,11 +298,14 @@ internal object CourseMastery {
             "判定与诊断不一致，请重试"
         }
         val stem = active.content("stem", 4000)
-        val next = JSONObject(m.toString()).put("last", stem).put("feedback", result.content("feedback"))
+        val sid = active.optString("session").ifBlank { java.util.UUID.randomUUID().toString() }
+        val append = m.optJSONArray("history")?.objects().orEmpty().all {
+            it.optString("session") != sid && it.optLong("submitted") <= submitted
+        }
+        val next = copyForUpdate(m, replay = !append).put("last", stem).put("feedback", result.content("feedback"))
         next.remove("active")
         if (!passed && cause.isNotEmpty()) next.put("cause", cause).put("detail", detail).put("source", stem)
         val history = next.optJSONArray("history") ?: JSONArray()
-        val sid = active.optString("session").ifBlank { java.util.UUID.randomUUID().toString() }
         val wait = active.optLong("wait_ms") + active.optLong("hint_ms") + (System.currentTimeMillis() - submitted).coerceAtLeast(0L)
         val elapsed = (submitted - active.optLong("started", submitted) - active.optLong("hint_ms")).coerceAtLeast(0L)
         val marks = outcomes.ifEmpty { listOf(if (passed) "通过" else cause) }
@@ -250,6 +328,6 @@ internal object CourseMastery {
             val timing = "作答 " + elapsed / 1000 + " 秒 · 等待 " + wait / 1000 + " 秒"
             next.put("feedback", summary + "\n" + labels.joinToString("、") + "\n" + timing + "\n\n" + next.getString("feedback"))
         }
-        return recompute(next.put("history", history))
+        return recompute(next.put("history", history), append = append)
     }
 }

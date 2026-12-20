@@ -592,7 +592,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
-    fun startGaokaoLesson(courseId: String, moduleId: String, lessonId: String): Boolean {
+    fun startGaokaoLesson(courseId: String, moduleId: String, lessonId: String): Boolean = synchronized(lessonLock) {
         if (!isGaokao(courseId) || lessonId.isBlank()) return false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val gobj = gaokaoObj(root, courseId)
@@ -619,7 +619,7 @@ class CourseProgressStore(private val dataDir: File) {
         note: String = "",
         memoryIds: List<String> = emptyList(),
         nextLessonId: String = "",
-    ): Boolean {
+    ): Boolean = synchronized(lessonLock) {
         if (!isGaokao(courseId) || lessonId.isBlank()) return false
         val now = LocalDateTime.now().withNano(0).toString()
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
@@ -631,7 +631,10 @@ class CourseProgressStore(private val dataDir: File) {
         row.put("status", "done")
         row.put("passed_by", if (passedBy == "teacher") "teacher" else "manual")
         if (row.optString("completed_at").isBlank()) row.put("completed_at", now)
-        if (note.isNotBlank()) row.put("note", note.trim().take(2000))
+        if (note.isNotBlank()) {
+            row.put("note", note.trim().take(2000))
+            CourseSync.stamp(row, "note_rev")
+        }
         row.put("updated_at", now)
         if (nextLessonId.isNotBlank()) mp.put("current_lesson_id", nextLessonId)
         if (memoryIds.isNotEmpty()) {
@@ -643,7 +646,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
-    fun resetGaokaoLesson(courseId: String, moduleId: String, lessonId: String): Boolean {
+    fun resetGaokaoLesson(courseId: String, moduleId: String, lessonId: String): Boolean = synchronized(lessonLock) {
         if (!isGaokao(courseId) || lessonId.isBlank()) return false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val gobj = gaokaoObj(root, courseId)
@@ -653,6 +656,7 @@ class CourseProgressStore(private val dataDir: File) {
         val lmap = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
         val row = lmap.optJSONObject(lessonId) ?: JSONObject().also { lmap.put(lessonId, it) }
         row.put("status", "todo")
+        CourseSync.stamp(row, "reset_rev")
         row.put("completed_at", "")
         row.put("passed_by", "")
         row.put("updated_at", LocalDateTime.now().withNano(0).toString())
@@ -660,7 +664,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
-    fun saveGaokaoLessonNote(courseId: String, moduleId: String, lessonId: String, note: String): Boolean {
+    fun saveGaokaoLessonNote(courseId: String, moduleId: String, lessonId: String, note: String, expected: String? = null): Boolean = synchronized(lessonLock) {
         if (!isGaokao(courseId) || lessonId.isBlank()) return false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val gobj = gaokaoObj(root, courseId)
@@ -668,7 +672,9 @@ class CourseProgressStore(private val dataDir: File) {
         val mp = lp.optJSONObject(moduleId) ?: JSONObject().also { lp.put(moduleId, it) }
         val lmap = mp.optJSONObject("lessons") ?: JSONObject().also { mp.put("lessons", it) }
         val row = lmap.optJSONObject(lessonId) ?: JSONObject().also { lmap.put(lessonId, it) }
+        if (expected != null && row.optString("note") != expected) return false
         row.put("note", note.trim().take(2000))
+        CourseSync.stamp(row, "note_rev")
         row.put("updated_at", LocalDateTime.now().withNano(0).toString())
         return Store.write(desktopStateFile, root)
     }
@@ -743,11 +749,22 @@ class CourseProgressStore(private val dataDir: File) {
         return Store.write(desktopStateFile, root)
     }
 
+    fun learningMaterials(course: String): List<JSONObject> = synchronized(lessonLock) {
+        CourseSync.materials(Store.readObj(desktopStateFile) ?: JSONObject(), course)
+    }
+
+    fun reviewMaterial(course: String, id: String, revision: String, hit: Boolean, day: LocalDate = LocalDate.now()): Boolean =
+        synchronized(lessonLock) {
+            val root = Store.readObj(desktopStateFile) ?: return false
+            CourseSync.review(root, course, id, revision, hit, day) && Store.write(desktopStateFile, root)
+        }
+
     /** 导出与桌面端 CourseStore.sync_doc() 同构的跨设备同步文档。 */
     @Synchronized
     fun syncDoc(): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         val root = Store.readObj(desktopStateFile)
+        if (root != null) CourseSync.export(root).takeIf { it.length() > 0 }?.let { out["prog:learning"] = it }
         out["meta"] = JSONObject()
             .put("active_course", activeCourse())
             .put("enabled_courses", JSONArray(CourseCatalog.courses().map { it.id }.filter { it in enabledCourses() }))
@@ -817,6 +834,11 @@ class CourseProgressStore(private val dataDir: File) {
                 "oep" -> gobj.optJSONObject("selected_modules")?.optString("oep").orEmpty()
                 else -> gobj.optString("selected_module")
             }.ifBlank { gobj.optString("active_module_id") }
+            val progress = gobj.optJSONObject("lesson_progress") ?: JSONObject()
+            for (mid in progress.keys()) {
+                val lessons = progress.optJSONObject(mid)?.optJSONObject("lessons") ?: continue
+                for (lid in lessons.keys()) CourseMastery.compactEvidence(lessons.optJSONObject(lid)?.optJSONObject("mastery"))
+            }
             out["gaokao:$gid"] = JSONObject()
                 .put("selected_module", sel)
                 .put("basic_mode", gobj.optBoolean("basic_mode", false))
@@ -824,7 +846,7 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("novelty_target", gobj.optInt("novelty_target", 20))
                 .put("memorized_ids", gobj.optJSONArray("memorized_ids") ?: JSONArray())
                 .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
-                .put("lesson_progress", gobj.optJSONObject("lesson_progress") ?: JSONObject())
+                .put("lesson_progress", progress)
                 .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
                 .apply {
                     if (checkpoint != null) put("resume", checkpoint.json())
@@ -859,6 +881,7 @@ class CourseProgressStore(private val dataDir: File) {
                         changed = true
                     }
                 }
+                key == "prog:learning" -> if (CourseSync.merge(root, value)) changed = true
                 key.startsWith("prog:") -> {
                     val cid = key.removePrefix("prog:")
                     if (cid !in listOf("music", "literature", "english")) continue
@@ -1028,39 +1051,26 @@ class CourseProgressStore(private val dataDir: File) {
                                 val rrow = rLessons.optJSONObject(lid) ?: return@forEach
                                 val lrow = lLessons.optJSONObject(lid)
                                 if (lrow == null) {
-                                    lLessons.put(lid, JSONObject(rrow.toString()))
+                                    val copy = JSONObject(rrow.toString())
+                                    CourseMastery.compactEvidence(copy.optJSONObject("mastery"))
+                                    lLessons.put(lid, copy)
                                     if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
                                     changed = true
                                 } else {
                                     for (field in listOf("mastery", "studio")) {
                                         val remote = rrow.optJSONObject(field) ?: continue
                                         if (remote.optLong("rev") > (lrow.optJSONObject(field)?.optLong("rev") ?: 0L)) {
-                                            lrow.put(field, JSONObject(remote.toString()))
+                                            val copy = JSONObject(remote.toString())
+                                            if (field == "mastery") CourseMastery.compactEvidence(copy)
+                                            lrow.put(field, copy)
                                             changed = true
                                         }
                                     }
-                                    val rSt = rrow.optString("status", "todo")
-                                    val lSt = lrow.optString("status", "todo")
-                                    if ((LESSON_STATUS_RANK[rSt] ?: 0) > (LESSON_STATUS_RANK[lSt] ?: 0)) {
-                                        lrow.put("status", rSt)
-                                        if (rrow.optString("completed_at").isNotBlank()) lrow.put("completed_at", rrow.optString("completed_at"))
-                                        if (rrow.optString("passed_by").isNotBlank()) lrow.put("passed_by", rrow.optString("passed_by"))
-                                        changed = true
-                                    }
-                                    if (rrow.optInt("review_count", 0) > lrow.optInt("review_count", 0)) {
-                                        lrow.put("review_count", rrow.optInt("review_count", 0))
-                                        changed = true
-                                    }
-                                    val rTs = rrow.optString("updated_at")
-                                    val lTs = lrow.optString("updated_at")
-                                    if (rTs > lTs) {
-                                        lrow.put("updated_at", rTs)
-                                        if (rrow.optString("note").isNotBlank()) lrow.put("note", rrow.optString("note").take(2000))
-                                        if (rCur.isNotBlank()) lmp.put("current_lesson_id", rCur)
-                                        changed = true
-                                    } else if (rrow.optString("note").isNotBlank() && lrow.optString("note").isBlank()) {
-                                        lrow.put("note", rrow.optString("note").take(2000))
-                                        changed = true
+                                    val reset = rrow.optString("reset_rev").compareTo(lrow.optString("reset_rev"))
+                                    val newer = rrow.optString("updated_at") > lrow.optString("updated_at")
+                                    if (CourseSync.mergeLesson(lrow, rrow, LESSON_STATUS_RANK)) changed = true
+                                    if (rCur.isNotBlank() && (reset > 0 || reset == 0 && newer)) {
+                                        lmp.put("current_lesson_id", rCur)
                                     }
                                 }
                             }

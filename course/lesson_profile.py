@@ -28,7 +28,7 @@ def verdict(group):
     return next((r for r in reversed(eligible) if not r['passed']), (eligible or group)[-1])
 
 
-def archive(raw):
+def archive(raw, *, totals_only=False):
     raw = raw if isinstance(raw, dict) else {}
     result = {k: raw[k] if type(raw.get(k)) is int and raw[k] > 0 else 0 for k in COUNTS}
     result['points'] = {k: [v[0], v[1]] for k, v in raw.get('points', {}).items()
@@ -41,16 +41,18 @@ def archive(raw):
                         and type(v) is int and v > 0} if isinstance(causes, dict) else {}
     for k in ('last_day', 'last_independent'):
         result[k] = _day(raw.get(k))
+    if totals_only:
+        return result
     result['records'] = [dict(row) for row in raw.get('records', [])
                          if isinstance(row, dict) and row.get('mode') in ('practice', 'test', 'variant', 'review')
                          and type(row.get('passed')) is bool]
     if isinstance(raw.get('legacy'), dict):
-        result['legacy'] = {k: v for k, v in archive(raw['legacy']).items() if k not in ('records', 'legacy')}
+        result['legacy'] = archive(raw['legacy'], totals_only=True)
     return result
 
 
 def accumulate(raw, rows):
-    stats = archive(raw)
+    stats = archive(raw, totals_only=True)
     groups = sessions(rows)
     for group in groups:
         first = group[0]

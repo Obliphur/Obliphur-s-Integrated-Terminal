@@ -19,6 +19,7 @@ from .gaokao_rubric import (
     update_module_targets,
 )
 from .storage import CourseSubjectStore
+from .course_sync import stamp
 from .lesson_mastery import advance, normalize_mastery, revision
 from .lesson_studio import normalize_studio, prerequisites, update_studio
 from .lesson_profile import lesson_profile, summary
@@ -72,6 +73,8 @@ def normalize_lesson_progress(raw: Any) -> dict[str, dict[str, Any]]:
                     "passed_by": str(ldata.get("passed_by") or ""),
                     "review_count": max(0, int(ldata.get("review_count") or 0)),
                     "updated_at": str(ldata.get("updated_at") or ""),
+                    "reset_rev": str(ldata.get("reset_rev") or ""),
+                    "note_rev": str(ldata.get("note_rev") or ""),
                     "mastery": normalize_mastery(ldata.get("mastery")),
                     "studio": normalize_studio(ldata.get("studio")),
                 }
@@ -635,6 +638,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             clean_note = str(note or "").strip()[:2000]
             if clean_note:
                 row["note"] = clean_note
+                stamp(row, "note_rev")
             row["updated_at"] = now_s
 
             # 必背课时完成后，自动同步勾选该组必背条目
@@ -684,6 +688,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 "updated_at": "",
             })
             row["status"] = "todo"
+            stamp(row, "reset_rev")
             row["completed_at"] = ""
             row["passed_by"] = ""
             row["updated_at"] = _now_iso()
@@ -714,6 +719,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 "updated_at": "",
             })
             row["note"] = clean_note
+            stamp(row, "note_rev")
             row["updated_at"] = _now_iso()
             self._save()
             track = self._course_track_unlocked(mid)

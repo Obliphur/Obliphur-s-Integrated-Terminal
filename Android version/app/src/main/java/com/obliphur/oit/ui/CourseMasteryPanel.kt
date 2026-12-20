@@ -231,7 +231,7 @@ internal fun MasteryPanel(
         if (running) Dim("正在处理…")
         if (error.isNotBlank()) Dim(error, color = LocalOit.current.accent)
         if (m.optString("due").isNotBlank()) Dim("复验日期 · " + m.optString("due"))
-        val history = m.optJSONArray("history")
+        val history = remember(m, showHistory) { if (showHistory) Check.expandedHistory(m) else m.optJSONArray("history") }
         val size = history?.length() ?: 0
         if (size > 0) {
             val last = history?.optJSONObject(size - 1)

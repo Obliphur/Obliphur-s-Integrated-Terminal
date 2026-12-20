@@ -17,6 +17,7 @@ from .english_grader import ENG_RUBRIC_DIMS, build_english_ephemeral_context
 from .grading import classify_grade
 from .literature_grader import LIT_RUBRIC_DIMS, build_literature_ephemeral_context
 from .storage import atomic_write_json, read_json
+from .course_sync import forget, learning_doc, merge_learning, merge_lesson, stamp
 
 
 STAGE0_UNIT_ORDER = ("0.1", "0.2", "0.3", "0.4")
@@ -388,6 +389,8 @@ class CourseStore:
             cleaned = [str(x).strip() for x in raw_en if str(x or "").strip()]
             if cleaned:
                 state["enabled_courses"] = list(dict.fromkeys(cleaned))
+        if isinstance(raw.get("learning_removed"), list):
+            state["learning_removed"] = sorted({k for k in raw["learning_removed"] if isinstance(k, str) and 0 < len(k) <= 80})
         if isinstance(raw.get("triggers"), list):
             state["triggers"] = copy.deepcopy(raw["triggers"][:120])
         ac = _norm_course(raw.get("active_course"))
@@ -461,6 +464,15 @@ class CourseStore:
                     state["courses"]["english"] = ec
                 else:
                     state["courses"][cid] = copy.deepcopy(cdata)
+                    progress = state["courses"][cid].get("lesson_progress")
+                    if isinstance(progress, dict):
+                        from .lesson_mastery import compact_evidence
+                        for module in progress.values():
+                            lessons = module.get("lessons") if isinstance(module, dict) else None
+                            if isinstance(lessons, dict):
+                                for row in lessons.values():
+                                    if isinstance(row, dict):
+                                        compact_evidence(row.get("mastery"))
         return state
 
     def _save(self):
@@ -620,6 +632,7 @@ class CourseStore:
                         item["after"] = str(after).strip()[:200]
                     if unit:
                         item["unit"] = str(unit).strip()[:20]
+                    stamp(item)
                     item["updated_at"] = now_iso
                     self._save()
                     return copy.deepcopy(item)
@@ -636,6 +649,7 @@ class CourseStore:
                 "added_at": now_iso,
                 "updated_at": now_iso,
             }
+            stamp(entry)
             ec["expression_bank"].insert(0, entry)
             ec["expression_bank"] = ec["expression_bank"][:MAX_EXPRESSIONS]
             self._save()
@@ -679,6 +693,7 @@ class CourseStore:
                         days = intervals[0]
                     item["review_count"] = rc + 1
                     item["next_review_day"] = (today_dt + timedelta(days=days)).strftime("%Y-%m-%d")
+                    stamp(item)
                     item["updated_at"] = _now_iso()
                     updated += 1
             if updated:
@@ -710,6 +725,7 @@ class CourseStore:
         }
         with self._lock:
             lst = self._state.setdefault("triggers", [])
+            stamp(entry)
             lst.insert(0, entry)
             self._state["triggers"] = lst[:120]
             self._save()
@@ -748,6 +764,7 @@ class CourseStore:
             nxt = [t for t in lst if t.get("id") != tid]
             if len(nxt) == len(lst):
                 return False
+            forget(self._state, tid)
             self._state["triggers"] = nxt
             self._save()
             return True
@@ -760,6 +777,7 @@ class CourseStore:
             ec["expression_bank"] = [x for x in ec["expression_bank"] if x.get("id") != eid]
             changed = len(ec["expression_bank"]) != before
             if changed:
+                forget(self._state, eid)
                 self._save()
             return changed
 
@@ -1002,6 +1020,7 @@ class CourseStore:
             for item in cobj["weak_items"]:
                 if item.get("track") == track and item.get("kind") == kind and item.get("prompt") == key_prompt:
                     item["wrong_count"] = int(item.get("wrong_count", 1)) + 1
+                    stamp(item)
                     item["last_ts"] = now_iso
                     item["unit"] = str(unit)
                     item["target"] = copy.deepcopy(target)
@@ -1023,6 +1042,7 @@ class CourseStore:
                 "next_review_day": _today_str(),
                 "last_ts": now_iso,
             }
+            stamp(entry)
             cobj["weak_items"].append(entry)
             if len(cobj["weak_items"]) > MAX_WEAK_ITEMS:
                 cobj["weak_items"].sort(key=lambda x: (int(x.get("wrong_count", 1)), str(x.get("last_ts", ""))))
@@ -1045,6 +1065,7 @@ class CourseStore:
                     streak = int(item.get("correct_streak") or 0) + 1
                     if streak >= 3:
                         items.pop(idx)
+                        forget(self._state, item_id)
                     else:
                         lvl = min(len(intervals) - 1, int(item.get("srs_level") or 0) + 1)
                         item["correct_streak"] = streak
@@ -1055,6 +1076,7 @@ class CourseStore:
                     item["srs_level"] = 0
                     item["wrong_count"] = int(item.get("wrong_count") or 1) + 1
                     item["next_review_day"] = _today_str(day)
+                stamp(item)
                 item["last_ts"] = _now_iso()
                 self._save()
                 return True
@@ -1068,6 +1090,7 @@ class CourseStore:
             cobj["weak_items"] = [x for x in cobj["weak_items"] if x.get("id") != item_id]
             changed = len(cobj["weak_items"]) != before
             if changed:
+                forget(self._state, item_id)
                 self._save()
             return changed
 
@@ -1553,6 +1576,9 @@ class CourseStore:
                     "enabled_courses": list(self._state.get("enabled_courses") or ["music", "literature", "english"]),
                 }
             }
+            learning = learning_doc(self._state)
+            if learning:
+                out["prog:learning"] = learning
             courses = self._state.get("courses") or {}
             for cid in ("music", "literature", "english"):
                 cobj = courses.get(cid)
@@ -1704,6 +1730,8 @@ class CourseStore:
                     if ac and ac != self._state.get("active_course"):
                         self._state["active_course"] = ac
                         changed = True
+                elif key == "prog:learning":
+                    changed |= merge_learning(self._state, val)
                 elif key.startswith("prog:"):
                     cid = key.split(":", 1)[1]
                     if cid not in ("music", "literature", "english"):
@@ -1874,9 +1902,8 @@ class CourseStore:
                                 fallback[mid] = copy.deepcopy(items)
                                 changed = True
                     if isinstance(val.get("lesson_progress"), dict):
-                        from .lesson_mastery import normalize_mastery, revision
+                        from .lesson_mastery import compact_evidence, normalize_mastery, revision
                         from .lesson_studio import normalize_studio
-                        status_rank = {"todo": 0, "in_progress": 1, "done": 2}
                         dst_lp = gobj.setdefault("lesson_progress", {})
                         for lmid, rmp in val["lesson_progress"].items():
                             if not isinstance(rmp, dict):
@@ -1896,6 +1923,7 @@ class CourseStore:
                                 lrow = lmp["lessons"].get(slid)
                                 if not isinstance(lrow, dict):
                                     lmp["lessons"][slid] = copy.deepcopy(rrow)
+                                    compact_evidence(lmp["lessons"][slid].get("mastery"))
                                     if r_cur:
                                         lmp["current_lesson_id"] = r_cur
                                     changed = True
@@ -1908,30 +1936,10 @@ class CourseStore:
                                 if revision(remote) > revision(lrow.get("mastery")):
                                     lrow["mastery"] = normalize_mastery(remote)
                                     changed = True
-                                r_st = str(rrow.get("status") or "todo")
-                                l_st = str(lrow.get("status") or "todo")
-                                r_ts = str(rrow.get("updated_at") or "")
-                                l_ts = str(lrow.get("updated_at") or "")
-                                if status_rank.get(r_st, 0) > status_rank.get(l_st, 0):
-                                    lrow["status"] = r_st
-                                    if rrow.get("completed_at"):
-                                        lrow["completed_at"] = str(rrow["completed_at"])
-                                    if rrow.get("passed_by"):
-                                        lrow["passed_by"] = str(rrow["passed_by"])
-                                    changed = True
-                                if int(rrow.get("review_count") or 0) > int(lrow.get("review_count") or 0):
-                                    lrow["review_count"] = int(rrow["review_count"])
-                                    changed = True
-                                if r_ts > l_ts:
-                                    lrow["updated_at"] = r_ts
-                                    if str(rrow.get("note") or "").strip():
-                                        lrow["note"] = str(rrow["note"])[:2000]
-                                    if r_cur:
-                                        lmp["current_lesson_id"] = r_cur
-                                    changed = True
-                                elif str(rrow.get("note") or "").strip() and not str(lrow.get("note") or "").strip():
-                                    lrow["note"] = str(rrow["note"])[:2000]
-                                    changed = True
+                                updated, move = merge_lesson(lrow, rrow)
+                                changed |= updated
+                                if move and r_cur:
+                                    lmp["current_lesson_id"] = r_cur
             if changed:
                 self._save()
         return changed

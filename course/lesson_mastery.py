@@ -24,6 +24,49 @@ def _text(value, limit=4000):
     return value.strip()[:limit] if isinstance(value, str) else ''
 
 
+_SHARED = ('stem', 'answer', 'detail')
+
+
+def _evidence(rows, *, expand=False):
+    """首项持有公共证据。只共享相同内容，分项改判的诊断单独保存。"""
+    for group in sessions(rows):
+        if len(group) < 2:
+            continue
+        first = next((r for r in group if r.get('part') == 1), None)
+        if not first:
+            continue
+        for row in group:
+            if row is first:
+                continue
+            fields = row.pop('shared', [])
+            if not isinstance(fields, list):
+                fields = []
+            shared = []
+            for key in _SHARED:
+                if key in fields and key in first:
+                    row.setdefault(key, first[key])
+                if not expand and key in row and row[key] == first.get(key):
+                    del row[key]
+                    shared.append(key)
+            if shared:
+                row['shared'] = shared
+
+
+def compact_evidence(data):
+    """仅处理自有副本；迁移旧档和同步文档时不改动版本及原判。"""
+    if not isinstance(data, dict):
+        return
+    for key, owner in (('history', data), ('records', data.get('archive'))):
+        if not isinstance(owner, dict) or (key == 'records' and owner.get('compact')):
+            continue
+        rows = owner.get(key)
+        if isinstance(rows, list):
+            _evidence([r for r in rows if isinstance(r, dict) and isinstance(r.get('session'), str)
+                       and type(r.get('part')) is int])
+        if key == 'records':
+            owner['compact'] = True
+
+
 def normalize_mastery(data):
     if not revision(data):
         return {}
@@ -38,6 +81,8 @@ def normalize_mastery(data):
     history = data.get('history')
     if isinstance(data.get('archive'), dict):
         m['archive'] = archive(data['archive'])
+        if data['archive'].get('compact'):
+            m['archive']['compact'] = True
     m.update(rev=revision(data), level=level, due=due, history=[],
              cause=data.get('cause') if data.get('cause') in CAUSES else '')
     if type(data.get('baseline_level')) is int and data['baseline_level'] in (0, 3, 4, 5, 6):
@@ -63,12 +108,15 @@ def normalize_mastery(data):
                                    ('original_cause', 12), ('original_detail', 2000)):
                     if _text(row.get(key)):
                         item[key] = _text(row[key], limit)
+                if isinstance(row.get('shared'), list):
+                    item['shared'] = row['shared']
                 if type(row.get('original_passed')) is bool:
                     item['original_passed'] = row['original_passed']
                 for key in ('submitted', 'answer_ms', 'wait_ms'):
                     if type(row.get(key)) is int and row[key] >= 0:
                         item[key] = row[key]
     # 按场次去重后再限制最近十场，冻结中的整场另行保留。
+    compact_evidence(m)
     _trim_history(m)
     active = data.get('active')
     if isinstance(active, dict) and active.get('mode') in MODES and _text(active.get('stem')):
@@ -115,28 +163,21 @@ def _required(obj, key):
 
 
 def _rebuild_archive(raw):
-    stats = archive(raw)
-    records = stats.get('records', [])
-    legacy = stats.get('legacy')
-    if not isinstance(legacy, dict):
-        legacy = {k: v for k, v in stats.items() if k not in ('records', 'legacy')}
-    rebuilt = copy.deepcopy(legacy)
-    for group in sessions(records):
-        rebuilt = accumulate(rebuilt, group)
-    rebuilt['legacy'] = copy.deepcopy(legacy)
-    rebuilt['records'] = copy.deepcopy(records)
-    return archive(rebuilt)
+    """复核已归档的分项时才重算，汇总旧版无明细的存量和现存记录。"""
+    records = raw['records']
+    legacy = raw.get('legacy', {})
+    return dict(accumulate(legacy, records), legacy=legacy, records=records, compact=True)
 
 
 def _archive_groups(raw, groups):
-    stats = archive(raw)
+    stats = raw or {}
     legacy = stats.get('legacy')
     if not isinstance(legacy, dict):
-        legacy = {k: copy.deepcopy(v) for k, v in stats.items() if k not in ('records', 'legacy')}
-    records = copy.deepcopy(stats.get('records', []))
-    for group in groups:
-        records.extend(copy.deepcopy(group))
-    return _rebuild_archive(dict(legacy=legacy, records=records))
+        legacy = archive(stats, totals_only=True)
+    rows = [r for group in groups for r in group]
+    records = stats.get('records', [])
+    records.extend(rows)
+    return dict(accumulate(stats, rows), legacy=legacy, records=records, compact=True)
 
 
 def _trim_history(m):
@@ -150,13 +191,16 @@ def _trim_history(m):
     m['history'] = [r for group in pending + groups[-10:] for r in group]
 
 
-def _recompute_mastery(m, reviewed=None):
+def _recompute_mastery(m, reviewed=None, added=None):
     """分项各自计数，只有整场通过才能提升课时等级。复核与初判共用同一套规则。"""
-    level = m['baseline_level']
-    due = m.get('baseline_due', '')
     cutoff = m.get('baseline_at', 0)
-    groups = sessions(m.get('archive', {}).get('records', []) + m['history'])
-    groups.sort(key=lambda g: g[0].get('submitted') if type(g[0].get('submitted')) is int else 0)
+    if added is not None:
+        level, due = m['level'], m['due']
+        groups = [added]
+    else:
+        level, due = m['baseline_level'], m.get('baseline_due', '')
+        groups = sessions(m.get('archive', {}).get('records', []) + m['history'])
+        groups.sort(key=lambda g: g[0].get('submitted') if type(g[0].get('submitted')) is int else 0)
     latest_error = None
     for group in groups:
         first = group[0]
@@ -222,6 +266,9 @@ def _find_review_row(m, value):
 
 
 def _apply_review(m, action, value):
+    records = m.get('archive', {}).get('records', [])
+    _evidence(records, expand=True)
+    _evidence(m['history'], expand=True)
     row, decision = _find_review_row(m, value)
     _ensure_baseline(m)
     if action == 'dispute':
@@ -251,7 +298,8 @@ def _apply_review(m, action, value):
         row.pop('original_cause', None)
         row.pop('original_detail', None)
     _recompute_mastery(m, row)
-    if row in m.get('archive', {}).get('records', []):
+    _evidence(records)
+    if row in records:
         m['archive'] = _rebuild_archive(m['archive'])
 
 
@@ -313,14 +361,22 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
     if outcomes or active.get('point1'):
         summary = f'分项结果 1 场、{parts} 项、{sum(r["passed"] for r in rows)} 项通过'
         m['feedback'] = summary + '\n' + '、'.join(labels) + '\n' + timing + '\n\n' + m['feedback']
+    # 正常追加只处理新场次。重复提交或时间倒序时按首次判分基线重放。
+    append = all(r.get('session') != sid and r.get('submitted', 0) <= submitted for r in m['history'])
     m['history'].extend(rows)
     del m['active']
-    _recompute_mastery(m)
+    _recompute_mastery(m, added=rows if append else None)
 
 
 def advance(lesson, subject, action, value, profile, *, today=None, image_data_url=''):
     today = today or date.today()
-    m = copy.deepcopy(lesson.get('mastery') or dict(level=0, due='', history=[]))
+    # 归档分项都是扁平记录，普通出题和提交无需递归复制整份历史。
+    current = lesson.get('mastery') or dict(level=0, due='', history=[])
+    m = copy.deepcopy({k: v for k, v in current.items() if k != 'archive'})
+    if 'archive' in current:
+        m['archive'] = archive(current['archive'])
+        if current['archive'].get('compact'):
+            m['archive']['compact'] = True
     active = m.get('active')
     context = dict(subject=subject, title=lesson['title'], goal=lesson['goal'], summary=lesson['summary'])
     parts = {'test3': 3, 'test5': 5}.get(value, 1) if action == 'start' else 1
@@ -379,10 +435,17 @@ def advance(lesson, subject, action, value, profile, *, today=None, image_data_u
                 row['cause'] = value
                 break
         else:
-            causes = m.get('archive', {}).get('causes', {})
-            if causes.get(previous, 0):
-                causes[previous] -= 1
-                causes[value] = causes.get(value, 0) + 1
+            saved = m.get('archive', {})
+            target = next((r for r in reversed(saved.get('records', []))
+                           if not r['passed'] and not r.get('excluded') and r.get('review_state') != '争议中'
+                           and r.get('cause') == previous), None)
+            if target is not None:
+                target['cause'] = value
+            for stats in (saved,) if target is not None else (saved, saved.get('legacy', {})):
+                causes = stats.get('causes', {})
+                if causes.get(previous, 0):
+                    causes[previous] -= 1
+                    causes[value] = causes.get(value, 0) + 1
     elif action in ('dispute', 'uphold', 'review_pass', 'review_fail', 'void_question') and not active:
         _apply_review(m, action, value)
     else:

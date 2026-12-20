@@ -333,6 +333,93 @@ def _check_review_lifecycle():
         assert normalize_mastery(synced) == voided
 
 
+def _check_shared_evidence():
+    import json
+    from unittest.mock import patch
+    from course.lesson_mastery import advance, normalize_mastery, _evidence
+    from course.lesson_profile import lesson_profile
+
+    lesson = dict(title='检验', goal='', summary='', status='done', mastery={})
+    answer = '同一份原始答案' * 40
+    marks = dict(feedback='讲评', detail='', **{f'part{i}': '通过' for i in range(1, 6)})
+    with patch('course.lesson_mastery._ask') as ask:
+        for n in range(14):
+            ask.return_value = dict(stem=f'综合题{n}')
+            lesson['mastery'] = advance(lesson, '物理', 'start', 'test5', {})
+            ask.return_value = marks
+            with patch('course.lesson_mastery._rebuild_archive', side_effect=AssertionError):
+                lesson['mastery'] = advance(lesson, '物理', 'submit', answer, {})
+    m = lesson['mastery']
+    raw = json.dumps(m, ensure_ascii=False)
+    assert raw.count(answer) == 14 and m['archive']['independent'] == 20
+    profile = lesson_profile(lesson, '2026-12-30')
+    assert profile['passed'] == 70 and 'records' not in profile and 'legacy' not in profile
+    old = json.loads(raw)
+    old['archive'].pop('compact')
+    for rows in (old['history'], old['archive']['records']):
+        _evidence(rows, expand=True)
+        assert all(row['answer'] == answer for row in rows)
+    assert normalize_mastery(old) == m
+    for row in (m['history'][0], m['archive']['records'][0]):
+        key = row['session'] + ':5'
+        lesson['mastery'] = advance(lesson, '物理', 'dispute', key, {})
+        lesson['mastery'] = advance(lesson, '物理', 'review_fail', key, {})
+        assert lesson['mastery']['source'] == row['stem']
+        assert json.dumps(lesson['mastery'], ensure_ascii=False).count(answer) == 14
+        assert lesson_profile(lesson, '2026-12-30')['passed'] == 69
+        lesson['mastery'] = m
+
+
+def _check_learning_sync():
+    from course import CourseStore, GaokaoChemistryStore
+
+    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+        left, right = CourseStore(a), CourseStore(b)
+        chem = GaokaoChemistryStore(a, course_store=left)
+        chem._state['index_items']['H06'] = [dict(id='L', kind='knowledge', title='速率', summary='甲', goal='乙')]
+        chem.complete_lesson('H06', 'L', passed_by='teacher', note='初始')
+        phrase = left.add_expression('break the ice')
+        trigger = left.add_trigger(course='english', cue='过去时间', strategy='核对时态')
+        weak = left.record_weak_item('theory', '0.1', 'pitch', '音名', 'C')
+        old = left.sync_doc()
+        assert right.apply_sync_doc(old)
+        other = GaokaoChemistryStore(b, course_store=right)
+        other.save_lesson_note('H06', 'L', '异端修改')
+        chem.reset_lesson('H06', 'L')
+        left.apply_sync_doc(right.sync_doc())
+        right.apply_sync_doc(left.sync_doc())
+        def lesson(store):
+            return store.sync_doc()['gaokao:chemistry']['lesson_progress']['H06']['lessons']['L']
+        assert lesson(left)['status'] == 'todo' and lesson(right)['note'] == '异端修改'
+        assert lesson(left)['note'] == '异端修改' and not lesson(right)['passed_by']
+        other.save_lesson_note('H06', 'L', '')
+        assert right.mark_expression_reviewed([phrase['id']], day='2026-12-31') == 1
+        assert right.remove_trigger(trigger['id'])
+        for _ in range(3):
+            assert right.mark_weak_item_reviewed(weak['id'])
+        left.add_trigger(course='music', cue='拍号', strategy='找强拍')
+        left.apply_sync_doc(right.sync_doc())
+        right.apply_sync_doc(left.sync_doc())
+        for path in (a, b):
+            store = CourseStore(path)
+            GaokaoChemistryStore(path, course_store=store)
+            store.apply_sync_doc(old)
+            row = lesson(store)
+            assert row['status'] == 'todo' and not row['completed_at'] and not row['note']
+            assert not store.due_weak_items('theory', day='2099-01-01')
+            assert [r['cue'] for r in store.list_triggers()] == ['拍号']
+            assert not store.due_expressions(day='2026-12-31')
+            assert store.due_expressions(day='2027-01-01')[0]['review_count'] == 1
+            assert store.remove_expression(phrase['id'])
+            store.apply_sync_doc(old)
+            assert not store.due_expressions(day='2099-01-01')
+        left = CourseStore(a)
+        chem = GaokaoChemistryStore(a, course_store=left)
+        chem.complete_lesson('H06', 'L', note='新笔记')
+        left.apply_sync_doc(right.sync_doc())
+        assert lesson(left)['status'] == 'done' and lesson(left)['note'] == '新笔记'
+
+
 def _check_mastery_replay():
     from datetime import date
     from unittest.mock import patch
@@ -432,6 +519,8 @@ def _check_session_evidence():
 def main():
     _check_review_lifecycle()
     _check_mastery_replay()
+    _check_learning_sync()
+    _check_shared_evidence()
     _check_session_evidence()
     _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:
@@ -2166,6 +2255,7 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert _norm(_sample['mastery']) == _sample['mastery'] and _point['passed'] == 12
         _sample['mastery'] = _advance(_sample, '化学', 'correct', '运算失误', None)
         assert _profile(_sample, _day.isoformat())['causes'] == {'运算失误': 1, '概念误解': 1}
+        assert _sample['mastery']['archive']['records'][1]['cause'] == '运算失误'
         assert 'data-track-plan' in _COURSE_HTML and '本节个性化授课策略' in _COURSE_HTML
         assert 'openLessonStudio' in _COURSE_HTML and 'openLessonVisual' in _COURSE_HTML
 
