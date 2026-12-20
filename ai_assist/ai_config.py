@@ -35,7 +35,7 @@ _ADAPTIVE_RE = re.compile(r"claude[-_ ]?(opus|sonnet|haiku)[-_ ]?(\d+)(?:[-_.](\
 _ADAPTIVE_NAME_RE = re.compile(r"claude[-_ ]?(fable|mythos)", re.I)
 
 
-_OPENAI_REASONING_RE = re.compile(r"^(?:openai/)?(?:o[134]|gpt-5)(?:$|[-_.])", re.I)
+_OPENAI_REASONING_RE = re.compile(r"^(?:openai/)?(?:o[134]|gpt-[5-9])(?:$|[-_.])", re.I)
 
 
 def default_profile(provider: str = "custom") -> dict:
@@ -44,6 +44,7 @@ def default_profile(provider: str = "custom") -> dict:
     return {"base_url": p.get("base_url", ""), "model": p["model"],
             "protocol": p["protocol"], "api_key": "", "family": fam,
             "kind": p.get("kind", "api"), "command": p.get("command", ""), "effort": p.get("effort", "auto"),
+            "image_quality": "auto",
             "preset": provider if provider in PROVIDERS else "custom"}
 
 
@@ -95,7 +96,7 @@ class AIConfig:
                     self.needs_migration = True
                     continue
                 out = default_profile(preset)
-                for field in ("base_url", "model", "protocol", "api_key", "family", "kind", "command", "effort", "preset", "target_device", "target_name"):
+                for field in ("base_url", "model", "protocol", "api_key", "family", "kind", "command", "effort", "image_quality", "preset", "target_device", "target_name"):
                     if isinstance(prof.get(field), str):
                         out[field] = prof[field]
                 enc = prof.get("api_key_enc")

@@ -243,7 +243,7 @@ fun CommScreen(go: (String) -> Unit) {
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = cameraFile
         cameraFile = null
-        if (ok && file != null && pickerOwner == owner) prepareImage(file) { file.readBytes() } else file?.delete()
+        if (ok && file != null && pickerOwner == owner) prepareImage(file) { com.obliphur.oit.ai.modelBytes(file.readBytes(), Ai.OCR_MAX_BYTES) } else file?.delete()
     }
     fun openCamera() {
         try {
@@ -720,23 +720,7 @@ private fun BurstConsentDialog(
 /** 识别字体用的图片: 够小又是 PNG / JPG / WEBP / GIF 的原样用; 太大或者格式不认 (BMP / HEIC …) 的解码后缩小, 重新压成 JPEG. */
 internal fun loadModelImage(ctx: android.content.Context, uri: android.net.Uri, maxBytes: Int = Ai.OCR_MAX_BYTES): ByteArray {
     val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw com.obliphur.oit.ai.AiError("format", "打不开这张图片.")
-    if (raw.size <= maxBytes && Ai.imageMime(raw).isNotEmpty()) return raw
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw com.obliphur.oit.ai.AiError("format", "只支持 PNG / JPG / WEBP / GIF 图片")
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
-    val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
-        ?: throw com.obliphur.oit.ai.AiError("format", "打不开这张图片.")
-    try {
-        var q = 88
-        while (true) {
-            val out = java.io.ByteArrayOutputStream()
-            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
-            if (out.size() <= maxBytes || q <= 40) return out.toByteArray()
-            q -= 12
-        }
-    } finally { bmp.recycle() }
+    return com.obliphur.oit.ai.modelBytes(raw, maxBytes)
 }
 
 internal fun decodePreviewImage(data: ByteArray): androidx.compose.ui.graphics.ImageBitmap? {

@@ -15,6 +15,7 @@ from typing import Any
 
 from i18n import tr
 
+from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
@@ -309,7 +310,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 + dedup_hint
             )
         usr_p += "\n\n" + EXERCISE_JSON_RULE
-        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        raw = call_model_text(practice_profile(profile, diff, nov, prompt=question_prompt), sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         answer = exercise_answer(obj)
         try:
@@ -378,7 +379,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                     "策略落实与运算推导 → 定义域/边界/分类讨论严谨性”简明点评亮点与卡点（220字以内），明确区分学生原文证据与你的推断。"
                 )
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
-                raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(practice_profile(evaluator_profile, question=ex), sys_p, [{"role": "user", "content": usr_p}])
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     is_ok = verdict

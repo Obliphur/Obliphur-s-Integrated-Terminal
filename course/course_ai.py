@@ -284,10 +284,12 @@ def _build_image_user_content(prof: dict[str, Any], img_data_url: str | list[str
     mime = ai_assist.image_mime(image_bytes)
     if not mime:
         raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")
-    return [*ai_assist.image_content(prof, image_bytes, mime, prompt_text)]
+    return [*ai_assist.image_content(dict(prof, _course=True), image_bytes, mime, prompt_text)]
 
 
 def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False) -> str:
+    from ai_assist.quality import course_profile, apply_effort
+    profile = course_profile(profile, profile.get("_task_effort", "high"))
     # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议、多模态图片与 CLI 配置）
     if isinstance(profile, dict) and ("config_id" in profile or "provider" in profile or "preset" in profile or "kind" in profile):
         import ai_assist
@@ -303,7 +305,7 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             profile,
             system,
             norm_msgs,
-            max_tokens=4096 if json_output else 2048,
+            max_tokens=16384, think=profile.get("effort") != "default",
             temperature=0.3 if json_output else 0.7,
             timeout=240.0,
             on_delta=(lambda _t: None) if not ai_assist.is_cli_profile(profile) else None,
@@ -336,6 +338,9 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             "system": system,
             "messages": anth_msgs,
         }
+        from ai_assist.ai_config import think_on_field
+        payload.update(max_tokens=16384, thinking=think_on_field(profile))
+        apply_effort(profile, payload)
         data = _http_json(f"{root}/messages", headers=headers, payload=payload)
         parts = [
             str(block.get("text") or "")
@@ -361,6 +366,8 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
         }
         if json_output:
             payload["generationConfig"] = {"responseMimeType": "application/json"}
+        payload.setdefault("generationConfig", {})
+        apply_effort(profile, payload)
         url = f"{root}/models/{urllib.parse.quote(model_name, safe='')}:generateContent"
         data = _http_json(url, headers=headers, payload=payload)
         cands = data.get("candidates") or []
@@ -382,7 +389,15 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             "role": "assistant" if m.get("role") == "assistant" else "user",
             "content": _content_for_protocol(m.get("content"), "openai"),
         })
-    payload = {"model": model_name, "messages": oai_msgs}
+    from ai_assist.ai_config import is_openai_reasoning
+    from ai_assist.quality import quality
+    if is_openai_reasoning(profile) or model_name.startswith("gpt-"):
+        for message in oai_msgs:
+            if isinstance(message["content"], list):
+                for part in message["content"]:
+                    if "image_url" in part:
+                        part["image_url"]["detail"] = "low" if quality(profile) == "economy" else "high"
+    payload = apply_effort(profile, {"model": model_name, "messages": oai_msgs})
     if json_output:
         payload["response_format"] = {"type": "json_object"}
     data = _http_json(f"{root}/chat/completions", headers=headers, payload=payload)
@@ -1304,6 +1319,7 @@ class CourseAIStore:
         learner_summary: str = "",
         request_id: str = "",
         image_data: str | list[str] = "",
+        practice_axes=None,
         fallback_profile: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         q = str(prompt or "").strip()
@@ -1322,6 +1338,9 @@ class CourseAIStore:
             unit_info=unit_info,
             learner_summary=learner_summary,
         )
+        if practice_axes:
+            from ai_assist.quality import practice_profile
+            prof = practice_profile(prof, *practice_axes, explain=True, prompt=q)
         if img:
             user_content: Any = _build_image_user_content(
                 prof, img, q or "请看我附上的作答/草稿图片并点评。"

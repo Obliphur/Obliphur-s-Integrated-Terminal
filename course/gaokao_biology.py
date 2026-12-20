@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
@@ -255,7 +256,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         with self._lock:
             dedup_hint = practice_hint(self._state, mid, question_prompt)
         raw_text = call_model_text(
-            prof,
+            practice_profile(prof, eff_diff, eff_nov),
             "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。",
             [{"role": "user", "content": prompt + dedup_hint + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
@@ -324,7 +325,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         if prof:
             try:
                 raw_fb = call_model_text(
-                    prof,
+                    practice_profile(prof, question=target),
                     (
                         "你是严谨的新高考生物阅卷老师，重点审查：① 专业术语是否规范（无错别字、不口语化）；"
                         "② 长句因果逻辑链是否完整（不跳步）；③ 实验设计是否满足对照与单一变量原则。"

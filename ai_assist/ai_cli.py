@@ -316,10 +316,15 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         else:
             args = [path, "-p", prompt, "--output-format", "json"]
         caps = capabilities(profile)
-        requested_effort = str(profile.get("effort") or "auto").lower()
+        from .quality import effort
+        requested_effort = effort(profile)
+        if requested_effort == "minimal":
+            requested_effort = "low"
+        if is_codex and requested_effort == "max":
+            requested_effort = "xhigh"
         if requested_effort not in ("low", "medium", "high", "xhigh", "max"):
             requested_effort = "medium" if _kwargs.get("think") else "low"
-        if caps.get("effort"):
+        if caps.get("effort") and effort(profile) != "default":
             if is_codex:
                 args[1:1] = ["-c", f'model_reasoning_effort="{requested_effort}"']
             else:

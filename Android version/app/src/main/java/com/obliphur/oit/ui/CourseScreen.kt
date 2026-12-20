@@ -979,7 +979,7 @@ private fun Classroom(
                     val context = if (action == "ask") history.takeLast(5).flatMap {
                         listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
-                    val rawReply = Ai.chatMessages(profile, system, context + ("user" to if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"),
+                    val rawReply = Ai.chatMessages(profile.copy(taskEffort = "high"), system, context + ("user" to if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"),
                         maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2).trim()
                     check(rawReply.isNotEmpty()) { tr("教师未返回内容") }
                     var displayReply = rawReply

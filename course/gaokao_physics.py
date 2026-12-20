@@ -15,6 +15,7 @@ from typing import Any
 
 from i18n import tr
 
+from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
@@ -463,7 +464,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             + dedup_hint
         )
         usr_p += "\n\n" + EXERCISE_JSON_RULE
-        raw = call_model_text(profile, sys_p, [{"role": "user", "content": usr_p}], json_output=True)
+        raw = call_model_text(practice_profile(profile, diff, nov, prompt=question_prompt), sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         answer = exercise_answer(obj)
         try:
@@ -529,7 +530,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
                     "再结合学生解题过程，简明点评模型识别、受力/能量/动量规律选择、临界条件与易错点（200字以内）。"
                 )
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
-                raw_fb = call_model_text(evaluator_profile, sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(practice_profile(evaluator_profile, question=ex), sys_p, [{"role": "user", "content": usr_p}])
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     is_ok = verdict

@@ -521,6 +521,12 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                 }
                 OutlinedTextField(p.model, { p = p.copy(model = it) }, label = { Text(tr("模型")) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
+                Text(tr("推理强度"), color = o.dim)
+                Segmented(listOf("auto" to "自动", "default" to "默认", "minimal" to "极低", "low" to "低",
+                    "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高"), p.effort) { p = p.copy(effort = it) }
+                Text(tr("图片质量"), color = o.dim)
+                Segmented(listOf("auto" to "自动", "economy" to "节省", "standard" to "标准", "high" to "高清",
+                    "original" to "原图"), p.imageQuality) { p = p.copy(imageQuality = it) }
                 ModelPicker({ p.copy(provider = p.preset.ifEmpty { p.provider }) }) { p = p.copy(model = it) }
                 OutlinedTextField(p.apiKey, { p = p.copy(apiKey = it.trim()) }, label = { Text("API Key") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),

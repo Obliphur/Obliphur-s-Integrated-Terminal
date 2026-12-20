@@ -65,6 +65,8 @@ def is_cli_profile(profile: dict) -> bool:
 
 
 def chat(profile: dict, system: str, user: str, timeout: float = 90.0, opener=None) -> str:
+    if profile.get("effort", "auto") != "auto":
+        return chat_messages(profile, system, [{"role": "user", "content": user}], timeout=timeout, opener=opener)
     if is_cli_profile(profile):
         return _cli_chat_messages(profile, system, [{"role": "user", "content": user}], timeout=timeout)
     return _api_chat(profile, system, user, timeout=timeout, opener=opener)
@@ -75,6 +77,12 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
                   on_usage=None, think: bool = False, web: bool = False, tools: bool = False,
                   on_delta=None, room_action: bool = True,
                   reading_tools: bool = True, answer_image: bool = True) -> str:
+    from .quality import effort
+    level = effort(profile)
+    if level:
+        think = level != "default"
+        if think:
+            max_tokens = max(max_tokens, 16384)
     if is_cli_profile(profile):
         return _cli_chat_messages(profile, system, messages, timeout=timeout, max_tokens=max_tokens,
                                   session_store=profile.get("_session_store"),
@@ -239,6 +247,32 @@ def _selftest():
     import http.server
     import tempfile
     import threading
+
+    from .quality import practice_profile, course_profile, effort
+    test_profile = dict(model="gpt-5.2", family="chatgpt", protocol="openai")
+    for score, level in ((30, "medium"), (31, "high"), (70, "high"), (71, "xhigh"), (86, "max")):
+        task = practice_profile(test_profile, 0, score)
+        assert effort(task) == level
+        result = _ai_http._build_body(task, "", [], 16384, 0.3, False, False, True)
+        assert result["reasoning_effort"] == ("xhigh" if level == "max" else level)
+    assert effort(practice_profile(test_profile, 55, 20, explain=True)) == "xhigh"
+    assert effort(practice_profile(test_profile, 55, 20, prompt="证明")) == "xhigh"
+    assert effort(course_profile(dict(test_profile, effort="low"))) == "low"
+    assert not effort(test_profile)
+    for protocol, model, key in (("gemini", "gemini-3-pro", "generationConfig"),
+                                 ("anthropic", "claude-opus-4-6", "output_config"),
+                                 ("openai", "gpt-5.2", "reasoning_effort")):
+        task = course_profile(dict(protocol=protocol, model=model))
+        body = _ai_http._build_body(task, "", [], 16384, 0.3, False, False, True)
+        assert key in body
+        task["effort"] = "default"
+        body = _ai_http._build_body(task, "", [], 16384, 0.3, False)
+        assert "reasoning_effort" not in body and "thinking" not in body
+        assert "thinkingConfig" not in body.get("generationConfig", {})
+    raw = b"\x89PNG\r\n\x1a\n" + b"0" * 300000
+    import base64
+    part = image_content(course_profile(test_profile), raw, "image/png", "x")[0]["image_url"]
+    assert part["detail"] == "high" and base64.b64decode(part["url"].split(",")[1]) == raw
 
     # 默认模板:本机没有配置文件时采用,且 API Key 永远不从模板读取
     td = tempfile.mkdtemp()

@@ -156,6 +156,7 @@ class _AIHandlersMixin:
                         learner_summary=learner_summary,
                         request_id=req_id,
                         image_data=image_data,
+                        practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
                         fallback_profile=fallback,
                     )
                     reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")

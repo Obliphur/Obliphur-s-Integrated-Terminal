@@ -93,7 +93,7 @@ private fun StudioActivity(
                         val config = OitApp.instance.core.comm.aiConfig()
                         val profile = store.teacherSettings().optString(role).takeIf { id -> config.configs().any { it.id == id } }
                             ?.let { config.profile(it) } ?: config.profile()
-                        Ai.chatMessages(profile, system, listOf("user" to data.toString()), maxTokens = 3000,
+                        Ai.chatMessages(profile.copy(taskEffort = "high"), system, listOf("user" to data.toString()), maxTokens = 3000,
                             temperature = if (role == "generate") 0.7 else 0.2)
                     }
                     store.saveStudio(course.id, lesson, next)
