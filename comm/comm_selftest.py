@@ -117,8 +117,11 @@ def _selftest():
     repo_personas = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "personas")
     if os.path.isdir(repo_personas):
         cl_prompt = read_persona_prompt(repo_personas, "Claudia.txt")
-        assert "情景 1：晨间专注" in cl_prompt and "情景 2：失控后的清醒拆解" in cl_prompt
-        assert "并肩护短、高位立规与关系磨合" in cl_prompt
+        cl_scenes = [line for line in cl_prompt.splitlines() if line.startswith("情景 ")]
+        assert len(cl_scenes) == 4
+        for i, phase in enumerate(("Ⅰ期", "Ⅱ期", "Ⅲ期"), 1):
+            assert cl_scenes[i - 1].startswith(f"情景 {i}：{phase}") and "未建立亲密关系" in cl_scenes[i - 1]
+        assert cl_scenes[3].startswith("情景 4：确立亲密关系")
         assert "感官微醺与亲密缠绵" in cl_prompt
         assert "【负面示例】" not in cl_prompt
         ch_prompt = read_persona_prompt(repo_personas, "Charlotte.txt")
@@ -149,7 +152,7 @@ def _selftest():
     mem_kws = []                           # 整理记忆卡的请求参数
 
     def fake(profile, system, messages, **kw):
-        if system == MEM_PROMPT:
+        if system == MEM_PROMPT + comm_book.PROMPT:
             mem_calls.append([dict(m) for m in messages])
             mem_kws.append(dict(kw))
             return mem_script.pop(0) if mem_script else ""
