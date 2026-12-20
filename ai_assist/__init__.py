@@ -81,8 +81,10 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
     level = effort(profile)
     if level:
         think = level != "default"
-        if think:
+        if think and not profile.get("_task"):
             max_tokens = max(max_tokens, 16384)
+    if profile.get("_task") and level == "low" and not profile.get("_course"):
+        max_tokens = min(max_tokens, 4096)
     if is_cli_profile(profile):
         return _cli_chat_messages(profile, system, messages, timeout=timeout, max_tokens=max_tokens,
                                   session_store=profile.get("_session_store"),

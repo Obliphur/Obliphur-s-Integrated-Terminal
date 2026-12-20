@@ -56,9 +56,16 @@ private fun jpeg(bitmap: Bitmap, out: ByteArrayOutputStream, limit: Int): ByteAr
 }
 
 internal fun Ai.ImagePart.prepared(mode: String): Ai.ImagePart {
-    if (mode == "original" || (b64.length < 1024 && additional.isEmpty())) return this
+    if (b64.length < 1024 && additional.isEmpty()) return this
+    fun size(bytes: ByteArray): String = runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        bounds.outWidth.toString() + "×" + bounds.outHeight
+    }.getOrDefault("未知")
     val raw = Base64.getDecoder().decode(b64)
-    val data = modelBytes(raw, Ai.OCR_MAX_BYTES, mode)
+    val data = if (mode == "original") raw else modelBytes(raw, Ai.OCR_MAX_BYTES, mode)
+    val before = size(raw)
+    dimensions = before + "→" + if (data === raw) before else size(data)
     return Ai.ImagePart(Ai.imageMime(data), if (data === raw) b64 else Base64.getEncoder().encodeToString(data),
         additional.map { it.prepared(mode) })
 }

@@ -64,6 +64,8 @@ def invoke(profile, role, task, history=(), *, image=None, max_tokens=700, tempe
         if mime:
             content = image_content(profile, image, mime, task)
     messages = _turns(history) + [{"role": "user", "content": content}]
+    from .request_policy import task as request_task
+    profile = request_task(profile, "后台分析", {"subject": "low", "relationship": "medium"}.get(role, "high"))
     fn = chat or chat_messages
     result = fn(profile, SYSTEMS[role], messages, max_tokens=max_tokens,
                 temperature=temperature, timeout=timeout, cache=cache,

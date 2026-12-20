@@ -305,7 +305,7 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             profile,
             system,
             norm_msgs,
-            max_tokens=16384, think=profile.get("effort") != "default",
+            max_tokens=4096 if json_output else 2048, think=profile.get("effort") != "default",
             temperature=0.3 if json_output else 0.7,
             timeout=240.0,
             on_delta=(lambda _t: None) if not ai_assist.is_cli_profile(profile) else None,
@@ -326,6 +326,20 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
 
     root = _api_root(base_url, proto)
     headers = _request_headers(proto, api_key)
+    from ai_assist.request_policy import dispatch, budget
+    from ai_assist.ai_common import AIError
+    limit = budget(profile, 4096)
+
+    def request(url, payload):
+        def send(body):
+            try:
+                return _http_json(url, headers=headers, payload=body, timeout=240)
+            except RuntimeError as exc:
+                raise AIError("http", str(exc).replace("模型服务返回 HTTP ", "服务商返回 ")) from exc
+        try:
+            return dispatch(profile, payload, send)
+        except AIError as exc:
+            raise RuntimeError(exc.message) from exc
 
     if proto == "anthropic":
         anth_msgs = [
@@ -339,9 +353,9 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             "messages": anth_msgs,
         }
         from ai_assist.ai_config import think_on_field
-        payload.update(max_tokens=16384, thinking=think_on_field(profile))
+        payload.update(max_tokens=limit, thinking=think_on_field(profile))
         apply_effort(profile, payload)
-        data = _http_json(f"{root}/messages", headers=headers, payload=payload)
+        data = request(f"{root}/messages", payload)
         parts = [
             str(block.get("text") or "")
             for block in (data.get("content") or [])
@@ -366,10 +380,10 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
         }
         if json_output:
             payload["generationConfig"] = {"responseMimeType": "application/json"}
-        payload.setdefault("generationConfig", {})
+        payload.setdefault("generationConfig", {})["maxOutputTokens"] = limit
         apply_effort(profile, payload)
         url = f"{root}/models/{urllib.parse.quote(model_name, safe='')}:generateContent"
-        data = _http_json(url, headers=headers, payload=payload)
+        data = request(url, payload)
         cands = data.get("candidates") or []
         parts = []
         if cands and isinstance(cands[0], dict):
@@ -397,10 +411,10 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
                 for part in message["content"]:
                     if "image_url" in part:
                         part["image_url"]["detail"] = "low" if quality(profile) == "economy" else "high"
-    payload = apply_effort(profile, {"model": model_name, "messages": oai_msgs})
+    payload = apply_effort(profile, {"model": model_name, "messages": oai_msgs, "max_tokens": limit})
     if json_output:
         payload["response_format"] = {"type": "json_object"}
-    data = _http_json(f"{root}/chat/completions", headers=headers, payload=payload)
+    data = request(f"{root}/chat/completions", payload)
     choices = data.get("choices") or []
     if not choices or not isinstance(choices[0], dict):
         raise RuntimeError("模型未返回有效回复。")
@@ -1436,7 +1450,7 @@ class CourseAIStore:
                 "必须保留关键知识点、薄弱点、思维触发点、未完成问题与原文编号引用（如 #12）。"
             )
             user_prompt = f"旧摘要：\n{prev_summary or '（无）'}\n\n新增对话：\n{transcript}"
-            new_summary = call_model_text(prof, sys_prompt, [{"role": "user", "content": user_prompt}])
+            new_summary = call_model_text(dict(prof, _task="摘要", _task_effort="low"), sys_prompt, [{"role": "user", "content": user_prompt}])
         else:
             # 无模型时做确定性本地摘要兜底
             snippets = [f"#{e['id']}({e.get('course', '')}) {e['prompt'][:48]}" for e in to_fold[-8:]]

@@ -594,12 +594,12 @@ object ToolProtocol {
              cache: Boolean, onUsage: ((Long, Long) -> Unit)?, think: Boolean, web: Boolean, onDelta: ((String) -> Unit)? = null,
              readingTools: Boolean = true, answerImage: Boolean = true): String {
         var history = messages
-        val ep = Ai.endpoint(p)
+        val ep = RequestPolicy.scope(p, Ai.endpoint(p))
         var formatRetries = 0
         val accumulatedWarnings = ArrayList<String>()
         for (round in 0..(Ai.WEB_ROUNDS + 1)) {
             var useCache = cache && ep !in Ai.CACHE_REJECT
-            var useThink = think && maxTokens > Ai.THINK_BUDGET && ep !in Ai.THINK_ON_REJECT
+            var useThink = think && maxTokens > Ai.THINK_BUDGET
             var useStream = onDelta != null && ep !in Ai.STREAM_REJECT
             var reqMaxTokens = if (ep in Ai.MAX_TOKENS_REJECT) maxTokens else Ai.effectiveMaxTokens(p, maxTokens, useThink)
             var lastDropped = ""
@@ -616,11 +616,10 @@ object ToolProtocol {
                 } else onDelta
                 val body = applyBody(Ai.buildBody(p, system, history, reqMaxTokens, temperature, useCache, false, useThink), p.protocol, history, web && round < Ai.WEB_ROUNDS, readingTools = readingTools, answerImage = answerImage, profile = p)
                 try {
-                    response = if (useStream) Ai.sendStream(p, body, timeoutMs, deltaHook!!) else Ai.send(p, body, timeoutMs)
+                    response = RequestPolicy.dispatch(p, body) { if (useStream) Ai.sendStream(p, it, timeoutMs, deltaHook!!) else Ai.send(p, it, timeoutMs) }
                     if (!useStream) Ai.checkResponseFinish(response, p.protocol)
                     if (lastDropped == "stream") Ai.STREAM_REJECT.add(ep)
                     else if (lastDropped == "cache") Ai.CACHE_REJECT.add(ep)
-                    else if (lastDropped == "think") Ai.THINK_ON_REJECT.add(ep)
                     else if (lastDropped == "max_tokens") Ai.MAX_TOKENS_REJECT.add(ep)
                     break
                 }
@@ -646,14 +645,9 @@ object ToolProtocol {
                         continue
                     }
                     if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
-                    if (useStream) { useStream = false; lastDropped = "stream" }
-                    else if (useCache) { useCache = false; lastDropped = "cache" }
-                    else if (useThink) {
-                        useThink = false
-                        lastDropped = "think"
-                        val noThinkTokens = if (ep in Ai.MAX_TOKENS_REJECT) maxTokens else Ai.effectiveMaxTokens(p, maxTokens, false)
-                        if (reqMaxTokens > noThinkTokens) reqMaxTokens = noThinkTokens
-                    }
+                    if (!RequestPolicy.transportError(e.message.orEmpty())) throw e
+                    if (useStream && e.message.orEmpty().contains("stream", true)) { useStream = false; lastDropped = "stream" }
+                    else if (useCache && e.message.orEmpty().contains("cache", true)) { useCache = false; lastDropped = "cache" }
                     else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
                     else throw e
                 }

@@ -140,6 +140,34 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
     quality_var = tk.StringVar(value="自动")
     quality_box = ttk.Combobox(b, textvariable=quality_var, state="readonly", values=list(qualities.values()))
     quality_box.pack(fill="x", pady=(2, 4))
+    strict = tk.StringVar(value="off")
+    ttk.Checkbutton(b, text=tr("课程严格模式（禁止推理降级）"), variable=strict,
+                    onvalue="on", offvalue="off").pack(anchor="w")
+
+    def diagnostics():
+        from ai_assist.request_policy import recent
+        win = tk.Toplevel(b)
+        win.title(tr("模型请求诊断"))
+        win.geometry("900x480")
+        controls = ttk.Frame(win)
+        controls.pack(fill="x")
+        from tkinter.scrolledtext import ScrolledText
+        log = ScrolledText(win, wrap="char", font=config.font("body"))
+        log.pack(fill="both", expand=True)
+
+        def refresh(clear=False):
+            log.config(state="normal")
+            log.delete("1.0", "end")
+            log.insert("end", recent(clear))
+            log.config(state="disabled")
+
+        ttk.Button(controls, text=tr("刷新"), command=refresh).pack(side="left")
+        ttk.Button(controls, text=tr("清空"), command=lambda: refresh(True)).pack(side="left")
+        refresh()
+        win.transient(b.winfo_toplevel())
+
+    if config.dev_mode_enabled():
+        ttk.Button(b, text=tr("模型请求诊断"), command=diagnostics).pack(anchor="w")
     key_box = tk.Frame(b, bg=COLORS["bg"])
     key_box.pack(fill="x")
     _label(key_box, tr("API Key")).pack(fill="x")
@@ -202,7 +230,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
             cfg.rename_config(cid, name)
         cfg.set_profile(cid, preset=preset_key(), base_url=var_url.get(), model=cb_model.get(),
                         api_key=var_key.get(), family=family_of_ui(), protocol=ent_proto.get(),
-                        effort=list(levels)[effort_box.current()], image_quality=list(qualities)[quality_box.current()])
+                        strict_course=strict.get(), effort=list(levels)[effort_box.current()], image_quality=list(qualities)[quality_box.current()])
 
     def load():
         cid = state["cid"]
@@ -219,6 +247,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         cb_model.set(prof["model"])
         effort_var.set(levels.get(prof.get("effort"), "自动"))
         quality_var.set(qualities.get(prof.get("image_quality"), "自动"))
+        strict.set(prof.get("strict_course", "off"))
         cb_family.set(tr(ai_assist.FAMILY_LABELS[state["family"]]))
         cb_family.config(state="readonly" if preset == "custom" else "disabled")
         set_proto(prof["protocol"])
@@ -265,6 +294,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         cb_model.set(prof["model"])
         effort_var.set(levels.get(prof.get("effort"), "自动"))
         quality_var.set(qualities.get(prof.get("image_quality"), "自动"))
+        strict.set(prof.get("strict_course", "off"))
         ent_url.config(state="normal" if k == "custom" else "readonly")
         ent_key.config(state="disabled" if k in ai_assist.CLI_PROVIDERS else "normal")
         btn_fetch.state(["!disabled"])

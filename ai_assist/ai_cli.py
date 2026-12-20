@@ -356,7 +356,15 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if cli_cwd:
             run_kwargs["cwd"] = cli_cwd
         try:
+            from .request_policy import record
+            actual = requested_effort if caps.get("effort") and effort(profile) != "default" else "默认"
+            started = time.monotonic()
+            if profile.get("_course") and profile.get("strict_course") == "on" and actual == "默认" and effort(profile) != "default":
+                record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "严格模式拒绝降级")
+                raise AIError("config", "当前 CLI 不支持指定推理强度。")
             proc = subprocess.run(args, **run_kwargs)
+            record(profile, started, actual, "CLI", f"{len(image_paths)}图",
+                   "失败" if proc.returncode else "成功" if actual != "默认" or effort(profile) == "default" else "降级至默认")
         except FileNotFoundError:
             raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
         except subprocess.TimeoutExpired:
@@ -408,6 +416,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         raise AIError("format", f"{_label(profile)} 返回了无法识别的内容.")
     if data.get("is_error") or data.get("error") or str(data.get("status") or "").upper() not in ("", "SUCCESS"):
         raise _error(profile, str(data.get("error") or data.get("result") or data.get("response") or ""))
+    from .request_policy import measure
+    measure(profile, data.get("usage"))
     result = str(data.get("result") or data.get("response") or data.get("text")
                  or data.get("message") or data.get("content") or "").strip()
     if not result:

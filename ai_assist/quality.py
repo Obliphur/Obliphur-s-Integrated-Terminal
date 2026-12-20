@@ -10,7 +10,7 @@ def effort(profile):
 
 
 def course_profile(profile, level="high"):
-    return dict(profile, _task_effort=level, _course=True)
+    return dict(profile, _task_effort=level, _course=True, _task=profile.get("_task", "课程教学"))
 
 
 def practice_profile(profile, difficulty=None, novelty=None, *, question=None, explain=False, prompt=""):
@@ -22,9 +22,11 @@ def practice_profile(profile, difficulty=None, novelty=None, *, question=None, e
     except (TypeError, ValueError):
         score = 50
     index = 0 if score <= 30 else 1 if score <= 50 else (2 if explain else 1) if score <= 70 else 2 if score <= 85 else 3
-    if re.search("证明|求证|推导|复杂几何", prompt or ""):
+    proof = bool(re.search("证明|求证|推导|复杂几何", prompt or ""))
+    if proof:
         index = min(index + 1, 3)
-    return course_profile(profile, ("medium", "high", "xhigh", "max")[index])
+    role = "讲解" if explain else "批改" if question else "出题"
+    return course_profile(dict(profile, _practice=True, _task="刷题" + role, _proof=proof), ("medium", "high", "xhigh", "max")[index])
 
 
 def quality(profile):

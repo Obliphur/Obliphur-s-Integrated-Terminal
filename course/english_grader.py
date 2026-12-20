@@ -859,7 +859,7 @@ def _call_english_chat(
     """统一兼容 ai_assist.chat_messages、make_chat_fn 与自定义测试桩。"""
     messages = [{"role": "user", "content": user_prompt}]
     res = chat_fn(
-        profile,
+        dict(profile, _task="英语批改", _task_effort="high", _course=True) if profile else profile,
         system_prompt,
         messages,
         temperature=temperature,

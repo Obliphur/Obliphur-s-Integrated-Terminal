@@ -65,7 +65,10 @@ internal fun CoursePractice.askModel(store: CourseProgressStore, role: String, s
     val config = OitApp.instance.core.comm.aiConfig()
     val id = store.teacherSettings().optString(role)
     val profile = if (config.configs().any { it.id == id }) config.profile(id) else config.profile()
-    return Ai.chatMessages(profile.copy(taskEffort = com.obliphur.oit.ai.practiceEffort(axis, role == "teacher", topic)), system, listOf("user" to input), maxTokens = 5000,
+    return Ai.chatMessages(profile.copy(
+        task = when (role) { "generate" -> "刷题出题"; "teacher" -> "刷题讲解"; else -> "刷题批改" },
+        proof = Regex("证明|求证|推导|复杂几何").containsMatchIn(topic),
+        taskEffort = com.obliphur.oit.ai.practiceEffort(axis, role == "teacher", topic)), system, listOf("user" to input), maxTokens = 5000,
         temperature = if (role == "generate") 0.75 else 0.1).trim().also {
         check(it.isNotEmpty()) { tr("教师未返回内容") }
     }

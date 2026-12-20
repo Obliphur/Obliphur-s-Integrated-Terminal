@@ -138,7 +138,9 @@ class SchedMixin:
                         "reading_tools": bool(getattr(self, "reading_mode", False)),
                         "answer_image": bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False,
                     } if self.chat_fn is ai_assist.chat_messages else {})
-                    return self.chat_fn(profile, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
+                    level = "high" if think_kw else "medium" if same_room else "low"
+                    selected = dict(profile, _task="后台沟通", _task_effort=level if self.think_auto() else "")
+                    return self.chat_fn(selected, system, convo, max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE,
                                         timeout=CHAT_TIMEOUT, cache=True,
                                         on_usage=lambda t, c: self.log(f"USAGE bg-{kind} input={t} cached={c}"), tools=True, **extra_kw, **think_kw)
 

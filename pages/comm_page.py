@@ -60,6 +60,12 @@ RENDER_MAX = 80          # 打开聊天页时画最近多少条 (全部画出来
 LOAD_MORE = 40           # 每次往上翻到顶, 多加载多少条
 
 
+def _photo_png(path):
+    """由 Python 读取 PNG，避免 Tk 在 Windows 短路径下找不到已生成的文件。"""
+    with open(path, "rb") as source:
+        return tk.PhotoImage(data=source.read(), format="png")
+
+
 class CommPage(CommVoiceMixin, tk.Frame):
 
     def __init__(self, master, comm, username=None, on_open_settings=None, on_joint=None, on_coread=None,
@@ -964,7 +970,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         if self._pending_image:
             try:
                 thumb_side = config.scaled(72)
-                preview = tk.PhotoImage(file=avatar_mod.fit(self._pending_image, thumb_side))
+                preview = _photo_png(avatar_mod.fit(self._pending_image, thumb_side))
                 self._pending_image_photo = preview
                 self.lbl_pending_image.config(image=preview, text="")
             except (OSError, tk.TclError):
@@ -1026,7 +1032,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             key = (path, size, os.path.getmtime(path))
             ph = self._photos.get(key)
             if ph is None:
-                ph = self._photos[key] = tk.PhotoImage(file=avatar_mod.sized(path, size))
+                ph = self._photos[key] = _photo_png(avatar_mod.sized(path, size))
             return ph
         except (OSError, tk.TclError):
             return None
@@ -1063,7 +1069,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         try:
             p = avatar_mod.fit(p, max_side)
             iw, ih = avatar_mod.image_size(p)
-            photo = tk.PhotoImage(file=p)
+            photo = _photo_png(p)
         except (OSError, tk.TclError):
             return
         dlg = Modal(self.winfo_toplevel(), tr("头像"), width=iw + 48, height=ih + 104)
@@ -1087,7 +1093,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             else:
                 fitted = avatar_mod.fit(path, max(200, min(max_w, max_h)))
             iw, ih = avatar_mod.image_size(fitted)
-            photo = tk.PhotoImage(file=fitted)
+            photo = _photo_png(fitted)
         except (OSError, tk.TclError):
             if sys.platform == "win32":
                 try:
@@ -1231,7 +1237,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             if photo is None:
                 try:
                     thumb_path = avatar_mod.fit(img_path, thumb_side)
-                    photo = self._photos[key] = tk.PhotoImage(file=thumb_path)
+                    photo = self._photos[key] = _photo_png(thumb_path)
                 except (OSError, tk.TclError):
                     photo = None
             if photo is not None:

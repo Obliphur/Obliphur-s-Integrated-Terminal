@@ -236,7 +236,7 @@ class FlowMixin:
         def work():
             reply, err = "", ""
             try:
-                reply = self.chat_fn(profile, MEM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
+                reply = self.chat_fn(dict(profile, _task="长期记忆", _task_effort="medium"), MEM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
                                      max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=False, think=True,
                                      on_usage=lambda t, c: self.log(f"USAGE mem input={t} cached={c}"))
             except ai_assist.AIError as e:
@@ -350,7 +350,7 @@ class FlowMixin:
         def work():
             reply, err = "", ""
             try:
-                reply = self.chat_fn(profile, DREAM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
+                reply = self.chat_fn(dict(profile, _task="记忆整理", _task_effort="medium"), DREAM_PROMPT + comm_book.PROMPT, [{"role": "user", "content": body}],
                                      max_tokens=MEM_TOKENS, temperature=0.2, timeout=CHAT_TIMEOUT, cache=False, think=True,
                                      on_usage=lambda t, c: self.log(f"USAGE dream input={t} cached={c}"))
             except ai_assist.AIError as e:
@@ -811,7 +811,11 @@ class FlowMixin:
                 kwargs["reading_tools"] = bool(getattr(self, "reading_mode", False))
                 kwargs["answer_image"] = bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False
             fn = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
-            return fn(profile, system, m, **kwargs)
+            room = same_room or self.scenario_on()
+            level = "high" if why or mental_task else "medium" if room else "low"
+            selected = dict(profile, _task="情景小屋" if room else "日常沟通",
+                            _task_effort=level if self.think_auto() else "")
+            return fn(selected, system, m, **kwargs)
 
         def work():
             try:

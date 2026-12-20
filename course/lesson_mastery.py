@@ -320,7 +320,7 @@ def _grade(m, active, answer, context, profile, today, image_data_url=''):
     submitted = time.time_ns() // 1_000_000
     if parts > 1:
         task += '可确认方法正确仍判通过。受前问牵连无法确认填“前问影响”，依赖关键提示填“关键提示”。'
-    profile = dict(profile, _task_effort='max' if parts > 1 else 'xhigh') if profile else profile
+    profile = dict(profile, _task='综合检验' if parts > 1 else '独立检验', _task_effort='max' if parts > 1 else 'xhigh') if profile else profile
     result = _ask(profile, task,
                   dict(context, stem=active['stem'], targets=[active.get(f'point{i}') for i in range(1, parts + 1)], answer=answer), image_data_url)
     outcomes = [result.get(f'part{i}') for i in range(1, parts + 1)] if parts > 1 else []
@@ -408,7 +408,7 @@ def advance(lesson, subject, action, value, profile, *, today=None, image_data_u
             context['known'] = list(lesson_profile(lesson, today.isoformat())['points'])[-50:]
         requested = time.time_ns() // 1_000_000
         if profile and mode == 'test':
-            profile = dict(profile, _task_effort='max' if parts > 1 else 'xhigh')
+            profile = dict(profile, _task='综合检验' if parts > 1 else '独立检验', _task_effort='max' if parts > 1 else 'xhigh')
         question = _ask(profile, task, context)
         stem = _required(question, 'stem')
         started = time.time_ns() // 1_000_000

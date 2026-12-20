@@ -520,12 +520,12 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
     protocol = profile["protocol"]
     history = list(messages)
     import time
-    ep = http.endpoint(profile)
+    ep = http.policy.scope(profile, http.endpoint(profile))
     format_retries = 0
     accumulated_warnings = []
     for round_index in range(http.WEB_ROUNDS + 2):
         use_cache = cache and ep not in http.CACHE_REJECT
-        use_think = think and max_tokens > http.THINK_BUDGET and ep not in http.THINK_ON_REJECT
+        use_think = think and max_tokens > http.THINK_BUDGET
         use_stream = bool(on_delta and ep not in http.STREAM_REJECT)
         req_max_tokens = max_tokens if ep in http.MAX_TOKENS_REJECT else http.effective_max_tokens(profile, max_tokens, use_think)
         last_dropped = ""
@@ -545,15 +545,14 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                        room_action=room_action, reading_tools=reading_tools,
                        answer_image=answer_image)
             try:
-                data = http._send_stream(profile, body, timeout, opener, delta_hook) if use_stream else http._send(profile, body, timeout, opener)
+                data = http.policy.dispatch(profile, body, lambda b: http._send_stream(profile, b, timeout, opener, delta_hook)
+                                            if use_stream else http._send(profile, b, timeout, opener))
                 if not use_stream:
                     http._check_response_finish(data, protocol)
                 if last_dropped == "stream":
                     http.STREAM_REJECT.add(ep)
                 elif last_dropped == "cache":
                     http.CACHE_REJECT.add(ep)
-                elif last_dropped == "think":
-                    http.THINK_ON_REJECT.add(ep)
                 elif last_dropped == "max_tokens":
                     http.MAX_TOKENS_REJECT.add(ep)
                 break
@@ -578,18 +577,14 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                     continue
                 if not (e.kind == "http" and e.message.startswith("服务商返回 400")):
                     raise
-                if use_stream:
+                if not http.policy.transport_error(e.message):
+                    raise
+                if use_stream and "stream" in e.message.lower():
                     use_stream = False
                     last_dropped = "stream"
-                elif use_cache:
+                elif use_cache and "cache" in e.message.lower():
                     use_cache = False
                     last_dropped = "cache"
-                elif use_think:
-                    use_think = False
-                    last_dropped = "think"
-                    no_think_tokens = max_tokens if ep in http.MAX_TOKENS_REJECT else http.effective_max_tokens(profile, max_tokens, False)
-                    if req_max_tokens > no_think_tokens:
-                        req_max_tokens = no_think_tokens
                 elif req_max_tokens > max_tokens:
                     req_max_tokens = max_tokens
                     last_dropped = "max_tokens"
