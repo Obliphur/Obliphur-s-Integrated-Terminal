@@ -25,6 +25,7 @@ class CommMixin:
             raise ai_assist.AIError("config", "没有选择设备代理目标.")
         allowed = {"timeout", "max_tokens", "temperature", "cache", "think", "web", "tools"}
         body = {"system": str(system or ""), "messages": messages,
+                "task_effort": profile.get("_task_effort", ""),
                 "session_key": str(profile.get("_session_key") or profile.get("config_id") or "default"),
                 "kwargs": {k: v for k, v in kwargs.items() if k in allowed and isinstance(v, (str, int, float, bool))}}
         try:
@@ -61,6 +62,8 @@ class CommMixin:
             return profile
 
         profile = self.sync_runner.call(prepare, timeout=8.0)
+        if body.get("task_effort") in ("low", "medium", "high"):
+            profile = dict(profile, _task="设备代理", _task_effort=body["task_effort"])
         reply = ai_assist.chat_messages(profile, system, messages,
                                          timeout=float(kwargs.get("timeout") or 240.0),
                                          max_tokens=int(kwargs.get("max_tokens") or 4096),

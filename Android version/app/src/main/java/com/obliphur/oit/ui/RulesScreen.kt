@@ -524,6 +524,20 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                 Text(tr("推理强度"), color = o.dim)
                 Segmented(listOf("auto" to "自动", "default" to "默认", "minimal" to "极低", "low" to "低",
                     "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高"), p.effort) { p = p.copy(effort = it) }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(p.strictCourse, { p = p.copy(strictCourse = it) })
+                    Text(tr("课程严格模式（禁止推理降级）"), color = o.text)
+                }
+                if (core.settings.devMode) {
+                    var report by remember { mutableStateOf<String?>(null) }
+                    TextButton({ report = com.obliphur.oit.ai.RequestPolicy.recent() }) { Text(tr("模型请求诊断")) }
+                    report?.let { log ->
+                        AlertDialog(onDismissRequest = { report = null }, title = { Text(tr("模型请求诊断")) },
+                            text = { Text(log, modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+                            dismissButton = { TextButton({ report = com.obliphur.oit.ai.RequestPolicy.recent(true) }) { Text(tr("清空")) } },
+                            confirmButton = { TextButton({ report = null }) { Text(tr("关闭")) } })
+                    }
+                }
                 Text(tr("图片质量"), color = o.dim)
                 Segmented(listOf("auto" to "自动", "economy" to "节省", "standard" to "标准", "high" to "高清",
                     "original" to "原图"), p.imageQuality) { p = p.copy(imageQuality = it) }

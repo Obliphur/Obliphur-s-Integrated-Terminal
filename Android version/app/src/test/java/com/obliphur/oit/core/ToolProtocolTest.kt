@@ -3,6 +3,7 @@ package com.obliphur.oit.core
 import com.obliphur.oit.ai.Ai
 import com.obliphur.oit.ai.AiError
 import com.obliphur.oit.ai.Profile
+import com.obliphur.oit.ai.RequestPolicy
 import com.obliphur.oit.ai.ToolProtocol
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +12,24 @@ import org.junit.Test
 
 /** 校验三种原生协议的调用关联、普通正文隔离及控制字段结算。 */
 class ToolProtocolTest {
+    @Test fun requestBudgetAndStrictFallback() {
+        val p = Profile("chatgpt", "", "openai", "gpt-5.2", "private-key", taskEffort = "max", proof = true)
+        assertEquals(65536, RequestPolicy.budget(p, 4096))
+        val seen = mutableListOf<String>()
+        fun simulate(q: Profile) = RequestPolicy.dispatch(q, JSONObject().put("reasoning_effort", "xhigh")) {
+            seen.add(it.optString("reasoning_effort", "default"))
+            if (it.has("reasoning_effort")) throw AiError("http", "服务商返回 400: unsupported reasoning_effort")
+            JSONObject()
+        }
+        simulate(p)
+        assertEquals(listOf("xhigh", "high", "default"), seen)
+        seen.clear()
+        assertTrue(runCatching { simulate(p.copy(strictCourse = true)) }.exceptionOrNull() is AiError)
+        assertEquals(1, seen.size)
+        assertFalse(RequestPolicy.recent().contains("private-key"))
+        RequestPolicy.recent(true)
+    }
+
     private fun response(protocol: String, name: String, args: JSONObject): JSONObject = when (protocol) {
         "anthropic" -> JSONObject().put("content", JSONArray()
             .put(JSONObject().put("type", "thinking").put("thinking", "hidden").put("signature", "sig"))

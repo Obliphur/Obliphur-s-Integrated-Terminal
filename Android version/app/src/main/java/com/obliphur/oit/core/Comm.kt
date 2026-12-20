@@ -4493,7 +4493,7 @@ class Comm(
         Thread {
             var reply = ""; var err = ""
             Comm.thinkLocal.set(true)                       // 整理记忆卡开思考 (CHAT_TOKENS 比思考预算大)
-            try { reply = chatFn(profile, CommText.MEM_PROMPT, listOf("user" to body)) }
+            try { reply = chatFn(profile.copy(task = "长期记忆", taskEffort = "medium"), CommText.MEM_PROMPT, listOf("user" to body)) }
             catch (e: AiError) { err = e.message ?: "" }
             catch (e: Exception) { err = e.javaClass.simpleName }
             log("MEM ${if (err.isNotEmpty()) "FAIL $err" else "ok"} ${(System.currentTimeMillis() - started) / 1000.0}s chars=${reply.length}")
@@ -4780,7 +4780,7 @@ class Comm(
         Ai.imageLocal.set(Ai.ImagePart(mime, java.util.Base64.getEncoder().encodeToString(data)))
         val reply = try {
             val cfg = aiConfig()
-            chatFn(cfg.taskProfile("ocr", cfg.configFor(personaName())), Ai.OCR_SYSTEM, listOf("user" to Ai.OCR_USER))
+            chatFn(cfg.taskProfile("ocr", cfg.configFor(personaName())).copy(task = "图片识别", taskEffort = "medium"), Ai.OCR_SYSTEM, listOf("user" to Ai.OCR_USER))
         } catch (e: AiError) {
             log("OCR FAIL ${(System.currentTimeMillis() - started) / 1000.0}s ${e.kind}: ${e.message}")
             throw e
@@ -6360,7 +6360,7 @@ class Comm(
         changed()
         Thread {
             val assessed = runCatching {
-                RelationshipMemory.subject(chatFn(profile, RelationshipMemory.PROMPT, listOf("user" to task)), rules)
+                RelationshipMemory.subject(chatFn(profile.copy(task = "记忆整理", taskEffort = "medium"), RelationshipMemory.PROMPT, listOf("user" to task)), rules)
             }.getOrNull()
             relationshipResults.add(RelationshipResult(requestEpoch, trigger, requestTs, assessed))
         }.apply { isDaemon = true; start() }
@@ -8466,6 +8466,14 @@ class Comm(
             "msgs=${msgs.size} chars=${msgs.sumOf { it.second.length } + system.length}")
         changed()
         val why = thinkReason(kind)
+        val room = scenarioOn()
+        val selected = profile.copy(task = if (room) "情景小屋" else "日常沟通",
+            taskEffort = when {
+                !thinkAuto -> ""
+                why.isNotEmpty() -> "high"
+                room -> "medium"
+                else -> "low"
+            })
         if (why.isNotEmpty()) log("THINK $kind on: $why")
         val web = netActive()                                    // 限时网络开着: 请求带上联网搜索
         if (web) log("NET $kind 带联网搜索 (还剩 ${maxOf(0L, net.until - nowMs()) / 1000} 秒)")
@@ -8476,6 +8484,7 @@ class Comm(
             Comm.webLocal.set(web)
             Comm.deltaLocal.set { text -> replyEvents.add(batch to text); Unit }
             val res = try {
+                var requestProfile = selected
                 var convo = msgs.toMutableList()
                 if (kind == "user" || kind == "retry") {
                     val mentalParts = messages.asReversed().takeWhile { it.role != "ai" }
@@ -8484,6 +8493,7 @@ class Comm(
                     val mentalText = mentalParts.joinToString("\n\n")
                     val mentalReason = CommText.mentalTextReason(mentalText)
                     if (mentalReason.isNotEmpty()) {
+                        if (thinkAuto) requestProfile = selected.copy(taskEffort = "high")
                         try {
                             val key = "mental_health:${personaTitle(personaName())}:$pid"
                             val history = subagentSessions[key].orEmpty()
@@ -8512,7 +8522,7 @@ class Comm(
                     }
                 }
                 if (image != null) Ai.imageLocal.set(image)
-                var reply = chatFn(profile, system, convo)
+                var reply = chatFn(requestProfile, system, convo)
                 var op: JointPlan? = null
                 var musicId = ""
                 var memoryEdit: MemoryEdit? = null
@@ -8520,7 +8530,7 @@ class Comm(
                 var coreadQuote = ""
                 var coreadEnd = ""
                 if (ToolProtocol.unpack(reply) != null) {
-                    val handled = toolRounds(profile, system, convo, reply, kind, ep)
+                    val handled = toolRounds(requestProfile, system, convo, reply, kind, ep)
                     op = handled.plan
                     reply = handled.reply
                     musicId = handled.musicId
@@ -8531,11 +8541,11 @@ class Comm(
                 }
                 if (ToolProtocol.unpack(reply) == null && CommText.OP_RE.containsMatchIn(reply)) {
                     if (kind in CommText.OP_KINDS) {
-                        val (plan, last) = operationRounds(profile, system, convo, reply, extra != null)
+                        val (plan, last) = operationRounds(requestProfile, system, convo, reply, extra != null)
                         op = plan
                         reply = last
                     } else {       // 追问 / 回应接受拒绝时写了: 告诉对方不行, 让它重新回复 (不然去掉 [] 后常常什么也不剩, 这条被丢掉, 对方还以为发出去了)
-                        reply = operationRefused(profile, system, convo, reply, kind, extra != null)
+                        reply = operationRefused(requestProfile, system, convo, reply, kind, extra != null)
                     }
                 }
                 // 对方回 [refuse to reply][contract] = 要词条库: 把资料给它, 再调用一次让它回复用户 (资料不写进记录)
@@ -8562,15 +8572,15 @@ class Comm(
                         "\n\n以上模板只是**参考模板** (格式; <尖括号> 里是占位符), 不是用户的真实数据. 请参照这个格式和写法, 根据人设自己填写具体内容, 不要把它说成是用户的数据."
                     text += " 回复用户上面的消息. 如果此刻仍然不方便回复, 返回${CommText.REFUSE}."
                     convo = (convo + ("assistant" to reply) + ("user" to CommText.oitText(text))).toMutableList()
-                    reply = chatFn(profile, system, convo)
+                    reply = chatFn(requestProfile, system, convo)
                 }
                 if ((kind == "proactive" || kind == "net" || kind == "net_again") && CommText.isRefusal(reply) && CommText.infoTags(reply).isEmpty()) {     // 主动发起的对话 / 搜索那次请求不能 [refuse to reply]: 再要求一次
                     log("PRO $kind 回了 [refuse to reply]: 不允许, 再要求一次")
                     convo = (convo + ("assistant" to reply) + ("user" to CommText.oitText(if (kind == "net" || kind == "net_again") CommText.NET_NO_REFUSE else CommText.PRO_NO_REFUSE))).toMutableList()
-                    reply = chatFn(profile, system, convo)
+                    reply = chatFn(requestProfile, system, convo)
                 }
                 if (ToolProtocol.unpack(reply)?.optString("name")?.let { it.isNotEmpty() && it != "oit_reply" } == true) {
-                    val handled = toolRounds(profile, system, convo, reply, kind, ep)
+                    val handled = toolRounds(requestProfile, system, convo, reply, kind, ep)
                     op = op ?: handled.plan
                     reply = handled.reply
                     musicId = musicId.ifEmpty { handled.musicId }
@@ -9351,6 +9361,7 @@ class Comm(
         val started = System.currentTimeMillis()
         log("REQ bg-$kind start [${ctx.name}] model=${profile.model} msgs=${msgs.size}")
         val think = thinkAuto && kind in CommText.THINK_KINDS
+        val selected = profile.copy(task = "后台沟通", taskEffort = if (!thinkAuto) "" else if (think) "high" else "low")
         Thread {
             toolsLocal.set(true)
             readingToolsLocal.set(readingMode)
@@ -9358,10 +9369,10 @@ class Comm(
             var reply = ""
             var err = ""
             try {
-                reply = chatFn(profile, system, msgs)
+                reply = chatFn(selected, system, msgs)
                 if (kind == "proactive" && CommText.isRefusal(reply) && CommText.infoTags(reply).isEmpty()) {     // 主动发起的对话不能 [refuse to reply]: 再要求一次
                     log("PRO bg [${ctx.name}] 回了 [refuse to reply]: 不允许, 再要求一次")
-                    reply = chatFn(profile, system, msgs + ("assistant" to reply) + ("user" to CommText.oitText(CommText.PRO_NO_REFUSE)))
+                    reply = chatFn(selected, system, msgs + ("assistant" to reply) + ("user" to CommText.oitText(CommText.PRO_NO_REFUSE)))
                 }
             }
             catch (e: AiError) { err = e.message ?: "" }

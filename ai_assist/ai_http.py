@@ -15,6 +15,7 @@ import urllib.request
 
 import securefile
 from ai_assist.ai_common import *
+from . import request_policy as policy
 from ai_assist.ai_config import cache_key, check_profile, family_of, is_deepseek, is_openai_reasoning, think_on_field
 from ai_assist.ai_web import web_mode, web_search
 
@@ -187,6 +188,8 @@ def _gemini_parts(content) -> list:
 
 def effective_max_tokens(profile: dict, max_tokens: int, think_on: bool = False) -> int:
     """思考与推理模型会把思考 token 计入输出上限，过小会导致频繁触顶截断。"""
+    if profile.get("_task") or profile.get("_course"):
+        return max(max_tokens, policy.budget(profile, max_tokens))
     model = str(profile.get("model") or "")
     if _REASONING_MODEL_RE.search(model):
         return max(int(max_tokens), 32768)
@@ -333,12 +336,9 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
                   max_tokens: int = MAX_TOKENS, temperature: float = 0.2, cache: bool = False, on_usage=None,
                   think: bool = False, web: bool = False, tools: bool = False, on_delta=None, room_action: bool = True,
                   reading_tools: bool = True, answer_image: bool = True) -> str:
-    """默认关思考: OpenAI 兼容的中转会带 thinking: {"type": "disabled"}; 服务商不认这个字段回 400 时, 去掉它重试一次,
-    并记住这个地址 (THINK_REJECT), 以后不再带. DeepSeek 官方地址一直带 (它认).
-    Anthropic 协议关思考时不写 thinking (新版 Claude 不认 disabled). 中转不认 cache_control 回 400 时, 去掉缓存标记
-    重试一次, 并记住这个地址 (CACHE_REJECT).
-    think=True: 这一次开思考 (沟通里规则判断出需要时, comm.think_reason); 开思考的字段回 400 时改回不开思考重试, 并记住这个地址 (THINK_ON_REJECT).
-    web=True: 这一次开着网络 (沟通 规则 XIV 的限时网络, 方式见 web_mode); 服务商的接口不认搜索 (400 / 404 / 405 / 422) 时, 不联网再答一次, 并在系统提示里说明没能联网."""
+    """发送消息。仅在服务商明确拒绝具体参数时兼容重试，工具调用不重放。"""
+    if policy.effort(profile):
+        think = policy.effort(profile) != "default"
     if tools:
         from .ai_tools import tool_chat
         return tool_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, think, web,
@@ -351,32 +351,9 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
             if not (e.kind == "http" and e.message.startswith(WEB_UNSUPPORTED)):
                 raise
             system = system + WEB_FAIL_NOTE
-    tkey = endpoint(profile) if profile.get("base_url") else ""
-    dropped_think_on = False
-    if think and max_tokens > THINK_BUDGET and tkey and tkey not in THINK_ON_REJECT:
-        try:
-            return _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, False, True, on_delta)
-        except AIError as e:
-            if not (e.kind == "http" and e.message.startswith("服务商返回 400")):
-                raise
-            dropped_think_on = True
-    dropped_think_off = False
-    if tkey and tkey not in THINK_REJECT:
-        try:
-            res = _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, True, on_delta=on_delta)
-            if dropped_think_on:
-                THINK_ON_REJECT.add(tkey)
-            return res
-        except AIError as e:
-            if not (e.kind == "http" and e.message.startswith("服务商返回 400") and not is_deepseek(profile)):
-                raise
-            dropped_think_off = True
-    res = _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, False, on_delta=on_delta)
-    if dropped_think_on:
-        THINK_ON_REJECT.add(tkey)
-    if dropped_think_off:
-        THINK_REJECT.add(tkey)
-    return res
+    enabled = think and max_tokens > THINK_BUDGET
+    return _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage,
+                      not enabled and not policy.effort(profile), enabled, on_delta)
 
 
 def strip_think(text: str) -> str:
@@ -425,7 +402,7 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     cache: 提示缓存 (后续对话及工具往返可复用前面的历史). 标缓存位置 / 带缓存键的只有
     Anthropic (cache_control) 和 ChatGPT (prompt_cache_key); Gemini 靠相同的 systemInstruction 自动命中, 别家不假设有缓存.
     on_usage(输入 token 数, 命中缓存的 token 数): 响应里有用量时调用."""
-    ep = endpoint(profile)
+    ep = policy.scope(profile, endpoint(profile))
     if cache and ep in CACHE_REJECT:          # 这个地址以前就不认 cache_control: 这次直接不标
         cache = False
     req_max_tokens = max_tokens if ep in MAX_TOKENS_REJECT else effective_max_tokens(profile, max_tokens, think_on)
@@ -444,7 +421,8 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
         else:
             delta_hook = on_delta
         try:
-            data = _send_stream(profile, body, timeout, opener, delta_hook) if stream else _send(profile, body, timeout, opener)
+            data = policy.dispatch(profile, body, lambda b: _send_stream(profile, b, timeout, opener, delta_hook)
+                                   if stream else _send(profile, b, timeout, opener))
             if not stream:
                 _check_response_finish(data, profile["protocol"])
             if last_dropped == "stream":
@@ -469,10 +447,12 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
                 continue
             if e.kind != "http" or not e.message.startswith("服务商返回 400"):
                 raise
-            if stream:
+            if not policy.transport_error(e.message):
+                raise
+            if stream and "stream" in e.message.lower():
                 stream = False
                 last_dropped = "stream"
-            elif cache:
+            elif cache and "cache" in e.message.lower():
                 cache = False
                 last_dropped = "cache"
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, False, think_off, think_on)
@@ -657,7 +637,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
         with _open_url(req, timeout, opener) as resp:
             content_type = str(getattr(resp, "headers", {}).get("Content-Type", "")).split(";", 1)[0].strip().lower()
             if content_type == "application/json" or content_type.endswith("+json"):
-                STREAM_REJECT.add(endpoint(profile))
+                STREAM_REJECT.add(policy.scope(profile, endpoint(profile)))
                 try:
                     data = json.loads(resp.read(2_000_000).decode("utf-8"))
                     if not isinstance(data, dict):
@@ -947,14 +927,14 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             body["reasoning"] = {"effort": apply_effort(profile, {})["reasoning_effort"]}
         if source_urls is not None:
             body["include"] = ["web_search_call.action.sources"]
-        data = _send(profile, body, timeout, opener, url=responses_url(profile))
+        data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener, url=responses_url(profile)))
         used(data)
         collect_urls(data)
         text = _responses_text(data)
     elif mode == "gemini":                                # 原生 Gemini: 服务端 google_search 工具
         body = _build_body(profile, system, messages, max_tokens, temperature, cache, False, thinking)
         body["tools"] = [{"google_search": {}}]
-        data = _send(profile, body, timeout, opener)
+        data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener))
         used(data)
         collect_urls(data)
         text = _gemini_text(data)
@@ -964,7 +944,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
         for _ in range(WEB_PAUSE_ROUNDS + 1):
             body = _build_body(profile, system, msgs, max_tokens, temperature, cache, False, thinking)
             body["tools"] = [dict(WEB_TOOL_ANTHROPIC)]
-            data = _send(profile, body, timeout, opener)
+            data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener))
             used(data)
             content = data.get("content") if isinstance(data.get("content"), list) else []
             collect_urls(data)
@@ -981,7 +961,7 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
             body["tools"] = [WEB_FUNCTION]
             if rnd >= WEB_ROUNDS:
                 body["tool_choice"] = "none"                   # 搜够了: 这一次必须直接答
-            data = _send(profile, body, timeout, opener)
+            data = policy.dispatch(profile, body, lambda b: _send(profile, b, timeout, opener))
             used(data)
             try:
                 msg = data["choices"][0]["message"]
@@ -1226,17 +1206,21 @@ def image_content(profile: dict, data: bytes, mime: str, text: str) -> list:
     """一条带图片的用户消息的 content (各协议的写法不同)."""
     from .quality import quality
     mode = quality(profile)
+    before = policy.dimensions(data)
     if mode != "original":
         data = shrink_image(data, {"economy": 1536, "standard": 2560, "high": 4096}.get(mode, 2560))
         mime = image_mime(data) or mime
-    b64 = base64.b64encode(data).decode("ascii")
+    b64 = policy.EncodedImage(base64.b64encode(data).decode("ascii"))
+    b64.original = before
     protocol = profile.get("protocol")
     if protocol == "anthropic":
         return [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}},
                 {"type": "text", "text": text}]
     if protocol == "gemini":
         return [{"inlineData": {"mimeType": mime, "data": b64}}, {"text": text}]
-    url = {"url": f"data:{mime};base64,{b64}"}
+    encoded = policy.EncodedImage(f"data:{mime};base64,{b64}")
+    encoded.original = before
+    url = {"url": encoded}
     if family_of(profile) == "chatgpt" or is_openai_reasoning(profile):
         if mode in ("high", "original", "economy"):
             url["detail"] = "low" if mode == "economy" else "high"
@@ -1252,6 +1236,7 @@ def ocr_image(profile: dict, data: bytes, timeout: float = 120.0, opener=None, c
     mime = image_mime(data)
     if not mime:
         raise AIError("format", "只支持 PNG / JPG / WEBP / GIF 图片")
+    profile = policy.task(profile, "图片识别", "medium")
     msgs = [{"role": "user", "content": image_content(profile, data, mime, OCR_USER)}]
     if chat is None:
         reply = chat_messages(profile, OCR_SYSTEM, msgs, timeout=timeout, opener=opener, max_tokens=OCR_TOKENS, temperature=0.0)

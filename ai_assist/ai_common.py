@@ -142,12 +142,6 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))      # 仓�
 DEFAULT_TEMPLATE = os.path.join(_ROOT, "defaults", "ai_config.default.json")
 
 
-THINK_REJECT = set()            # 回了 400 的 endpoint (只在内存里): 它不认 thinking 字段, 之后不再带
-
-
-THINK_ON_REJECT = set()         # 开思考时回了 400 的 endpoint (只在内存里): 它不认开思考的字段, 之后这个地址不再开
-
-
 CACHE_REJECT = set()            # 回了 400 的 endpoint (只在内存里): 它不认 cache_control, 之后不再标缓存
 
 
@@ -268,8 +262,6 @@ __all__ = [
     "MAX_TOKENS",
     "MAX_CONFIGS",
     "DEFAULT_TEMPLATE",
-    "THINK_REJECT",
-    "THINK_ON_REJECT",
     "CACHE_REJECT",
     "THINK_BUDGET",
     "OCR_SYSTEM",

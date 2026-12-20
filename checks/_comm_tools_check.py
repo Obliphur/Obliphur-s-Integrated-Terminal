@@ -699,6 +699,7 @@ def offense_checks():
     sleep.flush(); sleep.voice.close()
 
     c.save_chat()
+    c.flush()  # 等异步存档完成再模拟重启。
     restored = comm.Comm(str(root / "data"), str(root / "personas"))
     assert restored.offense_blocked(), "重启保留冒犯及门禁"
     current = deepcopy(restored.cfg["interaction"])
@@ -855,13 +856,12 @@ def api_edge_case_checks():
     tools.apply_body(b_nocache, "anthropic", history, False)
     assert "cache_control" not in b_nocache["messages"][-1]["content"][-1]
 
-    # 3. 无关 400 不得污染 STREAM_REJECT / CACHE_REJECT / THINK_ON_REJECT
+    # 3. 无关 400 不得污染 STREAM_REJECT / CACHE_REJECT
     p_bad = {"protocol": "openai", "provider": "custom", "family": "other",
              "base_url": "https://example.invalid/v1", "model": "bad-400-test", "api_key": "k"}
     ep = ai_http.endpoint(p_bad)
     ai_http.STREAM_REJECT.discard(ep)
     ai_http.CACHE_REJECT.discard(ep)
-    ai_http.THINK_ON_REJECT.discard(ep)
     with patch.object(ai_http, "_send_stream", side_effect=ai_assist.AIError("http", "服务商返回 400: context length exceeded")), \
             patch.object(ai_http, "_send", side_effect=ai_assist.AIError("http", "服务商返回 400: context length exceeded")):
         try:
@@ -870,7 +870,7 @@ def api_edge_case_checks():
             raise AssertionError("应抛出 400 错误")
         except ai_assist.AIError as exc:
             assert exc.kind == "http"
-    assert ep not in ai_http.STREAM_REJECT and ep not in ai_http.CACHE_REJECT and ep not in ai_http.THINK_ON_REJECT
+    assert ep not in ai_http.STREAM_REJECT and ep not in ai_http.CACHE_REJECT
 
     # 4. 流式响应保留 Anthropic thinking/signature、DeepSeek reasoning_content、Gemini thoughtSignature
     class _FakeResp(io.BytesIO):
@@ -1143,8 +1143,55 @@ def lenient_format_and_retry_checks():
     c.flush()
 
 
+def request_policy_checks():
+    from ai_assist import request_policy as policy
+    from ai_assist.quality import practice_profile, apply_effort
+    from ai_assist.ai_common import AIError
+    from unittest.mock import patch
+    from ai_assist import ai_http
+    base = dict(model="gpt-5.2", protocol="openai", provider="chatgpt",
+                base_url="https://example.invalid", api_key="secret-test-key")
+    p = practice_profile(base, 80, 85, prompt="证明")
+    assert policy.budget(p, 4096) == 65536
+    assert policy.budget(policy.task(base, "日常沟通", "low"), 1500) == 4096
+    assert policy.budget(policy.task(base, "情景小屋", "medium"), 1500) == 16384
+    assert policy.scope(p, "u") != policy.scope(dict(p, model="gpt-5.3"), "u")
+    policy.recent(True)
+    seen = []
+    body = apply_effort(p, {"max_tokens": 65536, "messages": [{"content": "private-test-text"}]})
+
+    def reject_param(request):
+        seen.append(request.get("reasoning_effort"))
+        if seen[-1]:
+            raise AIError("http", "服务商返回 400: unsupported reasoning_effort")
+        return {"usage": {"completion_tokens_details": {"reasoning_tokens": 456}}}
+
+    policy.dispatch(p, body, reject_param)
+    assert seen == ["xhigh", "high", None] and body["reasoning_effort"] == "xhigh"
+    seen.clear()
+    policy.dispatch(p, body, reject_param)
+    assert seen == [None]
+    seen.clear()
+    policy.dispatch(dict(p, model="gpt-5.3"), body, reject_param)
+    assert seen == ["xhigh", "high", None]
+    report = policy.recent()
+    assert "456" in report and "降级" in report and "secret-test-key" not in report and "private-test-text" not in report
+    for strict, message in ((True, "400: unsupported reasoning_effort"), (False, "429: quota"),
+                            (False, "400: context length exceeded"), (False, "400: invalid billing credit for reasoning")):
+        with patch.object(ai_http, "_send", side_effect=AIError("http", "服务商返回 " + message)) as post:
+            try:
+                ai_http.chat_messages(dict(p, strict_course="on" if strict else "off"), "s",
+                                      [{"role": "user", "content": "x"}], think=True, cache=True)
+            except AIError:
+                assert post.call_count == 1
+            else:
+                raise AssertionError("禁止降级时应返回原错误")
+    assert policy.recent(True) == "暂无请求"
+
+
 if __name__ == "__main__":
     tempstore.session("comm-tools-check")
+    request_policy_checks()
     transport_checks()
     lenient_format_and_retry_checks()
     api_edge_case_checks()

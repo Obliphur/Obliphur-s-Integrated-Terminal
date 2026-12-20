@@ -45,7 +45,7 @@ object Ai {
             "music_review" -> MUSIC_REVIEW_SYSTEM
             else -> MENTAL_HEALTH_SYSTEM
         }
-        return chatMessages(profile, promptSystem,
+        return chatMessages(profile.copy(task = "后台分析", taskEffort = if (role == "subject") "low" else "high"), promptSystem,
             trimmed + ("user" to prompt), maxTokens, temperature, timeoutMs, cache = false)
     }
     val PROVIDERS = linkedMapOf(
@@ -222,7 +222,11 @@ object Ai {
                      readingTools: Boolean = true, answerImage: Boolean = true): String {
         val level = p.requestEffort
         val enabled = if (level.isEmpty()) think else level != "default"
-        val limit = if (enabled && level.isNotEmpty()) maxOf(16384, maxTokens) else maxTokens
+        val limit = when {
+            p.task.isNotEmpty() && level == "low" && !p.course -> minOf(maxTokens, 4096)
+            enabled && level.isNotEmpty() && p.taskEffort.isEmpty() -> maxOf(16384, maxTokens)
+            else -> maxTokens
+        }
         return sendMessages(p, system, messages, limit, temperature, timeoutMs, cache, onUsage, enabled, web,
             tools, onDelta, readingTools, answerImage)
     }
@@ -244,40 +248,10 @@ object Ai {
                 sys = system + WEB_FAIL_NOTE
             }
         }
-        val tkey = if (p.baseUrl.isNotBlank()) endpoint(p) else ""
-        var droppedThinkOn = false
-        // think = true: 这一次开思考 (沟通里规则判断出需要时, Comm.thinkReason); 开思考的字段回 400 时改回不开思考重试, 重试成功再记住 (同 ai_assist.chat_messages)
-        if (think && maxTokens > THINK_BUDGET && tkey.isNotEmpty() && tkey !in THINK_ON_REJECT) {
-            try {
-                return chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, false, true, onDelta)
-            } catch (e: AiError) {
-                if (!(e.kind == "http" && (e.message ?: "").startsWith("服务商返回 400"))) throw e
-                droppedThinkOn = true
-            }
-        }
-        // 默认关思考 (thinking disabled); 服务商 (中转) 不认这个字段回 400 时去掉重试一次, 重试成功再记住 (同 ai_assist.chat_messages)
-        var droppedThinkOff = false
-        if (tkey.isNotEmpty() && tkey !in THINK_REJECT) {
-            try {
-                val res = chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, true, onDelta = onDelta)
-                if (droppedThinkOn) THINK_ON_REJECT.add(tkey)
-                return res
-            } catch (e: AiError) {
-                if (!(e.kind == "http" && (e.message ?: "").startsWith("服务商返回 400") && !isDeepSeek(p))) throw e
-                droppedThinkOff = true
-            }
-        }
-        val res = chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage, false, onDelta = onDelta)
-        if (droppedThinkOn) THINK_ON_REJECT.add(tkey)
-        if (droppedThinkOff) THINK_REJECT.add(tkey)
-        return res
+        val enabled = think && maxTokens > THINK_BUDGET
+        return chatOnce(p, sys, messages, maxTokens, temperature, timeoutMs, cache, onUsage,
+            !enabled && p.requestEffort.isEmpty(), enabled, onDelta)
     }
-
-    /** 回了 400 的 endpoint (只在内存里): 它不认 thinking 字段, 之后不再带. */
-    val THINK_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /** 开思考时回了 400 的 endpoint (只在内存里): 它不认开思考的字段, 之后这个地址不再开. */
-    val THINK_ON_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** 回了 400 的 endpoint (只在内存里): 它不认 cache_control, 之后不再标缓存. */
     val CACHE_REJECT: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -293,6 +267,7 @@ object Ai {
 
     /** 思考与推理模型会把思考 token 计入输出上限，过小会导致频繁触顶截断。 */
     internal fun effectiveMaxTokens(p: Profile, maxTokens: Int, thinkOn: Boolean = false): Int {
+        if (p.task.isNotEmpty() || p.course) return RequestPolicy.budget(p, maxTokens)
         if (REASONING_MODEL_RE.containsMatchIn(p.model)) return maxOf(maxTokens, 32768)
         if (thinkOn) return maxOf(maxTokens, 16384)
         return maxTokens
@@ -365,7 +340,9 @@ object Ai {
         else JSONObject().put("type", "enabled").put("budget_tokens", THINK_BUDGET)
 
     // ---- 识别字体 (沟通 🖼, 同 ai_assist.ocr_image): 图片只发给模型一次, 不存下来, 也不进聊天记录 ----
-    class ImagePart(val mime: String, val b64: String, val additional: List<ImagePart> = emptyList())
+    class ImagePart(val mime: String, val b64: String, val additional: List<ImagePart> = emptyList()) {
+        var dimensions = "未知"
+    }
     /** 这个线程里的下一次请求, 最后一条用户消息带上这张图片 (请求线程开头设置, 用完清掉; chatFn 的签名不变). */
     val imageLocal = ThreadLocal<ImagePart?>()
     const val OCR_MAX_BYTES = 4_500_000                 // 图片文件最大多大 (Anthropic 接口的上限是 5 MB)
@@ -662,7 +639,7 @@ object Ai {
             }
             val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             if (contentType == "application/json" || contentType.endsWith("+json")) {
-                STREAM_REJECT.add(endpoint(p))
+                STREAM_REJECT.add(RequestPolicy.scope(p, endpoint(p)))
                 return runCatching { JSONObject(source!!.bufferedReader(Charsets.UTF_8).use { it.readText() }) }
                     .getOrElse { throw AiError("format", "服务商返回了无效的 JSON 响应") }
             }
@@ -903,7 +880,7 @@ object Ai {
                          maxTokens: Int, temperature: Double, timeoutMs: Int,
                          cache: Boolean, onUsage: ((Long, Long) -> Unit)?, thinkOff: Boolean, thinkOn: Boolean = false,
                          onDelta: ((String) -> Unit)? = null): String {
-        val ep = endpoint(p)
+        val ep = RequestPolicy.scope(p, endpoint(p))
         var useCache = cache && ep !in CACHE_REJECT       // 这个地址以前就不认 cache_control: 这次直接不标
         var useStream = onDelta != null && ep !in STREAM_REJECT
         var reqMaxTokens = if (ep in MAX_TOKENS_REJECT) maxTokens else effectiveMaxTokens(p, maxTokens, thinkOn)
@@ -922,7 +899,7 @@ object Ai {
             } else onDelta
             try {
                 val body = buildBody(p, system, messages, reqMaxTokens, temperature, useCache, thinkOff, thinkOn)
-                d = if (useStream) sendStream(p, body, timeoutMs, deltaHook!!) else send(p, body, timeoutMs)
+                d = RequestPolicy.dispatch(p, body) { if (useStream) sendStream(p, it, timeoutMs, deltaHook!!) else send(p, it, timeoutMs) }
                 if (!useStream) checkResponseFinish(d, p.protocol)
                 if (lastDropped == "stream") STREAM_REJECT.add(ep)
                 else if (lastDropped == "cache") CACHE_REJECT.add(ep)
@@ -944,8 +921,9 @@ object Ai {
                 }
                 if (upstreamErr != null && e.kind == "format") throw upstreamErr
                 if (e.kind != "http" || !(e.message ?: "").startsWith("服务商返回 400")) throw e
-                if (useStream) { useStream = false; lastDropped = "stream" }
-                else if (useCache) { useCache = false; lastDropped = "cache" }
+                if (!RequestPolicy.transportError(e.message.orEmpty())) throw e
+                if (useStream && e.message.orEmpty().contains("stream", true)) { useStream = false; lastDropped = "stream" }
+                else if (useCache && e.message.orEmpty().contains("cache", true)) { useCache = false; lastDropped = "cache" }
                 else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
                 else throw e
             }
@@ -1104,7 +1082,7 @@ object Ai {
                     if (level.isNotEmpty()) body.put("reasoning", JSONObject().put("effort", level))
                 }
                 if (sourceUrls != null) body.put("include", JSONArray().put("web_search_call.action.sources"))
-                val d = send(p, body, timeoutMs, openaiRoot(p) + "/responses")
+                val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs, openaiRoot(p) + "/responses") }
                 used(d)
                 sourceUrls?.addAll(responseSourceUrls(d))
                 text = responsesText(d)
@@ -1112,7 +1090,7 @@ object Ai {
             "gemini" -> {
                 val body = p.applyEffort(geminiBody(p, system, messages, maxTokens, temperature))
                 body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-                val d = send(p, body, timeoutMs)
+                val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
                 used(d)
                 sourceUrls?.addAll(geminiSourceUrls(d))
                 text = geminiText(d)
@@ -1121,7 +1099,7 @@ object Ai {
                 val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, p.requestEffort !in listOf("", "default"))
                 body.put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)))
                 for (round in 0..WEB_PAUSE_ROUNDS) {
-                    val d = send(p, body, timeoutMs)
+                    val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
                     used(d)
                     val content = d.optJSONArray("content") ?: JSONArray()
                     sourceUrls?.addAll(anthropicSourceUrls(content))
@@ -1138,7 +1116,7 @@ object Ai {
                 body.put("tools", JSONArray().put(webTool()))
                 for (round in 0..WEB_ROUNDS) {
                     if (round >= WEB_ROUNDS) body.put("tool_choice", "none")          // 搜够了: 这一次必须直接答
-                    val d = send(p, body, timeoutMs)
+                    val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
                     used(d)
                     val msg = try { d.getJSONArray("choices").getJSONObject(0).getJSONObject("message") }
                     catch (e: Exception) { throw AiError("format", "服务商返回了无法识别的内容") }
@@ -1467,9 +1445,11 @@ object Ai {
 
 data class Profile(val provider: String, val baseUrl: String, val protocol: String, val model: String, val apiKey: String,
                    val family: String = "", val preset: String = "", val kind: String = "api",
-                   val effort: String = "auto", val imageQuality: String = "auto", val taskEffort: String = "") {
+                   val effort: String = "auto", val imageQuality: String = "auto", val taskEffort: String = "",
+                   val task: String = "", val strictCourse: Boolean = false, val proof: Boolean = false) {
+    val course get() = taskEffort.isNotEmpty() && (task.isEmpty() || task.startsWith("刷题") || task.endsWith("检验"))
     val requestEffort get() = if (effort == "auto") taskEffort else effort
-    val quality get() = if (imageQuality != "auto") imageQuality else if (taskEffort.isEmpty()) "standard" else "original"
+    val quality get() = if (imageQuality != "auto") imageQuality else if (course) "original" else "standard"
 }
 
 data class AiCfg(val id: String, val name: String)
@@ -1528,7 +1508,8 @@ class AiConfig(private val file: File) {
                 }
                 profiles[k] = Profile(preset, base, if (preset == "custom") o.optString("protocol").takeIf { it in listOf("openai", "anthropic", "gemini") } ?: Ai.FAMILY_PROTOCOL[fam]!! else Ai.FAMILY_PROTOCOL[fam]!!,
                     o.optString("model", def.model), Ai.decryptKey(o.optString("api_key", "")), fam, preset,
-                    o.optString("kind", "api"), o.optString("effort", "auto"), o.optString("image_quality", "auto"))
+                    o.optString("kind", "api"), o.optString("effort", "auto"), o.optString("image_quality", "auto"),
+                    strictCourse = o.optString("strict_course") == "on")
             }
         }
         if (profiles.isEmpty()) { defaults(); return }
@@ -1678,7 +1659,7 @@ class AiConfig(private val file: File) {
         val ps = JSONObject()
         for ((k, p) in profiles) ps.put(k, JSONObject().put("base_url", p.baseUrl).put("protocol", p.protocol)
             .put("model", p.model).put("family", p.family).put("preset", p.preset)
-            .put("kind", p.kind).put("effort", p.effort).put("image_quality", p.imageQuality)
+            .put("kind", p.kind).put("effort", p.effort).put("image_quality", p.imageQuality).put("strict_course", if (p.strictCourse) "on" else "off")
             .put("api_key", runCatching { Ai.encryptKey(p.apiKey) }.getOrDefault("")))
         val ord = JSONArray()
         order.forEach { ord.put(it) }
