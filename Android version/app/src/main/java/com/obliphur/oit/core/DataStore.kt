@@ -144,24 +144,27 @@ class DataStore(val dir: File, private val fillWindow: () -> Double, private val
     }
     fun yesterdayHours() = studyAll(LocalDate.parse(todayDate).minusDays(1).key())
 
-    /** 一段专注计入学习时长; 跨过零点的按时间比例拆到两天. */
+    /** 按每个零点的累计比例分摊有效学习时长，最后一天收余量。 */
     fun addStudySession(start: LocalDateTime, end: LocalDateTime, minutes: Double) {
         if (minutes <= 0) return
-        val sd = start.toLocalDate().key()
-        val ed = end.toLocalDate().key()
-        if (sd == ed) {
-            study[sd] = (study[sd] ?: 0.0) + minutes / 60.0
-        } else {
-            val midnight = start.floorDay().plusDays(1)
-            val first = secondsBetween(start, midnight)
-            val second = secondsBetween(midnight, end)
-            val total = first + second
-            if (total > 0) {
-                study[sd] = (study[sd] ?: 0.0) + minutes * (first / total) / 60.0
-                study[ed] = (study[ed] ?: 0.0) + minutes * (second / total) / 60.0
-            } else {
-                study[sd] = (study[sd] ?: 0.0) + minutes / 60.0
-            }
+        fun elapsed(until: LocalDateTime) = java.time.Duration.between(start, until).run {
+            seconds + nano / 1e9
+        }
+        val hours = minutes / 60.0
+        val total = elapsed(end)
+        var day = start.toLocalDate()
+        var credited = 0.0
+        while (day < end.toLocalDate()) {
+            val next = day.plusDays(1)
+            val throughMidnight = hours * (elapsed(next.atStartOfDay()) / total)
+            val key = day.key()
+            study[key] = (study[key] ?: 0.0) + (throughMidnight - credited)
+            credited = throughMidnight
+            day = next
+        }
+        if (hours > credited) {
+            val key = day.key()
+            study[key] = (study[key] ?: 0.0) + (hours - credited)
         }
         saveStudy()
     }
