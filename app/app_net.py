@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk
 
 import config
@@ -414,6 +415,8 @@ class NetMixin:
     def _net_tick_body(self):
         if self.shutting_down:
             return
+        if hasattr(self, "dm") and datetime.now().strftime("%Y-%m-%d") != self.dm.today_date:
+            self._on_midnight()
         now = time.monotonic()
         dt = now - self._net_last
         self._net_last = now

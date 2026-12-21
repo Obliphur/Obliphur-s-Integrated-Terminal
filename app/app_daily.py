@@ -5,6 +5,7 @@
 """
 
 import os
+import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import ttk
@@ -112,7 +113,8 @@ class DailyMixin:
         self._hide_sleep_cover()
         # 隐藏内嵌 WebView2 宿主，避免原生子窗口浮在睡眠遮罩之上
         for k in ("comm", "room", "timer", "log"):
-            if k in self.pages and hasattr(self.pages[k], "hide"):
+            created = self.pages.created(k) if hasattr(self.pages, "created") else k in self.pages
+            if created and hasattr(self.pages[k], "hide"):
                 try:
                     self.pages[k].hide()
                 except Exception:
@@ -166,7 +168,8 @@ class DailyMixin:
             except tk.TclError:
                 pass
             cur = getattr(self, "current_page", "")
-            if cur in ("comm", "room", "timer", "log") and cur in self.pages and hasattr(self.pages[cur], "show"):
+            created = self.pages.created(cur) if hasattr(self.pages, "created") else cur in self.pages
+            if cur in ("comm", "room", "timer", "log") and created and hasattr(self.pages[cur], "show"):
                 try:
                     self.pages[cur].show()
                 except Exception:
@@ -369,14 +372,37 @@ class DailyMixin:
         except Exception:
             pass
         self._prestart_win = None
-        try:
-            apps = prestart.scan_programs()
-        except Exception as e:
-            toast.warn(tr("扫描程序失败: {e}", e=f"{type(e).__name__}: {e}"))
+        if getattr(self, "_prestart_scanning", False):
             return
-        apps = self.prestart_list.apply(apps)        # 套上之前的添加 / 删除; 清单空了也能开, 好用文件管理器再加
-        self._prestart_win = PrestartDialog(self.root, apps, self._prestart_chosen,
-                                           limit=prestart.MAX_APPS, store=self.prestart_list)
+        self._prestart_scanning = True
+
+        def scan():
+            apps = []
+            err = None
+            try:
+                apps = prestart.scan_programs()
+            except Exception as e:
+                err = e
+            try:
+                self.root.after(0, lambda: self._prestart_scanned(apps, err))
+            except Exception:
+                self._prestart_scanning = False
+
+        threading.Thread(target=scan, name="oit-prestart-scan", daemon=True).start()
+
+    def _prestart_scanned(self, apps, err):
+        self._prestart_scanning = False
+        if getattr(self, "shutting_down", False) or self.state != RUNNING or self.prestart.chosen:
+            return
+        if err is not None:
+            toast.warn(tr("扫描程序失败: {e}", e=f"{type(err).__name__}: {err}"))
+            return
+        try:
+            apps = self.prestart_list.apply(apps)        # 套上之前的添加 / 删除; 清单空了也能开, 好用文件管理器再加
+            self._prestart_win = PrestartDialog(self.root, apps, self._prestart_chosen,
+                                                limit=prestart.MAX_APPS, store=self.prestart_list)
+        except tk.TclError:
+            pass
 
     def _prestart_chosen(self, items):
         """选好了: 启动 (没在跑的), 进入 3 分钟的操作空窗期; 空窗期过了才藏窗口 / 静音."""
@@ -416,7 +442,10 @@ class DailyMixin:
             self._sync_prestart_button()
         finally:
             if not self.shutting_down:
-                self.prestart_job = self.root.after(1000, self._prestart_tick)
+                try:
+                    self.prestart_job = self.root.after(1000, self._prestart_tick)
+                except Exception:
+                    pass
 
     def _stop_prestart(self, park: bool = False, final: bool = False):
         """放出来: 显示藏起来的窗口 (不抢焦点), 取消静音, 清掉放行名单; 下次专注可以重新选.

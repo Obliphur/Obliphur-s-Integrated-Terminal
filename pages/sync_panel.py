@@ -20,9 +20,24 @@ def sync_error_text(err) -> str:
     e = str(err or "")
     low = e.lower()
     known = {"not-proxy": "本机不是 Proxy 断网方式", "peer-not-proxy": "对方不是 Proxy 断网方式",
-             "unpaired": "对方已经解除了绑定 (或重置过), 在这里解除绑定后重新绑定"}
+             "unpaired": "对方已经解除了绑定 (或重置过), 在这里解除绑定后重新绑定",
+             "clock": "两台设备的系统时间相差太大，请校准时间后重试",
+             "bad mac": "同步校验失败，请确认绑定状态或重新绑定",
+             "replay": "检测到重复或过期的同步请求，请重试",
+             "main thread busy": "对方主线程繁忙，请稍后重试",
+             "bad proof": "配对或身份校验失败，请重新绑定"}
     if e in known:
         return tr(known[e])
+    if "clock" in low:
+        return tr(known["clock"])
+    if "bad mac" in low:
+        return tr(known["bad mac"])
+    if "replay" in low:
+        return tr(known["replay"])
+    if "main thread busy" in low:
+        return tr(known["main thread busy"])
+    if "bad proof" in low:
+        return tr(known["bad proof"])
     if "timed out" in low or "timeout" in low:
         return tr("对方没有响应: 对方的 OIT 可能没在运行, 或者熄屏后被系统暂停了 (手机上打开 OIT 再试)")
     if "refused" in low or "10061" in low:
@@ -36,11 +51,23 @@ def sync_state_text(err, last_ok=0) -> str:
     e = str(err or "")
     low = e.lower()
     known = {"not-proxy": "本机非 Proxy", "peer-not-proxy": "对方非 Proxy", "unpaired": "已被解除绑定",
-             "wipe-pending": "等待清空", "away": "对方在别的桌面"}
+             "wipe-pending": "等待清空", "away": "对方在别的桌面",
+             "clock": "时间偏差过大", "bad mac": "校验失败", "replay": "请求重复/过期",
+             "main thread busy": "对方繁忙", "bad proof": "校验失败"}
     if not e:
         state = tr("正常") if last_ok else tr("未同步")
     elif e in known:
         state = tr(known[e])
+    elif "clock" in low:
+        state = tr("时间偏差过大")
+    elif "bad mac" in low:
+        state = tr("校验失败")
+    elif "replay" in low:
+        state = tr("请求重复/过期")
+    elif "main thread busy" in low:
+        state = tr("对方繁忙")
+    elif "bad proof" in low:
+        state = tr("校验失败")
     elif "refused" in low or "10061" in low or "积极拒绝" in e:
         state = tr("拒绝连接")
     elif "timed out" in low or "timeout" in low:
@@ -136,7 +163,11 @@ class SyncPanel(tk.Frame):
                 d = self.sync.hello(host, port)
                 self.sync._note_found(d, host)
             except Exception as e:
-                self.after(0, lambda: toast.warn(tr("连接失败: {e}", e=sync_error_text(e))))
+                err = sync_error_text(e)
+                try:
+                    self.after(0, lambda msg=err: toast.warn(tr("连接失败: {e}", e=msg)))
+                except (tk.TclError, RuntimeError):
+                    pass
         threading.Thread(target=go, daemon=True).start()
 
     def _sync_pair(self, mother_is_me: bool):
@@ -205,7 +236,7 @@ class SyncPanel(tk.Frame):
         found = [d for d in s.found.values() if d["id"] not in peers]
         ids = [d["id"] for d in found]
         rows = [f"{d['name']}  ({d['platform']})  {d['addr']}:{d['port']}"
-                + ("" if d.get("net_mode") == "proxy" else "  · " + tr("不是 Proxy 模式")) for d in found]
+                + ("" if d.get("net_mode") in ("proxy", "proxy_all") else "  · " + tr("不是 Proxy 模式")) for d in found]
         if self._shown.get("_found") != rows:
             self._shown["_found"] = rows
             self._found_ids = ids

@@ -106,6 +106,7 @@ class DocSyncMixin:
         if init:
             self.local.clear_history()
         sender = str((snap.get("device") or {}).get("id") or "")
+        sender_offset = self._peer_offset(sender)
         if "dev" in snap and sender and sender != my and sender == self.mother_id():
             _call(self.local, "set_dev_mode", None, bool(snap.get("dev")))    # 子端跟着母端
         with self.lock:
@@ -124,7 +125,7 @@ class DocSyncMixin:
                 if did == my or not isinstance(led, dict):
                     continue
                 if did in self.state["gone"] and did not in self.state["peers"] \
-                        and int(led.get("rev", 0)) <= int(self.state["gone"][did]):
+                        and self._adj_peer_ts(did, int(led.get("rev", 0))) <= int(self.state["gone"][did]):
                     continue                    # 已经重置 / 卸载的设备留下的旧账
                 if int(led.get("rev", 0)) > int((self.state["ledgers"].get(did) or {}).get("rev", -1)):
                     self.state["ledgers"][did] = led
@@ -132,7 +133,7 @@ class DocSyncMixin:
                 if did == my or not isinstance(st, dict):
                     continue
                 if did in self.state["gone"] and did not in self.state["peers"] \
-                        and int(st.get("ts", 0)) <= int(self.state["gone"][did]):
+                        and self._adj_peer_ts(did, int(st.get("ts", 0))) <= int(self.state["gone"][did]):
                     continue                    # 已经解除 / 重置 / 卸载的设备留下的旧状态
                 old_st = self.state["status"].get(did) or {}
                 if int(st.get("ts", 0)) > int(old_st.get("ts", -1)):
@@ -149,6 +150,8 @@ class DocSyncMixin:
         now = _now_ms()
         # 自由学习的外出 (MECHANICS 21.6): 外出的设备回来以后第一次同步, 它的记录有优先权
         win_r = _away_win(((snap.get("status") or {}).get(sender) or {}).get("away")) if sender and sender != my else None
+        if win_r and sender_offset:
+            win_r = (int(round(win_r[0] - sender_offset)), int(round(win_r[1] - sender_offset)))
         win_l = _away_win(_call(self.local, "away_window", None))
         if win_r:
             with self.lock:
@@ -159,30 +162,33 @@ class DocSyncMixin:
                 continue
             mine = stamped.get(doc, {})
             changes = {}
+            pending_track = {}
             for key, ent in entries.items():
                 try:
                     mt, val = int(ent[0]), ent[1]
                 except Exception:
                     continue
+                adj_mt = int(round(mt - sender_offset)) if sender_offset else mt
                 cur = mine.get(key)
                 monotonic_course = doc == "course" and (key.startswith("prog:") or key.startswith("gaokao:"))
-                if init or cur is None or monotonic_course or self._wins(doc, key, mt, val, cur, win_r, win_l):
+                if init or cur is None or monotonic_course or self._wins(doc, key, adj_mt, val, cur, win_r, win_l):
                     if cur is None or cur[1] != val:
                         changes[key] = val
-                    with self.lock:
-                        cur_mt = cur[0] if cur is not None else 0
-                        track.setdefault(doc, {})[key] = [_hash(val), max(mt, cur_mt) if monotonic_course else mt]
+                    cur_mt = cur[0] if cur is not None else 0
+                    pending_track[key] = [_hash(val), max(adj_mt, cur_mt) if monotonic_course else adj_mt]
             if init:
                 for key, cur in mine.items():
                     if key not in entries and cur[1] is not None:
                         changes[key] = None
-                        with self.lock:
-                            track.setdefault(doc, {})[key] = [H_NONE, now]
+                        pending_track[key] = [H_NONE, now]
             if changes:
                 try:
                     self.local.apply(doc, changes)
                 except Exception:
-                    pass
+                    continue
+            if pending_track:
+                with self.lock:
+                    track.setdefault(doc, {}).update(pending_track)
         self._save()
         self.local.changed()
         voices = snap.get("voices")
@@ -241,6 +247,7 @@ class DocSyncMixin:
             # 等回复的时候解除了绑定: 回复里的东西不要了 (否则对方的状态又被并回来, 成了解除不掉的"离线"设备)
             if peer_id not in self.peers():
                 return False
+            self._record_clock_offset(peer_id, reply.get("ts"))
             self.runner.call(lambda: self.merge(body.get("snap"), init=init))
             self._send_voices(peer_id, body.get("snap") or {})
             with self.lock:
@@ -293,6 +300,7 @@ class DocSyncMixin:
         farewell = bool(((snap.get("status") or {}).get(str(dev.get("id") or "")) or {}).get("adapter"))
         if dev.get("net_mode") != "proxy" and not farewell:      # 换成 Adapter 之前的最后一次 (15.5) 照收
             return 409, {"error": "peer-not-proxy"}
+        self._record_clock_offset(str(env.get("from")), env.get("ts"))
         try:
             def _apply_and_snap():
                 self.merge(snap)

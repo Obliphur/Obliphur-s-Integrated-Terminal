@@ -87,6 +87,7 @@ class NetGuard(QuotaMixin, StoreMixin, BackendMixin, SessionMixin, LiveMixin, Ti
         self._fence_at = 0.0
         self._fence_busy = False
         self._fence_clean = False             # 围栏规则已经删干净了 (不在 Proxy 方式时只删一次)
+        self._fence_init = False              # 程序打开后第一次同步前先删掉上次留下的围栏规则
         # 不走系统代理的程序 (MECHANICS 3.2.3): 发现它直连外面就封锁 (防火墙规则 + 掐断已有的连接, bypassguard.py)
         self.bypass = bypassguard.BypassGuard(lease_path=lease_path, upstream_ports=self.proxy.upstream_ports)
         self._bp_at = 0.0

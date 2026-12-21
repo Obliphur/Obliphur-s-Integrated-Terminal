@@ -22,6 +22,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import tempstore
 from datetime import datetime, timedelta
 
@@ -363,9 +364,10 @@ def browser_history_paths() -> list:
 
 
 def _copy_sidecar(path: str, tmpdir: str) -> str:
-    """把 sqlite 库(含 -wal/-shm)复制到临时目录,避免和正在运行的浏览器抢锁."""
+    """把 sqlite 库(含 -wal/-shm)复制到独立子目录,避免多配置共用侧车文件或和浏览器抢锁."""
+    subdir = tempfile.mkdtemp(prefix="p-", dir=tmpdir)
     name = os.path.basename(path).replace(" ", "_")
-    dst = os.path.join(tmpdir, name)
+    dst = os.path.join(subdir, name)
     shutil.copy2(path, dst)
     for suffix in ("-wal", "-shm"):
         src = path + suffix

@@ -23,6 +23,7 @@ from . import procinfo
 DEFAULT_PORT = 17890
 HEAD_LIMIT = 64 * 1024
 CONNECT_TIMEOUT = 10.0
+SEND_TIMEOUT = 2.0
 IDLE_TIMEOUT = 300.0
 RECHECK_EVERY = 1.0          # 已建立的连接每隔多久重新过一遍规则
 
@@ -72,6 +73,16 @@ class FilterProxy:
         self._stop = threading.Event()
         self._pages = {}
         self._pages_lock = threading.Lock()
+        self._active_socks = set()
+        self._active_lock = threading.Lock()
+
+    def _track_sock(self, sock):
+        with self._active_lock:
+            self._active_socks.add(sock)
+
+    def _untrack_sock(self, sock):
+        with self._active_lock:
+            self._active_socks.discard(sock)
 
     @property
     def running(self) -> bool:
@@ -111,6 +122,18 @@ class FilterProxy:
         if s is not None:
             try:
                 s.close()
+            except OSError:
+                pass
+        with self._active_lock:
+            socks = list(self._active_socks)
+            self._active_socks.clear()
+        for sock in socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
             except OSError:
                 pass
 
@@ -271,7 +294,9 @@ class FilterProxy:
                 if rest:
                     up.sendall(rest)
                 cli.settimeout(None)
-                self._relay(cli, up, check=self._rechecker(host, exe, pid))
+                self._relay(cli, up, check=self._rechecker(host, exe, pid),
+                            stop=self._stop, register=self._track_sock,
+                            unregister=self._untrack_sock)
             finally:
                 up.close()
             return
@@ -333,7 +358,9 @@ class FilterProxy:
             up.sendall("\r\n".join(out).encode("latin-1") + rest)
             up.settimeout(None)
             cli.settimeout(None)
-            self._relay(cli, up, check=self._rechecker(host, exe, pid))
+            self._relay(cli, up, check=self._rechecker(host, exe, pid),
+                        stop=self._stop, register=self._track_sock,
+                        unregister=self._untrack_sock)
         finally:
             up.close()
 
@@ -348,40 +375,104 @@ class FilterProxy:
         return check
 
     @staticmethod
-    def _relay(a, b, idle: float = IDLE_TIMEOUT, check=None):
-        peers = {a: b, b: a}
-        last_active = last_check = time.monotonic()
-        while peers:
-            try:
-                ready, _, _ = select.select(list(peers), [], [],
-                                            RECHECK_EVERY if check else idle)
-            except (OSError, ValueError):
-                return
+    def _send_all(sock, data: bytes, stop=None, check=None, last_check: float = 0.0,
+                  timeout: float = SEND_TIMEOUT):
+        """分块发送并检查停止信号/规则重检，避免 sendall 永久阻塞。"""
+        view = memoryview(data)
+        sent = 0
+        deadline = time.monotonic() + timeout
+        while sent < len(view):
+            if stop is not None and stop.is_set():
+                return False, last_check
             now = time.monotonic()
             if check and now - last_check >= RECHECK_EVERY:
                 last_check = now
                 if not check():
-                    return
-            if not ready:
-                if now - last_active >= idle:
-                    return
+                    return False, last_check
+            remain = deadline - now
+            if remain <= 0:
+                return False, last_check
+            wait = min(0.25, remain)
+            try:
+                _, writable, _ = select.select([], [sock], [], wait)
+            except (OSError, ValueError):
+                return False, last_check
+            if not writable:
                 continue
-            last_active = now
-            for s in ready:
-                if s not in peers:
-                    continue
+            try:
+                n = sock.send(view[sent:])
+            except socket.timeout:
+                continue
+            except OSError:
+                return False, last_check
+            if n <= 0:
+                return False, last_check
+            sent += n
+            deadline = time.monotonic() + timeout
+        return True, last_check
+
+    @staticmethod
+    def _relay(a, b, idle: float = IDLE_TIMEOUT, check=None, stop=None,
+               register=None, unregister=None):
+        if register:
+            register(a)
+            register(b)
+        try:
+            if stop is not None and stop.is_set():
+                return
+            for sock in (a, b):
                 try:
-                    data = s.recv(65536)
+                    sock.settimeout(SEND_TIMEOUT)
                 except OSError:
-                    data = b""
-                if not data:
-                    other = peers.pop(s)
-                    try:
-                        other.shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
-                    continue
-                try:
-                    peers[s].sendall(data)
-                except (OSError, KeyError):
+                    pass
+            peers = {a: b, b: a}
+            last_active = last_check = time.monotonic()
+            while peers:
+                if stop is not None and stop.is_set():
                     return
+                wait = RECHECK_EVERY if check else idle
+                if stop is not None:
+                    wait = min(wait, 0.25)
+                try:
+                    ready, _, _ = select.select(list(peers), [], [], wait)
+                except (OSError, ValueError):
+                    return
+                now = time.monotonic()
+                if stop is not None and stop.is_set():
+                    return
+                if check and now - last_check >= RECHECK_EVERY:
+                    last_check = now
+                    if not check():
+                        return
+                if not ready:
+                    if now - last_active >= idle:
+                        return
+                    continue
+                last_active = now
+                for s in ready:
+                    if s not in peers:
+                        continue
+                    try:
+                        data = s.recv(65536)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        data = b""
+                    if not data:
+                        other = peers.pop(s)
+                        try:
+                            other.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                        continue
+                    target = peers.get(s)
+                    if target is None:
+                        return
+                    ok, last_check = FilterProxy._send_all(
+                        target, data, stop=stop, check=check, last_check=last_check)
+                    if not ok:
+                        return
+        finally:
+            if unregister:
+                unregister(a)
+                unregister(b)

@@ -55,9 +55,13 @@ class StatusMixin:
         now = _now_ms()
         with self.lock:
             for k, st in self.state["status"].items():
-                if k == self.my_id or now - float(st.get("ts", 0)) > FRESH_MS:
+                if k == self.my_id or not isinstance(st, dict):
                     continue
-                if float(st.get("last_op", 0)) > mine:
+                raw_ts = float(st.get("ts", 0) or 0)
+                if raw_ts <= 0 or now - self._adj_peer_ts(k, raw_ts) > FRESH_MS:
+                    continue
+                last_op = float(st.get("last_op", 0) or 0)
+                if last_op > 0 and self._adj_peer_ts(k, last_op) > mine:
                     return False
         return True
 
@@ -83,7 +87,9 @@ class StatusMixin:
                 st = status.get(i) or {}
                 p = peers.get(i)
                 name = (p or {}).get("name") or (self.state["ledgers"].get(i) or {}).get("name") or "?"
-                seen = max(float(st.get("ts", 0)), float((p or {}).get("last_ok") or 0))
+                raw_ts = float(st.get("ts", 0) or 0)
+                st_ts = self._adj_peer_ts(i, raw_ts) if raw_ts > 0 else 0.0
+                seen = max(st_ts, float((p or {}).get("last_ok") or 0))
                 ver = str((p or {}).get("version") or "")
                 old = bool(mine and _vtuple(ver) and _vtuple(ver) < mine)
                 err = str((p or {}).get("last_err") or "")

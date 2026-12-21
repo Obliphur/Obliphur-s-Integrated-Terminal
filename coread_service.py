@@ -80,6 +80,8 @@ class CoReadService:
         self.log_path = os.path.join(self.root, "server.log")
         self._lock = threading.RLock()
         self._book_lock = threading.Lock()
+        self._start_gen = 0
+        self._stop_requested = False
         self.state = "stopped"
         self.error = ""
         self.progress = ""
@@ -128,23 +130,34 @@ class CoReadService:
             source = COREAD_SOURCE
             if not os.path.isfile(os.path.join(source, "server.mjs")):
                 raise RuntimeError(tr("安装包里没有共读组件."))
-            # 每次启动都更新程序代码; 用户书库和 node_modules 在别处保留.
-            _copy_source(source, self.project)
+            self._start_gen += 1
+            gen = self._start_gen
+            self._stop_requested = False
             self.state, self.error, self.progress = "starting", "", tr("准备 coread 服务…")
-            threading.Thread(target=self._start_worker, daemon=True, name="OIT-coread").start()
+            threading.Thread(target=self._start_worker, args=(gen,), daemon=True, name="OIT-coread").start()
             return True
 
     def open(self, on_ready=None):
         """启动服务并在就绪后打开共读网页."""
-        state = self.refresh()
-        if state == "ready":
-            if on_ready:
-                on_ready()
-            return False
-        if state in ("installing", "starting"):
-            return True
-        self.on_ready = on_ready
-        return self.start()
+        ready_cb = None
+        with self._lock:
+            state = self.refresh()
+            if state == "ready":
+                ready_cb = on_ready
+            elif state in ("installing", "starting"):
+                if on_ready is not None:
+                    self.on_ready = on_ready
+                return True
+            else:
+                self.on_ready = on_ready
+                try:
+                    return self.start()
+                except Exception:
+                    self.on_ready = None
+                    raise
+        if ready_cb:
+            ready_cb()
+        return False
 
     def _install_node(self):
         node, npm = _node_paths(self.node_root)
@@ -194,10 +207,34 @@ class CoReadService:
             raise RuntimeError(tr("Node.js 安装包不完整."))
         return node, npm
 
-    def _start_worker(self):
+    def _is_cancelled(self, gen: int) -> bool:
+        with self._lock:
+            return self._stop_requested or gen != self._start_gen
+
+    @staticmethod
+    def _terminate_process(process):
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    def _start_worker(self, gen=None):
+        if gen is None:
+            with self._lock:
+                gen = self._start_gen
         process = None
         try:
+            if self._is_cancelled(gen):
+                return
+            # 每次启动都更新程序代码; 用户书库和 node_modules 在别处保留.
+            _copy_source(COREAD_SOURCE, self.project)
+            if self._is_cancelled(gen):
+                return
             node, npm = self._install_node()
+            if self._is_cancelled(gen):
+                return
             self.progress = tr("安装共读服务组件…")
             for port in COREAD_HTTP_PORTS:
                 try:
@@ -209,6 +246,8 @@ class CoReadService:
                     continue
             else:
                 raise RuntimeError(tr("没有可用的共读服务端口."))
+            if self._is_cancelled(gen):
+                return
             self._save()
             env = dict(os.environ)
             env["PATH"] = os.path.dirname(node) + os.pathsep + env.get("PATH", "")
@@ -225,14 +264,20 @@ class CoReadService:
             with open(lockfile, "rb") as source_file:
                 digest = hashlib.sha256(source_file.read()).hexdigest()
             if not os.path.isdir(os.path.join(self.project, "node_modules")) or not os.path.isfile(stamp) or open(stamp, encoding="ascii").read() != digest:
+                if self._is_cancelled(gen):
+                    return
                 result = subprocess.run([node, npm, "ci", "--omit=dev", "--no-audit", "--no-fund"],
                                          cwd=self.project, env=env, capture_output=True, timeout=900,
                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if self._is_cancelled(gen):
+                    return
                 if result.returncode:
                     detail = (result.stderr or result.stdout).decode("utf-8", "replace")[-1800:]
                     raise RuntimeError(tr("安装共读服务依赖失败: {error}", error=detail.strip()))
                 with open(stamp, "w", encoding="ascii") as out:
                     out.write(digest)
+            if self._is_cancelled(gen):
+                return
             self.progress = tr("启动共读服务…")
             with open(self.log_path, "ab") as log:
                 process = subprocess.Popen([node, os.path.join(self.project, "server.mjs")],
@@ -240,8 +285,14 @@ class CoReadService:
                                            stdout=log, stderr=subprocess.STDOUT,
                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                            close_fds=True)
+            if self._is_cancelled(gen):
+                self._terminate_process(process)
+                return
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
+                if self._is_cancelled(gen):
+                    self._terminate_process(process)
+                    return
                 if process.poll() is not None:
                     raise RuntimeError(tr("共读服务启动失败，请查看 OIT 日志."))
                 try:
@@ -251,32 +302,37 @@ class CoReadService:
                     time.sleep(.25)
             else:
                 raise RuntimeError(tr("共读服务启动超时."))
+            callback = None
+            cancelled = False
             with self._lock:
-                self.process, self.state, self.error, self.progress = process, "ready", "", ""
-                self.started_bridge_port = int(self.bridge_port or 0)
-            if self.on_ready:
-                callback, self.on_ready = self.on_ready, None
+                if self._stop_requested or gen != self._start_gen:
+                    cancelled = True
+                else:
+                    self.process, self.state, self.error, self.progress = process, "ready", "", ""
+                    self.started_bridge_port = int(self.bridge_port or 0)
+                    callback, self.on_ready = self.on_ready, None
+            if cancelled:
+                self._terminate_process(process)
+                return
+            if callback:
                 callback()
         except Exception as exc:
-            if process is not None and process.poll() is None:
-                process.terminate()
+            self._terminate_process(process)
             with self._lock:
-                self.process, self.state = None, "error"
-                self.error = str(exc) or type(exc).__name__
-                self.progress = ""
+                if not self._stop_requested and gen == self._start_gen:
+                    self.process, self.state = None, "error"
+                    self.error = str(exc) or type(exc).__name__
+                    self.progress = ""
 
     def stop(self):
         with self._lock:
+            self._stop_requested = True
+            self._start_gen += 1
             process, self.process = self.process, None
-            if process is not None and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=4)
-                except subprocess.TimeoutExpired:
-                    process.kill()
             self.state, self.progress = "stopped", ""
             self.started_bridge_port = 0
             self.on_ready = None
+        self._terminate_process(process)
 
     def lan_hosts(self):
         try:
@@ -605,6 +661,24 @@ class OitChatBridge:
             finally:
                 item["done"].set()
 
+    def _end_session(self, reason=""):
+        """在 Tk 主线程结束共读会话，避免 HTTP 工作线程直接操作 Tk。"""
+        if threading.current_thread() is not threading.main_thread():
+            root = getattr(self.app, "root", None)
+            if root is not None and hasattr(root, "after"):
+                try:
+                    root.after(
+                        0,
+                        lambda r=reason: self.app._end_coread_session(r) if r else self.app._end_coread_session(),
+                    )
+                except Exception:
+                    pass
+                return
+        if reason:
+            self.app._end_coread_session(reason)
+        else:
+            self.app._end_coread_session()
+
     def _matches_session(self, comm, body):
         """确认网页仍属于开始阅读时选择的人设和会话."""
         active = bool(getattr(comm, "reading_mode", False) and self.session_pid
@@ -613,7 +687,7 @@ class OitChatBridge:
         if active and supplied and secrets.compare_digest(supplied, self.session_id):
             return self._within_activity_budget(comm)
         if getattr(comm, "reading_mode", False) and self.session_pid and not active:
-            self.app._end_coread_session()
+            self._end_session()
         return False
 
     def _within_activity_budget(self, comm):
@@ -623,7 +697,7 @@ class OitChatBridge:
         from comm.comm_coread import COREAD_ACTIVITY_BUDGET
         if used < COREAD_ACTIVITY_BUDGET:
             return True
-        self.app._end_coread_session(tr("本次共读已达到预留活动重叠 10 分钟的上限。"))
+        self._end_session(tr("本次共读已达到预留活动重叠 10 分钟的上限。"))
         return False
 
     def _inactive_result(self):

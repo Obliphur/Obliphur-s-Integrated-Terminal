@@ -2702,12 +2702,14 @@ class Comm(
 
     private fun saveSubagentHistory() {
         val root = JSONObject()
-        subagentSessions.forEach { (key, rows) ->
-            val a = JSONArray()
-            rows.takeLast(5).forEach { (user, assistant) ->
-                a.put(JSONObject().put("user", user.take(8000)).put("assistant", assistant.take(8000)))
+        synchronized(this) {
+            subagentSessions.forEach { (key, rows) ->
+                val a = JSONArray()
+                rows.takeLast(5).forEach { (user, assistant) ->
+                    a.put(JSONObject().put("user", user.take(8000)).put("assistant", assistant.take(8000)))
+                }
+                root.put(key, a)
             }
-            root.put(key, a)
         }
         Store.write(subagentHistoryFile, root)
     }
@@ -2722,11 +2724,16 @@ class Comm(
         val cfg = aiConfig()
         val profile = cfg.taskProfile("review", cfg.configFor(personaName()))
         val session = "music:" + personaTitle(personaName()).take(40) + ":" + reference.name.take(80)
-        val history = musicReviewHistory[session] ?: subagentSessions["music_review:$session"].orEmpty()
+        val history = synchronized(this) {
+            (musicReviewHistory[session] ?: subagentSessions["music_review:$session"].orEmpty()).toList()
+        }
         val task = "本次结构化演奏差异:\n$data"
         val review = Ai.subagent(profile, "music_review", task, history, maxTokens = 500, temperature = 0.2, timeoutMs = 120_000)
-        musicReviewHistory[session] = (history + (task to review)).takeLast(5).toMutableList()
-        subagentSessions["music_review:$session"] = musicReviewHistory[session]!!
+        synchronized(this) {
+            val next = (history + (task to review)).takeLast(5).toMutableList()
+            musicReviewHistory[session] = next
+            subagentSessions["music_review:$session"] = next
+        }
         saveSubagentHistory()
         val prompt = "请结合独立评判和结构化演奏差异，以你平常的语气自然评判用户演奏，并给出简洁建议。" +
             "额外留意用户对这一首的处理意图：根据整体速度比例、起音与时值误差、漏音/多音分布及独立评判，" +
@@ -3218,22 +3225,6 @@ class Comm(
     var pcOnline: () -> Boolean = { false }
     private var pcHandoverAt: Long = 0L
     private val PC_HANDOVER_TIMEOUT_MS = 25_000L
-    private val lorebookStates: MutableMap<String, CommLorebook.State> = HashMap()
-
-    private fun lorebookNote(
-        ownerName: String,
-        srcMessages: List<ChatMsg>,
-        targetPid: String,
-        extraText: String = "",
-        context: CommLorebook.Context? = null,
-    ): String {
-        if (ownerName.isBlank()) return ""
-        val visible = srcMessages.mapNotNull { m ->
-            if (m.role in setOf("me", "ai") && !m.hold && m.pendingReply == null && m.text.isNotBlank()) m.text else null
-        }
-        val st = lorebookStates.getOrPut(targetPid.ifEmpty { pid }) { CommLorebook.State() }
-        return CommLorebook.buildNote(personas, ownerName, visible, extraText = extraText, state = st, context = context)
-    }
     private val memResults = ConcurrentLinkedQueue<MemResult>()
     @Volatile private var memBusy = false
     private var memNext = 0L
@@ -3774,6 +3765,7 @@ class Comm(
         if (id == cfg.configFor(personaName())) return
         cfg.assignConfig(personaName(), id)
         cfg.save()
+        bumpAiRevision()
         problemAt = 0L
         changed()
     }
@@ -5233,6 +5225,11 @@ class Comm(
     }
 
     // ---- 状态 ----
+
+    @Volatile var aiRevision: Int = 0
+        private set
+
+    fun bumpAiRevision() { aiRevision++ }
 
     fun aiConfig(): AiConfig {
         return AiConfig(File(dir, "ai_config.json"))
@@ -8038,6 +8035,9 @@ class Comm(
             val args = envelope.getJSONObject("arguments")
             var result = JSONObject().put("ok", false).put("error", "当前不允许此工具")
             when (name) {
+                "oit_room_action" -> {
+                    result = JSONObject().put("ok", false).put("error", "当前手机端不支持情景小屋动作")
+                }
                 "oit_query" -> {
                     val values = JSONObject()
                     val modules = args.getJSONArray("modules")
@@ -8067,10 +8067,12 @@ class Comm(
                         val session = args.getString("session").take(80)
                         val question = args.getString("question").take(8000)
                         val key = "subject:${personaTitle(personaName())}:$session"
-                        val history = subagentSessions[key].orEmpty()
+                        val history = synchronized(this) { subagentSessions[key].orEmpty().toList() }
                         val answer = Ai.subagent(aiConfig().taskProfile("subject", aiConfig().configFor(personaName())), "subject",
                             "学科: $domain\n题目/追问:\n$question", history, maxTokens = 900, temperature = 0.15, timeoutMs = 180_000)
-                        subagentSessions[key] = (history + (("学科: $domain\n题目/追问:\n$question") to answer)).takeLast(5).toMutableList()
+                        synchronized(this) {
+                            subagentSessions[key] = (history + (("学科: $domain\n题目/追问:\n$question") to answer)).takeLast(5).toMutableList()
+                        }
                         saveSubagentHistory()
                         JSONObject().put("ok", true).put("domain", domain).put("session", session).put("answer", answer)
                             .put("answer_image_mode", false)
@@ -8440,21 +8442,10 @@ class Comm(
             formatWarnings = emptyList()
             "\n【上次回复格式提醒】你上一轮回复存在格式偏差（${warns.joinToString("；").take(400)}），系统已自动容错或重试修正。本轮请严格遵守工具参数定义（字段名、类型、范围及 refuse/silent 独占规则），避免再犯。"
         } else ""
-        val lbCtx = CommLorebook.Context(
-            related = effectiveRelated(curOwner),
-            valence = d.valence,
-            tension = d.tension,
-            burst = d.burstUntil > 0L,
-            hour = realismNow.hour,
-            status = status?.first?.kind ?: "",
-            sameRoom = false,
-        )
-        val lbNote = lorebookNote(curOwner, messages, pid, extra?.body ?: "", context = lbCtx)
         val note = CommText.oitText(stateText() + "\n" + d.note(maxOf(msgTotal(), memFixed.maxOrNull() ?: 0), specialPeriod(status), CommRules.valence(personaText), CommRules.valenceBurst(personaText), scenarioCfg = CommRules.scenario(personaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(personaText)) + "\n" + interactionJudgeNote(kind)) +
             (if (rNote.isNotEmpty()) "\n" + rNote else "") +
             (if (rt != null) "\n" + rtNote(now()) else "") +
             (if (condNote.isNotEmpty()) "\n" + condNote else "") +
-            (if (lbNote.isNotEmpty()) "\n" + lbNote else "") +
             fmtReminder
         if (msgs.isNotEmpty() && msgs.last().first == "user") msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         else msgs.add("user" to note)
@@ -8477,6 +8468,7 @@ class Comm(
         if (why.isNotEmpty()) log("THINK $kind on: $why")
         val web = netActive()                                    // 限时网络开着: 请求带上联网搜索
         if (web) log("NET $kind 带联网搜索 (还剩 ${maxOf(0L, net.until - nowMs()) / 1000} 秒)")
+        val msgSnap = synchronized(this) { messages.toList() }
         Thread {
             toolsLocal.set(true)
             readingToolsLocal.set(readingMode)
@@ -8487,7 +8479,7 @@ class Comm(
                 var requestProfile = selected
                 var convo = msgs.toMutableList()
                 if (kind == "user" || kind == "retry") {
-                    val mentalParts = messages.asReversed().takeWhile { it.role != "ai" }
+                    val mentalParts = msgSnap.asReversed().takeWhile { it.role != "ai" }
                         .filter { it.role == "me" && it.ts <= reqTs }
                         .asReversed().map { it.text }.filter { it.isNotBlank() }
                     val mentalText = mentalParts.joinToString("\n\n")
@@ -8496,15 +8488,17 @@ class Comm(
                         if (thinkAuto) requestProfile = selected.copy(taskEffort = "high")
                         try {
                             val key = "mental_health:${personaTitle(personaName())}:$pid"
-                            val history = subagentSessions[key].orEmpty()
-                            val context = messages.takeLast(15).mapNotNull { message ->
+                            val history = synchronized(this) { subagentSessions[key].orEmpty().toList() }
+                            val context = msgSnap.takeLast(15).mapNotNull { message ->
                                 val content = message.text.trim()
                                 if (content.isEmpty()) null else (if (message.role == "me") "用户" else "对方") + ": " + content.take(2000)
                             }.joinToString("\n\n")
                             val task = "最近15条聊天消息:\n$context\n\n当前待回复的用户原话:\n" + mentalText.take(8000)
                             val analysis = Ai.subagent(profile, "mental_health", task, history,
                                 maxTokens = 700, temperature = 0.1, timeoutMs = 180_000)
-                            subagentSessions[key] = (history + (task to analysis)).takeLast(5).toMutableList()
+                            synchronized(this) {
+                                subagentSessions[key] = (history + (task to analysis)).takeLast(5).toMutableList()
+                            }
                             saveSubagentHistory()
                             if (analysis.isNotBlank()) {
                                 val mentalNote = CommText.oitText(
@@ -9339,21 +9333,10 @@ class Comm(
             related = effectiveRelated(ctxOwnerName),
             allowRelationship = ctxPrimary
         )
-        val bgLbCtx = CommLorebook.Context(
-            related = effectiveRelated(ctxOwnerName),
-            valence = d.valence,
-            tension = d.tension,
-            burst = d.burstUntil > 0L,
-            hour = realismNow.hour,
-            status = status?.first?.kind ?: "",
-            sameRoom = false,
-        )
-        val bgLbNote = lorebookNote(ctxOwnerName, ctx.st.messages, ctx.pid, body, context = bgLbCtx)
         val note = CommText.oitText(stateTextFor(ctx) + "\n" + d.note(messageMilestones(ctx.st).maxOrNull() ?: 0, specialPeriod(status), CommRules.valence(ctxPersonaText), CommRules.valenceBurst(ctxPersonaText), scenarioCfg = CommRules.scenario(ctxPersonaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(ctxPersonaText))) +
             (if (ctxRNote.isNotEmpty()) "\n" + ctxRNote else "") +
             (if (ctx.rt != null && status?.first?.label != JOINT_STATUS) "\n" + rtNote(now(), ctx.rt, ctx.pid) else "") +
-            (if (condNote.isNotEmpty()) "\n" + condNote else "") +
-            (if (bgLbNote.isNotEmpty()) "\n" + bgLbNote else "")
+            (if (condNote.isNotEmpty()) "\n" + condNote else "")
         msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         val clear0 = ctx.st.clearTs
         bgBusy = ctx.pid
@@ -9363,8 +9346,9 @@ class Comm(
         val think = thinkAuto && kind in CommText.THINK_KINDS
         val selected = profile.copy(task = "后台沟通", taskEffort = if (!thinkAuto) "" else if (think) "high" else "low")
         Thread {
-            toolsLocal.set(true)
-            readingToolsLocal.set(readingMode)
+            // 后台请求不跑 toolRounds，也不应继承前台人设的 readingMode，禁用工具以免主动消息被空信封静默丢弃
+            toolsLocal.set(false)
+            readingToolsLocal.set(false)
             Comm.thinkLocal.set(think)
             var reply = ""
             var err = ""

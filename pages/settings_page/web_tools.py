@@ -176,7 +176,7 @@ def _external(cmd, panel):
 
 
 def _semantic(cmd, panel):
-    panel.card('本地语义检索与世界书')
+    panel.card('本地语义检索')
     status = cmd.semantic_mgr.status()
     panel.label('ONNX 运行环境: ' + ('已就绪' if status['runtime_ok'] else '未安装'))
     for key, info in status['models'].items():
@@ -199,7 +199,6 @@ def _semantic(cmd, panel):
         panel.button('semantic.remove.' + key, '卸载 ' + name, partial(cmd._uninstall_semantic_model, key),
                      busy or not info['installed'])
     panel.button('semantic.folder', '打开模型目录', cmd._open_semantic_models_dir)
-    panel.button('semantic.lore', '打开世界书目录', cmd._open_lorebook_dir)
 
 
 def _music(cmd, panel):

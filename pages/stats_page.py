@@ -755,7 +755,7 @@ class StatsPage(tk.Frame):
             x = x_root - w - config.scaled(8)
         if y + h > self.winfo_screenheight():
             y = y_root - h - config.scaled(8)
-        self._tip.geometry(f"+{int(x)}+{int(y)}")
+        self._tip.geometry(f"{int(x):+d}{int(y):+d}")
         self._tip.deiconify()
 
     def _hide_tip(self):

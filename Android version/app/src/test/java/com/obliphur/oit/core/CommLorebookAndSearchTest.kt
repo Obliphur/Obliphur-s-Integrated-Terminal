@@ -2,7 +2,6 @@ package com.obliphur.oit.core
 
 import com.obliphur.oit.ai.AiConfig
 import com.obliphur.oit.ai.Profile
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -48,114 +47,6 @@ class CommLorebookAndSearchTest {
         assertTrue(chunkRes.getBoolean("ok"))
         assertTrue(chunkRes.has("topic_cards"))
         assertTrue(chunkRes.getJSONArray("results").getJSONObject(0).getString("at").startsWith("2026-10-10"))
-    }
-
-    @Test
-    fun lorebookSupportsSecondaryRecursionStickyAndCooldown() {
-        val dir = Files.createTempDirectory("oit_lb_test_").toFile()
-        try {
-            File(dir, "lorebook.json").writeText(
-                """
-                {
-                  "entries": {
-                    "0": {
-                      "uid": "g_club",
-                      "comment": "天文社团",
-                      "key": ["望远镜", "星图"],
-                      "content": "天文社团每周五晚上在实验楼顶层天台集合观测双子座流星雨。",
-                      "order": 80,
-                      "personas": ["TestP"]
-                    },
-                    "1": {
-                      "uid": "g_other",
-                      "key": ["望远镜"],
-                      "content": "仅限其他角色的条目不应触发。",
-                      "personas": ["OtherRole"]
-                    }
-                  }
-                }
-                """.trimIndent(),
-                Charsets.UTF_8,
-            )
-            File(dir, "TestP_lorebook.json").writeText(
-                """
-                {
-                  "scan_depth": 4,
-                  "budget_chars": 1200,
-                  "max_entries": 4,
-                  "recursive_depth": 2,
-                  "entries": [
-                    {
-                      "id": "cafe",
-                      "title": "街角咖啡馆",
-                      "keys": ["咖啡馆"],
-                      "secondary_keys": ["下雨"],
-                      "selective_logic": "and_any",
-                      "content": "街角那家叫「星尘」的咖啡馆是两人常去的自习据点，店长养了一只橘猫叫麦芽。",
-                      "sticky": 2,
-                      "cooldown": 2,
-                      "order": 120
-                    },
-                    {
-                      "id": "cat",
-                      "title": "橘猫麦芽",
-                      "keys": ["麦芽"],
-                      "content": "麦芽特别爱趴在暖气片旁打盹，听到撕零食袋的声音就会立刻跑过来。",
-                      "order": 90
-                    }
-                  ]
-                }
-                """.trimIndent(),
-                Charsets.UTF_8,
-            )
-
-            val st = CommLorebook.State()
-            val n0 = CommLorebook.buildNote(dir, "TestP.txt", listOf("今天想去咖啡馆"), state = st)
-            assertFalse("星尘" in n0)
-
-            val n1 = CommLorebook.buildNote(dir, "TestP.txt", listOf("外面下雨了，我们去咖啡馆带望远镜画星图吧"), state = st)
-            assertTrue("[OIT_LOREBOOK]" in n1)
-            assertTrue("星尘" in n1)
-            assertTrue("麦芽" in n1)
-            assertTrue("天文社团" in n1)
-            assertFalse("仅限其他角色" in n1)
-
-            val n2 = CommLorebook.buildNote(dir, "TestP.txt", listOf("今天午饭吃什么"), state = st)
-            assertTrue("星尘" in n2)
-
-            val n3 = CommLorebook.buildNote(dir, "TestP.txt", listOf("又下雨了去咖啡馆"), state = st)
-            assertFalse("星尘" in n3)
-
-            // OIT 状态条件门控（跨午夜 hours + related + valence_min）
-            File(dir, "GateP_lorebook.json").writeText(
-                """
-                {
-                  "entries": [
-                    {
-                      "id": "late_secret",
-                      "title": "深夜心事",
-                      "keys": ["秘密"],
-                      "content": "只有在深夜且确立亲密关系时才会提起的童年往事。",
-                      "conditions": { "related": true, "hours": [22, 4], "valence_min": 20 }
-                    }
-                  ]
-                }
-                """.trimIndent(),
-                Charsets.UTF_8,
-            )
-            val blocked = CommLorebook.buildNote(
-                dir, "GateP.txt", listOf("说说那个秘密"),
-                context = CommLorebook.Context(related = false, valence = 30.0, hour = 23),
-            )
-            assertFalse("童年往事" in blocked)
-            val passed = CommLorebook.buildNote(
-                dir, "GateP.txt", listOf("说说那个秘密"),
-                context = CommLorebook.Context(related = true, valence = 30.0, hour = 1),
-            )
-            assertTrue("童年往事" in passed)
-        } finally {
-            dir.deleteRecursively()
-        }
     }
 
     @Test

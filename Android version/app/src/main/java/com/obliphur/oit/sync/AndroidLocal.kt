@@ -140,9 +140,14 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
             latch.countDown()
         }
         if (!com.obliphur.oit.ui.MainActivity.requestRemotePhoto(app, who, cb)) {
-            return null to "无法唤起手机相机界面"
+            return null to "无法唤起手机相机界面（请先打开 OIT 或授予悬浮窗权限）"
         }
-        latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
+        try {
+            latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null to "等待手机拍照被中断"
+        }
         return result
     }
 

@@ -5,6 +5,7 @@ CLI 会话只保存会话 id；OIT 的可见聊天仍由 comm 自己存档。每
 """
 
 import base64
+import errno
 import json
 import os
 import shutil
@@ -369,6 +370,10 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
         except subprocess.TimeoutExpired:
             raise AIError("network", f"{_label(profile)} 响应超时.")
+        except OSError as e:
+            if getattr(e, "winerror", None) == 206 or e.errno == errno.E2BIG:
+                raise AIError("config", f"{_label(profile)} 启动失败：提示词或命令行过长。") from e
+            raise AIError("config", f"{_label(profile)} 启动失败：{e}") from e
     finally:
         for directory in image_dir_holder:
             shutil.rmtree(directory, ignore_errors=True)

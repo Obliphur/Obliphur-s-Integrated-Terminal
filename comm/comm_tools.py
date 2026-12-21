@@ -411,9 +411,14 @@ class ToolsMixin:
             attached = True
             self.save_chat()
             self._push()
-        if not attached and message.get("hold") and message.get("text") == "[图片]" and not message.get("img"):
+        if not attached and message.get("text") == "[图片]" and not message.get("img"):
+            was_released = not message.get("hold")
             try:
                 self.messages.remove(message)
             except ValueError:
                 pass
+            else:
+                if was_released:
+                    self.save_chat()
+                    self._push()
         self._changed()

@@ -72,7 +72,7 @@ class _Ole:
     def __exit__(self, *exc):
         for ptr in reversed(self.created):
             try:
-                self._call(ptr, 2, ctypes.c_ulong, ctypes.c_void_p)(ptr)
+                self._call(ptr, 2, self.ctypes.c_ulong, self.ctypes.c_void_p)(ptr)
             except Exception:
                 pass
         self.created.clear()

@@ -194,6 +194,7 @@ class WebView2Host(tk.Frame):
         self._env_ptr: int = 0
         self._ctrl_ptr: int = 0
         self._wv_ptr: int = 0
+        self._com_refs: list = []
         self._host_hwnd: int = 0
         self._started = False
         self._ready = False
@@ -412,6 +413,13 @@ class WebView2Host(tk.Frame):
             _com_release(ctrl)
         _com_release(wv)
         _com_release(env)
+        refs = self._com_refs
+        self._com_refs = []
+        for ref in refs:
+            try:
+                _GLOBAL_COM_REFS.remove(ref)
+            except ValueError:
+                pass
 
     # ══════════════ 内部回调与绑定 ══════════════
 
@@ -461,6 +469,7 @@ class WebView2Host(tk.Frame):
 
         vt = _HandlerVTable(_QI_TYPE(qi), _ADDREF_TYPE(addref), _RELEASE_TYPE(release), _INVOKE_TYPE(invoke))
         co = _HandlerObj(ctypes.pointer(vt))
+        self._com_refs.extend([vt, co])
         _GLOBAL_COM_REFS.extend([vt, co])
         return ctypes.byref(co)
 
@@ -612,7 +621,7 @@ class WebView2Host(tk.Frame):
             self.close()
 
 
-def call_on_ui(owner, widget, fn, timeout=5.0):
+def call_on_ui(owner, widget, fn, timeout=5.0, on_late_done=None):
     """请求到达时才唤醒主线程。已过期的排队操作不能在窗口恢复后补执行。"""
     from concurrent.futures import Future, TimeoutError
 
@@ -624,6 +633,7 @@ def call_on_ui(owner, widget, fn, timeout=5.0):
     if threading.current_thread() is threading.main_thread():
         return fn()
     result = Future()
+    timed_out = threading.Event()
 
     def run():
         if not result.set_running_or_notify_cancel():
@@ -632,6 +642,12 @@ def call_on_ui(owner, widget, fn, timeout=5.0):
             result.set_result({"ok": False, "error": "closed"} if closed() else fn())
         except Exception as exc:
             result.set_exception(exc)
+        else:
+            if timed_out.is_set() and on_late_done is not None and not closed():
+                try:
+                    on_late_done()
+                except Exception:
+                    pass
 
     try:
         widget.after(0, run)
@@ -640,6 +656,7 @@ def call_on_ui(owner, widget, fn, timeout=5.0):
     try:
         return result.result(timeout=timeout)
     except TimeoutError:
+        timed_out.set()
         result.cancel()
         return {"ok": False, "error": "timeout"}
 

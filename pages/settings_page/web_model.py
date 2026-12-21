@@ -169,7 +169,7 @@ class SettingsModel(SettingsPage):
         yield 'floating', 'floating.size', '悬浮窗默认大小', ''
         for key, label in [('lasso.open', 'Process Lasso'), ('java.install', 'Android 构建 Java'),
                            ('obsidian.choose', 'Obsidian'), ('semantic.folder', '本地语义检索'),
-                           ('semantic.lore', '世界书'), ('music.all', '音乐工具')]:
+                           ('music.all', '音乐工具')]:
             yield 'extra', key, label, ''
 
     def web_model(self):

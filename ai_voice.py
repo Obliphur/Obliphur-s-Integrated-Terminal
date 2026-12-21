@@ -107,6 +107,11 @@ class Voice:
         self.error = ""
         self.play_token = 0
         self.play_state = "idle"
+        self._play_thread = None
+        self._stop_event = threading.Event()
+        self._mci_opened = False
+        self._mci_closed = threading.Event()
+        self._mci_closed.set()
         self.play_allowed = lambda: True  # 沟通装配后接入真实状态；独立试听沿用同一门禁。
         self.load()
 
@@ -253,25 +258,33 @@ class Voice:
             raise OSError("MCI")
         return buf.value
 
-    def stop(self):
+    def stop(self, wait=False):
         with self.lock:
             self.play_token += 1
             self.play_state = "idle"
-            try:
-                self._mci("close oit_ai_voice")
-            except (OSError, AttributeError):
-                pass
+            self._stop_event.set()
+            waiting = self._mci_opened
+            closed_evt = self._mci_closed
+            same_thread = self._play_thread is threading.current_thread()
+        if wait and waiting and not same_thread:
+            closed_evt.wait(timeout=1.5)
 
     def play(self, persona, m):
-        self.stop()
+        self.stop(wait=True)
         if not self.play_allowed():
             self.error = "仅可在空闲或休息期间播放语音."
             return
-        token = self.play_token
-        self.play_state = "loading"
-        self.error = ""
+        with self.lock:
+            token = self.play_token
+            stop_evt = threading.Event()
+            self._stop_event = stop_evt
+            closed_evt = threading.Event()
+            self._mci_closed = closed_evt
+            self.play_state = "loading"
+            self.error = ""
         job = self.request(persona, m)
         def run():
+            opened = False
             try:
                 path = job.result() if hasattr(job, "result") else job
                 with self.lock:
@@ -284,32 +297,55 @@ class Voice:
                         self.play_state = "failed"
                         return
                     self._mci(f'open "{path}" type mpegvideo alias oit_ai_voice')
+                    opened = True
+                    self._mci_opened = True
                     self._mci("play oit_ai_voice")
                     # 播放器成功开始后才记为播放过。
                     with open(path + ".played", "wb"):
                         pass
                     self.play_state = "playing"
-                while token == self.play_token:
-                    time.sleep(0.1)
+                while token == self.play_token and not stop_evt.is_set():
+                    if stop_evt.wait(0.1):
+                        break
                     with self.lock:
-                        if token != self.play_token:
+                        if token != self.play_token or stop_evt.is_set():
                             return
                         if not self.play_allowed():
                             self.stop()
                             return
                         if self._mci("status oit_ai_voice mode") != "playing":
-                            self._mci("close oit_ai_voice")
+                            try:
+                                self._mci("close oit_ai_voice")
+                            except (OSError, AttributeError):
+                                pass
+                            opened = False
+                            if self._mci_opened and self._mci_closed is closed_evt:
+                                self._mci_opened = False
                             self.play_state = "done"
                             return
             except Exception:
-                if token == self.play_token:
-                    self.error = "语音播放失败."
-                    self.play_state = "failed"
-        threading.Thread(target=run, daemon=True).start()
+                with self.lock:
+                    if token == self.play_token:
+                        self.error = "语音播放失败."
+                        self.play_state = "failed"
+            finally:
+                if opened:
+                    try:
+                        self._mci("close oit_ai_voice")
+                    except (OSError, AttributeError):
+                        pass
+                with self.lock:
+                    if self._mci_opened and self._mci_closed is closed_evt:
+                        self._mci_opened = False
+                closed_evt.set()
+        t = threading.Thread(target=run, daemon=True)
+        with self.lock:
+            self._play_thread = t
+        t.start()
 
     def clear(self, persona):
         import shutil
-        self.stop()
+        self.stop(wait=True)
         with self.lock:
             self.epochs[persona] = self.epochs.get(persona, 0) + 1
             prefix = self.folder(persona) + os.sep
@@ -317,7 +353,7 @@ class Voice:
             shutil.rmtree(self.folder(persona), ignore_errors=True)
 
     def close(self):
-        self.stop()
+        self.stop(wait=True)
         with self.lock:
             for name in list(self.epochs):
                 self.epochs[name] += 1

@@ -267,6 +267,11 @@ class TimerMixin:
         d["break"] = self.timer_live() if self.state == ON_BREAK and self.break_end_wall is not None else None
         self._focus_saved = time.monotonic()
         save_json_file(self.timer_file, d)
+        try:
+            st = os.stat(self.timer_file)
+            self._bonus_cache = ((self.timer_file, st.st_mtime_ns, st.st_size), dict(d))
+        except OSError:
+            self._bonus_cache = None
 
     # ---- 专注状态: 随时写进文件, 程序异常退出也不丢 ----
 
@@ -995,6 +1000,13 @@ class TimerMixin:
         self._schedule_midnight()
 
     def _schedule_midnight(self):
+        job = getattr(self, "midnight_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+            self.midnight_job = None
         now = datetime.now()
         next_midnight = datetime.combine(now.date() + timedelta(days=1), dt_time.min)
         remaining = (next_midnight - now).total_seconds()
@@ -1012,17 +1024,19 @@ class TimerMixin:
         self.dm.finalize_hours()
         self.dm.save_hour_log()
         self.update_log_badge()
-        self.pages["log"].refresh()
+        if self.pages.created("log") if hasattr(self.pages, "created") else "log" in self.pages:
+            self.pages["log"].refresh()
         self.refresh_display()
         self._refresh_if_visible("cal", "stats")
         self._schedule_midnight()
 
     def _refresh_if_visible(self, *keys):
         for key in keys:
+            created = self.pages.created(key) if hasattr(self.pages, "created") else key in self.pages
             if key == "rules":                     # 规则是弹窗, 开着就刷新
-                if key in self.pages:
+                if created:
                     self.pages[key].refresh()
-            elif self.current_page == key and key in self.pages:
+            elif self.current_page == key and created:
                 self.pages[key].refresh()
 
     def _schedule_hourly(self):
@@ -1039,7 +1053,7 @@ class TimerMixin:
     def _on_hour(self):
         at = self.next_hour
         self._schedule_hourly()
-        if "log" in self.pages:
+        if self.pages.created("log") if hasattr(self.pages, "created") else "log" in self.pages:
             self.pages["log"].refresh()          # 到了填写时限的格子 (记录封锁) 锁上
         if at.minute == 30:
             hour = at - timedelta(minutes=30)
@@ -1090,5 +1104,5 @@ class TimerMixin:
         self.update_log_badge()
         if self.current_page == "log":
             self.pages["log"].show()
-        else:
+        elif self.pages.created("log") if hasattr(self.pages, "created") else "log" in self.pages:
             self.pages["log"].refresh()

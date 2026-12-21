@@ -30,6 +30,7 @@ import os
 import secrets
 import shutil
 import sys
+import threading
 import time
 
 FILE = "continuity.json"
@@ -363,6 +364,8 @@ class Continuity:
         self.log = log
         self.ep = ""
         self.seq = 0
+        self._pending = False
+        self._lock = threading.RLock()
         self._lock_handle = None
 
     # -- 读写 --
@@ -405,51 +408,63 @@ class Continuity:
             pass
 
     def _write_anchors(self, pending: bool = False):
-        d = _encode_anchor(self.ep, self.seq, pending)
-        if d is not None:
-            for a in self.anchors:
-                a.write(d)
+        with self._lock:
+            if pending:
+                self._pending = True
+            d = _encode_anchor(self.ep, self.seq, self._pending)
+            if d is not None:
+                for a in self.anchors:
+                    a.write(d)
 
     def begin(self):
         """新的世代: 以现在的数据为起点 (第一次运行 / 重置之后 / 升级到有这个功能的版本)."""
-        self.ep, self.seq = secrets.token_hex(8), 1
-        self._write_data()
-        self._write_anchors()
+        with self._lock:
+            self.ep, self.seq, self._pending = secrets.token_hex(8), 1, False
+            self._write_data()
+            self._write_anchors()
 
     def load(self):
         d = self.read()
         if d:
-            self.ep, self.seq = str(d["ep"]), int(d.get("seq") or 0)
+            with self._lock:
+                self.ep, self.seq = str(d["ep"]), int(d.get("seq") or 0)
 
     def tick(self):
         """每 TICK 秒 (和关闭程序时): 序号 +1, 数据和锚点一起更新."""
-        if not self.ep:
-            return
-        self.seq += 1
-        self._write_data()
-        self._write_anchors()
+        with self._lock:
+            if not self.ep:
+                return
+            self.seq += 1
+            self._write_data()
+            self._write_anchors()
 
     def status(self) -> dict:
         """同步的状态里带给其他设备的 (它们会记着, 本机被倒回去时靠它们发现)."""
-        return {"cseq": self.seq, "cep": self.ep} if self.ep else {}
+        with self._lock:
+            return {"cseq": self.seq, "cep": self.ep} if self.ep else {}
 
     def mark_pending(self, why: str = ""):
         """其他设备发现本机被倒回去了 / 数据文件被篡改了: 在锚点里记下, 下一次启动时 check() 判为非法."""
-        log_event(f"PENDING set ({why}) epoch {self.ep} seq {self.seq} dir {self.dir}")
-        self._write_anchors(pending=True)
+        with self._lock:
+            ep, seq = self.ep, self.seq
+            self._write_anchors(pending=True)
+        log_event(f"PENDING set ({why}) epoch {ep} seq {seq} dir {self.dir}")
 
     def peer_saw(self, st) -> bool:
         """其他设备转来的"本机上次的状态"; 同一世代里它记着的序号比本机的大得多 = 本机的数据被倒回去了. 返回是不是."""
+        with self._lock:
+            ep, seq = self.ep, self.seq
         try:
-            return bool(self.ep) and str(st.get("cep")) == self.ep and int(st.get("cseq")) > self.seq + PEER_TOL
+            return bool(ep) and str(st.get("cep")) == ep and int(st.get("cseq")) > seq + PEER_TOL
         except (AttributeError, TypeError, ValueError):
             return False
 
     def reset(self):
         """重置 / 卸载: 锚点清掉 (下一次启动算新数据)."""
-        for a in self.anchors:
-            a.clear()
-        self.ep, self.seq = "", 0
+        with self._lock:
+            for a in self.anchors:
+                a.clear()
+            self.ep, self.seq, self._pending = "", 0, False
 
     def hold_lock(self):
         """用独占方式打开数据文件夹里的 .lock 直到程序退出: 复制整个文件夹的操作会在这个文件上失败."""

@@ -79,7 +79,8 @@ class ScrollArea(tk.Frame):
         """兼容旧调用方与检查脚本; 每个新控件只绑定一次，实际路由仍可由顶层分发器完成。"""
         self._install_wheel_dispatcher()
         def walk(widget):
-            if not getattr(widget, "_oit_wheel", False):
+            if (not isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox))
+                    and not getattr(widget, "_oit_wheel", False)):
                 try:
                     widget.bind("<MouseWheel>", self._wheel, add="+")
                     widget._oit_wheel = True
@@ -91,7 +92,7 @@ class ScrollArea(tk.Frame):
 
     def _install_wheel_dispatcher(self):
         try:
-            root = self.winfo_toplevel()
+            root = self.nametowidget(".")
             if getattr(root, "_oit_wheel_dispatch_bound", False):
                 return
             root.bind_all("<MouseWheel>", self._dispatch_wheel, add="+")
@@ -102,6 +103,12 @@ class ScrollArea(tk.Frame):
     @staticmethod
     def _dispatch_wheel(event):
         widget = getattr(event, "widget", None)
+        if widget is None or not getattr(widget, "winfo_exists", lambda: False)():
+            try:
+                root = event.widget.nametowidget(".") if getattr(event, "widget", None) is not None else None
+                widget = root.winfo_containing(event.x_root, event.y_root) if root is not None else None
+            except Exception:
+                widget = None
         if widget is None or isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox)):
             return None
         cur = widget
@@ -246,7 +253,7 @@ class Modal(tk.Toplevel):
             y = py + max(0, (ph - height) // 3)
         except Exception:
             x = y = 200
-        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.geometry(f"{width}x{height}{x:+d}{y:+d}")
 
     def cancel(self):
         self.result = None

@@ -151,7 +151,15 @@ class RelationshipMixin:
             try:
                 raw = ai_assist.subagent_invoke(profile, "relationship", task, max_tokens=2200,
                                                temperature=0, timeout=CHAT_TIMEOUT, chat=call)
-                data = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
+                text = str(raw or "").strip()
+                m_fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.I)
+                if m_fence:
+                    text = m_fence.group(1).strip()
+                else:
+                    start, end = text.find("{"), text.rfind("}")
+                    if 0 <= start < end:
+                        text = text[start:end + 1]
+                data = json.loads(text)
                 if isinstance(data, dict) and type(data.get("pass")) is bool and isinstance(data.get("conditions"), list):
                     subject = relationship_part_norm(data)
                     declarations = list(SUBJECTIVE.finditer(selected_rules))
@@ -176,6 +184,7 @@ class RelationshipMixin:
 
     def _relationship_finish(self, owner, epoch, trigger, request_ts, reading_context, subject):
         self.busy = False
+        self.busy_since = 0.0
         if owner != self.pid or epoch != self._epoch or self.hard_block() or not self.leader() or self.related():
             self._changed()
             if self._again and self.unanswered() and self.leader() and not self.hard_block():
@@ -188,6 +197,7 @@ class RelationshipMixin:
             if trigger == "user":
                 body = TAG + " 条件判定暂时不可用。请说明这次无法判定，不要接受或编造结果。"
                 self._request("user", (body, self._compose(self.now(), oit_text(body)), 0), reading_context)
+            self._changed()
             return
         rows = self.condition_state()
         objective = {"conditions": [{"id": key, "condition": label, "current": current, "requirement": need,
@@ -209,6 +219,7 @@ class RelationshipMixin:
             self._trigger("relationship_hint", TAG + " 结合与上次的变化含蓄提示进步、退步或没变化。首次只含蓄提示现状。不要告白或透露判定机制。\n" + self.relationship_text())
         elif self._interaction_special(self.other_status()) and not self.offense_blocked() and not self.love_invite():
             self._trigger("relationship_talk", TALK + "。合适时只说你想和用户谈谈，等用户回应后再告白。本轮不要告白。若时机不合适，请拒绝回复。\n" + self.relationship_text())
+        self._changed()
 
     def _relationship_special_check(self, now, cur):
         if hasattr(self, "is_primary_persona") and not self.is_primary_persona():

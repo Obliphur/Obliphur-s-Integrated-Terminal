@@ -505,9 +505,9 @@ def cache_key(system: str, model: str = "") -> str:
 def check_profile(profile: dict):
     """配置不完整 / 不安全就抛 AIError(config).API Key 绝不通过明文 http 发出去(本机地址除外)."""
     if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
-        from .ai_cli import installed
+        from .ai_cli import _label, installed
         if not installed(profile):
-            raise AIError("config", "没有找到 Claude Code，请先安装并登录.")
+            raise AIError("config", f"没有找到 {_label(profile)}，请先安装并登录.")
         return
     url = (profile.get("base_url") or "").strip()
     if not url:

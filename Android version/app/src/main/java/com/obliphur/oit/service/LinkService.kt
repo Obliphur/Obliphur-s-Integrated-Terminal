@@ -42,9 +42,9 @@ class LinkService : Service() {
 
     private fun foreground() {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH, "OIT link", NotificationManager.IMPORTANCE_MIN))
-        val note = Notification.Builder(this, CH).setSmallIcon(R.drawable.ic_stat).setContentTitle("OIT link")
-            .setContentText("Restarts OIT for other devices when it is closed").setOngoing(true).build()
+        nm.createNotificationChannel(NotificationChannel(CH, "OIT 连接保活", NotificationManager.IMPORTANCE_MIN))
+        val note = Notification.Builder(this, CH).setSmallIcon(R.drawable.ic_stat).setContentTitle("OIT 连接保活")
+            .setContentText("在 OIT 关闭时接受其他设备的重启请求").setOngoing(true).build()
         try {
             if (Build.VERSION.SDK_INT >= 34) startForeground(ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(ID, note)

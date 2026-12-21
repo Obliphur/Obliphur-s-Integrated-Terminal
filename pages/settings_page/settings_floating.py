@@ -146,5 +146,7 @@ class FloatingSettingsMixin:
             try:
                 if self.focus_get() is not self.floating_hk_entry:
                     self.floating_hk_var.set(hk)
+            except KeyError:
+                pass
             except Exception:
                 self.floating_hk_var.set(hk)

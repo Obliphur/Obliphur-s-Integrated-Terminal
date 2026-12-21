@@ -62,7 +62,11 @@ internal fun Profile.applyEffort(body: JSONObject): JSONObject {
         protocol == "anthropic" -> body.optJSONObject("thinking")?.let {
             if (it.optString("type") == "adaptive")
                 body.put("output_config", JSONObject().put("effort", if (level == "max" && "opus" in name) "max" else tier))
-            else it.put("budget_tokens", minOf(budget, body.getInt("max_tokens") - 512))
+            else {
+                val available = body.getInt("max_tokens") - 512
+                if (available < 1024) body.remove("thinking")
+                else it.put("budget_tokens", minOf(budget, available))
+            }
         }
     }
     return body

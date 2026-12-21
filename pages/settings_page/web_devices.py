@@ -195,7 +195,10 @@ class _Page:
                 s._note_found(d, host)
             except Exception as exc:
                 msg = tr('连接失败: {e}', e=sync_error_text(exc))
-                p.after(0, toast.warn, msg)
+                try:
+                    p.after(0, toast.warn, msg)
+                except (tk.TclError, RuntimeError):
+                    pass
 
         threading.Thread(target=go, daemon=True).start()
 

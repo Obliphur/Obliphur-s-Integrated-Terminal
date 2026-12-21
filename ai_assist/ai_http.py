@@ -351,7 +351,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
             if not (e.kind == "http" and e.message.startswith(WEB_UNSUPPORTED)):
                 raise
             system = system + WEB_FAIL_NOTE
-    enabled = think and max_tokens > THINK_BUDGET
+    enabled = think and effective_max_tokens(profile, max_tokens, think) > THINK_BUDGET
     return _chat_once(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage,
                       not enabled and not policy.effort(profile), enabled, on_delta)
 
@@ -406,6 +406,8 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     if cache and ep in CACHE_REJECT:          # 这个地址以前就不认 cache_control: 这次直接不标
         cache = False
     req_max_tokens = max_tokens if ep in MAX_TOKENS_REJECT else effective_max_tokens(profile, max_tokens, think_on)
+    if think_on and req_max_tokens <= THINK_BUDGET and not adaptive_thinking(profile):
+        think_on = False
     body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
     stream = bool(on_delta and ep not in STREAM_REJECT)
     last_dropped = ""
@@ -642,9 +644,10 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
                     data = json.loads(resp.read(2_000_000).decode("utf-8"))
                     if not isinstance(data, dict):
                         raise ValueError("响应必须是对象")
-                    return data
                 except (ValueError, UnicodeDecodeError) as e:
                     raise AIError("format", "服务商返回了无效的 JSON 响应") from e
+                _check_response_finish(data, protocol)
+                return data
             if protocol == "openai":
                 message = {"role": "assistant", "content": "", "tool_calls": []}
                 reasoning_content = ""
@@ -1104,7 +1107,8 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                     raw_resp = resp.read(20_000_000)
                 data = json.loads(raw_resp.decode("utf-8"))
             except urllib.error.HTTPError as e:
-                detail = _error_text(e)
+                raw_err = e.read(4000) if getattr(e, "fp", None) is not None else b""
+                detail = _error_text(raw_err)
                 raise AIError("http", f"生图请求失败 ({e.code}): {redact(detail, profile.get('api_key', ''))}")
             except Exception as e:
                 raise AIError("network", f"生图请求失败: {redact(str(e), profile.get('api_key', ''))}")

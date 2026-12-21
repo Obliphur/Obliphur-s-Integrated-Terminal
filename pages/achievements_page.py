@@ -190,7 +190,7 @@ class AchievementPopups:
                     continue
                 ww = max(config.scaled(340), w.winfo_reqwidth())
                 wh = w.winfo_reqheight()
-                w.geometry(f"{ww}x{wh}+{max(0, right - ww)}+{y}")
+                w.geometry(f"{ww}x{wh}{right - ww:+d}{y:+d}")
                 w.deiconify()
                 w.lift()
                 y += wh + config.scaled(8)

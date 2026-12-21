@@ -4,6 +4,7 @@
 计时状态机、专注结算和每秒 tick 在 app/app_timer.py.
 """
 
+import os
 import time
 from datetime import datetime, timedelta
 
@@ -20,8 +21,24 @@ class BreakMixin:
     # ---- 连点 10 次换休息时间 ----
 
     def _bonus_state(self) -> dict:
-        d = load_json_file(self.timer_file, {})
-        return d if isinstance(d, dict) else {}
+        path = getattr(self, "timer_file", "")
+        if not path:
+            return {}
+        try:
+            st = os.stat(path)
+            sig = (path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = (path, None, None)
+        cache = getattr(self, "_bonus_cache", None)
+        if cache is not None and cache[0] == sig:
+            return dict(cache[1])
+        d = load_json_file(path, {})
+        d = d if isinstance(d, dict) else {}
+        self._bonus_cache = (sig, d)
+        return dict(d)
+
+    def _invalidate_bonus_cache(self):
+        self._bonus_cache = None
 
     def _bonus_left_this_week(self, now: datetime = None) -> int:
         """本周 (周一 0 点起) 还能领多少秒."""
@@ -126,7 +143,7 @@ class BreakMixin:
         elif self.settings.grant_free_change("BREAK_TIME_SCALE"):
             self._log_notice("BREAK_TIME_SCALE next change free — last 30m bonus break left this week")
         self.update_settings_badge()
-        if "settings" in self.pages:
+        if self.pages.created("settings") if hasattr(self.pages, "created") else "settings" in self.pages:
             self.pages["settings"].refresh()
         toast.notice(tr("☕  来自 Obliphur"), tired_text(self.dm.username), [
             (tr("去设置"), self._open_detail_settings, True), (tr("知道了"), None, False)])

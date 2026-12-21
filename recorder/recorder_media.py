@@ -205,35 +205,40 @@ class _Writer:
                    "MFCreateSinkWriterFromURL")
         finally:
             _release(attrs)
-        out = _media_type(lib)
         try:
-            _set_guid(out, MF_MT_MAJOR_TYPE, MFMediaType_Video)
-            _set_guid(out, MF_MT_SUBTYPE, MFVideoFormat_H264)
-            _set_u32(out, MF_MT_AVG_BITRATE, bitrate)
-            _set_u32(out, MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)
-            _set_u64(out, MF_MT_FRAME_SIZE, (width << 32) | height)
-            _set_u64(out, MF_MT_FRAME_RATE, (fps << 32) | 1)
-            _set_u64(out, MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)
-            _com(self.writer, 3, out, byref(self.stream), argtypes=(c_void_p, POINTER(c_ulong)), what="AddStream")
-        finally:
-            _release(out)
-        inp = _media_type(lib)
-        try:
-            if input_type:
-                _com(input_type, _COPY_ALL, inp, argtypes=(c_void_p,), what="CopyAllItems")
-            else:
-                _set_guid(inp, MF_MT_MAJOR_TYPE, MFMediaType_Video)
-                _set_guid(inp, MF_MT_SUBTYPE, MFVideoFormat_RGB32)
-                _set_u32(inp, MF_MT_DEFAULT_STRIDE, width * 4)        # 正数: 从上往下
-                _set_u64(inp, MF_MT_FRAME_SIZE, (width << 32) | height)
-            _set_u32(inp, MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)
-            _set_u64(inp, MF_MT_FRAME_RATE, (fps << 32) | 1)
-            _set_u64(inp, MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)
-            _com(self.writer, 4, self.stream, inp, None, argtypes=(c_ulong, c_void_p, c_void_p),
-                 what="SetInputMediaType")
-        finally:
-            _release(inp)
-        _com(self.writer, 5, what="BeginWriting")
+            out = _media_type(lib)
+            try:
+                _set_guid(out, MF_MT_MAJOR_TYPE, MFMediaType_Video)
+                _set_guid(out, MF_MT_SUBTYPE, MFVideoFormat_H264)
+                _set_u32(out, MF_MT_AVG_BITRATE, bitrate)
+                _set_u32(out, MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)
+                _set_u64(out, MF_MT_FRAME_SIZE, (width << 32) | height)
+                _set_u64(out, MF_MT_FRAME_RATE, (fps << 32) | 1)
+                _set_u64(out, MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)
+                _com(self.writer, 3, out, byref(self.stream), argtypes=(c_void_p, POINTER(c_ulong)), what="AddStream")
+            finally:
+                _release(out)
+            inp = _media_type(lib)
+            try:
+                if input_type:
+                    _com(input_type, _COPY_ALL, inp, argtypes=(c_void_p,), what="CopyAllItems")
+                else:
+                    _set_guid(inp, MF_MT_MAJOR_TYPE, MFMediaType_Video)
+                    _set_guid(inp, MF_MT_SUBTYPE, MFVideoFormat_RGB32)
+                    _set_u32(inp, MF_MT_DEFAULT_STRIDE, width * 4)        # 正数: 从上往下
+                    _set_u64(inp, MF_MT_FRAME_SIZE, (width << 32) | height)
+                _set_u32(inp, MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)
+                _set_u64(inp, MF_MT_FRAME_RATE, (fps << 32) | 1)
+                _set_u64(inp, MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)
+                _com(self.writer, 4, self.stream, inp, None, argtypes=(c_ulong, c_void_p, c_void_p),
+                     what="SetInputMediaType")
+            finally:
+                _release(inp)
+            _com(self.writer, 5, what="BeginWriting")
+        except Exception:
+            _release(self.writer)
+            self.writer = None
+            raise
 
     def write_bytes(self, data_ptr, size, t100ns, dur100ns):
         buf = c_void_p()

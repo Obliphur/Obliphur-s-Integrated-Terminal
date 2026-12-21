@@ -77,5 +77,9 @@ def apply_effort(profile, body):
             body["output_config"] = {"effort": "max" if level == "max" and "opus" in model else tier}
         else:
             budget = {"low": 1024, "medium": 4096, "high": 8192}[tier]
-            body["thinking"]["budget_tokens"] = min(budget, body["max_tokens"] - 512)
+            available = body["max_tokens"] - 512
+            if available < 1024:
+                body.pop("thinking", None)
+            else:
+                body["thinking"]["budget_tokens"] = min(budget, available)
     return body

@@ -20,6 +20,8 @@ from app.app_base import contract_page_results
 from config import IDLE, ON_BREAK, READY_BREAK, RUNNING, fmt_ms
 from i18n import tr
 
+_UNSET = object()
+
 
 class ContractMixin:
     # ---- 合约 (MECHANICS 18) ----
@@ -68,7 +70,13 @@ class ContractMixin:
         if hwnd is None:
             try:
                 import ctypes
-                hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                user32.GetParent.argtypes = [wintypes.HWND]
+                user32.GetParent.restype = wintypes.HWND
+                hwnd = user32.GetParent(self.root.winfo_id())
+                if not hwnd:
+                    return
                 self._desktop_hwnd = hwnd
             except Exception:
                 return
@@ -248,8 +256,9 @@ class ContractMixin:
     def contract_block(self) -> str:
         """休息 / 联网 / 外出中不能开始合约: 返回提示 (没有限制时 "")."""
         if self.state == ON_BREAK:
+            end_wall = getattr(self, "break_end_wall", _UNSET)
             # 自愈: 若休息已过期或缺少结束时间，自动结束休息而非异常拦住合约开始
-            if self.break_end_wall is None or datetime.now() >= self.break_end_wall:
+            if end_wall is not _UNSET and (end_wall is None or datetime.now() >= end_wall) and hasattr(self, "reset_to_idle"):
                 try:
                     self._record_break_end()
                 except Exception:

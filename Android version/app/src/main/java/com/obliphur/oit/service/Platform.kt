@@ -283,9 +283,9 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         OitApp.instance.core.tick()
         CoreService.start(ctx)
+        Waker.keepalive(ctx, true)                      // 无论是否绑定设备都重新武装保活闹钟
         if (OitApp.instance.core.hasPeers()) {          // 保活闹钟把被划掉的 OIT 叫起来了 (15.8)
             LinkService.start(ctx)
-            Waker.keepalive(ctx, true)
         }
     }
 }
@@ -543,7 +543,11 @@ object AlarmSound {
 object AppUsage {
     private var lastQuery = 0L
     private var lastPkg: String? = null
+    private var lastResult: String? = null
+    private var lastResultAt = 0L
     private var home: Set<String>? = null
+    private const val CACHE_MS = 3_000L
+    private const val INITIAL_LOOKBACK_MS = 10 * 60_000L
 
     fun permitted(ctx: Context): Boolean {
         val ops = ctx.getSystemService(AppOpsManager::class.java)
@@ -561,12 +565,23 @@ object AppUsage {
 
     /** 包名; "" 是空白 (桌面 / 系统界面 / 锁屏); null 是不计入 (屏幕关闭, 没有权限). */
     fun current(ctx: Context): String? {
-        if (!ctx.getSystemService(PowerManager::class.java).isInteractive) return null
-        if (ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return ""
-        if (!permitted(ctx)) return null
+        if (!ctx.getSystemService(PowerManager::class.java).isInteractive) {
+            lastResult = null; lastResultAt = 0L
+            return null
+        }
+        if (ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            lastResult = ""; lastResultAt = android.os.SystemClock.elapsedRealtime()
+            return ""
+        }
+        if (!permitted(ctx)) {
+            lastResult = null; lastResultAt = 0L
+            return null
+        }
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        if (lastResultAt > 0L && elapsed - lastResultAt < CACHE_MS) return lastResult
         val usm = ctx.getSystemService(UsageStatsManager::class.java)
         val now = System.currentTimeMillis()
-        val from = if (lastQuery == 0L) now - 3600_000 else lastQuery - 2000
+        val from = if (lastQuery == 0L) now - INITIAL_LOOKBACK_MS else lastQuery - 2000
         val ev = usm.queryEvents(from, now)
         val e = UsageEvents.Event()
         while (ev.hasNextEvent()) {
@@ -574,9 +589,15 @@ object AppUsage {
             if (e.eventType == UsageEvents.Event.ACTIVITY_RESUMED) lastPkg = e.packageName
         }
         lastQuery = now
-        val p = lastPkg ?: return ""
-        if (p == ctx.packageName) return "OIT"
-        if (p in homes(ctx)) return ""
-        return p
+        val p = lastPkg
+        val res = when {
+            p == null -> ""
+            p == ctx.packageName -> "OIT"
+            p in homes(ctx) -> ""
+            else -> p
+        }
+        lastResult = res
+        lastResultAt = elapsed
+        return res
     }
 }

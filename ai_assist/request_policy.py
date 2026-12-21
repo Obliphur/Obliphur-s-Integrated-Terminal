@@ -23,15 +23,18 @@ def task(profile, name, level):
 def budget(profile, requested):
     level = effort(profile)
     if profile.get("_task") == "摘要":
-        return 4096
-    if profile.get("_course"):
+        target = 4096
+    elif profile.get("_course"):
         auto = profile.get("_task_effort")
         if auto == "max":
-            return 65536 if profile.get("_proof") else 32768
-        return 16384 if profile.get("_practice") and auto in ("medium", "high") else 32768
-    if profile.get("_task"):
-        return 4096 if level == "low" else 16384
-    return requested
+            target = 65536 if profile.get("_proof") else 32768
+        else:
+            target = 16384 if profile.get("_practice") and auto in ("medium", "high") else 32768
+    elif profile.get("_task"):
+        target = 4096 if level == "low" else 16384
+    else:
+        target = requested
+    return max(requested, target)
 
 
 def transport_error(message):

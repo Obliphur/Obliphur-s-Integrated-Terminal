@@ -99,8 +99,10 @@ def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
         import win32com.client  # type: ignore
     except Exception:
         return False
-    pythoncom.CoInitialize()
+    com_init = False
     try:
+        pythoncom.CoInitialize()
+        com_init = True
         speaker = win32com.client.Dispatch("SAPI.SpVoice")
         voice = _pick_com_voice(speaker, lang)
         if voice is None:
@@ -129,10 +131,11 @@ def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
     except Exception:
         return False
     finally:
-        try:
-            pythoncom.CoUninitialize()
-        except Exception:
-            pass
+        if com_init:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
 
 
 def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> bool:

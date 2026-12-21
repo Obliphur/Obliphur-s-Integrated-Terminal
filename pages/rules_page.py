@@ -117,6 +117,10 @@ class RulesPage(tk.Frame):
                                          justify="left")
         self.lbl_pending_mode.pack(fill="x", pady=(4, 0))
         wrap_label(self.lbl_pending_mode, 30)
+        self.lbl_recent_blocked = tk.Label(stin, text="", bg=card, fg=COLORS["text_dim"],
+                                           font=config.font("small"), anchor="w",
+                                           justify="left")
+        wrap_label(self.lbl_recent_blocked, 30)
 
         # 作者的话: 为什么默认放行 (MECHANICS.md 4.1)
         flavor(body, tr(
@@ -520,8 +524,29 @@ class RulesPage(tk.Frame):
                 text=tr("Adapter 模式 · 规则未启用"),
                 fg=COLORS["warn"])
             show_pack(self.btn_settings, anchor="w", pady=(6, 0))
+        lock = getattr(c, "_lock", None)
+        if lock is not None:
+            with lock:
+                allowed, blocked = c.allowed, c.blocked
+                recent = [dict(e) for e in list(c.events)[-5:]]
+        else:
+            allowed, blocked = c.allowed, c.blocked
+            recent = [dict(e) for e in list(getattr(c, "events", ()))[-5:]]
         cfg(self.lbl_stats,
-            text=tr("已放行 {a} 次 · 已拦截 {b} 次(本次运行)").format(a=c.allowed, b=c.blocked))
+            text=tr("已放行 {a} 次 · 已拦截 {b} 次(本次运行)").format(a=allowed, b=blocked))
+        if recent:
+            parts = []
+            for e in reversed(recent):
+                host = e.get("host") or "-"
+                why = _WHY_TEXT.get(e.get("why"), e.get("why") or "")
+                cnt = int(e.get("count") or 1)
+                suffix = f" ×{cnt}" if cnt > 1 else ""
+                parts.append(f"{host} ({why}{suffix})" if why else f"{host}{suffix}")
+            cfg(self.lbl_recent_blocked, text=tr("最近拦截: ") + " · ".join(parts))
+            show_pack(self.lbl_recent_blocked, fill="x", pady=(4, 0))
+        else:
+            cfg(self.lbl_recent_blocked, text="")
+            hide_pack(self.lbl_recent_blocked)
 
         if force or self._rules_version != r.version:
             self._rules_version = r.version

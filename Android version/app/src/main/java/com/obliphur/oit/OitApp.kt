@@ -495,30 +495,41 @@ class OitApp : Application(), Host {
         if (resetting) return
         resetting = true
         com.obliphur.oit.service.OitAdmin.note(this, "resetAll start uninstall=$uninstall leave=$leave")
-        var kept: org.json.JSONObject? = null
-        // 不能在界面线程上联网: 放到后台线程, 最多等 3.5 秒
-        sync?.let { s ->
-            Thread {
-                runCatching {
-                    // leave: 别的设备解除了和本机的绑定 (15.1): 只重置本机, 不转告其他设备
-                    if (!leave) s.sendWipe(wipeId ?: com.obliphur.oit.sync.SyncService.newWipeId(), exclude, uninstall)
-                    if (!uninstall) kept = s.keptState(by, leave, unbound)
-                }
-            }.apply { start(); join(3500) }
+        val oldSync = sync
+        // 在发网络清空请求之前同步拍好 kept 快照，避免对端超时导致丢失绑定
+        val initialKept = if (!uninstall && oldSync != null) runCatching { oldSync.keptState(by, leave, unbound) }.getOrNull() else null
+        fun finishReset(keptToWrite: org.json.JSONObject?) {
+            com.obliphur.oit.service.OitAdmin.note(this, "resetAll: erasing local data kept=${keptToWrite != null}")
+            oldSync?.stop()
+            core.eraseEverything()
+            keptToWrite?.let { com.obliphur.oit.sync.SyncService.writeState(oitDir, it) }
+            BlockLog.clear()
+            Notifier.syncNotices(this, emptyList())
+            core = Core(oitDir, this) { SystemClock.elapsedRealtime() / 1000.0 }
+            core.comm.ensurePersonas()
+            startSync()
+            core.start()
+            noticesChanged()
+            resetting = false
+            wipedNotice()
         }
-        com.obliphur.oit.service.OitAdmin.note(this, "resetAll: wipe requests done (peers asked), erasing local data")
-        sync?.stop()
-        core.eraseEverything()
-        kept?.let { com.obliphur.oit.sync.SyncService.writeState(oitDir, it) }
-        BlockLog.clear()
-        Notifier.syncNotices(this, emptyList())
-        core = Core(oitDir, this) { SystemClock.elapsedRealtime() / 1000.0 }
-        core.comm.ensurePersonas()
-        startSync()
-        core.start()
-        noticesChanged()
-        resetting = false
-        wipedNotice()
+        if (oldSync != null && !leave) {
+            val wid = wipeId ?: com.obliphur.oit.sync.SyncService.newWipeId()
+            if (uninstall) {
+                // 卸载时 unpair=true 不会回写 sync_state.json，后台通知对端且不阻塞主线程
+                Thread { runCatching { oldSync.sendWipe(wid, exclude, true) } }.apply { isDaemon = true; start() }
+                finishReset(null)
+            } else {
+                // 非卸载重置时先在后台发 wipe 请求，完成后刷新并回写 kept（失败则回退到同步快照）
+                Thread {
+                    runCatching { oldSync.sendWipe(wid, exclude, false) }
+                    val finalKept = runCatching { oldSync.keptState(by, leave, unbound) }.getOrNull() ?: initialKept
+                    main { finishReset(finalKept) }
+                }.apply { isDaemon = true; start() }
+            }
+        } else {
+            finishReset(initialKept)
+        }
     }
 
     /** 别的设备发现本机离线了, 请本机重新启动 OIT (MECHANICS 15.3): 关掉设备同步 (监听 / 同步线程) 再重新打开, 界面也重新载入.

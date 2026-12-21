@@ -176,7 +176,7 @@ class MiscMixin:
                 return
             # 绑定的设备的 OIT 和联动程序连续 24 小时都拒绝连接 = 它被卸载了 (手机上的设备管理员拦不住卸载): 只解除和它的绑定,
             # 并清掉本机保留的它的数据 (账, 状态); 本机自己的数据不动 (MECHANICS 9.2)
-            gone = self.sync.check_gone(hold=self.behavior.current() is not None)        # 外出期间不算 (可以关掉 OIT)
+            gone = self.sync.check_gone(hold=self.behavior.current() is not None, async_probe=True)        # 外出期间不算 (可以关掉 OIT); 后台探测不阻塞主线程
             for name in gone:
                 self._log_notice(f"SYNC peer gone (refusing connections for 24 h, uninstalled?) {name}")
                 toast.warn(tr("{name} 连续 24 小时拒绝连接, 判定为已卸载: 已解除和它的绑定, 它的数据已从本机清除.", name=name))

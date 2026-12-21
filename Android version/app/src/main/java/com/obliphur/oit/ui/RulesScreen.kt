@@ -52,6 +52,7 @@ import com.obliphur.oit.core.StageResult
 import com.obliphur.oit.core.tr
 import com.obliphur.oit.service.BlockLog
 import com.obliphur.oit.service.appLabel
+import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -253,9 +254,16 @@ fun SyncCard() {
     var askMother by remember { mutableStateOf<com.obliphur.oit.sync.Found?>(null) }
     var askUnpair by remember { mutableStateOf<String?>(null) }
     val proxyOn = core.netMode() == "proxy"
+    var ip by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        while (true) {
+            ip = withContext(Dispatchers.IO) { localIp() }
+            kotlinx.coroutines.delay(15_000)
+        }
+    }
     Heading(tr("🔗  设备同步"))
     OitCard {
-        Dim(tr("本机: {name} · 端口 {port}", "name" to s.myName, "port" to s.port) + "  " + localIp(), size = 13)
+        Dim(tr("本机: {name} · 端口 {port}", "name" to s.myName, "port" to s.port) + if (ip.isNotEmpty()) "  $ip" else "", size = 13)
         if (!proxyOn) Dim(tr("两端都使用 Proxy 断网方式时才能同步."), size = 13, color = o.warn)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
             PlainButton(tr("🔍 寻找设备")) {

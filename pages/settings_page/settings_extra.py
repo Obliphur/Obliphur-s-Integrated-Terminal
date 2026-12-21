@@ -93,7 +93,7 @@ class ExtraSettingsMixin:
         card = COLORS["bg_card"]
         frame = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
         frame.pack(fill="x", pady=(2, 8))
-        tk.Label(frame, text=tr("本地语义检索与世界书"), bg=card, fg=COLORS["text"],
+        tk.Label(frame, text=tr("本地语义检索"), bg=card, fg=COLORS["text"],
                  font=config.font("body", bold=True)).pack(anchor="w", padx=12, pady=(10, 4))
         self.semantic_mgr = comm_semantic.model_manager(self.data_dir or config.app_data_dir())
         self.semantic_runtime_label = tk.Label(frame, bg=card, fg=COLORS["text_dim"], font=config.font("body"),
@@ -117,10 +117,7 @@ class ExtraSettingsMixin:
             self.semantic_labels[kind] = label
             self.semantic_install_btns[kind] = btn_in
             self.semantic_remove_btns[kind] = btn_rm
-        dir_row = tk.Frame(frame, bg=card)
-        dir_row.pack(anchor="w", padx=12, pady=(8, 10))
-        ttk.Button(dir_row, text=tr("打开模型目录"), command=self._open_semantic_models_dir).pack(side="left", padx=(0, 6))
-        ttk.Button(dir_row, text=tr("打开世界书目录"), command=self._open_lorebook_dir).pack(side="left")
+        ttk.Button(frame, text=tr("打开模型目录"), command=self._open_semantic_models_dir).pack(anchor="w", padx=12, pady=(8, 10))
 
     def _install_semantic_model(self, kind: str):
         try:
@@ -141,16 +138,6 @@ class ExtraSettingsMixin:
         path = self.semantic_mgr.models_dir()
         if not path:
             return
-        try:
-            os.makedirs(path, exist_ok=True)
-            os.startfile(path)
-        except OSError as error:
-            toast.warn(str(error))
-
-    def _open_lorebook_dir(self):
-        path = getattr(self.comm, "personas", "") if self.comm is not None else ""
-        if not path:
-            path = os.path.join(self.data_dir or config.app_data_dir(), "OIT_personas")
         try:
             os.makedirs(path, exist_ok=True)
             os.startfile(path)

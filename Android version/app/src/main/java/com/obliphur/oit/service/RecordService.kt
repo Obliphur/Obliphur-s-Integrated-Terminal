@@ -41,9 +41,10 @@ import java.time.format.DateTimeFormatter
 class RecordService : Service() {
     private val thread = HandlerThread("oit-rec").apply { start() }
     private val h = Handler(thread.looper)
-    private var cam: CamJob? = null
-    private var screen: ScreenJob? = null
+    @Volatile private var cam: CamJob? = null
+    @Volatile private var screen: ScreenJob? = null
     private var screenLock: android.os.PowerManager.WakeLock? = null
+    private val stateLock = Any()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -56,6 +57,7 @@ class RecordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         runCatching { registerReceiver(screenOn, android.content.IntentFilter(Intent.ACTION_SCREEN_ON)) }
         runCatching { if (orient.canDetectOrientation()) orient.enable() }
     }
@@ -120,49 +122,97 @@ class RecordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        // startForegroundService 之后必须尽快进入前台: 类型按这次要录的几路算 (停止指令时按剩下的)
-        val wantCam = cam != null || camPending || action == ACT_CAMERA
-        val wantScreen = screen != null || action == ACT_SCREEN
-        enterForeground(wantCam, wantScreen)
+        val (wantCam, wantScreen) = synchronized(stateLock) {
+            (cam != null || camPending || action == ACT_CAMERA) to (screen != null || action == ACT_SCREEN)
+        }
+        // 没有要录的流时（例如停止指令到达时已无活动录像），不请求 camera 前台服务类型，直接清理退出
+        if (!wantCam && !wantScreen) {
+            keepScreen(false)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val fgOk = enterForeground(wantCam, wantScreen)
         h.post {
             when (action) {
-                ACT_CAMERA -> if (cam == null) startCamWhenOriented(0)
-                ACT_SCREEN -> if (screen == null) startScreen(intent)
-                ACT_STOP_CAMERA -> { camPending = false; cam?.stop(); cam = null }
-                ACT_STOP_SCREEN -> { screen?.stop(); screen = null }
+                ACT_CAMERA -> if (fgOk && cam == null) startCamWhenOriented(0)
+                ACT_SCREEN -> if (fgOk && screen == null) startScreen(intent)
+                ACT_STOP_CAMERA -> synchronized(stateLock) { camPending = false; cam?.stop(); cam = null }
+                ACT_STOP_SCREEN -> synchronized(stateLock) { screen?.stop(); screen = null }
             }
-            if (cam == null && !camPending && screen == null) {
+            val (hasCam, hasPending, hasScreen) = synchronized(stateLock) { Triple(cam != null, camPending, screen != null) }
+            if (!hasCam && !hasPending && !hasScreen) {
                 keepScreen(false)
-                stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
-            } else { enterForeground(cam != null, screen != null); keepScreen(true) }
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                stopSelf()
+            } else {
+                if (enterForeground(hasCam || hasPending, hasScreen)) keepScreen(true)
+            }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        running = false
         runCatching { orient.disable() }
         keepScreen(false)
         runCatching { unregisterReceiver(screenOn) }
-        h.post { cam?.stop(); screen?.stop(); cam = null; screen = null }
+        h.post { synchronized(stateLock) { camPending = false; cam?.stop(); screen?.stop(); cam = null; screen = null } }
         h.postDelayed({ thread.quitSafely() }, 500)
         state.clear()
         super.onDestroy()
     }
 
-    /** 前台服务类型随正在录的几路变 (Android 14 起必须声明 camera / mediaProjection). */
-    private fun enterForeground(cam: Boolean, screen: Boolean) {
-        val note = Notifier.recording(this, cam, screen)
-        try {
+    /** 前台服务类型随正在录的几路变 (Android 14 起必须声明 camera / mediaProjection). 返回是否成功进入前台. */
+    private fun enterForeground(wantCam: Boolean, wantScreen: Boolean): Boolean {
+        val hasCamPerm = wantCam && checkSelfPermission(android.Manifest.permission.CAMERA) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val useCam = wantCam && hasCamPerm
+        val useScreen = wantScreen
+        if (wantCam && !hasCamPerm) {
+            fail("camera", SecurityException("no camera permission"))
+        }
+        if (!useCam && !useScreen) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return false
+        }
+        val note = Notifier.recording(this, useCam, useScreen)
+        return try {
             if (Build.VERSION.SDK_INT >= 29) {
                 var type = 0
-                if (cam) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                if (screen) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                if (type == 0) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA   // 兜底 (manifest 已声明)
+                if (useCam) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                if (useScreen) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 startForeground(Notifier.ID_RECORD, note, type)
             } else startForeground(Notifier.ID_RECORD, note)
+            true
+        } catch (e: SecurityException) {
+            // 如果两路同时请求时只有其中一路失败，尝试保留另一路而不污染它的状态
+            if (useCam && useScreen && Build.VERSION.SDK_INT >= 29) {
+                try {
+                    val screenNote = Notifier.recording(this, false, true)
+                    startForeground(Notifier.ID_RECORD, screenNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+                    fail("camera", e)
+                    return true
+                } catch (_: Exception) { }
+                try {
+                    val camNote = Notifier.recording(this, true, false)
+                    startForeground(Notifier.ID_RECORD, camNote, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                    fail("screen", e)
+                    return true
+                } catch (_: Exception) { }
+            }
+            if (useCam) fail("camera", e)
+            if (useScreen) fail("screen", e)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            false
         } catch (e: Exception) {
-            fail("screen", e); fail("camera", e)
-            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+            if (useCam) fail("camera", e)
+            if (useScreen) fail("screen", e)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            false
         }
     }
 
@@ -203,7 +253,7 @@ class RecordService : Service() {
     }
 
     /** 正在等朝向, 马上就要开摄像头 (这时服务不能因为"什么都没在录"而停掉). */
-    private var camPending = false
+    @Volatile private var camPending = false
 
     private fun startCam() {
         if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -269,9 +319,15 @@ class RecordService : Service() {
             @Suppress("MissingPermission")
             mgr.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {
+                    val r = rec
+                    val m = meter
+                    if (closed || r == null || m == null) {
+                        runCatching { d.close() }
+                        return
+                    }
                     device = d
-                    val surface = rec!!.surface
-                    val meterSurface = meter!!.surface
+                    val surface = r.surface
+                    val meterSurface = m.surface
                     @Suppress("DEPRECATION")
                     d.createCaptureSession(listOf(surface, meterSurface), object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(s: CameraCaptureSession) {
@@ -445,6 +501,7 @@ class RecordService : Service() {
         const val FIRST_SHOT_MS = 1_500L
         /** 最后知道的手机朝向 (跨服务实例保留). */
         @Volatile private var lastDeg = 0
+        @Volatile private var running = false
         /** 两张照片隔 30 秒: 码率只是个上限, 每一张都能分到足够的码率; 文件大小由每张的画质决定. */
         const val STILL_BITRATE = 200_000
         const val ACT_CAMERA = "oit.rec.camera"
@@ -458,9 +515,12 @@ class RecordService : Service() {
         val state = java.util.concurrent.ConcurrentHashMap<String, String>()
 
         fun command(ctx: Context, action: String, projCode: Int = 0, projData: Intent? = null) {
+            val isStop = action == ACT_STOP_CAMERA || action == ACT_STOP_SCREEN
+            if (isStop && !running) return
             val i = Intent(ctx, RecordService::class.java).setAction(action)
             if (projData != null) i.putExtra(EXTRA_CODE, projCode).putExtra(EXTRA_DATA, projData)
-            runCatching { ctx.startForegroundService(i) }
+            if (isStop) runCatching { ctx.startService(i) }
+            else runCatching { ctx.startForegroundService(i) }
         }
     }
 }

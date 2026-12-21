@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import time
 import tkinter as tk
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -98,6 +99,17 @@ class WinRtDriver:
         return [WinRtDriver.DeviceInfo("ble-id", "Bluetooth Piano")]
 
 
+def _wait_until(root, predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        root.update()
+        if predicate():
+            return
+        time.sleep(0.01)
+    root.update()
+    assert predicate(), "timed out waiting for async MidiInputDialog state"
+
+
 def main():
     work = Path(tempstore.autosession())
     root = tk.Tk()
@@ -107,7 +119,9 @@ def main():
     with patch.object(midi, "_winmm", return_value=api), patch.object(
             midi, "input_devices", return_value=[device]):
         dlg = MidiInputDialog(root)
+        _wait_until(root, lambda: bool(dlg.devices) and not dlg._scanning)
         dlg._start()
+        _wait_until(root, lambda: dlg.recorder is not None)
         api.send(25, 0xF8)
         api.send(50, 0x90, 60, 0)
         api.send(100, 0xB0, 64, 127)
@@ -127,14 +141,19 @@ def main():
         assert data[22:] == expected, data
         assert api.closed and not midi._open_inputs
         dlg = MidiInputDialog(root)
+        _wait_until(root, lambda: bool(dlg.devices) and not dlg._scanning)
         dlg._start()
+        _wait_until(root, lambda: dlg.recorder is not None)
         dlg._stop()
         assert dlg.winfo_exists() and dlg.recorder is None and dlg.result is None
         dlg._start()
+        _wait_until(root, lambda: dlg.recorder is not None)
         dlg.cancel()
         assert not midi._open_inputs
         dlg = MidiInputDialog(root)
+        _wait_until(root, lambda: bool(dlg.devices) and not dlg._scanning)
         dlg._start()
+        _wait_until(root, lambda: dlg.recorder is not None)
         api.send(10, 0x90, 60, 90)
         with patch.object(config, "MUSIC_MIDI_INPUT_MAX_EVENTS", 1):
             api.send(20, 0x80, 60)

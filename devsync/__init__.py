@@ -43,7 +43,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import securefile
 from .devsync_crypto import (
-    P, dh_keypair, dh_shared, pair_code, accept_proof, file_key, file_xor, seal,
+    P, TS_SKEW, dh_keypair, dh_shared, pair_code, accept_proof, file_key, file_xor, seal,
     SealError, unseal
 )
 
@@ -144,6 +144,7 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
         self._busy = set()        # 正在和哪些设备同步 (同一台设备不同时跑两轮)
         # 每台设备离线的时间段 {id: [[开始毫秒, 结束毫秒或 None], …]}, 只在内存里 (MECHANICS 8.4)
         self._offline = {}
+        self._clock_offsets = {}  # peer_id -> (peer_ts - local_now_ms) 毫秒偏移，仅驻留内存
         self._started_ms = _now_ms()
         self.firewall = None      # 本机防火墙检查的结果 (firewall.check, 由 app 在后台填)
         self.ai_request_handler = None  # (body) -> {reply}，由桌面沟通模块接入
@@ -195,6 +196,33 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
     def my_name(self) -> str:
         return self.state["device"]["name"]
 
+    def _record_clock_offset(self, peer_id: str, peer_ts):
+        """记录对端相对本机的时钟偏移 (peer_ts - local_now_ms, 限制在 TS_SKEW 内)."""
+        if not peer_id:
+            return
+        try:
+            raw = float(peer_ts) - _now_ms()
+        except (TypeError, ValueError):
+            return
+        limit = TS_SKEW * 1000.0
+        raw = max(-limit, min(limit, raw))
+        with self.lock:
+            offsets = self.__dict__.setdefault("_clock_offsets", {})
+            prev = offsets.get(peer_id)
+            offsets[peer_id] = raw if prev is None else (prev * 0.7 + raw * 0.3)
+
+    def _peer_offset(self, peer_id: str) -> float:
+        if not peer_id:
+            return 0.0
+        offsets = getattr(self, "_clock_offsets", None)
+        if not offsets:
+            return 0.0
+        with self.lock:
+            return float(offsets.get(peer_id, 0.0))
+
+    def _adj_peer_ts(self, peer_id: str, ts) -> float:
+        return float(ts) - self._peer_offset(peer_id)
+
     def peer_flag(self, flag: str, fresh_ms: int = None) -> bool:
         """其他设备里有没有哪台最近一次的状态里 flag 是真的 (例如 "prescript": 停在指令页上); 太久没消息的不算."""
         fresh = FRESH_MS if fresh_ms is None else fresh_ms
@@ -203,7 +231,10 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
             for did, st in self.state["status"].items():
                 if did == self.my_id or did in self.state["gone"] or not isinstance(st, dict):
                     continue
-                if st.get(flag) and now - int(st.get("ts", 0)) <= fresh:
+                raw_ts = float(st.get("ts", 0) or 0)
+                if raw_ts <= 0:
+                    continue
+                if st.get(flag) and now - self._adj_peer_ts(did, raw_ts) <= fresh:
                     return True
         return False
 

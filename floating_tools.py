@@ -396,6 +396,64 @@ def _clamp_size(width: int, height: int) -> tuple[int, int]:
     return w, h
 
 
+def _active_monitor_work_area(win: tk.Misc, ref_widget: tk.Misc | None = None) -> tuple[int, int, int, int]:
+    """返回当前光标或参考窗口所在显示器的工作区 (left, top, right, bottom)；失败时回退主屏。"""
+    if IS_WINDOWS:
+        try:
+            from ctypes import wintypes
+
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            u32 = ctypes.windll.user32
+            get_cursor_pos = u32.GetCursorPos
+            get_cursor_pos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+            get_cursor_pos.restype = wintypes.BOOL
+            monitor_from_point = u32.MonitorFromPoint
+            monitor_from_point.argtypes = (wintypes.POINT, wintypes.DWORD)
+            monitor_from_point.restype = wintypes.HMONITOR
+            get_monitor_info = u32.GetMonitorInfoW
+            get_monitor_info.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO))
+            get_monitor_info.restype = wintypes.BOOL
+
+            pt = wintypes.POINT()
+            use_point = bool(get_cursor_pos(ctypes.byref(pt)))
+            if not use_point and ref_widget is not None:
+                try:
+                    pt.x = int(ref_widget.winfo_rootx() + ref_widget.winfo_width() // 2)
+                    pt.y = int(ref_widget.winfo_rooty() + ref_widget.winfo_height() // 2)
+                    use_point = True
+                except Exception:
+                    pass
+            if use_point:
+                hmon = monitor_from_point(pt, 2)  # MONITOR_DEFAULTTONEAREST
+                if hmon:
+                    info = _MONITORINFO()
+                    info.cbSize = ctypes.sizeof(_MONITORINFO)
+                    if get_monitor_info(hmon, ctypes.byref(info)):
+                        rc = info.rcWork
+                        if rc.right > rc.left and rc.bottom > rc.top:
+                            return int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
+        except Exception:
+            pass
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight()
+
+
+def _center_geometry(win: tk.Misc, w: int, h: int, ref_widget: tk.Misc | None = None, y_ratio: float | None = None) -> str:
+    left, top, right, bottom = _active_monitor_work_area(win, ref_widget)
+    mw, mh = max(1, right - left), max(1, bottom - top)
+    x = left + max(0, (mw - w) // 2)
+    y = top + max(0, (mh - h) // 2) if y_ratio is None else top + max(0, int(mh * y_ratio))
+    if y + h > bottom:
+        y = max(top, bottom - h)
+    return f"{w}x{h}{x:+d}{y:+d}"
+
+
 # ────────────────────────── 选择面板 / 悬浮窗 / 尺寸校准 ──────────────────────────
 
 class FloatingToolPicker:
@@ -466,11 +524,7 @@ class FloatingToolPicker:
         self.win.update_idletasks()
         req_w = max(400, self.win.winfo_reqwidth())
         req_h = max(120, self.win.winfo_reqheight())
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
-        x = max(0, (sw - req_w) // 2)
-        y = max(0, int(sh * 0.28))
-        self.win.geometry(f"{req_w}x{req_h}+{x}+{y}")
+        self.win.geometry(_center_geometry(self.win, req_w, req_h, self._root, y_ratio=0.28))
 
         self.win.bind("<Up>", self._on_up)
         self.win.bind("<Down>", self._on_down)
@@ -615,11 +669,7 @@ class FloatingWebWindow:
         self.win.minsize(WIDTH_MIN, HEIGHT_MIN)
         self.win.configure(bg=COLORS["bg"])
 
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
-        x = max(0, (sw - w) // 2)
-        y = max(0, (sh - h) // 2)
-        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self.win.geometry(_center_geometry(self.win, w, h, root))
         style_close_only_resizable(self.win)
         self.win.attributes("-topmost", True)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
@@ -702,11 +752,7 @@ class FloatingSizeDialog:
         self.win.minsize(WIDTH_MIN, HEIGHT_MIN)
         self.win.configure(bg=COLORS["bg"])
 
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
-        x = max(0, (sw - w) // 2)
-        y = max(0, (sh - h) // 2)
-        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self.win.geometry(_center_geometry(self.win, w, h, root))
         style_close_only_resizable(self.win)
         self.win.attributes("-topmost", True)
         self.win.protocol("WM_DELETE_WINDOW", self.close)

@@ -225,11 +225,12 @@ def merge(data_dir: str, cid: str, kind: str = "screen", extra=()) -> str:
     consumed = read_consumed(data_dir, cid, kind)
     if consumed - used:
         # 以前合进去的片段已经清掉了 (SETTLE_HOURS 之后): 重合并时它们取自现有的最终录像, 并过滤掉已合入的片段避免重复拼接
+        mdir = merged_dir(data_dir, kind)
         existing_merged = [
-            {"path": os.path.join(merged_dir(data_dir, kind), n), "name": n, "start": None, "local": False}
-            for n in os.listdir(merged_dir(data_dir, kind))
+            {"path": os.path.join(mdir, n), "name": n, "start": None, "local": False}
+            for n in os.listdir(mdir)
             if cid_of(n) == _safe_cid(cid) and n.lower().endswith(EXT)
-        ]
+        ] if os.path.isdir(mdir) else []
         if existing_merged:
             segs = [s for s in segs if s["name"] not in consumed] + existing_merged
 
@@ -279,15 +280,15 @@ def merge(data_dir: str, cid: str, kind: str = "screen", extra=()) -> str:
                          bitrate=CAMERA_BITRATE if cam else SCREEN_BITRATE, fit_turn=not cam)
         d = merged_dir(data_dir, kind)
         os.makedirs(d, exist_ok=True)
-        for n in os.listdir(d):                   # 这个合约这一路的旧结果先删 (本次重新合并盖掉)
-            if cid_of(n) == _safe_cid(cid):
-                _remove(os.path.join(d, n))
         try:
             stem = when(segs[0]).strftime("%Y%m%d-%H%M%S")
         except (ValueError, IndexError):
             stem = datetime.now().strftime("%Y%m%d-%H%M%S")
         dst = os.path.join(d, f"{stem}__{_safe_cid(cid)}{EXT}")
         encrypt_file(raw, dst)
+        for n in os.listdir(d):                   # 新结果成功落盘后再清理这个合约这一路的旧结果
+            if n != os.path.basename(dst) and cid_of(n) == _safe_cid(cid):
+                _remove(os.path.join(d, n))
         write_consumed(data_dir, cid, kind, consumed | used)
         return dst
     finally:

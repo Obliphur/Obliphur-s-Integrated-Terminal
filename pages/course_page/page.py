@@ -91,6 +91,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         self._wv_show_job = None
 
         self._midi_lock = threading.Lock()
+        self._midi_gen = 0
         self._midi_input = None
         self._midi_devices: list = []
         self._midi_active_key: str = ""
@@ -386,25 +387,38 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             except Exception:
                 pass
 
-    def _open_midi(self, device_key: str = ""):
-        self._close_midi()
+    def _open_midi(self, device_key: str = "", *, expected_gen: int | None = None):
+        with self._midi_lock:
+            if expected_gen is not None and self._midi_gen != expected_gen:
+                return
+            self._midi_gen += 1
+            gen = self._midi_gen
+            old_inp = self._midi_input
+            self._midi_input = None
+        if old_inp is not None:
+            try:
+                old_inp.close()
+            except Exception:
+                pass
         try:
             devices = list(music_midi_input.input_devices())
         except Exception as exc:
             with self._midi_lock:
-                self._midi_devices = []
-                self._midi_active_key = ""
-                self._midi_active_name = ""
-                self._midi_error = str(exc)
+                if gen == self._midi_gen:
+                    self._midi_devices = []
+                    self._midi_active_key = ""
+                    self._midi_active_name = ""
+                    self._midi_error = str(exc)
             return
         with self._midi_lock:
+            if gen != self._midi_gen or self._destroyed:
+                return
             self._midi_devices = devices
-        if not devices:
-            with self._midi_lock:
+            if not devices:
                 self._midi_active_key = ""
                 self._midi_active_name = ""
                 self._midi_error = ""
-            return
+                return
         target = None
         if device_key:
             for d in devices:
@@ -415,19 +429,32 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             target = devices[0]
         try:
             inp = music_midi_input.MidiInput(target.device_id, backend=target.backend, on_event=self._on_midi_event)
+        except Exception as exc:
             with self._midi_lock:
+                if gen == self._midi_gen:
+                    self._midi_active_key = ""
+                    self._midi_active_name = ""
+                    self._midi_error = str(exc)
+            return
+        displaced = None
+        with self._midi_lock:
+            if gen != self._midi_gen or self._destroyed:
+                displaced = inp
+            else:
+                displaced = self._midi_input
                 self._midi_input = inp
                 self._midi_active_key = self._dev_key(target)
                 self._midi_active_name = target.name
                 self._midi_error = ""
-        except Exception as exc:
-            with self._midi_lock:
-                self._midi_active_key = ""
-                self._midi_active_name = ""
-                self._midi_error = str(exc)
+        if displaced is not None:
+            try:
+                displaced.close()
+            except Exception:
+                pass
 
     def _close_midi(self):
         with self._midi_lock:
+            self._midi_gen += 1
             inp = self._midi_input
             self._midi_input = None
         if inp is not None:
@@ -441,7 +468,20 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def show(self):
         self._visible = True
         if self.store.snapshot().get("active_course", "music") == "music":
-            self._open_midi(self._midi_active_key)
+            with self._midi_lock:
+                self._midi_gen += 1
+                gen = self._midi_gen
+                key = self._midi_active_key
+
+            def _open_bg():
+                self._open_midi(key, expected_gen=gen)
+                if not self._destroyed and self._visible and self._use_webview and self._web_server is not None:
+                    try:
+                        self._web_server.notify("update")
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_open_bg, daemon=True, name="OIT-course-midi").start()
         else:
             self._close_midi()
         self._sync_inspection_from_comm()

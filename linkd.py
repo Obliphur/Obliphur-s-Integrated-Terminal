@@ -32,7 +32,7 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import devsync
 import instance
@@ -303,6 +303,7 @@ class Link:
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 10.0
 
             def log_message(self, *a):
                 pass
@@ -335,7 +336,7 @@ class Link:
                     return
                 self._send(404, {"error": "not found"})
 
-        class S(HTTPServer):
+        class S(ThreadingHTTPServer):
             allow_reuse_address = False         # 端口被占 = 已经有一个联动程序在运行 (Windows 上 reuse 会让两个都绑得上)
             daemon_threads = True
 

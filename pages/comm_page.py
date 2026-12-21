@@ -594,7 +594,8 @@ class CommPage(CommVoiceMixin, tk.Frame):
                 return {"ok": False, "toast": tr("只支持 PNG / JPG / WEBP / GIF 图片"), "warn": True}
             ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(mime, ".png")
             import tempstore
-            tmp_path = tempstore.mktemp("comm_paste", ext)
+            fd, tmp_path = tempstore.mkstemp("misc", prefix="comm-paste-", suffix=ext)
+            os.close(fd)
             with open(tmp_path, "wb") as f:
                 f.write(raw)
             self._set_pending_image(tmp_path)
@@ -1377,9 +1378,13 @@ class CommPage(CommVoiceMixin, tk.Frame):
             toast.warn(tr("打不开这张图片."))
             return False
         self._pending_image = path
-        self.btn_image.config(text="📎")
+        if self._tk_built and not getattr(self, "_destroyed", False):
+            if hasattr(self, "btn_image") and self.btn_image.winfo_exists():
+                self.btn_image.config(text="📎")
         self.refresh(force=True)
-        self.entry.focus_set()
+        if self._tk_built and not getattr(self, "_destroyed", False):
+            if hasattr(self, "entry") and self.entry.winfo_exists():
+                self.entry.focus_set()
         return True
 
     def _pick_image(self):
@@ -1391,10 +1396,13 @@ class CommPage(CommVoiceMixin, tk.Frame):
 
     def _take_photo(self):
         """使用本机摄像头拍照并放入待发送附件。"""
+        if getattr(self, "_destroyed", False):
+            return
         if self._pending_image:
             toast.info(tr("已有待发送图片."))
             return
-        self.btn_camera.state(["disabled"])
+        if self._tk_built and hasattr(self, "btn_camera") and self.btn_camera.winfo_exists():
+            self.btn_camera.state(["disabled"])
         def work():
             try:
                 data = _take_camera_photo()
@@ -1405,24 +1413,45 @@ class CommPage(CommVoiceMixin, tk.Frame):
                 os.close(fd)
                 with open(path, "wb") as stream:
                     stream.write(data)
-                self.after(0, lambda: self._camera_done(path))
+                try:
+                    self.after(0, lambda: self._camera_done(path))
+                except (tk.TclError, RuntimeError):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
             except Exception as error:  # noqa: BLE001
                 message = str(error)
-                self.after(0, lambda message=message: self._camera_failed(message))
+                try:
+                    self.after(0, lambda message=message: self._camera_failed(message))
+                except (tk.TclError, RuntimeError):
+                    pass
         import threading
         threading.Thread(target=work, daemon=True).start()
 
     def _camera_done(self, path):
-        self.btn_camera.state(["!disabled"])
+        if getattr(self, "_destroyed", False):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return
+        if self._tk_built and hasattr(self, "btn_camera") and self.btn_camera.winfo_exists():
+            self.btn_camera.state(["!disabled"])
         if not self._set_pending_image(path):
             try:
                 os.remove(path)
             except OSError:
                 pass
+            self.refresh(force=True)
 
     def _camera_failed(self, message):
-        self.btn_camera.state(["!disabled"])
+        if getattr(self, "_destroyed", False):
+            return
+        if self._tk_built and hasattr(self, "btn_camera") and self.btn_camera.winfo_exists():
+            self.btn_camera.state(["!disabled"])
         toast.warn(tr(message))
+        self.refresh(force=True)
 
     def _paste_image(self, _event=None):
         try:

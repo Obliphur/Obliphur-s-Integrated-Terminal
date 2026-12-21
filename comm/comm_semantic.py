@@ -5,7 +5,7 @@
 1. 零强依赖：未安装 onnxruntime / numpy 或未放置本地模型文件时，静默返回不可用，自动回退纯标准库混合检索；
 2. 内置纯 Python WordPiece 分词器，只需 vocab.txt + model.onnx（如 bge-small-zh-v1.5 / bge-reranker int8 量化版）；
 3. 支持按 pid 维护增量向量缓存 archive_vec_<pid>.json，避免重复推理；
-4. 支持单元测试注入轻量 mock 后端，完整校验向量融合、重排与世界书语义兜底链路。
+4. 支持单元测试注入轻量 mock 后端，完整校验向量融合与重排链路。
 """
 
 from __future__ import annotations

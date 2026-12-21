@@ -239,11 +239,11 @@ fun CommScreen(go: (String) -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         if (pickerOwner == owner) prepareImage { loadModelImage(ocrCtx, uri) }
     }
-    var cameraFile by remember { mutableStateOf<File?>(null) }
+    var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val file = cameraFile
-        cameraFile = null
-        if (ok && file != null && pickerOwner == owner) prepareImage(file) { com.obliphur.oit.ai.modelBytes(file.readBytes(), Ai.OCR_MAX_BYTES) } else file?.delete()
+        val file = cameraPath?.let { File(it) }
+        cameraPath = null
+        if (ok && file != null && file.isFile && pickerOwner == owner) prepareImage(file) { com.obliphur.oit.ai.modelBytes(file.readBytes(), Ai.OCR_MAX_BYTES) } else file?.delete()
     }
     fun openCamera() {
         try {
@@ -251,10 +251,10 @@ fun CommScreen(go: (String) -> Unit) {
             val file = File(dir, "camera-${UUID.randomUUID()}.jpg")
             val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
             pickerOwner = owner
-            cameraFile = file
+            cameraPath = file.absolutePath
             takePicture.launch(uri)
         } catch (error: Exception) {
-            cameraFile = null
+            cameraPath = null
             core.toast(tr(error.message ?: "无法打开相机."), "warn")
         }
     }

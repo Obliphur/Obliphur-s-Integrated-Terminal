@@ -523,10 +523,12 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
     ep = http.policy.scope(profile, http.endpoint(profile))
     format_retries = 0
     accumulated_warnings = []
+    disable_think = False
+    disable_stream = False
     for round_index in range(http.WEB_ROUNDS + 2):
         use_cache = cache and ep not in http.CACHE_REJECT
-        use_think = think and max_tokens > http.THINK_BUDGET
-        use_stream = bool(on_delta and ep not in http.STREAM_REJECT)
+        use_think = think and not disable_think and max_tokens > http.THINK_BUDGET
+        use_stream = bool(on_delta and not disable_stream and ep not in http.STREAM_REJECT)
         req_max_tokens = max_tokens if ep in http.MAX_TOKENS_REJECT else http.effective_max_tokens(profile, max_tokens, use_think)
         last_dropped = ""
         upstream_retried = False
@@ -621,9 +623,9 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
             # 这不是工具参数错误，附加修复提示并再次开启思考只会重复得到空响应。
             # 先关闭本轮思考重试一次，让模型直接提交 oit_reply。
             if (e.kind == "format" and e.message == "模型没有返回内容"
-                    and protocol == "anthropic" and use_think):
-                use_think = False
-                use_stream = False
+                    and protocol == "anthropic" and use_think and not disable_think):
+                disable_think = True
+                disable_stream = True
                 continue
             if e.kind == "format" and format_retries < 1:
                 format_retries += 1
@@ -639,6 +641,8 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                         last_msg = dict(history[-1])
                         if isinstance(last_msg.get("content"), str):
                             last_msg["content"] += "\n\n" + repair_msg
+                        elif protocol == "gemini":
+                            last_msg["content"] = list(last_msg.get("content") or []) + [{"text": "\n\n" + repair_msg}]
                         else:
                             last_msg["content"] = list(last_msg.get("content") or []) + [{"type": "text", "text": "\n\n" + repair_msg}]
                         history = history[:-1] + [last_msg]
@@ -662,4 +666,6 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
         except AIError as e:
             result = {"ok": False, "error": e.message}
         history += [{"role": "assistant", "content": reply}, {"role": "user", "content": json.dumps(result, ensure_ascii=False)}]
+        disable_think = False
+        disable_stream = False
     raise AIError("format", "工具调用轮次超限")

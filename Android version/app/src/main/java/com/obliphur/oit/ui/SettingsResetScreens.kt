@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.core.Cfg
-import com.obliphur.oit.core.CommLorebook
 import com.obliphur.oit.core.Kind
 import com.obliphur.oit.core.Schema
 import com.obliphur.oit.core.Spec
@@ -97,7 +96,6 @@ private fun settingIndex(theme: String, setup: Boolean, sync: Boolean) = buildLi
     add(SettingHit("alarm", "alarm", "闹钟", "铃声 音量 时间"))
     add(SettingHit("extra", "voice", "AI 语音"))
     add(SettingHit("extra", "music", "音乐引擎"))
-    add(SettingHit("extra", "lore", "世界书", "语义检索"))
     add(SettingHit("extra", "obsidian", "Obsidian"))
     add(SettingHit("models", "api", "新增/修改 AI 配置"))
     add(SettingHit("models", "main", "聊天模型（主模型）"))
@@ -180,10 +178,12 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                 }
             } }
             var modelRevision by remember { mutableIntStateOf(0) }
-            if (aiSettings) AiSettingsDialog { aiSettings = false; modelRevision++ }
+            val comm = core.comm
+            val modelCfg = remember(modelRevision, comm.aiRevision) { comm.aiConfig() }
+            if (aiSettings) AiSettingsDialog { aiSettings = false; comm.bumpAiRevision(); modelRevision++ }
             for ((role, title) in listOf("main" to "聊天模型（主模型）", "ocr" to "识字模型",
                     "review" to "评判模型", "memory" to "记忆整理模型")) {
-                Target(target == role) { ModelAssignmentRow(role, title, modelRevision) { modelRevision++ } }
+                Target(target == role) { ModelAssignmentRow(role, title, modelCfg, modelRevision, comm.aiRevision) { comm.bumpAiRevision(); modelRevision++ } }
             }
             return@PageColumn
         }
@@ -272,12 +272,10 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
 }
 
 @Composable
-private fun ModelAssignmentRow(role: String, title: String, revision: Int, changed: () -> Unit) {
+private fun ModelAssignmentRow(role: String, title: String, cfg: com.obliphur.oit.ai.AiConfig, revision: Int, aiRev: Int, changed: () -> Unit) {
     val o = LocalOit.current
-    val appVer by OitApp.instance.version.collectAsState()
-    val cfg = remember(revision, appVer) { OitApp.instance.core.comm.aiConfig() }
     val ids = if (role == "main") cfg.order else listOf("") + cfg.order
-    var selected by remember(revision, appVer) { mutableStateOf(if (role == "main") cfg.provider else cfg.taskAssign[role].orEmpty()) }
+    var selected by remember(revision, aiRev, role) { mutableStateOf(if (role == "main") cfg.provider else cfg.taskAssign[role].orEmpty()) }
     var open by remember { mutableStateOf(false) }
     val label = if (selected.isEmpty()) tr("跟随聊天模型") else
         "${cfg.configName(selected)} · ${cfg.profile(selected).model.ifEmpty { "—" }}"
@@ -314,74 +312,7 @@ private fun ModelAssignmentRow(role: String, title: String, revision: Int, chang
 private fun ExtraSettings(target: String?) {
     Target(target == "voice") { VoiceSettingsCard() }
     Target(target == "music") { MusicEngineCard() }
-    Target(target == "lore") { LorebookCard() }
     Target(target == "obsidian") { ObsidianCard() }
-}
-
-@Composable
-private fun LorebookCard() {
-    val ctx = LocalContext.current
-    val o = LocalOit.current
-    val comm = OitApp.instance.core.comm
-    var rev by remember { mutableIntStateOf(0) }
-    val owner = comm.personaName()
-    val stem = owner.substringBeforeLast('.')
-    val globalFile = remember(rev) { java.io.File(comm.personas, CommLorebook.GLOBAL_NAME) }
-    val personalFile = remember(rev, stem) {
-        if (stem.isNotEmpty()) java.io.File(comm.personas, stem + CommLorebook.SUFFIX) else null
-    }
-    var targetIsGlobal by remember { mutableStateOf(false) }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                ?: error("无法读取文件")
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("[")) org.json.JSONArray(trimmed) else org.json.JSONObject(trimmed)
-            val dest = if (targetIsGlobal) {
-                java.io.File(comm.personas, CommLorebook.GLOBAL_NAME)
-            } else {
-                val curStem = comm.personaName().substringBeforeLast('.')
-                if (curStem.isEmpty()) error("请先选择人设")
-                java.io.File(comm.personas, curStem + CommLorebook.SUFFIX)
-            }
-            dest.parentFile?.mkdirs()
-            dest.writeText(raw, Charsets.UTF_8)
-            rev += 1
-            OitApp.instance.core.toast(tr("已导入世界书: {name}", "name" to dest.name), "info")
-        }.onFailure { e ->
-            OitApp.instance.core.toast(tr("导入世界书失败: {e}", "e" to (e.message ?: "格式错误")), "warn")
-        }
-    }
-
-    OitCard {
-        Text(tr("世界书"), fontWeight = FontWeight.Bold, color = o.text)
-        Dim(
-            tr(
-                "全局世界书: {g} · 当前人设: {p}",
-                "g" to if (globalFile.isFile) tr("已配置") else tr("未配置"),
-                "p" to if (personalFile?.isFile == true) tr("已配置") else tr("未配置"),
-            ),
-            size = 13,
-        )
-        PlainButton(tr("导入当前人设世界书…"), enabled = stem.isNotEmpty()) {
-            targetIsGlobal = false
-            picker.launch(arrayOf("application/json", "text/plain", "*/*"))
-        }
-        PlainButton(tr("导入全局世界书…")) {
-            targetIsGlobal = true
-            picker.launch(arrayOf("application/json", "text/plain", "*/*"))
-        }
-        if (personalFile?.isFile == true || globalFile.isFile) {
-            PlainButton(tr("清除已导入世界书")) {
-                personalFile?.takeIf { it.isFile }?.delete()
-                globalFile.takeIf { it.isFile }?.delete()
-                rev += 1
-                OitApp.instance.core.toast(tr("已清除世界书"), "info")
-            }
-        }
-    }
 }
 
 @Composable

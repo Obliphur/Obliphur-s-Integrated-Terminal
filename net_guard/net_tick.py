@@ -58,14 +58,22 @@ class TickMixin:
         try:
             want = want and self._guard_wanted()
             if want:
+                if not self._fence_init:
+                    if self.fence.clear_all() is False:
+                        self._fence_clean = False
+                        return
+                    self._fence_init = True
                 self.fence.sync(browserfence.browser_paths())
                 self._fence_clean = False
                 if not self._guard_wanted():
-                    self.fence.clear_all()
-                    self._fence_clean = True
+                    if self.fence.clear_all() is not False:
+                        self._fence_clean = True
             else:
-                self.fence.clear_all()
-                self._fence_clean = True
+                if self.fence.clear_all() is not False:
+                    self._fence_clean = True
+                    self._fence_init = True
+                else:
+                    self._fence_clean = False
         except Exception as e:
             self._log(f"FENCE    failed ({type(e).__name__}: {e})")
         finally:
@@ -89,18 +97,23 @@ class TickMixin:
             want = want and self._guard_wanted() and bool(getattr(config, "BYPASS_GUARD", True))
             if want:
                 if not self._bp_init:
+                    if self.bypass.clear_all() is False:
+                        self._bp_clean = False
+                        return
                     self._bp_init = True
-                    self.bypass.clear_all()
                 self._bp_clean = False
                 for path, killed, new in self.bypass.scan():
                     if new:           # 不弹提示, 只在流水里记一条 (每个程序一次)
                         self._log(f"BYPASS   blocked a direct connection of {path} (not via the system proxy; {killed} connection(s) cut)")
                 if not self._guard_wanted():
-                    self.bypass.clear_all()
-                    self._bp_clean = True
+                    if self.bypass.clear_all() is not False:
+                        self._bp_clean = True
             else:
-                self.bypass.clear_all()
-                self._bp_clean = True
+                if self.bypass.clear_all() is not False:
+                    self._bp_clean = True
+                    self._bp_init = True
+                else:
+                    self._bp_clean = False
         except Exception as e:
             self._log(f"BYPASS   failed ({type(e).__name__}: {e})")
         finally:

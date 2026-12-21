@@ -26,6 +26,8 @@ from i18n import tr
 
 class GuardMixin:
     def _on_window_map(self, event):
+        if event.widget is not self.root:
+            return
         if hasattr(self, 'dm'):
             expected = datetime.now().strftime('%Y-%m-%d')
             if expected != self.dm.today_date:
@@ -94,18 +96,68 @@ class GuardMixin:
         if self.shutting_down:
             return
         try:
-            ws = self._aged_windows()
+            if self.dm.resetting or not (getattr(config, "WINDOW_LIMIT_ENABLED", 0) or self.contract.window_watch()[1]):
+                self._win_ages.first = {}
+                self._apply_window_guard(None)
+                return
+            if getattr(self, "_window_probe_pending", False):
+                return
+            self._window_probe_pending = True
+            try:
+                exclude_pids = set(self.prestart.count_pids())
+            except Exception:
+                exclude_pids = set()
+
+            def probe():
+                ws = None
+                err = None
+                try:
+                    ws = window_guard.taskbar_windows(include_own=True, exclude_pids=exclude_pids)
+                except Exception as e:
+                    err = e
+                try:
+                    self.root.after(0, lambda: self._finish_window_guard(ws, err))
+                except Exception:
+                    self._window_probe_pending = False
+
+            threading.Thread(target=probe, name="oit-window-guard", daemon=True).start()
+        except Exception as e:
+            self._window_probe_pending = False
+            self._log_window(f"ERROR    contract windows {type(e).__name__}: {e}")
+        finally:
+            self._rearm_window_guard()
+
+    def _rearm_window_guard(self):
+        if not self.shutting_down:
+            try:
+                self.window_job = self.root.after(self._window_check_ms(), self._schedule_window_guard)
+            except Exception:
+                pass
+
+    def _finish_window_guard(self, ws, err):
+        self._window_probe_pending = False
+        if self.shutting_down:
+            return
+        if err is not None:
+            self._log_window(f"ERROR    {type(err).__name__}: {err}")
+            self._apply_window_guard(None)
+            return
+        if self.dm.resetting or not (getattr(config, "WINDOW_LIMIT_ENABLED", 0) or self.contract.window_watch()[1]):
+            self._win_ages.first = {}
+            self._apply_window_guard(None)
+            return
+        now = time.monotonic()
+        self._win_ages.update(ws, now)
+        aged = self._win_ages.old(ws, now, float(getattr(config, "WINDOW_MIN_AGE", 120)))
+        self._apply_window_guard(aged)
+
+    def _apply_window_guard(self, ws):
+        try:
             # 同一个程序的多个窗口算一个, 浏览器的每个窗口各算一个 (窗口数上限和通道阻塞一样, MECHANICS 12)
             self._check_windows(None if ws is None else window_guard.channel_count(ws, contract_mod.BROWSER_EXES))
             self._check_contract_windows(ws)
         except Exception as e:
             self._log_window(f"ERROR    contract windows {type(e).__name__}: {e}")
-        finally:
-            if not self.shutting_down:
-                try:
-                    self.window_job = self.root.after(self._window_check_ms(), self._schedule_window_guard)
-                except Exception:
-                    pass
 
     def _aged_windows(self):
         """任务栏上开着超过 WINDOW_MIN_AGE 秒的窗口 (MECHANICS 12); 数不出来时 None.

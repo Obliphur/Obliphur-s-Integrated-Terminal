@@ -73,14 +73,14 @@ class Toast(tk.Toplevel):
         inner = tk.Frame(outer, bg=config.COLORS["bg_card"])
         inner.pack(fill="both", expand=True, padx=config.scaled(2), pady=config.scaled(2))
 
-        tk.Label(
+        lbl = tk.Label(
             inner, text=text, bg=config.COLORS["bg_card"], fg=config.COLORS["text"],
             font=font_of("small"), justify="left", anchor="w",
             wraplength=config.scaled(TOAST_W - 2 * PAD)
-        ).pack(fill="x", padx=config.scaled(PAD), pady=config.scaled(12))
+        )
+        lbl.pack(fill="x", padx=config.scaled(PAD), pady=config.scaled(12))
 
-
-        for w in (self, outer, inner):
+        for w in (self, outer, inner, lbl):
             w.bind("<Button-1>", lambda e: self.close())
 
         self._reposition()
@@ -96,10 +96,19 @@ class Toast(tk.Toplevel):
             h = self.winfo_reqheight()
             sw = self.winfo_screenwidth()
             sh = self.winfo_screenheight()
-            index = _RUNTIME["toasts"].index(self) if self in _RUNTIME["toasts"] else 0
+            toasts = _RUNTIME["toasts"]
+            index = toasts.index(self) if self in toasts else 0
+            gap = config.scaled(GAP)
+            below = 0
+            for other in toasts[:index]:
+                try:
+                    oh = other.winfo_reqheight() or h
+                except Exception:
+                    oh = h
+                below += oh + gap
             x = sw - w - config.scaled(PAD)
-            y = sh - config.scaled(PAD) - (index + 1) * (h + config.scaled(GAP))
-            self.geometry(f"{w}x{h}+{max(0, x)}+{max(config.scaled(PAD), y)}")
+            y = sh - config.scaled(PAD) - h - below
+            self.geometry(f"{w}x{h}{max(0, x):+d}{max(config.scaled(PAD), y):+d}")
         except Exception:
             pass
 
@@ -234,7 +243,7 @@ class Confirm(tk.Toplevel):
             y = py + max(0, (ph - h) // 3)
         except Exception:
             x = y = 160
-        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.geometry(f"{w}x{h}{x:+d}{y:+d}")
 
     def _ok(self):
         self.result = True
@@ -256,12 +265,18 @@ def ask(message, title: str = None, ok_text: str = None,
     _record(f"[ask] {title}: {message}", "ask")
     if root is None:
         return False
+    dlg = None
     try:
         if not root.winfo_exists():
             return False
         dlg = Confirm(root, title, message, ok_text, cancel_text, danger)
         return dlg.wait()
     except Exception:
+        if dlg is not None:
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
         return False
 
 

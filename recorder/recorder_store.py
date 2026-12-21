@@ -155,23 +155,27 @@ def encrypt_file(src: str, dst: str):
     """src (mp4) → dst (.oitv): 先写到 dst.tmp, 写完再改名. 不删 src."""
     nonce = secrets.token_bytes(8)
     tmp = dst + ".tmp"
-    with open(src, "rb") as fi, open(tmp, "wb") as fo:
-        fo.write(MAGIC + nonce)
-        off = 0
-        while True:
-            b = fi.read(_CHUNK)
-            if not b:
-                break
-            fo.write(rec_xor(nonce, off, b))
-            off += len(b)
-    os.replace(tmp, dst)
+    try:
+        with open(src, "rb") as fi, open(tmp, "wb") as fo:
+            fo.write(MAGIC + nonce)
+            off = 0
+            while True:
+                b = fi.read(_CHUNK)
+                if not b:
+                    break
+                fo.write(rec_xor(nonce, off, b))
+                off += len(b)
+        os.replace(tmp, dst)
+    except Exception:
+        _remove(tmp)
+        raise
 
 
 def decrypt_file(src: str, dst: str):
     """src (.oitv) → dst (mp4)."""
     with open(src, "rb") as fi:
         head = fi.read(len(MAGIC) + 8)
-        if head[:len(MAGIC)] != MAGIC:
+        if len(head) != len(MAGIC) + 8 or head[:len(MAGIC)] != MAGIC:
             raise ValueError("not an OIT recording")
         nonce = head[len(MAGIC):]
         with open(dst, "wb") as fo:
@@ -392,15 +396,15 @@ def merged_file(data_dir: str, cid: str, kind: str, src: str):
     """别的设备 (合约主人) 发来的已经合并好的最终录像: 直接存进 merged/<kind> (替换这个合约旧的), 不再合并."""
     d = merged_dir(data_dir, kind)
     os.makedirs(d, exist_ok=True)
-    for n in os.listdir(d):                       # 同一个合约的旧结果先删掉 (重合并后会再发来)
-        if cid_of(n) == _safe_cid(cid):
-            _remove(os.path.join(d, n))
     stem = datetime.now().strftime("%Y%m%d-%H%M%S")
     dst = os.path.join(d, f"{stem}__{_safe_cid(cid)}{EXT}")
     try:
         os.replace(src, dst)
     except OSError:
         shutil.move(src, dst)
+    for n in os.listdir(d):                       # 新结果成功落盘后再删掉同一个合约的旧结果
+        if n != os.path.basename(dst) and cid_of(n) == _safe_cid(cid):
+            _remove(os.path.join(d, n))
     return dst
 
 

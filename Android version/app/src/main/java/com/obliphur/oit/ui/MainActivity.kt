@@ -158,7 +158,6 @@ class MainActivity : ComponentActivity() {
     private fun startFirstRun(): Boolean {
         val flag = firstRunFlag
         if (flag.exists()) return false
-        runCatching { flag.parentFile?.mkdirs(); flag.writeText(java.time.LocalDateTime.now().toString()) }
         val pkg = android.net.Uri.parse("package:$packageName")
         fun settings(i: Intent): Boolean = try {
             asking = true
@@ -177,6 +176,14 @@ class MainActivity : ComponentActivity() {
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 true
             } else false
+        }
+        // 全屏通知（闹钟响铃时点亮屏幕，Android 14+ 需手动授权）
+        if (Build.VERSION.SDK_INT >= 34) {
+            firstRun.add {
+                val nm = getSystemService(android.app.NotificationManager::class.java)
+                if (nm.canUseFullScreenIntent()) false
+                else settings(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
+            }
         }
         // VPN (断网)
         firstRun.add {
@@ -231,7 +238,11 @@ class MainActivity : ComponentActivity() {
 
     private fun nextFirstRun() {
         while (!asking) {
-            val step = firstRun.removeFirstOrNull() ?: return
+            val step = firstRun.removeFirstOrNull()
+            if (step == null) {
+                runCatching { firstRunFlag.parentFile?.mkdirs(); firstRunFlag.writeText(java.time.LocalDateTime.now().toString()) }
+                return
+            }
             if (runCatching { step() }.getOrDefault(false)) return
         }
     }
@@ -265,16 +276,19 @@ class MainActivity : ComponentActivity() {
         remotePhotoFile = null
         val cb = pendingRemotePhotoCb
         pendingRemotePhotoCb = null
-        try {
-            if (ok && file != null && file.isFile) {
-                cb?.invoke(file.readBytes(), "")
-            } else {
-                cb?.invoke(null, "已取消拍照")
-            }
-        } catch (e: Exception) {
-            cb?.invoke(null, e.message ?: "读取照片失败")
-        } finally {
+        if (ok && file != null && file.isFile) {
+            Thread {
+                try {
+                    cb?.invoke(file.readBytes(), "")
+                } catch (e: Exception) {
+                    cb?.invoke(null, e.message ?: "读取照片失败")
+                } finally {
+                    file.delete()
+                }
+            }.apply { isDaemon = true; start() }
+        } else {
             file?.delete()
+            cb?.invoke(null, "已取消拍照")
         }
     }
 
@@ -300,6 +314,8 @@ class MainActivity : ComponentActivity() {
         @Volatile var current: MainActivity? = null
         @Volatile private var pendingRemotePhotoCb: ((ByteArray?, String) -> Unit)? = null
 
+        private const val KEY_REMOTE_PHOTO_PATH = "remote_photo_path"
+
         fun requestRemotePhoto(ctx: android.content.Context, who: String, cb: (ByteArray?, String) -> Unit): Boolean {
             pendingRemotePhotoCb?.invoke(null, "被新的远程拍照请求覆盖")
             pendingRemotePhotoCb = cb
@@ -310,6 +326,11 @@ class MainActivity : ComponentActivity() {
                     act.launchRemoteCamera()
                 }
                 return true
+            }
+            // 后台无悬浮窗权限时 Android 10+ 会拦截后台拉起 Activity，提前返回避免卡死等待 110 秒
+            if (Build.VERSION.SDK_INT >= 29 && !com.obliphur.oit.service.AppLock.canOverlay(ctx)) {
+                pendingRemotePhotoCb = null
+                return false
             }
             return try {
                 val i = Intent(ctx, MainActivity::class.java).apply {
@@ -331,8 +352,16 @@ class MainActivity : ComponentActivity() {
         if (flowStarted) ensureVpn()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        remotePhotoFile?.absolutePath?.let { outState.putString(KEY_REMOTE_PHOTO_PATH, it) }
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString(KEY_REMOTE_PHOTO_PATH)?.takeIf { it.isNotEmpty() }?.let {
+            remotePhotoFile = java.io.File(it)
+        }
         current = this
         com.obliphur.oit.service.CoreService.start(this)
         // 每次打开应用时检查更新 (MECHANICS 16)
@@ -623,6 +652,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                                 }
                             }
                         }
+                        androidx.compose.runtime.key(page) {
                         val scroll = rememberScrollState()
                         val scrollable = page != "course" && page != "log" && page != "stats" && page != "contract" && page != "comm"
                         val showDock = shareUi.first && shareUi.second.isNotEmpty()
@@ -655,6 +685,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                         if (shareAi && shareUi.third == "ai") ShareAiScreen(shareUi.second)       // 看 AI 的数据: 盖在原页面上
                         }
                         if (showDock) ShareDock(shareUi.second, shareAi)
+                        }
                     }
                     // "我累了" 固定在 Timer 页的右下角
                     if (page == "timer") BonusCorner(Modifier.align(Alignment.BottomEnd))

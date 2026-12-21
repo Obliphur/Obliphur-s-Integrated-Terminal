@@ -119,6 +119,7 @@ def upstream_proxy():
 
 
 _route = {"via": None}                 # 上一次走通的路线: "proxy" / "direct"
+_route_lock = threading.Lock()
 ACCEPT_JSON = "application/vnd.github+json"
 ACCEPT_FILE = "application/octet-stream"
 
@@ -127,7 +128,10 @@ def _routes(route=None):
     """直连在前 (走 API 附件地址就不用代理), 用户原来的代理在后; 上一次走通的那条排第一."""
     up = upstream_proxy()
     routes = [("direct", None), ("proxy", up)] if up else [("direct", None)]
-    if (_route if route is None else route).get("via") == "proxy":
+    target = _route if route is None else route
+    with _route_lock:
+        via = target.get("via")
+    if via == "proxy":
         routes.sort(key=lambda r: r[0] != "proxy")
     return routes
 
@@ -148,7 +152,8 @@ def _open(url: str, timeout: float, accept: str = ACCEPT_JSON, extra: dict = Non
     routes = _routes(route)
     last = None
     for i, (via, up) in enumerate(routes):
-        route["last"] = via                # 失败时日志里看得出试过哪条路线
+        with _route_lock:
+            route["last"] = via            # 失败时日志里看得出试过哪条路线
         # 永远不走 OIT 自己的过滤代理; 直连不通再经过用户原来的代理
         proxies = {"http": f"http://{up[0]}:{up[1]}", "https": f"http://{up[0]}:{up[1]}"} if up else {}
         opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _CheckedRedirect(hosts))
@@ -157,7 +162,8 @@ def _open(url: str, timeout: float, accept: str = ACCEPT_JSON, extra: dict = Non
             if not _allowed_url(r.geturl(), hosts):
                 r.close()
                 raise ValueError("only approved https addresses are allowed")
-            route["via"], route["proxy"] = via, up
+            with _route_lock:
+                route["via"], route["proxy"] = via, up
             return r
         except urllib.error.HTTPError as e:
             # 502 / 503 这类是一个路线上的网关出错 (GitHub 或中间的透明代理), 换另一条路线再试;
@@ -313,15 +319,25 @@ def _download_parallel(src: dict, tmp: str, size: int) -> bool:
     if size > src.get("_max_download", MAX_DOWNLOAD):
         raise ValueError("download too large")
     # 先要第 0 个字节: 顺便走完 api.github.com 的跳转, 拿到下载服务器上带签名的地址, 并确认支持 Range 和总大小对得上
-    with _open_source(src, {"Range": "bytes=0-0"}) as r:
+    base_route = src.get("_route", _route)
+    with _route_lock:
+        local_route = dict(base_route)
+    call_src = {**src, "_route": local_route}
+    with _open_source(call_src, {"Range": "bytes=0-0"}) as r:
         final = r.geturl()
         if r.status != 206 or _range_total(r.headers.get("Content-Range")) != size:
             return False
+    with _route_lock:
+        base_route["via"] = local_route.get("via")
+        base_route["proxy"] = local_route.get("proxy")
+        base_route["last"] = local_route.get("last")
+    if src.get("_on_total") and size > 0:
+        src["_on_total"](size)
     u = urllib.parse.urlsplit(final)
     host = (u.hostname or "").lower()
     if not _allowed_url(final, src.get("_allowed_hosts", ALLOWED_HOSTS)):
         raise ValueError("only approved https addresses are allowed")
-    up = src.get("_route", _route).get("proxy")        # 和刚才走通的是同一条路线
+    up = local_route.get("proxy")                      # 和刚才走通的是同一条路线
     target = u.path + ("?" + u.query if u.query else "")
     _fetch_ranges(lambda: _tunnel_conn(host, up), target,
                   size, tmp, {"User-Agent": f"OIT/{config.APP_VERSION}", "Accept": src.get("accept") or ACCEPT_JSON,
@@ -333,7 +349,15 @@ def _download_parallel(src: dict, tmp: str, size: int) -> bool:
 def _download_stream(src: dict, tmp: str):
     """一条连接下完整文件到 tmp."""
     total = 0
+    on_total = src.get("_on_total")
     with _open_source(src) as r, open(tmp, "wb") as f:
+        if on_total:
+            try:
+                cl = int(r.headers.get("Content-Length") or 0)
+                if cl > 0:
+                    on_total(cl)
+            except (TypeError, ValueError):
+                pass
         while True:
             chunk = r.read(65536)
             if not chunk:
@@ -384,14 +408,15 @@ def download(src, dest: str, *, progress=None, max_download=MAX_DOWNLOAD):
 
 
 def download_file(src, dest: str, *, allowed_hosts, max_download, progress=None, route=None,
-                  workers=PARALLEL_CONNS, segment=SEGMENT):
+                  workers=PARALLEL_CONNS, segment=SEGMENT, on_total=None):
     """共用下载实现；其他官方来源须显式给出主机白名单与大小上限。
-    progress 接收已下载字节数；分段回退单连接时先归零，校验成功才替换目标文件。
+    progress 接收已下载字节数；on_total 可选接收已知的总字节数 (Content-Length / size)。
+    分段回退单连接时先归零，校验成功才替换目标文件。
     有请求频率限制的来源可减少 workers、增大 segment，避免短时间内发出过多请求。"""
     if isinstance(src, str):
         src = {"url": src, "accept": ACCEPT_JSON, "size": None, "sha256": None}
     src = {**src, "_allowed_hosts": frozenset(allowed_hosts), "_max_download": max_download,
-           "_progress": progress, "_route": {} if route is None else route,
+           "_progress": progress, "_on_total": on_total, "_route": {} if route is None else route,
            "_workers": workers, "_segment": segment}
     tmp = dest + ".part"
     try:
@@ -531,8 +556,16 @@ class Updater:
                     os.remove(p)
                 except OSError:
                     pass
-        if not (os.path.isfile(dest) and os.path.getsize(dest) > 0):
-            download(src, dest)
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            try:
+                _verify(dest, src)
+                return dest
+            except (ValueError, OSError):
+                try:
+                    os.remove(dest)
+                except OSError:
+                    pass
+        download(src, dest)
         return dest
 
     def install_file(self, zip_path: str, done=None):

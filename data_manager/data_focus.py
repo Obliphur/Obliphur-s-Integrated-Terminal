@@ -50,8 +50,9 @@ def compute_focus_days(snapshot, live_day=None):
         rest = [0.0] * 24
         bounds = [day0 + timedelta(hours=h) for h in range(25)]
         cut = []
-        # 日历沿用原口径：未结算段只绘入今天；统计图则可跨天。
-        live = [active] if active and (live_day is None or day0 == live_day) else []
+        # 未结算段计入不晚于 live_day 且与当天相交的日期 (跨午夜也计入昨天).
+        live = ([active] if active and active[1] < bounds[-1] and active[2] > day0
+                and (live_day is None or day0 <= live_day) else [])
         for kind, st, en in (*segs, *live, *extra):
             if en <= day0 or st >= bounds[-1]:
                 continue
@@ -287,7 +288,7 @@ class FocusMixin:
             span = max(0.0, (limit - day0).total_seconds())
             study = sum(s for s, _ in hours)
             rest = sum(r for _, r in hours)
-            intervals = live_spans if day0 == live_day else sleep_spans
+            intervals = live_spans if day0 <= live_day and day0 < now else sleep_spans
             sleep = sum(max(0.0, (min(b, limit) - max(a, day0)).total_seconds()) for a, b in intervals)
             result[day0] = {"study": study, "break": rest, "sleep": sleep,
                             "idle": max(0.0, span - study - rest - sleep)}

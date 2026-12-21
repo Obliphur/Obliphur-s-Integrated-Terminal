@@ -98,11 +98,14 @@ def input_devices():
     global BLUETOOTH_MIDI_STATUS
     api = _winmm()
     devices = []
+    seen_names = set()
     for device_id in range(api.midiInGetNumDevs()):
         caps = _InputCaps()
         if api.midiInGetDevCapsW(device_id, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
             name = caps.name.strip()
             devices.append(MidiDevice("winmm", device_id, name))
+            if name:
+                seen_names.add(" ".join(name.casefold().split()))
     BLUETOOTH_MIDI_STATUS = ""
     try:
         DeviceInformation, MidiInPort, _ = _winrt_modules()
@@ -113,6 +116,10 @@ def input_devices():
         for info in _winrt_query(query()):
             name = info.name.strip()
             if name:
+                norm = " ".join(name.casefold().split())
+                if norm in seen_names:
+                    continue
+                seen_names.add(norm)
                 devices.append(MidiDevice("winrt", info.id, name))
     except ImportError:
         BLUETOOTH_MIDI_STATUS = tr("蓝牙 MIDI 支持未安装，请通过 OIT 安装程序启用.")
@@ -293,6 +300,7 @@ class _BluetoothMidiInput:
         self._port = None
         self._token = None
         self._loop = None
+        self._loop_stoppable = False
         self._startup_error = None
         self._thread = Thread(target=self._run, name="OIT Bluetooth MIDI", daemon=True)
         self._thread.start()
@@ -309,20 +317,32 @@ class _BluetoothMidiInput:
         self._port = await MidiInPort.from_id_async(self.device_id)
         if self._port is None:
             raise MidiInputError(tr("Windows 无法打开此 MIDI 输入设备."))
+        if self._close_requested.is_set():
+            return
         self._token = self._port.add_message_received(self._receive)
 
     def _run(self):
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        with self._lock:
+            self._loop = loop
         try:
-            self._loop.run_until_complete(self._open())
+            loop.run_until_complete(self._open())
             self._ready.set()
-            if not self._close_requested.is_set():
-                self._loop.run_forever()
+            with self._lock:
+                should_run = not self._close_requested.is_set()
+                if should_run:
+                    self._loop_stoppable = True
+            if should_run:
+                loop.run_forever()
         except Exception as error:
-            self._startup_error = error
+            if not self._close_requested.is_set():
+                self._startup_error = error
             self._ready.set()
         finally:
+            with self._lock:
+                self._loop_stoppable = False
+                self._loop = None
             if self._port is not None:
                 try:
                     if self._token is not None:
@@ -330,7 +350,7 @@ class _BluetoothMidiInput:
                     self._port.close()
                 except Exception:
                     pass
-            self._loop.close()
+            loop.close()
 
     def _receive(self, _sender, args):
         reader = None
@@ -371,12 +391,16 @@ class _BluetoothMidiInput:
             return self._take.origin is not None, self._take.error
 
     def close(self):
-        self._close_requested.set()
-        loop = self._loop
-        if self._thread.is_alive() and loop is not None and loop.is_running():
-            with self._lock:
-                self._receiving = False
-            loop.call_soon_threadsafe(loop.stop)
+        with self._lock:
+            self._receiving = False
+            self._close_requested.set()
+            loop = self._loop if self._loop_stoppable else None
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except RuntimeError:
+                pass
+        if self._thread.is_alive():
             self._thread.join(timeout=5)
         return 0 if not self._thread.is_alive() else 1
 

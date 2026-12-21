@@ -30,7 +30,9 @@ check_focus_rules() 每秒看一次前台窗口: 它的程序在黑名单里 (�
 """
 
 import os
+import queue
 import sys
+import threading
 
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
@@ -104,38 +106,82 @@ def _load_api():
 
 
 _vdm = None
+_vdm_lock = threading.Lock()
+_vdm_queue = queue.Queue()
+_vdm_thread = None
+
+
+def _vdm_worker(req_q):
+    """在单一专用 STA 线程上初始化并调用 IVirtualDesktopManager, 避免跨线程调用 COM 指针."""
+    global _vdm
+    import ctypes
+    from ctypes import wintypes
+    vdm = None
+    fn = None
+    try:
+        ole32 = ctypes.windll.ole32
+        ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+        ole32.CoInitialize.restype = ctypes.c_long
+        ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+        ole32.CLSIDFromString.restype = ctypes.c_long
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_long
+        ole32.CoInitialize(None)
+        clsid, iid = (ctypes.c_byte * 16)(), (ctypes.c_byte * 16)()
+        if (ole32.CLSIDFromString("{AA509086-5CA9-4C25-8F95-589D3C07B48A}", ctypes.byref(clsid)) == 0
+                and ole32.CLSIDFromString("{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}", ctypes.byref(iid)) == 0):
+            ptr = ctypes.c_void_p()
+            if (ole32.CoCreateInstance(ctypes.byref(clsid), None, 0x17, ctypes.byref(iid), ctypes.byref(ptr)) == 0
+                    and ptr.value):
+                vdm = ptr
+                vtbl = ctypes.cast(vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+                fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND,
+                                        ctypes.POINTER(wintypes.BOOL))(vtbl[3])
+                _vdm = True
+            else:
+                _vdm = False
+        else:
+            _vdm = False
+    except Exception:
+        vdm = None
+        fn = None
+        _vdm = False
+    while True:
+        hwnd, ev, box = req_q.get()
+        try:
+            if not vdm or fn is None:
+                box[0] = None
+            else:
+                res = wintypes.BOOL(1)
+                if fn(vdm, hwnd, ctypes.byref(res)) == 0:
+                    box[0] = bool(res.value)
+                else:
+                    box[0] = None     # 例如窗口藏起来了 / 还没显示: 当作查不出来
+        except Exception:
+            box[0] = None
+        finally:
+            ev.set()
 
 
 def on_current_desktop(hwnd):
     """这个窗口在不在当前的虚拟桌面上 (Windows 的 IVirtualDesktopManager); 查不出来 (不是 Windows, 接口不可用) 时 None.
-    只在界面线程里调用 (COM 按线程初始化)."""
-    global _vdm
-    if sys.platform != "win32" or not hwnd:
+    COM 对象与调用固定在同一个专用的 STA 后台线程上执行."""
+    global _vdm_thread
+    if sys.platform != "win32" or not hwnd or _vdm is False:
         return None
-    import ctypes
-    from ctypes import wintypes
-    try:
-        ole32 = ctypes.windll.ole32
-        if _vdm is None:
-            ole32.CoInitialize(None)
-            clsid, iid = (ctypes.c_byte * 16)(), (ctypes.c_byte * 16)()
-            ole32.CLSIDFromString("{AA509086-5CA9-4C25-8F95-589D3C07B48A}", ctypes.byref(clsid))
-            ole32.CLSIDFromString("{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}", ctypes.byref(iid))
-            ptr = ctypes.c_void_p()
-            if ole32.CoCreateInstance(ctypes.byref(clsid), None, 0x17, ctypes.byref(iid), ctypes.byref(ptr)) != 0                     or not ptr.value:
-                _vdm = False
-                return None
-            _vdm = ptr
-        if not _vdm:
-            return None
-        vtbl = ctypes.cast(_vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-        fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(wintypes.BOOL))(vtbl[3])
-        res = wintypes.BOOL(1)
-        if fn(_vdm, hwnd, ctypes.byref(res)) != 0:
-            return None                     # 例如窗口藏起来了 / 还没显示: 当作查不出来
-        return bool(res.value)
-    except Exception:
+    with _vdm_lock:
+        if _vdm_thread is None or not _vdm_thread.is_alive():
+            _vdm_thread = threading.Thread(target=_vdm_worker, args=(_vdm_queue,), name="oit-vdm-sta", daemon=True)
+            _vdm_thread.start()
+    ev = threading.Event()
+    box = [None]
+    _vdm_queue.put((hwnd, ev, box))
+    if not ev.wait(timeout=2.0):
         return None
+    return box[0]
 
 
 def _describe(hwnd) -> dict:
@@ -418,10 +464,13 @@ def list_processes() -> list:
     return [(pid, exe) for pid, _ppid, exe in list_processes_full()]
 
 
-def list_processes_full() -> list:
-    """[(pid, 父进程 pid, exe 小写)]; 非 Windows 返回空表 (提前启动要顺着父子进程找)."""
-    if sys.platform != "win32":
-        return []
+_k32 = None
+
+
+def _load_k32():
+    global _k32
+    if _k32 is not None:
+        return _k32
     import ctypes
     from ctypes import wintypes
 
@@ -432,9 +481,23 @@ def list_processes_full() -> list:
                     ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
                     ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PE)]
+    k32.Process32FirstW.restype = wintypes.BOOL
     k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PE)]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    _k32 = (ctypes, wintypes, k32, PE)
+    return _k32
+
+
+def list_processes_full() -> list:
+    """[(pid, 父进程 pid, exe 小写)]; 非 Windows 返回空表 (提前启动要顺着父子进程找)."""
+    if sys.platform != "win32":
+        return []
+    ctypes, wintypes, k32, PE = _load_k32()
     snap = k32.CreateToolhelp32Snapshot(0x2, 0)          # TH32CS_SNAPPROCESS
     if not snap or snap == wintypes.HANDLE(-1).value:
         return []

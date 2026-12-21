@@ -7,6 +7,7 @@ AI 建议的每一步都由用户确认:
 黑名单模式下不展示任何"理由"(解析器已丢弃,见 ai_assist.py).
 """
 
+import queue
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -313,6 +314,7 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         cid = state["cid"]
         prof = cfg.profile(cid)
         btn_fetch.config(state="disabled")
+        res_q = queue.Queue()
 
         def work():
             try:
@@ -321,21 +323,37 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
                 res = ("err", e.message)
             except Exception as e:      # noqa: BLE001
                 res = ("err", type(e).__name__)
+            res_q.put(res)
+
+        def poll():
+            if not dlg.winfo_exists():
+                return
             try:
-                dlg.after(0, lambda: done(res))
-            except Exception:
-                pass
+                res = res_q.get_nowait()
+            except queue.Empty:
+                try:
+                    dlg.after(80, poll)
+                except (tk.TclError, RuntimeError):
+                    pass
+                return
+            done(res)
 
         def done(res):
             if not dlg.winfo_exists():
                 return
-            btn_fetch.config(state="normal")
+            if btn_fetch.winfo_exists():
+                btn_fetch.config(state="normal")
             if res[0] == "ok":
-                cb_model.config(values=res[1])
+                if cb_model.winfo_exists():
+                    cb_model.config(values=res[1])
                 toast.success(tr("取到 {n} 个模型.").format(n=len(res[1])))
             else:
                 toast.warn(tr(res[1]))
         threading.Thread(target=work, daemon=True).start()
+        try:
+            dlg.after(80, poll)
+        except (tk.TclError, RuntimeError):
+            pass
 
     def add():
         store()
@@ -412,7 +430,6 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
     if not getattr(cfg, "model_help_seen", False):
         cfg.model_help_seen = True
         cfg.save()
-        from .voice_dialogs import open_help
         open_help(dlg)
 
     # 内容放得下就别留一大截空白: 按实际高度收一下窗口 (仍然不超过屏幕)
@@ -471,16 +488,18 @@ def open_task_model_settings(parent, cfg: "ai_assist.AIConfig", role: str, title
 def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=None):
     """mode: ai_assist.MODE_BLACKLIST / MODE_WHITELIST."""
     black = mode != ai_assist.MODE_WHITELIST
-    prof = cfg.profile()
+    prof = dict(cfg.profile())
     try:
         ai_assist.check_profile(prof)
     except ai_assist.AIError as e:
         toast.warn(tr(e.message) + " —— " + tr("请先配置聊天主模型."))
         return
     provider = cfg.config_name(cfg.provider)
+    chosen_model = {"value": prof["model"]}
     target = f"{provider} · {prof['model']} · {_host(prof['base_url'])}"
     title = tr("AI 建议 · 黑名单") if black else tr("AI 建议 · 白名单")
     dlg = Modal(parent, title, width=640, height=600)
+    target_var = tk.StringVar(value=tr("发送给: {t}").format(t=target))
     body = dlg.body
     ctx = {"apps": [], "domains": [], "text": "", "items": [], "edited": False}
     box = {"frame": None}
@@ -529,36 +548,58 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
     var_model = tk.StringVar()
 
     def pick_model():
-        """选了另一个模型: 记进模型设置 (聊天也用同一份), 这次请求就用它."""
+        """先暂存本次要用的模型并实时刷新目标显示；真正确认后才写入配置."""
         m = var_model.get().strip()
-        if not m or m == prof["model"]:
+        if not m or m == chosen_model["value"]:
             return
-        prof["model"] = m
-        cfg.set_profile(cfg.provider, model=m)
-        cfg.save()
+        chosen_model["value"] = m
+        cur_target = f"{provider} · {m} · {_host(prof['base_url'])}"
+        target_var.set(tr("发送给: {t}").format(t=cur_target))
 
-    def fetch_models(cb):
+    def fetch_models(cb, btn_fetch=None):
+        if btn_fetch is not None and btn_fetch.winfo_exists():
+            btn_fetch.config(state="disabled", text=tr("获取中…"))
+        req_prof = dict(prof, model=chosen_model["value"])
+        res_q = queue.Queue()
+
         def work():
             try:
-                res = ("ok", ai_assist.list_models(prof))
+                res = ("ok", ai_assist.list_models(req_prof))
             except ai_assist.AIError as e:
                 res = ("err", e.message)
             except Exception as e:      # noqa: BLE001
                 res = ("err", type(e).__name__)
+            res_q.put(res)
+
+        def poll():
+            if not dlg.winfo_exists():
+                return
             try:
-                dlg.after(0, lambda: finish(res))
-            except Exception:
-                pass
+                res = res_q.get_nowait()
+            except queue.Empty:
+                try:
+                    dlg.after(80, poll)
+                except (tk.TclError, RuntimeError):
+                    pass
+                return
+            finish(res)
 
         def finish(res):
             if not dlg.winfo_exists():
                 return
+            if btn_fetch is not None and btn_fetch.winfo_exists():
+                btn_fetch.config(state="normal", text=tr("获取"))
             if res[0] == "ok":
-                cb.config(values=res[1])
+                if cb.winfo_exists():
+                    cb.config(values=res[1])
                 toast.success(tr("取到 {n} 个模型.").format(n=len(res[1])))
             else:
                 toast.warn(tr(res[1]))
         threading.Thread(target=work, daemon=True).start()
+        try:
+            dlg.after(80, poll)
+        except (tk.TclError, RuntimeError):
+            pass
 
     def step_consent(fr):
         _label(fr, tr("先说清楚会发生什么"), ).pack(fill="x")
@@ -573,17 +614,19 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
             dim=True, small=True)
         info.pack(fill="x", pady=(4, 10))
         wrap_label(info, 20)
-        _label(fr, tr("发送给: {t}").format(t=target)).pack(fill="x", pady=(0, 4))
+        _label(fr, "", textvariable=target_var).pack(fill="x", pady=(0, 4))
         mr = tk.Frame(fr, bg=COLORS["bg"])
         mr.pack(fill="x", pady=(0, 10))
         _label(mr, tr("模型")).pack(side="left", padx=(0, 6))
-        var_model.set(prof["model"])
+        var_model.set(chosen_model["value"])
         cbm = ttk.Combobox(mr, textvariable=var_model, values=ai_assist.models_for(prof), width=34)
         cbm.pack(side="left")
         cbm.bind("<<ComboboxSelected>>", lambda _e: pick_model())
         cbm.bind("<Return>", lambda _e: pick_model())
         cbm.bind("<FocusOut>", lambda _e: pick_model())
-        ttk.Button(mr, text=tr("获取"), width=6, command=lambda: fetch_models(cbm)).pack(side="left", padx=(6, 0))
+        btn_fetch = ttk.Button(mr, text=tr("获取"), width=8)
+        btn_fetch.config(command=lambda: fetch_models(cbm, btn_fetch))
+        btn_fetch.pack(side="left", padx=(6, 0))
         ttk.Checkbutton(fr, text=tr("已安装的应用(名称 + exe 名)"), variable=var_apps).pack(
             anchor="w")
         hr = tk.Frame(fr, bg=COLORS["bg"])
@@ -643,7 +686,7 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
             ctx["edited"] = True
         txt.insert("1.0", ctx["text"])
         box["txt"] = txt
-        _label(fr, tr("发送给: {t}").format(t=target), dim=True, small=True).pack(fill="x")
+        _label(fr, "", textvariable=target_var, dim=True, small=True).pack(fill="x")
         btn(tr("发送"), start_send, accent=True)
         btn(tr("返回"), back_to_consent)
         btn(tr("取消"), dlg.cancel)
@@ -670,9 +713,15 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
         def waiting(fr):
             _label(fr, tr("正在请求 {p}…").format(p=provider)).pack(pady=40)
         show(waiting)
+        selected_model = chosen_model["value"]
+        send_prof = dict(prof, model=selected_model)
+        if selected_model and selected_model != prof["model"]:
+            prof["model"] = selected_model
+            cfg.set_profile(cfg.provider, model=selected_model)
+            cfg.save()
         # 清单以「最终要发送的文本」为准(用户可能删改过),而不是采集时的原始结果
         known_d, known_a = ai_assist.extract_known(text)
-        run_in_thread(lambda: ai_assist.suggest(prof, mode, text, known_d, known_a),
+        run_in_thread(lambda: ai_assist.suggest(send_prof, mode, text, known_d, known_a),
                       received)
 
     def received(job):

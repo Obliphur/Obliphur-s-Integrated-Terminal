@@ -285,7 +285,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             # 上次关程序时还没收到回复: 1 分钟后让 (最后操作的) 设备再试一次
             gap = UPSTREAM_RETRY_GAP if rt.get("upstream") else RETRY_GAP
             self.cfg["retry"] = {"at": self._ms() - gap * 1000 + 60000, "n": int(rt.get("n") or 0),
-                                 **({"upstream": True} if rt.get("upstream") else {})}
+                                 **({"upstream": True, **({"kind": rt["kind"]} if rt.get("kind") else {})} if rt.get("upstream") else {})}
         self.reload_schedule("启动")
         self._room_map_changed(self.room_store.map_description())
 
@@ -1909,9 +1909,11 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             self._changed()
             return
         coread_wait = kind in ("user", "retry") and epoch == self._epoch and self._coread_asking()
-        upstream_retry = kind in ("user", "retry") and bool((self.cfg.get("retry") or {}).get("upstream"))
+        prev_rt = self.cfg.get("retry") or {}
+        upstream_retry = kind in ("user", "retry") and bool(prev_rt.get("upstream"))
         upstream_error = kind in ("user", "retry") and err_kind in ("upstream", "network")
         keep_upstream_retry = upstream_retry or upstream_error
+        upstream_kind = err_kind if err_kind in ("upstream", "network") else str(prev_rt.get("kind") or "upstream")
         if self.hard_block():                           # 等回复的时候"无言为真"生效了: 这条回复不要了
             if coread_wait:
                 self._coread_ask_end("{name} 没有回复, 共读室没有打开")
@@ -2073,7 +2075,12 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             elif not keep_upstream_retry:
                 self.error = ""
             if keep_upstream_retry:
-                self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
+                n = int(prev_rt.get("n") or 0) + 1
+                if n <= RETRY_MAX:
+                    self.cfg["retry"] = {"at": self._ms(), "n": n, "upstream": True, "kind": upstream_kind}
+                else:
+                    self.cfg["retry"] = {}
+                    self.log(f"RETRY {upstream_kind} stopped after {RETRY_MAX} attempts")
                 self.save_cfg()
             if kind == "share_ask":                     # 出错 / 对方不方便 / 没回: 这次请求作废 (不重试)
                 self._share_ask_end("{name} 现在不方便, share data 没有打开" if refused else "{name} 没有回复, share data 没有打开")
@@ -2126,7 +2133,11 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             self._active_reply_after = 0
             if m is None:
                 if keep_upstream_retry:
-                    self.cfg["retry"] = {"at": self._ms(), "n": int((self.cfg.get("retry") or {}).get("n") or 0), "upstream": True}
+                    n = int(prev_rt.get("n") or 0) + 1
+                    if n <= RETRY_MAX:
+                        self.cfg["retry"] = {"at": self._ms(), "n": n, "upstream": True, "kind": upstream_kind}
+                    else:
+                        self.cfg["retry"] = {}
                     self.save_cfg()
                 self.save_chat()
                 self._changed()
@@ -2512,8 +2523,9 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
 
     # ---- 每秒一次 ----
     def tick(self):
-        if (self.cfg.get("retry") or {}).get("upstream") and not self.error:
-            self.error = tr("服务商在流式响应中返回错误")
+        rt0 = self.cfg.get("retry") or {}
+        if rt0.get("upstream") and not self.error:
+            self.error = tr("网络连接失败，稍后自动重试") if rt0.get("kind") == "network" else tr("服务商在流式响应中返回错误")
             self._changed()
         if self.persona_name():
             self._interaction_prepare()
@@ -2574,14 +2586,25 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         rt = self.cfg.get("retry") or {}
         if rt.get("hold"):                                          # 用户在对方专注 / 睡眠时发的消息存着: 对方第一次空闲 / 休息了, 一次性发给它
             if not self._away_kind():
-                self.cfg["retry"] = {"at": 0, "n": int(rt.get("n") or 0), "upstream": True} if rt.get("upstream") else {}
+                self.cfg["retry"] = (
+                    {"at": 0, "n": int(rt.get("n") or 0), "upstream": True,
+                     **({"kind": rt["kind"]} if rt.get("kind") else {})}
+                    if rt.get("upstream") else {}
+                )
                 self.save_cfg()
                 if any(m["role"] == "me" and int(m["ts"]) >= int(rt.get("since") or 0) for m in self.messages):
                     self.log("HOLD 对方空闲 / 休息了: 把存着的消息一次性发给它")
                     self._trigger("retry", f"现在是 {stamp(now)}. 你刚从专注 / 睡眠里出来. 用户在你忙的时候发来了上面的消息 (每条前面写着发送时间), "
                                            f"请现在一次性处理并回复; 如果仍然不方便, 返回{REFUSE}.")
                     return
-        elif rt.get("at") and self._ms() >= int(rt["at"]) + (UPSTREAM_RETRY_GAP if rt.get("upstream") else RETRY_GAP) * 1000:
+        elif rt.get("at") and rt.get("upstream") and int(rt.get("n") or 0) > RETRY_MAX:
+            self.cfg["retry"] = {}
+            self.save_cfg()
+            self.save_chat()
+        elif rt.get("at") and self._ms() >= int(rt["at"]) + (
+            UPSTREAM_RETRY_GAP * (1 if int(rt.get("n") or 0) <= 2 else min(10, int(rt.get("n") or 0) - 1))
+            if rt.get("upstream") else RETRY_GAP
+        ) * 1000:
             self.cfg["retry"] = dict(rt, at=self._ms() if rt.get("upstream") else 0,
                                      n=int(rt.get("n") or 0))
             self.save_cfg()

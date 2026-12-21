@@ -241,7 +241,7 @@ def _contract_uncut(f) -> bool:
     for h in _completed(f):
         lv = int(h.get("level") or 0)
         orig = int(h.get("orig_level") if h.get("orig_level") is not None else lv)
-        if lv >= 10 and orig >= 10 and not h.get("cut"):
+        if lv >= 10 and orig >= 10 and lv >= orig and not h.get("cut"):
             return True
     return False
 

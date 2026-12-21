@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import tkinter as tk
-from typing import Callable
+from typing import Any, Callable
 
 import config
 from config import COLORS
@@ -117,7 +117,7 @@ class WebPageAdapter(tk.Frame):
         self._web_server = LocalWebServer(
             html_provider=lambda tok: html.replace("__TOKEN__", json.dumps(tok)),
             get_state=lambda: self._call_on_ui(self._build_state),
-            handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body)),
+            handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body), on_late_done=self._notify),
             thread_name="oit-page-web",
         )
         self._wv_host = WebView2Host(self, bg=COLORS["bg"], on_ready=self._on_webview_ready,
@@ -248,8 +248,8 @@ class WebPageAdapter(tk.Frame):
         if self._visible and self._web_server is not None and not self._destroyed:
             self._web_server.notify("update")
 
-    def _call_on_ui(self, fn):
-        return call_on_ui(self, self, fn)
+    def _call_on_ui(self, fn, on_late_done=None):
+        return call_on_ui(self, self, fn, on_late_done=on_late_done)
 
     def _build_state(self):
         with measure(f"web.model.{type(self._delegate).__name__}"):
@@ -293,7 +293,7 @@ class ContractWebPageAdapter(WebPageAdapter):
         self._web_server = LocalWebServer(
             html_provider=lambda tok: _CONTRACT_HTML.replace("__TOKEN__", json.dumps(tok)),
             get_state=lambda: self._call_on_ui(self._build_state),
-            handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body)),
+            handle_action=lambda body: self._call_on_ui(lambda: self._handle_action(body), on_late_done=self._notify),
             thread_name="oit-contract-web",
         )
         self._wv_host = WebView2Host(self, bg=COLORS["bg"], on_ready=self._on_webview_ready,

@@ -148,18 +148,23 @@ class LinkMixin:
 
     def _reset_refused(self, pid: str = None):
         with self.lock:
+            probes = self.__dict__.get("_gone_probe")
             for k, q in self.state["peers"].items():
                 if pid is None or k == pid:
                     q.pop("refused_since", None)
                     q.pop("refused_last", None)
+                    if probes is not None:
+                        probes.pop(k, None)
 
 
-    def check_gone(self, link_state=None, hold: bool = False) -> list:
+    def check_gone(self, link_state=None, hold: bool = False, async_probe: bool = None) -> list:
         """每 5 秒: 绑定的设备连续 GONE_REFUSED_MS 都\"拒绝连接\" (同步端口和联动程序的端口都是), 就当它被卸载了:
         解除和它的绑定 (unpair 同时删掉本机保留的它的账和状态), 返回它们的名字. 本机自己的数据不动 (调用方只提示, 不重置本机).
         联动程序的端口有人听 = 对方的联动程序还在, 不算; 探测不了 (超时) 的这一轮不算也不重置.
+        async_probe 为 True (默认: 未传自定义 link_state 时) 时, TCP 探测放到后台线程并按设备节流缓存, 不阻塞主线程.
         外出 (hold: 本机看到的外出, 外出期间可以关掉 OIT, 联动程序也不启动它, 8.4 / 21) / 本机在别的虚拟桌面或 Adapter 断网 (连不上是本机的原因) /
         对方关机 (off: 收到关机指令 / 没电) 或断网 (net_off: 换成了 Adapter, 15.5) 的时候不算, 并且把\"拒绝连接\"的记录清掉, 回来之后重新算 24 小时."""
+        use_async = (link_state is None) if async_probe is None else bool(async_probe)
         link_state = link_state or self._link_port_state
         if hold or _call(self, "away", False) or self.adapter_since():
             self._reset_refused()
@@ -174,11 +179,41 @@ class LinkMixin:
                 continue
             since, last = int(p.get("refused_since") or 0), int(p.get("refused_last") or 0)
             if not since or now - last > GONE_GAP_MS or last - since < GONE_REFUSED_MS:
+                with self.lock:
+                    probes = self.__dict__.get("_gone_probe")
+                    if probes is not None:
+                        probes.pop(pid, None)
                 continue
-            if time.time() - self.__dict__.setdefault("_gone_try", {}).get(pid, 0) < 60:
-                continue
-            self._gone_try[pid] = time.time()
-            st = link_state(p.get("addr"))
+            if use_async:
+                with self.lock:
+                    probes = self.__dict__.setdefault("_gone_probe", {})
+                    cached = probes.pop(pid, None)
+                    probing = self.__dict__.setdefault("_gone_probing", set())
+                    tries = self.__dict__.setdefault("_gone_try", {})
+                    if cached is not None and time.time() - cached[0] <= 120:
+                        st = cached[1]
+                    elif pid in probing or time.time() - tries.get(pid, 0) < 60:
+                        continue
+                    else:
+                        tries[pid] = time.time()
+                        probing.add(pid)
+                        addr = p.get("addr")
+                        def _probe(peer_id=pid, peer_addr=addr, probe_fn=link_state):
+                            try:
+                                res = probe_fn(peer_addr)
+                            except Exception:
+                                res = "unknown"
+                            with self.lock:
+                                self.__dict__.setdefault("_gone_probing", set()).discard(peer_id)
+                                if peer_id in self.state["peers"]:
+                                    self.__dict__.setdefault("_gone_probe", {})[peer_id] = (time.time(), res)
+                        threading.Thread(target=_probe, daemon=True, name="oit-gone-probe").start()
+                        continue
+            else:
+                if time.time() - self.__dict__.setdefault("_gone_try", {}).get(pid, 0) < 60:
+                    continue
+                self._gone_try[pid] = time.time()
+                st = link_state(p.get("addr"))
             if st == "open":
                 with self.lock:
                     q = self.state["peers"].get(pid)

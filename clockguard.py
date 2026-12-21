@@ -31,16 +31,22 @@ REPEAT = 24 * 3600.0      # 秒: 警告之后这么久之内再被改 = 直接�
 SAVE_EVERY = 30.0
 
 
+_kernelbase = None
+if sys.platform == "win32":
+    try:
+        _kernelbase = ctypes.WinDLL("kernelbase")
+        _kernelbase.QueryInterruptTime.argtypes = [ctypes.POINTER(ctypes.c_ulonglong)]
+    except Exception:
+        _kernelbase = None
+
+
 def uptime():
     """开机以来的秒数 (睡眠 / 休眠也算, 不受系统时间影响). 取不到返回 None (这时不检测)."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or _kernelbase is None:
         return None
     try:
-        k = ctypes.WinDLL("kernelbase")
         v = ctypes.c_ulonglong()
-        f = k.QueryInterruptTime
-        f.argtypes = [ctypes.POINTER(ctypes.c_ulonglong)]
-        f(ctypes.byref(v))
+        _kernelbase.QueryInterruptTime(ctypes.byref(v))
         return v.value / 1e7
     except Exception:
         return None
@@ -123,6 +129,10 @@ class ClockGuard:
             return
         if same_boot and abs(est - ref0) <= TOL:
             self.ref = ref0 if abs(est - ref0) >= FOLLOW else est
+        elif same_boot and est - ref0 > TOL:
+            # 同一次开机里, 程序没开着时系统时间被往前改了: 按运行期向前跳变处理 (保留原基准)
+            self.ref = ref0
+            self._event = self._detect("jump", est - ref0, ref0 + u, u, est)
         elif w < wall0 - TOL:
             # 程序没开着的时候 (或者重新开机时) 系统时间比上次记着的还早: 往回改了
             self._event = self._detect("back", w - wall0, wall0, u, est)

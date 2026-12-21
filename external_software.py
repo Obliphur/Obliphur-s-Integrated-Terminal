@@ -158,9 +158,16 @@ def installer_url():
 def download_installer(dest, progress=lambda n: None):
     """通过统一下载器下载官方安装程序，再由调用方验 Authenticode。"""
     import updater
+    expected = [0]
+
+    def _on_progress(done):
+        total = expected[0] or config.EXTERNAL_DOWNLOAD_MAX
+        progress(min(99, done * 100 // max(1, total)))
+
     updater.download_file({"url": installer_url(), "accept": "application/octet-stream"}, dest,
                           allowed_hosts=HOSTS, max_download=config.EXTERNAL_DOWNLOAD_MAX,
-                          progress=lambda done: progress(min(99, done * 100 // config.EXTERNAL_DOWNLOAD_MAX)))
+                          progress=_on_progress,
+                          on_total=lambda n: expected.__setitem__(0, n))
     with open(dest, "rb") as f:
         if f.read(2) != b"MZ":
             raise ValueError(tr("下载内容不是 Windows 安装程序."))
@@ -175,8 +182,15 @@ def install_java(target, work, progress=lambda n: None):
             raise ValueError(tr("无法读取 Java 安装包校验值."))
     archive = os.path.join(work, "jdk.zip")
     source = {"url": url, "accept": updater.ACCEPT_FILE, "size": None, "sha256": digest.group().lower()}
+    expected = [0]
+
+    def _on_progress(done):
+        total = expected[0] or (512 * 1024 * 1024)
+        progress(min(99, done * 100 // max(1, total)))
+
     updater.download_file(source, archive, allowed_hosts=JAVA_HOSTS, max_download=512 * 1024 * 1024,
-                          progress=lambda done: progress(min(99, done * 100 // (512 * 1024 * 1024))))
+                          progress=_on_progress,
+                          on_total=lambda n: expected.__setitem__(0, n))
     import music_install
     root = os.path.join(work, "extracted")
     music_install.extract_zip(archive, root)

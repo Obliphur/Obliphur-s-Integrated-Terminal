@@ -27,6 +27,7 @@ internal object RequestPolicy {
 
     fun budget(p: Profile, requested: Int): Int {
         val target = when {
+            p.task == "摘要" -> 4096
             p.proof && p.taskEffort == "max" -> 65536
             p.task.startsWith("刷题") && p.taskEffort in listOf("medium", "high") -> 16384
             p.course -> 32768

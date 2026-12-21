@@ -99,19 +99,22 @@ class ProxyController:
 
     def _on_event(self, host, exe, allow, why):
         if allow:
-            self.allowed += 1
+            with self._lock:
+                self.allowed += 1
             return
-        self.blocked += 1
-        pages = self._block_pages
+        with self._lock:
+            self.blocked += 1
+            pages = self._block_pages
+            now = time.time()
+            last = self.events[-1] if self.events else None
+            if last and last["host"] == host and last["exe"] == exe and now - last["ts"] < 2:
+                last["count"] += 1
+            else:
+                self.event_seq += 1
+                self.events.append({"ts": now, "host": host, "exe": exe,
+                                    "why": why, "count": 1})
         if pages is not None:
             pages.denied(host, exe, why)
-        last = self.events[-1] if self.events else None
-        if last and last["host"] == host and last["exe"] == exe and time.time() - last["ts"] < 2:
-            last["count"] += 1
-            return
-        self.event_seq += 1
-        self.events.append({"ts": time.time(), "host": host, "exe": exe,
-                            "why": why, "count": 1})
 
 
     def start(self):

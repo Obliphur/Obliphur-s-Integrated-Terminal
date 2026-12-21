@@ -96,26 +96,6 @@ def state(run=_run, name: str = TASK_NAME) -> str:
     return "off" if "<Enabled>false</Enabled>" in settings.replace(" ", "") else "on"
 
 
-def create(run=_run) -> bool:
-    """建好 / 重写任务 (指向当前的程序位置). 需要管理员权限."""
-    if sys.platform != "win32":
-        return False
-    from shortcut import launch_target
-    exe, args, workdir = launch_target()
-    xml = task_xml(exe, args, workdir, _user())
-    fd, path = tempfile.mkstemp(suffix=".xml")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(xml.encode("utf-16"))
-        rc, _ = run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", path, "/F"])
-        return rc == 0
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
-
 def _register(name: str, xml: str, run=_run) -> bool:
     """用 xml 建 / 覆盖任务 name (/F: 被禁用的任务也被覆盖, 新的定义是开着的)."""
     fd, path = tempfile.mkstemp(suffix=".xml")

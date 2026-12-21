@@ -37,6 +37,27 @@ def _netsh(*args):
     return ["netsh", "advfirewall", "firewall", *args]
 
 
+_k32 = None
+
+
+def _load_k32():
+    global _k32
+    if _k32 is not None:
+        return _k32
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+    k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    _k32 = (k32, wintypes)
+    return _k32
+
+
 def process_paths(names) -> set:
     """正在运行的、exe 名 (小写) 在 names 里的程序的完整路径."""
     if sys.platform != "win32" or not names:
@@ -44,7 +65,7 @@ def process_paths(names) -> set:
     import window_guard
     names = {n.lower() for n in names}
     out = set()
-    k32 = ctypes.windll.kernel32
+    k32, wintypes = _load_k32()
     for pid, _ppid, exe in window_guard.list_processes_full():
         if exe not in names:
             continue
@@ -53,7 +74,7 @@ def process_paths(names) -> set:
             continue
         try:
             buf = ctypes.create_unicode_buffer(1024)
-            size = ctypes.c_ulong(len(buf))
+            size = wintypes.DWORD(len(buf))
             if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
                 out.add(buf.value)
         finally:
@@ -69,24 +90,33 @@ class AppBan:
         self.rule = rule
         self.paths = set()
 
-    def clear_all(self):
-        """删掉所有这种规则 (程序启动时 / 合约结束时)."""
-        self.run(_netsh("delete", "rule", f"name={self.rule}"))
-        self.paths = set()
+    @staticmethod
+    def _delete_ok(rc, out) -> bool:
+        text = str(out or "").lower()
+        return rc == 0 or "no rules match" in text or "没有与指定标准相匹配的规则" in text
+
+    def clear_all(self) -> bool:
+        """删掉所有这种规则 (程序启动时 / 合约结束时). 成功或无匹配规则返回 True."""
+        rc, out = self.run(_netsh("delete", "rule", f"name={self.rule}"))
+        ok = self._delete_ok(rc, out)
+        if ok:
+            self.paths = set()
+        return ok
 
     def sync(self, paths) -> set:
         paths = {p for p in (paths or ()) if p}
         if not paths and self.paths:
             self.clear_all()
-            return set()
+            return set(self.paths)
         for p in sorted(paths - self.paths):
             rc, _ = self.run(_netsh("add", "rule", f"name={self.rule}", "dir=out", "action=block",
                                     f"program={p}", "enable=yes", "profile=any"))
             if rc == 0:
                 self.paths.add(p)
         for p in sorted(self.paths - paths):
-            self.run(_netsh("delete", "rule", f"name={self.rule}", f"program={p}"))
-            self.paths.discard(p)
+            rc, out = self.run(_netsh("delete", "rule", f"name={self.rule}", f"program={p}"))
+            if self._delete_ok(rc, out):
+                self.paths.discard(p)
         return set(self.paths)
 
 

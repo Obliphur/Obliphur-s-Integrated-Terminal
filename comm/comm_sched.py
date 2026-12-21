@@ -100,20 +100,6 @@ class SchedMixin:
             cond_note = self.conditional_protocol_note(kind=kind, status=status, pid=pid, extra_text=body)
             if cond_note:
                 note += "\n" + cond_note
-        if hasattr(self, "lorebook_note"):
-            d_bg = self._interaction_prepare(pid) if hasattr(self, "_interaction_prepare") else {}
-            lb_ctx = {
-                "related": bool((st or {}).get("love", {}).get("rel")) if isinstance((st or {}).get("love"), dict) else False,
-                "valence": float((d_bg or {}).get("valence") or 0.0),
-                "tension": float((d_bg or {}).get("tension") or 0.0),
-                "burst": bool((d_bg or {}).get("burst_until")),
-                "hour": self.now().hour,
-                "status": str((status or {}).get("kind") or ""),
-                "same_room": bool(same_room),
-            }
-            lb_note = self.lorebook_note(persona_name=ctx["name"], messages=st["messages"], pid=pid, extra_text=body, context=lb_ctx)
-            if lb_note:
-                note += "\n" + lb_note
         outgoing = api + "\n\n" + note
         if msgs and msgs[-1]["role"] == "user":
             msgs[-1]["content"] += "\n\n" + outgoing
