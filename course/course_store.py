@@ -17,7 +17,24 @@ from .english_grader import ENG_RUBRIC_DIMS, build_english_ephemeral_context
 from .grading import classify_grade
 from .literature_grader import LIT_RUBRIC_DIMS, build_literature_ephemeral_context
 from .storage import atomic_write_json, read_json
-from .course_sync import forget, learning_doc, merge_learning, merge_lesson, stamp
+from .course_sync import (
+    forget,
+    learning_doc,
+    merge_competency_evidence_map,
+    merge_competency_framework,
+    merge_competency_reports_map,
+    merge_competency_sessions_map,
+    merge_learning,
+    merge_lesson,
+    recheck_reports_stale,
+    stamp,
+)
+from .competency_evidence import (
+    default_competency_state,
+    normalize_competency_state,
+    regrade_evidence as _regrade_comp_evidence,
+    upsert_evidence as _upsert_comp_evidence,
+)
 
 
 STAGE0_UNIT_ORDER = ("0.1", "0.2", "0.3", "0.4")
@@ -307,6 +324,7 @@ def _default_state() -> dict:
             "literature": _default_literature_course(),
             "english": _default_english_course(),
         },
+        "competency": default_competency_state(),
     }
 
 
@@ -393,6 +411,7 @@ class CourseStore:
             state["learning_removed"] = sorted({k for k in raw["learning_removed"] if isinstance(k, str) and 0 < len(k) <= 80})
         if isinstance(raw.get("triggers"), list):
             state["triggers"] = copy.deepcopy(raw["triggers"][:120])
+        state["competency"] = normalize_competency_state(raw.get("competency"))
         ac = _norm_course(raw.get("active_course"))
         en_list = state.get("enabled_courses")
         if isinstance(en_list, list) and en_list and ac not in en_list:
@@ -1567,6 +1586,98 @@ class CourseStore:
             self._save()
             return True
 
+    def _comp_ref(self) -> dict[str, Any]:
+        comp = self._state.get("competency")
+        if not isinstance(comp, dict):
+            comp = default_competency_state()
+            self._state["competency"] = comp
+        else:
+            for k in ("frameworks", "sessions", "evidence", "reports", "legacy_archive"):
+                if not isinstance(comp.get(k), dict):
+                    comp[k] = {}
+        return comp
+
+    def get_competency_state(self) -> dict[str, Any]:
+        """返回顶层 competency 状态的深拷贝。"""
+        with self._lock:
+            return copy.deepcopy(self._comp_ref())
+
+    def save_competency_state(self, comp: dict[str, Any]) -> None:
+        """整体持久化 competency 状态。"""
+        with self._lock:
+            self._state["competency"] = normalize_competency_state(comp)
+            self._save()
+
+    def save_competency_framework(self, cid: str, fw: dict[str, Any]) -> dict[str, Any]:
+        """保存指定学科的能力框架。"""
+        clean_cid = str(cid or "").strip()
+        if not clean_cid:
+            raise ValueError("course_id 不能为空")
+        with self._lock:
+            comp = self._comp_ref()
+            copy_fw = copy.deepcopy(fw)
+            copy_fw.setdefault("course_id", clean_cid)
+            comp["frameworks"][clean_cid] = copy_fw
+            self._save()
+            return copy.deepcopy(copy_fw)
+
+    def save_training_session(self, session: dict[str, Any]) -> dict[str, Any]:
+        """保存或更新单条能力训练会话。"""
+        sid = str((session or {}).get("id") or "").strip()
+        if not sid:
+            raise ValueError("session id 不能为空")
+        with self._lock:
+            comp = self._comp_ref()
+            copy_ses = copy.deepcopy(session)
+            comp["sessions"][sid] = copy_ses
+            self._save()
+            return copy.deepcopy(copy_ses)
+
+    def upsert_competency_evidence(self, item: dict[str, Any]) -> tuple[bool, list[str]]:
+        """去重写入能力评估证据；返回 (changed, newly_stale_report_ids)。"""
+        with self._lock:
+            comp = self._comp_ref()
+            changed, stale_ids = _upsert_comp_evidence(comp, item)
+            if changed or stale_ids:
+                self._save()
+            return changed, stale_ids
+
+    def regrade_competency_evidence(
+        self,
+        evidence_id: str,
+        *,
+        passed: bool | None = None,
+        cause: str | None = None,
+        evidence_text: str | None = None,
+        voided: bool | None = None,
+    ) -> tuple[dict[str, Any] | None, list[str]]:
+        """重判指定能力评估证据并标记引用报告过期。"""
+        with self._lock:
+            comp = self._comp_ref()
+            updated, stale_ids = _regrade_comp_evidence(
+                comp,
+                evidence_id,
+                passed=passed,
+                cause=cause,
+                evidence_text=evidence_text,
+                voided=voided,
+            )
+            if updated is not None:
+                self._save()
+            return updated, stale_ids
+
+    def save_learning_report(self, report: dict[str, Any]) -> dict[str, Any]:
+        """保存单份学习报告。"""
+        rid = str((report or {}).get("id") or "").strip()
+        if not rid:
+            raise ValueError("report id 不能为空")
+        with self._lock:
+            comp = self._comp_ref()
+            copy_rep = copy.deepcopy(report)
+            comp["reports"][rid] = copy_rep
+            self._save()
+            return copy.deepcopy(copy_rep)
+
     def sync_doc(self) -> dict[str, Any]:
         """导出紧凑的跨设备同步文档（单调进度、选修模块配置、近期正式课次与日报）。"""
         with self._lock:
@@ -1707,6 +1818,39 @@ class CourseStore:
                     out[f"gaokao:{gid}"]["resume"] = resume
                 if gid == "chinese" and gobj.get("classical"):
                     out["gaokao:chinese"]["classical"] = copy.deepcopy(gobj["classical"])
+
+            # 导出能力体系与学习报告跨设备同步分区
+            comp = self._comp_ref()
+            for fw_cid, fw_obj in (comp.get("frameworks") or {}).items():
+                if isinstance(fw_obj, dict) and fw_cid:
+                    out[f"comp:fw:{fw_cid}"] = copy.deepcopy(fw_obj)
+
+            ev_by_cid: dict[str, dict[str, Any]] = {}
+            for eid, ev_obj in (comp.get("evidence") or {}).items():
+                if not isinstance(ev_obj, dict):
+                    continue
+                ecid = str(ev_obj.get("course_id") or "").strip() or "unknown"
+                ev_by_cid.setdefault(ecid, {})[str(eid)] = copy.deepcopy(ev_obj)
+            for ecid, bucket in ev_by_cid.items():
+                out[f"comp:ev:{ecid}"] = bucket
+
+            ses_by_cid: dict[str, dict[str, Any]] = {}
+            for sid, ses_obj in (comp.get("sessions") or {}).items():
+                if not isinstance(ses_obj, dict):
+                    continue
+                scid = str(ses_obj.get("course_id") or "").strip() or "unknown"
+                ses_by_cid.setdefault(scid, {})[str(sid)] = copy.deepcopy(ses_obj)
+            for scid, bucket in ses_by_cid.items():
+                out[f"comp:ses:{scid}"] = bucket
+
+            rep_by_cid: dict[str, dict[str, Any]] = {}
+            for rid, rep_obj in (comp.get("reports") or {}).items():
+                if not isinstance(rep_obj, dict):
+                    continue
+                rcid = str(rep_obj.get("course_id") or "").strip() or "all"
+                rep_by_cid.setdefault(rcid, {})[str(rid)] = copy.deepcopy(rep_obj)
+            for rcid, bucket in rep_by_cid.items():
+                out[f"comp:rep:{rcid}"] = bucket
             return out
 
     def apply_sync_doc(self, changes: dict[str, Any]) -> bool:
@@ -1940,6 +2084,29 @@ class CourseStore:
                                 changed |= updated
                                 if move and r_cur:
                                     lmp["current_lesson_id"] = r_cur
+                elif key.startswith("comp:"):
+                    parts = key.split(":", 2)
+                    if len(parts) != 3:
+                        continue
+                    _, kind, target_cid = parts
+                    if not target_cid:
+                        continue
+                    comp = self._comp_ref()
+                    if kind == "fw":
+                        merged_fw, fw_changed = merge_competency_framework(comp["frameworks"].get(target_cid), val)
+                        if fw_changed:
+                            comp["frameworks"][target_cid] = merged_fw
+                            changed = True
+                    elif kind == "ev":
+                        changed |= merge_competency_evidence_map(comp["evidence"], val, comp["reports"])
+                    elif kind == "ses":
+                        changed |= merge_competency_sessions_map(comp["sessions"], val)
+                    elif kind == "rep":
+                        changed |= merge_competency_reports_map(comp["reports"], val, comp["evidence"])
+            # 无论 comp:ev 与 comp:rep 抵达顺序如何，统一复核一次报告过期标记
+            if isinstance(self._state.get("competency"), dict):
+                comp_ref = self._comp_ref()
+                changed |= recheck_reports_stale(comp_ref["reports"], comp_ref["evidence"])
             if changed:
                 self._save()
         return changed

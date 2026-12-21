@@ -342,13 +342,22 @@ function releaseAllPianoKeys() {
   for (const midi of activeVoices.keys()) pianoNoteOff(midi);
   pcHeldKeys.clear();
 }
-window.addEventListener('blur', releaseAllPianoKeys);
+window.addEventListener('blur', () => {
+  releaseAllPianoKeys();
+  if (typeof pauseTrainingSpan === 'function') pauseTrainingSpan();
+});
+window.addEventListener('focus', () => {
+  if (typeof resumeTrainingSpan === 'function') resumeTrainingSpan();
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     flushResume();
     releaseAllPianoKeys();
     stopPerfTimers();
+    if (typeof pauseTrainingSpan === 'function') pauseTrainingSpan();
     if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+  } else {
+    if (typeof resumeTrainingSpan === 'function') resumeTrainingSpan();
   }
 });
 

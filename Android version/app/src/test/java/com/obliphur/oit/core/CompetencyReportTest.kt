@@ -1,0 +1,691 @@
+package com.obliphur.oit.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+class CompetencyReportTest {
+    private val testZone: ZoneId = ZoneId.of("Asia/Shanghai")
+
+    private fun tmpDir(): File = Files.createTempDirectory("oit-comp-test-").toFile()
+
+    private fun epochMs(year: Int, month: Int, day: Int, hour: Int, minute: Int = 0): Long =
+        LocalDateTime.of(year, month, day, hour, minute).atZone(testZone).toInstant().toEpochMilli()
+
+    private fun makeEvidence(
+        id: String,
+        questionId: String,
+        partIndex: Int = 0,
+        partCount: Int = 1,
+        courseId: String = "oep",
+        chapterId: String = "M01",
+        abilityId: String = "ab_case_analysis",
+        dimensionId: String = "dim_logic",
+        sessionId: String = "ses_1",
+        mode: String = "independent",
+        effectiveMode: String = "",
+        assisted: Boolean = false,
+        hintCount: Int = 0,
+        convertedToPractice: Boolean = false,
+        passed: Boolean = true,
+        cause: String = "",
+        contextTag: String = "ctx_default",
+        submittedDay: String = "2026-12-10",
+        submittedAt: Long = epochMs(2026, 12, 10, 10, 0),
+        targetLevel: String = "III",
+        difficulty: Int = 55,
+        novelty: Int = 45,
+        dueDay: String = "",
+    ): JSONObject = CompetencyEvidence.normalizeEvidence(
+        JSONObject()
+            .put("id", id)
+            .put("session_id", sessionId)
+            .put("question_id", questionId)
+            .put("part_index", partIndex)
+            .put("part_count", partCount)
+            .put("course_id", courseId)
+            .put("chapter_id", chapterId)
+            .put("ability_id", abilityId)
+            .put("dimension_id", dimensionId)
+            .put("mode", mode)
+            .put("effective_mode", effectiveMode)
+            .put("assisted", assisted)
+            .put("hint_count", hintCount)
+            .put("converted_to_practice", convertedToPractice)
+            .put("passed", passed)
+            .put("cause", cause)
+            .put("context_tag", contextTag)
+            .put("submitted_day", submittedDay)
+            .put("submitted_at", submittedAt)
+            .put("target_level", targetLevel)
+            .put("difficulty", difficulty)
+            .put("novelty", novelty)
+            .put("due_day", dueDay),
+        zoneId = testZone,
+    )
+
+    private fun seedProposalScenario(comp: JSONObject) {
+        CompetencyEvidence.ensureComp(comp)
+        comp.getJSONObject("frameworks").put("oep", CompetencyFramework.buildPilot("oep"))
+        val ses = CompetencyEvidence.newSession(
+            courseId = "oep",
+            deviceId = "android-1",
+            mode = "smart",
+            scope = "chapter",
+            scopeIds = listOf("M01"),
+            startedAtMs = epochMs(2026, 12, 10, 9, 0),
+            id = "ses_1",
+        )
+        CompetencyEvidence.recordActiveSpan(ses, epochMs(2026, 12, 10, 9, 0), epochMs(2026, 12, 10, 9, 25))
+        comp.getJSONObject("sessions").put("ses_1", ses)
+
+        // Q1 独立综合题（3 小问：2 通过，1 未通过「条件遗漏」）
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_q1_p0", questionId = "q1", partIndex = 0, partCount = 3,
+                abilityId = "ab_func_modeling", dimensionId = "dim_model",
+                passed = true, contextTag = "func_param_case", submittedAt = epochMs(2026, 12, 10, 9, 5),
+            ),
+        )
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_q1_p1", questionId = "q1", partIndex = 1, partCount = 3,
+                abilityId = "ab_boundary_check", dimensionId = "dim_calc",
+                passed = true, contextTag = "func_param_case", submittedAt = epochMs(2026, 12, 10, 9, 8),
+            ),
+        )
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_q1_p2", questionId = "q1", partIndex = 2, partCount = 3,
+                abilityId = "ab_case_analysis", dimensionId = "dim_logic",
+                passed = false, cause = "条件遗漏", contextTag = "func_param_case",
+                submittedAt = epochMs(2026, 12, 10, 9, 10),
+            ),
+        )
+
+        // Q2 提示后变式（1 小问，hint_count=2，通过）
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_q2_p0", questionId = "q2", partIndex = 0, partCount = 1,
+                abilityId = "ab_case_analysis", dimensionId = "dim_logic",
+                mode = "practice", effectiveMode = "practice", assisted = true, hintCount = 2,
+                passed = true, contextTag = "func_param_variant", submittedAt = epochMs(2026, 12, 10, 9, 15),
+            ),
+        )
+
+        // Q3 不同情境独立常规题（1 小问，通过）
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_q3_p0", questionId = "q3", partIndex = 0, partCount = 1,
+                abilityId = "ab_case_analysis", dimensionId = "dim_logic",
+                passed = true, contextTag = "abs_piecewise", submittedAt = epochMs(2026, 12, 10, 9, 22),
+            ),
+        )
+    }
+
+    private fun findSubAbility(profile: JSONObject, abilityId: String): JSONObject? {
+        val dims = profile.optJSONArray("dimensions") ?: return null
+        for (i in 0 until dims.length()) {
+            val subs = dims.optJSONObject(i)?.optJSONArray("sub_abilities") ?: continue
+            for (j in 0 until subs.length()) {
+                val ab = subs.optJSONObject(j) ?: continue
+                if (ab.optString("id") == abilityId) return ab
+            }
+        }
+        return null
+    }
+
+    private fun findDimension(profile: JSONObject, dimId: String): JSONObject? {
+        val dims = profile.optJSONArray("dimensions") ?: return null
+        for (i in 0 until dims.length()) {
+            val dim = dims.optJSONObject(i) ?: continue
+            if (dim.optString("id") == dimId) return dim
+        }
+        return null
+    }
+
+    private fun jsonKeys(obj: JSONObject): Set<String> = obj.keys().asSequence().toSet()
+
+    @Test
+    fun proposalMathFunctionThreeQuestionScenario() {
+        val comp = JSONObject()
+        seedProposalScenario(comp)
+
+        val overview = LearningReport.computeOverview(
+            comp = comp,
+            courseId = "oep",
+            preset = "custom",
+            startDay = "2026-12-10",
+            endDay = "2026-12-10",
+            zoneId = testZone,
+        )
+        assertEquals(3, overview.getInt("completed_questions"))
+        assertEquals(2, overview.getInt("independent_questions"))
+        assertEquals(1, overview.getInt("assisted_questions"))
+        assertEquals(3, overview.getInt("independent_part_passed"))
+        assertEquals(4, overview.getInt("independent_part_total"))
+        assertEquals(0.75, overview.getDouble("independent_part_rate"), 1e-6)
+        assertEquals(1, overview.getInt("hint_used_questions"))
+        assertFalse(overview.getBoolean("duration_missing"))
+
+        val profile = CompetencyEvidence.computeProfile(
+            comp = comp,
+            courseId = "oep",
+            startDay = "2026-12-10",
+            endDay = "2026-12-10",
+            zoneId = testZone,
+        )
+        val abCase = findSubAbility(profile, "ab_case_analysis")
+        assertNotNull(abCase)
+        abCase!!
+        assertEquals("", abCase.getString("confirmed_level"))
+        assertEquals("有失误记录", abCase.getString("status"))
+        assertEquals(3, abCase.getInt("observation_count"))
+        assertEquals(2, abCase.getInt("independent_count"))
+        assertTrue(abCase.getInt("assisted_count") >= 1)
+    }
+
+    @Test
+    fun zeroExtraAiCalls() {
+        val comp = JSONObject()
+        seedProposalScenario(comp)
+
+        // 统计、画像、列表、对比均无需任何聊天回调
+        val ov = LearningReport.computeOverview(comp, "oep", "custom", "2026-12-10", "2026-12-10", zoneId = testZone)
+        val profile = CompetencyEvidence.computeProfile(comp, "oep", "2026-12-10", "2026-12-10", zoneId = testZone)
+        val initialList = LearningReport.listReports(comp, "oep")
+        assertEquals(3, ov.getInt("completed_questions"))
+        assertEquals(3, profile.getInt("valid_axes_count"))
+        assertEquals(0, initialList.length())
+
+        val fakeCommentaryJson = JSONObject()
+            .put("progress", "能够独立完成函数性质与边界分析。")
+            .put("issues", "含参分类讨论仍有条件遗漏。")
+            .put("suggestion", "换新情境再做 1 次独立复验。")
+            .put("full_text", "整体表现稳定，建议重点补齐分类讨论端点。")
+            .toString()
+
+        var calls = 0
+        val (rep1, created1, err1) = LearningReport.generateCommentary(
+            comp = comp,
+            courseId = "oep",
+            reportType = "daily",
+            startDay = "2026-12-10",
+            endDay = "2026-12-10",
+            chat = { _, _ -> calls += 1; fakeCommentaryJson },
+        )
+        assertNotNull(rep1)
+        assertTrue(created1)
+        assertEquals("", err1)
+        assertEquals(1, calls)
+
+        // 匹配已有报告且 forceRegenerate=false：直接复用，0 次模型调用
+        var reuseCalls = 0
+        val (repReuse, createdReuse, errReuse) = LearningReport.generateCommentary(
+            comp = comp,
+            courseId = "oep",
+            reportType = "daily",
+            startDay = "2026-12-10",
+            endDay = "2026-12-10",
+            forceRegenerate = false,
+            chat = { _, _ -> reuseCalls += 1; fakeCommentaryJson },
+        )
+        assertNotNull(repReuse)
+        assertFalse(createdReuse)
+        assertEquals("", errReuse)
+        assertEquals(rep1!!.getString("id"), repReuse!!.getString("id"))
+        assertEquals(0, reuseCalls)
+
+        // compareReports 无需模型调用
+        val diff = LearningReport.compareReports(rep1, repReuse)
+        assertEquals(0, diff.getInt("completed_questions_delta"))
+        assertFalse(diff.getBoolean("composition_shifted"))
+
+        // 0 有效记录区间：0 次模型调用
+        var emptyCalls = 0
+        val (repEmpty, createdEmpty, errEmpty) = LearningReport.generateCommentary(
+            comp = comp,
+            courseId = "oep",
+            reportType = "daily",
+            startDay = "2026-12-01",
+            endDay = "2026-12-02",
+            chat = { _, _ -> emptyCalls += 1; fakeCommentaryJson },
+        )
+        assertNull(repEmpty)
+        assertFalse(createdEmpty)
+        assertTrue(errEmpty.isNotBlank())
+        assertEquals(0, emptyCalls)
+
+        // 强制重新生成失败：严格只调用 1 次（不重试），且保留既有报告与统计
+        val beforeCount = LearningReport.listReports(comp, "oep").length()
+        val beforeFullText = rep1.getJSONObject("teacher_commentary").getString("full_text")
+        var failCalls = 0
+        val (repFail, createdFail, errFail) = LearningReport.generateCommentary(
+            comp = comp,
+            courseId = "oep",
+            reportType = "daily",
+            startDay = "2026-12-10",
+            endDay = "2026-12-10",
+            forceRegenerate = true,
+            chat = { _, _ -> failCalls += 1; throw RuntimeException("network timeout") },
+        )
+        assertNull(repFail)
+        assertFalse(createdFail)
+        assertTrue(errFail.contains("network timeout"))
+        assertEquals(1, failCalls)
+        val afterList = LearningReport.listReports(comp, "oep")
+        assertEquals(beforeCount, afterList.length())
+        assertEquals(
+            beforeFullText,
+            comp.getJSONObject("reports").getJSONObject(rep1.getString("id"))
+                .getJSONObject("teacher_commentary").getString("full_text"),
+        )
+        assertEquals(
+            3,
+            LearningReport.computeOverview(comp, "oep", "custom", "2026-12-10", "2026-12-10", zoneId = testZone)
+                .getInt("completed_questions"),
+        )
+    }
+
+    @Test
+    fun crossDeviceSyncDedupeRegradeAndStaleReport() {
+        val dirA = tmpDir()
+        val dirB = tmpDir()
+        try {
+            val storeA = CourseProgressStore(dirA)
+            val storeB = CourseProgressStore(dirB)
+
+            val compA = JSONObject()
+            seedProposalScenario(compA)
+            val commentaryText = "Q1 第 3 小问在分类讨论时存在条件遗漏。"
+            val (report, created, err) = LearningReport.generateCommentary(
+                comp = compA,
+                courseId = "oep",
+                reportType = "daily",
+                startDay = "2026-12-10",
+                endDay = "2026-12-10",
+                chat = { _, _ ->
+                    JSONObject()
+                        .put("progress", "完成 3 道题")
+                        .put("issues", commentaryText)
+                        .put("suggestion", "补充端点检验")
+                        .put("full_text", commentaryText)
+                        .toString()
+                },
+            )
+            assertTrue(created)
+            assertEquals("", err)
+            assertNotNull(report)
+            val repId = report!!.getString("id")
+            assertFalse(report.getBoolean("stale_by_regrade"))
+            assertTrue(storeA.saveCompetency(compA))
+
+            // 同步到对端 B，并重复同步确保幂等不虚增
+            val docA = storeA.syncDoc()
+            val compOnlyA = docA.filterKeys { it.startsWith("comp:") }
+            assertTrue(storeB.applySyncDoc(docA))
+            // 仅重复同步 comp:* 必须返回 false（完全幂等）
+            assertFalse(storeB.applySyncDoc(compOnlyA))
+            // 重复同步完整 docA（含 meta）也不得虚增计数或记录数
+            storeB.applySyncDoc(docA)
+            assertEquals(5, storeB.competency().getJSONObject("evidence").length())
+            assertEquals(1, storeB.competency().getJSONObject("reports").length())
+
+            val ovB = LearningReport.computeOverview(
+                storeB.competency(), "oep", "custom", "2026-12-10", "2026-12-10", zoneId = testZone,
+            )
+            assertEquals(3, ovB.getInt("completed_questions"))
+            assertEquals(3, ovB.getInt("independent_part_passed"))
+            assertEquals(4, ovB.getInt("independent_part_total"))
+
+            // 在 B 端对 Q1 失败项改判为通过
+            val regraded = storeB.regradeCompetencyEvidence("ev_q1_p2", passed = true, cause = "")
+            assertNotNull(regraded)
+            regraded!!
+            assertEquals(2L, regraded.getLong("rev"))
+            assertTrue(regraded.getBoolean("passed"))
+            assertFalse(regraded.getBoolean("original_passed"))
+            assertEquals("条件遗漏", regraded.getString("original_cause"))
+            assertEquals("2026-12-10", regraded.getString("submitted_day"))
+
+            // 同步回 A 端
+            assertTrue(storeA.applySyncDoc(storeB.syncDoc()))
+            val compAAfter = storeA.competency()
+            val ovAAfter = LearningReport.computeOverview(
+                compAAfter, "oep", "custom", "2026-12-10", "2026-12-10", zoneId = testZone,
+            )
+            assertEquals(3, ovAAfter.getInt("completed_questions"))
+            assertEquals(4, ovAAfter.getInt("independent_part_passed"))
+            assertEquals(4, ovAAfter.getInt("independent_part_total"))
+
+            val repAfter = compAAfter.getJSONObject("reports").getJSONObject(repId)
+            assertTrue(repAfter.getBoolean("stale_by_regrade"))
+            assertEquals(commentaryText, repAfter.getJSONObject("teacher_commentary").getString("full_text"))
+        } finally {
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crossPlatformJsonSchemaInterop() {
+        val dir = tmpDir()
+        try {
+            val fw = CompetencyFramework.buildPilot("oep")
+            val (ok, errs) = CompetencyFramework.validate(fw)
+            assertTrue("框架校验失败: $errs", ok)
+            assertTrue(
+                jsonKeys(fw).containsAll(
+                    setOf("course_id", "version", "generated_at", "model", "dimensions", "chapter_targets", "knowledge_points", "diff_log"),
+                ),
+            )
+            val dim0 = fw.getJSONArray("dimensions").getJSONObject(0)
+            assertTrue(jsonKeys(dim0).containsAll(setOf("id", "name", "description", "weight", "sub_abilities")))
+            val ab0 = dim0.getJSONArray("sub_abilities").getJSONObject(0)
+            assertTrue(
+                jsonKeys(ab0).containsAll(setOf("id", "name", "description", "criteria", "knowledge_points", "chapter_ids")),
+            )
+            assertEquals(setOf("I", "II", "III", "IV", "V"), jsonKeys(ab0.getJSONObject("criteria")))
+
+            val ev = CompetencyEvidence.normalizeEvidence(
+                JSONObject()
+                    .put("id", "ev_schema")
+                    .put("course_id", "oep")
+                    .put("question_id", "q_schema")
+                    .put("ability_id", "ab_case_analysis")
+                    .put("passed", true)
+                    .put("submitted_at", epochMs(2026, 12, 10, 10, 0)),
+                zoneId = testZone,
+            )
+            val expectedEvKeys = setOf(
+                "id", "session_id", "question_id", "part_index", "part_count",
+                "course_id", "chapter_id", "lesson_id", "ability_id", "dimension_id",
+                "knowledge_points", "difficulty", "novelty", "mode", "effective_mode",
+                "assisted", "hint_count", "converted_to_practice", "passed", "cause",
+                "evidence_text", "context_tag", "submitted_at", "submitted_day", "rev",
+                "original_passed", "original_cause", "original_evidence_text", "voided",
+                "device_id", "framework_version", "target_level", "due_day",
+            )
+            assertTrue("缺少证据字段: ${expectedEvKeys - jsonKeys(ev)}", jsonKeys(ev).containsAll(expectedEvKeys))
+            assertEquals("2026-12-10", ev.getString("submitted_day"))
+            assertTrue(ev.getString("effective_mode").isNotBlank())
+
+            val store = CourseProgressStore(dir)
+            val comp = JSONObject()
+            seedProposalScenario(comp)
+            LearningReport.generateCommentary(
+                comp = comp,
+                courseId = "oep",
+                reportType = "daily",
+                startDay = "2026-12-10",
+                endDay = "2026-12-10",
+                chat = { _, _ -> """{"progress":"p","issues":"i","suggestion":"s","full_text":"f"}""" },
+            )
+            assertTrue(store.saveCompetency(comp))
+
+            val doc = store.syncDoc()
+            assertTrue(doc.containsKey("comp:fw:oep"))
+            assertTrue(doc.containsKey("comp:ev:oep"))
+            assertTrue(doc.containsKey("comp:ses:oep"))
+            assertTrue(doc.containsKey("comp:rep:oep"))
+
+            val evMap = doc["comp:ev:oep"] as JSONObject
+            val sampleEv = evMap.getJSONObject("ev_q1_p2")
+            assertTrue(sampleEv.has("submitted_day"))
+            assertTrue(sampleEv.has("effective_mode"))
+
+            val sesMap = doc["comp:ses:oep"] as JSONObject
+            val sampleSes = sesMap.getJSONObject("ses_1")
+            assertTrue(sampleSes.has("active_spans"))
+
+            val repMap = doc["comp:rep:oep"] as JSONObject
+            val repKey = repMap.keys().next()
+            val sampleRep = repMap.getJSONObject(repKey)
+            assertTrue(sampleRep.has("stale_by_regrade"))
+            assertTrue(sampleRep.has("cited_evidence_revs"))
+            assertTrue(sampleRep.has("cited_evidence_ids"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fivePartDedupeLevelVCrossDayReviewAndConsecutiveFailures() {
+        val comp = CompetencyEvidence.ensureComp(JSONObject())
+        comp.getJSONObject("frameworks").put("oep", CompetencyFramework.buildPilot("oep"))
+
+        // 5 个小问共用同一 (question_id, ability_id)：计 1 题、5 小问、1 次观察，不可单独确认等级
+        for (i in 0 until 5) {
+            CompetencyEvidence.upsertEvidence(
+                comp,
+                makeEvidence(
+                    id = "ev_ext_$i",
+                    questionId = "q_ext",
+                    partIndex = i,
+                    partCount = 5,
+                    abilityId = "ab_case_analysis",
+                    dimensionId = "dim_logic",
+                    passed = true,
+                    contextTag = "ctx_ext_$i", // 同题下不同标签仍应归并为 1 次观察
+                    submittedDay = "2026-12-10",
+                    submittedAt = epochMs(2026, 12, 10, 10, i),
+                    targetLevel = "V",
+                ),
+            )
+        }
+        val ovExt = LearningReport.computeOverview(comp, "oep", "custom", "2026-12-10", "2026-12-10", zoneId = testZone)
+        assertEquals(1, ovExt.getInt("completed_questions"))
+        assertEquals(5, ovExt.getInt("independent_part_passed"))
+        assertEquals(5, ovExt.getInt("independent_part_total"))
+
+        val profExt = CompetencyEvidence.computeProfile(comp, "oep", endDay = "2026-12-10", zoneId = testZone)
+        val abExt = findSubAbility(profExt, "ab_case_analysis")!!
+        assertEquals(1, abExt.getInt("observation_count"))
+        assertEquals("", abExt.getString("confirmed_level"))
+
+        // 未测维度必须为 JSONObject.NULL，且 < 3 个有效轴时 use_list_fallback=true
+        assertSame(JSONObject.NULL, findDimension(profExt, "dim_model")!!.get("score"))
+        assertSame(JSONObject.NULL, findDimension(profExt, "dim_calc")!!.get("score"))
+        assertSame(JSONObject.NULL, findSubAbility(profExt, "ab_func_modeling")!!.get("score"))
+        assertEquals(1, profExt.getInt("valid_axes_count"))
+        assertTrue(profExt.getBoolean("use_list_fallback"))
+
+        // 同日第 2 个不同情境（即使标为 review）也不能跨天确认 V 级，只能停留在 IV 级
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_same_day_rev",
+                questionId = "q_same_day",
+                abilityId = "ab_case_analysis",
+                dimensionId = "dim_logic",
+                effectiveMode = "review",
+                passed = true,
+                contextTag = "ctx_second_same_day",
+                submittedDay = "2026-12-10",
+                submittedAt = epochMs(2026, 12, 10, 15, 0),
+                targetLevel = "V",
+            ),
+        )
+        val profSameDay = CompetencyEvidence.computeProfile(comp, "oep", endDay = "2026-12-10", zoneId = testZone)
+        assertEquals("IV", findSubAbility(profSameDay, "ab_case_analysis")!!.getString("confirmed_level"))
+
+        // 隔日 effective_mode=="review" 通过 -> 确认 V 级
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_next_day_rev",
+                questionId = "q_next_day",
+                abilityId = "ab_case_analysis",
+                dimensionId = "dim_logic",
+                effectiveMode = "review",
+                passed = true,
+                contextTag = "ctx_delayed_review",
+                submittedDay = "2026-12-12",
+                submittedAt = epochMs(2026, 12, 12, 11, 0),
+                targetLevel = "V",
+            ),
+        )
+        val profV = CompetencyEvidence.computeProfile(comp, "oep", endDay = "2026-12-12", zoneId = testZone)
+        val abV = findSubAbility(profV, "ab_case_analysis")!!
+        assertEquals("V", abV.getString("confirmed_level"))
+        assertEquals("已确认", abV.getString("status"))
+
+        // 确认后连续 2 次独立失误 -> 状态转为「待复验」，但保留原有已确认等级 V
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_fail_1", questionId = "q_fail_1", abilityId = "ab_case_analysis",
+                dimensionId = "dim_logic", passed = false, cause = "漏端点",
+                contextTag = "ctx_f1", submittedDay = "2026-12-13", submittedAt = epochMs(2026, 12, 13, 10, 0),
+                targetLevel = "V",
+            ),
+        )
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_fail_2", questionId = "q_fail_2", abilityId = "ab_case_analysis",
+                dimensionId = "dim_logic", passed = false, cause = "符号错",
+                contextTag = "ctx_f2", submittedDay = "2026-12-14", submittedAt = epochMs(2026, 12, 14, 10, 0),
+                targetLevel = "V",
+            ),
+        )
+        val profAfterFail = CompetencyEvidence.computeProfile(comp, "oep", endDay = "2026-12-14", zoneId = testZone)
+        val abAfterFail = findSubAbility(profAfterFail, "ab_case_analysis")!!
+        assertEquals("待复验", abAfterFail.getString("status"))
+        assertEquals("V", abAfterFail.getString("confirmed_level"))
+        assertEquals(2, abAfterFail.getInt("trailing_failures"))
+    }
+
+    @Test
+    fun crossMidnightActiveSpanSplitAndDurationMissing() {
+        val start = epochMs(2026, 12, 10, 23, 30)
+        val end = epochMs(2026, 12, 11, 0, 45)
+        val spans = JSONArray().put(JSONArray().put(start).put(end))
+        val split = CompetencyEvidence.splitActiveSpansByDay(spans, testZone)
+        assertEquals(mapOf("2026-12-10" to 30L * 60_000L, "2026-12-11" to 45L * 60_000L), split)
+
+        val comp = CompetencyEvidence.ensureComp(JSONObject())
+        val ses = CompetencyEvidence.newSession(courseId = "oep", startedAtMs = start, id = "ses_mid")
+        CompetencyEvidence.recordActiveSpan(ses, start, end)
+        comp.getJSONObject("sessions").put("ses_mid", ses)
+
+        val ovBoth = LearningReport.computeOverview(
+            comp, "oep", "custom", "2026-12-10", "2026-12-11", zoneId = testZone,
+        )
+        assertEquals(75L * 60_000L, ovBoth.getLong("active_duration_ms"))
+        val daily = ovBoth.getJSONArray("daily_volume")
+        assertEquals(2, daily.length())
+        assertEquals("2026-12-10", daily.getJSONObject(0).getString("day"))
+        assertEquals(30L * 60_000L, daily.getJSONObject(0).getLong("active_duration_ms"))
+        assertEquals("2026-12-11", daily.getJSONObject(1).getString("day"))
+        assertEquals(45L * 60_000L, daily.getJSONObject(1).getLong("active_duration_ms"))
+
+        // 有作答证据但无 active_spans -> duration_missing=true
+        val compMissing = CompetencyEvidence.ensureComp(JSONObject())
+        CompetencyEvidence.upsertEvidence(compMissing, makeEvidence(id = "ev_no_span", questionId = "q_no_span"))
+        val ovMissing = LearningReport.computeOverview(
+            compMissing, "oep", "custom", "2026-12-10", "2026-12-10", zoneId = testZone,
+        )
+        assertEquals(1, ovMissing.getInt("completed_questions"))
+        assertEquals(0L, ovMissing.getLong("active_duration_ms"))
+        assertTrue(ovMissing.getBoolean("duration_missing"))
+    }
+
+    @Test
+    fun singleQuestionHintConversionDiagnosisBudgetFrameworkDiffAndLegacyArchive() {
+        // 1. 单题转练习不改变整个会话 mode=="independent"
+        val ses = CompetencyEvidence.newSession(courseId = "oep", mode = "independent", id = "ses_ind")
+        ses.put("current_question", JSONObject().put("id", "q1").put("converted_to_practice", false))
+        ses.put("question_ids", JSONArray().put("q1").put("q2"))
+        assertTrue(CompetencyEvidence.convertQuestionToPractice(ses, "q1"))
+        assertEquals("independent", ses.getString("mode"))
+        assertTrue(ses.getJSONObject("current_question").getBoolean("converted_to_practice"))
+        val converted = ses.getJSONArray("converted_question_ids").strings()
+        assertEquals(listOf("q1"), converted)
+        assertFalse("q2" in converted)
+
+        // 2. diagnosis 范围优先未测能力，到达 budget_questions 时停止
+        val fw = CompetencyFramework.buildPilot("oep")
+        val evObj = JSONObject()
+        val diagSes = CompetencyEvidence.newSession(
+            courseId = "oep", scope = "diagnosis", budgetQuestions = 2, id = "ses_diag",
+        )
+        // 预先将除 ab_transform 外的所有能力标记为已测
+        val measured = listOf("ab_case_analysis", "ab_proof_chain", "ab_func_modeling", "ab_symbolic_calc", "ab_boundary_check")
+        measured.forEachIndexed { idx, aid ->
+            evObj.put(
+                "ev_m_$idx",
+                makeEvidence(id = "ev_m_$idx", questionId = "q_m_$idx", abilityId = aid),
+            )
+        }
+        val next = LearningReport.decideNextItem(fw, evObj, diagSes, todayDay = "2026-12-10")
+        assertFalse(next.getBoolean("should_stop"))
+        assertEquals("ab_transform", next.getString("ability_id"))
+
+        diagSes.put("question_ids", JSONArray().put("q_d1").put("q_d2"))
+        val stopped = LearningReport.decideNextItem(fw, evObj, diagSes, todayDay = "2026-12-10")
+        assertTrue(stopped.getBoolean("should_stop"))
+        assertTrue(stopped.getString("stop_reason").isNotBlank())
+
+        // 3. diffAndBump 保留未变更同名子能力 ID 并递增版本
+        val revised = JSONObject(fw.toString())
+        val firstDim = revised.getJSONArray("dimensions").getJSONObject(0)
+        val firstSub = firstDim.getJSONArray("sub_abilities").getJSONObject(0)
+        val oldId = firstSub.getString("id")
+        firstSub.put("id", "ab_case_analysis_renamed")
+        val bumped = CompetencyFramework.diffAndBump(fw, revised)
+        assertEquals(2, bumped.getInt("version"))
+        assertEquals(1, bumped.getJSONArray("diff_log").length())
+        val (_, found) = CompetencyFramework.findAbility(bumped, oldId)
+        assertNotNull(found)
+        assertEquals(
+            oldId,
+            bumped.getJSONArray("diff_log").getJSONObject(0).getJSONArray("preserved_ids").getString(0),
+        )
+
+        // 4. generateWithModel 失败时保留旧框架
+        val (kept, genErr) = CompetencyFramework.generateWithModel(
+            courseId = "oep",
+            outlineText = "函数与导数",
+            oldFw = fw,
+            chat = { _, _ -> throw IllegalStateException("model down") },
+        )
+        assertTrue(genErr.contains("model down"))
+        assertNotNull(kept)
+        assertEquals(fw.toString(), kept!!.toString())
+
+        // 5. migrateLegacyRecords 只读归档到 legacy_archive 且 0 伪造证据
+        val legacyComp = CompetencyEvidence.ensureComp(JSONObject())
+        val legacyLessons = JSONObject().put(
+            "M01",
+            JSONObject().put(
+                "lessons",
+                JSONObject()
+                    .put("L1", JSONObject().put("status", "done"))
+                    .put("L2", JSONObject().put("status", "in_progress")),
+            ),
+        )
+        val archivedCount = CompetencyEvidence.migrateLegacyRecords(legacyComp, "oep", legacyLessons)
+        assertEquals(2, archivedCount)
+        assertEquals(0, legacyComp.getJSONObject("evidence").length())
+        val archEntry = legacyComp.getJSONObject("legacy_archive").getJSONObject("oep")
+        assertTrue(archEntry.getBoolean("read_only"))
+        assertEquals(2, archEntry.getInt("record_count"))
+    }
+}

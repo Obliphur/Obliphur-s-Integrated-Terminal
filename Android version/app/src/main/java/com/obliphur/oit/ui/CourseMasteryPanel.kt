@@ -12,23 +12,42 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
+import com.obliphur.oit.core.CompetencyEvidence
+import com.obliphur.oit.core.CompetencyFramework
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseMastery as Check
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseProfile
 import com.obliphur.oit.core.CourseTopic
 import com.obliphur.oit.core.GaokaoLesson
+import com.obliphur.oit.core.LearningReport
+import com.obliphur.oit.core.objects
+import com.obliphur.oit.core.strings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 import java.util.Base64
 
 private const val MASTERY_IMAGE_MAX_BYTES = 4 * 1024 * 1024
@@ -171,12 +190,137 @@ private fun checkRequest(
     }
 }
 
+private fun resolveTargetMeta(
+    store: CourseProgressStore,
+    courseId: String,
+    chapterId: String,
+    session: JSONObject,
+    active: JSONObject?,
+): JSONObject {
+    val comp = store.competency()
+    val fw = comp.optJSONObject("frameworks")?.optJSONObject(courseId) ?: CompetencyFramework.buildPilot(courseId)
+    val fwVer = fw.optInt("version", 1)
+    val decision = LearningReport.decideNextItem(fw, comp.optJSONObject("evidence") ?: JSONObject(), session)
+    val presetAbility = active?.optString("ability_id").orEmpty().ifBlank { decision.optString("ability_id") }
+    val (dimObj, abObj) = CompetencyFramework.findAbility(fw, presetAbility)
+    val abilityId = abObj?.optString("id").orEmpty().ifBlank { presetAbility }
+    val dimId = dimObj?.optString("id").orEmpty().ifBlank { decision.optString("dimension_id") }
+    val targetLevel = active?.optString("target_level").orEmpty().ifBlank {
+        fw.optJSONObject("chapter_targets")?.optJSONObject(chapterId)?.optString("target_level").orEmpty()
+    }.ifBlank { decision.optString("target_level", "III") }
+    return JSONObject()
+        .put("framework_version", fwVer)
+        .put("ability_id", abilityId)
+        .put("dimension_id", dimId)
+        .put("target_level", targetLevel)
+        .put("difficulty", active?.optInt("difficulty_num", decision.optInt("difficulty", 50)) ?: decision.optInt("difficulty", 50))
+        .put("novelty", active?.optInt("novelty_num", decision.optInt("novelty", 50)) ?: decision.optInt("novelty", 50))
+}
+
+/** 批改提交后静默写入结构化能力证据（0 额外模型调用）。 */
+private fun recordGradedEvidence(
+    store: CourseProgressStore,
+    courseId: String,
+    topicId: String,
+    lessonId: String,
+    session: JSONObject,
+    activeBefore: JSONObject,
+    masteryAfter: JSONObject,
+    answer: String,
+) {
+    val qid = activeBefore.optString("session").ifBlank { masteryAfter.optString("last").hashCode().toString() }
+    val sessionId = session.optString("id")
+    val sessionMode = session.optString("mode", "smart").ifBlank { "smart" }
+    val convertedIds = session.optJSONArray("converted_question_ids")?.strings().orEmpty()
+    val converted = activeBefore.optBoolean("converted_to_practice", false) || qid in convertedIds
+    val origMode = activeBefore.optString("orig_mode").ifBlank { activeBefore.optString("mode", "test") }
+    val hintsShown = activeBefore.optJSONArray("hints")?.length() ?: 0
+    val assisted = converted || origMode == "practice" || activeBefore.optString("mode") == "practice" || hintsShown > 0
+    val effMode = when {
+        assisted -> "practice"
+        origMode == "review" -> "review"
+        origMode == "variant" -> "variant"
+        else -> "test"
+    }
+    val meta = resolveTargetMeta(store, courseId, topicId, session, activeBefore)
+    val parts = activeBefore.optInt("parts", 1).coerceAtLeast(1)
+    val history = masteryAfter.optJSONArray("history")?.objects().orEmpty()
+    val rows = history.filter { it.optString("session") == qid }.ifEmpty { history.takeLast(parts) }
+    val dueDay = masteryAfter.optString("due")
+    val nowMs = System.currentTimeMillis()
+
+    if (rows.isEmpty()) return
+    rows.forEachIndexed { idx, row ->
+        val partIdx = (row.optInt("part", idx + 1) - 1).coerceAtLeast(0)
+        val passed = row.optBoolean("passed", false)
+        val cause = row.optString("cause")
+        val diffNum = row.optString("difficulty").toIntOrNull() ?: meta.optInt("difficulty", 50)
+        val novNum = row.optString("innovation").toIntOrNull() ?: meta.optInt("novelty", 50)
+        val submittedAt = row.optLong("submitted", nowMs).takeIf { it > 0L } ?: nowMs
+        val evText = buildString {
+            val detail = row.optString("detail").trim()
+            if (detail.isNotBlank()) append(detail)
+            else if (passed) append("通过")
+            else if (cause.isNotBlank()) append("错因：$cause")
+            if (answer.isNotBlank() && isEmpty()) append(answer.take(120))
+        }.take(500)
+        val ev = JSONObject()
+            .put("id", "ev_${qid.replace("-", "").take(10)}_p${partIdx}")
+            .put("session_id", sessionId)
+            .put("question_id", qid)
+            .put("part_index", partIdx)
+            .put("part_count", maxOf(parts, rows.size))
+            .put("course_id", courseId)
+            .put("chapter_id", topicId)
+            .put("lesson_id", lessonId)
+            .put("ability_id", meta.optString("ability_id"))
+            .put("dimension_id", meta.optString("dimension_id"))
+            .put("difficulty", diffNum.coerceIn(0, 100))
+            .put("novelty", novNum.coerceIn(0, 100))
+            .put("mode", sessionMode)
+            .put("effective_mode", effMode)
+            .put("assisted", assisted)
+            .put("hint_count", row.optInt("hint", hintsShown))
+            .put("converted_to_practice", converted)
+            .put("passed", passed)
+            .put("cause", if (passed) "" else cause)
+            .put("evidence_text", evText)
+            .put("context_tag", "$topicId:$lessonId:${qid.take(8)}")
+            .put("submitted_at", submittedAt)
+            .put("submitted_day", row.optString("day").ifBlank { CompetencyEvidence.localDayFromMs(submittedAt) })
+            .put("framework_version", meta.optInt("framework_version", 1))
+            .put("target_level", meta.optString("target_level"))
+            .put("due_day", dueDay)
+        store.upsertCompetencyEvidence(ev)
+    }
+
+    val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
+    if (qid !in qids.strings()) qids.put(qid)
+    session.put("updated_at", maxOf(session.optLong("updated_at", 0L), nowMs))
+    store.saveTrainingSession(session)
+}
+
+private fun sessionModeTitle(mode: String): String = when (mode) {
+    "smart" -> "智能混合"
+    "practice" -> "辅助练习"
+    "independent" -> "独立检验"
+    else -> mode
+}
+
 @Composable
 internal fun MasteryPanel(
-    course: CourseDefinition, topic: CourseTopic, lesson: GaokaoLesson, store: CourseProgressStore,
-    busy: Boolean, setBusy: (Boolean) -> Unit, refresh: () -> Unit,
+    course: CourseDefinition,
+    topic: CourseTopic,
+    lesson: GaokaoLesson,
+    store: CourseProgressStore,
+    busy: Boolean,
+    setBusy: (Boolean) -> Unit,
+    refresh: () -> Unit,
+    launchConfig: ReportLaunchConfig? = null,
+    onConsumeLaunch: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val m = lesson.mastery
     val active = m.optJSONObject("active")
     val mode = active?.optString("mode")
@@ -186,6 +330,76 @@ internal fun MasteryPanel(
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var savedDraft by remember(m.optLong("rev"), initial) { mutableStateOf(initial) }
+    var sessionMode by rememberSaveable(course.id, topic.id, lesson.id) { mutableStateOf("smart") }
+    var activePlan by remember { mutableStateOf<ReportLaunchConfig?>(null) }
+    var trainingSession by remember(course.id, topic.id, lesson.id) {
+        mutableStateOf(
+            CompetencyEvidence.newSession(
+                courseId = course.id,
+                mode = "smart",
+                scope = "chapter",
+                scopeIds = listOf(topic.id),
+            ),
+        )
+    }
+    var spanStartMs by remember { mutableStateOf(0L) }
+    var confirmConvertHint by remember { mutableStateOf(false) }
+
+    fun flushSpan() {
+        val start = spanStartMs
+        if (start <= 0L) return
+        spanStartMs = 0L
+        val now = System.currentTimeMillis()
+        if (now > start && CompetencyEvidence.recordActiveSpan(trainingSession, start, now)) {
+            val snap = JSONObject(trainingSession.toString())
+            scope.launch(Dispatchers.IO) { store.saveTrainingSession(snap) }
+        }
+    }
+
+    // 接收来自学习报告的跳转配置
+    LaunchedEffect(launchConfig) {
+        if (launchConfig != null && launchConfig.courseId == course.id) {
+            activePlan = launchConfig
+            sessionMode = launchConfig.mode.takeIf { it in listOf("smart", "practice", "independent") } ?: "smart"
+            trainingSession = CompetencyEvidence.newSession(
+                courseId = course.id,
+                mode = sessionMode,
+                scope = launchConfig.scope,
+                scopeIds = launchConfig.scopeIds.ifEmpty { launchConfig.abilityIds },
+                difficultyRange = launchConfig.difficultyRange,
+                noveltyRange = launchConfig.noveltyRange,
+                budgetQuestions = launchConfig.budgetQuestions,
+                budgetMinutes = launchConfig.budgetMinutes,
+            )
+            onConsumeLaunch()
+        }
+    }
+
+    // 活跃作答计时：排除等待 AI、后台切换与无题状态
+    LaunchedEffect(active?.optString("session"), busy, running) {
+        if (active != null && !busy && !running) {
+            if (spanStartMs == 0L) spanStartMs = System.currentTimeMillis()
+        } else {
+            flushSpan()
+        }
+    }
+    DisposableEffect(lifecycleOwner, trainingSession) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> flushSpan()
+                Lifecycle.Event.ON_RESUME -> if (active != null && !busy && !running && spanStartMs == 0L) {
+                    spanStartMs = System.currentTimeMillis()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushSpan()
+        }
+    }
+
     fun flush(): Boolean {
         if (active == null || answer == savedDraft) return true
         if (!store.saveCheckDraft(course.id, lesson, answer)) {
@@ -201,6 +415,7 @@ internal fun MasteryPanel(
     var showHistory by remember { mutableStateOf(false) }
     var abandoning by remember(active) { mutableStateOf(false) }
     var chooseTest by remember(lesson, active) { mutableStateOf(false) }
+
     fun submit(action: String, cause: String = "", parts: Int = 1, session: String = "", part: Int = 1) {
         if (busy || running || !flush()) return
         chooseTest = false
@@ -210,19 +425,60 @@ internal fun MasteryPanel(
             error = "请填写答案或附上作答图片"
             return
         }
+        flushSpan()
         running = true
         setBusy(true)
         error = ""
+        val activeSnapshot = active?.let { JSONObject(it.toString()) }
         scope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) {
-                    val next = when (action) {
+                    val effectiveAction = if (action == "smart") {
+                        val comp = store.competency()
+                        val fw = comp.optJSONObject("frameworks")?.optJSONObject(course.id) ?: CompetencyFramework.buildPilot(course.id)
+                        val sesCopy = JSONObject(trainingSession.toString()).put("mode", "smart")
+                        val decision = LearningReport.decideNextItem(fw, comp.optJSONObject("evidence") ?: JSONObject(), sesCopy)
+                        when (val eff = decision.optString("effective_mode", "practice")) {
+                            "review" -> if (Check.allowed(m, "review")) "review" else "test"
+                            "test" -> "test"
+                            else -> "practice"
+                        }
+                    } else action
+                    val next = when (effectiveAction) {
                         "correct" -> Check.correct(m, cause)
                         "adjudicate" -> Check.review(m, session, part, cause)
                         "discard" -> JSONObject(m.toString()).apply { remove("active") }
-                        else -> checkRequest(action, course, topic, lesson, store, response, images, parts)
+                        "convert_hint" -> {
+                            val curActive = activeSnapshot ?: error("当前没有进行中的题目")
+                            val qid = curActive.optString("session").ifBlank { lesson.id }
+                            CompetencyEvidence.convertQuestionToPractice(trainingSession, qid)
+                            store.saveTrainingSession(trainingSession)
+                            val convertedMastery = JSONObject(m.toString())
+                            convertedMastery.getJSONObject("active")
+                                .put("orig_mode", curActive.optString("orig_mode").ifBlank { curActive.optString("mode") })
+                                .put("mode", "practice")
+                                .put("converted_to_practice", true)
+                            checkRequest("hint", course, topic, lesson.copy(mastery = convertedMastery), store, response, images, parts)
+                        }
+                        else -> {
+                            val reqNext = checkRequest(effectiveAction, course, topic, lesson, store, response, images, parts)
+                            if (effectiveAction in listOf("practice", "test", "variant", "review") && reqNext.has("active")) {
+                                val meta = resolveTargetMeta(store, course.id, topic.id, trainingSession, null)
+                                reqNext.getJSONObject("active")
+                                    .put("ability_id", meta.optString("ability_id"))
+                                    .put("target_level", meta.optString("target_level"))
+                                    .put("difficulty_num", meta.optInt("difficulty", 50))
+                                    .put("novelty_num", meta.optInt("novelty", 50))
+                                    .put("orig_mode", effectiveAction)
+                            }
+                            reqNext
+                        }
                     }
-                    store.saveMastery(course.id, lesson, next)
+                    val ok = store.saveMastery(course.id, lesson, next)
+                    if (ok && action == "grade" && activeSnapshot != null) {
+                        recordGradedEvidence(store, course.id, topic.id, lesson.id, trainingSession, activeSnapshot, next, response)
+                    }
+                    ok
                 }
                 check(saved) { "检验进度保存失败" }
                 if (action == "grade" || action == "discard") attachments.clear()
@@ -238,12 +494,51 @@ internal fun MasteryPanel(
             }
         }
     }
+
+    if (confirmConvertHint && active != null) {
+        AlertDialog(
+            onDismissRequest = { confirmConvertHint = false },
+            title = { Text("请求提示确认") },
+            text = {
+                Text("仅本题将转为「辅助练习」并记录提示使用，后续题目仍按独立检验规则验证。")
+            },
+            confirmButton = {
+                AccentButton("确认并获取提示") {
+                    confirmConvertHint = false
+                    submit("convert_hint")
+                }
+            },
+            dismissButton = {
+                PlainButton("继续独立作答") { confirmConvertHint = false }
+            },
+        )
+    }
+
     if (active != null) {
         val shown = active.optJSONArray("hints").takeIf { mode == "practice" }
         val count = shown?.length() ?: 0
-        CourseQuestionCard(active.optString("stem"), lesson.title + " · " +
-            Check.modes[mode].orEmpty() + if (mode == "practice") " · L$count" else " · 无提示")
+        val converted = active.optBoolean("converted_to_practice", false)
+        val badgeText = when {
+            converted -> "已转辅助练习"
+            sessionMode == "smart" -> "智能混合 · ${Check.modes[mode].orEmpty()}"
+            else -> Check.modes[mode].orEmpty()
+        } + if (mode == "practice") " · L$count" else " · 无提示"
+        CourseQuestionCard(active.optString("stem"), lesson.title + " · " + badgeText)
         OitCard {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    color = if (mode == "practice") androidx.compose.ui.graphics.Color(0xFFF6EFE0) else androidx.compose.ui.graphics.Color(0xFFE3EADC),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        badgeText,
+                        color = if (mode == "practice") LocalOit.current.warn else LocalOit.current.success,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
             repeat(count) { i -> Dim("L" + (i + 1) + " · " + shown?.optString(i)) }
             CourseAnswerField(answer, !busy) { answer = it }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,6 +548,8 @@ internal fun MasteryPanel(
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (mode == "practice" && count < Check.hints.size) {
                     PlainButton("L" + (count + 1) + " · " + Check.hints[count], !busy) { submit("hint") }
+                } else if (mode != "practice") {
+                    PlainButton("请求提示", !busy) { confirmConvertHint = true }
                 }
                 PlainButton(if (abandoning) "确认放弃" else "放弃本题", !busy) {
                     if (abandoning) submit("discard") else abandoning = true
@@ -265,6 +562,28 @@ internal fun MasteryPanel(
     }
     OitCard {
         Heading("第 " + lesson.index + " 节 · " + lesson.title + " · " + Check.label(m))
+        activePlan?.let { plan ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Dim(
+                    "训练计划 · ${sessionModeTitle(plan.mode)}" +
+                        (if (plan.budgetQuestions > 0) " · 上限 ${plan.budgetQuestions} 题" else "") +
+                        (if (plan.budgetMinutes > 0) " · ${plan.budgetMinutes} 分钟" else ""),
+                    color = LocalOit.current.accent,
+                    modifier = Modifier.weight(1f),
+                    size = 12,
+                )
+                PlainButton("清除") { activePlan = null }
+            }
+        }
+        Segmented(
+            listOf("smart" to "智能混合", "practice" to "辅助练习", "independent" to "独立检验"),
+            sessionMode,
+        ) { nextMode ->
+            if (!busy) {
+                sessionMode = nextMode
+                trainingSession.put("mode", nextMode)
+            }
+        }
         if (running) Dim("正在处理…")
         if (error.isNotBlank()) Dim(error, color = LocalOit.current.accent)
         if (m.optString("due").isNotBlank()) Dim("复验日期 · " + m.optString("due"))
@@ -294,11 +613,19 @@ internal fun MasteryPanel(
                 PlainButton("$label · $n 项", !busy) { submit("test", parts = n) }
             }
             PlainButton("返回", !busy) { chooseTest = false }
-        } else Check.modes.entries.filter { Check.allowed(m, it.key) }.chunked(2).forEach { pair ->
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { (action, label) ->
-                    if (action == "review" || action == "test") AccentButton(label, !busy) { if (action == "test") chooseTest = true else submit(action) }
-                    else PlainButton(label, !busy) { submit(action) }
+        } else {
+            AccentButton("开始 · ${sessionModeTitle(sessionMode)}", !busy, Modifier.fillMaxWidth()) {
+                when (sessionMode) {
+                    "independent" -> chooseTest = true
+                    "practice" -> submit("practice")
+                    else -> submit("smart")
+                }
+            }
+            Check.modes.entries.filter { Check.allowed(m, it.key) }.chunked(2).forEach { pair ->
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { (action, label) ->
+                        PlainButton(label, !busy) { if (action == "test") chooseTest = true else submit(action) }
+                    }
                 }
             }
         }

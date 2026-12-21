@@ -49,11 +49,12 @@ from ..webview2_host import LocalWebServer, WebView2Host, is_webview2_available
 from .handlers_ai import _AIHandlersMixin
 from .handlers_builtin import _BuiltinHandlersMixin
 from .handlers_gaokao import _GaokaoHandlersMixin
+from .handlers_report import _ReportHandlersMixin
 
 _MAX_GEN_LOG_BYTES = 512 * 1024
 
 
-class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, tk.Frame):
+class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, _ReportHandlersMixin, tk.Frame):
     """独立长期课程页面（内置三科 + 高考六科 + 统一授课教师）。"""
 
     def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None, sync=None, on_exit=None, toggle_sidebar=None):
@@ -945,7 +946,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str((body or {}).get("type") or "")
-        for handler in (self._handle_builtin_action, self._handle_gaokao_action, self._handle_ai_action):
+        for handler in (self._handle_builtin_action, self._handle_gaokao_action, self._handle_ai_action, self._handle_report_action):
             res = handler(atype, body)
             if res is not None:
                 return res

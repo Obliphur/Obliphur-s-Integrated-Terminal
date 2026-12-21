@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
 import com.obliphur.oit.core.*
@@ -112,11 +115,99 @@ private fun CoursePractice.review(store: CourseProgressStore, stem: String, inpu
     return runCatching { CourseMark.parse(raw) }.getOrElse { error(tr("评分结果无效，请重新提交")) }
 }
 
+/** 沉浸练习/考核完成一道题后静默写入结构化能力证据（0 额外模型调用）。 */
+private fun recordPracticeEvidence(
+    store: CourseProgressStore,
+    practice: CoursePractice,
+    session: JSONObject,
+    batchAfter: JSONObject,
+    questionIndex: Int,
+    mark: CourseMark,
+    difficulty: Int,
+    novelty: Int,
+    preferredAbilityId: String,
+) {
+    val row = batchAfter.optJSONArray("questions")?.optJSONObject(questionIndex) ?: return
+    val batchId = batchAfter.optString("id").ifBlank { practice.unit }
+    val qid = "${batchId}_q${questionIndex}"
+    val comp = store.competency()
+    val fw = comp.optJSONObject("frameworks")?.optJSONObject(practice.course.id)
+        ?: CompetencyFramework.buildPilot(practice.course.id)
+    val candidates = CompetencyFramework.candidateAbilities(fw, practice.topic.id, limit = 12).objects()
+    val targetAb = if (preferredAbilityId.isNotBlank()) {
+        CompetencyFramework.findAbility(fw, preferredAbilityId).second?.let { ab ->
+            candidates.firstOrNull { it.optString("id") == preferredAbilityId } ?: JSONObject()
+                .put("id", ab.optString("id"))
+                .put("dimension_id", CompetencyFramework.findAbility(fw, preferredAbilityId).first?.optString("id").orEmpty())
+        }
+    } else null
+    val chosen = targetAb ?: candidates.firstOrNull()
+    val hasHint = row.optString("hint").isNotBlank()
+    val assisted = hasHint
+    val effMode = when {
+        assisted -> "practice"
+        practice.formal -> "test"
+        else -> "test"
+    }
+    val passed = mark.grade != "fail"
+    val nowMs = System.currentTimeMillis()
+    val targetLevel = fw.optJSONObject("chapter_targets")?.optJSONObject(practice.topic.id)
+        ?.optString("target_level").orEmpty().ifBlank { "III" }
+    val ev = JSONObject()
+        .put("id", "ev_pr_${batchId.replace("-", "").take(10)}_q$questionIndex")
+        .put("session_id", session.optString("id"))
+        .put("question_id", qid)
+        .put("part_index", 0)
+        .put("part_count", 1)
+        .put("course_id", practice.course.id)
+        .put("chapter_id", practice.topic.id)
+        .put("lesson_id", "")
+        .put("ability_id", chosen?.optString("id").orEmpty())
+        .put("dimension_id", chosen?.optString("dimension_id").orEmpty())
+        .put("difficulty", difficulty.coerceIn(0, 100))
+        .put("novelty", novelty.coerceIn(0, 100))
+        .put("mode", if (practice.formal) "independent" else session.optString("mode", "practice"))
+        .put("effective_mode", effMode)
+        .put("assisted", assisted)
+        .put("hint_count", if (hasHint) 1 else 0)
+        .put("converted_to_practice", false)
+        .put("passed", passed)
+        .put("cause", if (passed) "" else mark.gates.firstOrNull().orEmpty())
+        .put("evidence_text", mark.feedback.take(400))
+        .put("context_tag", "${practice.topic.id}:$qid")
+        .put("submitted_at", nowMs)
+        .put("submitted_day", CompetencyEvidence.localDayFromMs(nowMs))
+        .put("framework_version", fw.optInt("version", 1))
+        .put("target_level", targetLevel)
+        .put("due_day", "")
+    store.upsertCompetencyEvidence(ev)
+
+    val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
+    if (qid !in qids.strings()) qids.put(qid)
+    session.put("updated_at", maxOf(session.optLong("updated_at", 0L), nowMs))
+    store.saveTrainingSession(session)
+}
+
+private fun practiceDifficultyNum(raw: String): Int = when (raw) {
+    "基础" -> 25
+    "提高" -> 55
+    "挑战" -> 80
+    else -> 50
+}
+
 @Composable
-internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgressStore, scroll: ScrollState,
-                                  label: String, onExit: (Boolean) -> Unit) {
+internal fun CoursePracticeScreen(
+    practice: CoursePractice,
+    store: CourseProgressStore,
+    scroll: ScrollState,
+    label: String,
+    launchConfig: ReportLaunchConfig? = null,
+    onConsumeLaunch: () -> Unit = {},
+    onExit: (Boolean) -> Unit,
+) {
     val o = LocalOit.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var batch by remember(practice) { mutableStateOf(practice.load()) }
     val current = batch
     val index = current?.optInt("index") ?: 0
@@ -127,6 +218,22 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     val gaokao = store.isGaokao(practice.course.id)
     var input by rememberSaveable(current?.optString("id"), index) { mutableStateOf(row?.optString("draft").orEmpty()) }
     val targets = remember(practice) { if (practice.track == "study") CourseTargets(practice.course.id, practice.unit) else null }
+    var preferredAbilityId by remember(practice) { mutableStateOf(launchConfig?.abilityIds?.firstOrNull().orEmpty()) }
+    var trainingSession by remember(practice, current?.optString("id")) {
+        mutableStateOf(
+            CompetencyEvidence.newSession(
+                courseId = practice.course.id,
+                mode = launchConfig?.mode ?: if (practice.formal) "independent" else "practice",
+                scope = launchConfig?.scope ?: "chapter",
+                scopeIds = launchConfig?.scopeIds?.ifEmpty { listOf(practice.topic.id) } ?: listOf(practice.topic.id),
+                difficultyRange = launchConfig?.difficultyRange ?: (20 to 80),
+                noveltyRange = launchConfig?.noveltyRange ?: (20 to 80),
+                budgetQuestions = launchConfig?.budgetQuestions ?: 0,
+                budgetMinutes = launchConfig?.budgetMinutes ?: 0,
+            ),
+        )
+    }
+    var spanStartMs by remember { mutableStateOf(0L) }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
     var note by rememberSaveable(practice.unit, practice.mode) { mutableStateOf("") }
     var custom by rememberSaveable(practice.unit, practice.track) { mutableStateOf(false) }
@@ -141,6 +248,49 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     }
     var restart by remember { mutableStateOf(false) }
     val title = tr(when (practice.mode) { "lesson" -> "单元考核"; "exam" -> "阶段考试"; else -> "沉浸练习" })
+
+    fun flushSpan() {
+        val start = spanStartMs
+        if (start <= 0L) return
+        spanStartMs = 0L
+        val now = System.currentTimeMillis()
+        if (now > start && CompetencyEvidence.recordActiveSpan(trainingSession, start, now)) {
+            val snap = JSONObject(trainingSession.toString())
+            scope.launch(Dispatchers.IO) { store.saveTrainingSession(snap) }
+        }
+    }
+
+    LaunchedEffect(launchConfig) {
+        if (launchConfig != null) {
+            preferredAbilityId = launchConfig.abilityIds.firstOrNull().orEmpty()
+            onConsumeLaunch()
+        }
+    }
+
+    LaunchedEffect(current?.optString("id"), index, ready, complete, busy) {
+        if (current != null && !ready && !complete && !busy) {
+            if (spanStartMs == 0L) spanStartMs = System.currentTimeMillis()
+        } else {
+            flushSpan()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, trainingSession) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> flushSpan()
+                Lifecycle.Event.ON_RESUME -> if (current != null && !ready && !complete && !busy && spanStartMs == 0L) {
+                    spanStartMs = System.currentTimeMillis()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushSpan()
+        }
+    }
     if (gaokao && current != null && row != null && !ready && !complete) {
         fun flush() {
             val latest = batch ?: return
@@ -174,6 +324,7 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
     }
     fun leave() {
         if (busy) return
+        flushSpan()
         if (current != null && !ready && input != row?.optString("draft")) {
             try {
                 batch = practice.saveDraft(current, input)
@@ -288,19 +439,33 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                 key(current.getString("id"), index) {
                     val item = row.getJSONObject("english")
                     EnglishDrill(item, input, !busy, practice.formal, { input = it }) { answer ->
-                        runTask { practice.answer(current, answer, CourseLanguage.check(item, answer)) }
+                        runTask {
+                            val mark = CourseLanguage.check(item, answer)
+                            val saved = practice.answer(current, answer, mark)
+                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, targets?.level ?: 50, targets?.creativity ?: 50, preferredAbilityId)
+                            saved
+                        }
                     }
                 }
             } else if (row.has("reading") || row.has("writing")) {
                 LanguageAssignment(row, input, !busy, { input = it }) { answer ->
-                    runTask { practice.answer(current, answer, practice.reviewLanguage(store, row, answer)) }
+                    runTask {
+                        val mark = practice.reviewLanguage(store, row, answer)
+                        val saved = practice.answer(current, answer, mark)
+                        recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, targets?.level ?: 50, targets?.creativity ?: 50, preferredAbilityId)
+                        saved
+                    }
                 }
             } else if (midi != null) {
                 key(current.getString("id"), index) {
                     val exList = CoursePerformance.exercises(practice.unit)
                     val piece = row.optJSONObject("drill") ?: exList.getOrNull(index) ?: exList.first()
                     MidiExercise(midi, piece, busy, error, row.has("grade"), practice.formal, { leave() }) { mark ->
-                        runTask { practice.answer(current, "", mark) }
+                        runTask {
+                            val saved = practice.answer(current, "", mark)
+                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, targets?.level ?: 50, targets?.creativity ?: 50, preferredAbilityId)
+                            saved
+                        }
                     }
                 }
             } else {
@@ -313,10 +478,14 @@ internal fun CoursePracticeScreen(practice: CoursePractice, store: CourseProgres
                     val images = attachments.map { it.bytes }
                     val answer = input.trim().ifEmpty { "（作答见附图）" }
                     val original = input
+                    val diffVal = targets?.level ?: practiceDifficultyNum(current.getString("difficulty"))
+                    val novVal = targets?.creativity ?: 50
                     runTask {
                         val pending = if (gaokao && original != row.optString("draft")) practice.saveDraft(current, original) else current
                         val mark = withAnswerImages(images) { practice.review(store, stem, answer, label, current.getString("difficulty")) }
-                        practice.answer(pending, answer, mark)
+                        val saved = practice.answer(pending, answer, mark)
+                        recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, diffVal, novVal, preferredAbilityId)
+                        saved
                     }
                 }
                 if (!practice.formal) PlainButton(tr("提示"), !busy) {

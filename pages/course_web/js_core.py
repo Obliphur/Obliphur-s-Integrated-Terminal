@@ -5,7 +5,37 @@ JS_CORE = r"""<script>
 const TOKEN = __TOKEN__;
 let state = null;
 let currentTab = 'today';
-let currentView = 'course'; // 'course' | 'staged' | 'teacher' | 'style' | 'models' | 'modules'
+let currentView = 'course'; // 'course' | 'overview' | 'report' | 'staged' | 'external' | 'teacher' | 'style' | 'models' | 'modules'
+let reportState = {
+  tab: 'overview', // 'overview' | 'profile' | 'commentary' | 'history'
+  courseId: 'all',
+  preset: '7d', // 'session' | 'today' | '7d' | '30d' | 'custom'
+  startDay: '',
+  endDay: '',
+  sessionId: '',
+  chapterId: '',
+  showBaseline: true,
+  showTarget: true,
+  histCourseId: 'all',
+  histReportType: '',
+  histStartDay: '',
+  histEndDay: '',
+  compareIds: [],
+  commentaryType: 'weekly',
+  focusQuestion: '',
+  busy: false,
+  error: '',
+  notice: '',
+  overviewData: null,
+  profileData: null,
+  historyList: [],
+  compareResult: null,
+  activeReport: null,
+  drilldown: null,
+  selectedDimId: '',
+  diagnosisModal: null,
+  applyRecModal: null,
+};
 let teacherBusy = false;
 let teacherError = '';
 let teacherStatus = '';

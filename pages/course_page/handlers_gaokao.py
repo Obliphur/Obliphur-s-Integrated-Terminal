@@ -9,6 +9,157 @@ from i18n import tr
 class _GaokaoHandlersMixin:
     """高考六科选章、出题、判卷、异议、基础模式与错题本操作。"""
 
+    def _record_competency_evidence_safe(
+        self,
+        course_id: str,
+        module_id: str,
+        ex: dict | None = None,
+        *,
+        lesson_id: str = "",
+        mastery: dict | None = None,
+        session_id: str = "",
+        source_kind: str = "gaokao",
+    ) -> None:
+        """零额外模型请求地将判卷/课时检验结果写入 competency.evidence。"""
+        try:
+            store = getattr(self, "store", None)
+            if store is None or not hasattr(store, "upsert_competency_evidence") or not hasattr(store, "get_competency_state"):
+                return
+            from course.competency_framework import build_pilot_framework, candidate_abilities_for_chapter
+
+            comp = store.get_competency_state()
+            fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+            fw = fws.get(course_id) if isinstance(fws.get(course_id), dict) else build_pilot_framework(course_id)
+            fw_ver = int(fw.get("version") or 1)
+            cands = candidate_abilities_for_chapter(fw, module_id, limit=3)
+            default_ab = cands[0] if cands else {}
+
+            if source_kind == "lesson_check" and isinstance(mastery, dict):
+                history = mastery.get("history") or []
+                for row in history:
+                    if not isinstance(row, dict):
+                        continue
+                    r_ses = str(row.get("session") or "")
+                    r_part = int(row.get("part") or 1)
+                    if not r_ses:
+                        continue
+                    r_mode = str(row.get("mode") or "test")
+                    eff_mode = r_mode if r_mode in ("test", "practice", "variant", "review") else "test"
+                    is_voided = str(row.get("review_state") or "") == "已作废"
+                    hint_cnt = int(row.get("hint") or 0)
+                    ev_id = f"ev_lc_{course_id}_{r_ses}_p{r_part}"
+                    rev = 2 if str(row.get("review_state") or "") in ("已改判", "已作废", "争议中") else 1
+                    item = {
+                        "id": ev_id,
+                        "session_id": session_id or f"lc_{r_ses}",
+                        "question_id": f"lc_{r_ses}",
+                        "part_index": r_part,
+                        "part_count": max(r_part, 1),
+                        "course_id": course_id,
+                        "chapter_id": module_id,
+                        "lesson_id": lesson_id,
+                        "ability_id": str(default_ab.get("id") or ""),
+                        "dimension_id": str(default_ab.get("dimension_id") or ""),
+                        "difficulty": 50,
+                        "novelty": 40,
+                        "mode": "independent" if eff_mode in ("test", "review") else ("practice" if eff_mode == "practice" else "smart"),
+                        "effective_mode": eff_mode,
+                        "assisted": eff_mode == "practice" or hint_cnt > 0,
+                        "hint_count": hint_cnt,
+                        "passed": bool(row.get("passed", False)),
+                        "cause": str(row.get("cause") or row.get("excluded") or ""),
+                        "evidence_text": str(row.get("point") or "")[:200],
+                        "submitted_day": str(row.get("day") or ""),
+                        "rev": rev,
+                        "voided": is_voided,
+                        "framework_version": fw_ver,
+                        "target_level": "III",
+                        "due_day": str(mastery.get("due") or ""),
+                    }
+                    store.upsert_competency_evidence(item)
+                return
+
+            if not isinstance(ex, dict):
+                return
+            ex_id = str(ex.get("id") or "").strip()
+            if not ex_id:
+                return
+            raw_items = ex.get("competency_evidence")
+            if isinstance(raw_items, list) and raw_items:
+                total = len(raw_items)
+                for idx, raw in enumerate(raw_items, start=1):
+                    if not isinstance(raw, dict):
+                        continue
+                    item = {
+                        "id": f"ev_gk_{course_id}_{ex_id}_p{idx}",
+                        "session_id": session_id,
+                        "question_id": ex_id,
+                        "part_index": idx,
+                        "part_count": total,
+                        "course_id": course_id,
+                        "chapter_id": module_id,
+                        "ability_id": str(raw.get("ability_id") or default_ab.get("id") or ""),
+                        "dimension_id": str(raw.get("dimension_id") or default_ab.get("dimension_id") or ""),
+                        "difficulty": ex.get("difficulty") if ex.get("difficulty") is not None else 50,
+                        "novelty": ex.get("novelty") if ex.get("novelty") is not None else 40,
+                        "mode": "smart",
+                        "effective_mode": "test",
+                        "assisted": False,
+                        "hint_count": 0,
+                        "passed": bool(raw.get("passed", False)),
+                        "cause": str(raw.get("cause") or ""),
+                        "evidence_text": str(raw.get("evidence_text") or "")[:240],
+                        "framework_version": fw_ver,
+                        "target_level": str(raw.get("target_level") or "III"),
+                    }
+                    store.upsert_competency_evidence(item)
+                return
+
+            # 无附带 competency_evidence 时按章节候选子能力直接映射（零额外 AI 请求）
+            grade = str(ex.get("grade") or "").strip().lower()
+            if "passed" in ex:
+                passed = bool(ex.get("passed"))
+            elif grade in ("pass", "excellent", "ok", "correct"):
+                passed = True
+            elif grade in ("fail", "wrong", "incorrect"):
+                passed = False
+            elif ex.get("score") is not None:
+                try:
+                    sc = float(ex.get("score") or 0)
+                    mx = float(ex.get("max_score") or 100)
+                    passed = (sc / mx) >= 0.6 if mx > 0 else sc >= 60
+                except (TypeError, ValueError):
+                    passed = False
+            else:
+                passed = bool(ex.get("is_correct", False))
+
+            cause = str(ex.get("cause") or ex.get("error_type") or ex.get("mistake_type") or "")
+            ev_text = str(ex.get("feedback") or ex.get("evaluation") or ex.get("comment") or "")[:240]
+            store.upsert_competency_evidence({
+                "id": f"ev_gk_{course_id}_{ex_id}_p1",
+                "session_id": session_id,
+                "question_id": ex_id,
+                "part_index": 1,
+                "part_count": 1,
+                "course_id": course_id,
+                "chapter_id": module_id,
+                "ability_id": str(default_ab.get("id") or ""),
+                "dimension_id": str(default_ab.get("dimension_id") or ""),
+                "difficulty": ex.get("difficulty") if ex.get("difficulty") is not None else 50,
+                "novelty": ex.get("novelty") if ex.get("novelty") is not None else 40,
+                "mode": "smart",
+                "effective_mode": "test",
+                "assisted": False,
+                "hint_count": 0,
+                "passed": passed,
+                "cause": cause,
+                "evidence_text": ev_text,
+                "framework_version": fw_ver,
+                "target_level": "III",
+            })
+        except Exception:
+            pass
+
     def _handle_list_gaokao(self, prefix: str, subj: str, store, default_mid: str, atype: str, body: dict) -> dict | None:
         if not atype.startswith(prefix):
             return None
@@ -56,6 +207,7 @@ class _GaokaoHandlersMixin:
                     str(body.get("user_answer") or ""),
                     profile=self._ai_profile("evaluator"),
                 )
+                self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -138,6 +290,7 @@ class _GaokaoHandlersMixin:
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                 )
+                self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -192,6 +345,7 @@ class _GaokaoHandlersMixin:
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                 )
+                self._record_competency_evidence_safe("physics", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -255,6 +409,7 @@ class _GaokaoHandlersMixin:
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                 )
+                self._record_competency_evidence_safe("chinese", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -386,6 +541,11 @@ class _GaokaoHandlersMixin:
                     res = store.lesson_check(mid, lid, action, str(body.get("value") or ""),
                                              body.get("rev"), self._ai_profile(role) if role else None,
                                              (body.get("image_data_url") or "") if action == "submit" else "")
+                    if action in ("submit", "review_pass", "review_fail", "void_question") and isinstance(res, dict):
+                        self._record_competency_evidence_safe(
+                            subj, mid, lesson_id=lid, mastery=res.get("mastery"),
+                            session_id=str(body.get("session_id") or ""), source_kind="lesson_check",
+                        )
                 elif atype == "lesson_start":
                     res = store.start_lesson(mid, lid)
                 elif atype == "lesson_complete":

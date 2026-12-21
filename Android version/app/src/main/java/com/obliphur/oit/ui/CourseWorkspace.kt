@@ -61,7 +61,8 @@ internal fun CourseWorkspace(scroll: ScrollState, section: String, course: Cours
     val o = LocalOit.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     val links = listOf(
-        Triple("overview", "ALL", tr("学习总览")), Triple("external", "Q&A", tr("外部题目")),
+        Triple("overview", "ALL", tr("学习总览")), Triple("report", "RPT", tr("学习报告")),
+        Triple("external", "Q&A", tr("外部题目")),
         Triple("teacher", "AI", tr("授课教师")), Triple("style", "STY", tr("教师风格")),
         Triple("models", "MDL", tr("模型配置")), Triple("modules", "EXT", tr("课程管理")))
     val page = links.firstOrNull { it.first == section }

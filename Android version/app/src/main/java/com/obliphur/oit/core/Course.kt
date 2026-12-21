@@ -759,6 +759,104 @@ class CourseProgressStore(private val dataDir: File) {
             CourseSync.review(root, course, id, revision, hit, day) && Store.write(desktopStateFile, root)
         }
 
+    private fun jsonEqual(a: Any?, b: Any?): Boolean = when {
+        a === b -> true
+        a == null || a === JSONObject.NULL -> b == null || b === JSONObject.NULL
+        a is JSONObject && b is JSONObject -> {
+            val ka = a.keys().asSequence().toSet()
+            val kb = b.keys().asSequence().toSet()
+            ka == kb && ka.all { jsonEqual(a.opt(it), b.opt(it)) }
+        }
+        a is JSONArray && b is JSONArray -> {
+            a.length() == b.length() && (0 until a.length()).all { jsonEqual(a.opt(it), b.opt(it)) }
+        }
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        else -> a == b
+    }
+
+    /** 读取顶层 competency 节点快照。 */
+    @Synchronized
+    fun competency(): JSONObject = synchronized(lessonLock) {
+        val raw = Store.readObj(desktopStateFile)?.optJSONObject("competency")
+        val copy = if (raw != null) JSONObject(raw.toString()) else JSONObject()
+        CompetencyEvidence.ensureComp(copy)
+    }
+
+    /** 原子保存顶层 competency 节点，保留 course_state.json 其余字段。 */
+    @Synchronized
+    fun saveCompetency(comp: JSONObject): Boolean = synchronized(lessonLock) {
+        val root = Store.readObj(desktopStateFile) ?: if (desktopStateFile.exists()) return false else JSONObject()
+        val copy = CompetencyEvidence.ensureComp(JSONObject(comp.toString()))
+        root.put("competency", copy)
+        Store.write(desktopStateFile, root)
+    }
+
+    /** 写入或更新一条能力证据（按 id 去重，高 rev 胜出），并标记受影响报告。 */
+    @Synchronized
+    fun upsertCompetencyEvidence(item: JSONObject): Pair<Boolean, List<String>> = synchronized(lessonLock) {
+        val root = Store.readObj(desktopStateFile) ?: if (desktopStateFile.exists()) return false to emptyList() else JSONObject()
+        val comp = CompetencyEvidence.ensureComp(root.optJSONObject("competency") ?: JSONObject().also { root.put("competency", it) })
+        val (updated, stale) = CompetencyEvidence.upsertEvidence(comp, item)
+        if (!updated && stale.isEmpty()) return false to emptyList()
+        if (!Store.write(desktopStateFile, root)) return false to emptyList()
+        updated to stale
+    }
+
+    /** 对已有证据改判或作废，保留 original_* 并递增 rev。 */
+    @Synchronized
+    fun regradeCompetencyEvidence(
+        evidenceId: String,
+        passed: Boolean? = null,
+        cause: String? = null,
+        evidenceText: String? = null,
+        voided: Boolean? = null,
+    ): JSONObject? = synchronized(lessonLock) {
+        val root = Store.readObj(desktopStateFile) ?: return null
+        val comp = CompetencyEvidence.ensureComp(root.optJSONObject("competency") ?: JSONObject().also { root.put("competency", it) })
+        val updated = CompetencyEvidence.regradeEvidence(comp, evidenceId, passed, cause, evidenceText, voided) ?: return null
+        if (!Store.write(desktopStateFile, root)) return null
+        JSONObject(updated.toString())
+    }
+
+    /** 保存学科能力框架（按版本号合并）。 */
+    @Synchronized
+    fun saveCompetencyFramework(courseId: String, fw: JSONObject): Boolean = synchronized(lessonLock) {
+        if (courseId.isBlank()) return false
+        val root = Store.readObj(desktopStateFile) ?: if (desktopStateFile.exists()) return false else JSONObject()
+        val comp = CompetencyEvidence.ensureComp(root.optJSONObject("competency") ?: JSONObject().also { root.put("competency", it) })
+        val fws = comp.getJSONObject("frameworks")
+        val merged = CompetencyEvidence.mergeFramework(fws.optJSONObject(courseId), fw)
+        fws.put(courseId, merged)
+        Store.write(desktopStateFile, root)
+    }
+
+    /** 保存训练会话（按 updated_at 与集合并集合并）。 */
+    @Synchronized
+    fun saveTrainingSession(session: JSONObject): Boolean = synchronized(lessonLock) {
+        val sid = session.optString("id").trim()
+        if (sid.isEmpty()) return false
+        val root = Store.readObj(desktopStateFile) ?: if (desktopStateFile.exists()) return false else JSONObject()
+        val comp = CompetencyEvidence.ensureComp(root.optJSONObject("competency") ?: JSONObject().also { root.put("competency", it) })
+        val sessions = comp.getJSONObject("sessions")
+        val incoming = JSONObject().put(sid, JSONObject(session.toString()))
+        comp.put("sessions", CompetencyEvidence.mergeSessionsMap(sessions, incoming))
+        Store.write(desktopStateFile, root)
+    }
+
+    /** 保存学习报告（按最新 created_at 与 stale_by_regrade 单调 OR 合并）。 */
+    @Synchronized
+    fun saveLearningReport(report: JSONObject): Boolean = synchronized(lessonLock) {
+        val rid = report.optString("id").trim()
+        if (rid.isEmpty()) return false
+        val root = Store.readObj(desktopStateFile) ?: if (desktopStateFile.exists()) return false else JSONObject()
+        val comp = CompetencyEvidence.ensureComp(root.optJSONObject("competency") ?: JSONObject().also { root.put("competency", it) })
+        val reports = comp.getJSONObject("reports")
+        val incoming = JSONObject().put(rid, JSONObject(report.toString()))
+        comp.put("reports", CompetencyEvidence.mergeReportsMap(reports, incoming))
+        CompetencyEvidence.markStaleReports(comp)
+        Store.write(desktopStateFile, root)
+    }
+
     /** 导出与桌面端 CourseStore.sync_doc() 同构的跨设备同步文档。 */
     @Synchronized
     fun syncDoc(): Map<String, Any?> {
@@ -854,6 +952,26 @@ class CourseProgressStore(private val dataDir: File) {
                         put("classical", it.json())
                     }
                 }
+        }
+        val compRaw = root?.optJSONObject("competency")
+        if (compRaw != null) {
+            val comp = CompetencyEvidence.ensureComp(JSONObject(compRaw.toString()))
+            val fws = comp.getJSONObject("frameworks")
+            fws.keys().forEach { cid ->
+                fws.optJSONObject(cid)?.let { out["comp:fw:$cid"] = JSONObject(it.toString()) }
+            }
+            fun emitCompMap(prefix: String, src: JSONObject) {
+                val grouped = linkedMapOf<String, JSONObject>()
+                src.keys().forEach { id ->
+                    val obj = src.optJSONObject(id) ?: return@forEach
+                    val cid = obj.optString("course_id").trim().ifEmpty { "all" }
+                    grouped.getOrPut(cid) { JSONObject() }.put(id, JSONObject(obj.toString()))
+                }
+                grouped.forEach { (cid, map) -> out["$prefix:$cid"] = map }
+            }
+            emitCompMap("comp:ev", comp.getJSONObject("evidence"))
+            emitCompMap("comp:ses", comp.getJSONObject("sessions"))
+            emitCompMap("comp:rep", comp.getJSONObject("reports"))
         }
         return out
     }
@@ -1076,6 +1194,49 @@ class CourseProgressStore(private val dataDir: File) {
                             }
                         }
                     }
+                }
+                key.startsWith("comp:") -> {
+                    val comp = CompetencyEvidence.ensureComp(
+                        root.optJSONObject("competency") ?: JSONObject().also { root.put("competency", it) },
+                    )
+                    when {
+                        key.startsWith("comp:fw:") -> {
+                            val cid = key.removePrefix("comp:fw:").trim()
+                            if (cid.isEmpty()) continue
+                            val fws = comp.getJSONObject("frameworks")
+                            val existing = fws.optJSONObject(cid)
+                            val merged = CompetencyEvidence.mergeFramework(existing, value)
+                            if (!jsonEqual(existing, merged)) {
+                                fws.put(cid, merged)
+                                changed = true
+                            }
+                        }
+                        key.startsWith("comp:ev:") -> {
+                            val existing = comp.getJSONObject("evidence")
+                            val merged = CompetencyEvidence.mergeEvidenceMap(existing, value)
+                            if (!jsonEqual(existing, merged)) {
+                                comp.put("evidence", merged)
+                                changed = true
+                            }
+                        }
+                        key.startsWith("comp:ses:") -> {
+                            val existing = comp.getJSONObject("sessions")
+                            val merged = CompetencyEvidence.mergeSessionsMap(existing, value)
+                            if (!jsonEqual(existing, merged)) {
+                                comp.put("sessions", merged)
+                                changed = true
+                            }
+                        }
+                        key.startsWith("comp:rep:") -> {
+                            val existing = comp.getJSONObject("reports")
+                            val merged = CompetencyEvidence.mergeReportsMap(existing, value)
+                            if (!jsonEqual(existing, merged)) {
+                                comp.put("reports", merged)
+                                changed = true
+                            }
+                        }
+                    }
+                    if (CompetencyEvidence.markStaleReports(comp).isNotEmpty()) changed = true
                 }
             }
         }

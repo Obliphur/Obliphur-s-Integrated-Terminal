@@ -170,7 +170,9 @@ class DocSyncMixin:
                     continue
                 adj_mt = int(round(mt - sender_offset)) if sender_offset else mt
                 cur = mine.get(key)
-                monotonic_course = doc == "course" and (key.startswith("prog:") or key.startswith("gaokao:"))
+                monotonic_course = doc == "course" and (
+                    key.startswith("prog:") or key.startswith("gaokao:") or key.startswith("comp:")
+                )
                 if init or cur is None or monotonic_course or self._wins(doc, key, adj_mt, val, cur, win_r, win_l):
                     if cur is None or cur[1] != val:
                         changes[key] = val

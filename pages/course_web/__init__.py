@@ -18,6 +18,7 @@ from .js_lesson_visual import JS_LESSON_VISUAL
 from .js_literature import JS_LITERATURE
 from .js_music_perf import JS_MUSIC_PERF
 from .js_music_theory import JS_MUSIC_THEORY
+from .js_report import JS_REPORT
 from .js_teacher import JS_TEACHER
 from .shell_html import COURSE_BODY_HTML
 from .styles import COURSE_HEAD_CSS
@@ -30,6 +31,7 @@ def build_course_html() -> str:
             COURSE_HEAD_CSS.replace("</head>", HEAD + "</head>"),
             COURSE_BODY_HTML,
             JS_CORE,
+            JS_REPORT,
             JS_APP_SHELL,
             JS_MUSIC_THEORY,
             JS_MUSIC_PERF,

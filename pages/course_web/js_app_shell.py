@@ -493,6 +493,7 @@ function renderTopMidi() {
   if ($('headerCourseLabel')) {
     const viewLabels = {
       overview: '跨学科学习总览',
+      report: '学习报告',
       external: '外部题目问答',
       teacher: '授课教师',
       style: '教师风格',
@@ -632,6 +633,7 @@ function renderMain() {
 
 function _renderMainBody(area) {
   if (currentView === 'overview') { renderOverviewView(area); return; }
+  if (currentView === 'report') { renderReportView(area); return; }
   if (currentView === 'external') { renderExternalView(area); return; }
   if (currentView === 'teacher') { renderTeacherView(area, null); return; }
   if (currentView === 'style') { renderStyleView(area); return; }

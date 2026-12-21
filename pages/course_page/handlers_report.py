@@ -1,0 +1,605 @@
+# -*- coding: utf-8 -*-
+"""学习报告、能力框架、证据重判、历史对比与统一训练会话动作处理器。"""
+
+from __future__ import annotations
+
+import copy
+import time
+from typing import Any
+
+from course.adaptive_selector import decide_next_item
+from course.competency_evidence import (
+    build_profile_report,
+    convert_question_to_practice,
+    default_competency_state,
+    finish_session,
+    migrate_legacy_lesson_records,
+    new_session,
+    record_active_span,
+    split_active_spans_by_day,
+)
+from course.competency_framework import build_pilot_framework, generate_framework_ai
+from course.course_ai import call_model_text
+from course.learning_report import (
+    compare_reports,
+    compute_overview_stats,
+    generate_teacher_commentary,
+    list_reports,
+    resolve_period,
+)
+
+
+def _as_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or val == "":
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_pair(raw: Any, default_pair: list[int]) -> list[int]:
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        lo = max(0, min(100, _as_int(raw[0], default_pair[0])))
+        hi = max(0, min(100, _as_int(raw[1], default_pair[1])))
+        return [min(lo, hi), max(lo, hi)]
+    return list(default_pair)
+
+
+class _ReportHandlersMixin:
+    """学习报告与统一能力训练动作（浏览/概况/画像/历史/对比零额外模型请求）。"""
+
+    def _notify_report_update(self) -> None:
+        srv = getattr(self, "_web_server", None)
+        if srv is not None:
+            try:
+                srv.notify("update")
+            except Exception:
+                pass
+
+    def _get_comp_state(self) -> dict[str, Any]:
+        store = getattr(self, "store", None)
+        if store is not None and hasattr(store, "get_competency_state"):
+            return store.get_competency_state()
+        return default_competency_state()
+
+    def _get_fw_or_pilot_preview(self, comp: dict[str, Any], course_id: str) -> tuple[dict[str, Any], bool]:
+        """返回已保存的能力框架，缺失时仅返回只读试点预览（绝不自动落盘或调 AI）。"""
+        cid = str(course_id or "").strip()
+        fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+        if cid in fws and isinstance(fws[cid], dict):
+            return copy.deepcopy(fws[cid]), False
+        return build_pilot_framework(cid or "oep"), True
+
+    def _subject_catalog_items(self) -> list[dict[str, Any]]:
+        try:
+            items = self.registry.catalog() if getattr(self, "registry", None) else []
+        except Exception:
+            items = []
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if isinstance(item, dict) and item.get("id"):
+                out.append({
+                    "id": str(item["id"]),
+                    "name": str(item.get("name") or item["id"]),
+                    "short_label": str(item.get("short_label") or ""),
+                    "enabled": bool(item.get("enabled", True)),
+                })
+        return out
+
+    def _list_subject_chapters(self, course_id: str) -> list[dict[str, Any]]:
+        cid = str(course_id or "").strip()
+        pstore = self._practice_store(cid) if hasattr(self, "_practice_store") else None
+        if pstore is not None:
+            try:
+                snap = pstore.snapshot()
+                mods = snap.get("modules") or []
+                return [
+                    {
+                        "id": str(m.get("id") or ""),
+                        "name": str(m.get("name") or m.get("id") or ""),
+                        "summary": str(m.get("summary") or m.get("description") or "")[:160],
+                    }
+                    for m in mods
+                    if isinstance(m, dict) and m.get("id")
+                ]
+            except Exception:
+                return []
+        return []
+
+    def _build_frameworks_meta(self, comp: dict[str, Any]) -> list[dict[str, Any]]:
+        fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+        legacy = comp.get("legacy_archive") if isinstance(comp.get("legacy_archive"), dict) else {}
+        meta = []
+        seen: set[str] = set()
+        for item in self._subject_catalog_items():
+            cid = item["id"]
+            seen.add(cid)
+            fw = fws.get(cid) if isinstance(fws.get(cid), dict) else None
+            meta.append({
+                "course_id": cid,
+                "name": item["name"],
+                "enabled": item["enabled"],
+                "exists": fw is not None,
+                "version": int(fw.get("version") or 0) if fw else 0,
+                "model": str(fw.get("model") or "") if fw else "",
+                "has_legacy_archive": cid in legacy,
+            })
+        for cid, fw in fws.items():
+            if cid not in seen and isinstance(fw, dict):
+                meta.append({
+                    "course_id": str(cid),
+                    "name": str(cid),
+                    "enabled": True,
+                    "exists": True,
+                    "version": int(fw.get("version") or 1),
+                    "model": str(fw.get("model") or ""),
+                    "has_legacy_archive": cid in legacy,
+                })
+        return meta
+
+    def _list_recent_sessions(self, comp: dict[str, Any], course_id: str = "all", limit: int = 40) -> list[dict[str, Any]]:
+        cid = str(course_id or "all").strip()
+        ses_map = comp.get("sessions") if isinstance(comp.get("sessions"), dict) else {}
+        rows = []
+        for sid, ses in ses_map.items():
+            if not isinstance(ses, dict):
+                continue
+            s_cid = str(ses.get("course_id") or "")
+            if cid != "all" and s_cid != cid:
+                continue
+            spans = split_active_spans_by_day(ses.get("active_spans") or [])
+            rows.append({
+                "id": str(ses.get("id") or sid),
+                "course_id": s_cid,
+                "mode": str(ses.get("mode") or "smart"),
+                "scope": str(ses.get("scope") or "chapter"),
+                "scope_ids": list(ses.get("scope_ids") or []),
+                "started_at": _as_int(ses.get("started_at"), 0),
+                "ended_at": _as_int(ses.get("ended_at"), 0),
+                "question_count": len(set(str(q) for q in (ses.get("question_ids") or []) if q)),
+                "active_duration_ms": sum(spans.values()),
+            })
+        rows.sort(key=lambda r: (r["started_at"], r["id"]), reverse=True)
+        return rows[:max(1, limit)]
+
+    def _build_role_chat_fn(self, role: str):
+        profile = self._ai_profile(role) if hasattr(self, "_ai_profile") else None
+        if not profile:
+            return None
+
+        def _chat(system_prompt: str, user_text: str) -> str:
+            return call_model_text(
+                profile,
+                system_prompt,
+                [{"role": "user", "content": user_text}],
+                json_output=True,
+            )
+
+        return _chat
+
+    def _get_teacher_style_effective(self, course_id: str) -> str:
+        ai_store = getattr(self, "ai_store", None)
+        if ai_store is None or not hasattr(ai_store, "get_teacher_style"):
+            return ""
+        try:
+            cid = None if not course_id or course_id == "all" else course_id
+            ts = ai_store.get_teacher_style(cid)
+            if isinstance(ts, dict):
+                return str(ts.get("effective") or ts.get("custom") or "")
+            return str(ts or "")
+        except Exception:
+            return ""
+
+    def _resolve_session_dates(self, comp: dict[str, Any], session_id: str) -> tuple[str, str]:
+        if not session_id:
+            return "", ""
+        ses = (comp.get("sessions") or {}).get(session_id)
+        if not isinstance(ses, dict):
+            return "", ""
+        from course.competency_evidence import local_day_from_ms
+
+        started = _as_int(ses.get("started_at"), 0)
+        ended = _as_int(ses.get("ended_at"), 0) or started
+        if started <= 0:
+            return "", ""
+        s_day = local_day_from_ms(started)
+        e_day = local_day_from_ms(max(started, ended))
+        return s_day, e_day
+
+    def _handle_report_action(self, atype: str, body: dict) -> dict | None:
+        if not atype.startswith(("report_", "training_session_")):
+            return None
+
+        if atype == "report_get_overview":
+            comp = self._get_comp_state()
+            course_id = str(body.get("course_id") or "all").strip() or "all"
+            preset = str(body.get("preset") or "7d").strip() or "7d"
+            start_day = str(body.get("start_day") or "").strip()
+            end_day = str(body.get("end_day") or "").strip()
+            session_id = str(body.get("session_id") or "").strip()
+            if preset == "session" and session_id and not (start_day and end_day):
+                start_day, end_day = self._resolve_session_dates(comp, session_id)
+            stats = compute_overview_stats(
+                comp,
+                course_id=course_id,
+                preset=preset,
+                start_day=start_day,
+                end_day=end_day,
+                session_id=session_id if preset == "session" else "",
+            )
+            return {
+                "ok": True,
+                "overview": stats,
+                "frameworks_meta": self._build_frameworks_meta(comp),
+                "sessions": self._list_recent_sessions(comp, course_id),
+                "calls": 0,
+            }
+
+        if atype == "report_get_profile":
+            comp = self._get_comp_state()
+            course_id = str(body.get("course_id") or "all").strip() or "all"
+            preset = str(body.get("preset") or "7d").strip() or "7d"
+            start_day = str(body.get("start_day") or "").strip()
+            end_day = str(body.get("end_day") or "").strip()
+            chapter_id = str(body.get("chapter_id") or "").strip()
+            session_id = str(body.get("session_id") or "").strip()
+            if preset == "session" and session_id and not (start_day and end_day):
+                start_day, end_day = self._resolve_session_dates(comp, session_id)
+            period = resolve_period(preset, start_day=start_day, end_day=end_day, session_id=session_id)
+
+            if course_id == "all":
+                profile = build_profile_report(
+                    comp,
+                    "all",
+                    start_day=period["start_day"],
+                    end_day=period["end_day"],
+                    as_of_day=period["end_day"],
+                )
+                return {
+                    "ok": True,
+                    "profile": profile,
+                    "period": period,
+                    "frameworks_meta": self._build_frameworks_meta(comp),
+                    "is_pilot_preview": False,
+                    "calls": 0,
+                }
+
+            fw, is_preview = self._get_fw_or_pilot_preview(comp, course_id)
+            comp_view = copy.deepcopy(comp)
+            comp_view.setdefault("frameworks", {})[course_id] = fw
+            profile = build_profile_report(
+                comp_view,
+                course_id,
+                start_day=period["start_day"],
+                end_day=period["end_day"],
+                chapter_id=chapter_id,
+                as_of_day=period["end_day"],
+            )
+            legacy_map = comp.get("legacy_archive") if isinstance(comp.get("legacy_archive"), dict) else {}
+            ch_targets = fw.get("chapter_targets") if isinstance(fw.get("chapter_targets"), dict) else {}
+            return {
+                "ok": True,
+                "profile": profile,
+                "period": period,
+                "framework": fw,
+                "is_pilot_preview": is_preview,
+                "chapters": self._list_subject_chapters(course_id),
+                "chapter_target": copy.deepcopy(ch_targets.get(chapter_id)) if chapter_id else None,
+                "has_legacy_archive": course_id in legacy_map,
+                "frameworks_meta": self._build_frameworks_meta(comp),
+                "calls": 0,
+            }
+
+        if atype == "report_get_drilldown":
+            comp = self._get_comp_state()
+            course_id = str(body.get("course_id") or "all").strip() or "all"
+            qids = {str(x).strip() for x in (body.get("question_ids") or []) if str(x).strip()}
+            eids = {str(x).strip() for x in (body.get("evidence_ids") or []) if str(x).strip()}
+            ev_map = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
+            ses_map = comp.get("sessions") if isinstance(comp.get("sessions"), dict) else {}
+
+            matched = []
+            matched_sids: set[str] = set()
+            for eid, ev in ev_map.items():
+                if not isinstance(ev, dict):
+                    continue
+                if course_id != "all" and str(ev.get("course_id") or "") != course_id:
+                    continue
+                ev_id = str(ev.get("id") or eid)
+                ev_qid = str(ev.get("question_id") or "")
+                if (eids and ev_id in eids) or (qids and ev_qid in qids):
+                    matched.append(copy.deepcopy(ev))
+                    sid = str(ev.get("session_id") or "")
+                    if sid:
+                        matched_sids.add(sid)
+
+            matched.sort(key=lambda r: (_as_int(r.get("submitted_at"), 0), _as_int(r.get("part_index"), 1)), reverse=True)
+            sessions_info = {
+                sid: {
+                    "id": str(ses_map[sid].get("id") or sid),
+                    "course_id": str(ses_map[sid].get("course_id") or ""),
+                    "mode": str(ses_map[sid].get("mode") or ""),
+                    "scope": str(ses_map[sid].get("scope") or ""),
+                    "started_at": _as_int(ses_map[sid].get("started_at"), 0),
+                    "ended_at": _as_int(ses_map[sid].get("ended_at"), 0),
+                }
+                for sid in matched_sids
+                if isinstance(ses_map.get(sid), dict)
+            }
+            return {
+                "ok": True,
+                "evidence": matched,
+                "sessions": sessions_info,
+                "calls": 0,
+            }
+
+        if atype == "report_generate_framework":
+            course_id = str(body.get("course_id") or "").strip()
+            if not course_id or course_id == "all":
+                return {"ok": False, "error": "请先选择具体学科再生成能力框架。"}
+            use_ai = bool(body.get("use_ai", False))
+            comp = self._get_comp_state()
+            fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+            old_fw = fws.get(course_id) if isinstance(fws.get(course_id), dict) else None
+
+            if not use_ai:
+                fw = build_pilot_framework(course_id)
+                if isinstance(old_fw, dict):
+                    fw["version"] = max(_as_int(fw.get("version"), 1), _as_int(old_fw.get("version"), 1) + 1)
+                fw["generated_at"] = int(time.time())
+                saved = self.store.save_competency_framework(course_id, fw)
+                self._notify_report_update()
+                return {"ok": True, "framework": saved, "used_ai": False, "calls": 0}
+
+            chapters = self._list_subject_chapters(course_id)
+            outline_text = "\n".join(
+                f"{ch['id']} {ch['name']}: {ch['summary']}".strip()
+                for ch in chapters
+            ) or f"学科：{course_id}"
+            chapter_hint = {
+                ch["id"]: {"name": ch["name"], "target_level": "III", "review_days": 7}
+                for ch in chapters
+            }
+            chat_fn = self._build_role_chat_fn("generator")
+            if chat_fn is None:
+                return {"ok": False, "error": "未配置可用的出题/架构模型，已保留现有能力框架。", "framework": old_fw, "calls": 0}
+            new_fw, err = generate_framework_ai(course_id, outline_text, chapter_hint, chat_fn, old_fw=old_fw)
+            if err or not isinstance(new_fw, dict):
+                return {"ok": False, "error": err or "生成能力框架失败，已保留旧框架。", "framework": old_fw, "calls": 1}
+            saved = self.store.save_competency_framework(course_id, new_fw)
+            self._notify_report_update()
+            return {"ok": True, "framework": saved, "used_ai": True, "calls": 1}
+
+        if atype == "report_regrade_evidence":
+            eid = str(body.get("evidence_id") or "").strip()
+            if not eid:
+                return {"ok": False, "error": "缺少 evidence_id。"}
+            passed_val = body.get("passed")
+            voided_val = body.get("voided")
+            updated, stale_ids = self.store.regrade_competency_evidence(
+                eid,
+                passed=bool(passed_val) if passed_val is not None else None,
+                cause=str(body["cause"]) if "cause" in body and body["cause"] is not None else None,
+                evidence_text=str(body["evidence_text"]) if "evidence_text" in body and body["evidence_text"] is not None else None,
+                voided=bool(voided_val) if voided_val is not None else None,
+            )
+            if updated is None:
+                return {"ok": False, "error": "未找到对应的评估证据。"}
+            self._notify_report_update()
+            return {"ok": True, "evidence": updated, "stale_report_ids": stale_ids}
+
+        if atype == "report_list_history":
+            comp = self._get_comp_state()
+            reports = list_reports(
+                comp,
+                course_id=str(body.get("course_id") or "all").strip() or "all",
+                report_type=str(body.get("report_type") or "").strip(),
+                start_day=str(body.get("start_day") or "").strip(),
+                end_day=str(body.get("end_day") or "").strip(),
+            )
+            return {"ok": True, "reports": reports, "calls": 0}
+
+        if atype == "report_compare":
+            comp = self._get_comp_state()
+            reports_map = comp.get("reports") if isinstance(comp.get("reports"), dict) else {}
+            id_a = str(body.get("report_id_a") or "").strip()
+            id_b = str(body.get("report_id_b") or "").strip()
+            rep_a = reports_map.get(id_a)
+            rep_b = reports_map.get(id_b)
+            if not isinstance(rep_a, dict) or not isinstance(rep_b, dict):
+                return {"ok": False, "error": "请选择两份已存档报告进行对比。", "calls": 0}
+            return {
+                "ok": True,
+                "comparison": compare_reports(rep_a, rep_b),
+                "report_a": copy.deepcopy(rep_a),
+                "report_b": copy.deepcopy(rep_b),
+                "calls": 0,
+            }
+
+        if atype == "report_generate_commentary":
+            comp = self._get_comp_state()
+            course_id = str(body.get("course_id") or "all").strip() or "all"
+            report_type = str(body.get("report_type") or "weekly").strip() or "weekly"
+            start_day = str(body.get("start_day") or "").strip()
+            end_day = str(body.get("end_day") or "").strip()
+            session_id = str(body.get("session_id") or "").strip()
+            focus_question = str(body.get("focus_question") or "").strip()
+            force_regen = bool(body.get("force_regenerate", False))
+
+            if report_type == "session" and session_id and not (start_day and end_day):
+                start_day, end_day = self._resolve_session_dates(comp, session_id)
+            if not (start_day and end_day):
+                preset_map = {"daily": "today", "weekly": "7d", "monthly": "30d", "session": "session", "custom": "custom"}
+                period = resolve_period(preset_map.get(report_type, "7d"), start_day=start_day, end_day=end_day, session_id=session_id)
+                start_day, end_day = period["start_day"], period["end_day"]
+
+            # 先查缓存与有效记录数，避免不必要的模型构造/调用
+            if not force_regen:
+                existing_list = [
+                    r for r in list_reports(comp, course_id=course_id, report_type=report_type)
+                    if str(r.get("start_day") or "") == start_day
+                    and str(r.get("end_day") or "") == end_day
+                    and str(r.get("session_id") or "") == session_id
+                ]
+                if existing_list:
+                    return {
+                        "ok": True,
+                        "report": existing_list[0],
+                        "reused": True,
+                        "created": False,
+                        "calls": 0,
+                    }
+
+            stats_check = compute_overview_stats(
+                comp,
+                course_id=course_id,
+                preset="session" if report_type == "session" and session_id else "custom",
+                start_day=start_day,
+                end_day=end_day,
+                session_id=session_id if report_type == "session" else "",
+            )
+            if int(stats_check.get("completed_questions") or 0) <= 0:
+                return {"ok": False, "error": "当前筛选范围内无有效训练记录，未发起请求。", "calls": 0}
+
+            chat_fn = self._build_role_chat_fn("teacher") or self._build_role_chat_fn("evaluator")
+            if chat_fn is None:
+                return {"ok": False, "error": "未配置可用的授课教师或批改模型，请先在「模型配置」中设置。", "calls": 0}
+
+            teacher_style = self._get_teacher_style_effective(course_id)
+            report, created, err = generate_teacher_commentary(
+                comp,
+                course_id=course_id,
+                report_type=report_type,
+                start_day=start_day,
+                end_day=end_day,
+                session_id=session_id if report_type == "session" else "",
+                focus_question=focus_question,
+                teacher_style=teacher_style,
+                chat_fn=chat_fn,
+                force_regenerate=force_regen,
+            )
+            if err or not isinstance(report, dict):
+                return {"ok": False, "error": err or "生成点评失败，已保留旧报告。", "calls": 1}
+
+            if created:
+                saved = self.store.save_learning_report(report)
+                self._notify_report_update()
+            else:
+                saved = report
+            return {
+                "ok": True,
+                "report": saved,
+                "reused": not created,
+                "created": created,
+                "calls": 1 if created else 0,
+            }
+
+        if atype == "report_migrate_legacy":
+            course_id = str(body.get("course_id") or "").strip()
+            if not course_id or course_id == "all":
+                return {"ok": False, "error": "请选择具体学科进行旧记录归档。"}
+            pstore = self._practice_store(course_id) if hasattr(self, "_practice_store") else None
+            lesson_progress: dict[str, Any] = {}
+            if pstore is not None:
+                try:
+                    snap = pstore.snapshot()
+                    if isinstance(snap.get("lesson_progress"), dict):
+                        lesson_progress = copy.deepcopy(snap["lesson_progress"])
+                    elif hasattr(pstore, "_state") and isinstance(pstore._state.get("lesson_progress"), dict):
+                        lesson_progress = copy.deepcopy(pstore._state["lesson_progress"])
+                except Exception:
+                    lesson_progress = {}
+            comp = self._get_comp_state()
+            record = migrate_legacy_lesson_records(comp, course_id, lesson_progress)
+            self.store.save_competency_state(comp)
+            self._notify_report_update()
+            return {"ok": True, "archive": record, "calls": 0}
+
+        if atype == "training_session_start":
+            course_id = str(body.get("course_id") or "oep").strip() or "oep"
+            comp = self._get_comp_state()
+            fw, _is_preview = self._get_fw_or_pilot_preview(comp, course_id)
+            ses = new_session(
+                course_id,
+                mode=str(body.get("mode") or "smart"),
+                scope=str(body.get("scope") or "chapter"),
+                scope_ids=[str(x) for x in (body.get("scope_ids") or []) if x],
+                question_type=str(body.get("question_type") or "auto"),
+                difficulty_range=_clamp_pair(body.get("difficulty_range"), [20, 80]),
+                novelty_range=_clamp_pair(body.get("novelty_range"), [20, 80]),
+                budget_questions=_as_int(body.get("budget_questions"), 0),
+                budget_minutes=_as_int(body.get("budget_minutes"), 0),
+            )
+            saved_ses = self.store.save_training_session(ses)
+            ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == course_id]
+            decision = decide_next_item(fw, ev_list, saved_ses)
+            self._notify_report_update()
+            return {"ok": True, "session": saved_ses, "decision": decision}
+
+        if atype == "training_session_span":
+            sid = str(body.get("session_id") or "").strip()
+            if not sid:
+                return {"ok": False, "error": "缺少 session_id。"}
+            comp = self._get_comp_state()
+            ses = (comp.get("sessions") or {}).get(sid)
+            if not isinstance(ses, dict):
+                return {"ok": False, "error": "未找到训练会话。"}
+            s_ms = _as_int(body.get("start_ms"), 0)
+            e_ms = _as_int(body.get("end_ms"), 0)
+            if e_ms > s_ms > 0:
+                record_active_span(ses, s_ms, e_ms)
+                saved_ses = self.store.save_training_session(ses)
+                return {"ok": True, "session": saved_ses}
+            return {"ok": True, "session": ses}
+
+        if atype == "training_session_next":
+            sid = str(body.get("session_id") or "").strip()
+            if not sid:
+                return {"ok": False, "error": "缺少 session_id。"}
+            comp = self._get_comp_state()
+            ses = (comp.get("sessions") or {}).get(sid)
+            if not isinstance(ses, dict):
+                return {"ok": False, "error": "未找到训练会话。"}
+            cid = str(ses.get("course_id") or "oep")
+            fw, _is_preview = self._get_fw_or_pilot_preview(comp, cid)
+            ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == cid]
+            decision = decide_next_item(fw, ev_list, ses)
+            return {"ok": True, "session": ses, "decision": decision}
+
+        if atype == "training_session_convert_practice":
+            sid = str(body.get("session_id") or "").strip()
+            qid = str(body.get("question_id") or "").strip()
+            if not sid or not qid:
+                return {"ok": False, "error": "缺少 session_id 或 question_id。"}
+            comp = self._get_comp_state()
+            ses = (comp.get("sessions") or {}).get(sid)
+            if not isinstance(ses, dict):
+                return {"ok": False, "error": "未找到训练会话。"}
+            ok = convert_question_to_practice(ses, qid)
+            if not ok:
+                # 若当前题尚未写入 session.current_question/question_ids，仍仅标记该单题转换列表
+                converted = list(ses.get("converted_question_ids") or [])
+                if qid not in converted:
+                    converted.append(qid)
+                    ses["converted_question_ids"] = converted
+                    ses["updated_at"] = max(_as_int(ses.get("updated_at"), 0), int(time.time() * 1000))
+                ok = True
+            saved_ses = self.store.save_training_session(ses)
+            self._notify_report_update()
+            return {"ok": ok, "session": saved_ses, "question_id": qid}
+
+        if atype == "training_session_finish":
+            sid = str(body.get("session_id") or "").strip()
+            if not sid:
+                return {"ok": False, "error": "缺少 session_id。"}
+            comp = self._get_comp_state()
+            ses = (comp.get("sessions") or {}).get(sid)
+            if not isinstance(ses, dict):
+                return {"ok": False, "error": "未找到训练会话。"}
+            finish_session(ses, _as_int(body.get("ended_at_ms"), 0))
+            saved_ses = self.store.save_training_session(ses)
+            self._notify_report_update()
+            return {"ok": True, "session": saved_ses}
+
+        return None

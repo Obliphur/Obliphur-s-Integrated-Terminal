@@ -1,0 +1,926 @@
+# -*- coding: utf-8 -*-
+"""能力评估与学习报告（修订稿 1.0）离线自检脚本。"""
+
+from __future__ import annotations
+
+import copy
+from datetime import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from course.adaptive_selector import decide_next_item
+from course.competency_evidence import (
+    build_profile_report,
+    compute_ability_profile,
+    convert_question_to_practice,
+    default_competency_state,
+    local_day_from_ms,
+    migrate_legacy_lesson_records,
+    new_session,
+    record_active_span,
+    split_active_spans_by_day,
+    update_session_current_question,
+    upsert_evidence,
+)
+from course.competency_framework import (
+    build_pilot_framework,
+    diff_frameworks,
+    generate_framework_ai,
+    validate_framework,
+)
+from course.course_store import CourseStore
+from course.learning_report import (
+    compute_overview_stats,
+    generate_teacher_commentary,
+)
+from devsync.devsync_docs import DocSyncMixin
+from pages.course_page.handlers_report import _ReportHandlersMixin
+from pages.course_web import build_course_html
+
+
+def _local_ms(year: int, month: int, day: int, hour: int, minute: int, second: int = 0) -> int:
+    """构造本地时区毫秒时间戳。"""
+    dt = datetime(year, month, day, hour, minute, second).astimezone()
+    return int(round(dt.timestamp() * 1000))
+
+
+def _seed_math_three_questions(store: CourseStore, day: str = "2026-12-20") -> tuple[dict, list[dict]]:
+    """按提案第 02 节造出数学「函数」三题（M01，smart 模式）并写入 store。"""
+    y, m, d = (int(x) for x in day.split("-"))
+    fw = build_pilot_framework("oep")
+    ok, errs = validate_framework(fw)
+    assert ok, f"内置数学试点框架校验失败: {errs}"
+    store.save_competency_framework("oep", fw)
+
+    ses = new_session(
+        "oep",
+        mode="smart",
+        scope="chapter",
+        scope_ids=["M01"],
+        started_at=_local_ms(y, m, d, 19, 0),
+        session_id="ses_m01_demo",
+    )
+    record_active_span(ses, _local_ms(y, m, d, 19, 0), _local_ms(y, m, d, 19, 30))
+    for qid in ("q_m01_1", "q_m01_2", "q_m01_3"):
+        update_session_current_question(ses, {"question_id": qid})
+    store.save_training_session(ses)
+
+    ev_items = [
+        # Q1：独立综合题（3 小问）——求导(pass)、图像判断(pass)、临界点取值条件(fail)
+        {
+            "id": "ev_q1_p1",
+            "session_id": ses["id"],
+            "question_id": "q_m01_1",
+            "part_index": 1,
+            "part_count": 3,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_deduction",
+            "dimension_id": "dim_logic",
+            "difficulty": 55,
+            "novelty": 40,
+            "mode": "smart",
+            "effective_mode": "test",
+            "assisted": False,
+            "hint_count": 0,
+            "passed": True,
+            "cause": "",
+            "evidence_text": "求导过程与符号正确",
+            "context_tag": "ctx_func_1",
+            "submitted_at": _local_ms(y, m, d, 19, 5),
+            "submitted_day": day,
+            "target_level": "III",
+        },
+        {
+            "id": "ev_q1_p2",
+            "session_id": ses["id"],
+            "question_id": "q_m01_1",
+            "part_index": 2,
+            "part_count": 3,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_graph_analysis",
+            "dimension_id": "dim_visual",
+            "difficulty": 55,
+            "novelty": 40,
+            "mode": "smart",
+            "effective_mode": "test",
+            "assisted": False,
+            "hint_count": 0,
+            "passed": True,
+            "cause": "",
+            "evidence_text": "单调区间与图像趋势判断准确",
+            "context_tag": "ctx_func_1",
+            "submitted_at": _local_ms(y, m, d, 19, 8),
+            "submitted_day": day,
+            "target_level": "III",
+        },
+        {
+            "id": "ev_q1_p3",
+            "session_id": ses["id"],
+            "question_id": "q_m01_1",
+            "part_index": 3,
+            "part_count": 3,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_case_analysis",
+            "dimension_id": "dim_logic",
+            "difficulty": 60,
+            "novelty": 45,
+            "mode": "smart",
+            "effective_mode": "test",
+            "assisted": False,
+            "hint_count": 0,
+            "passed": False,
+            "cause": "条件遗漏",
+            "evidence_text": "遗漏临界点等号取舍讨论",
+            "context_tag": "ctx_func_1",
+            "submitted_at": _local_ms(y, m, d, 19, 12),
+            "submitted_day": day,
+            "target_level": "III",
+        },
+        # Q2：辅助练习变式（1 小问，hint_count=2）
+        {
+            "id": "ev_q2_p1",
+            "session_id": ses["id"],
+            "question_id": "q_m01_2",
+            "part_index": 1,
+            "part_count": 1,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_case_analysis",
+            "dimension_id": "dim_logic",
+            "difficulty": 50,
+            "novelty": 35,
+            "mode": "smart",
+            "effective_mode": "practice",
+            "assisted": True,
+            "hint_count": 2,
+            "passed": True,
+            "cause": "",
+            "evidence_text": "在两次提示后补齐临界点讨论",
+            "context_tag": "ctx_func_2",
+            "submitted_at": _local_ms(y, m, d, 19, 18),
+            "submitted_day": day,
+            "target_level": "III",
+        },
+        # Q3：另一情境独立普通题（1 小问）
+        {
+            "id": "ev_q3_p1",
+            "session_id": ses["id"],
+            "question_id": "q_m01_3",
+            "part_index": 1,
+            "part_count": 1,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_case_analysis",
+            "dimension_id": "dim_logic",
+            "difficulty": 60,
+            "novelty": 50,
+            "mode": "smart",
+            "effective_mode": "test",
+            "assisted": False,
+            "hint_count": 0,
+            "passed": True,
+            "cause": "",
+            "evidence_text": "在新情境下独立完成临界点检验",
+            "context_tag": "ctx_other",
+            "submitted_at": _local_ms(y, m, d, 19, 25),
+            "submitted_day": day,
+            "target_level": "III",
+        },
+    ]
+    for ev in ev_items:
+        changed, _ = store.upsert_competency_evidence(ev)
+        assert changed, f"写入证据失败: {ev['id']}"
+    return ses, ev_items
+
+
+def _make_mock_reply(text: str = "临界点讨论已见进步，仍需跨情境复验。") -> str:
+    return json.dumps(
+        {
+            "teacher_commentary": {
+                "progress": "求导与图像判断稳定通过。",
+                "issues": "临界点等号取舍曾出现条件遗漏。",
+                "suggestion": "再完成一道新情境独立题确认稳定性。",
+                "full_text": text,
+            },
+            "recommended_training": {
+                "course_id": "oep",
+                "scope": "ability",
+                "scope_ids": ["ab_case_analysis"],
+                "ability_ids": ["ab_case_analysis"],
+                "difficulty_range": [45, 70],
+                "novelty_range": [40, 70],
+                "mode": "independent",
+                "reason": "补齐跨情境稳定性证据。",
+            },
+        },
+        ensure_ascii=False,
+    )
+
+
+class _DummyReportPage(_ReportHandlersMixin):
+    """用于离线调用 _ReportHandlersMixin 的轻量宿主。"""
+
+    def __init__(self, store: CourseStore, chat_fn=None):
+        self.store = store
+        self._mock_chat_fn = chat_fn
+
+    def _build_role_chat_fn(self, role: str):
+        return self._mock_chat_fn
+
+
+def test_math_three_question_chain():
+    """场景 1：提案第 02 节数学「函数」三题完整链路。"""
+    with tempfile.TemporaryDirectory() as td:
+        store = CourseStore(td)
+        ses, _ = _seed_math_three_questions(store, day="2026-12-20")
+        comp = store.get_competency_state()
+
+        stats = compute_overview_stats(
+            comp,
+            course_id="oep",
+            preset="custom",
+            start_day="2026-12-20",
+            end_day="2026-12-20",
+            today="2026-12-20",
+        )
+        assert stats["completed_questions"] == 3, stats
+        assert stats["independent_questions"] == 2, stats
+        assert stats["assisted_questions"] == 1, stats
+        assert stats["independent_part_passed"] == 3, stats
+        assert stats["independent_part_total"] == 4, stats
+        assert stats["hint_used_questions"] == 1, stats
+        assert stats["duration_missing"] is False, stats
+        assert stats["active_duration_ms"] == 30 * 60 * 1000, stats
+
+        prof = build_profile_report(
+            comp,
+            "oep",
+            start_day="2026-12-20",
+            end_day="2026-12-20",
+            chapter_id="M01",
+            as_of_day="2026-12-20",
+        )
+        case_ab = prof["abilities"]["ab_case_analysis"]
+        assert case_ab["independent_fail_count"] == 1, case_ab
+        assert case_ab["independent_pass_count"] == 1, case_ab
+        assert case_ab["assisted_count"] >= 1, case_ab
+        assert case_ab["confirmed_level"] == "", f"单情境独立通过不应直接确认等级: {case_ab}"
+        assert case_ab["status"] != "已确认", case_ab
+
+        fw = comp["frameworks"]["oep"]
+        ev_list = list(comp["evidence"].values())
+        decision = decide_next_item(fw, ev_list, ses, today_day="2026-12-20", rng_seed=42)
+        assert decision["stop"] is False, decision
+        assert decision["target_ability_id"], decision
+        assert decision["chapter_id"] == "M01", decision
+        assert decision["effective_mode"] in ("test", "practice", "variant", "review"), decision
+        assert decision["display_mode_label"], decision
+
+
+def test_zero_extra_model_calls():
+    """场景 2：零额外模型请求核对及单次触发、复用、失败不重试。"""
+    with tempfile.TemporaryDirectory() as td:
+        store = CourseStore(td)
+        call_log = {"count": 0}
+
+        def _forbid_chat(sys_prompt: str, user_text: str) -> str:
+            call_log["count"] += 1
+            raise AssertionError("浏览/汇总/缓存复用/无有效记录场景严禁调用模型")
+
+        page = _DummyReportPage(store, chat_fn=_forbid_chat)
+
+        # 0 条有效记录时各只读动作及生成点评均不得调模型
+        for payload in (
+            ("report_get_overview", {"course_id": "oep", "preset": "custom", "start_day": "2026-12-20", "end_day": "2026-12-20"}),
+            ("report_get_profile", {"course_id": "oep", "preset": "custom", "start_day": "2026-12-20", "end_day": "2026-12-20"}),
+            ("report_list_history", {"course_id": "oep"}),
+            ("report_compare", {"report_id_a": "missing_a", "report_id_b": "missing_b"}),
+        ):
+            res = page._handle_report_action(payload[0], payload[1])
+            assert res is not None and res.get("calls") == 0, (payload[0], res)
+
+        r_empty = page._handle_report_action(
+            "report_generate_commentary",
+            {"course_id": "oep", "report_type": "weekly", "start_day": "2026-12-20", "end_day": "2026-12-20"},
+        )
+        assert r_empty["ok"] is False and r_empty["calls"] == 0, r_empty
+        assert call_log["count"] == 0, call_log
+
+        # 写入有效数据后，显式触发生成点评严格调用 1 次
+        _seed_math_three_questions(store, day="2026-12-20")
+
+        def _ok_chat(sys_prompt: str, user_text: str) -> str:
+            call_log["count"] += 1
+            return _make_mock_reply("第一份点评：重点巩固临界点取舍。")
+
+        page._mock_chat_fn = _ok_chat
+        r1 = page._handle_report_action(
+            "report_generate_commentary",
+            {"course_id": "oep", "report_type": "weekly", "start_day": "2026-12-20", "end_day": "2026-12-20"},
+        )
+        assert r1["ok"] is True and r1["created"] is True and r1["reused"] is False, r1
+        assert r1["calls"] == 1 and call_log["count"] == 1, (r1, call_log)
+        rep1_id = r1["report"]["id"]
+
+        # 相同范围再次请求：直接复用缓存，0 次模型调用
+        page._mock_chat_fn = _forbid_chat
+        r2 = page._handle_report_action(
+            "report_generate_commentary",
+            {"course_id": "oep", "report_type": "weekly", "start_day": "2026-12-20", "end_day": "2026-12-20"},
+        )
+        assert r2["ok"] is True and r2["reused"] is True and r2["created"] is False, r2
+        assert r2["calls"] == 0 and call_log["count"] == 1, (r2, call_log)
+        assert r2["report"]["id"] == rep1_id
+
+        # 再写入一份不同类型报告用于对比，对比/历史/概况/画像仍为 0 次调用
+        page._mock_chat_fn = _ok_chat
+        r_daily = page._handle_report_action(
+            "report_generate_commentary",
+            {"course_id": "oep", "report_type": "daily", "start_day": "2026-12-20", "end_day": "2026-12-20"},
+        )
+        assert r_daily["ok"] is True and call_log["count"] == 2
+        rep2_id = r_daily["report"]["id"]
+
+        page._mock_chat_fn = _forbid_chat
+        assert page._handle_report_action("report_list_history", {"course_id": "oep"})["calls"] == 0
+        cmp_res = page._handle_report_action("report_compare", {"report_id_a": rep1_id, "report_id_b": rep2_id})
+        assert cmp_res["ok"] is True and cmp_res["calls"] == 0, cmp_res
+        assert page._handle_report_action("report_get_overview", {"course_id": "oep", "preset": "custom", "start_day": "2026-12-20", "end_day": "2026-12-20"})["calls"] == 0
+        assert page._handle_report_action("report_get_profile", {"course_id": "oep", "preset": "custom", "start_day": "2026-12-20", "end_day": "2026-12-20"})["calls"] == 0
+        assert call_log["count"] == 2
+
+        # 模拟失败（强制重生成）：严格仅 1 次调用、不重试、原报告与统计不受损
+        fail_calls = {"count": 0}
+
+        def _fail_chat(sys_prompt: str, user_text: str) -> str:
+            fail_calls["count"] += 1
+            raise RuntimeError("模拟模型超时")
+
+        page._mock_chat_fn = _fail_chat
+        rf = page._handle_report_action(
+            "report_generate_commentary",
+            {
+                "course_id": "oep",
+                "report_type": "weekly",
+                "start_day": "2026-12-20",
+                "end_day": "2026-12-20",
+                "force_regenerate": True,
+            },
+        )
+        assert rf["ok"] is False and rf["calls"] == 1 and fail_calls["count"] == 1, (rf, fail_calls)
+
+        comp_after = store.get_competency_state()
+        assert rep1_id in comp_after["reports"]
+        assert comp_after["reports"][rep1_id]["teacher_commentary"]["full_text"] == "第一份点评：重点巩固临界点取舍。"
+        stats_after = compute_overview_stats(
+            comp_after, course_id="oep", preset="custom", start_day="2026-12-20", end_day="2026-12-20"
+        )
+        assert stats_after["completed_questions"] == 3
+
+
+def test_cross_device_sync_and_regrade():
+    """场景 3：跨端同步 + 重复同步去重 + 另一端重判 + 回传标过期 + devsync 单调合并。"""
+    with tempfile.TemporaryDirectory() as dir_a, tempfile.TemporaryDirectory() as dir_b:
+        store_a = CourseStore(dir_a)
+        store_b = CourseStore(dir_b)
+
+        _seed_math_three_questions(store_a, day="2026-12-20")
+        comp_a = store_a.get_competency_state()
+        orig_text = "原点评：临界点取舍遗漏，建议针对性复练。"
+        rep, created, err = generate_teacher_commentary(
+            comp_a,
+            course_id="oep",
+            report_type="weekly",
+            start_day="2026-12-20",
+            end_day="2026-12-20",
+            chat_fn=lambda _s, _u: _make_mock_reply(orig_text),
+        )
+        assert created and not err and isinstance(rep, dict), err
+        assert "ev_q1_p3" in rep["cited_evidence_ids"], rep["cited_evidence_ids"]
+        assert rep["stale_by_regrade"] is False
+        saved_rep = store_a.save_learning_report(rep)
+        rid = saved_rep["id"]
+
+        # A -> B 首次同步
+        doc_a = store_a.sync_doc()
+        assert "comp:ev:oep" in doc_a
+        assert store_b.apply_sync_doc(doc_a) is True
+
+        # 重复同步相同文档：题量与证据条数不增长
+        ev_cnt_before = len(store_b.get_competency_state()["evidence"])
+        assert store_b.apply_sync_doc(doc_a) is False
+        comp_b = store_b.get_competency_state()
+        assert len(comp_b["evidence"]) == ev_cnt_before == 5
+        stats_b = compute_overview_stats(
+            comp_b, course_id="oep", preset="custom", start_day="2026-12-20", end_day="2026-12-20"
+        )
+        assert stats_b["completed_questions"] == 3
+        assert stats_b["independent_part_passed"] == 3
+        assert stats_b["independent_part_total"] == 4
+
+        # 在 B 端重判 Q1 第 3 小问为通过
+        old_day = comp_b["evidence"]["ev_q1_p3"]["submitted_day"]
+        updated_ev, stale_b = store_b.regrade_competency_evidence("ev_q1_p3", passed=True, cause="")
+        assert updated_ev is not None
+        assert updated_ev["rev"] == 2, updated_ev
+        assert updated_ev["passed"] is True and updated_ev["cause"] == ""
+        assert updated_ev["original_passed"] is False, updated_ev
+        assert updated_ev["original_cause"] == "条件遗漏", updated_ev
+        assert updated_ev["submitted_day"] == old_day, updated_ev
+        assert rid in stale_b, stale_b
+
+        # B -> A 回传同步
+        assert store_a.apply_sync_doc(store_b.sync_doc()) is True
+        comp_a2 = store_a.get_competency_state()
+        stats_a2 = compute_overview_stats(
+            comp_a2, course_id="oep", preset="custom", start_day="2026-12-20", end_day="2026-12-20"
+        )
+        assert stats_a2["completed_questions"] == 3
+        assert stats_a2["independent_part_passed"] == 4
+        assert stats_a2["independent_part_total"] == 4
+
+        rep_a2 = comp_a2["reports"][rid]
+        assert rep_a2["stale_by_regrade"] is True, rep_a2
+        assert rep_a2["teacher_commentary"]["full_text"] == orig_text, rep_a2
+
+        # 校验 devsync_docs 将 comp:ev:oep 视为单调合并文档（即使远端时间戳更旧也不被 LWW 丢弃）
+        applied_changes: list[tuple[str, dict]] = []
+
+        class _FakeLocal:
+            def __init__(self, doc_val):
+                self._doc_val = doc_val
+
+            def docs(self):
+                return {"course": copy.deepcopy(self._doc_val)}
+
+            def apply(self, doc, changes):
+                applied_changes.append((doc, copy.deepcopy(changes)))
+
+            def changed(self):
+                pass
+
+            def dev_mode(self):
+                return False
+
+            def away_window(self):
+                return None
+
+            def peer_saw_me(self, _info):
+                pass
+
+            def away_priority(self, *_args):
+                pass
+
+            def set_dev_mode(self, _v):
+                pass
+
+        class _FakeSync(DocSyncMixin):
+            def __init__(self, local_obj):
+                self.local = local_obj
+                self.my_id = "dev_a"
+                self.lock = threading.Lock()
+                self.state = {
+                    "gone": {},
+                    "peers": {"dev_b": {}},
+                    "ledgers": {},
+                    "status": {},
+                    "track": {
+                        "course": {
+                            "comp:ev:oep": ["old_hash", 9999999999999],
+                        }
+                    },
+                }
+
+            def _peer_offset(self, _sender):
+                return 0
+
+            def mother_id(self):
+                return "dev_b"
+
+            def _voice_inventory(self):
+                return {}
+
+            def _stamp(self, local_docs):
+                return {
+                    "course": {
+                        "comp:ev:oep": [9999999999999, local_docs["course"]["comp:ev:oep"]],
+                    }
+                }
+
+            def _save(self):
+                pass
+
+        local_course = {"comp:ev:oep": copy.deepcopy(store_a.sync_doc()["comp:ev:oep"])}
+        remote_ev_bucket = copy.deepcopy(local_course["comp:ev:oep"])
+        remote_ev_bucket["ev_q1_p3"]["rev"] = 3
+        remote_ev_bucket["ev_q1_p3"]["passed"] = False
+        sync_obj = _FakeSync(_FakeLocal(local_course))
+        sync_obj.merge(
+            {
+                "device": {"id": "dev_b"},
+                "docs": {
+                    "course": {
+                        # 刻意使用极旧时间戳，若走 LWW 会被丢弃
+                        "comp:ev:oep": [1000, remote_ev_bucket],
+                    }
+                },
+            },
+            init=False,
+        )
+        assert any(doc == "course" and "comp:ev:oep" in ch for doc, ch in applied_changes), (
+            f"comp:ev:oep 必须走单调合并，不得被 LWW 忽略: {applied_changes}"
+        )
+
+
+def test_observation_dedup_cross_day_and_levels():
+    """场景 4：5 小问拓展题观测去重、V 级跨日复验门槛、确认后连错标待复验、未测留空与列表降级。"""
+    fw = build_pilot_framework("oep")
+    comp = default_competency_state()
+    comp["frameworks"]["oep"] = fw
+
+    day1 = "2026-12-20"
+    day2 = "2026-12-21"
+    for idx in range(1, 6):
+        upsert_evidence(
+            comp,
+            {
+                "id": f"ev_ext_{idx}",
+                "session_id": "ses_ext",
+                "question_id": "q_ext_1",
+                "part_index": idx,
+                "part_count": 5,
+                "course_id": "oep",
+                "chapter_id": "M01",
+                "ability_id": "ab_case_analysis",
+                "dimension_id": "dim_logic",
+                "effective_mode": "test",
+                "assisted": False,
+                "passed": True,
+                "context_tag": "ctx_ext",
+                "target_level": "V",
+                "submitted_at": _local_ms(2026, 12, 20, 10, idx),
+                "submitted_day": day1,
+            },
+        )
+
+    stats = compute_overview_stats(
+        comp, course_id="oep", preset="custom", start_day=day1, end_day=day1, today=day1
+    )
+    assert stats["completed_questions"] == 1, stats
+    assert stats["independent_part_total"] == 5, stats
+    assert stats["independent_part_passed"] == 5, stats
+
+    prof1 = compute_ability_profile(list(comp["evidence"].values()), fw, today_day=day1)
+    ab1 = prof1["abilities"]["ab_case_analysis"]
+    assert ab1["sample_size"] == 1, ab1
+    assert ab1["confirmed_level"] == "", f"单道 5 小问拓展题只能计 1 次观测，不得自行确认等级: {ab1}"
+    assert ab1["preliminary_level"] == "V", ab1
+    assert ab1["cross_day_review_passed"] is False, ab1
+
+    # 未测维度严禁填 0；有效维度 < 3 时必须启用列表降级
+    unmeasured_dims = [d for d in prof1["dimensions"] if d["id"] != "dim_logic"]
+    assert unmeasured_dims and all(d["score"] is None for d in unmeasured_dims), unmeasured_dims
+    assert prof1["valid_axes_count"] == 1 and prof1["use_list_fallback"] is True, prof1
+
+    # 同日另一情境独立通过（无跨日复验）：可确认 IV，但不能确认 V
+    upsert_evidence(
+        comp,
+        {
+            "id": "ev_ext_ctx2",
+            "session_id": "ses_ext2",
+            "question_id": "q_ext_2",
+            "part_index": 1,
+            "part_count": 1,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_case_analysis",
+            "dimension_id": "dim_logic",
+            "effective_mode": "test",
+            "assisted": False,
+            "passed": True,
+            "context_tag": "ctx_ext_2",
+            "target_level": "V",
+            "submitted_at": _local_ms(2026, 12, 20, 14, 0),
+            "submitted_day": day1,
+        },
+    )
+    prof2 = compute_ability_profile(list(comp["evidence"].values()), fw, today_day=day1)
+    ab2 = prof2["abilities"]["ab_case_analysis"]
+    assert ab2["confirmed_level"] == "IV", f"缺少跨日复验时最高确认 IV: {ab2}"
+    assert ab2["cross_day_review_passed"] is False, ab2
+
+    # 跨日延迟复验通过（submitted_day > first_pass_day 且 effective_mode == "review"）：确认 V
+    upsert_evidence(
+        comp,
+        {
+            "id": "ev_ext_review",
+            "session_id": "ses_ext3",
+            "question_id": "q_ext_3",
+            "part_index": 1,
+            "part_count": 1,
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_case_analysis",
+            "dimension_id": "dim_logic",
+            "effective_mode": "review",
+            "assisted": False,
+            "passed": True,
+            "context_tag": "ctx_ext_review",
+            "target_level": "V",
+            "submitted_at": _local_ms(2026, 12, 21, 9, 0),
+            "submitted_day": day2,
+        },
+    )
+    prof3 = compute_ability_profile(list(comp["evidence"].values()), fw, today_day=day2)
+    ab3 = prof3["abilities"]["ab_case_analysis"]
+    assert ab3["confirmed_level"] == "V", ab3
+    assert ab3["cross_day_review_passed"] is True, ab3
+    assert ab3["status"] == "已确认", ab3
+
+    # 确认后连续独立失败：标记待复验，不立刻降级
+    for idx, qid in enumerate(("q_fail_1", "q_fail_2"), start=1):
+        upsert_evidence(
+            comp,
+            {
+                "id": f"ev_post_fail_{idx}",
+                "session_id": "ses_ext4",
+                "question_id": qid,
+                "part_index": 1,
+                "part_count": 1,
+                "course_id": "oep",
+                "chapter_id": "M01",
+                "ability_id": "ab_case_analysis",
+                "dimension_id": "dim_logic",
+                "effective_mode": "test",
+                "assisted": False,
+                "passed": False,
+                "cause": "条件遗漏",
+                "context_tag": f"ctx_fail_{idx}",
+                "target_level": "V",
+                "submitted_at": _local_ms(2026, 12, 21, 15, idx * 5),
+                "submitted_day": day2,
+            },
+        )
+    prof4 = compute_ability_profile(list(comp["evidence"].values()), fw, today_day=day2)
+    ab4 = prof4["abilities"]["ab_case_analysis"]
+    assert ab4["status"] == "待复验", ab4
+    assert ab4["confirmed_level"] == "V", f"连续失败应标待复验而非立刻降级: {ab4}"
+
+
+def test_cross_midnight_active_spans():
+    """场景 5：跨午夜活跃时段按本地日期拆分，无时段时标记 duration_missing。"""
+    s_ms = _local_ms(2026, 12, 20, 23, 45)
+    e_ms = _local_ms(2026, 12, 21, 0, 15)
+    split = split_active_spans_by_day([[s_ms, e_ms]])
+    assert set(split.keys()) == {"2026-12-20", "2026-12-21"}, split
+    assert split["2026-12-20"] == 15 * 60 * 1000, split
+    assert split["2026-12-21"] == 15 * 60 * 1000, split
+
+    comp = default_competency_state()
+    ses = new_session("oep", session_id="ses_mid", started_at=s_ms)
+    record_active_span(ses, s_ms, e_ms)
+    comp["sessions"][ses["id"]] = ses
+    upsert_evidence(
+        comp,
+        {
+            "id": "ev_mid_1",
+            "session_id": ses["id"],
+            "question_id": "q_mid_1",
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_domain_def",
+            "effective_mode": "test",
+            "passed": True,
+            "submitted_at": s_ms + 5 * 60 * 1000,
+            "submitted_day": local_day_from_ms(s_ms),
+        },
+    )
+
+    st_d1 = compute_overview_stats(comp, course_id="oep", preset="custom", start_day="2026-12-20", end_day="2026-12-20")
+    st_d2 = compute_overview_stats(comp, course_id="oep", preset="custom", start_day="2026-12-21", end_day="2026-12-21")
+    st_ses = compute_overview_stats(comp, course_id="oep", preset="session", session_id=ses["id"])
+    assert st_d1["active_duration_ms"] == 15 * 60 * 1000, st_d1
+    assert st_d2["active_duration_ms"] == 15 * 60 * 1000, st_d2
+    assert st_ses["active_duration_ms"] == 30 * 60 * 1000, st_ses
+
+    # 无 active_spans 的会话必须标记 duration_missing=True
+    comp_no_span = default_competency_state()
+    ses_empty = new_session("oep", session_id="ses_no_span", started_at=s_ms)
+    comp_no_span["sessions"][ses_empty["id"]] = ses_empty
+    upsert_evidence(
+        comp_no_span,
+        {
+            "id": "ev_ns_1",
+            "session_id": ses_empty["id"],
+            "question_id": "q_ns_1",
+            "course_id": "oep",
+            "chapter_id": "M01",
+            "ability_id": "ab_domain_def",
+            "effective_mode": "test",
+            "passed": True,
+            "submitted_at": s_ms,
+            "submitted_day": "2026-12-20",
+        },
+    )
+    st_ns = compute_overview_stats(comp_no_span, course_id="oep", preset="session", session_id=ses_empty["id"])
+    assert st_ns["completed_questions"] == 1 and st_ns["duration_missing"] is True, st_ns
+
+
+def test_convert_single_question_to_practice():
+    """场景 6：独立题请求提示仅转换本题，不污染会话 mode。"""
+    fw = build_pilot_framework("oep")
+    ses = new_session("oep", mode="independent", scope="chapter", scope_ids=["M01"])
+    update_session_current_question(ses, {"question_id": "q1", "effective_mode": "test", "assisted": False})
+
+    ok = convert_question_to_practice(ses, "q1")
+    assert ok is True
+    assert ses["mode"] == "independent", ses
+    assert ses["current_question"]["converted_to_practice"] is True, ses["current_question"]
+    assert ses["current_question"]["effective_mode"] == "practice", ses["current_question"]
+    assert ses["current_question"]["assisted"] is True, ses["current_question"]
+
+    next_dec = decide_next_item(fw, [], ses, today_day="2026-12-20", rng_seed=7)
+    assert next_dec["stop"] is False
+    assert next_dec["planned_mode"] == "test" and next_dec["effective_mode"] == "test", next_dec
+
+
+def test_diagnosis_budget_framework_diff_and_legacy_archive():
+    """场景 7：诊断预算上限即停、能力框架差异保留与失败保旧、旧记录只读归档。"""
+    fw = build_pilot_framework("oep")
+    comp = default_competency_state()
+    comp["frameworks"]["oep"] = fw
+
+    diag_ses = new_session("oep", mode="smart", scope="diagnosis", budget_questions=2)
+    d1 = decide_next_item(fw, list(comp["evidence"].values()), diag_ses, today_day="2026-12-20", rng_seed=1)
+    assert d1["stop"] is False and d1["target_ability_id"], d1
+    update_session_current_question(diag_ses, {"question_id": "diag_q1"})
+    upsert_evidence(
+        comp,
+        {
+            "id": "ev_diag_1",
+            "session_id": diag_ses["id"],
+            "question_id": "diag_q1",
+            "course_id": "oep",
+            "chapter_id": d1["chapter_id"] or "M01",
+            "ability_id": d1["target_ability_id"],
+            "effective_mode": "test",
+            "passed": True,
+            "submitted_day": "2026-12-20",
+            "submitted_at": _local_ms(2026, 12, 20, 12, 0),
+        },
+    )
+
+    d2 = decide_next_item(fw, list(comp["evidence"].values()), diag_ses, today_day="2026-12-20", rng_seed=2)
+    assert d2["stop"] is False and d2["target_ability_id"] != d1["target_ability_id"], (d1, d2)
+    update_session_current_question(diag_ses, {"question_id": "diag_q2"})
+    upsert_evidence(
+        comp,
+        {
+            "id": "ev_diag_2",
+            "session_id": diag_ses["id"],
+            "question_id": "diag_q2",
+            "course_id": "oep",
+            "chapter_id": d2["chapter_id"] or "M01",
+            "ability_id": d2["target_ability_id"],
+            "effective_mode": "test",
+            "passed": True,
+            "submitted_day": "2026-12-20",
+            "submitted_at": _local_ms(2026, 12, 20, 12, 5),
+        },
+    )
+
+    d3 = decide_next_item(fw, list(comp["evidence"].values()), diag_ses, today_day="2026-12-20", rng_seed=3)
+    assert d3["stop"] is True, d3
+
+    diag_prof = compute_ability_profile(list(comp["evidence"].values()), fw, today_day="2026-12-20")
+    remaining = [a for aid, a in diag_prof["abilities"].items() if aid not in (d1["target_ability_id"], d2["target_ability_id"])]
+    assert remaining and all(a["status"] == "待测" for a in remaining), remaining
+
+    # 素养体系差异保留
+    new_fw = copy.deepcopy(fw)
+    # 改名临时 ID，但保持名称/描述不变，应被映射回旧 ID
+    new_fw["dimensions"][0]["sub_abilities"][0]["id"] = "ab_domain_def_renamed_tmp"
+    # 修改另一项描述，应记录到 changed
+    new_fw["dimensions"][1]["sub_abilities"][0]["description"] += "（补充边界检验）"
+    # 新增子能力
+    new_fw["dimensions"][0]["sub_abilities"].append(
+        {
+            "id": "ab_new_extra",
+            "name": "新定义符号适应",
+            "description": "快速理解陌生运算符号的定义。",
+            "criteria": {
+                "I": "提示下复述新定义规则。",
+                "II": "独立完成简单代入计算。",
+                "III": "稳定完成复合新定义判断。",
+                "IV": "能反推满足新定义的参数范围。",
+                "V": "跨日复验陌生综合新定义题。",
+            },
+            "knowledge_points": ["新定义"],
+            "chapter_ids": ["M01"],
+        }
+    )
+    # 删除原 deduction 子能力（同步清理章节目标和知识点引用）
+    removed_id = "ab_deduction"
+    new_fw["dimensions"][1]["sub_abilities"] = [
+        ab for ab in new_fw["dimensions"][1]["sub_abilities"] if ab["id"] != removed_id
+    ]
+    for tgt in new_fw["chapter_targets"].values():
+        tgt["ability_ids"] = [a for a in tgt["ability_ids"] if a != removed_id]
+    for kp_meta in new_fw["knowledge_points"].values():
+        kp_meta["ability_ids"] = [a for a in kp_meta["ability_ids"] if a != removed_id]
+
+    merged = diff_frameworks(fw, new_fw)
+    assert merged["version"] == fw["version"] + 1, merged["version"]
+    assert len(merged["diff_log"]) == 1, merged["diff_log"]
+    log = merged["diff_log"][0]
+    assert "ab_domain_def" in {ab["id"] for ab in merged["dimensions"][0]["sub_abilities"]}
+    assert log["remapped_ids"].get("ab_domain_def_renamed_tmp") == "ab_domain_def", log
+    assert "ab_new_extra" in log["added"], log
+    assert removed_id in log["removed"], log
+    assert any(c["id"] == "ab_case_analysis" for c in log["changed"]), log
+
+    # generate_framework_ai 失败必须保留旧框架
+    res_fw, err = generate_framework_ai(
+        "oep",
+        "M01 集合与逻辑",
+        {"M01": {"target_level": "IV"}},
+        lambda _s, _u: (_ for _ in ()).throw(RuntimeError("模拟失败")),
+        old_fw=fw,
+    )
+    assert err and res_fw == fw, (res_fw, err)
+
+    res_fw2, err2 = generate_framework_ai(
+        "oep",
+        "M01 集合与逻辑",
+        {"M01": {"target_level": "IV"}},
+        lambda _s, _u: "not valid json",
+        old_fw=fw,
+    )
+    assert err2 and res_fw2 == fw, (res_fw2, err2)
+
+    # 旧记录只读归档：绝不生成评估证据
+    legacy_comp = default_competency_state()
+    sample_legacy = {"M01": {"lessons": {"L1": {"status": "done", "review_count": 3}}}}
+    arch = migrate_legacy_lesson_records(legacy_comp, "oep", sample_legacy)
+    assert arch["read_only"] is True
+    assert legacy_comp["legacy_archive"]["oep"]["read_only"] is True
+    assert legacy_comp["legacy_archive"]["oep"]["data"] == sample_legacy
+    assert len(legacy_comp["evidence"]) == 0
+
+
+def test_nav_order_and_course_html_js_syntax():
+    """场景 8：导航顺序校验与 build_course_html() 渲染及内联 JS 语法校验。"""
+    shell_path = os.path.join(ROOT, "pages", "course_web", "shell_html.py")
+    with open(shell_path, "r", encoding="utf-8") as fh:
+        shell_src = fh.read()
+    pos_overview = shell_src.find("navViewOverview")
+    pos_report = shell_src.find("navViewReport")
+    pos_staged = shell_src.find("navViewStaged")
+    assert pos_overview >= 0 and pos_report >= 0 and pos_staged >= 0, (pos_overview, pos_report, pos_staged)
+    assert pos_overview < pos_report < pos_staged, (pos_overview, pos_report, pos_staged)
+
+    html = build_course_html()
+    assert "RPT" in html and "学习报告" in html and "navViewReport" in html
+
+    node_exe = shutil.which("node")
+    if node_exe:
+        scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html, re.IGNORECASE)
+        assert scripts, "build_course_html 未包含任何内联 script"
+        with tempfile.TemporaryDirectory() as td:
+            for idx, code in enumerate(scripts):
+                if not code.strip():
+                    continue
+                js_path = os.path.join(td, f"inline_{idx}.js")
+                with open(js_path, "w", encoding="utf-8") as out:
+                    out.write(code)
+                proc = subprocess.run([node_exe, "--check", js_path], capture_output=True, text=True)
+                assert proc.returncode == 0, f"inline script #{idx} JS 语法错误:\n{proc.stderr}"
+
+
+def main() -> None:
+    test_math_three_question_chain()
+    test_zero_extra_model_calls()
+    test_cross_device_sync_and_regrade()
+    test_observation_dedup_cross_day_and_levels()
+    test_cross_midnight_active_spans()
+    test_convert_single_question_to_practice()
+    test_diagnosis_budget_framework_diff_and_legacy_archive()
+    test_nav_order_and_course_html_js_syntax()
+    print("_competency_report_check OK")
+
+
+if __name__ == "__main__":
+    main()

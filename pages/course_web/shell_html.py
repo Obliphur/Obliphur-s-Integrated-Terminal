@@ -21,6 +21,7 @@ COURSE_BODY_HTML = r"""<body>
       <h2>学习与配置</h2>
       <div class="tool-nav">
         <button class="nav-item" data-view="overview" id="navViewOverview"><span class="nav-code">ALL</span>学习总览</button>
+        <button class="nav-item" data-view="report" id="navViewReport"><span class="nav-code">RPT</span>学习报告</button>
         <button class="nav-item" data-view="staged" id="navViewStaged"><span class="nav-code">STG</span>暂存题目</button>
         <button class="nav-item" data-view="external" id="navViewExternal"><span class="nav-code">Q&A</span>外部题目</button>
         <button class="nav-item" data-view="teacher" id="navViewTeacher"><span class="nav-code">AI</span>授课教师</button>

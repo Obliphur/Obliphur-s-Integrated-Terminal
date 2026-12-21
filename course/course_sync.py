@@ -93,3 +93,197 @@ def merge_learning(state, doc):
             owner[key] = copy.deepcopy(rows)
             changed = True
     return changed
+
+
+def _merge_span_lists(a, b):
+    clean = []
+    for src in (a or [], b or []):
+        if not isinstance(src, list):
+            continue
+        for sp in src:
+            if isinstance(sp, (list, tuple)) and len(sp) >= 2:
+                try:
+                    s, e = int(sp[0]), int(sp[1])
+                except (TypeError, ValueError):
+                    continue
+                if e > s and s > 0:
+                    clean.append([s, e])
+    if not clean:
+        return []
+    clean.sort(key=lambda x: (x[0], x[1]))
+    merged = [clean[0]]
+    for s, e in clean[1:]:
+        if s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    return merged
+
+
+def merge_competency_framework(local_fw, remote_fw):
+    """按 highest version 合并单科能力框架，返回 (merged_fw, changed)。"""
+    if not isinstance(remote_fw, dict) or not remote_fw.get('dimensions'):
+        return local_fw, False
+    if not isinstance(local_fw, dict) or not local_fw.get('dimensions'):
+        return copy.deepcopy(remote_fw), True
+    l_ver = int(local_fw.get('version') or 0)
+    r_ver = int(remote_fw.get('version') or 0)
+    if r_ver > l_ver:
+        return copy.deepcopy(remote_fw), True
+    if r_ver == l_ver and int(remote_fw.get('generated_at') or 0) > int(local_fw.get('generated_at') or 0):
+        return copy.deepcopy(remote_fw), True
+    return local_fw, False
+
+
+def recheck_reports_stale(reports_map, evidence_map):
+    """按证据当前修订号与作废状态统一重算引用报告的 stale_by_regrade 标记（只增不减）。"""
+    if not isinstance(reports_map, dict) or not isinstance(evidence_map, dict):
+        return False
+    changed = False
+    for rep in reports_map.values():
+        if not isinstance(rep, dict) or rep.get('stale_by_regrade'):
+            continue
+        cited = rep.get('cited_evidence_ids') or []
+        revs_map = rep.get('cited_evidence_revs') if isinstance(rep.get('cited_evidence_revs'), dict) else {}
+        for eid in cited:
+            ev = evidence_map.get(str(eid))
+            if not isinstance(ev, dict):
+                continue
+            cited_rev = int(revs_map.get(str(eid)) or 1)
+            cur_rev = int(ev.get('rev') or 1)
+            if cur_rev > cited_rev or bool(ev.get('voided')):
+                rep['stale_by_regrade'] = True
+                changed = True
+                break
+    return changed
+
+
+def merge_competency_evidence_map(local_map, remote_map, reports_map=None):
+    """按 id 去重合并能力证据，高 rev 胜出并保留首次判定，必要时标记引用报告过期。"""
+    if not isinstance(remote_map, dict):
+        return False
+    changed = False
+    for raw_id, r_ev in remote_map.items():
+        if not isinstance(r_ev, dict):
+            continue
+        eid = str(r_ev.get('id') or raw_id or '').strip()
+        if not eid:
+            continue
+        l_ev = local_map.get(eid)
+        r_rev = max(1, int(r_ev.get('rev') or 1))
+        if not isinstance(l_ev, dict):
+            row = copy.deepcopy(r_ev)
+            row['id'] = eid
+            row['rev'] = r_rev
+            local_map[eid] = row
+            changed = True
+            continue
+        l_rev = max(1, int(l_ev.get('rev') or 1))
+        if r_rev > l_rev:
+            merged = copy.deepcopy(r_ev)
+            merged['id'] = eid
+            merged['rev'] = r_rev
+            if l_ev.get('original_passed') is not None:
+                merged['original_passed'] = l_ev.get('original_passed')
+                merged['original_cause'] = l_ev.get('original_cause', '')
+                merged['original_evidence_text'] = l_ev.get('original_evidence_text', '')
+            elif merged.get('original_passed') is None:
+                merged['original_passed'] = bool(l_ev.get('passed', False))
+                merged['original_cause'] = str(l_ev.get('cause') or '')
+                merged['original_evidence_text'] = str(l_ev.get('evidence_text') or '')
+            local_map[eid] = merged
+            changed = True
+    if reports_map is not None:
+        changed |= recheck_reports_stale(reports_map, local_map)
+    return changed
+
+
+def merge_competency_sessions_map(local_map, remote_map):
+    """按 id 合并训练会话：latest updated_at 胜出，active_spans 与 question_ids 取并集。"""
+    if not isinstance(remote_map, dict):
+        return False
+    changed = False
+    for raw_id, r_ses in remote_map.items():
+        if not isinstance(r_ses, dict):
+            continue
+        sid = str(r_ses.get('id') or raw_id or '').strip()
+        if not sid:
+            continue
+        l_ses = local_map.get(sid)
+        if not isinstance(l_ses, dict):
+            row = copy.deepcopy(r_ses)
+            row['id'] = sid
+            row['active_spans'] = _merge_span_lists(row.get('active_spans'), [])
+            local_map[sid] = row
+            changed = True
+            continue
+        l_upd = int(l_ses.get('updated_at') or 0)
+        r_upd = int(r_ses.get('updated_at') or 0)
+        merged_spans = _merge_span_lists(l_ses.get('active_spans'), r_ses.get('active_spans'))
+        l_qids = [str(q) for q in (l_ses.get('question_ids') or []) if q]
+        r_qids = [str(q) for q in (r_ses.get('question_ids') or []) if q]
+        merged_qids = list(dict.fromkeys(l_qids + r_qids))
+        l_conv = [str(q) for q in (l_ses.get('converted_question_ids') or []) if q]
+        r_conv = [str(q) for q in (r_ses.get('converted_question_ids') or []) if q]
+        merged_conv = list(dict.fromkeys(l_conv + r_conv))
+
+        if r_upd > l_upd:
+            new_ses = copy.deepcopy(r_ses)
+            new_ses['id'] = sid
+            new_ses['active_spans'] = merged_spans
+            new_ses['question_ids'] = merged_qids
+            if merged_conv:
+                new_ses['converted_question_ids'] = merged_conv
+            new_ses['ended_at'] = max(int(l_ses.get('ended_at') or 0), int(r_ses.get('ended_at') or 0))
+            local_map[sid] = new_ses
+            changed = True
+        else:
+            if merged_spans != (l_ses.get('active_spans') or []):
+                l_ses['active_spans'] = merged_spans
+                changed = True
+            if merged_qids != l_qids:
+                l_ses['question_ids'] = merged_qids
+                changed = True
+            if merged_conv and merged_conv != l_conv:
+                l_ses['converted_question_ids'] = merged_conv
+                changed = True
+            r_end = int(r_ses.get('ended_at') or 0)
+            if r_end > int(l_ses.get('ended_at') or 0):
+                l_ses['ended_at'] = r_end
+                changed = True
+    return changed
+
+
+def merge_competency_reports_map(local_map, remote_map, evidence_map=None):
+    """按 id 合并学习报告：stale_by_regrade 取逻辑或，同 id 取较新 created_at。"""
+    if not isinstance(remote_map, dict):
+        return False
+    changed = False
+    for raw_id, r_rep in remote_map.items():
+        if not isinstance(r_rep, dict):
+            continue
+        rid = str(r_rep.get('id') or raw_id or '').strip()
+        if not rid:
+            continue
+        l_rep = local_map.get(rid)
+        if not isinstance(l_rep, dict):
+            row = copy.deepcopy(r_rep)
+            row['id'] = rid
+            local_map[rid] = row
+            changed = True
+            continue
+        stale = bool(l_rep.get('stale_by_regrade')) or bool(r_rep.get('stale_by_regrade'))
+        l_ts = int(l_rep.get('created_at') or 0)
+        r_ts = int(r_rep.get('created_at') or 0)
+        if r_ts > l_ts:
+            row = copy.deepcopy(r_rep)
+            row['id'] = rid
+            row['stale_by_regrade'] = stale
+            local_map[rid] = row
+            changed = True
+        elif stale and not bool(l_rep.get('stale_by_regrade')):
+            l_rep['stale_by_regrade'] = True
+            changed = True
+    if evidence_map is not None:
+        changed |= recheck_reports_stale(local_map, evidence_map)
+    return changed

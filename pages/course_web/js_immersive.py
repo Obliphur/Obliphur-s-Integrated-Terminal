@@ -8,6 +8,9 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
   const q = String(promptText || '').trim();
   const img = Array.isArray(imageData) ? imageData : (imageData ? [imageData] : []);
   if (session.imageReading || session.cameraBusy || (!q && !img.length)) return;
+  if (typeof _checkUnifiedHintConvert === 'function' && _checkUnifiedHintConvert(session, q, img)) return;
+  session._bypassHintConvert = false;
+  if (typeof pauseTrainingSpan === 'function') pauseTrainingSpan();
   immersiveMode.busy = true;
   immersiveMode.error = '';
   immersiveMode.draftText = '';
@@ -149,6 +152,7 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
       }
       if (!sameCtx) return;
       immersiveMode.busy = false;
+      resumeTrainingSpan();
       if (res && res.status === 'error') {
         restoreImages();
         immersiveMode.error = res.error || '模型调用失败';
@@ -482,12 +486,14 @@ function renderImmersiveOverlay() {
     '</div>';
   }
 
+  const unifiedBarHtml = isPractice && typeof _buildUnifiedBarHtml === 'function' ? _buildUnifiedBarHtml(m) : '';
+  const hintConvertBanner = isPractice && typeof _buildHintConvertBanner === 'function' ? _buildHintConvertBanner(m) : '';
   root.innerHTML =
     '<div class="immersive-header">' +
       '<button class="btn" id="btnImExit">← 退出</button>' +
       '<strong style="font-size:15px">' + esc(m.title) + '</strong>' +
       '<div class="spacer"></div>' + headerRight +
-    '</div>' + bodyHtml;
+    '</div>' + unifiedBarHtml + hintConvertBanner + bodyHtml;
 
   const box = document.getElementById('imMessagesBox');
   if (box && (!isCheck || active)) box.scrollTop = box.scrollHeight;
@@ -578,6 +584,7 @@ function renderImmersiveOverlay() {
 
   const exit = () => {
     if (locked) return;
+    if (typeof _finishUnifiedTrainingOnExit === 'function') _finishUnifiedTrainingOnExit(m);
     const saved = flushResume();
     immersiveMode = null;
     const ov = document.getElementById('immersiveOverlayRoot');
@@ -585,6 +592,7 @@ function renderImmersiveOverlay() {
     if (isCheck) closeLessonCheck();
     saved.then(() => fetchState());
   };
+  if (typeof _bindUnifiedBarEvents === 'function') _bindUnifiedBarEvents(m);
   document.getElementById('btnImExit').onclick = exit;
   if (isCheck) bindLessonCheck(root, m, inpEl, exit, locked);
   const sendNow = () => {
@@ -909,6 +917,7 @@ function renderImmersiveOverlay() {
         m.refText = (nextEx && nextEx.stem) || '';
         m.teacherConfirmed = false;
         m.sentRefKey = null;
+        if (typeof _onUnifiedNextQuestion === 'function') _onUnifiedNextQuestion(m);
         m.messages.push({
           role: 'ai',
           text: '已进入下一题（待练队列剩余 ' + m.queue.length + ' 题）。',
@@ -941,6 +950,7 @@ function renderImmersiveOverlay() {
         gaokao_english: 'gke_generate_exercise',
       };
       const actType = genActionMap[m.subject] || 'oep_generate_exercise';
+      pauseTrainingSpan();
       m.genBusy = true; m.error = ''; renderImmersiveOverlay();
       let okCnt = 0;
       let fallbackCnt = 0;
@@ -984,6 +994,7 @@ function renderImmersiveOverlay() {
         }
       }
       m.genBusy = false;
+      resumeTrainingSpan();
       if (okCnt > 0 && hadCurrent) {
         m.messages.push({
           role: 'ai',

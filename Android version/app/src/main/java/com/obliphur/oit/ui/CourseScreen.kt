@@ -39,6 +39,7 @@ import com.obliphur.oit.ai.Ai
 import org.json.JSONObject
 import kotlinx.coroutines.delay
 import com.obliphur.oit.core.ClassicalReading
+import com.obliphur.oit.core.CompetencyFramework
 import com.obliphur.oit.core.CourseCatalog
 import com.obliphur.oit.core.CourseMastery
 import com.obliphur.oit.core.CourseProfile
@@ -118,9 +119,43 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val passed = assessments.filter { it.optString("track") == activeTrack && it.optString("grade") in listOf("pass", "excellent") }
         .map { it.optString("unit") }.toSet()
     val studied = allSessions.filter { it.optString("track") == activeTrack }.map { it.optString("unit") }.toSet() + passed
-    val workspace = section in listOf("overview", "modules", "style", "models")
+    val workspace = section in listOf("overview", "report", "modules", "style", "models")
     var resumeLesson by rememberSaveable { mutableStateOf("") }
     var resumedPractice by remember { mutableStateOf<CoursePractice?>(null) }
+    var pendingLaunch by remember { mutableStateOf<ReportLaunchConfig?>(null) }
+    fun launchTraining(config: ReportLaunchConfig) {
+        val targetId = config.courseId.takeIf { id -> courses.any { it.id == id } } ?: course.id
+        if (!store.selectCourse(targetId)) {
+            status = tr("课程设置保存失败")
+            statusIsError = true
+            return
+        }
+        val targetTopics = CourseCatalog.curriculum(targetId)?.topics.orEmpty()
+        val chosenTopic = when {
+            config.scope in listOf("chapter", "chapters") && config.scopeIds.isNotEmpty() ->
+                targetTopics.firstOrNull { it.id in config.scopeIds }
+            config.abilityIds.isNotEmpty() -> {
+                val fw = store.competency().optJSONObject("frameworks")?.optJSONObject(targetId)
+                    ?: CompetencyFramework.buildPilot(targetId)
+                val (_, ab) = CompetencyFramework.findAbility(fw, config.abilityIds.first())
+                val chIds = ab?.optJSONArray("chapter_ids")?.strings().orEmpty()
+                targetTopics.firstOrNull { it.id in chIds }
+            }
+            else -> null
+        } ?: targetTopics.firstOrNull { it.id == store.activeTopic(targetId, "study") }
+            ?: targetTopics.firstOrNull()
+        activeCourseId = targetId
+        activeTrack = "study"
+        resumeLesson = ""
+        resumedPractice = null
+        section = "outline"
+        activeTopicId = chosenTopic?.id.orEmpty()
+        pendingLaunch = config.copy(courseId = targetId)
+        practiceMode = if (chosenTopic != null && !store.isGaokao(targetId)) "practice" else ""
+        status = ""
+        statusIsError = false
+        refresh++
+    }
     fun navigate(next: String) {
         resumeLesson = ""
         resumedPractice = null
@@ -169,7 +204,14 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         }
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             CourseHeader(course.shortLabel + " · " + practice.unit)
-            CoursePracticeScreen(practice, store, scroll, trackLabel(course.id, activeTrack)) { advance ->
+            CoursePracticeScreen(
+                practice = practice,
+                store = store,
+                scroll = scroll,
+                label = trackLabel(course.id, activeTrack),
+                launchConfig = pendingLaunch?.takeIf { it.courseId == course.id },
+                onConsumeLaunch = { pendingLaunch = null },
+            ) { advance ->
                 practiceMode = ""
                 resumedPractice = null
                 if (advance) {
@@ -205,6 +247,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         if (workspace) {
             when (section) {
                 "overview" -> CourseOverview(enabled, store, today, refresh, ::openCourse)
+                "report" -> CourseReportScreen(store, enabled, refresh, { refresh++ }, ::launchTraining)
                 "style", "models" -> key(section == "style") { TeacherSettings(store, section == "style") }
                 else -> courses.forEach { item ->
                     val added = item.id in enabledCourses
@@ -311,6 +354,8 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                         if (selectedTopic != null) store.startGaokaoLesson(course.id, selectedTopic.id, lid)
                         refresh++
                     },
+                    launchConfig = pendingLaunch?.takeIf { it.courseId == course.id },
+                    onConsumeLaunch = { pendingLaunch = null },
                     refresh = { refresh++ },
                     go = go,
                 )
@@ -901,6 +946,8 @@ private fun Classroom(
     day: String,
     activeLessonId: String = "",
     onSelectLesson: (String) -> Unit = {},
+    launchConfig: ReportLaunchConfig? = null,
+    onConsumeLaunch: () -> Unit = {},
     refresh: () -> Unit,
     go: (String) -> Unit,
 ) {
@@ -1018,7 +1065,17 @@ private fun Classroom(
                 ChapterProfile(gaokaoTrack, activeLesson.id, busy, day, onSelectLesson)
             }
             key(course.id, topic.id, activeLesson.id) {
-                MasteryPanel(course, topic, activeLesson, store, busy, { busy = it }, refresh)
+                MasteryPanel(
+                    course = course,
+                    topic = topic,
+                    lesson = activeLesson,
+                    store = store,
+                    busy = busy,
+                    setBusy = { busy = it },
+                    refresh = refresh,
+                    launchConfig = launchConfig,
+                    onConsumeLaunch = onConsumeLaunch,
+                )
             }
             if (activeLesson.mastery.has("active")) return
             key(course.id, topic.id, activeLesson.id) {
