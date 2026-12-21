@@ -184,10 +184,26 @@ private fun pickAiProfile(store: CourseProgressStore, role: String): Profile {
     }
 }
 
-private fun frameworkFor(comp: JSONObject, courseId: String): JSONObject =
-    comp.optJSONObject("frameworks")?.optJSONObject(courseId) ?: CompetencyFramework.buildPilot(courseId)
+private fun frameworkFor(comp: JSONObject, courseId: String): JSONObject? =
+    comp.optJSONObject("frameworks")?.optJSONObject(courseId)
 
-private fun abilityNameMap(fw: JSONObject): Map<String, String> {
+/** 收集课程章节标题与已存微课标题，用于校验素养体系不得照搬大纲。 */
+internal fun collectForbiddenTitles(store: CourseProgressStore, courseId: String): Set<String> {
+    val titles = linkedSetOf<String>()
+    val chapters = CourseCatalog.curriculum(courseId)?.topics.orEmpty()
+    for (topic in chapters) {
+        if (topic.title.isNotBlank()) titles.add(topic.title.trim())
+        if (store.isGaokao(courseId)) {
+            runCatching { store.gaokaoTrack(courseId, topic) }.getOrNull()?.lessons?.forEach { ls ->
+                if (ls.title.isNotBlank()) titles.add(ls.title.trim())
+            }
+        }
+    }
+    return titles
+}
+
+private fun abilityNameMap(fw: JSONObject?): Map<String, String> {
+    if (fw == null) return emptyMap()
     val out = mutableMapOf<String, String>()
     fw.optJSONArray("dimensions")?.objects().orEmpty().forEach { dim ->
         dim.optJSONArray("sub_abilities")?.objects().orEmpty().forEach { ab ->
@@ -892,6 +908,7 @@ private fun ReportProfileTab(
             }
             val cname = courseNameOf(cid, courses)
             val dims = detail.optJSONArray("dimensions")?.objects().orEmpty()
+            val frameworkMissing = detail.optBoolean("framework_missing", false)
             val measuredDims = dims.count { !it.isNull("score") }
             val pendingAbilities = (row.optInt("total_abilities", 0) - row.optInt("tested_abilities", 0)).coerceAtLeast(0)
             val lastDay = remember(comp, cid) {
@@ -913,17 +930,21 @@ private fun ReportProfileTab(
             OitCard(modifier = Modifier.clickable { onSelectCourse(cid) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(cname, Modifier.weight(1f), color = o.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Dim("查看详情", color = o.accent, size = 12)
+                    Dim(if (frameworkMissing) "待生成体系" else "查看详情", color = if (frameworkMissing) o.warn else o.accent, size = 12)
                 }
                 Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Dim("已测维度 $measuredDims/${dims.size}", size = 13)
-                    Dim("待测子能力 $pendingAbilities", size = 13)
-                    Dim("最近复盘 ${lastDay.ifBlank { "暂无" }}", size = 13)
-                }
-                if (focusNames.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Dim("建议关注 · ${focusNames.joinToString("、")}", color = o.warn, size = 13)
+                if (frameworkMissing) {
+                    Dim("素养体系待生成，点此进入生成。", size = 13)
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Dim("已测维度 $measuredDims/${dims.size}", size = 13)
+                        Dim("待测子能力 $pendingAbilities", size = 13)
+                        Dim("最近复盘 ${lastDay.ifBlank { "暂无" }}", size = 13)
+                    }
+                    if (focusNames.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Dim("建议关注 · ${focusNames.joinToString("、")}", color = o.warn, size = 13)
+                    }
                 }
             }
         }
@@ -931,14 +952,116 @@ private fun ReportProfileTab(
     }
 
     // 单学科素养画像
-    val fw = remember(comp, courseId) { frameworkFor(comp, courseId) }
-    val hasSavedFw = comp.optJSONObject("frameworks")?.optJSONObject(courseId) != null
+    val savedFw = remember(comp, courseId) { frameworkFor(comp, courseId) }
+    val hasSavedFw = savedFw != null
     val curriculum = remember(courseId) { CourseCatalog.curriculum(courseId) }
     val chapters = curriculum?.topics.orEmpty()
     var chapterId by rememberSaveable(courseId) { mutableStateOf("") }
     var showBaseline by rememberSaveable { mutableStateOf(true) }
     var showTarget by rememberSaveable { mutableStateOf(true) }
     var expandedDimId by rememberSaveable(courseId) { mutableStateOf("") }
+
+    fun triggerGenerateFramework() {
+        generating = true
+        status = ""
+        statusError = false
+        scope.launch {
+            try {
+                val outline = curriculum?.topics.orEmpty().joinToString("\n") { "${it.id} ${it.title}：${it.outline}" }
+                val oldFw = comp.optJSONObject("frameworks")?.optJSONObject(courseId)
+                val aiProfile = pickAiProfile(store, "teacher")
+                val (nextFw, err) = withContext(Dispatchers.IO) {
+                    val forbidden = collectForbiddenTitles(store, courseId)
+                    CompetencyFramework.generateWithModel(
+                        courseId = courseId,
+                        outlineText = outline,
+                        oldFw = oldFw,
+                        chat = { sys, usr ->
+                            Ai.chatMessages(aiProfile.copy(task = "素养框架", taskEffort = "high"), sys, listOf("user" to usr), maxTokens = 4000, temperature = 0.2)
+                        },
+                        forbiddenTitles = forbidden,
+                    )
+                }
+                if (err.isNotEmpty() || nextFw == null) {
+                    status = err.ifBlank { "生成素养体系失败" }
+                    statusError = true
+                } else {
+                    val ok = withContext(Dispatchers.IO) { store.saveCompetencyFramework(courseId, nextFw) }
+                    if (ok) {
+                        status = "已保存素养体系 v${nextFw.optInt("version", 1)}"
+                        statusError = false
+                        onMutated()
+                    } else {
+                        status = "素养体系保存失败"
+                        statusError = true
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                status = e.message ?: "生成素养体系失败"
+                statusError = true
+            } finally {
+                generating = false
+            }
+        }
+    }
+
+    fun triggerArchiveLegacy() {
+        scope.launch {
+            val count = withContext(Dispatchers.IO) {
+                val lpSnapshot = JSONObject()
+                for (topic in chapters) {
+                    val track = store.gaokaoTrack(courseId, topic)
+                    val lessonsObj = JSONObject()
+                    for (ls in track.lessons) {
+                        lessonsObj.put(
+                            ls.id,
+                            JSONObject()
+                                .put("status", ls.status)
+                                .put("note", ls.note)
+                                .put("level", ls.mastery.optInt("level", 0)),
+                        )
+                    }
+                    lpSnapshot.put(topic.id, JSONObject().put("lessons", lessonsObj))
+                }
+                val copy = store.competency()
+                val archived = CompetencyEvidence.migrateLegacyRecords(copy, courseId, lpSnapshot)
+                if (store.saveCompetency(copy)) archived else -1
+            }
+            if (count >= 0) {
+                status = "已只读归档 $count 条旧课时记录"
+                statusError = false
+                onMutated()
+            } else {
+                status = "归档保存失败"
+                statusError = true
+            }
+        }
+    }
+
+    if (savedFw == null) {
+        OitCard {
+            Heading("${courseNameOf(courseId, courses)} · 素养体系待生成")
+            Dim("尚未建立独立的长期素养评价体系。浏览本页不会自动调用模型，点击下方按钮可基于学科核心能力生成。", size = 13)
+            Spacer(Modifier.height(10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AccentButton(if (generating) "生成中…" else "生成素养体系", !generating) {
+                    triggerGenerateFramework()
+                }
+                PlainButton("归档旧课时记录", !generating) {
+                    triggerArchiveLegacy()
+                }
+            }
+            if (status.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Dim(status, color = if (statusError) o.danger else o.accent, size = 13)
+            }
+        }
+        return
+    }
+
+    val fw = savedFw
 
     val profile = remember(comp, courseId, startDay, endDay, chapterId) {
         CompetencyEvidence.computeProfile(comp, courseId, startDay, endDay, chapterId)
@@ -996,97 +1119,19 @@ private fun ReportProfileTab(
             Column(Modifier.weight(1f)) {
                 Heading("${courseNameOf(courseId, courses)} · 素养体系 v${fw.optInt("version", 1)}")
                 Dim(
-                    (if (hasSavedFw) "已保存" else "内置试点预览") +
-                        " · 已测 ${profile.optInt("tested_abilities", 0)}/${profile.optInt("total_abilities", 0)} 项",
+                    "已保存 · 已测 ${profile.optInt("tested_abilities", 0)}/${profile.optInt("total_abilities", 0)} 项",
                     size = 13,
                 )
             }
         }
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            AccentButton(if (generating) "生成中…" else "生成素养体系", !generating) {
-                generating = true
-                status = ""
-                statusError = false
-                scope.launch {
-                    try {
-                        val outline = curriculum?.topics.orEmpty().joinToString("\n") { "${it.id} ${it.title}：${it.outline}" }
-                        val oldFw = comp.optJSONObject("frameworks")?.optJSONObject(courseId)
-                        val aiProfile = pickAiProfile(store, "teacher")
-                        val (nextFw, err) = withContext(Dispatchers.IO) {
-                            CompetencyFramework.generateWithModel(courseId, outline, oldFw) { sys, usr ->
-                                Ai.chatMessages(aiProfile.copy(task = "素养框架", taskEffort = "high"), sys, listOf("user" to usr), maxTokens = 4000, temperature = 0.2)
-                            }
-                        }
-                        if (err.isNotEmpty() || nextFw == null) {
-                            status = err.ifBlank { "生成素养体系失败" }
-                            statusError = true
-                        } else {
-                            val ok = withContext(Dispatchers.IO) { store.saveCompetencyFramework(courseId, nextFw) }
-                            if (ok) {
-                                status = "已保存素养体系 v${nextFw.optInt("version", 1)}"
-                                statusError = false
-                                onMutated()
-                            } else {
-                                status = "素养体系保存失败"
-                                statusError = true
-                            }
-                        }
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (e: Exception) {
-                        status = e.message ?: "生成素养体系失败"
-                        statusError = true
-                    } finally {
-                        generating = false
-                    }
-                }
-            }
-            if (!hasSavedFw) {
-                PlainButton("加载试点预览", !generating) {
-                    val pilot = CompetencyFramework.buildPilot(courseId)
-                    if (store.saveCompetencyFramework(courseId, pilot)) {
-                        status = "已载入试点框架"
-                        statusError = false
-                        onMutated()
-                    } else {
-                        status = "保存失败"
-                        statusError = true
-                    }
-                }
+            AccentButton(if (generating) "更新中…" else "更新素养体系", !generating) {
+                triggerGenerateFramework()
             }
             PlainButton("全面诊断", !generating) { showDiagnosisDialog = true }
             PlainButton("归档旧课时记录", !generating) {
-                scope.launch {
-                    val count = withContext(Dispatchers.IO) {
-                        val lpSnapshot = JSONObject()
-                        for (topic in chapters) {
-                            val track = store.gaokaoTrack(courseId, topic)
-                            val lessonsObj = JSONObject()
-                            for (ls in track.lessons) {
-                                lessonsObj.put(
-                                    ls.id,
-                                    JSONObject()
-                                        .put("status", ls.status)
-                                        .put("note", ls.note)
-                                        .put("level", ls.mastery.optInt("level", 0)),
-                                )
-                            }
-                            lpSnapshot.put(topic.id, JSONObject().put("lessons", lessonsObj))
-                        }
-                        val copy = store.competency()
-                        val archived = CompetencyEvidence.migrateLegacyRecords(copy, courseId, lpSnapshot)
-                        if (store.saveCompetency(copy)) archived else -1
-                    }
-                    if (count >= 0) {
-                        status = "已只读归档 $count 条旧课时记录"
-                        statusError = false
-                        onMutated()
-                    } else {
-                        status = "归档保存失败"
-                        statusError = true
-                    }
-                }
+                triggerArchiveLegacy()
             }
         }
         if (status.isNotBlank()) {
@@ -1226,6 +1271,21 @@ private fun ReportProfileTab(
                             Dim("近期错因：${evStats?.recentCauses?.joinToString("、")}", color = o.danger, size = 12)
                         }
                         val criteria = fwAb?.optJSONObject("criteria")
+                        val observableBehaviors = fwAb?.optJSONArray("observable_behaviors")?.strings().orEmpty().filter { it.isNotBlank() }
+                        val assessmentMethods = fwAb?.optJSONArray("assessment_methods")?.strings().orEmpty().filter { it.isNotBlank() }
+                        val typicalMistakes = fwAb?.optJSONArray("typical_mistakes")?.strings().orEmpty().filter { it.isNotBlank() }
+                        if (observableBehaviors.isNotEmpty()) {
+                            Spacer(Modifier.height(3.dp))
+                            Dim("可观测行为：${observableBehaviors.joinToString("；")}", size = 12)
+                        }
+                        if (assessmentMethods.isNotEmpty()) {
+                            Spacer(Modifier.height(3.dp))
+                            Dim("测评方式：${assessmentMethods.joinToString("；")}", size = 12)
+                        }
+                        if (typicalMistakes.isNotEmpty()) {
+                            Spacer(Modifier.height(3.dp))
+                            Dim("典型失误：${typicalMistakes.joinToString("；")}", color = o.warn, size = 12)
+                        }
                         if (criteria != null) {
                             Spacer(Modifier.height(4.dp))
                             PlainButton(if (showCriteria) "收起标准" else "判定标准") { showCriteria = !showCriteria }

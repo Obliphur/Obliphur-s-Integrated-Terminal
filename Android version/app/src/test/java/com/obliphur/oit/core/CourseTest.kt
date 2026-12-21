@@ -74,7 +74,7 @@ class CourseTest {
 
     @Test fun independentTestParts() {
         for (n in listOf(3, 5)) {
-            val attempt = CourseMastery.start(JSONObject(), "test", """{"stem":"分项题"}""", parts = n)
+            val attempt = legacyActive(JSONObject(), "test", "分项题", parts = n)
             val marks = JSONObject().put("feedback", "讲评").put("detail", "第二项漏条件")
             for (i in 1..n) marks.put("part$i", if (i == 2) "条件遗漏" else "通过")
             val result = CourseMastery.grade(attempt, marks.toString())
@@ -94,7 +94,10 @@ class CourseTest {
             marks.put("part$i", if (i == 4) "条件遗漏" else "通过")
         }
         val m = JSONObject().put("level", 5).put("due", "2027-01-01")
-        val attempt = CourseMastery.start(m, "test", question.toString(), parts = 5, pilot = true)
+        val attempt = legacyActive(
+            m, "test", "导数", parts = 5,
+            extra = (1..5).associate { "point$it" to "数学/导数$it" } + mapOf("difficulty" to "50", "innovation" to "30"),
+        )
         val result = CourseMastery.grade(attempt, marks.toString())
         assertEquals(5, result.getInt("level"))
         assertEquals("2027-01-01", result.getString("due"))
@@ -523,17 +526,44 @@ class CourseTest {
         }
     }
 
+    /** 测试用构造在途旧版检验记录（不走已停用的 CourseMastery.start）。 */
+    private fun legacyActive(
+        m: JSONObject,
+        mode: String,
+        stem: String,
+        parts: Int = 1,
+        extra: Map<String, String> = emptyMap(),
+    ): JSONObject {
+        val next = JSONObject(m.toString())
+        val active = JSONObject()
+            .put("mode", mode)
+            .put("stem", stem)
+            .put("hints", JSONArray())
+            .put("session", java.util.UUID.randomUUID().toString())
+            .put("started", System.currentTimeMillis())
+            .put("wait_ms", 0L)
+        if (parts > 1) active.put("parts", parts)
+        extra.forEach { (k, v) -> active.put(k, v) }
+        return next.put("active", active)
+    }
+
     @Test
-    fun masteryTracksSupportAndDelayedTransfer() {
+    fun masteryStartIsRetiredAndLegacyFinishStillWorks() {
         val engine = CourseMastery
         val day = java.time.LocalDate.of(2026, 12, 30)
-        var state = engine.start(org.json.JSONObject(), "practice", """{"stem":"第一题"}""")
+        // 验证生产入口 start() 已停用并抛出 IllegalStateException
+        val startErr = runCatching { engine.start(JSONObject(), "practice", """{"stem":"新题"}""") }.exceptionOrNull()
+        assertTrue(startErr is IllegalStateException)
+        assertTrue(startErr!!.message!!.contains("旧版课时检验已停用"))
+
+        // 在途旧检验仍支持提示、判分、纠错与历史兼容
+        var state = legacyActive(JSONObject(), "practice", "第一题")
         repeat(5) { state = engine.hint(state, """{"hint":"提示 $it"}""") }
         assertTrue(runCatching { engine.hint(state, """{"hint":"多余"}""") }.isFailure)
         state = engine.grade(state, passJson, day)
         assertEquals(3, state.getInt("level"))
         assertEquals(5, state.getJSONArray("history").getJSONObject(0).getInt("hint"))
-        state = engine.start(state, "test", """{"stem":"第二题"}""")
+        state = legacyActive(state, "test", "第二题")
         assertTrue(runCatching { engine.hint(state, """{"hint":"不可用"}""") }.isFailure)
         listOf("{}", passJson + "extra", passJson.replace("true", "\"true\""), passJson.replace("true", "false"),
             passJson.replace("true", "true,\"passed\":true")).forEach {
@@ -544,14 +574,13 @@ class CourseTest {
         state = engine.correct(state, "条件遗漏")
         assertEquals("条件遗漏", state.getString("cause"))
         assertEquals("第二题", state.getString("source"))
-        state = engine.grade(engine.start(state, "variant", """{"stem":"变式一"}"""), passJson, day)
+        state = engine.grade(legacyActive(state, "variant", "变式一"), passJson, day)
         assertEquals(4, state.getInt("level"))
-        state = engine.grade(engine.start(state, "variant", """{"stem":"变式二"}"""), passJson, day.plusDays(1))
+        state = engine.grade(legacyActive(state, "variant", "变式二"), passJson, day.plusDays(1))
         assertEquals(5, state.getInt("level"))
         assertEquals("2027-01-02", state.getString("due"))
-        assertTrue(runCatching { engine.start(state, "review", """{"stem":"延迟"}""", day.plusDays(2)) }.isFailure)
         val due = day.plusDays(3)
-        state = engine.grade(engine.start(state, "review", """{"stem":"到期"}""", due), passJson, due)
+        state = engine.grade(legacyActive(state, "review", "到期"), passJson, due)
         assertEquals(6, state.getInt("level"))
         assertEquals("", state.getString("due"))
     }
@@ -561,7 +590,7 @@ class CourseTest {
     @Test fun gradeAndReviewUseTheSameSessionRules() {
         val day = LocalDate.of(2026, 12, 30)
         val marks = """{"part1":"通过","part2":"通过","part3":"条件遗漏","detail":"漏条件","feedback":"讲评"}"""
-        val attempt = CourseMastery.start(JSONObject(), "test", """{"stem":"综合题"}""", day, parts = 3)
+        val attempt = legacyActive(JSONObject(), "test", "综合题", parts = 3)
         var m = CourseMastery.grade(attempt, marks, day, answer = "我的答案")
         val row = m.getJSONArray("history").getJSONObject(2)
         assertFalse(row.has("answer"))
@@ -581,7 +610,7 @@ class CourseTest {
         CourseProfile.sessions(m.getJSONArray("history")).flatten().forEach { CourseProfile.accumulate(stats, it) }
         assertEquals(day.toString(), stats.getString("last_independent"))
         val due = day.plusDays(3)
-        val review = CourseMastery.start(m, "review", """{"stem":"复验"}""", due)
+        val review = legacyActive(m, "review", "复验")
         val failed = CourseMastery.grade(review, """{"passed":false,"cause":"条件遗漏","detail":"漏条件","feedback":"重试"}""", due)
         assertEquals(0, failed.getInt("level"))
         assertEquals("", failed.getString("due"))
@@ -595,7 +624,7 @@ class CourseTest {
         for (i in 1..5) marks.put("part$i", "通过")
         var m = JSONObject()
         repeat(14) { n ->
-            val attempt = CourseMastery.start(m, "test", """{"stem":"综合题$n"}""", day, parts = 5)
+            val attempt = legacyActive(m, "test", "综合题$n", parts = 5)
             val before = attempt.toString()
             m = CourseMastery.grade(attempt, marks.toString(), day, answer = answer)
             assertEquals(before, attempt.toString())
@@ -619,14 +648,14 @@ class CourseTest {
 
     @Test fun disputedSessionSurvivesFiftyMoreParts() {
         val day = LocalDate.of(2026, 12, 30)
-        val first = CourseMastery.start(JSONObject(), "test", """{"stem":"首题"}""", day)
+        val first = legacyActive(JSONObject(), "test", "首题")
         val failed = CourseMastery.grade(first, """{"passed":false,"cause":"条件遗漏","detail":"漏条件","feedback":"重试"}""", day)
         val sid = failed.getJSONArray("history").getJSONObject(0).getString("session")
         var m = CourseMastery.review(failed, sid, 1, "dispute")
         val marks = JSONObject().put("feedback", "讲评").put("detail", "")
         for (i in 1..5) marks.put("part$i", "通过")
         repeat(10) {
-            val attempt = CourseMastery.start(m, "test", """{"stem":"题$it"}""", day, parts = 5)
+            val attempt = legacyActive(m, "test", "题$it", parts = 5)
             m = CourseMastery.grade(attempt, marks.toString(), day)
         }
         assertEquals(51, m.getJSONArray("history").length())
@@ -639,11 +668,12 @@ class CourseTest {
     @Test
     fun disputedAttemptCanBeFrozenAndVoidedWithoutAffectingProfile() {
         val day = java.time.LocalDate.of(2026, 12, 30)
-        val question = org.json.JSONObject().put("stem", "争议题").put("point1", "求导").put("point2", "单调性")
-            .put("point3", "参数").put("difficulty", "40").put("innovation", "20")
         val marks = org.json.JSONObject().put("part1", "通过").put("part2", "通过").put("part3", "条件遗漏")
             .put("feedback", "逐项反馈").put("detail", "漏临界点")
-        var m = CourseMastery.start(org.json.JSONObject(), "test", question.toString(), day, parts = 3, pilot = true)
+        var m = legacyActive(
+            JSONObject(), "test", "争议题", parts = 3,
+            extra = mapOf("point1" to "求导", "point2" to "单调性", "point3" to "参数", "difficulty" to "40", "innovation" to "20"),
+        )
         m = CourseMastery.grade(m, marks.toString(), day)
         val row = m.getJSONArray("history").getJSONObject(2)
         val sid = row.getString("session")
@@ -671,7 +701,7 @@ class CourseTest {
             assertEquals("", point().teaching)
             val wrong = """{"passed":false,"feedback":"重试","cause":"条件遗漏","detail":"遗漏"}"""
             fun grade(n: Int, mode: String, reply: String, at: java.time.LocalDate = day) {
-                m = engine.start(m, mode, """{"stem":"题$n"}""", at)
+                m = legacyActive(m, mode, "题$n")
                 if (mode == "practice") m = engine.hint(m, """{"hint":"提示"}""")
                 m = engine.grade(m, reply, at)
             }
@@ -688,7 +718,7 @@ class CourseTest {
             val check = lesson.copy(mastery = m)
             val due = day.plusDays(3)
             assertEquals(CourseProfile.Action.REVIEW, CourseProfile.point(check, due).action)
-            val active = lesson.copy(mastery = engine.start(m, "review", """{"stem":"复验"}""", due))
+            val active = lesson.copy(mastery = legacyActive(m, "review", "复验"))
             assertEquals(CourseProfile.Action.RESUME, CourseProfile.chapter(track.copy(lessons = listOf(check, active)), due).next?.action)
             grade(5, "review", passJson, due)
             for (n in 6..10) grade(n, "test", passJson, due)
@@ -816,7 +846,7 @@ class CourseTest {
             assertEquals("必背板书", trackB.lessons[0].note)
             val legacy = trackB.lessons.first()
             assertEquals("未验证", CourseMastery.label(legacy.mastery))
-            val attempt = CourseMastery.start(legacy.mastery, "test", """{"stem":"独立检验"}""")
+            val attempt = legacyActive(legacy.mastery, "test", "独立检验")
             assertTrue(storeB.saveMastery("chemistry", legacy, attempt))
             assertTrue(runCatching { storeB.saveMastery("chemistry", legacy, attempt) }.isFailure)
             assertTrue(storeA.applySyncDoc(storeB.syncDoc()))

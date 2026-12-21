@@ -688,4 +688,110 @@ class CompetencyReportTest {
         assertTrue(archEntry.getBoolean("read_only"))
         assertEquals(2, archEntry.getInt("record_count"))
     }
+
+    @Test
+    fun phaseTwoToFiveValidationStrictCandidatesGuidanceAndNoFallback() {
+        val fw = CompetencyFramework.buildPilot("oep")
+
+        // 1. 富字段校验：完整试点通过；缺失 observable_behaviors/assessment_methods/typical_mistakes 时被拒
+        val (richOk, richErrs) = CompetencyFramework.validate(fw, requireRichFields = true)
+        assertTrue("试点应包含完整富字段: $richErrs", richOk)
+
+        val missingRich = JSONObject(fw.toString())
+        val firstAb = missingRich.getJSONArray("dimensions").getJSONObject(0)
+            .getJSONArray("sub_abilities").getJSONObject(0)
+        firstAb.remove("observable_behaviors")
+        firstAb.remove("assessment_methods")
+        firstAb.remove("typical_mistakes")
+        val (missOk, missErrs) = CompetencyFramework.validate(missingRich, requireRichFields = true)
+        assertFalse(missOk)
+        assertTrue(missErrs.any { it.contains("observable_behaviors") })
+        assertTrue(missErrs.any { it.contains("assessment_methods") })
+        assertTrue(missErrs.any { it.contains("typical_mistakes") })
+
+        // 2. 反大纲照搬校验：>= 3 个子能力且 >= 50% 命中 forbiddenTitles 时失败
+        val allNames = mutableListOf<String>()
+        fw.getJSONArray("dimensions").objects().forEach { d ->
+            d.getJSONArray("sub_abilities").objects().forEach { ab ->
+                allNames.add(ab.getString("name"))
+            }
+        }
+        val forbiddenHalf = allNames.take((allNames.size + 1) / 2).map { "  ${it.lowercase()}  " }.toSet()
+        val (copyOk, copyErrs) = CompetencyFramework.validate(fw, forbiddenTitles = forbiddenHalf)
+        assertFalse(copyOk)
+        assertTrue(copyErrs.any { it.contains("重合") })
+
+        // generateWithModel 命中反照搬校验时保留旧框架
+        val (keptOnCopy, copyGenErr) = CompetencyFramework.generateWithModel(
+            courseId = "oep",
+            outlineText = "函数",
+            oldFw = fw,
+            chat = { _, _ -> fw.toString() },
+            forbiddenTitles = forbiddenHalf,
+        )
+        assertTrue(copyGenErr.contains("未通过"))
+        assertEquals(fw.toString(), keptOnCopy!!.toString())
+
+        // 3. candidateAbilities strict=true 严格匹配 chapter_id，不填充无关子能力
+        val strictM04 = CompetencyFramework.candidateAbilities(fw, "M04", limit = 12, strict = true).objects()
+        val strictM04Ids = strictM04.map { it.getString("id") }.toSet()
+        assertEquals(setOf("ab_case_analysis", "ab_transform", "ab_boundary_check"), strictM04Ids)
+        assertFalse("ab_proof_chain" in strictM04Ids)
+        assertTrue(CompetencyFramework.candidateAbilities(fw, "M99_UNKNOWN", limit = 12, strict = true).length() == 0)
+        assertTrue(CompetencyFramework.candidateAbilities(fw, "M99_UNKNOWN", limit = 12, strict = false).length() > 0)
+
+        // 4. 无已保存框架时 computeProfile 不回退试点，buildTeachingGuidance 返回空串
+        val emptyComp = CompetencyEvidence.ensureComp(JSONObject())
+        val noFwProfile = CompetencyEvidence.computeProfile(emptyComp, "oep", zoneId = testZone)
+        assertTrue(noFwProfile.getBoolean("framework_missing"))
+        assertEquals(0, noFwProfile.getJSONArray("dimensions").length())
+        assertEquals("", LearningReport.buildTeachingGuidance(emptyComp, "oep", "M01"))
+
+        // 5. 跨章证据聚合与教学提示（0 模型调用）
+        val comp = CompetencyEvidence.ensureComp(JSONObject())
+        comp.getJSONObject("frameworks").put("oep", fw)
+        // 无证据时教学提示为空
+        assertEquals("", LearningReport.buildTeachingGuidance(comp, "oep", "M01"))
+
+        // 在 M01 / M02 写入 ab_func_modeling 两个不同情境独立通过（目标 III 级） -> 强项
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_s1", questionId = "q_s1", chapterId = "M01",
+                abilityId = "ab_func_modeling", dimensionId = "dim_model",
+                passed = true, contextTag = "ctx_s1", targetLevel = "III",
+                submittedDay = "2026-12-10", submittedAt = epochMs(2026, 12, 10, 9, 0),
+            ),
+        )
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_s2", questionId = "q_s2", chapterId = "M02",
+                abilityId = "ab_func_modeling", dimensionId = "dim_model",
+                passed = true, contextTag = "ctx_s2", targetLevel = "III",
+                submittedDay = "2026-12-11", submittedAt = epochMs(2026, 12, 11, 9, 0),
+            ),
+        )
+        // 在 M03 写入 ab_transform 失败（属于 M02/M03/M04 跨章关联能力）
+        CompetencyEvidence.upsertEvidence(
+            comp,
+            makeEvidence(
+                id = "ev_w1", questionId = "q_w1", chapterId = "M03",
+                abilityId = "ab_transform", dimensionId = "dim_model",
+                passed = false, cause = "换元范围遗漏", contextTag = "ctx_w1", targetLevel = "III",
+                submittedDay = "2026-12-12", submittedAt = epochMs(2026, 12, 12, 10, 0),
+            ),
+        )
+
+        val crossProfile = CompetencyEvidence.computeProfile(comp, "oep", chapterId = "", zoneId = testZone)
+        assertEquals("III", findSubAbility(crossProfile, "ab_func_modeling")!!.getString("confirmed_level"))
+        assertEquals(1, findSubAbility(crossProfile, "ab_transform")!!.getInt("observation_count"))
+
+        val guidance = LearningReport.buildTeachingGuidance(comp, "oep", chapterId = "M02", asOfDay = "2026-12-12")
+        assertTrue(guidance.contains("函数性质与图像分析"))
+        assertTrue(guidance.contains("已确认 III 级"))
+        assertTrue(guidance.contains("等价转化与换元消参"))
+        assertTrue(guidance.contains("换元范围遗漏"))
+        assertTrue(guidance.contains("本章节关联"))
+    }
 }

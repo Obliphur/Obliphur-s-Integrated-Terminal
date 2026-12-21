@@ -10,7 +10,7 @@ internal object CourseStudio {
     }
 
     fun candidates(topic: CourseTopic, lesson: GaokaoLesson, track: GaokaoTrack): List<String> {
-        val previous = track.lessons.takeWhile { it.id != lesson.id }.asReversed().sortedBy { it.mastery.optInt("level") }
+        val previous = track.lessons.takeWhile { it.id != lesson.id }.asReversed()
         val options = lesson.prerequisites + topic.prerequisites + previous.map { it.title }
         return options.map { key ->
             track.lessons.firstOrNull { it.id == key }?.title ?: key
@@ -80,7 +80,7 @@ internal object CourseStudio {
             }
             "prep" -> if (starting) {
                 require(!state.optBoolean("passed") && target.length <= 150)
-                data.put("指定前置点", target).put("本节掌握度", CourseMastery.label(lesson.mastery)).put("最近错因", lesson.mastery.optString("cause"))
+                data.put("指定前置点", target)
                 val result = ask("generate", "focus 使用指定前置点，未指定时推荐本节必要的一个前置知识点，限150字。question 出一道自足的短诊断题，不附答案。", "focus", "question")
                 val focus = result.text("focus", 150)
                 state.put("focus", target.ifBlank { focus }).put("question", result.text("question")).put("passed", false)

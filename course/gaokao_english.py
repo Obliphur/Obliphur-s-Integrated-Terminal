@@ -22,6 +22,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
+from .competency_framework import extract_competency_evidence
 from .gaokao_base import GaokaoListSubjectStore
 
 
@@ -181,7 +182,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
             self._save()
             return {"module_id": mid, "items": memory_cards + items, "model": used_model}
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
@@ -220,7 +221,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         raw_text = call_model_text(
             practice_profile(prof, eff_diff, eff_nov),
             "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
-            [{"role": "user", "content": prompt + dedup_hint + "\n\n" + EXERCISE_JSON_RULE}],
+            [{"role": "user", "content": prompt + dedup_hint + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")
@@ -259,6 +260,8 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
             "process_feedback": "",
             **ex_data,
         }
+        if isinstance(parsed.get("assessment_plan"), list):
+            item["assessment_plan"] = copy.deepcopy(parsed["assessment_plan"])
         with self._lock:
             cur_list = self._state.setdefault("exercises", {}).setdefault(mid, [])
             if keep_current and cur_list and isinstance(cur_list[0], dict) and cur_list[0].get("stem"):
@@ -270,7 +273,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
             self._save()
             return copy.deepcopy(item)
 
-    def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None) -> dict[str, Any]:
+    def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None, grading_competency_prompt: str = "") -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             exs = list((self._state.get("exercises") or {}).get(mid) or [])
@@ -282,17 +285,22 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
             raise ValueError("作答内容不能为空")
         feedback = ""
         passed = False
+        comp_evidence: list[dict[str, Any]] = []
+        comp_prompt = str(grading_competency_prompt or "").strip()
         prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
         if prof:
             try:
+                sys_p = (
+                    "你是新高考英语资深阅卷老师。客观题逐题核对并点明语法/语篇依据；"
+                    "写作题（应用文 15 分 / 读后续写 25 分 / 概要写作 25 分·60词左右）按新高考五档标准给预估分；"
+                    "概要写作重点核查要点覆盖率、是否照抄原句、字数控制与客观中立性，并给出 2–3 句地道润色示范。"
+                    "先在第一行标明 PASS 或 NEEDS_WORK。"
+                )
+                if comp_prompt:
+                    sys_p += comp_prompt
                 raw_fb = call_model_text(
                     practice_profile(prof, question=target),
-                    (
-                        "你是新高考英语资深阅卷老师。客观题逐题核对并点明语法/语篇依据；"
-                        "写作题（应用文 15 分 / 读后续写 25 分 / 概要写作 25 分·60词左右）按新高考五档标准给预估分；"
-                        "概要写作重点核查要点覆盖率、是否照抄原句、字数控制与客观中立性，并给出 2–3 句地道润色示范。"
-                        "先在第一行标明 PASS 或 NEEDS_WORK。"
-                    ),
+                    sys_p,
                     [{
                         "role": "user",
                         "content": (
@@ -302,6 +310,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                             f"学生作答：{ans}"
                         ),
                     }],
+                    json_output=bool(comp_prompt),
                 ).strip()
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
@@ -309,6 +318,8 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                 else:
                     ref = exercise_answer(target)
                     passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
+                if comp_prompt:
+                    comp_evidence = extract_competency_evidence(raw_fb)
             except Exception:
                 feedback = ""
         if not feedback:
@@ -324,6 +335,8 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
                     e["evaluated_at"] = _now_iso()
+                    if comp_evidence:
+                        e["competency_evidence"] = comp_evidence
                     self._save()
                     return copy.deepcopy(e)
         raise ValueError(f"题目状态更新失败：{exercise_id}")

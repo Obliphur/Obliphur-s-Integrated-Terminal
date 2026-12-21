@@ -13,11 +13,17 @@ import uuid
 
 from .competency_evidence import (
     _is_independent_ev,
+    compute_ability_profile,
     day_bounds_ms,
     local_day_from_ms,
     split_active_spans_by_day,
 )
-from .competency_framework import candidate_abilities_for_chapter
+from .competency_framework import (
+    candidate_abilities_for_chapter,
+    find_ability,
+    format_level_roman,
+    level_rank,
+)
 
 
 def _parse_day(day_str: str) -> date:
@@ -653,3 +659,105 @@ def build_grading_competency_hint(fw: dict[str, Any] | None, chapter_id: str) ->
         + "；每项格式：{\"ability_id\":\"...\",\"dimension_id\":\"...\",\"passed\":true,"
         "\"cause\":\"错因简述\",\"evidence_text\":\"关键依据\",\"target_level\":\"I..V\"}。"
     )
+
+
+def build_competency_teaching_guidance(
+    comp: dict[str, Any] | None,
+    course_id: str,
+    chapter_id: str = "",
+    as_of_day: str = "",
+) -> str:
+    """基于已保存素养框架与全章节有效证据生成教学侧指导（0 次模型请求，绝不读取旧课时掌握度）。"""
+    if not isinstance(comp, dict):
+        return ""
+    cid = str(course_id or "").strip()
+    if not cid or cid == "all":
+        return ""
+    frameworks = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+    fw = frameworks.get(cid)
+    if not isinstance(fw, dict) or not fw.get("dimensions"):
+        return ""
+
+    ev_map = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
+    course_ev = [
+        e for e in ev_map.values()
+        if isinstance(e, dict)
+        and str(e.get("course_id") or "") == cid
+        and not e.get("voided")
+        and str(e.get("ability_id") or "").strip()
+    ]
+    if not course_ev:
+        return ""
+
+    eff_today = str(as_of_day or "").strip() or local_day_from_ms(int(time.time() * 1000))
+    as_of_ms = day_bounds_ms(eff_today)[1] if as_of_day else None
+    prof = compute_ability_profile(course_ev, fw, as_of_ms=as_of_ms, today_day=eff_today)
+    abilities = prof.get("abilities") if isinstance(prof.get("abilities"), dict) else {}
+    measured = [a for a in abilities.values() if isinstance(a, dict) and int(a.get("sample_size") or 0) > 0]
+    if not measured:
+        return ""
+
+    ch_id = str(chapter_id or "").strip()
+    linked_ids: set[str] = set()
+    if ch_id:
+        for cand in candidate_abilities_for_chapter(fw, ch_id, limit=50, strict=True):
+            aid = str(cand.get("id") or "").strip()
+            if aid:
+                linked_ids.add(aid)
+
+    stable_items: list[dict[str, Any]] = []
+    weak_linked: list[dict[str, Any]] = []
+    weak_cross: list[dict[str, Any]] = []
+    for ab_stat in measured:
+        aid = str(ab_stat.get("id") or "")
+        conf_rank = level_rank(ab_stat.get("confirmed_level"))
+        status = str(ab_stat.get("status") or "")
+        indep_fails = int(ab_stat.get("independent_fail_count") or 0)
+        is_weak = status in ("有失误记录", "待复验") or indep_fails > 0 or (conf_rank > 0 and conf_rank <= 2)
+        if conf_rank >= 3 and not is_weak:
+            stable_items.append(ab_stat)
+        elif is_weak:
+            if aid in linked_ids:
+                weak_linked.append(ab_stat)
+            else:
+                weak_cross.append(ab_stat)
+
+    def _weak_sort_key(row: dict[str, Any]) -> tuple:
+        st = str(row.get("status") or "")
+        st_rank = 0 if st == "有失误记录" else (1 if st == "待复验" else 2)
+        return (st_rank, -int(row.get("independent_fail_count") or 0), str(row.get("name") or ""))
+
+    weak_linked.sort(key=_weak_sort_key)
+    weak_cross.sort(key=_weak_sort_key)
+    stable_items.sort(key=lambda r: (-level_rank(r.get("confirmed_level")), str(r.get("name") or "")))
+
+    lines: list[str] = []
+    if stable_items:
+        st_desc = "、".join(
+            f"《{r['name']}》({format_level_roman(r.get('confirmed_level'))})"
+            for r in stable_items[:4]
+        )
+        lines.append(f"跨章节已稳定素养：{st_desc}——可精简重复基础讲解，直接切入变式或高阶迁移。")
+
+    weak_selected = (weak_linked[:4] + weak_cross[:3])[:5]
+    if weak_selected:
+        lines.append("重点补强与防错素养（含跨章节关联）：")
+        for r in weak_selected:
+            aid = str(r.get("id") or "")
+            tag = "本章相关" if aid in linked_ids else "跨章节薄弱"
+            lvl_label = r.get("display_level") or "待测"
+            detail = f"- [{tag}]《{r['name']}》({lvl_label}，{r.get('status') or '需巩固'})"
+            cause = str(r.get("recent_cause") or "").strip()
+            if cause:
+                detail += f"；近期错因：{cause[:80]}"
+            _, ab_def = find_ability(fw, aid)
+            mistakes = [
+                str(x).strip()
+                for x in ((ab_def or {}).get("typical_mistakes") or [])
+                if str(x or "").strip()
+            ][:2]
+            if mistakes:
+                detail += f"；典型失误：{' / '.join(mistakes)}"
+            lines.append(detail)
+
+    return "\n".join(lines)

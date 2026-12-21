@@ -71,10 +71,11 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
       '3. 当且仅当你确认学生已真正掌握本节微检验、可以通关进入下一节时：在回复末尾附上 2–4 条精炼板书结论，包裹在 [LESSON_NOTE]...[/LESSON_NOTE] 中，并在最末尾单独输出标记 [LESSON_PASS]。）';
     if (needLessonCtx) {
       pendingRefKey = lessonKey;
+      const compGuide = lsn.competency_teaching_guidance || (immersiveMode.track && immersiveMode.track.competency_teaching_guidance) || '';
       ctxPrefix =
         '【连续微课上下文】\n' +
         '学科模块：' + (immersiveMode.title || '') + '\n' +
-        (lsn.profile?.guide ? '本节个性化授课策略：' + lsn.profile.guide + '\n' : '') +
+        (compGuide ? '本学科素养教学策略：' + compGuide + '\n' : '') +
         '学习目标：' + (lsn.goal || '') + '\n' +
         (lsn.summary ? ('本节要点：\n' + lsn.summary + '\n') : '') +
         (lsn.pitfall ? ('易错边界：' + lsn.pitfall + '\n') : '') +
@@ -399,6 +400,7 @@ function renderImmersiveOverlay() {
       : '';
     const typeLabels = { choice: '选择题', fill_blank: '填空题', open_ended: '解答题' };
     const typeBadge = ex ? '<span class="badge">' + esc(typeLabels[ex.question_type] || typeLabels.open_ended) + '</span>' : '';
+    const apBadge = isPractice && typeof _buildAssessmentPlanBadge === 'function' ? _buildAssessmentPlanBadge(m, ex) : '';
     const choiceOptions = ex && ex.question_type === 'choice' && Array.isArray(ex.options)
       ? '<div style="margin-top:8px;display:grid;gap:5px">' + ex.options.map(option =>
           '<div class="dim"><strong>' + esc(option.label || '') + '.</strong> ' + renderSimpleMd(option.text || '') + '</div>'
@@ -407,7 +409,7 @@ function renderImmersiveOverlay() {
     bodyHtml = '<div class="immersive-stack">' +
       (isCheck && !active ? '' : '<div class="card" style="flex-shrink:0;max-height:42vh;overflow-y:auto">' +
         '<div class="card-hdr">' +
-          '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + '</div>' +
+          '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
           '<div class="row">' +
             (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
             (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
@@ -955,6 +957,7 @@ function renderImmersiveOverlay() {
       let okCnt = 0;
       let fallbackCnt = 0;
       let lastAiErr = '';
+      const trainingPayload = typeof _buildTrainingGenPayload === 'function' ? _buildTrainingGenPayload(m) : {};
       for (let i = 0; i < cnt; i++) {
         let r = null;
         try {
@@ -964,6 +967,7 @@ function renderImmersiveOverlay() {
             module_id: m.moduleId,
             use_ai: true,
             keep_current: !!(hadCurrent || okCnt > 0),
+            ...trainingPayload,
           });
         } catch (e) {
           m.error = '生成请求失败：' + String((e && e.message) || e);

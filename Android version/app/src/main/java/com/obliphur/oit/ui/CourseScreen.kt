@@ -41,14 +41,13 @@ import kotlinx.coroutines.delay
 import com.obliphur.oit.core.ClassicalReading
 import com.obliphur.oit.core.CompetencyFramework
 import com.obliphur.oit.core.CourseCatalog
-import com.obliphur.oit.core.CourseMastery
-import com.obliphur.oit.core.CourseProfile
 import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseTopic
 import com.obliphur.oit.core.GaokaoLesson
 import com.obliphur.oit.core.GaokaoTrack
+import com.obliphur.oit.core.LearningReport
 import com.obliphur.oit.core.parseLessonMarkers
 import com.obliphur.oit.core.tr
 import com.obliphur.oit.core.questionText
@@ -136,9 +135,10 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 targetTopics.firstOrNull { it.id in config.scopeIds }
             config.abilityIds.isNotEmpty() -> {
                 val fw = store.competency().optJSONObject("frameworks")?.optJSONObject(targetId)
-                    ?: CompetencyFramework.buildPilot(targetId)
-                val (_, ab) = CompetencyFramework.findAbility(fw, config.abilityIds.first())
-                val chIds = ab?.optJSONArray("chapter_ids")?.strings().orEmpty()
+                val chIds = if (fw != null) {
+                    val (_, ab) = CompetencyFramework.findAbility(fw, config.abilityIds.first())
+                    ab?.optJSONArray("chapter_ids")?.strings().orEmpty()
+                } else emptyList()
                 targetTopics.firstOrNull { it.id in chIds }
             }
             else -> null
@@ -299,13 +299,6 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
             return@CourseWorkspace
         }
 
-        if (selectedTopic == null && section == "outline" && activeTrack == "study" && store.isGaokao(course.id)) {
-            SubjectProfile(store, course.id, topics, refresh, today) { topic ->
-                activeTopicId = topic.id
-                if (topic.id in unlocked) store.setActiveTopic(course.id, activeTrack, topic.id)
-                refresh++
-            }
-        }
         if (selectedTopic != null || section == "teacher" || section == "external") {
             val unit = selectedTopic?.id ?: section
             drafts.SaveableStateProvider("${course.id}:$activeTrack:$unit") {
@@ -354,8 +347,6 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                         if (selectedTopic != null) store.startGaokaoLesson(course.id, selectedTopic.id, lid)
                         refresh++
                     },
-                    launchConfig = pendingLaunch?.takeIf { it.courseId == course.id },
-                    onConsumeLaunch = { pendingLaunch = null },
                     refresh = { refresh++ },
                     go = go,
                 )
@@ -374,20 +365,34 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 }
             }
         } else when (section) {
-            "outline" -> CourseOutline(
-                topics = topics,
-                stages = curriculum?.stages.orEmpty(),
-                stage = stage,
-                selectedStage = selectedStage,
-                unlocked = unlocked,
-                studiedIds = studied,
-                onStage = { selectedStage = it },
-                onOpen = { topic ->
-                    activeTopicId = topic.id
-                    if (topic.id in unlocked) store.setActiveTopic(course.id, activeTrack, topic.id)
-                    refresh += 1
-                },
-            )
+            "outline" -> {
+                val savedFw = remember(course.id, refresh) {
+                    store.competency().optJSONObject("frameworks")?.optJSONObject(course.id)
+                }
+                if (savedFw?.optBoolean("suggest_framework_update", false) == true) {
+                    OitCard {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Dim("课程大纲已变化，建议更新学科素养体系。", Modifier.weight(1f), color = palette.warn, size = 13)
+                            Spacer(Modifier.width(8.dp))
+                            PlainButton("去学习报告") { navigate("report") }
+                        }
+                    }
+                }
+                CourseOutline(
+                    topics = topics,
+                    stages = curriculum?.stages.orEmpty(),
+                    stage = stage,
+                    selectedStage = selectedStage,
+                    unlocked = unlocked,
+                    studiedIds = studied,
+                    onStage = { selectedStage = it },
+                    onOpen = { topic ->
+                        activeTopicId = topic.id
+                        if (topic.id in unlocked) store.setActiveTopic(course.id, activeTrack, topic.id)
+                        refresh += 1
+                    },
+                )
+            }
             "archive" -> CourseArchive(course, allSessions, turns, assessments, store)
             else -> CourseToday(
                 course = course,
@@ -946,8 +951,6 @@ private fun Classroom(
     day: String,
     activeLessonId: String = "",
     onSelectLesson: (String) -> Unit = {},
-    launchConfig: ReportLaunchConfig? = null,
-    onConsumeLaunch: () -> Unit = {},
     refresh: () -> Unit,
     go: (String) -> Unit,
 ) {
@@ -1002,8 +1005,13 @@ private fun Classroom(
                             if (curLesson.goal.isNotBlank()) appendLine("学习目标：${curLesson.goal}")
                             if (curLesson.summary.isNotBlank()) appendLine("本节要点：\n${curLesson.summary}")
                             if (curLesson.pitfall.isNotBlank()) appendLine("易错边界：${curLesson.pitfall}")
-                            val approach = CourseProfile.point(curLesson).teaching
-                            if (approach.isNotBlank()) appendLine("【本节教学调整】" + approach)
+                            val guidance = LearningReport.buildTeachingGuidance(
+                                store.competency(),
+                                course.id,
+                                topic?.id.orEmpty(),
+                                day,
+                            )
+                            if (guidance.isNotBlank()) appendLine("【跨章节素养教学提示】\n$guidance")
                             if (prevLesson != null) {
                                 appendLine("上一节衔接：第 ${prevLesson.index} 节《${prevLesson.title}》" +
                                     if (prevLesson.note.isNotBlank()) "，板书：${prevLesson.note}" else "")
@@ -1061,23 +1069,20 @@ private fun Classroom(
     if (gaokaoTrack != null && topic != null && gaokaoTrack.lessons.isNotEmpty()) {
         val palette = LocalOit.current
         if (activeLesson != null) {
-            if (!activeLesson.mastery.has("active")) {
-                ChapterProfile(gaokaoTrack, activeLesson.id, busy, day, onSelectLesson)
+            if (activeLesson.mastery.has("active")) {
+                key(course.id, topic.id, activeLesson.id) {
+                    MasteryPanel(
+                        course = course,
+                        topic = topic,
+                        lesson = activeLesson,
+                        store = store,
+                        busy = busy,
+                        setBusy = { busy = it },
+                        refresh = refresh,
+                    )
+                }
+                return
             }
-            key(course.id, topic.id, activeLesson.id) {
-                MasteryPanel(
-                    course = course,
-                    topic = topic,
-                    lesson = activeLesson,
-                    store = store,
-                    busy = busy,
-                    setBusy = { busy = it },
-                    refresh = refresh,
-                    launchConfig = launchConfig,
-                    onConsumeLaunch = onConsumeLaunch,
-                )
-            }
-            if (activeLesson.mastery.has("active")) return
             key(course.id, topic.id, activeLesson.id) {
                 if (course.id != "oep") LessonVisual(course.id)
                 CourseStudioPanel(course, topic, activeLesson, gaokaoTrack, store, busy, { busy = it }, refresh)
@@ -1157,12 +1162,9 @@ private fun Classroom(
                             fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
                             fontSize = 14.sp,
                         )
-                        val validation = when {
-                            ls.mastery.has("active") -> "继续作答"
-                            CourseMastery.due(ls.mastery) -> "复验到期"
-                            else -> CourseMastery.label(ls.mastery)
+                        if (ls.mastery.has("active")) {
+                            Dim("收尾旧检验", color = palette.accent, size = 12)
                         }
-                        Dim(validation, color = palette.accent, size = 12)
                         if (ls.goal.isNotBlank()) Dim(ls.goal, size = 12)
                     }
                     Spacer(Modifier.width(8.dp))

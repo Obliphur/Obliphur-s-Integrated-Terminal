@@ -817,4 +817,134 @@ object LearningReport {
             .put("target_level", targetLevel)
             .put("reason", reason)
     }
+
+    /** 基于已保存素养体系与跨章全部证据生成教学指导（纯本地计算，0 模型调用）。 */
+    fun buildTeachingGuidance(
+        comp: JSONObject,
+        courseId: String,
+        chapterId: String = "",
+        asOfDay: String = "",
+    ): String {
+        CompetencyEvidence.ensureComp(comp)
+        val fw = comp.optJSONObject("frameworks")?.optJSONObject(courseId) ?: return ""
+        val profile = CompetencyEvidence.computeProfile(
+            comp = comp,
+            courseId = courseId,
+            startDay = "",
+            endDay = asOfDay,
+            chapterId = "",
+        )
+        if (profile.optBoolean("framework_missing", false) || profile.optInt("tested_abilities", 0) <= 0) {
+            return ""
+        }
+
+        val chapterTargetIds = if (chapterId.isNotBlank()) {
+            fw.optJSONObject("chapter_targets")?.optJSONObject(chapterId)
+                ?.optJSONArray("ability_ids")?.strings().orEmpty().toSet()
+        } else emptySet()
+
+        // 收集各子能力最近失误错因（跨章聚合）
+        val evMap = comp.optJSONObject("evidence") ?: JSONObject()
+        val failCausesByAbility = mutableMapOf<String, MutableList<Pair<Long, String>>>()
+        val evKeys = evMap.keys()
+        while (evKeys.hasNext()) {
+            val ev = evMap.optJSONObject(evKeys.next()) ?: continue
+            if (ev.optBoolean("voided", false)) continue
+            if (ev.optString("course_id") != courseId) continue
+            if (asOfDay.isNotBlank()) {
+                val day = ev.optString("submitted_day").trim()
+                if (day.isNotEmpty() && day > asOfDay) continue
+            }
+            if (!ev.optBoolean("passed", false)) {
+                val aid = ev.optString("ability_id").trim()
+                val cause = ev.optString("cause").trim()
+                if (aid.isNotEmpty() && cause.isNotEmpty()) {
+                    failCausesByAbility.getOrPut(aid) { mutableListOf() }.add(ev.optLong("submitted_at", 0L) to cause)
+                }
+            }
+        }
+
+        data class WeakItem(
+            val isCurrentChapter: Boolean,
+            val trailingFails: Int,
+            val status: String,
+            val name: String,
+            val line: String,
+        )
+
+        val strongItems = mutableListOf<String>()
+        val weakItems = mutableListOf<WeakItem>()
+        val dims = profile.optJSONArray("dimensions") ?: JSONArray()
+        for (i in 0 until dims.length()) {
+            val dim = dims.optJSONObject(i) ?: continue
+            val subs = dim.optJSONArray("sub_abilities") ?: continue
+            for (j in 0 until subs.length()) {
+                val sub = subs.optJSONObject(j) ?: continue
+                val aid = sub.optString("id")
+                val name = sub.optString("name").ifBlank { aid }
+                val obsCount = sub.optInt("observation_count", 0)
+                if (obsCount <= 0) continue
+
+                val confLevel = sub.optString("confirmed_level")
+                val confRank = CompetencyFramework.levelRank(confLevel)
+                val status = sub.optString("status")
+                val trailing = sub.optInt("trailing_failures", 0)
+                val (_, fwAb) = CompetencyFramework.findAbility(fw, aid)
+                val chapters = fwAb?.optJSONArray("chapter_ids")?.strings().orEmpty()
+                val inCurrentChapter = chapterId.isNotBlank() && (chapterId in chapters || aid in chapterTargetIds)
+
+                val isWeak = status in listOf("有失误记录", "待复验") || trailing > 0 || (confRank in 1..2)
+                if (confRank >= 3 && status == "已确认") {
+                    strongItems.add("$name（已确认 $confLevel 级）")
+                }
+                if (isWeak) {
+                    val recentCauses = failCausesByAbility[aid].orEmpty()
+                        .sortedByDescending { it.first }
+                        .map { it.second }
+                        .distinct()
+                        .take(3)
+                    val typicalMistakes = fwAb?.optJSONArray("typical_mistakes")?.strings().orEmpty()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .take(2)
+                    val scopeTag = if (inCurrentChapter) "本章节关联" else "跨章节高频"
+                    val detailParts = buildList {
+                        add(scopeTag)
+                        add(status)
+                        if (trailing > 0) add("连错${trailing}次")
+                        if (recentCauses.isNotEmpty()) add("近期错因：${recentCauses.joinToString("、")}")
+                        if (typicalMistakes.isNotEmpty()) add("典型易错：${typicalMistakes.joinToString("、")}")
+                    }
+                    weakItems.add(
+                        WeakItem(
+                            isCurrentChapter = inCurrentChapter,
+                            trailingFails = trailing,
+                            status = status,
+                            name = name,
+                            line = "- $name（${detailParts.joinToString("；")}）",
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (strongItems.isEmpty() && weakItems.isEmpty()) return ""
+
+        val sortedWeak = weakItems.sortedWith(
+            compareByDescending<WeakItem> { it.isCurrentChapter }
+                .thenByDescending { it.trailingFails }
+                .thenBy { if (it.status == "有失误记录") 0 else 1 }
+                .thenBy { it.name },
+        ).take(5)
+
+        return buildString {
+            if (strongItems.isNotEmpty()) {
+                appendLine("已稳固优势能力（可适当提高迁移难度，不必重复铺垫基础）：${strongItems.take(4).joinToString("、")}")
+            }
+            if (sortedWeak.isNotEmpty()) {
+                appendLine("需重点关照的薄弱/待复验能力：")
+                sortedWeak.forEach { appendLine(it.line) }
+            }
+        }.trim()
+    }
 }

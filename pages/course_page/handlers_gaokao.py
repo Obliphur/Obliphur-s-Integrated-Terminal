@@ -9,113 +9,295 @@ from i18n import tr
 class _GaokaoHandlersMixin:
     """高考六科选章、出题、判卷、异议、基础模式与错题本操作。"""
 
+    def _outline_signature(self, store, mid: str) -> tuple:
+        """提取章节当前大纲签名（用于判断重新生成索引是否发生实质变更）。"""
+        if store is None:
+            return ()
+        try:
+            with store._lock:
+                st = getattr(store, "_state", {}) or {}
+                idx_obj = (st.get("indexes") or {}).get(mid)
+                if isinstance(idx_obj, dict):
+                    entries = idx_obj.get("entries") or []
+                else:
+                    entries = (st.get("index_items") or {}).get(mid) or []
+                titles = tuple(
+                    str((e or {}).get("title") or (e or {}).get("name") or "").strip()
+                    for e in entries
+                    if isinstance(e, dict)
+                )
+                return (len(entries), titles)
+        except Exception:
+            return ()
+
+    def _post_outline_framework_sync(self, course_id: str, outline_changed: bool) -> dict:
+        """大纲更新后触发素养体系检查（自动首次生成或提示建议更新）。"""
+        if not hasattr(self, "_ensure_competency_framework_after_outline"):
+            return {"framework_status": "pending", "suggest_framework_update": False}
+        info = self._ensure_competency_framework_after_outline(course_id, outline_changed=outline_changed)
+        return {
+            "framework_status": str(info.get("framework_status") or "pending"),
+            "suggest_framework_update": bool(info.get("suggest_framework_update", False)),
+        }
+
+    def _get_saved_fw_safe(self, course_id: str) -> dict | None:
+        store = getattr(self, "store", None)
+        if store is None or not hasattr(store, "get_competency_state"):
+            return None
+        comp = store.get_competency_state()
+        fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+        fw = fws.get(course_id)
+        if isinstance(fw, dict) and fw.get("dimensions"):
+            return fw
+        return None
+
+    def _part_count_from_body(self, body: dict) -> int:
+        qtype = str(body.get("question_type") or "").strip().lower()
+        if qtype == "extended":
+            return 5
+        if qtype == "composite":
+            return 3
+        if qtype == "normal":
+            return 1
+        raw_parts = body.get("parts") or body.get("part_count")
+        if raw_parts is not None:
+            try:
+                pv = int(raw_parts)
+                if pv >= 5:
+                    return 5
+                if pv >= 3:
+                    return 3
+            except (TypeError, ValueError):
+                pass
+        return 1
+
+    def _prepare_exercise_competency_plan(self, course_id: str, module_id: str, body: dict) -> tuple:
+        """出题前基于已保存素养框架选定考核目标并生成提示词（绝不回退试点框架）。"""
+        session_id = str(body.get("session_id") or body.get("training_session_id") or "").strip()
+        eff_mode = str(body.get("effective_mode") or "").strip().lower()
+        if eff_mode not in ("test", "practice", "variant", "review"):
+            eff_mode = "test"
+        part_count = self._part_count_from_body(body)
+        fw = self._get_saved_fw_safe(course_id)
+        if fw is None:
+            return "", [], part_count, session_id, eff_mode, None
+        from course.competency_framework import (
+            build_assessment_plan_targets,
+            format_generation_competency_prompt,
+        )
+
+        decision = {
+            "target_ability_id": str(body.get("target_ability_id") or "").strip(),
+            "target_level": str(body.get("target_level") or "").strip().upper(),
+        }
+        if not decision["target_ability_id"] and session_id:
+            try:
+                comp = self.store.get_competency_state()
+                ses = (comp.get("sessions") or {}).get(session_id)
+                if isinstance(ses, dict):
+                    from course.adaptive_selector import decide_next_item
+
+                    ev_list = [
+                        v for v in (comp.get("evidence") or {}).values()
+                        if isinstance(v, dict) and str(v.get("course_id") or "") == course_id
+                    ]
+                    auto_dec = decide_next_item(fw, ev_list, ses)
+                    if isinstance(auto_dec, dict) and not auto_dec.get("stop"):
+                        decision["target_ability_id"] = str(auto_dec.get("target_ability_id") or "").strip()
+                        if not body.get("question_type") and auto_dec.get("parts"):
+                            part_count = int(auto_dec["parts"])
+                        if not body.get("effective_mode") and auto_dec.get("effective_mode"):
+                            em = str(auto_dec["effective_mode"]).strip().lower()
+                            if em in ("test", "practice", "variant", "review"):
+                                eff_mode = em
+            except Exception:
+                pass
+        targets = build_assessment_plan_targets(fw, decision, chapter_id=module_id, part_count=part_count)
+        comp_prompt = format_generation_competency_prompt(targets) if targets else ""
+        return comp_prompt, targets, part_count, session_id, eff_mode, fw
+
+    def _finalize_exercise_competency_plan(
+        self,
+        store,
+        module_id: str,
+        ex: dict | None,
+        targets: list[dict],
+        part_count: int,
+        session_id: str,
+        effective_mode: str,
+        fw: dict | None,
+    ) -> dict | None:
+        """出题后核验并持久化 assessment_plan 与训练会话元数据。"""
+        if not isinstance(ex, dict) or not ex.get("id"):
+            return ex
+        plan: list[dict] = []
+        if fw is not None:
+            from course.competency_framework import normalize_assessment_plan
+
+            plan = normalize_assessment_plan(ex.get("assessment_plan"), targets, fw, part_count)
+        meta: dict = {
+            "part_count": part_count,
+            "effective_mode": effective_mode,
+        }
+        if session_id:
+            meta["training_session_id"] = session_id
+        if plan:
+            meta["assessment_plan"] = plan
+        elif "assessment_plan" in ex:
+            # 移除未通过框架校验的原始字段，防止后续错误归因
+            meta["assessment_plan"] = []
+        if hasattr(store, "attach_exercise_competency_meta"):
+            updated = store.attach_exercise_competency_meta(module_id, str(ex["id"]), meta)
+            if isinstance(updated, dict):
+                ex = updated
+        else:
+            ex.update(meta)
+        return ex
+
+    def _build_grading_competency_prompt_for_exercise(self, course_id: str, store, module_id: str, exercise_id: str) -> str:
+        """批改前基于已保存框架与题目 assessment_plan 构造逐问归因提示词。"""
+        fw = self._get_saved_fw_safe(course_id)
+        if fw is None or store is None:
+            return ""
+        try:
+            with store._lock:
+                slot = (getattr(store, "_state", {}) or {}).get("exercises", {}).get(module_id)
+                target = None
+                if isinstance(slot, dict):
+                    if not exercise_id or str(slot.get("id") or "") == exercise_id:
+                        target = slot
+                elif isinstance(slot, list):
+                    target = next(
+                        (e for e in slot if isinstance(e, dict) and (not exercise_id or str(e.get("id") or "") == exercise_id)),
+                        None,
+                    )
+            if not isinstance(target, dict):
+                return ""
+            plan = target.get("assessment_plan")
+            if not isinstance(plan, list) or not plan:
+                return ""
+            from course.competency_framework import format_grading_competency_prompt
+
+            return format_grading_competency_prompt(plan, fw)
+        except Exception:
+            return ""
+
     def _record_competency_evidence_safe(
         self,
         course_id: str,
         module_id: str,
         ex: dict | None = None,
         *,
-        lesson_id: str = "",
-        mastery: dict | None = None,
         session_id: str = "",
-        source_kind: str = "gaokao",
     ) -> None:
-        """零额外模型请求地将判卷/课时检验结果写入 competency.evidence。"""
+        """严格将已通过框架校验且明确归因的批改结果写入 competency.evidence（无框架或无归因直接跳过）。"""
         try:
             store = getattr(self, "store", None)
             if store is None or not hasattr(store, "upsert_competency_evidence") or not hasattr(store, "get_competency_state"):
                 return
-            from course.competency_framework import build_pilot_framework, candidate_abilities_for_chapter
-
-            comp = store.get_competency_state()
-            fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
-            fw = fws.get(course_id) if isinstance(fws.get(course_id), dict) else build_pilot_framework(course_id)
-            fw_ver = int(fw.get("version") or 1)
-            cands = candidate_abilities_for_chapter(fw, module_id, limit=3)
-            default_ab = cands[0] if cands else {}
-
-            if source_kind == "lesson_check" and isinstance(mastery, dict):
-                history = mastery.get("history") or []
-                for row in history:
-                    if not isinstance(row, dict):
-                        continue
-                    r_ses = str(row.get("session") or "")
-                    r_part = int(row.get("part") or 1)
-                    if not r_ses:
-                        continue
-                    r_mode = str(row.get("mode") or "test")
-                    eff_mode = r_mode if r_mode in ("test", "practice", "variant", "review") else "test"
-                    is_voided = str(row.get("review_state") or "") == "已作废"
-                    hint_cnt = int(row.get("hint") or 0)
-                    ev_id = f"ev_lc_{course_id}_{r_ses}_p{r_part}"
-                    rev = 2 if str(row.get("review_state") or "") in ("已改判", "已作废", "争议中") else 1
-                    item = {
-                        "id": ev_id,
-                        "session_id": session_id or f"lc_{r_ses}",
-                        "question_id": f"lc_{r_ses}",
-                        "part_index": r_part,
-                        "part_count": max(r_part, 1),
-                        "course_id": course_id,
-                        "chapter_id": module_id,
-                        "lesson_id": lesson_id,
-                        "ability_id": str(default_ab.get("id") or ""),
-                        "dimension_id": str(default_ab.get("dimension_id") or ""),
-                        "difficulty": 50,
-                        "novelty": 40,
-                        "mode": "independent" if eff_mode in ("test", "review") else ("practice" if eff_mode == "practice" else "smart"),
-                        "effective_mode": eff_mode,
-                        "assisted": eff_mode == "practice" or hint_cnt > 0,
-                        "hint_count": hint_cnt,
-                        "passed": bool(row.get("passed", False)),
-                        "cause": str(row.get("cause") or row.get("excluded") or ""),
-                        "evidence_text": str(row.get("point") or "")[:200],
-                        "submitted_day": str(row.get("day") or ""),
-                        "rev": rev,
-                        "voided": is_voided,
-                        "framework_version": fw_ver,
-                        "target_level": "III",
-                        "due_day": str(mastery.get("due") or ""),
-                    }
-                    store.upsert_competency_evidence(item)
-                return
-
             if not isinstance(ex, dict):
                 return
             ex_id = str(ex.get("id") or "").strip()
             if not ex_id:
                 return
+
+            comp = store.get_competency_state()
+            fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
+            fw = fws.get(course_id)
+            if not isinstance(fw, dict) or not fw.get("dimensions"):
+                return
+
+            from course.competency_framework import find_ability, level_rank
+
+            fw_ver = int(fw.get("version") or 1)
+            eff_session_id = str(session_id or ex.get("training_session_id") or "").strip()
+            eff_mode = str(ex.get("effective_mode") or "test").strip().lower()
+            if eff_mode not in ("test", "practice", "variant", "review"):
+                eff_mode = "test"
+            mode_label = "independent" if eff_mode in ("test", "review") else ("practice" if eff_mode == "practice" else "smart")
+
+            raw_plan = ex.get("assessment_plan") if isinstance(ex.get("assessment_plan"), list) else []
+            plan_by_idx: dict[int, dict] = {}
+            for idx, p in enumerate(raw_plan, start=1):
+                if not isinstance(p, dict):
+                    continue
+                try:
+                    p_idx = int(p.get("part_index") or idx)
+                except (TypeError, ValueError):
+                    p_idx = idx
+                paid = str(p.get("ability_id") or "").strip()
+                dim, ab = find_ability(fw, paid)
+                if dim and ab:
+                    plan_by_idx[p_idx] = {
+                        "part_index": p_idx,
+                        "ability_id": paid,
+                        "dimension_id": str(dim.get("id") or ""),
+                        "target_level": str(p.get("target_level") or "III").strip().upper() or "III",
+                    }
+
             raw_items = ex.get("competency_evidence")
             if isinstance(raw_items, list) and raw_items:
-                total = len(raw_items)
+                valid_rows: list[dict] = []
                 for idx, raw in enumerate(raw_items, start=1):
                     if not isinstance(raw, dict):
                         continue
-                    item = {
-                        "id": f"ev_gk_{course_id}_{ex_id}_p{idx}",
-                        "session_id": session_id,
-                        "question_id": ex_id,
-                        "part_index": idx,
-                        "part_count": total,
-                        "course_id": course_id,
-                        "chapter_id": module_id,
-                        "ability_id": str(raw.get("ability_id") or default_ab.get("id") or ""),
-                        "dimension_id": str(raw.get("dimension_id") or default_ab.get("dimension_id") or ""),
-                        "difficulty": ex.get("difficulty") if ex.get("difficulty") is not None else 50,
-                        "novelty": ex.get("novelty") if ex.get("novelty") is not None else 40,
-                        "mode": "smart",
-                        "effective_mode": "test",
-                        "assisted": False,
-                        "hint_count": 0,
+                    try:
+                        p_idx = int(raw.get("part_index") or idx)
+                    except (TypeError, ValueError):
+                        p_idx = idx
+                    aid = str(raw.get("ability_id") or "").strip()
+                    dim, ab = find_ability(fw, aid)
+                    if not (dim and ab):
+                        planned = plan_by_idx.get(p_idx)
+                        if not planned:
+                            continue
+                        aid = planned["ability_id"]
+                        dim_id = planned["dimension_id"]
+                        t_lvl = str(raw.get("target_level") or planned["target_level"] or "III").strip().upper()
+                    else:
+                        dim_id = str(dim.get("id") or "")
+                        t_lvl = str(raw.get("target_level") or (plan_by_idx.get(p_idx) or {}).get("target_level") or "III").strip().upper()
+                    if level_rank(t_lvl) == 0:
+                        t_lvl = "III"
+                    valid_rows.append({
+                        "part_index": p_idx,
+                        "ability_id": aid,
+                        "dimension_id": dim_id,
                         "passed": bool(raw.get("passed", False)),
                         "cause": str(raw.get("cause") or ""),
                         "evidence_text": str(raw.get("evidence_text") or "")[:240],
-                        "framework_version": fw_ver,
-                        "target_level": str(raw.get("target_level") or "III"),
-                    }
-                    store.upsert_competency_evidence(item)
+                        "target_level": t_lvl,
+                    })
+                if valid_rows:
+                    total = max(int(ex.get("part_count") or 0), len(valid_rows))
+                    for row in valid_rows:
+                        store.upsert_competency_evidence({
+                            "id": f"ev_gk_{course_id}_{ex_id}_p{row['part_index']}",
+                            "session_id": eff_session_id,
+                            "question_id": ex_id,
+                            "part_index": row["part_index"],
+                            "part_count": total,
+                            "course_id": course_id,
+                            "chapter_id": module_id,
+                            "ability_id": row["ability_id"],
+                            "dimension_id": row["dimension_id"],
+                            "difficulty": ex.get("difficulty") if ex.get("difficulty") is not None else 50,
+                            "novelty": ex.get("novelty") if ex.get("novelty") is not None else 40,
+                            "mode": mode_label,
+                            "effective_mode": eff_mode,
+                            "assisted": eff_mode == "practice",
+                            "hint_count": 0,
+                            "passed": row["passed"],
+                            "cause": row["cause"],
+                            "evidence_text": row["evidence_text"],
+                            "framework_version": fw_ver,
+                            "target_level": row["target_level"],
+                        })
                 return
 
-            # 无附带 competency_evidence 时按章节候选子能力直接映射（零额外 AI 请求）
+            # 无模型逐问归因时，仅当存在经框架核验的 assessment_plan 时按计划写入；严禁回退 cands[0]
+            if not plan_by_idx:
+                return
             grade = str(ex.get("grade") or "").strip().lower()
             if "passed" in ex:
                 passed = bool(ex.get("passed"))
@@ -123,40 +305,40 @@ class _GaokaoHandlersMixin:
                 passed = True
             elif grade in ("fail", "wrong", "incorrect"):
                 passed = False
-            elif ex.get("score") is not None:
-                try:
-                    sc = float(ex.get("score") or 0)
-                    mx = float(ex.get("max_score") or 100)
-                    passed = (sc / mx) >= 0.6 if mx > 0 else sc >= 60
-                except (TypeError, ValueError):
-                    passed = False
+            elif ex.get("is_correct") is not None:
+                passed = bool(ex.get("is_correct"))
+            elif str(ex.get("status") or "").strip().lower() in ("passed", "evaluated"):
+                passed = str(ex.get("status") or "").strip().lower() == "passed"
             else:
-                passed = bool(ex.get("is_correct", False))
-
+                return
             cause = str(ex.get("cause") or ex.get("error_type") or ex.get("mistake_type") or "")
-            ev_text = str(ex.get("feedback") or ex.get("evaluation") or ex.get("comment") or "")[:240]
-            store.upsert_competency_evidence({
-                "id": f"ev_gk_{course_id}_{ex_id}_p1",
-                "session_id": session_id,
-                "question_id": ex_id,
-                "part_index": 1,
-                "part_count": 1,
-                "course_id": course_id,
-                "chapter_id": module_id,
-                "ability_id": str(default_ab.get("id") or ""),
-                "dimension_id": str(default_ab.get("dimension_id") or ""),
-                "difficulty": ex.get("difficulty") if ex.get("difficulty") is not None else 50,
-                "novelty": ex.get("novelty") if ex.get("novelty") is not None else 40,
-                "mode": "smart",
-                "effective_mode": "test",
-                "assisted": False,
-                "hint_count": 0,
-                "passed": passed,
-                "cause": cause,
-                "evidence_text": ev_text,
-                "framework_version": fw_ver,
-                "target_level": "III",
-            })
+            ev_text = str(ex.get("process_feedback") or ex.get("feedback") or ex.get("evaluation") or "")[:240]
+            total = max(int(ex.get("part_count") or 0), len(plan_by_idx))
+            for p_idx in sorted(plan_by_idx.keys()):
+                planned = plan_by_idx[p_idx]
+                t_lvl = planned["target_level"] if level_rank(planned["target_level"]) > 0 else "III"
+                store.upsert_competency_evidence({
+                    "id": f"ev_gk_{course_id}_{ex_id}_p{p_idx}",
+                    "session_id": eff_session_id,
+                    "question_id": ex_id,
+                    "part_index": p_idx,
+                    "part_count": total,
+                    "course_id": course_id,
+                    "chapter_id": module_id,
+                    "ability_id": planned["ability_id"],
+                    "dimension_id": planned["dimension_id"],
+                    "difficulty": ex.get("difficulty") if ex.get("difficulty") is not None else 50,
+                    "novelty": ex.get("novelty") if ex.get("novelty") is not None else 40,
+                    "mode": mode_label,
+                    "effective_mode": eff_mode,
+                    "assisted": eff_mode == "practice",
+                    "hint_count": 0,
+                    "passed": passed,
+                    "cause": cause,
+                    "evidence_text": ev_text,
+                    "framework_version": fw_ver,
+                    "target_level": t_lvl,
+                })
         except Exception:
             pass
 
@@ -173,12 +355,16 @@ class _GaokaoHandlersMixin:
         mid = str(body.get("module_id") or store.snapshot().get("active_module_id") or default_mid)
         if action == "generate_index":
             try:
+                old_sig = self._outline_signature(store, mid)
                 idx = store.generate_index(self.ai_store, mid, profile=self._ai_profile("generator"))
-                return {"ok": True, "index": idx, subj: store.snapshot()}
+                new_sig = self._outline_signature(store, mid)
+                fw_info = self._post_outline_framework_sync(subj, outline_changed=(old_sig != new_sig))
+                return {"ok": True, "index": idx, **fw_info, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
         if action == "generate_exercise":
             try:
+                comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan(subj, mid, body)
                 ex = store.generate_exercise(
                     self.ai_store,
                     mid,
@@ -187,7 +373,9 @@ class _GaokaoHandlersMixin:
                     profile=self._ai_profile("generator"),
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
+                    competency_prompt=comp_prompt,
                 )
+                ex = self._finalize_exercise_competency_plan(store, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, subj)
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
@@ -200,12 +388,15 @@ class _GaokaoHandlersMixin:
                 return {"ok": False, "error": str(exc)}
         if action == "submit_attempt":
             try:
+                ex_id = str(body.get("exercise_id") or "")
+                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise(subj, store, mid, ex_id)
                 ex = store.submit_attempt(
                     self.ai_store,
                     mid,
-                    str(body.get("exercise_id") or ""),
+                    ex_id,
                     str(body.get("user_answer") or ""),
                     profile=self._ai_profile("evaluator"),
+                    grading_competency_prompt=grading_comp_prompt,
                 )
                 self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
@@ -257,8 +448,11 @@ class _GaokaoHandlersMixin:
             subj = str(body.get("subject") or "oep")
             mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
             try:
+                old_sig = self._outline_signature(self.oep_math, mid)
                 idx = self.oep_math.generate_index(mid, profile=self._ai_profile("generator"))
-                return {"ok": True, "index": idx, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
+                new_sig = self._outline_signature(self.oep_math, mid)
+                fw_info = self._post_outline_framework_sync(subj, outline_changed=(old_sig != new_sig))
+                return {"ok": True, "index": idx, **fw_info, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -266,6 +460,7 @@ class _GaokaoHandlersMixin:
             subj = str(body.get("subject") or "oep")
             mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
             try:
+                comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan(subj, mid, body)
                 ex = self.oep_math.generate_exercise(
                     mid,
                     profile=self._ai_profile("generator"),
@@ -273,7 +468,9 @@ class _GaokaoHandlersMixin:
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
+                    competency_prompt=comp_prompt,
                 )
+                ex = self._finalize_exercise_competency_plan(self.oep_math, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "oep")
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -283,12 +480,15 @@ class _GaokaoHandlersMixin:
             subj = str(body.get("subject") or "oep")
             mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
             try:
+                ex_id = str(body.get("exercise_id") or "")
+                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise(subj, self.oep_math, mid, ex_id)
                 ex = self.oep_math.submit_exercise(
                     mid,
-                    exercise_id=str(body.get("exercise_id") or ""),
+                    exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
+                    grading_competency_prompt=grading_comp_prompt,
                 )
                 self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
@@ -314,14 +514,18 @@ class _GaokaoHandlersMixin:
         if atype == "phys_generate_index":
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
+                old_sig = self._outline_signature(self.gaokao_physics, mid)
                 idx = self.gaokao_physics.generate_index(mid, profile=self._ai_profile("generator"))
-                return {"ok": True, "index": idx, "physics": self.gaokao_physics.snapshot()}
+                new_sig = self._outline_signature(self.gaokao_physics, mid)
+                fw_info = self._post_outline_framework_sync("physics", outline_changed=(old_sig != new_sig))
+                return {"ok": True, "index": idx, **fw_info, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "phys_generate_exercise":
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
+                comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("physics", mid, body)
                 ex = self.gaokao_physics.generate_exercise(
                     mid,
                     profile=self._ai_profile("generator"),
@@ -329,7 +533,9 @@ class _GaokaoHandlersMixin:
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
+                    competency_prompt=comp_prompt,
                 )
+                ex = self._finalize_exercise_competency_plan(self.gaokao_physics, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "physics")
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -338,12 +544,15 @@ class _GaokaoHandlersMixin:
         if atype == "phys_submit_exercise":
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
+                ex_id = str(body.get("exercise_id") or "")
+                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise("physics", self.gaokao_physics, mid, ex_id)
                 ex = self.gaokao_physics.submit_exercise(
                     mid,
-                    exercise_id=str(body.get("exercise_id") or ""),
+                    exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
+                    grading_competency_prompt=grading_comp_prompt,
                 )
                 self._record_competency_evidence_safe("physics", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
@@ -378,14 +587,18 @@ class _GaokaoHandlersMixin:
         if atype == "chn_generate_index":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
+                old_sig = self._outline_signature(self.gaokao_chinese, mid)
                 idx = self.gaokao_chinese.generate_index(mid, profile=self._ai_profile("generator"))
-                return {"ok": True, "index": idx, "chinese": self.gaokao_chinese.snapshot()}
+                new_sig = self._outline_signature(self.gaokao_chinese, mid)
+                fw_info = self._post_outline_framework_sync("chinese", outline_changed=(old_sig != new_sig))
+                return {"ok": True, "index": idx, **fw_info, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "chn_generate_exercise":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
+                comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("chinese", mid, body)
                 ex = self.gaokao_chinese.generate_exercise(
                     mid,
                     profile=self._ai_profile("generator"),
@@ -393,7 +606,9 @@ class _GaokaoHandlersMixin:
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
+                    competency_prompt=comp_prompt,
                 )
+                ex = self._finalize_exercise_competency_plan(self.gaokao_chinese, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "chinese")
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
@@ -402,12 +617,15 @@ class _GaokaoHandlersMixin:
         if atype == "chn_submit_exercise":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
+                ex_id = str(body.get("exercise_id") or "")
+                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise("chinese", self.gaokao_chinese, mid, ex_id)
                 ex = self.gaokao_chinese.submit_exercise(
                     mid,
-                    exercise_id=str(body.get("exercise_id") or ""),
+                    exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
+                    grading_competency_prompt=grading_comp_prompt,
                 )
                 self._record_competency_evidence_safe("chinese", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
@@ -431,6 +649,41 @@ class _GaokaoHandlersMixin:
             res = self._handle_list_gaokao(prefix, subj, store, def_mid, atype, body)
             if res is not None:
                 return res
+
+        # ---- 统一沉浸式刷题提交入口 ----
+        if atype == "training_submit_answer":
+            subj = str(body.get("subject") or body.get("course_id") or "oep").strip().lower()
+            store = self._practice_store(subj)
+            if store is None:
+                return {"ok": False, "error": f"不支持的学科：{subj}"}
+            mid = str(body.get("module_id") or store.snapshot().get("selected_module") or store.snapshot().get("active_module_id") or "")
+            ex_id = str(body.get("exercise_id") or "")
+            ans = str(body.get("answer") if "answer" in body else (body.get("user_answer") or ""))
+            proc = str(body.get("process") or "")
+            try:
+                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise(subj, store, mid, ex_id)
+                if hasattr(store, "submit_exercise"):
+                    ex = store.submit_exercise(
+                        mid,
+                        exercise_id=ex_id,
+                        answer=ans,
+                        process=proc,
+                        evaluator_profile=self._ai_profile("evaluator"),
+                        grading_competency_prompt=grading_comp_prompt,
+                    )
+                else:
+                    ex = store.submit_attempt(
+                        self.ai_store,
+                        mid,
+                        ex_id,
+                        ans,
+                        profile=self._ai_profile("evaluator"),
+                        grading_competency_prompt=grading_comp_prompt,
+                    )
+                self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
+                return {"ok": True, "exercise": ex, subj: store.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
         # ---- 跨学科通用刷题与错题本动作 ----
         if atype == "practice_list_staged":
@@ -536,16 +789,13 @@ class _GaokaoHandlersMixin:
                         role = "teacher"
                     res = store.lesson_studio(mid, lid, body, self._ai_profile(role) if role else None)
                 elif atype == "lesson_check":
-                    action = str(body.get("action") or "")
-                    role = {"start": "generator", "submit": "evaluator", "hint": "teacher"}.get(action)
+                    action = str(body.get("action") or "").strip().lower()
+                    if action == "start":
+                        return {"ok": False, "error": "旧版课时检验已停用，请使用沉浸式刷题。"}
+                    role = {"submit": "evaluator", "hint": "teacher"}.get(action)
                     res = store.lesson_check(mid, lid, action, str(body.get("value") or ""),
                                              body.get("rev"), self._ai_profile(role) if role else None,
                                              (body.get("image_data_url") or "") if action == "submit" else "")
-                    if action in ("submit", "review_pass", "review_fail", "void_question") and isinstance(res, dict):
-                        self._record_competency_evidence_safe(
-                            subj, mid, lesson_id=lid, mastery=res.get("mastery"),
-                            session_id=str(body.get("session_id") or ""), source_kind="lesson_check",
-                        )
                 elif atype == "lesson_start":
                     res = store.start_lesson(mid, lid)
                 elif atype == "lesson_complete":

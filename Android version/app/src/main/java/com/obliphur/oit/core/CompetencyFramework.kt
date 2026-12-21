@@ -32,8 +32,16 @@ object CompetencyFramework {
 
     private fun nowIso(): String = LocalDateTime.now().withNano(0).toString()
 
+    private fun nonEmptyStrings(obj: JSONObject, key: String): List<String> =
+        obj.optJSONArray(key)?.strings().orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+
     /** 校验能力框架结构合法性，返回 (是否合法, 错误列表)。 */
-    fun validate(fw: JSONObject, validChapters: Set<String>? = null): Pair<Boolean, List<String>> {
+    fun validate(
+        fw: JSONObject,
+        validChapters: Set<String>? = null,
+        forbiddenTitles: Set<String> = emptySet(),
+        requireRichFields: Boolean = false,
+    ): Pair<Boolean, List<String>> {
         val errors = mutableListOf<String>()
         val courseId = fw.optString("course_id").trim()
         if (courseId.isEmpty()) errors.add("course_id 不能为空")
@@ -46,6 +54,9 @@ object CompetencyFramework {
 
         val dimIds = mutableSetOf<String>()
         val abilityIds = mutableSetOf<String>()
+        val normForbidden = forbiddenTitles.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        var totalSubAbilities = 0
+        var matchedForbiddenCount = 0
 
         for (i in 0 until dims.length()) {
             val dim = dims.optJSONObject(i)
@@ -75,11 +86,16 @@ object CompetencyFramework {
                     errors.add("维度 $did 的 sub_abilities[$j] 不是对象")
                     continue
                 }
+                totalSubAbilities += 1
                 val aid = ab.optString("id").trim()
                 if (aid.isEmpty()) errors.add("维度 $did 的 sub_abilities[$j].id 不能为空")
                 else if (!abilityIds.add(aid)) errors.add("子能力 ID 重复：$aid")
 
-                if (ab.optString("name").trim().isEmpty()) errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少 name")
+                val abName = ab.optString("name").trim()
+                if (abName.isEmpty()) errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少 name")
+                else if (normForbidden.isNotEmpty() && abName.lowercase() in normForbidden) {
+                    matchedForbiddenCount += 1
+                }
                 if (ab.optString("description").trim().isEmpty()) errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少 description")
 
                 val criteria = ab.optJSONObject("criteria")
@@ -90,6 +106,18 @@ object CompetencyFramework {
                         if (criteria.optString(lv).trim().isEmpty()) {
                             errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少等级 $lv 的判定标准")
                         }
+                    }
+                }
+
+                if (requireRichFields) {
+                    if (nonEmptyStrings(ab, "observable_behaviors").isEmpty()) {
+                        errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少 observable_behaviors")
+                    }
+                    if (nonEmptyStrings(ab, "assessment_methods").isEmpty()) {
+                        errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少 assessment_methods")
+                    }
+                    if (nonEmptyStrings(ab, "typical_mistakes").isEmpty()) {
+                        errors.add("子能力 ${aid.ifEmpty { "#$j" }} 缺少 typical_mistakes")
                     }
                 }
 
@@ -105,6 +133,10 @@ object CompetencyFramework {
                     }
                 }
             }
+        }
+
+        if (normForbidden.isNotEmpty() && totalSubAbilities >= 3 && matchedForbiddenCount * 2 >= totalSubAbilities) {
+            errors.add("子能力名称与课程大纲/课时标题高度重合（$matchedForbiddenCount/$totalSubAbilities），请重新按学科核心素养抽象。")
         }
 
         val chapterTargets = fw.optJSONObject("chapter_targets")
@@ -150,6 +182,9 @@ object CompetencyFramework {
         }.orEmpty(),
         ab.optJSONArray("knowledge_points")?.strings().orEmpty().sorted().joinToString(","),
         ab.optJSONArray("chapter_ids")?.strings().orEmpty().sorted().joinToString(","),
+        ab.optJSONArray("observable_behaviors")?.strings().orEmpty().sorted().joinToString(","),
+        ab.optJSONArray("assessment_methods")?.strings().orEmpty().sorted().joinToString(","),
+        ab.optJSONArray("typical_mistakes")?.strings().orEmpty().sorted().joinToString(","),
     ).joinToString("§")
 
     /** 对比新旧框架并递增版本；同名未变子能力保留原有 ID，同时追加 diff_log。 */
@@ -280,8 +315,8 @@ object CompetencyFramework {
         return null to null
     }
 
-    /** 生成供评分请求使用的精简候选子能力列表。 */
-    fun candidateAbilities(fw: JSONObject, chapterId: String, limit: Int = 12): JSONArray {
+    /** 生成供评分或出题使用的候选子能力列表；strict=true 时仅返回显式关联到该章的能力。 */
+    fun candidateAbilities(fw: JSONObject, chapterId: String, limit: Int = 12, strict: Boolean = false): JSONArray {
         val out = JSONArray()
         if (limit <= 0) return out
         val dims = fw.optJSONArray("dimensions") ?: return out
@@ -314,7 +349,8 @@ object CompetencyFramework {
             }
         }
 
-        for (item in (matched + rest).take(limit)) {
+        val chosen = if (strict && chapterId.isNotBlank()) matched else (matched + rest)
+        for (item in chosen.take(limit)) {
             out.put(item)
         }
         return out
@@ -341,6 +377,9 @@ object CompetencyFramework {
         criteria: JSONObject,
         kps: List<String>,
         chapters: List<String>,
+        observableBehaviors: List<String> = listOf("能独立识别关键条件并给出清晰依据", "能在变式情境下复用该能力"),
+        assessmentMethods: List<String> = listOf("无提示独立解题", "跨情境变式复验"),
+        typicalMistakes: List<String> = listOf("遗漏隐含前提或边界条件", "推理步骤跳转导致结论失真"),
     ): JSONObject = JSONObject()
         .put("id", id)
         .put("name", name)
@@ -348,6 +387,9 @@ object CompetencyFramework {
         .put("criteria", criteria)
         .put("knowledge_points", JSONArray(kps))
         .put("chapter_ids", JSONArray(chapters))
+        .put("observable_behaviors", JSONArray(observableBehaviors))
+        .put("assessment_methods", JSONArray(assessmentMethods))
+        .put("typical_mistakes", JSONArray(typicalMistakes))
 
     private fun dimension(
         id: String,
@@ -789,24 +831,38 @@ object CompetencyFramework {
         return JSONObject(unfenced.substring(start, end + 1))
     }
 
-    /** 单次请求模型生成或修订能力框架；失败时保留旧框架并原样返回错误原因。 */
+    /** 单次请求模型生成或修订独立学科能力框架；失败时保留旧框架并原样返回错误原因。 */
     fun generateWithModel(
         courseId: String,
         outlineText: String,
         oldFw: JSONObject?,
         chat: (String, String) -> String,
+        forbiddenTitles: Set<String> = emptySet(),
     ): Pair<JSONObject?, String> {
         val system = """
-            你是学科能力框架设计专家。请仅输出一个合法 JSON 对象，不要附加解释或 markdown 标记。
-            JSON 字段必须包含：course_id, version, dimensions (含 id, name, description, weight>0, sub_abilities),
-            chapter_targets (每章含 target_level I..V, ability_ids, review_days>=1, summary), knowledge_points。
-            每个 sub_ability 必须包含 id, name, description, criteria (含 I/II/III/IV/V 五档非空描述), knowledge_points, chapter_ids。
-            若提供了旧框架，同名且未实质变化的子能力请沿用原 id。
+            你是学科核心素养与评价体系架构师。请独立于具体课时标题与章节目录，基于该学科的本质认知与迁移要求设计长期素养框架。
+            请仅输出一个合法 JSON 对象，不要附加解释或 markdown 标记。
+            硬性要求：
+            1. 顶层必须包含：course_id, version, dimensions (含 id, name, description, weight>0, sub_abilities),
+               chapter_targets (每章含 target_level I..V, ability_ids, review_days>=1, summary), knowledge_points。
+            2. 每个 sub_ability 必须包含：
+               - id, name, description
+               - criteria (含 I/II/III/IV/V 五档非空判定标准)
+               - observable_behaviors (非空字符串数组：学生展现该能力的可观测行为)
+               - assessment_methods (非空字符串数组：如何通过独立作答/变式/综合题测评该能力)
+               - typical_mistakes (非空字符串数组：典型失误表现)
+               - knowledge_points (字符串数组)
+               - chapter_ids (可跨章节关联的 chapter_id 数组)
+            3. 严禁照搬微课标题或章节名作为子能力名称；素养是对跨章节可迁移能力的抽象。
+            4. 若提供了旧框架，同名且未实质变化的子能力请沿用原 id。
         """.trimIndent()
         val user = JSONObject()
             .put("course_id", courseId)
             .put("outline", outlineText.take(12000))
             .apply {
+                if (forbiddenTitles.isNotEmpty()) {
+                    put("forbidden_sub_ability_names", JSONArray(forbiddenTitles.take(120)))
+                }
                 if (oldFw != null) put("existing_framework", oldFw)
             }
             .toString()
@@ -821,7 +877,7 @@ object CompetencyFramework {
             return oldFw to "解析能力框架失败：${e.message ?: e.javaClass.simpleName}"
         }
         if (parsed.optString("course_id").isBlank()) parsed.put("course_id", courseId)
-        val (ok, errors) = validate(parsed)
+        val (ok, errors) = validate(parsed, forbiddenTitles = forbiddenTitles, requireRichFields = true)
         if (!ok) {
             return oldFw to "能力框架校验未通过：${errors.joinToString("；")}"
         }

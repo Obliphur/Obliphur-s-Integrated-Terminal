@@ -77,6 +77,7 @@ async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
     lessonId: lesson.id,
     lesson: lesson,
     lessons: lessons,
+    track: track,
     prevLesson: prevLesson,
     nextLesson: nextLesson,
     lessonPassed: lesson.status === 'done',
@@ -105,53 +106,8 @@ function _moduleBtnInner(m, track) {
   let tag = '';
   if (mp && mp.total > 0) {
     tag = '<span class="mod-prog-tag">' + (mp.done >= mp.total ? '✓' : (mp.done + '/' + mp.total)) + '</span>';
-    if (mp.reviews_due) tag += '<span class="mod-prog-tag">待复验 ' + mp.reviews_due + '</span>';
   }
   return esc(m.id + ' ' + m.name) + tag;
-}
-
-function profileStats(p) {
-  if (!p || !p.total) return '未验证';
-  const ratio = p.independent ? '独立通过 ' + p.passed + '/' + p.independent : '尚无独立检验';
-  return ratio + ' · 用过提示 ' + p.assisted + ' 次 · 复验通过 ' + p.reviews + ' 次';
-}
-function profileCauses(p) {
-  const causes = Object.entries(p.causes || {}).sort((a,b) => b[1]-a[1]).slice(0,3);
-  return causes.length ? '<div>常见错因　' + causes.map(([c,n])=>esc(c) + ' × ' + n).join('　') + '</div>' : '';
-}
-function renderLessonProfile(track) {
-  const p = track.profile;
-  if (!p) return '';
-  const mods = Object.values(track.modules_progress || {});
-  const lessons = track.lessons || [];
-  const suggested = lessons.find(x => x.id === track.recommended_id);
-  let html = '<details class="lit-details"><summary>长期掌握画像 · ' + profileStats(p) + '</summary>';
-  html += '<strong>本学科 · 已独立检验 ' + p.tested + ' 节</strong>' + profileCauses(p);
-  for (const mod of mods) {
-    if (mod.profile?.total) html += '<div class="row"><strong>' + esc(mod.name) + '</strong>' + profileStats(mod.profile) + '</div>';
-  }
-  html += '<strong>本章知识点</strong>';
-  for (const lesson of lessons) {
-    const item = lesson.profile;
-    if (!item) continue;
-    const recent = item.recent.map(ok => ok ? '✓' : '×').join('　');
-    const level = ({3:'辅助运用',4:'独立运用',5:'灵活运用',6:'稳定掌握'})[lesson.mastery?.level] || '未验证';
-    html += '<div class="card"><strong>' + esc(lesson.title) + ' · ' + level + '</strong><div>' + profileStats(item) + '</div>' +
-      (item.sessions ? '<div>已计时 ' + item.sessions + ' 场 · 作答 ' + Math.floor(item.answer_ms/1000) + ' 秒 · 等待 ' + Math.floor(item.wait_ms/1000) + ' 秒</div>' : '') +
-      Object.entries(item.points || {}).map(([name, counts]) => '<div>' + esc(name) + '　' + counts[1] + '/' + counts[0] + '</div>').join('') +
-      (recent ? '<div>最近独立检验场次（旧 → 新）　' + recent + '</div>' : '') +
-      (item.last_independent ? '<div>上次独立通过　' + esc(item.last_independent) + '</div>' : '') +
-      (item.evidence ? '<div>建议依据　' + esc(item.evidence) + '</div>' : '') + profileCauses(item) +
-      (item.guide ? '<div>授课调整　' + esc(item.guide) + '</div>' : '') + '</div>';
-  }
-  html += '</details>';
-  if (suggested) {
-    const labels = {continue:'继续作答',review:'延迟复验',prep:'前置补习',variant:'错题变式',practice:'辅助练习',test:'独立检验'};
-    html += '<div class="lesson-resume-bar"><div style="flex:1"><strong>本章建议 · ' + esc(suggested.title) + '</strong><div>' +
-      esc(suggested.profile.reason) + '</div></div><button class="btn btn-primary" data-track-plan="' + esc(suggested.id) + '">' +
-      labels[suggested.profile.action] + '</button></div>';
-  }
-  return html;
 }
 
 function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
@@ -189,7 +145,13 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
       '</div>' +
     '</div>';
 
-  html += renderLessonProfile(track);
+  const needFwUpdate = !!(track.suggest_framework_update || (obj && obj.suggest_framework_update));
+  if (needFwUpdate) {
+    html += '<div class="rpt-notice-banner row" style="gap:8px;align-items:center">' +
+      '<span style="flex:1">课程内容已更新，建议前往「学习报告 → 素养画像」更新本学科素养体系。</span>' +
+      '<button class="btn" type="button" data-track-open-profile="' + esc(subjectKey) + '">前往更新</button>' +
+    '</div>';
+  }
   // 顶部断点续学卡
   html += '<div class="lesson-resume-bar">' +
     '<div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:5px">' +
@@ -228,14 +190,15 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
             : '<span class="badge">未开始</span>');
       const kindBadge = '<span class="badge">' + esc(_lessonKindLabel(ls.kind)) + '</span>';
       const actionLabel = isDone ? '复习重听' : (ls.status === 'in_progress' ? '继续上课' : '开始上课');
+      const hasLegacy = !!(ls.has_active_legacy_check || (ls.mastery && ls.mastery.active));
 
       html += '<div class="' + cls + '">' +
         '<span class="lesson-node">' + nodeMark + '</span>' +
         '<div class="row" style="gap:6px;align-items:center">' +
           '<strong style="font-size:13px;color:var(--text-dim)">第 ' + ls.index + ' 节</strong>' +
           kindBadge + statusBadge +
-          (!(ls.mastery && ls.mastery.active) ? '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' : '') +
-          '<button class="btn" data-track-check="' + esc(ls.id) + '">' + masteryLabel(ls.mastery) + '</button>' +
+          (!hasLegacy ? '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' : '') +
+          (hasLegacy ? '<button class="btn" data-track-check="' + esc(ls.id) + '">收尾未完成旧检验</button>' : '') +
           '<strong style="font-size:13.5px;flex:1">' + esc(ls.title) + '</strong>' +
           '<button class="btn ' + (isActive ? 'btn-primary' : '') + '" style="padding:3px 10px;font-size:12px" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
           '<button class="btn" style="padding:3px 8px;font-size:11.5px;opacity:0.85" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
@@ -288,13 +251,18 @@ function _bindGaokaoCourseTrack(area, subjectKey, obj, curMod, opts) {
     const b2 = $(genBtnId + '_start');
     if (b2) b2.onclick = () => runGen(true);
   }
-  area.querySelectorAll('[data-track-plan]').forEach(btn => {
+  area.querySelectorAll('[data-track-open-profile]').forEach(btn => {
     btn.onclick = () => {
-      const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackPlan);
-      if (!lesson) return;
-      const action = lesson.profile.action;
-      if (action === 'prep') openLessonStudio(subjectKey, sel, lesson, 'prep');
-      else openLessonCheck(subjectKey, sel, lesson, action);
+      if (typeof reportState === 'object' && reportState) {
+        reportState.courseId = btn.getAttribute('data-track-open-profile') || subjectKey;
+        reportState.tab = 'profile';
+        reportState.chapterId = '';
+        reportState.selectedDimId = '';
+        reportState.profileData = null;
+      }
+      currentView = 'report';
+      if (typeof renderTopMidi === 'function') renderTopMidi();
+      renderMain();
     };
   });
   area.querySelectorAll('[data-track-visual]').forEach(btn => {

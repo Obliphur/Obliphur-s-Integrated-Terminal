@@ -462,7 +462,20 @@ object CompetencyEvidence {
                 .put("subjects", subjects)
         }
 
-        val fw = fwMap.optJSONObject(courseId) ?: CompetencyFramework.buildPilot(courseId)
+        val fw = fwMap.optJSONObject(courseId) ?: return JSONObject()
+            .put("course_id", courseId)
+            .put("framework_missing", true)
+            .put("framework_version", 0)
+            .put("start_day", startDay)
+            .put("end_day", endDay)
+            .put("chapter_id", chapterId)
+            .put("dimensions", JSONArray())
+            .put("tested_abilities", 0)
+            .put("total_abilities", 0)
+            .put("confirmed_abilities", 0)
+            .put("coverage_ratio", 0.0)
+            .put("valid_axes_count", 0)
+            .put("use_list_fallback", true)
         val chapterTargets = fw.optJSONObject("chapter_targets") ?: JSONObject()
         val asOfMs = if (endDay.isNotBlank()) {
             runCatching {

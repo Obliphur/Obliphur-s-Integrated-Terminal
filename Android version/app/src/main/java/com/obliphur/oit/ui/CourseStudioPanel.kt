@@ -16,7 +16,6 @@ import androidx.compose.ui.unit.dp
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
 import com.obliphur.oit.core.CourseDefinition
-import com.obliphur.oit.core.CourseMastery
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseStudio
 import com.obliphur.oit.core.CourseTopic
@@ -130,8 +129,7 @@ private fun StudioActivity(
     if (prep && start) {
         StudioRow {
             (choices + "").forEach { point ->
-                val source = track.lessons.firstOrNull { it.title == point }
-                val label = point.ifBlank { "AI 推荐前置点" } + (source?.let { " · " + CourseMastery.label(it.mastery) } ?: "")
+                val label = point.ifBlank { "AI 推荐前置点" }
                 if (target == point) AccentButton(label) {}
                 else PlainButton(label, !busy) { target = point }
             }

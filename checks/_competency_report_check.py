@@ -910,6 +910,98 @@ def test_nav_order_and_course_html_js_syntax():
                 assert proc.returncode == 0, f"inline script #{idx} JS 语法错误:\n{proc.stderr}"
 
 
+def test_phases_one_to_five_invariants():
+    """场景 9：验收六阶段核心不变量（富字段/反照搬/严格映射/无试点回退/无 cands[0] 回退/跨章教学指导）。"""
+    import copy
+    from course.competency_framework import (
+        build_pilot_framework,
+        candidate_abilities_for_chapter,
+        validate_framework,
+        build_assessment_plan_targets,
+        normalize_assessment_plan,
+        extract_competency_evidence,
+    )
+    from course.competency_evidence import build_profile_report
+    from course.learning_report import build_competency_teaching_guidance
+    from pages.course_page.handlers_gaokao import _GaokaoHandlersMixin
+    from pages.course_page.handlers_report import _ReportHandlersMixin
+
+    fw = build_pilot_framework("oep")
+    ok_rich, errs_rich = validate_framework(fw, require_rich_fields=True)
+    assert ok_rich, errs_rich
+
+    # 禁止直接复制章节/课时标题作为子能力名
+    copied = copy.deepcopy(fw)
+    all_subs = [ab for d in copied["dimensions"] for ab in d["sub_abilities"]]
+    bad_titles = []
+    for idx, ab in enumerate(all_subs):
+        ab["name"] = f"课时标题{idx}"
+        bad_titles.append(ab["name"])
+    ok_copy, errs_copy = validate_framework(copied, forbidden_titles=bad_titles, require_rich_fields=True)
+    assert not ok_copy and any("目录" in e or "标题" in e or "课时" in e for e in errs_copy), errs_copy
+
+    # 严格章节映射不填充无关能力
+    strict_cands = candidate_abilities_for_chapter(fw, "NON_EXISTENT_CHAPTER", strict=True)
+    assert strict_cands == [], strict_cands
+
+    # 无已保存框架时返回 pending 空画像，绝不回退试点框架
+    empty_comp = default_competency_state()
+    empty_prof = build_profile_report(empty_comp, "oep", start_day="2026-12-01", end_day="2026-12-07", as_of_day="2026-12-07")
+    assert empty_prof.get("framework_status") == "pending" and not empty_prof.get("dimensions")
+    assert build_competency_teaching_guidance(empty_comp, "oep", "M01") == ""
+
+    # 正式写入拒绝试点框架（use_ai=False）
+    class _DummyStore:
+        def __init__(self, comp):
+            self._comp = comp
+            self.upserted = []
+        def get_competency_state(self):
+            return self._comp
+        def upsert_competency_evidence(self, item):
+            self.upserted.append(item)
+
+    class _DummyHandler(_ReportHandlersMixin, _GaokaoHandlersMixin):
+        def __init__(self, store):
+            self.store = store
+
+    dummy_store = _DummyStore(empty_comp)
+    dummy_h = _DummyHandler(dummy_store)
+    res_pilot = dummy_h._handle_report_action("report_generate_framework", {"course_id": "oep", "use_ai": False})
+    assert res_pilot["ok"] is False and res_pilot["calls"] == 0
+
+    # 无已保存框架或缺少可靠 ability_id 时严禁写入 competency.evidence（禁止 cands[0] 回退）
+    dummy_h._record_competency_evidence_safe("oep", "M01", {"id": "q1", "passed": True})
+    assert dummy_store.upserted == []
+
+    saved_comp = default_competency_state()
+    saved_comp["frameworks"]["oep"] = fw
+    saved_store = _DummyStore(saved_comp)
+    saved_h = _DummyHandler(saved_store)
+    saved_h._record_competency_evidence_safe("oep", "M01", {"id": "q2", "passed": True})
+    assert saved_store.upserted == []
+    saved_h._record_competency_evidence_safe(
+        "oep", "M01",
+        {"id": "q3", "competency_evidence": [{"part_index": 1, "ability_id": "fake_unknown", "passed": True}]},
+    )
+    assert saved_store.upserted == []
+
+    # 有效预规划 + 严格归因写入，且跨章节生成教学指导（0 LLM 调用）
+    targets = build_assessment_plan_targets(fw, {"target_ability_id": all_subs[0]["id"]}, chapter_id="M01", part_count=3)
+    assert len(targets) == 3
+    plan = normalize_assessment_plan([], targets, fw, 3)
+    assert len(plan) == 3
+    extracted = extract_competency_evidence(
+        {"competency_evidence": [{"part_index": 1, "ability_id": plan[0]["ability_id"], "passed": False, "cause": "条件遗漏", "evidence_text": "漏端点"}]}
+    )
+    assert len(extracted) == 1 and extracted[0]["ability_id"] == plan[0]["ability_id"]
+    saved_h._record_competency_evidence_safe("oep", "M01", {"id": "q4", "assessment_plan": plan, "competency_evidence": extracted})
+    assert len(saved_store.upserted) == 1 and saved_store.upserted[0]["ability_id"] == plan[0]["ability_id"]
+
+    saved_comp["evidence"][saved_store.upserted[0]["id"]] = {**saved_store.upserted[0], "submitted_day": "2026-12-07"}
+    guide = build_competency_teaching_guidance(saved_comp, "oep", "M02", as_of_day="2026-12-07")
+    assert guide and "条件遗漏" in guide
+
+
 def main() -> None:
     test_math_three_question_chain()
     test_zero_extra_model_calls()
@@ -919,6 +1011,7 @@ def main() -> None:
     test_convert_single_question_to_practice()
     test_diagnosis_budget_framework_diff_and_legacy_archive()
     test_nav_order_and_course_html_js_syntax()
+    test_phases_one_to_five_invariants()
     print("_competency_report_check OK")
 
 

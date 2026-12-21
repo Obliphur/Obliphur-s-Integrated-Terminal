@@ -2167,124 +2167,58 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert _b_lp.get("idx_H06_1", {}).get("status") == "done"
         assert _b_lp.get("idx_H06_1", {}).get("note") == "速率只看活化分子浓度"
 
-        # 课时完成不授予独立通过。模型异常、越级、过期操作不改进度。
+        # 旧版课时检验已停用（禁止新开，仅允许已有 active 收尾；底层历史引擎保留兼容）。
         from unittest.mock import patch as _patch
         from unittest import TestCase as _Case
         from datetime import date as _Date, timedelta as _Delta
-        from course.lesson_mastery import advance as _advance
+        from course.lesson_mastery import advance as _advance, normalize_mastery as _norm
+        from course.lesson_profile import lesson_profile as _profile
         _assert_error = _Case().assertRaises
-
-        def _mastery_action(action, value='', response='{}', rev=None):
-            current = _chem_a.course_track_snapshot('H06')['lessons'][0]['mastery']
-            with _patch('course.lesson_mastery.call_model_text', return_value=response) as model:
-                result = _chem_a.lesson_check('H06', 'idx_H06_1', action, value,
-                                              current.get('rev', 0) if rev is None else rev, {'mock': True})
-                if value == 'variant' and action == 'start':
-                    import json as _json
-                    inputs = _json.loads(model.call_args.args[2][0]['content'])
-                    assert inputs['cause'] == '条件遗漏' and inputs['source'] == '独立题'
-                return result['mastery']
 
         assert not _after_reset['mastery'] and not _b_lp['idx_H06_1']['mastery']
         _pass = '{"passed":true,"feedback":"正确"}'
-        _assert_error(ValueError, _mastery_action, 'start', 'variant')
-        _mastery_action('start', 'practice', '{"stem":"练习"}')
-        for _i in range(5):
-            _mastery_action('hint', '', '{"hint":"提示"}')
-        _assert_error(ValueError, _mastery_action, 'hint', '', '{"hint":"提示"}')
-        _m = _mastery_action('submit', '答案', _pass)
-        assert _m['level'] == 3 and not _m['due'] and _m['history'][0]['hint'] == 5
-        _mastery_action('start', 'test', '{"stem":"独立题"}')
-        _assert_error(ValueError, _mastery_action, 'hint', '', '{"hint":"提示"}')
-        _assert_error(ValueError, _mastery_action, 'submit', '答', _pass, _m['rev'])
-        for _bad in ('非 JSON', '{"passed":"false","feedback":"错误"}', '{"passed":null}', '{}'):
-            _assert_error(ValueError, _mastery_action, 'submit', '答', _bad)
-        _m = _mastery_action('submit', '错误', '{"passed":false,"feedback":"重算","cause":"运算失误","detail":"漏乘"}')
-        assert _m['level'] == 0 and len(_m['history']) == 2
-        _mastery_action('correct', '条件遗漏')
-        _mastery_action('start', 'test', '{"stem":"新题"}')
-        _m = _mastery_action('submit', '答', _pass)
-        assert _m['level'] == 4 and _m['due'] == (_Date.today() + _Delta(days=3)).isoformat()
-        _assert_error(ValueError, _mastery_action, 'start', 'review', '{"stem":"提前复验"}')
-        _mastery_action('start', 'variant', '{"stem":"迁移题"}')
-        _mv = _mastery_action('submit', '答', _pass)
-        assert _mv['level'] == 5 and _mv['due'] == _m['due']
-        _lesson = _chem_a.course_track_snapshot('H06')['lessons'][0]
-        # 图片随本次批改发送，校验失败不判分，作答附件不写入进度。
-        import json as _image_json
-        from course.course_ai import _content_for_protocol
-        with _patch('course.lesson_mastery.call_model_text', return_value=_pass) as _img_model:
-            _attempt = dict(_lesson, mastery=dict(rev=1, level=0, due='', history=[],
-                                                   active=dict(mode='test', stem='图片独立题', hints=[])))
-            for _bad_image in ('', 'data:image/png;base64,!!!!', 'data:image/png;base64,YWJj'):
-                _assert_error(ValueError, _advance, _attempt, '化学', 'submit', ' ', {'mock': True},
-                              image_data_url=_bad_image)
-            _img_model.assert_not_called()
-            for _proto, _key in [('openai', 'image_url'), ('anthropic', 'source'), ('gemini', 'inline_data')]:
-                _answer = '' if _proto == 'openai' else '见图'
-                _graded = _advance(_attempt, '化学', 'submit', _answer, {'protocol': _proto}, image_data_url=[_png1x1, _png1x1])
-                _parts = _content_for_protocol(_img_model.call_args.args[2][0]['content'], _proto)
-                assert _key in _parts[0] and _png1x1.split(',')[1] in str(_parts[0])
-                assert len(_parts) == 3 and _parts[0] == _parts[1]
-                assert _image_json.loads(_parts[2]['text'])['answer'] == _answer
-                assert _graded['level'] == 4 and 'active' not in _graded and 'iVBORw0' not in str(_graded)
-            _advance(_attempt, '化学', 'submit', '文字答案', {'mock': True})
-            assert isinstance(_img_model.call_args.args[2][0]['content'], str)
-        _due_day = _Date.fromisoformat(_mv['due'])
-        with _patch('course.lesson_mastery.call_model_text', side_effect=['{"stem":"复验题"}', _pass]):
-            _lesson['mastery'] = _advance(_lesson, '化学', 'start', 'review', {'mock': True}, today=_due_day)
-            _stable = _advance(_lesson, '化学', 'submit', '答', {'mock': True}, today=_due_day)
-        assert _stable['level'] == 6 and not _stable['due']
+        # 1) store.lesson_check 禁止新开与无在途检验的操作
+        _assert_error(ValueError, _chem_a.lesson_check, 'H06', 'idx_H06_1', 'start', 'test', 0, {'mock': True})
+        _assert_error(ValueError, _chem_a.lesson_check, 'H06', 'idx_H06_1', 'submit', '答', 0, {'mock': True})
+        # 2) course_track 不再下发旧画像/待复验/推荐检验入口
+        _trk_now = _chem_a.course_track_snapshot('H06')
+        assert 'profile' not in _trk_now and 'reviews_due' not in _trk_now and 'recommended_id' not in _trk_now
+        assert 'profile' not in _trk_now['lessons'][0]
+        assert _trk_now['lessons'][0]['has_active_legacy_check'] is False
+        # 3) 已有在途旧检验可以通过 store.lesson_check 收尾（不触发新开）
+        _lesson_seed = _chem_a.course_track_snapshot('H06')['lessons'][0]
+        _seed_active = _norm({'rev': 1, 'level': 0, 'due': '', 'history': [],
+                              'active': {'mode': 'test', 'stem': '在途旧题', 'hints': []}})
+        _chem_a._state.setdefault('lesson_progress', {}).setdefault('H06', {}).setdefault('lessons', {})['idx_H06_1']['mastery'] = _seed_active
+        _chem_a._save()
+        assert _chem_a.course_track_snapshot('H06')['lessons'][0]['has_active_legacy_check'] is True
+        with _patch('course.lesson_mastery.call_model_text', return_value=_pass):
+            _fin_res = _chem_a.lesson_check('H06', 'idx_H06_1', 'submit', '答案', 1, {'mock': True})
+        _mv = _fin_res['mastery']
+        assert 'active' not in _mv and _mv['level'] == 4
+        assert _chem_a.course_track_snapshot('H06')['lessons'][0]['has_active_legacy_check'] is False
+        # 4) 底层历史状态机兼容回归（仅直接调 _advance，不影响生产已停用）
+        _lesson = dict(_lesson_seed, mastery={})
+        with _patch('course.lesson_mastery.call_model_text', return_value='{"stem":"练习"}'):
+            _lesson['mastery'] = _advance(_lesson, '化学', 'start', 'practice', {'mock': True})
+        with _patch('course.lesson_mastery.call_model_text', return_value=_pass):
+            _m = _advance(_lesson, '化学', 'submit', '答案', {'mock': True})
+        assert _m['level'] == 3 and not _m['due']
+        _due_day = _Date.today() + _Delta(days=3)
+        _lesson['mastery'] = dict(_mv)
+        # 跨端同步仍保留旧 mastery 历史档案结构
         _cs_b.apply_sync_doc(_cs_a.sync_doc())
         _cs_b.apply_sync_doc(_doc_lc)
         _reloaded = GaokaoChemistryStore(_lc_b, course_store=CourseStore(_lc_b))
         _restored = _reloaded.course_track_snapshot('H06')['lessons'][0]
         assert _restored['mastery'] == _mv and _restored['status'] == 'done'
-        assert 'openLessonCheck' in _COURSE_HTML and 'data-track-check' in _COURSE_HTML
-        from course.lesson_profile import lesson_profile as _profile
-        from course.lesson_mastery import normalize_mastery as _norm
-        import json as _parts_json
-        for _n in (3, 5):
-            _multi = dict(_lesson, mastery={})
-            _marks = {f'part{i}': '条件遗漏' if i == 2 else '通过' for i in range(1, _n + 1)}
-            _marks.update(feedback='逐项点评', detail='第二项漏条件')
-            with _patch('course.lesson_mastery.call_model_text', side_effect=[
-                    '{"stem":"跨课时题"}', _pass, _parts_json.dumps(_marks)]):
-                _multi['mastery'] = _norm(_advance(_multi, '化学', 'start', f'test{_n}', {'mock': True}))
-                assert _multi['mastery']['active']['parts'] == _n
-                _assert_error(ValueError, _advance, _multi, '化学', 'submit', '答', {'mock': True})
-                _graded_multi = _advance(_multi, '化学', 'submit', '答', {'mock': True})
-                assert [r['passed'] for r in _graded_multi['history']] == [i != 2 for i in range(1, _n + 1)]
-                assert _graded_multi['cause'] == '条件遗漏' and 'active' not in _graded_multi
-        _ev = _restored['profile']
-        assert (_ev['total'], _ev['independent'], _ev['passed'], _ev['assisted']) == (4, 3, 2, 1)
-        assert _ev['causes'] == {'条件遗漏': 1}
-        assert _profile(_restored, _mv['due'])['action'] == 'review'
-        _sample = dict(_restored, mastery=_stable)
-        assert _profile(_sample, (_due_day + _Delta(days=14)).isoformat())['action'] == 'lesson'
-        assert _profile(_sample, (_due_day + _Delta(days=15)).isoformat())['action'] == 'test'
-        _sample = dict(_restored, mastery={}, status='todo')
-        assert not _profile(_sample, '2026-12-31')['guide']
-        _fail_raw = '{"passed":false,"feedback":"再想想","cause":"概念误解","detail":"条件不符"}'
-        for _i in range(14):
-            _day = _Date(2026, 12, 30) + _Delta(days=_i)
-            with _patch('course.lesson_mastery.call_model_text', return_value='{"stem":"题%d"}' % _i) as _gen:
-                _sample['mastery'] = _advance(_sample, '化学', 'start', 'test', {'mock': True}, today=_day)
-                if _i == 2:
-                    assert '基础情境' in _gen.call_args.args[1]
-            with _patch('course.lesson_mastery.call_model_text', return_value=_fail_raw if _i < 2 else _pass):
-                _sample['mastery'] = _advance(_sample, '化学', 'submit', '答', {'mock': True}, today=_day)
-            _point = _profile(_sample, _day.isoformat())
-            assert _point['total'] == _i + 1
-            if _i < 2:
-                assert _point['action'] == ('variant', 'prep')[_i]
-        assert _sample['mastery']['archive']['total'] == 4 and len(_sample['mastery']['history']) == 10
-        assert _norm(_sample['mastery']) == _sample['mastery'] and _point['passed'] == 12
-        _sample['mastery'] = _advance(_sample, '化学', 'correct', '运算失误', None)
-        assert _profile(_sample, _day.isoformat())['causes'] == {'运算失误': 1, '概念误解': 1}
-        assert _sample['mastery']['archive']['records'][1]['cause'] == '运算失误'
-        assert 'data-track-plan' in _COURSE_HTML and '本节个性化授课策略' in _COURSE_HTML
+        # Web 前端检查：旧画像/推荐入口已退出，新统一训练/教学策略/工坊保留
+        assert 'openLessonCheck' in _COURSE_HTML and 'openUnifiedTraining' in _COURSE_HTML
+        assert 'data-track-plan' not in _COURSE_HTML and '本节个性化授课策略' not in _COURSE_HTML and '长期掌握画像' not in _COURSE_HTML
+        assert '本学科素养教学策略' in _COURSE_HTML
         assert 'openLessonStudio' in _COURSE_HTML and 'openLessonVisual' in _COURSE_HTML
+        _sample = dict(_restored, mastery={}, status='todo')
+        _day = _Date(2026, 12, 30)
 
         # 工坊与独立检验分开写入；模拟补习、更换复测题、过期回包和跨设备清空。
         from course.lesson_studio import update_studio as _update_studio

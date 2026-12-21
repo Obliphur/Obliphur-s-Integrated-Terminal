@@ -67,7 +67,17 @@ class CourseResumeTest {
             val topic = CourseCatalog.curriculum(id)!!.topics.first()
             fun lesson() = store.gaokaoTrack(id, topic).lessons.first()
             val before = lesson()
-            assertTrue(store.saveMastery(id, before, CourseMastery.start(before.mastery, "practice", """{"stem":"原题"}""")))
+            val legacyInFlight = JSONObject(before.mastery.toString()).put(
+                "active",
+                JSONObject()
+                    .put("mode", "practice")
+                    .put("stem", "原题")
+                    .put("hints", org.json.JSONArray())
+                    .put("session", java.util.UUID.randomUUID().toString())
+                    .put("started", System.currentTimeMillis())
+                    .put("wait_ms", 0L),
+            )
+            assertTrue(store.saveMastery(id, before, legacyInFlight))
             val active = lesson()
             assertTrue(store.saveCheckDraft(id, active, "一半"))
             assertTrue(store.saveMastery(id, active, CourseMastery.hint(active.mastery, """{"hint":"想想"}""")))

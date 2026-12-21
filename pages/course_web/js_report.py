@@ -227,18 +227,30 @@ function _rptBuildProfileHtml() {
   const prof = data.profile;
   if (reportState.courseId === 'all') {
     const subjects = prof.subjects || [];
-    if (!subjects.length) return '<div class="card"><div class="dim">暂无已建档学科，请切换至具体学科查看或生成能力框架。</div></div>';
+    if (!subjects.length) return '<div class="card"><div class="dim">暂无已建档学科，请切换至具体学科生成素养体系。</div></div>';
     return '<div class="overview-grid">' + subjects.map(s => {
       const pending = Math.max(0, (s.total_abilities || 0) - (s.measured_abilities || 0));
       const focus = (s.dimensions || []).filter(d => d.status === '有失误记录' || d.status === '待复验').map(d => d.name).slice(0, 3);
       return '<button type="button" class="card rpt-subject-card" data-rpt-jump-subj="' + esc(s.course_id) + '">' +
-        '<div class="card-hdr"><strong class="card-title">' + esc(_rptCourseName(s.course_id)) + '</strong><span class="pill">框架 v' + esc(s.framework_version || 1) + '</span></div>' +
+        '<div class="card-hdr"><strong class="card-title">' + esc(_rptCourseName(s.course_id)) + '</strong>' +
+        (s.framework_status === 'pending' ? '<span class="pill rpt-pill-warn">待生成</span>' : '<span class="pill">框架 v' + esc(s.framework_version || 1) + '</span>') + '</div>' +
         '<div class="rpt-kv-row"><span>已测子能力：<strong>' + esc(s.measured_abilities || 0) + '/' + esc(s.total_abilities || 0) + '</strong></span><span>待测：<strong>' + esc(pending) + '</strong></span></div>' +
         '<div class="rpt-kv-row"><span>有效维度：' + esc(s.valid_axes_count || 0) + '</span><span>覆盖率：' + esc(Math.round((s.coverage_ratio || 0) * 100)) + '%</span></div>' +
         (focus.length ? '<div class="row" style="flex-wrap:wrap">' + focus.map(n => '<span class="pill rpt-pill-warn">' + esc(n) + '</span>').join('') + '</div>' : '') + '</button>';
     }).join('') + '</div>';
   }
-  const fw = data.framework || {}, fwDims = fw.dimensions || [], dims = prof.dimensions || [];
+  const fw = data.framework || null, fwDims = (fw && Array.isArray(fw.dimensions)) ? fw.dimensions : [];
+  const isPending = data.framework_status === 'pending' || prof.framework_status === 'pending' || !fw || !fwDims.length;
+  if (isPending) {
+    return '<section class="card" style="display:flex;flex-direction:column;gap:10px;align-items:flex-start">' +
+      '<div class="card-title">素养体系待生成</div>' +
+      '<div class="dim">当前学科尚未生成素养体系框架，暂不展示能力维度与雷达图。</div>' +
+      '<div class="row" style="flex-wrap:wrap;gap:8px">' +
+        '<button class="btn btn-primary" type="button" id="btnRptFwAi"' + (reportState.busy ? ' disabled' : '') + '>' + (reportState.busy ? '生成中…' : '生成素养体系') + '</button>' +
+        '<button class="btn" type="button" id="btnRptMigrateLegacy"' + (reportState.busy ? ' disabled' : '') + '>' + (data.has_legacy_archive ? '更新旧记录归档' : '归档旧记录') + '</button>' +
+      '</div></section>';
+  }
+  const dims = prof.dimensions || [];
   const startDims = (prof.start_snapshot && prof.start_snapshot.dimensions) || [], chapters = data.chapters || [];
   const chTarget = data.chapter_target || null, targetRank = chTarget ? (_RPT_LEVEL_RANK[String(chTarget.target_level || '').toUpperCase()] || 3) : 3;
   const chSelect = '<select class="select" id="rptChapterSelect" style="min-width:150px"><option value=""' + (!reportState.chapterId ? ' selected' : '') + '>全部章节</option>' +
@@ -246,9 +258,9 @@ function _rptBuildProfileHtml() {
   const controls = '<div class="card rpt-profile-bar"><div class="row" style="flex-wrap:wrap;gap:10px">' + chSelect +
     '<label class="rpt-chk"><input type="checkbox" id="rptToggleBase"' + (reportState.showBaseline ? ' checked' : '') + ' />灰色虚线（期初）</label>' +
     '<label class="rpt-chk"><input type="checkbox" id="rptToggleTarget"' + (reportState.showTarget ? ' checked' : '') + ' />金色虚线（目标）</label>' +
-    (data.is_pilot_preview ? '<span class="pill rpt-pill-warn">试点框架预览（未保存）</span>' : '<span class="pill">框架 v' + esc(fw.version || 1) + '</span>') +
-    '<div class="spacer"></div><button class="btn" type="button" id="btnRptDiagModal">全面诊断</button><button class="btn" type="button" id="btnRptFwPilot">保存试点框架</button>' +
-    '<button class="btn btn-primary" type="button" id="btnRptFwAi">AI 更新框架</button><button class="btn" type="button" id="btnRptMigrateLegacy">' + (data.has_legacy_archive ? '更新旧记录归档' : '归档旧记录') + '</button></div></div>';
+    '<span class="pill">框架 v' + esc(fw.version || 1) + '</span>' +
+    '<div class="spacer"></div><button class="btn" type="button" id="btnRptDiagModal">全面诊断</button>' +
+    '<button class="btn btn-primary" type="button" id="btnRptFwAi">更新素养体系</button><button class="btn" type="button" id="btnRptMigrateLegacy">' + (data.has_legacy_archive ? '更新旧记录归档' : '归档旧记录') + '</button></div></div>';
   const chartPanel = prof.use_list_fallback
     ? '<section class="card"><div class="card-title">能力维度（有效轴不足 3 项，列表展示）</div><div class="rpt-dim-list">' + dims.map(d =>
         '<button type="button" class="rpt-dim-row' + (reportState.selectedDimId === d.id ? ' is-selected' : '') + '" data-rpt-dim="' + esc(d.id) + '">' +
@@ -263,11 +275,18 @@ function _rptBuildProfileHtml() {
   const selDim = dims.find(d => d.id === reportState.selectedDimId);
   if (selDim) {
     const fwDim = fwDims.find(d => d.id === selDim.id) || {}, abMap = prof.abilities || {};
+    const _fmtRichField = (label, val) => {
+      const items = Array.isArray(val) ? val.filter(x => x && String(x).trim()) : (val && String(val).trim() ? [String(val).trim()] : []);
+      return items.length ? '<div class="rpt-crit-line"><strong>' + esc(label) + '：</strong>' + esc(items.join('；')) + '</div>' : '';
+    };
     const subs = (fwDim.sub_abilities || []).map(ab => {
       const st = abMap[ab.id] || {}, crit = ab.criteria || {};
+      const richHtml = _fmtRichField('可观测行为', ab.observable_behaviors) +
+        _fmtRichField('评估方式', ab.assessment_methods) +
+        _fmtRichField('典型误区', ab.typical_mistakes);
       return '<div class="rpt-sub-ab"><div class="card-hdr"><strong>' + esc(ab.name) + '</strong><div class="row" style="gap:6px"><span>' + esc(st.display_level || '待测') + '</span>' + _rptStatusPill(st.status || '待测') + '</div></div>' +
         '<div class="rpt-kv-row"><span>样本 ' + esc(st.sample_size || 0) + ' 题</span><span>最近 ' + esc(_rptFmtDayTime(st.last_tested_at)) + '</span>' + (st.recent_cause ? ('<span class="rpt-text-err">近因：' + esc(st.recent_cause) + '</span>') : '') + '</div>' +
-        '<details class="lit-details" style="margin:4px 0"><summary>等级标准（Ⅰ–Ⅴ）</summary>' + ['I', 'II', 'III', 'IV', 'V'].map(k => '<div class="rpt-crit-line"><strong>' + k + '</strong> ' + esc(crit[k] || '') + '</div>').join('') + '</details>' +
+        '<details class="lit-details" style="margin:4px 0"><summary>等级标准（Ⅰ–Ⅴ）</summary>' + ['I', 'II', 'III', 'IV', 'V'].map(k => '<div class="rpt-crit-line"><strong>' + k + '</strong> ' + esc(crit[k] || '') + '</div>').join('') + richHtml + '</details>' +
         '<div class="row" style="flex-wrap:wrap;gap:6px"><button class="btn" type="button" data-rpt-train-ab="' + esc(ab.id) + '" data-rpt-train-mode="practice">针对性训练</button>' +
         '<button class="btn btn-primary" type="button" data-rpt-train-ab="' + esc(ab.id) + '" data-rpt-train-mode="independent">独立检验</button>' +
         ((st.representative_evidence_ids || []).length ? '<button class="btn" type="button" data-rpt-drill-title="' + esc(ab.name + ' 证据') + '" data-rpt-drill-e="' + esc(JSON.stringify(st.representative_evidence_ids)) + '">查看证据 (' + st.representative_evidence_ids.length + ')</button>' : '') + '</div></div>';
@@ -417,8 +436,12 @@ function _bindReportEvents(area) {
     if (r && r.ok) { reportState.notice = okMsg; await _rptLoadProfile(); } else reportState.error = (r && r.error) || '操作失败';
     _rptRerender();
   };
-  on('btnRptFwPilot', 'onclick', () => fwAct('report_generate_framework', { use_ai: false }, '已保存试点能力框架'));
-  on('btnRptFwAi', 'onclick', () => fwAct('report_generate_framework', { use_ai: true }, '能力框架已更新（1 次模型请求）'));
+  on('btnRptFwAi', 'onclick', () => {
+    const d = reportState.profileData || {};
+    const fw = d.framework || null;
+    const isPending = d.framework_status === 'pending' || (d.profile && d.profile.framework_status === 'pending') || !fw || !Array.isArray(fw.dimensions) || !fw.dimensions.length;
+    fwAct('report_generate_framework', { use_ai: true }, isPending ? '素养体系已生成（1 次模型请求）' : '素养体系已更新（1 次模型请求）');
+  });
   on('btnRptMigrateLegacy', 'onclick', () => fwAct('report_migrate_legacy', {}, '旧版课时记录已只读归档'));
   on('rptCommentaryType', 'onchange', () => { reportState.commentaryType = $('rptCommentaryType').value || 'weekly'; reportState.preset = _rptPresetForType(reportState.commentaryType); reportState.activeReport = null; _rptRefreshActiveTab(); });
   on('rptFocusInput', 'oninput', () => { reportState.focusQuestion = $('rptFocusInput').value; });

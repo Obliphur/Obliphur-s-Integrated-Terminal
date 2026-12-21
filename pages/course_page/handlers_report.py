@@ -18,7 +18,7 @@ from course.competency_evidence import (
     record_active_span,
     split_active_spans_by_day,
 )
-from course.competency_framework import build_pilot_framework, generate_framework_ai
+from course.competency_framework import generate_framework_ai
 from course.course_ai import call_model_text
 from course.learning_report import (
     compare_reports,
@@ -63,13 +63,133 @@ class _ReportHandlersMixin:
             return store.get_competency_state()
         return default_competency_state()
 
-    def _get_fw_or_pilot_preview(self, comp: dict[str, Any], course_id: str) -> tuple[dict[str, Any], bool]:
-        """返回已保存的能力框架，缺失时仅返回只读试点预览（绝不自动落盘或调 AI）。"""
+    def _get_saved_framework(self, comp: dict[str, Any], course_id: str) -> dict[str, Any] | None:
+        """仅返回已持久化保存且有效的能力框架；缺失时返回 None（绝不回退试点框架）。"""
         cid = str(course_id or "").strip()
+        if not cid or cid == "all":
+            return None
         fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
-        if cid in fws and isinstance(fws[cid], dict):
-            return copy.deepcopy(fws[cid]), False
-        return build_pilot_framework(cid or "oep"), True
+        fw = fws.get(cid)
+        if isinstance(fw, dict) and fw.get("dimensions"):
+            return copy.deepcopy(fw)
+        return None
+
+    def _collect_subject_outline_and_titles(self, course_id: str) -> tuple[str, dict[str, Any], list[str]]:
+        """采集学科完整章节大纲与已有章节/课时标题（用于独立生成素养体系及反照搬校验）。"""
+        cid = str(course_id or "").strip()
+        chapters: list[dict[str, Any]] = []
+        forbidden: list[str] = []
+        seen_titles: set[str] = set()
+
+        def _add_title(val: Any) -> None:
+            t = str(val or "").strip()
+            if t and t not in seen_titles:
+                seen_titles.add(t)
+                forbidden.append(t)
+
+        pstore = self._practice_store(cid) if hasattr(self, "_practice_store") else None
+        if pstore is not None:
+            try:
+                snap = pstore.snapshot()
+                mods = snap.get("modules") or []
+                for m in mods:
+                    if not isinstance(m, dict) or not m.get("id"):
+                        continue
+                    mid = str(m["id"])
+                    mname = str(m.get("name") or mid)
+                    _add_title(mname)
+                    scope = str(m.get("scope") or "").strip()
+                    focus = str(m.get("teaching_focus") or "").strip()
+                    summary = str(m.get("summary") or m.get("description") or "").strip()
+                    chapters.append({
+                        "id": mid,
+                        "name": mname,
+                        "scope": scope[:240],
+                        "teaching_focus": focus[:240],
+                        "summary": summary[:160],
+                    })
+                    # 收集已有索引/课时标题作为 forbidden_titles
+                    try:
+                        if hasattr(pstore, "_compile_lessons_unlocked"):
+                            with pstore._lock:
+                                for lsn in pstore._compile_lessons_unlocked(mid):
+                                    _add_title(lsn.get("title"))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        if not chapters:
+            chapters = self._list_subject_chapters(cid)
+            for ch in chapters:
+                _add_title(ch.get("name"))
+
+        lines: list[str] = []
+        for ch in chapters:
+            parts = [f"{ch['id']} 《{ch['name']}》"]
+            if ch.get("scope"):
+                parts.append(f"范围：{ch['scope']}")
+            if ch.get("teaching_focus"):
+                parts.append(f"教研重点：{ch['teaching_focus']}")
+            if ch.get("summary"):
+                parts.append(f"简介：{ch['summary']}")
+            lines.append(" | ".join(parts))
+        outline_text = "\n".join(lines) or f"学科：{cid}"
+        chapter_hint = {
+            ch["id"]: {"name": ch["name"], "target_level": "III", "review_days": 7}
+            for ch in chapters
+        }
+        return outline_text, chapter_hint, forbidden
+
+    def _ensure_competency_framework_after_outline(
+        self,
+        course_id: str,
+        *,
+        outline_changed: bool = False,
+    ) -> dict[str, Any]:
+        """大纲更新或首次开启训练时检查素养框架：缺失且有模型则自动生成一次；已有且大纲变更仅提示建议更新。"""
+        cid = str(course_id or "").strip()
+        if not cid or cid == "all":
+            return {"framework_status": "pending", "suggest_framework_update": False}
+        comp = self._get_comp_state()
+        existing = self._get_saved_framework(comp, cid)
+        if existing is not None:
+            return {
+                "framework_status": "ready",
+                "suggest_framework_update": bool(outline_changed),
+            }
+        chat_fn = self._build_role_chat_fn("generator") if hasattr(self, "_build_role_chat_fn") else None
+        if chat_fn is None:
+            return {"framework_status": "pending", "suggest_framework_update": False}
+        try:
+            outline_text, chapter_hint, forbidden_titles = self._collect_subject_outline_and_titles(cid)
+            new_fw, err = generate_framework_ai(
+                cid,
+                outline_text,
+                chapter_hint,
+                chat_fn,
+                old_fw=None,
+                forbidden_titles=forbidden_titles,
+            )
+            if err or not isinstance(new_fw, dict):
+                return {
+                    "framework_status": "pending",
+                    "suggest_framework_update": False,
+                    "framework_error": str(err or "生成能力框架失败"),
+                }
+            saved = self.store.save_competency_framework(cid, new_fw)
+            self._notify_report_update()
+            return {
+                "framework_status": "ready",
+                "suggest_framework_update": False,
+                "framework": saved,
+            }
+        except Exception as exc:
+            return {
+                "framework_status": "pending",
+                "suggest_framework_update": False,
+                "framework_error": str(exc),
+            }
 
     def _subject_catalog_items(self) -> list[dict[str, Any]]:
         try:
@@ -265,11 +385,9 @@ class _ReportHandlersMixin:
                     "calls": 0,
                 }
 
-            fw, is_preview = self._get_fw_or_pilot_preview(comp, course_id)
-            comp_view = copy.deepcopy(comp)
-            comp_view.setdefault("frameworks", {})[course_id] = fw
+            fw = self._get_saved_framework(comp, course_id)
             profile = build_profile_report(
-                comp_view,
+                comp,
                 course_id,
                 start_day=period["start_day"],
                 end_day=period["end_day"],
@@ -277,15 +395,16 @@ class _ReportHandlersMixin:
                 as_of_day=period["end_day"],
             )
             legacy_map = comp.get("legacy_archive") if isinstance(comp.get("legacy_archive"), dict) else {}
-            ch_targets = fw.get("chapter_targets") if isinstance(fw.get("chapter_targets"), dict) else {}
+            ch_targets = (fw.get("chapter_targets") if isinstance(fw.get("chapter_targets"), dict) else {}) if fw else {}
             return {
                 "ok": True,
                 "profile": profile,
                 "period": period,
                 "framework": fw,
-                "is_pilot_preview": is_preview,
+                "framework_status": "ready" if fw is not None else "pending",
+                "is_pilot_preview": False,
                 "chapters": self._list_subject_chapters(course_id),
-                "chapter_target": copy.deepcopy(ch_targets.get(chapter_id)) if chapter_id else None,
+                "chapter_target": copy.deepcopy(ch_targets.get(chapter_id)) if (fw and chapter_id) else None,
                 "has_legacy_archive": course_id in legacy_map,
                 "frameworks_meta": self._build_frameworks_meta(comp),
                 "calls": 0,
@@ -344,27 +463,24 @@ class _ReportHandlersMixin:
             old_fw = fws.get(course_id) if isinstance(fws.get(course_id), dict) else None
 
             if not use_ai:
-                fw = build_pilot_framework(course_id)
-                if isinstance(old_fw, dict):
-                    fw["version"] = max(_as_int(fw.get("version"), 1), _as_int(old_fw.get("version"), 1) + 1)
-                fw["generated_at"] = int(time.time())
-                saved = self.store.save_competency_framework(course_id, fw)
-                self._notify_report_update()
-                return {"ok": True, "framework": saved, "used_ai": False, "calls": 0}
+                return {
+                    "ok": False,
+                    "error": "正式素养体系仅支持由模型独立生成，已取消试点框架写入。",
+                    "calls": 0,
+                }
 
-            chapters = self._list_subject_chapters(course_id)
-            outline_text = "\n".join(
-                f"{ch['id']} {ch['name']}: {ch['summary']}".strip()
-                for ch in chapters
-            ) or f"学科：{course_id}"
-            chapter_hint = {
-                ch["id"]: {"name": ch["name"], "target_level": "III", "review_days": 7}
-                for ch in chapters
-            }
+            outline_text, chapter_hint, forbidden_titles = self._collect_subject_outline_and_titles(course_id)
             chat_fn = self._build_role_chat_fn("generator")
             if chat_fn is None:
                 return {"ok": False, "error": "未配置可用的出题/架构模型，已保留现有能力框架。", "framework": old_fw, "calls": 0}
-            new_fw, err = generate_framework_ai(course_id, outline_text, chapter_hint, chat_fn, old_fw=old_fw)
+            new_fw, err = generate_framework_ai(
+                course_id,
+                outline_text,
+                chapter_hint,
+                chat_fn,
+                old_fw=old_fw,
+                forbidden_titles=forbidden_titles,
+            )
             if err or not isinstance(new_fw, dict):
                 return {"ok": False, "error": err or "生成能力框架失败，已保留旧框架。", "framework": old_fw, "calls": 1}
             saved = self.store.save_competency_framework(course_id, new_fw)
@@ -519,7 +635,11 @@ class _ReportHandlersMixin:
         if atype == "training_session_start":
             course_id = str(body.get("course_id") or "oep").strip() or "oep"
             comp = self._get_comp_state()
-            fw, _is_preview = self._get_fw_or_pilot_preview(comp, course_id)
+            fw = self._get_saved_framework(comp, course_id)
+            if fw is None:
+                self._ensure_competency_framework_after_outline(course_id, outline_changed=False)
+                comp = self._get_comp_state()
+                fw = self._get_saved_framework(comp, course_id)
             ses = new_session(
                 course_id,
                 mode=str(body.get("mode") or "smart"),
@@ -532,10 +652,17 @@ class _ReportHandlersMixin:
                 budget_minutes=_as_int(body.get("budget_minutes"), 0),
             )
             saved_ses = self.store.save_training_session(ses)
-            ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == course_id]
-            decision = decide_next_item(fw, ev_list, saved_ses)
+            decision = None
+            if fw is not None:
+                ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == course_id]
+                decision = decide_next_item(fw, ev_list, saved_ses)
             self._notify_report_update()
-            return {"ok": True, "session": saved_ses, "decision": decision}
+            return {
+                "ok": True,
+                "session": saved_ses,
+                "decision": decision,
+                "framework_status": "ready" if fw is not None else "pending",
+            }
 
         if atype == "training_session_span":
             sid = str(body.get("session_id") or "").strip()
@@ -562,10 +689,17 @@ class _ReportHandlersMixin:
             if not isinstance(ses, dict):
                 return {"ok": False, "error": "未找到训练会话。"}
             cid = str(ses.get("course_id") or "oep")
-            fw, _is_preview = self._get_fw_or_pilot_preview(comp, cid)
-            ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == cid]
-            decision = decide_next_item(fw, ev_list, ses)
-            return {"ok": True, "session": ses, "decision": decision}
+            fw = self._get_saved_framework(comp, cid)
+            decision = None
+            if fw is not None:
+                ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == cid]
+                decision = decide_next_item(fw, ev_list, ses)
+            return {
+                "ok": True,
+                "session": ses,
+                "decision": decision,
+                "framework_status": "ready" if fw is not None else "pending",
+            }
 
         if atype == "training_session_convert_practice":
             sid = str(body.get("session_id") or "").strip()

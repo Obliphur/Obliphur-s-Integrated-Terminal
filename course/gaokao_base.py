@@ -22,7 +22,6 @@ from .storage import CourseSubjectStore
 from .course_sync import stamp
 from .lesson_mastery import advance, normalize_mastery, revision
 from .lesson_studio import normalize_studio, prerequisites, update_studio
-from .lesson_profile import lesson_profile, summary
 
 SRS_WRONG_INTERVALS = (1, 3, 7, 14, 30)
 MAX_WRONG_BOOK = 120
@@ -431,15 +430,30 @@ class GaokaoSubjectStore(CourseSubjectStore):
         for idx, row in enumerate(compiled, 1):
             saved = saved_map.get(row["id"]) or {}
             row["mastery"] = normalize_mastery(saved.get("mastery"))
+            row["has_active_legacy_check"] = bool((row.get("mastery") or {}).get("active"))
             row["studio"] = normalize_studio(saved.get("studio"))
             row["index"] = idx
             row["total"] = total
         return compiled
 
     def lesson_check(self, mid, lid, action, value, expected_rev, profile, image_data_url=''):
+        act = str(action or '').strip().lower()
+        if act == 'start':
+            raise ValueError('旧版课时检验已停用，请使用沉浸式刷题。')
+        with self._lock:
+            if not mid or self.get_module(mid)['id'] != mid:
+                raise ValueError('无效章节')
+            lessons = self._compile_lessons_unlocked(mid)
+            target = next((x for x in lessons if x['id'] == lid), None)
+            if not target:
+                raise ValueError('课时或训练已变化，请刷新后重试')
+            if not bool((target.get('mastery') or {}).get('active')):
+                raise ValueError('旧版课时检验已停用，请使用沉浸式刷题。')
+        if act not in ('submit', 'hint', 'cancel'):
+            raise ValueError('旧版课时检验已停用，请使用沉浸式刷题。')
         return self._lesson_update(mid, lid, 'mastery', expected_rev,
-                                   lambda lesson: advance(lesson, self.subject_label, action, value, profile,
-                                                         image_data_url=image_data_url))
+                                   lambda lesson: advance(lesson, self.subject_label, act, value, profile,
+                                                          image_data_url=image_data_url))
 
     def lesson_studio(self, mid, lid, body, profile):
         def run(lesson):
@@ -489,14 +503,14 @@ class GaokaoSubjectStore(CourseSubjectStore):
         module_id: str | None = None,
         *,
         modules: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
+        competency_teaching_guidance: str = "",
     ) -> dict[str, Any]:
-        """构建连续课程轨道快照（调用方需持锁）。"""
+        """构建连续课程轨道快照（调用方需持锁；仅包含教学进度，不计算旧版课时掌握度）。"""
         mid = self.get_module(module_id or self._current_module_id())["id"]
         mod = self.get_module(mid)
         lessons = self._compile_lessons_unlocked(mid)
         for lesson in lessons:
             lesson['prep_options'] = prerequisites(lesson, lessons, mod, self.modules_tuple)
-        today = _today_str()
         total = len(lessons)
         completed = sum(1 for x in lessons if x["status"] == "done")
         in_progress = sum(1 for x in lessons if x["status"] == "in_progress")
@@ -512,29 +526,16 @@ class GaokaoSubjectStore(CourseSubjectStore):
 
         mods_iter = modules if modules is not None else self.modules_tuple
         modules_progress = {}
-        all_profiles = []
         for m in mods_iter:
             m_id = m["id"]
             ml = lessons if m_id == mid else self._compile_lessons_unlocked(m_id)
-            profiles = [lesson_profile(x, today) for x in ml]
-            all_profiles.extend(profiles)
-            if m_id == mid:
-                for item, profile in zip(ml, profiles):
-                    item['profile'] = profile
             modules_progress[m_id] = {
-                "profile": summary(profiles),
                 "name": m.get('name', m_id),
                 "done": sum(1 for x in ml if x["status"] == "done"),
                 "total": len(ml),
-                "reviews_due": sum(1 for x in ml if '' < x['mastery'].get('due', '') <= today),
             }
 
-        suggested = min((x for x in lessons if x['profile']['priority'] < 6),
-                        key=lambda x: (x['profile']['priority'], x['mastery'].get('due') or '', x['index']),
-                        default=None)
         return {
-            "recommended_id": suggested['id'] if suggested else '',
-            "profile": summary(all_profiles),
             "module_id": mid,
             "module_name": str(mod.get("name") or mid),
             "lessons": lessons,
@@ -546,6 +547,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             "all_done": bool(total > 0 and completed == total),
             "has_ai_lessons": has_ai_lessons,
             "modules_progress": modules_progress,
+            "competency_teaching_guidance": str(competency_teaching_guidance or ""),
         }
 
     def course_track_snapshot(
@@ -553,9 +555,45 @@ class GaokaoSubjectStore(CourseSubjectStore):
         module_id: str | None = None,
         *,
         modules: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
+        competency_teaching_guidance: str = "",
     ) -> dict[str, Any]:
         with self._lock:
-            return self._course_track_unlocked(module_id, modules=modules)
+            return self._course_track_unlocked(
+                module_id,
+                modules=modules,
+                competency_teaching_guidance=competency_teaching_guidance,
+            )
+
+    def attach_exercise_competency_meta(
+        self,
+        module_id: str,
+        exercise_id: str,
+        meta: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """将出题前确定的素养考核规划/会话元数据持久化到已保存题目（兼容单题与列表学科）。"""
+        eid = str(exercise_id or "").strip()
+        if not eid or not isinstance(meta, dict) or not meta:
+            return None
+        mid = self.get_module(module_id)["id"]
+        allowed_keys = ("assessment_plan", "part_count", "training_session_id", "effective_mode", "competency_evidence")
+        patch = {k: copy.deepcopy(v) for k, v in meta.items() if k in allowed_keys and v is not None}
+        if not patch:
+            return None
+        with self._lock:
+            ex_slot = (self._state.get("exercises") or {}).get(mid)
+            target = None
+            if isinstance(ex_slot, dict) and str(ex_slot.get("id") or "") == eid:
+                target = ex_slot
+            elif isinstance(ex_slot, list):
+                target = next((e for e in ex_slot if isinstance(e, dict) and str(e.get("id") or "") == eid), None)
+            if target is None:
+                q_list = (self._state.get("exercise_queue") or {}).get(mid) or []
+                target = next((e for e in q_list if isinstance(e, dict) and str(e.get("id") or "") == eid), None)
+            if target is None:
+                return None
+            target.update(patch)
+            self._save()
+            return copy.deepcopy(target)
 
     def completed_lesson_item_ids(self, module_id: str) -> set[str]:
         """返回该模块已学完课时对应的原始条目 ID 集合，用于基础模式优先定向巩固。"""
@@ -779,10 +817,6 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 cur_l = next((x for x in track["lessons"] if x["id"] == track["current_lesson_id"]), None)
                 cur_part = f"，当前停在第 {cur_l['index']} 节《{cur_l['title']}》" if cur_l else ""
                 lines.append(f"连续课程进度：本模块已完成 {track['completed']}/{track['total']} 节{cur_part}")
-            stats = track['profile']
-            if stats['total']:
-                lines.append(f"本学科课时检验：独立通过 {stats['passed']}/{stats['independent']} 次，"
-                             f"使用提示 {stats['assisted']} 次，复验通过 {stats['reviews']} 次。")
             if mod_hist:
                 lines.append(f"本模块已练：{len(mod_hist)} 题（正确 {mod_ok}）")
             if mem_cnt:

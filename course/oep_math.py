@@ -26,6 +26,7 @@ from .gaokao_rubric import (
     planned_coverage, practice_hint, record_practice_result, remember_exercise, restore_practice_state,
     module_targets, pick_next_basic_item, update_module_targets,
 )
+from .competency_framework import extract_competency_evidence
 from .gaokao_base import GaokaoSingleSubjectStore
 
 
@@ -262,7 +263,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             self._save()
         return self.snapshot()
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "") -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in MODULE_MAP else "M01"
         if not profile:
@@ -309,6 +310,8 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
                 + dedup_hint
             )
+        if competency_prompt:
+            usr_p += "\n\n" + str(competency_prompt).strip()
         usr_p += "\n\n" + EXERCISE_JSON_RULE
         raw = call_model_text(practice_profile(profile, diff, nov, prompt=question_prompt), sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
@@ -345,6 +348,8 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             "basic_target_id": basic_target_id,
             "question_prompt": question_prompt,
         }
+        if isinstance(obj.get("assessment_plan"), list):
+            ex["assessment_plan"] = copy.deepcopy(obj["assessment_plan"])
 
         with self._lock:
             cur_existing = (self._state.get("exercises") or {}).get(mid)
@@ -356,7 +361,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             self._save()
         return copy.deepcopy(ex)
 
-    def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None) -> dict[str, Any]:
+    def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None, grading_competency_prompt: str = "") -> dict[str, Any]:
         mid = module_id if module_id in MODULE_MAP else "M01"
         with self._lock:
             ex = self._state["exercises"].get(mid)
@@ -371,18 +376,29 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             raise ValueError("请输入答案。")
         is_ok = _norm_math_answer(ans_clean) == _norm_math_answer(ex.get("expected_answer", ""))
         feedback = ""
-        if (process.strip() or not is_ok or ex.get("question_type") == "open_ended") and evaluator_profile:
+        comp_evidence: list[dict[str, Any]] = []
+        comp_prompt = str(grading_competency_prompt or "").strip()
+        if (process.strip() or not is_ok or ex.get("question_type") == "open_ended" or comp_prompt) and evaluator_profile:
             try:
                 sys_p = (
                     "你是新高考数学过程评估教师。请先在第一行给出结论（PASS 或 NEEDS_WORK，数学等价表达如 0.5 与 1/2、区间与不等式等价均判 PASS），"
                     "再按“信息提取 → 特征识别与 Trigger → 方法选择（是否多想少算）→ "
                     "策略落实与运算推导 → 定义域/边界/分类讨论严谨性”简明点评亮点与卡点（220字以内），明确区分学生原文证据与你的推断。"
                 )
+                if comp_prompt:
+                    sys_p += comp_prompt
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
-                raw_fb = call_model_text(practice_profile(evaluator_profile, question=ex), sys_p, [{"role": "user", "content": usr_p}])
+                raw_fb = call_model_text(
+                    practice_profile(evaluator_profile, question=ex),
+                    sys_p,
+                    [{"role": "user", "content": usr_p}],
+                    json_output=bool(comp_prompt),
+                )
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     is_ok = verdict
+                if comp_prompt:
+                    comp_evidence = extract_competency_evidence(raw_fb)
             except Exception:
                 feedback = ""
 
@@ -395,5 +411,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
             current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
                            is_correct=is_ok, process_feedback=feedback)
+            if comp_evidence:
+                current["competency_evidence"] = comp_evidence
             self._save()
             return copy.deepcopy(current)

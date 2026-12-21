@@ -11,7 +11,6 @@ import uuid
 
 from .competency_framework import (
     LEVEL_KEYS,
-    build_pilot_framework,
     format_level_roman,
     level_rank,
     rank_to_level,
@@ -729,9 +728,40 @@ def _compute_snapshot(
     }
 
 
+def _empty_ability_profile(
+    course_id: str,
+    as_of_ms: int | None,
+    *,
+    chapter_id: str = "",
+    as_of_day: str = "",
+    framework_status: str = "pending",
+) -> dict[str, Any]:
+    empty_snap = {
+        "as_of_ms": as_of_ms,
+        "abilities": {},
+        "dimensions": [],
+        "valid_axes_count": 0,
+        "use_list_fallback": True,
+    }
+    return {
+        "course_id": str(course_id or ""),
+        "framework_version": 0,
+        "framework_status": framework_status,
+        "end_snapshot": empty_snap,
+        "start_snapshot": None,
+        "delta": {"dimensions": {}},
+        "abilities": {},
+        "dimensions": [],
+        "valid_axes_count": 0,
+        "use_list_fallback": True,
+        "chapter_id": str(chapter_id or ""),
+        "as_of_day": str(as_of_day or ""),
+    }
+
+
 def compute_ability_profile(
     evidence_list: list[dict[str, Any]],
-    fw: dict[str, Any],
+    fw: dict[str, Any] | None,
     *,
     as_of_ms: int | None = None,
     period_start_ms: int | None = None,
@@ -740,6 +770,8 @@ def compute_ability_profile(
 ) -> dict[str, Any]:
     """计算指定时间窗口的能力快照：end_snapshot 始终保留此前历史证据，start_snapshot 用于区间对比。"""
     end_ms = period_end_ms if period_end_ms is not None else as_of_ms
+    if not isinstance(fw, dict) or not fw.get("dimensions"):
+        return _empty_ability_profile("", end_ms, as_of_day=today_day, framework_status="pending")
     end_snap = _compute_snapshot(evidence_list, fw, end_ms, today_day)
     start_snap = (
         _compute_snapshot(evidence_list, fw, int(period_start_ms) - 1, today_day)
@@ -760,6 +792,7 @@ def compute_ability_profile(
     return {
         "course_id": str(fw.get("course_id") or ""),
         "framework_version": int(fw.get("version") or 1),
+        "framework_status": "ready",
         "end_snapshot": end_snap,
         "start_snapshot": start_snap,
         "delta": {"dimensions": dim_deltas},
@@ -779,7 +812,7 @@ def build_profile_report(
     chapter_id: str = "",
     as_of_day: str = "",
 ) -> dict[str, Any]:
-    """生成单科能力画像或全科汇总卡片。"""
+    """生成单科能力画像或全科汇总卡片（仅使用已保存框架，绝不回退试点框架）。"""
     cid = str(course_id or "all").strip()
     frameworks = comp_state.get("frameworks") if isinstance(comp_state.get("frameworks"), dict) else {}
     ev_map = comp_state.get("evidence") if isinstance(comp_state.get("evidence"), dict) else {}
@@ -791,10 +824,10 @@ def build_profile_report(
     eff_today = as_of_day or end_day or local_day_from_ms(_now_ms())
 
     if cid == "all":
-        cids = sorted(set(frameworks.keys()) | {str(e.get("course_id") or "") for e in all_ev if e.get("course_id")})
+        cids = sorted(k for k, v in frameworks.items() if isinstance(v, dict) and v.get("dimensions"))
         cards = []
         for sub_cid in cids:
-            fw = frameworks.get(sub_cid) or build_pilot_framework(sub_cid)
+            fw = frameworks.get(sub_cid)
             sub_ev = [e for e in all_ev if str(e.get("course_id") or "") == sub_cid]
             prof = compute_ability_profile(
                 sub_ev,
@@ -820,7 +853,9 @@ def build_profile_report(
             })
         return {"course_id": "all", "subjects": cards, "as_of_day": eff_today}
 
-    fw = frameworks.get(cid) or build_pilot_framework(cid)
+    fw = frameworks.get(cid)
+    if not isinstance(fw, dict) or not fw.get("dimensions"):
+        return _empty_ability_profile(cid, as_of_ms, chapter_id=chapter_id, as_of_day=eff_today, framework_status="pending")
     filtered_ev = [
         e for e in all_ev
         if str(e.get("course_id") or "") == cid

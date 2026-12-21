@@ -664,13 +664,35 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
         return self.ai_store.resolve_role_profile(role)
 
+    def _attach_track_guidance(self, comp: dict, course_id: str, subj_snap: dict | None) -> dict | None:
+        """为课程轨道快照附加跨章节素养教学指导（0 次模型请求，不读取旧版课时掌握度）。"""
+        if not isinstance(subj_snap, dict):
+            return subj_snap
+        track = subj_snap.get("course_track")
+        if not isinstance(track, dict):
+            return subj_snap
+        try:
+            from course.learning_report import build_competency_teaching_guidance
+
+            ch_id = str(track.get("module_id") or subj_snap.get("selected_module") or subj_snap.get("active_module_id") or "")
+            track["competency_teaching_guidance"] = build_competency_teaching_guidance(comp, course_id, ch_id)
+        except Exception:
+            track.setdefault("competency_teaching_guidance", "")
+        return subj_snap
+
     def _build_live_web_state(self) -> dict:
         """轻量级动态状态（不含 ~55KB 静态目录，由前端通过 /api/meta 一次性缓存合并）。"""
         self._sync_inspection_from_comm()
         snap = self.store.snapshot()
         lit_snap = snap.get("literature") or self.store.literature_snapshot()
         eng_snap = snap.get("english") or self.store.english_snapshot()
-        oep_st = self.oep_math.snapshot()
+        comp_state = self.store.get_competency_state() if hasattr(self.store, "get_competency_state") else {}
+        oep_st = self._attach_track_guidance(comp_state, "oep", self.oep_math.snapshot())
+        phys_st = self._attach_track_guidance(comp_state, "physics", self.gaokao_physics.snapshot())
+        chn_st = self._attach_track_guidance(comp_state, "chinese", self.gaokao_chinese.snapshot())
+        chem_st = self._attach_track_guidance(comp_state, "chemistry", self.gaokao_chemistry.snapshot())
+        bio_st = self._attach_track_guidance(comp_state, "biology", self.gaokao_biology.snapshot())
+        gke_st = self._attach_track_guidance(comp_state, "gaokao_english", self.gaokao_english.snapshot())
         enabled_set = set(self.store.enabled_courses())
         if oep_st.get("enabled"):
             enabled_set.add("oep")
@@ -713,11 +735,11 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "active_course": snap.get("active_course", "music"),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
-            "physics": self.gaokao_physics.snapshot(),
-            "chinese": self.gaokao_chinese.snapshot(),
-            "chemistry": self.gaokao_chemistry.snapshot(),
-            "biology": self.gaokao_biology.snapshot(),
-            "gaokao_english": self.gaokao_english.snapshot(),
+            "physics": phys_st,
+            "chinese": chn_st,
+            "chemistry": chem_st,
+            "biology": bio_st,
+            "gaokao_english": gke_st,
             "ai_models": self._oit_public_model_config(),
             "teacher_style": self.ai_store.get_teacher_style(),
             "ai_context": self.ai_store.context_snapshot(course=snap.get("active_course", "music")),
@@ -791,10 +813,26 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 recent = (snap.get("recent_sessions") or [])[:3]
             else:
                 gstore = self._practice_store(course)
+                ch_id = ""
                 if gstore is not None and hasattr(gstore, "learner_summary_text"):
                     g_text = gstore.learner_summary_text()
                     if g_text:
                         lines.append(g_text)
+                    try:
+                        gsnap = gstore.snapshot()
+                        ch_id = str(gsnap.get("selected_module") or gsnap.get("active_module_id") or "")
+                    except Exception:
+                        ch_id = ""
+                if hasattr(self.store, "get_competency_state"):
+                    from course.learning_report import build_competency_teaching_guidance
+
+                    guidance = build_competency_teaching_guidance(
+                        self.store.get_competency_state(),
+                        course,
+                        ch_id,
+                    )
+                    if guidance:
+                        lines.append(guidance)
                 weak = []
                 recent = []
             if weak:

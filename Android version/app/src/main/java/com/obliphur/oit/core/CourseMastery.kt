@@ -105,21 +105,11 @@ internal object CourseMastery {
         return next.put("archive", archive.put("compact", true))
     }
 
+    /** 旧版课时检验已停用，仅允许收尾既有进行中的检验记录。 */
+    @Suppress("UNUSED_PARAMETER")
     fun start(m: JSONObject, mode: String, raw: String, day: LocalDate = LocalDate.now(), parts: Int = 1,
               pilot: Boolean = false, requested: Long = System.currentTimeMillis()): JSONObject {
-        require(parts == 1 || (mode == "test" && parts in listOf(3, 5)))
-        require(!m.has("active") && allowed(m, mode, day)) { "当前不能开始这项检验" }
-        val extra = if (pilot) (1..parts).map { "point$it" } + listOf("difficulty", "innovation") else emptyList()
-        val question = parse(raw, "stem", *extra.toTypedArray())
-        val stem = question.content("stem", 4000)
-        val started = System.currentTimeMillis()
-        require(stem != m.optString("last") && stem != m.optString("source")) { "题目重复，请重新出题" }
-        return copyForUpdate(m).put("active", JSONObject().put("mode", mode).put("stem", stem).put("hints", JSONArray()).apply {
-            put("session", java.util.UUID.randomUUID().toString())
-            put("started", started).put("wait_ms", (started - requested).coerceAtLeast(0L))
-            extra.forEach { put(it, question.content(it, 4000).take(80)) }
-            if (parts > 1) put("parts", parts)
-        })
+        throw IllegalStateException("旧版课时检验已停用，请使用沉浸式刷题。")
     }
 
     fun hint(m: JSONObject, raw: String, requested: Long = System.currentTimeMillis()): JSONObject {

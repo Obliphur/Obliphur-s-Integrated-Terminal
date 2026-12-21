@@ -113,8 +113,8 @@ def update_studio(lesson, subject, course_id, section, action, inputs, profile):
     elif section in ('repair', 'prep') and action == 'start' and not old:
         if section == 'prep':
             focus = _text(inputs.get('focus'), 150)
-            context.update(selected=focus, prerequisites=lesson['prep_options'], cause=lesson['mastery'].get('cause', ''))
-            task = ('只返回 {"focus":"前置点名，不超过150字","question":"诊断题"}。优先选定项，否则据前置关系与错因选最必要的基础。'
+            context.update(selected=focus, prerequisites=lesson['prep_options'])
+            task = ('只返回 {"focus":"前置点名，不超过150字","question":"诊断题"}。优先选定项，否则据前置关系与课程目标选最必要的基础。'
                     '只出一道可独立作答的小题，先不提供提示或答案。')
         else:
             task = ('只返回 {"question":"题干与一份故意含错的解答"}。围绕本课给出材料完整的题目和分步解答，'

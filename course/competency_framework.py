@@ -74,8 +74,9 @@ def candidate_abilities_for_chapter(
     fw: dict | None,
     chapter_id: str,
     limit: int = 12,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
-    """返回指定章节相关的精简子能力候选列表，用于附着在已有批改请求中减少令牌开销。"""
+    """返回指定章节相关的精简子能力候选列表；strict=True 时仅返回与该章节显式关联的子能力。"""
     if not isinstance(fw, dict):
         return []
     cid = str(chapter_id or "").strip()
@@ -113,11 +114,25 @@ def candidate_abilities_for_chapter(
                 matched.append(item)
             else:
                 others.append(item)
+    if strict:
+        return matched[:cap]
     return (matched + others)[:cap]
 
 
-def validate_framework(fw: dict | None, chapter_ids: list[str] | set[str] | tuple[str, ...] | None = None) -> tuple[bool, list[str]]:
-    """校验能力框架 JSON 结构、唯一性、等级描述完整性与章节目标覆盖。"""
+def _clean_str_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if str(x or "").strip()]
+
+
+def validate_framework(
+    fw: dict | None,
+    chapter_ids: list[str] | set[str] | tuple[str, ...] | None = None,
+    *,
+    forbidden_titles: list[str] | set[str] | tuple[str, ...] | None = None,
+    require_rich_fields: bool = False,
+) -> tuple[bool, list[str]]:
+    """校验能力框架 JSON 结构、唯一性、等级描述完整性、富字段要求与章节目标覆盖。"""
     errors: list[str] = []
     if not isinstance(fw, dict):
         return False, ["能力框架必须是字典对象"]
@@ -136,6 +151,7 @@ def validate_framework(fw: dict | None, chapter_ids: list[str] | set[str] | tupl
 
     seen_dim_ids: set[str] = set()
     seen_ab_ids: set[str] = set()
+    all_ab_names: list[str] = []
     valid_chapters: set[str] | None = (
         {str(c).strip() for c in chapter_ids if str(c).strip()}
         if chapter_ids is not None
@@ -184,8 +200,11 @@ def validate_framework(fw: dict | None, chapter_ids: list[str] | set[str] | tupl
             else:
                 seen_ab_ids.add(aid)
 
-            if not str(ab.get("name") or "").strip():
+            ab_name = str(ab.get("name") or "").strip()
+            if not ab_name:
                 errors.append(f"子能力 {aid or si} 缺少 name")
+            else:
+                all_ab_names.append(ab_name)
             if not str(ab.get("description") or "").strip():
                 errors.append(f"子能力 {aid or si} 缺少 description")
 
@@ -197,6 +216,15 @@ def validate_framework(fw: dict | None, chapter_ids: list[str] | set[str] | tupl
                     if not str(criteria.get(lk) or "").strip():
                         errors.append(f"子能力 {aid or si} 的 criteria 缺少有效等级 {lk}")
 
+            if require_rich_fields:
+                for rfield, rlabel in (
+                    ("observable_behaviors", "可观察的行为表现"),
+                    ("assessment_methods", "适用的考察方式"),
+                    ("typical_mistakes", "典型失误"),
+                ):
+                    if not _clean_str_list(ab.get(rfield)):
+                        errors.append(f"子能力 {aid or si} 缺少非空的 {rfield}（{rlabel}）")
+
             ab_chs = ab.get("chapter_ids")
             if ab_chs is not None:
                 if not isinstance(ab_chs, list):
@@ -206,6 +234,18 @@ def validate_framework(fw: dict | None, chapter_ids: list[str] | set[str] | tupl
                         sch = str(ch).strip()
                         if sch and sch not in valid_chapters:
                             errors.append(f"子能力 {aid} 引用了未知章节：{sch}")
+
+    if forbidden_titles is not None and len(all_ab_names) >= 3:
+        norm_forbidden = {_norm_text(t) for t in forbidden_titles if _norm_text(t)}
+        if norm_forbidden:
+            copied = [nm for nm in all_ab_names if _norm_text(nm) in norm_forbidden]
+            if len(copied) * 2 >= len(all_ab_names):
+                errors.append(
+                    "禁止照搬课程章节/课时标题作为子能力名称（"
+                    + f"{len(copied)}/{len(all_ab_names)} 项重名："
+                    + "、".join(copied[:4])
+                    + "），请按学科核心素养与可迁移能力独立抽象。"
+                )
 
     chapter_targets = fw.get("chapter_targets")
     if not isinstance(chapter_targets, dict):
@@ -281,6 +321,9 @@ def _ability_signature(ab: dict[str, Any]) -> tuple:
         tuple((k, str(criteria.get(k) or "").strip()) for k in LEVEL_KEYS),
         tuple(sorted(str(c) for c in (ab.get("chapter_ids") or []))),
         tuple(sorted(str(k) for k in (ab.get("knowledge_points") or []))),
+        tuple(_clean_str_list(ab.get("observable_behaviors"))),
+        tuple(_clean_str_list(ab.get("assessment_methods"))),
+        tuple(_clean_str_list(ab.get("typical_mistakes"))),
     )
 
 
@@ -872,14 +915,41 @@ def _build_generic_pilot(course_id: str) -> dict[str, Any]:
     }
 
 
+def _ensure_pilot_rich_fields(fw: dict[str, Any]) -> dict[str, Any]:
+    """为内置试点框架补齐 observable_behaviors / assessment_methods / typical_mistakes 富字段（仅供测试与自检）。"""
+    for dim in fw.get("dimensions") or []:
+        if not isinstance(dim, dict):
+            continue
+        for ab in dim.get("sub_abilities") or []:
+            if not isinstance(ab, dict):
+                continue
+            aname = str(ab.get("name") or "该能力").strip()
+            if not _clean_str_list(ab.get("observable_behaviors")):
+                ab["observable_behaviors"] = [
+                    f"能在独立作答中清晰展现「{aname}」的核心判断与步骤。",
+                    f"能在变式条件下主动核验「{aname}」相关的边界或前提。",
+                ]
+            if not _clean_str_list(ab.get("assessment_methods")):
+                ab["assessment_methods"] = [
+                    "独立限时作答与关键步骤说明",
+                    "多问综合情境题与跨章节变式复验",
+                ]
+            if not _clean_str_list(ab.get("typical_mistakes")):
+                ab["typical_mistakes"] = [
+                    f"忽略「{aname}」的适用前提或临界边界条件",
+                    "跳步推导且未进行结果回代或合理性自检",
+                ]
+    return fw
+
+
 def build_pilot_framework(course_id: str) -> dict[str, Any]:
-    """构建指定学科的内置试点/默认有效能力框架（均通过 validate_framework）。"""
+    """构建指定学科的内置试点能力框架（仅供测试/检查脚本使用，禁止在生产路径调用）。"""
     cid = str(course_id or "").strip().lower()
     if cid == "oep":
-        return _build_math_pilot()
+        return _ensure_pilot_rich_fields(_build_math_pilot())
     if cid == "physics":
-        return _build_physics_pilot()
-    return _build_generic_pilot(cid or "general")
+        return _ensure_pilot_rich_fields(_build_physics_pilot())
+    return _ensure_pilot_rich_fields(_build_generic_pilot(cid or "general"))
 
 
 def _extract_json_dict(raw: Any) -> dict[str, Any] | None:
@@ -915,8 +985,10 @@ def generate_framework_ai(
     chapter_targets_hint: dict[str, Any] | str | None,
     chat_fn: Callable[[str, str], Any] | None,
     old_fw: dict | None = None,
+    *,
+    forbidden_titles: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> tuple[dict | None, str]:
-    """单次请求 AI 生成单学科能力框架，严格校验 JSON；任何失败均保留旧框架不变。"""
+    """单次请求 AI 独立生成单学科素养框架，严格校验富字段与反照搬规则；任何失败均保留旧框架不变。"""
     cid = str(course_id or "").strip()
     if not cid:
         return old_fw, "缺少有效的学科 course_id"
@@ -924,18 +996,30 @@ def generate_framework_ai(
         return old_fw, "未配置模型调用函数，已保留现有能力框架"
 
     system_prompt = (
-        "你是课程教研架构师。请严格根据给定的单学科大纲输出唯一一个合法 JSON 对象，"
-        "不得输出任何解释文字、注释或多余字段。"
-        "必需字段：course_id, version, generated_at, model, dimensions, chapter_targets, knowledge_points, diff_log。"
+        "你是独立的学科素养教研架构师。请依据整门学科的培养目标与章节大纲独立设计可长期演进的素养评价体系"
+        "（即使尚未生成任何微课也必须独立完成）。"
+        "严格输出唯一一个合法 JSON 对象，不得输出任何解释文字、注释或多余字段。"
+        "必需顶层字段：course_id, version, generated_at, model, dimensions, chapter_targets, knowledge_points, diff_log。"
         "每个 dimension 含 id, name, description, weight(>0), sub_abilities(非空)。"
-        "每个 sub_ability 含 id, name, description, criteria(必须同时含 I, II, III, IV, V 五个非空字符串), knowledge_points, chapter_ids。"
-        "每个 chapter_target 含 target_level(I..V), ability_ids(必须引用已有 sub_ability id), review_days(正整数), summary。"
+        "每个 sub_ability 必须包含："
+        "id, name, description, "
+        "criteria(必须同时含 I, II, III, IV, V 五个非空字符串), "
+        "observable_behaviors(非空字符串数组：可观察的行为表现), "
+        "assessment_methods(非空字符串数组：适用的考察方式), "
+        "typical_mistakes(非空字符串数组：典型失误), "
+        "knowledge_points(字符串数组), chapter_ids(字符串数组，鼓励跨章节复用绑定)。"
+        "严禁将章节名或课时标题直接照搬为子能力名称，也严禁按大纲目录一对一复制树状结构。"
+        "每个 chapter_target 含 target_level(I..V), ability_ids(必须引用已有 sub_ability id，体现章节与素养的多对多映射), review_days(正整数), summary。"
     )
-    payload = {
+    payload: dict[str, Any] = {
         "course_id": cid,
         "outline_text": str(outline_text or "")[:6000],
         "chapter_targets_hint": chapter_targets_hint,
     }
+    if forbidden_titles:
+        clean_forb = [str(t).strip() for t in forbidden_titles if str(t or "").strip()]
+        if clean_forb:
+            payload["forbidden_ability_names_hint"] = clean_forb[:80]
     if isinstance(old_fw, dict) and old_fw.get("dimensions"):
         existing_abilities = [
             {"id": ab["id"], "name": ab["name"], "dimension_id": d["id"]}
@@ -961,13 +1045,233 @@ def generate_framework_ai(
     parsed.setdefault("model", "ai")
     parsed.setdefault("diff_log", [])
 
-    ok, errors = validate_framework(parsed)
+    ok, errors = validate_framework(
+        parsed,
+        forbidden_titles=forbidden_titles,
+        require_rich_fields=True,
+    )
     if not ok:
         return old_fw, "能力框架校验未通过，已保留旧框架：" + "；".join(errors[:5])
 
     merged = diff_frameworks(old_fw, parsed) if isinstance(old_fw, dict) else parsed
-    ok2, errors2 = validate_framework(merged)
+    ok2, errors2 = validate_framework(
+        merged,
+        forbidden_titles=forbidden_titles,
+        require_rich_fields=True,
+    )
     if not ok2:
         return old_fw, "能力框架差异合并后校验未通过，已保留旧框架：" + "；".join(errors2[:5])
 
     return merged, ""
+
+
+def _normalize_part_count(part_count: int | None) -> int:
+    try:
+        n = int(part_count or 1)
+    except (TypeError, ValueError):
+        n = 1
+    if n <= 1:
+        return 1
+    if n <= 3:
+        return 3
+    return 5
+
+
+def build_assessment_plan_targets(
+    fw: dict[str, Any] | None,
+    decision: dict[str, Any] | None = None,
+    chapter_id: str = "",
+    part_count: int = 1,
+) -> list[dict[str, Any]]:
+    """出题前从已保存素养框架选定 1/3/5 个子能力考核目标（严格章节匹配，绝不造假）。"""
+    if not isinstance(fw, dict) or not fw.get("dimensions"):
+        return []
+    n_parts = _normalize_part_count(part_count)
+    cid = str(chapter_id or "").strip()
+    dec = decision if isinstance(decision, dict) else {}
+    ch_targets = fw.get("chapter_targets") if isinstance(fw.get("chapter_targets"), dict) else {}
+    ch_target_level = ""
+    if cid and isinstance(ch_targets.get(cid), dict):
+        tl = str(ch_targets[cid].get("target_level") or "").strip().upper()
+        if level_rank(tl) > 0:
+            ch_target_level = tl
+    default_level = str(dec.get("target_level") or ch_target_level or "III").strip().upper()
+    if level_rank(default_level) == 0:
+        default_level = "III"
+
+    pool: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    seen_ids: set[str] = set()
+
+    dec_aid = str(dec.get("target_ability_id") or "").strip()
+    if dec_aid:
+        dim, ab = find_ability(fw, dec_aid)
+        if dim and ab:
+            pool.append((dim, ab))
+            seen_ids.add(dec_aid)
+
+    if cid:
+        for cand in candidate_abilities_for_chapter(fw, cid, limit=24, strict=True):
+            aid = str(cand.get("id") or "").strip()
+            if not aid or aid in seen_ids:
+                continue
+            dim, ab = find_ability(fw, aid)
+            if dim and ab:
+                pool.append((dim, ab))
+                seen_ids.add(aid)
+
+    if not pool:
+        return []
+
+    out: list[dict[str, Any]] = []
+    for idx in range(1, n_parts + 1):
+        dim, ab = pool[(idx - 1) % len(pool)]
+        criteria = ab.get("criteria") if isinstance(ab.get("criteria"), dict) else {}
+        t_lvl = default_level
+        crit_text = str(criteria.get(t_lvl) or criteria.get("III") or "").strip()
+        out.append({
+            "part_index": idx,
+            "ability_id": str(ab.get("id") or ""),
+            "dimension_id": str(dim.get("id") or ""),
+            "ability_name": str(ab.get("name") or ""),
+            "target_level": t_lvl,
+            "criteria_text": crit_text,
+            "typical_mistakes": _clean_str_list(ab.get("typical_mistakes")),
+        })
+    return out
+
+
+def format_generation_competency_prompt(targets: list[dict[str, Any]]) -> str:
+    """生成出题前注入提示词，要求命题模型按预设小问目标输出 assessment_plan。"""
+    if not targets:
+        return ""
+    lines = ["【素养考核规划（必须严格对齐）】"]
+    for t in targets:
+        tm = "；".join((t.get("typical_mistakes") or [])[:2])
+        line = (
+            f"第 {t['part_index']} 问：目标子能力 {t['ability_id']}《{t['ability_name']}》"
+            f"（维度 {t['dimension_id']}，目标等级 {t['target_level']}）"
+        )
+        if t.get("criteria_text"):
+            line += f"，判据：{t['criteria_text']}"
+        if tm:
+            line += f"，典型失误参考：{tm}"
+        lines.append(line)
+    lines.append(
+        f"请确保题目结构恰为 {len(targets)} 个可独立判定的作答点/小问，并在返回 JSON 中附加 assessment_plan 数组："
+        '[{"part_index":1,"ability_id":"...","dimension_id":"...","focus":"本问考核点","target_level":"III"}]。'
+    )
+    return "\n".join(lines)
+
+
+def normalize_assessment_plan(
+    raw_plan: Any,
+    fallback_targets: list[dict[str, Any]] | None,
+    fw: dict[str, Any] | None,
+    part_count: int = 1,
+) -> list[dict[str, Any]]:
+    """逐项核验出题返回的 assessment_plan（ability_id 必须真实存在于已保存 fw 中）。"""
+    if not isinstance(fw, dict) or not fw.get("dimensions"):
+        return []
+    n_parts = _normalize_part_count(part_count)
+
+    fb_by_idx: dict[int, dict[str, Any]] = {}
+    for idx, t in enumerate(fallback_targets or [], start=1):
+        if not isinstance(t, dict):
+            continue
+        p_idx = int(t.get("part_index") or idx)
+        aid = str(t.get("ability_id") or "").strip()
+        dim, ab = find_ability(fw, aid)
+        if dim and ab:
+            fb_by_idx[p_idx] = {
+                "part_index": p_idx,
+                "ability_id": aid,
+                "dimension_id": str(dim.get("id") or ""),
+                "ability_name": str(ab.get("name") or ""),
+                "focus": str(t.get("focus") or "").strip(),
+                "target_level": str(t.get("target_level") or "III").strip().upper() or "III",
+            }
+
+    raw_by_idx: dict[int, dict[str, Any]] = {}
+    if isinstance(raw_plan, list):
+        for idx, row in enumerate(raw_plan, start=1):
+            if not isinstance(row, dict):
+                continue
+            try:
+                p_idx = int(row.get("part_index") or idx)
+            except (TypeError, ValueError):
+                p_idx = idx
+            aid = str(row.get("ability_id") or "").strip()
+            dim, ab = find_ability(fw, aid)
+            if not (dim and ab):
+                continue
+            t_lvl = str(row.get("target_level") or "III").strip().upper()
+            if level_rank(t_lvl) == 0:
+                t_lvl = "III"
+            raw_by_idx[p_idx] = {
+                "part_index": p_idx,
+                "ability_id": aid,
+                "dimension_id": str(dim.get("id") or ""),
+                "ability_name": str(ab.get("name") or ""),
+                "focus": str(row.get("focus") or "").strip()[:200],
+                "target_level": t_lvl,
+            }
+
+    result: list[dict[str, Any]] = []
+    for p_idx in range(1, n_parts + 1):
+        entry = raw_by_idx.get(p_idx) or fb_by_idx.get(p_idx)
+        if entry:
+            result.append(dict(entry))
+    # 若模型输出了超出 n_parts 但全部合法的条目，按顺序保留已校验项
+    if not result and raw_by_idx:
+        result = [raw_by_idx[k] for k in sorted(raw_by_idx.keys())]
+    return result
+
+
+def format_grading_competency_prompt(
+    assessment_plan: list[dict[str, Any]] | None,
+    fw: dict[str, Any] | None,
+) -> str:
+    """生成附着在批改请求中的严格逐问归因指令。"""
+    if not assessment_plan or not isinstance(fw, dict) or not fw.get("dimensions"):
+        return ""
+    valid_items = []
+    for row in assessment_plan:
+        if not isinstance(row, dict):
+            continue
+        aid = str(row.get("ability_id") or "").strip()
+        dim, ab = find_ability(fw, aid)
+        if not (dim and ab):
+            continue
+        t_lvl = str(row.get("target_level") or "III").strip().upper()
+        if level_rank(t_lvl) == 0:
+            t_lvl = "III"
+        criteria = ab.get("criteria") if isinstance(ab.get("criteria"), dict) else {}
+        valid_items.append({
+            "part_index": int(row.get("part_index") or (len(valid_items) + 1)),
+            "ability_id": aid,
+            "dimension_id": str(dim.get("id") or ""),
+            "ability_name": str(ab.get("name") or ""),
+            "target_level": t_lvl,
+            "criteria": str(criteria.get(t_lvl) or "").strip(),
+        })
+    if not valid_items:
+        return ""
+    return (
+        "\n【逐问素养归因要求】请仅输出唯一一个合法 JSON 对象（不要用 Markdown 围栏），字段为："
+        '{"passed":布尔值,"feedback":"简明批改评语","competency_evidence":['
+        '{"part_index":1,"ability_id":"...","dimension_id":"...","passed":布尔值,'
+        '"cause":"错因简述（通过可为空）","evidence_text":"学生原文关键依据","target_level":"III"}]}。'
+        "其中 competency_evidence 必须逐问严格对应以下考核规划，禁止编造未列出的 ability_id："
+        + json.dumps(valid_items, ensure_ascii=False)
+    )
+
+
+def extract_competency_evidence(raw_reply: Any) -> list[dict[str, Any]]:
+    """从批改模型原始输出中安全提取 competency_evidence 数组。"""
+    obj = _extract_json_dict(raw_reply)
+    if not isinstance(obj, dict):
+        return []
+    ev = obj.get("competency_evidence")
+    if not isinstance(ev, list):
+        return []
+    return [dict(x) for x in ev if isinstance(x, dict)]

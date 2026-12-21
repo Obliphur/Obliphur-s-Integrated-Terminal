@@ -10,8 +10,13 @@ import kotlin.math.abs
 import kotlin.math.round
 
 /** 判分只接受结构化结果，等级和解锁由本地规则计算。 */
-data class CourseMark(val score: Double, val feedback: String, val gates: List<String> = emptyList(),
-                      val excellentEligible: Boolean = true) {
+data class CourseMark(
+    val score: Double,
+    val feedback: String,
+    val gates: List<String> = emptyList(),
+    val excellentEligible: Boolean = true,
+    val competencyEvidence: List<JSONObject> = emptyList(),
+) {
     init { require(score.isFinite() && score in 0.0..100.0 && feedback.isNotBlank()) }
     val grade get() = when {
         gates.isNotEmpty() || score < 75 -> "fail"
@@ -22,11 +27,20 @@ data class CourseMark(val score: Double, val feedback: String, val gates: List<S
     companion object {
         fun parse(text: String): CourseMark {
             val raw = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-            val obj = JSONObject(raw)
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            val body = if (start >= 0 && end > start) raw.substring(start, end + 1) else raw
+            val obj = JSONObject(body)
             val score = (obj.get("score") as Number).toDouble()
             val gates = obj.getJSONArray("hard_gate_failed")
-            return CourseMark(score, (obj.get("feedback") as String).trim(),
-                List(gates.length()) { (gates.get(it) as String).trim() }.filter { it.isNotEmpty() })
+            val evArr = obj.optJSONArray("competency_evidence")
+            val evList = if (evArr != null) evArr.objects() else emptyList()
+            return CourseMark(
+                score = score,
+                feedback = (obj.get("feedback") as String).trim(),
+                gates = List(gates.length()) { (gates.get(it) as String).trim() }.filter { it.isNotEmpty() },
+                competencyEvidence = evList,
+            )
         }
     }
 }
@@ -123,13 +137,33 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         return runCatching { checkpoint(saved, discard = true) }.isSuccess
     }
 
-    fun start(stems: List<String>, difficulty: String, questionPrompt: String = ""): JSONObject {
+    fun start(
+        stems: List<String>,
+        difficulty: String,
+        questionPrompt: String = "",
+        questionType: String = "normal",
+        assessmentPlans: List<JSONArray> = emptyList(),
+    ): JSONObject {
         val drills = if (theory && stems.isEmpty()) CourseTheory.items(unit, formal).shuffled() else emptyList()
+        val normType = questionType.takeIf { it in setOf("normal", "composite", "extended") } ?: "normal"
+        val partCount = when (normType) { "composite" -> 3; "extended" -> 5; else -> 1 }
         val questions = if (drills.isNotEmpty()) drills.map {
             JSONObject().put("stem", it.getString("prompt")).put("drill", it)
         } else {
             require(stems.size in 1..5 && stems.all { it.isNotBlank() } && stems.distinct().size == stems.size)
-            stems.map { JSONObject().put("stem", it).put("question_prompt", questionPrompt.trim().take(120)) }
+            stems.mapIndexed { idx, stem ->
+                JSONObject()
+                    .put("stem", stem)
+                    .put("question_prompt", questionPrompt.trim().take(120))
+                    .put("question_type", normType)
+                    .put("part_count", partCount)
+                    .apply {
+                        val plan = assessmentPlans.getOrNull(idx)
+                        if (plan != null && plan.length() > 0) {
+                            put("assessment_plan", plan)
+                        }
+                    }
+            }
         }
         return begin(questions, difficulty)
     }
