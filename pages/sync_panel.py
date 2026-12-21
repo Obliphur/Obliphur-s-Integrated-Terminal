@@ -88,6 +88,8 @@ class SyncPanel(tk.Frame):
         self._found_ids = []
         self._peer_ids = []
         self._shown = {}
+        self._syncing_now = False
+        self._discovering = False
         self._build(self)
 
     def _build(self, body):
@@ -101,10 +103,14 @@ class SyncPanel(tk.Frame):
         self.lbl_sync_me = tk.Label(inner, text="", bg=card, fg=COLORS["text_dim"],
                                     font=config.font("small"), anchor="w", justify="left")
         self.lbl_sync_me.pack(fill="x")
+        self.lbl_sync_focus = tk.Label(inner, text="", bg=card, fg=COLORS["accent"],
+                                       font=config.font("small"), anchor="w", justify="left")
+        self.lbl_sync_focus.pack(fill="x", pady=(2, 0))
 
         row = tk.Frame(inner, bg=card)
         row.pack(fill="x", pady=(8, 4))
-        ttk.Button(row, text=tr("🔍 寻找设备"), command=self._sync_discover).pack(side="left")
+        self.btn_discover = ttk.Button(row, text=tr("🔍 寻找设备"), command=self._sync_discover)
+        self.btn_discover.pack(side="left")
         self.var_sync_addr = tk.StringVar()
         ent = ttk.Entry(row, textvariable=self.var_sync_addr, width=22)
         ent.pack(side="left", padx=(8, 0))
@@ -132,19 +138,108 @@ class SyncPanel(tk.Frame):
         self.lb_peers.pack(fill="x")
         row3 = tk.Frame(inner, bg=card)
         row3.pack(fill="x", pady=(4, 0))
-        ttk.Button(row3, text=tr("立即同步"), command=self.sync.sync_now).pack(side="left")
+        self.btn_sync_now = ttk.Button(row3, text=tr("立即同步"), command=self._sync_now)
+        self.btn_sync_now.pack(side="left")
         ttk.Button(row3, text=tr("解除绑定"), command=self._sync_unpair).pack(side="left", padx=(6, 0))
 
     def _sync_discover(self):
         import threading
+        if self._discovering:
+            return
+        self._discovering = True
+        try:
+            self.btn_discover.state(["disabled"])
+        except Exception:
+            pass
+        peers = set(self.sync.peers().keys())
+        before = {did for did in self.sync.found.keys() if did not in peers}
+
+        def done(err=None):
+            self._discovering = False
+            try:
+                self.btn_discover.state(["!disabled"])
+            except Exception:
+                pass
+            if err is not None:
+                toast.warn(tr("寻找设备失败: {e}", e=sync_error_text(err)))
+                return
+            try:
+                self.refresh()
+            except Exception:
+                pass
+            cur_peers = set(self.sync.peers().keys())
+            after = {did for did in self.sync.found.keys() if did not in cur_peers}
+            new_ids = after - before
+            if new_ids:
+                toast.success(tr("发现了 {n} 台局域网设备", n=len(new_ids)))
+            else:
+                toast.info(tr("未发现局域网设备"))
 
         def go():
+            err = None
             try:
                 self.sync.discover(2.5)
-            except OSError:
-                pass
+            except Exception as e:
+                err = e
+            try:
+                self.after(0, lambda er=err: done(er))
+            except (tk.TclError, RuntimeError):
+                self._discovering = False
+
         threading.Thread(target=go, daemon=True).start()
         toast.info(tr("正在寻找同一局域网里的 OIT…"))
+
+    def _sync_now(self):
+        if self._syncing_now:
+            return
+        peers = self.sync.peers()
+        if not peers:
+            toast.info(tr("当前没有已绑定的设备"))
+            return
+        self._syncing_now = True
+        try:
+            self.btn_sync_now.configure(text=tr("同步中…"))
+            self.btn_sync_now.state(["disabled"])
+        except Exception:
+            pass
+        before = {pid: (p.get("last_ok") or 0, str(p.get("last_err") or "")) for pid, p in peers.items()}
+        self.sync.sync_now()
+        self.after(150, lambda: self._poll_sync_done(before, 0))
+
+    def _poll_sync_done(self, before: dict, tries: int):
+        if not self._syncing_now:
+            return
+        still_waiting = bool(getattr(self.sync, "_manual", False))
+        if still_waiting and tries < 65:
+            self.after(150, lambda: self._poll_sync_done(before, tries + 1))
+            return
+        self._syncing_now = False
+        try:
+            self.btn_sync_now.configure(text=tr("立即同步"))
+            self.btn_sync_now.state(["!disabled"])
+        except Exception:
+            pass
+        try:
+            self.refresh()
+        except Exception:
+            pass
+        peers = self.sync.peers()
+        if not peers:
+            return
+        errs = []
+        ok_count = 0
+        for pid, p in peers.items():
+            err = str(p.get("last_err") or "")
+            if err:
+                errs.append(f"{p.get('name', pid)}: {sync_error_text(err)}")
+            elif (p.get("last_ok") or 0) > (before.get(pid, (0, ""))[0] or 0) or not err:
+                ok_count += 1
+        if errs and ok_count:
+            toast.warn(tr("部分设备同步失败:\n{e}", e="\n".join(errs[:3])))
+        elif errs:
+            toast.warn(tr("同步失败:\n{e}", e="\n".join(errs[:3])))
+        else:
+            toast.success(tr("同步完成"))
 
     def _sync_connect(self):
         import threading
@@ -233,16 +328,47 @@ class SyncPanel(tk.Frame):
             fg=COLORS["text_dim"] if proxy_on and not fw_bad else COLORS["warn"])
 
         peers = s.peers()
+        is_focus = bool(s.is_latest_active())
+        focus_name = tr("本机")
+        if not is_focus:
+            best_op = 0.0
+            best_name = ""
+            for st_ in s.peer_status():
+                pid_s = st_.get("id")
+                op = float(st_.get("last_op", 0) or 0)
+                if pid_s and pid_s != s.my_id and op > best_op:
+                    best_op = op
+                    best_name = (peers.get(pid_s) or {}).get("name") or str(st_.get("name") or "")
+            focus_name = best_name or tr("其他设备")
+        app = getattr(getattr(s, "local", None), "app", None)
+        if app is not None and hasattr(app, "timer_owner_name"):
+            owner_name = app.timer_owner_name()
+        else:
+            owner_id = str(getattr(app, "timer_owner", "") or "")
+            if not owner_id or owner_id == s.my_id:
+                owner_name = tr("本机")
+            else:
+                owner_name = (peers.get(owner_id) or {}).get("name") or owner_id
+        cfg(self.lbl_sync_focus,
+            text=tr("焦点设备: {focus}  ·  计时器主人: {owner}", focus=focus_name, owner=owner_name),
+            fg=COLORS["accent"] if is_focus else COLORS["text_dim"])
+
         found = [d for d in s.found.values() if d["id"] not in peers]
         ids = [d["id"] for d in found]
         rows = [f"{d['name']}  ({d['platform']})  {d['addr']}:{d['port']}"
                 + ("" if d.get("net_mode") in ("proxy", "proxy_all") else "  · " + tr("不是 Proxy 模式")) for d in found]
         if self._shown.get("_found") != rows:
+            sel_found = self.lb_found.curselection()
+            prev_fid = self._found_ids[sel_found[0]] if sel_found and sel_found[0] < len(self._found_ids) else None
             self._shown["_found"] = rows
             self._found_ids = ids
             self.lb_found.delete(0, "end")
             for r in rows:
                 self.lb_found.insert("end", r)
+            if prev_fid is not None and prev_fid in ids:
+                idx = ids.index(prev_fid)
+                self.lb_found.selection_set(idx)
+                self.lb_found.activate(idx)
 
         o = s.outgoing or {}
         st = o.get("state")
@@ -278,9 +404,20 @@ class SyncPanel(tk.Frame):
             prow.append("  ·  ".join(x for x in (f"{p['name']} ({p['platform']})", role, when, live) if x))
             pids.append(pid)
         if self._shown.get("_peers") != prow:
+            sel_peers = self.lb_peers.curselection()
+            prev_pid = self._peer_ids[sel_peers[0]] if sel_peers and sel_peers[0] < len(self._peer_ids) else None
+            prev_text = self.lb_peers.get(sel_peers[0]) if sel_peers else None
             self._shown["_peers"] = prow
             self._peer_ids = pids
             self.lb_peers.delete(0, "end")
             for r in prow:
                 self.lb_peers.insert("end", r)
+            restore_idx = None
+            if prev_pid is not None and prev_pid in pids:
+                restore_idx = pids.index(prev_pid)
+            elif prev_text is not None and prev_text in prow:
+                restore_idx = prow.index(prev_text)
+            if restore_idx is not None:
+                self.lb_peers.selection_set(restore_idx)
+                self.lb_peers.activate(restore_idx)
 

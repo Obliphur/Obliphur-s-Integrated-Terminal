@@ -47,6 +47,30 @@ if IS_WINDOWS:
     class _HandlerObj(ctypes.Structure):
         _fields_ = [("lpVtbl", ctypes.POINTER(_HandlerVTable))]
 
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    class _COREWEBVIEW2_COLOR(ctypes.Structure):
+        _fields_ = [
+            ("A", ctypes.c_ubyte),
+            ("R", ctypes.c_ubyte),
+            ("G", ctypes.c_ubyte),
+            ("B", ctypes.c_ubyte),
+        ]
+
+    # ICoreWebView2Controller2: {c979903e-d4ca-4228-92eb-47ee3fa96eab}
+    _IID_CONTROLLER2 = _GUID(
+        0xC979903E,
+        0xD4CA,
+        0x4228,
+        (ctypes.c_ubyte * 8)(0x92, 0xEB, 0x47, 0xEE, 0x3F, 0xA9, 0x6E, 0xAB),
+    )
+
     def _vcall(ptr: int, idx: int, restype, *argtypes):
         vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
         fn_t = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
@@ -59,20 +83,35 @@ if IS_WINDOWS:
             except Exception:
                 pass
 
-    def _arch_folder() -> str:
-        mach = (platform.machine() or "").lower()
-        if "arm" in mach:
-            return "arm64" if struct.calcsize("P") == 8 else "arm"
-        return "x64" if struct.calcsize("P") == 8 else "x86"
 
-    def _ver_key(name: str) -> tuple[int, ...]:
-        parts = []
-        for seg in name.split("."):
-            try:
-                parts.append(int(seg))
-            except ValueError:
-                return ()
-        return tuple(parts)
+def _parse_hex_color(hex_color: str | None) -> tuple[int, int, int] | None:
+    """将 #RRGGBB 或 #RGB 转为 (r, g, b)；无效返回 None。"""
+    s = str(hex_color or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6:
+        return None
+    try:
+        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError:
+        return None
+
+
+def _arch_folder() -> str:
+    mach = (platform.machine() or "").lower()
+    if "arm" in mach:
+        return "arm64" if struct.calcsize("P") == 8 else "arm"
+    return "x64" if struct.calcsize("P") == 8 else "x86"
+
+
+def _ver_key(name: str) -> tuple[int, ...]:
+    parts = []
+    for seg in name.split("."):
+        try:
+            parts.append(int(seg))
+        except ValueError:
+            return ()
+    return tuple(parts)
 
 
 _CACHED_DLL_PATH: str | None = None
@@ -81,6 +120,42 @@ _DLL_SEARCHED = False
 _GLOBAL_COM_REFS: list = []
 # 进程内按 user_data_dir 复用的 WebView2 Environment，避免多页面反复冷启动多个浏览器进程
 _SHARED_ENVS: dict[str, dict] = {}
+# 串行化不同代理模式的 WebView2 环境创建，消除 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 竞态
+_ENV_CREATE_INFLIGHT: dict | None = None
+_ENV_CREATE_QUEUE: list[tuple["WebView2Host", str, str]] = []
+
+
+def _restore_env_args(inflight: dict | None):
+    if not inflight:
+        return
+    if inflight.get("has_prev"):
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = inflight.get("prev_extra") or ""
+    else:
+        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+
+
+def _drain_env_create_queue():
+    global _ENV_CREATE_INFLIGHT
+    while _ENV_CREATE_INFLIGHT is None and _ENV_CREATE_QUEUE:
+        host, norm_dir, dll_path = _ENV_CREATE_QUEUE.pop(0)
+        entry = _SHARED_ENVS.get(norm_dir)
+        if not entry or entry.get("env"):
+            continue
+        waiters = [w for w in entry.get("waiters", []) if not w._closed]
+        if not waiters:
+            _SHARED_ENVS.pop(norm_dir, None)
+            continue
+        leader = host if not host._closed else waiters[0]
+        leader._begin_env_create(norm_dir, dll_path)
+
+
+def _finish_env_create(norm_dir: str):
+    global _ENV_CREATE_INFLIGHT
+    if _ENV_CREATE_INFLIGHT is not None and _ENV_CREATE_INFLIGHT.get("norm_dir") == norm_dir:
+        inflight = _ENV_CREATE_INFLIGHT
+        _ENV_CREATE_INFLIGHT = None
+        _restore_env_args(inflight)
+        _drain_env_create_queue()
 
 
 def default_webview_profile_dir() -> str:
@@ -177,9 +252,12 @@ class WebView2Host(tk.Frame):
         on_error: Callable[[str], None] | None = None,
         enable_devtools: bool = False,
         use_system_proxy: bool = False,
+        allow_context_menu: bool | None = None,
     ):
         super().__init__(master, bg=bg, highlightthickness=0, bd=0)
         self._use_system_proxy = bool(use_system_proxy)
+        self._allow_context_menu = bool(use_system_proxy) if allow_context_menu is None else bool(allow_context_menu)
+        self._bg_color = bg
         if user_data_dir:
             self._user_data_dir = user_data_dir
         elif self._use_system_proxy:
@@ -240,20 +318,6 @@ class WebView2Host(tk.Frame):
         try:
             self._host_hwnd = self.winfo_id()
             os.makedirs(self._user_data_dir, exist_ok=True)
-            # 绕过系统/断网代理访问 127.0.0.1（外网悬浮窗使用系统代理），并避免管理员提权进程下 GPU 合成黑屏
-            prev_extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
-            if self._use_system_proxy:
-                tokens = [t for t in (prev_extra or "").split() if t != "--no-proxy-server"]
-                if "--disable-gpu-compositing" not in tokens:
-                    tokens.append("--disable-gpu-compositing")
-                os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(tokens)
-            else:
-                extra = prev_extra or ""
-                for flag in ("--no-proxy-server", "--disable-gpu-compositing"):
-                    if flag not in extra:
-                        extra = (extra + " " + flag).strip()
-                os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = extra
-
             ctypes.windll.ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
             self._bind_toplevel_move()
             self._schedule_event_poll()
@@ -261,55 +325,126 @@ class WebView2Host(tk.Frame):
             norm_dir = os.path.normcase(os.path.abspath(self._user_data_dir))
             entry = _SHARED_ENVS.get(norm_dir)
             if entry and entry.get("env"):
-                if self._use_system_proxy:
-                    if prev_extra is None:
-                        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
-                    else:
-                        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra
                 self._attach_to_env(entry["env"])
                 return True
             if entry and entry.get("creating"):
-                if self._use_system_proxy:
-                    if prev_extra is None:
-                        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
-                    else:
-                        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra
                 entry["waiters"].append(self)
                 return True
 
             entry = {"env": 0, "creating": True, "waiters": [self]}
             _SHARED_ENVS[norm_dir] = entry
 
-            try:
-                self._dll = ctypes.WinDLL(dll_path)
-                create_env = self._dll.CreateWebViewEnvironmentWithOptionsInternal
-                create_env.argtypes = [
-                    wintypes.BOOL,
-                    ctypes.c_int,
-                    wintypes.LPCWSTR,
-                    ctypes.c_void_p,
-                    ctypes.c_void_p,
-                ]
-                create_env.restype = ctypes.c_long
-
-                handler = self._make_com_handler(lambda hr, ptr, k=norm_dir: self._on_shared_env_created(k, hr, ptr))
-                hr = create_env(True, 0, self._user_data_dir, None, handler)
-            finally:
-                if self._use_system_proxy:
-                    if prev_extra is None:
-                        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
-                    else:
-                        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = prev_extra
-            if hr != 0:
-                _SHARED_ENVS.pop(norm_dir, None)
-                self._started = False
-                self._notify_error(f"WebView2 环境创建失败 (0x{hr & 0xFFFFFFFF:08X})")
-                return False
-            return True
+            if _ENV_CREATE_INFLIGHT is not None:
+                _ENV_CREATE_QUEUE.append((self, norm_dir, dll_path))
+                return True
+            return self._begin_env_create(norm_dir, dll_path)
         except Exception as exc:
             self._started = False
             self._notify_error(f"WebView2 初始化异常: {exc}")
             return False
+
+    def _begin_env_create(self, norm_dir: str, dll_path: str) -> bool:
+        """在串行槽位内配置浏览器启动参数并异步创建共享 WebView2 Environment。"""
+        global _ENV_CREATE_INFLIGHT
+        has_prev = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in os.environ
+        prev_extra = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        _ENV_CREATE_INFLIGHT = {
+            "norm_dir": norm_dir,
+            "has_prev": has_prev,
+            "prev_extra": prev_extra,
+        }
+        try:
+            # 绕过系统/断网代理访问 127.0.0.1（外网悬浮窗使用系统代理），并避免管理员提权进程下 GPU 合成黑屏
+            tokens = [t for t in (prev_extra or "").split() if t != "--no-proxy-server"]
+            if not self._use_system_proxy:
+                tokens.append("--no-proxy-server")
+            if "--disable-gpu-compositing" not in tokens:
+                tokens.append("--disable-gpu-compositing")
+            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(tokens)
+
+            self._dll = ctypes.WinDLL(dll_path)
+            create_env = self._dll.CreateWebViewEnvironmentWithOptionsInternal
+            create_env.argtypes = [
+                wintypes.BOOL,
+                ctypes.c_int,
+                wintypes.LPCWSTR,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            ]
+            create_env.restype = ctypes.c_long
+
+            handler = self._make_com_handler(lambda hr, ptr, k=norm_dir: self._on_shared_env_created(k, hr, ptr))
+            hr = create_env(True, 0, self._user_data_dir, None, handler)
+        except Exception as exc:
+            entry = _SHARED_ENVS.pop(norm_dir, None)
+            _finish_env_create(norm_dir)
+            msg = f"WebView2 环境创建异常: {exc}"
+            waiters = list(entry["waiters"]) if entry else [self]
+            for w in waiters:
+                w._started = False
+                if not w._closed:
+                    w._event_q.put(("error", msg))
+            return False
+
+        if hr != 0:
+            entry = _SHARED_ENVS.pop(norm_dir, None)
+            _finish_env_create(norm_dir)
+            msg = f"WebView2 环境创建失败 (0x{hr & 0xFFFFFFFF:08X})"
+            waiters = list(entry["waiters"]) if entry else [self]
+            for w in waiters:
+                w._started = False
+                if not w._closed:
+                    w._event_q.put(("error", msg))
+            return False
+        return True
+
+    def _apply_controller_background(self):
+        """通过 ICoreWebView2Controller2 同步默认背景色，消除深色主题首帧白屏闪。"""
+        if not IS_WINDOWS or not self._ctrl_ptr or self._closed:
+            return
+        hex_color = self._bg_color
+        if not _parse_hex_color(hex_color):
+            try:
+                import config
+                hex_color = config.COLORS.get("bg", "#12161f")
+            except Exception:
+                hex_color = "#12161f"
+        rgb = _parse_hex_color(hex_color)
+        if rgb is None:
+            return
+        ctrl2_ptr = ctypes.c_void_p()
+        try:
+            hr = _vcall(
+                self._ctrl_ptr, 0, ctypes.c_long,
+                ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
+            )(self._ctrl_ptr, ctypes.byref(_IID_CONTROLLER2), ctypes.byref(ctrl2_ptr))
+            if hr == 0 and ctrl2_ptr.value:
+                c2 = int(ctrl2_ptr.value)
+                try:
+                    color = _COREWEBVIEW2_COLOR(255, rgb[0], rgb[1], rgb[2])
+                    _vcall(c2, 27, ctypes.c_long, _COREWEBVIEW2_COLOR)(c2, color)
+                finally:
+                    _com_release(c2)
+        except Exception:
+            pass
+
+    def set_background_color(self, hex_color: str | None = None):
+        """更新宿主 Frame 与 WebView2 控制器的默认背景色。"""
+        if not hex_color:
+            try:
+                import config
+                hex_color = config.COLORS.get("bg", self._bg_color)
+            except Exception:
+                hex_color = self._bg_color
+        if not hex_color:
+            return
+        self._bg_color = hex_color
+        try:
+            if not self._closed and self.winfo_exists():
+                self.configure(bg=hex_color)
+        except Exception:
+            pass
+        self._apply_controller_background()
 
     def navigate(self, url: str):
         self._pending_url = url
@@ -474,6 +609,7 @@ class WebView2Host(tk.Frame):
         return ctypes.byref(co)
 
     def _on_shared_env_created(self, norm_dir: str, hr: int, env_ptr: int):
+        _finish_env_create(norm_dir)
         entry = _SHARED_ENVS.get(norm_dir)
         waiters = list(entry["waiters"]) if entry else [self]
         if entry:
@@ -522,6 +658,7 @@ class WebView2Host(tk.Frame):
 
         _vcall(ctrl_ptr, 1, ctypes.c_ulong)(ctrl_ptr)  # AddRef
         self._ctrl_ptr = ctrl_ptr
+        self._apply_controller_background()
 
         wv_ptr = ctypes.c_void_p()
         hr2 = _vcall(ctrl_ptr, 25, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(ctrl_ptr, ctypes.byref(wv_ptr))
@@ -530,7 +667,7 @@ class WebView2Host(tk.Frame):
             return
         self._wv_ptr = int(wv_ptr.value)
 
-        # 配置 WebView2 Settings：禁用多余右键菜单与状态栏，保持原生应用观感
+        # 配置 WebView2 Settings：按需开关默认右键菜单，隐藏状态栏保持原生应用观感
         settings_ptr = ctypes.c_void_p()
         try:
             if _vcall(self._wv_ptr, 3, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
@@ -542,7 +679,7 @@ class WebView2Host(tk.Frame):
                 _vcall(sp, 8, ctypes.c_long, wintypes.BOOL)(sp, 1)   # AreDefaultScriptDialogsEnabled
                 _vcall(sp, 10, ctypes.c_long, wintypes.BOOL)(sp, 0)  # IsStatusBarEnabled
                 _vcall(sp, 12, ctypes.c_long, wintypes.BOOL)(sp, 1 if self._enable_devtools else 0)
-                _vcall(sp, 14, ctypes.c_long, wintypes.BOOL)(sp, 0)  # AreDefaultContextMenusEnabled
+                _vcall(sp, 14, ctypes.c_long, wintypes.BOOL)(sp, 1 if self._allow_context_menu else 0)  # AreDefaultContextMenusEnabled
                 _com_release(sp)
         except Exception:
             pass

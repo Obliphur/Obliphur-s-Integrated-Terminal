@@ -55,9 +55,9 @@ class OutingDialog(tk.Toplevel):
         self.lbl_err.pack(fill="x")
         btns = tk.Frame(body, bg=bg)
         btns.pack(fill="x", pady=(12, 0))
-        ttk.Button(btns, text=tr("取消"), command=self.close).pack(side="right")
         ttk.Button(btns, text=tr(f"开始{self.name}"), style="Accent.TButton",
-                   command=self._ok).pack(side="right", padx=(0, 8))
+                   command=self._ok).pack(side="right")
+        ttk.Button(btns, text=tr("取消"), command=self.close).pack(side="right", padx=(0, 8))
 
     def _ok(self):
         text = self.var.get().strip()

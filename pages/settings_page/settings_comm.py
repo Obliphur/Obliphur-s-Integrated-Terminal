@@ -453,22 +453,34 @@ class CommSettingsMixin:
             self._comm_avatar_visible()
 
     def _comm_room_npc_save(self):
-        try:
-            interval = max(10, min(300, int(self.var_room_interval.get())))
-        except (ValueError, TypeError):
-            interval = 30
-        try:
-            prob = max(5, min(100, int(self.var_room_prob.get())))
-        except (ValueError, TypeError):
-            prob = 30
-        try:
-            idle_min = max(1, min(120, int(self.var_room_idle.get())))
-        except (ValueError, TypeError):
-            idle_min = 15
-        self.var_room_interval.set(str(interval))
-        self.var_room_prob.set(str(prob))
-        self.var_room_idle.set(str(idle_min))
-        self.comm.set_cfg(room_npc_interval=interval, room_npc_prob=prob, room_npc_idle_min=idle_min)
+        errors = []
+        parsed = {}
+        checks = (
+            ("room_npc_interval", self.var_room_interval, "触发间隔", 10, 300, "秒"),
+            ("room_npc_prob", self.var_room_prob, "每次触发概率", 5, 100, "%"),
+            ("room_npc_idle_min", self.var_room_idle, "注意力半衰期", 1, 120, "分钟"),
+        )
+        for key, var, name, lo, hi, unit in checks:
+            raw = str(var.get() or "").strip()
+            try:
+                val = int(raw)
+            except (ValueError, TypeError):
+                errors.append(tr("{name}需为 {lo}~{hi} {unit}的整数").format(
+                    name=name, lo=lo, hi=hi, unit=unit))
+                continue
+            if val < lo or val > hi:
+                errors.append(tr("{name}需在 {lo}~{hi} {unit}之间").format(
+                    name=name, lo=lo, hi=hi, unit=unit))
+                continue
+            parsed[key] = val
+        if errors:
+            toast.warn("\n".join(errors))
+            return
+        self.var_room_interval.set(str(parsed["room_npc_interval"]))
+        self.var_room_prob.set(str(parsed["room_npc_prob"]))
+        self.var_room_idle.set(str(parsed["room_npc_idle_min"]))
+        self.comm.set_cfg(**parsed)
+        toast.info(tr("已保存角色对话设置"))
 
     def _comm_add_snapshot_ref(self):
         if self.comm is None or not hasattr(self.comm, "snapshot_refs"):

@@ -35,6 +35,10 @@ class DailyMixin:
         if self.state != IDLE:
             toast.warn(tr("请先结束专注 / 休息再睡眠."))
             return
+        if not toast.ask(tr("确定进入睡眠状态吗？"), title=tr("😴  睡眠"), ok_text=tr("开始睡眠")):
+            return
+        if self.sleep_since is not None or self.contract.active or self.behavior.active() is not None or self.state != IDLE:
+            return
         self.start_sleep()
 
     def start_sleep(self):
@@ -120,27 +124,51 @@ class DailyMixin:
                 except Exception:
                     pass
         bg = COLORS["bg"]
-        cover = tk.Frame(self.root, bg=bg)
+        cover = tk.Frame(self.root, bg=bg, takefocus=1)
         cover.place(x=0, y=0, relwidth=1, relheight=1)
+        lbl_info = tk.Label(cover, text="", bg=bg, fg=COLORS["text_dim"], font=config.font("body"))
         icon = self._sleep_icon() if getattr(config, "THEME", "") == "urban_will" else None
         if icon is not None:
             # 都市之意: 正中是指令页的那个图标, "醒来" 在它下面一点
             self._sleep_img = icon
+            lbl_info.place(relx=0.5, rely=0.5, y=-(icon.height() // 2 + config.scaled(24)), anchor="s")
             tk.Label(cover, image=icon, bg=bg, bd=0).place(relx=0.5, rely=0.5, anchor="center")
             btn = ttk.Button(cover, text=tr("醒来"), style="Accent.TButton", command=self.wake)
             btn.place(relx=0.5, rely=0.5, y=icon.height() // 2 + config.scaled(36), anchor="n")
         else:
+            lbl_info.place(relx=0.5, rely=0.5, y=-config.scaled(42), anchor="s")
             btn = ttk.Button(cover, text=tr("☀  起床"), style="Accent.TButton", command=self.wake)
             btn.place(relx=0.5, rely=0.5, anchor="center")
         cover.lift()
-        self._sleep_cover, self._sleep_btn = cover, btn
+        self._sleep_cover, self._sleep_btn, self._sleep_lbl = cover, btn, lbl_info
+        self._update_sleep_cover()
         try:
-            btn.focus_set()
+            cover.focus_set()
         except tk.TclError:
             pass
         if not getattr(self, "_sleep_focus_bound", False):
             self._sleep_focus_bound = True
             self.root.bind_all("<FocusIn>", self._sleep_focus_guard, add="+")
+
+    def _update_sleep_cover(self):
+        """每秒刷新睡眠遮罩上的入睡时刻与已睡时长。"""
+        self._sleep_clock_job = None
+        cover = getattr(self, "_sleep_cover", None)
+        lbl = getattr(self, "_sleep_lbl", None)
+        since = self.sleep_since
+        if cover is None or lbl is None or since is None:
+            return
+        try:
+            if not cover.winfo_exists() or not lbl.winfo_exists():
+                return
+            secs = max(0, int((datetime.now() - since).total_seconds()))
+            h, rem = divmod(secs, 3600)
+            m, s = divmod(rem, 60)
+            dur = f"{h:02d}:{m:02d}:{s:02d}"
+            lbl.config(text=tr("入睡时刻 {at}  ·  已睡 {dur}", at=f"{since:%H:%M}", dur=dur))
+            self._sleep_clock_job = self.root.after(1000, self._update_sleep_cover)
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _sleep_icon():
@@ -160,6 +188,14 @@ class DailyMixin:
             return None
 
     def _hide_sleep_cover(self):
+        job = getattr(self, "_sleep_clock_job", None)
+        self._sleep_clock_job = None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._sleep_lbl = None
         cover = self._sleep_cover
         self._sleep_cover = None
         if cover is not None:
@@ -176,7 +212,7 @@ class DailyMixin:
                     pass
 
     def _sleep_focus_guard(self, event):
-        """睡眠中: 键盘焦点跑到被盖住的控件上 (Tab) 就拉回"起床"按钮, 免得用空格 / 回车按到下面的按钮."""
+        """睡眠中: 键盘焦点跑到被盖住的控件上时拉回遮罩本身，不锁定到起床按钮以防误触空格或回车。"""
         cover = self._sleep_cover
         if cover is None:
             return
@@ -185,7 +221,7 @@ class DailyMixin:
             if isinstance(w, str) or str(w.winfo_toplevel()) != str(self.root):
                 return
             if not str(w).startswith(str(cover)):
-                self._sleep_btn.focus_set()
+                cover.focus_set()
         except Exception:
             pass
 
@@ -336,11 +372,18 @@ class DailyMixin:
         if btn is None:
             return
         try:
+            scanning = bool(getattr(self, "_prestart_scanning", False))
             show = (self.state == RUNNING and not self.behavior.active()
                     and (not self.prestart.chosen or self.prestart.in_grace))
-            text = tr("⏹  提前终止") if self.prestart.in_grace else tr("⏩  提前启动")
+            if scanning:
+                text = tr("⏳  扫描中…")
+                state = "disabled"
+            else:
+                text = tr("⏹  提前终止") if self.prestart.in_grace else tr("⏩  提前启动")
+                state = "!disabled"
             if btn.cget("text") != text:
                 btn.config(text=text)
+            btn.config(state=state)
             if show and not btn.winfo_ismapped():
                 try:
                     btn.pack(side="left", ipadx=6, padx=(10, 0), before=self.btn_outing)
@@ -358,6 +401,11 @@ class DailyMixin:
         if self.state != RUNNING:
             return
         if self.prestart.in_grace:                   # 操作空窗期: 提前终止, 马上藏 + 静音
+            if not toast.ask(tr("确定提前终止操作空窗期并立即隐藏静音吗？"),
+                             title=tr("提前终止"), ok_text=tr("提前终止"), danger=True):
+                return
+            if self.state != RUNNING or not self.prestart.in_grace:
+                return
             self.prestart.terminate()
             toast.info(tr("提前终止: 现在就藏起来并静音."))
             self._sync_prestart_button()
@@ -375,6 +423,7 @@ class DailyMixin:
         if getattr(self, "_prestart_scanning", False):
             return
         self._prestart_scanning = True
+        self._sync_prestart_button()
 
         def scan():
             apps = []
@@ -392,6 +441,7 @@ class DailyMixin:
 
     def _prestart_scanned(self, apps, err):
         self._prestart_scanning = False
+        self._sync_prestart_button()
         if getattr(self, "shutting_down", False) or self.state != RUNNING or self.prestart.chosen:
             return
         if err is not None:

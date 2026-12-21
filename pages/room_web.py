@@ -1028,10 +1028,12 @@ function renderLogs(roomId, entries) {
   const box = document.getElementById("logBox");
   const list = entries || [];
   const tail = list.length ? JSON.stringify(list[list.length - 1]) : "";
-  const atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+  const atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 60;
+  const prevScrollTop = box.scrollTop;
+  const sameRoom = (roomId === lastLogRoom && lastLogCount > 0);
 
   // 同一房间且仅追加了新日志：增量 appendChild，零闪烁
-  if (roomId === lastLogRoom && lastLogCount > 0 && list.length > lastLogCount &&
+  if (sameRoom && list.length > lastLogCount &&
       JSON.stringify(list[lastLogCount - 1]) === lastLogTail) {
     const frag = document.createDocumentFragment();
     for (let i = lastLogCount; i < list.length; i++) {
@@ -1060,7 +1062,11 @@ function renderLogs(roomId, entries) {
     for (const e of list) frag.appendChild(buildLogNode(e));
     box.appendChild(frag);
   }
-  box.scrollTop = box.scrollHeight;
+  if (!sameRoom || atBottom) {
+    box.scrollTop = box.scrollHeight;
+  } else {
+    box.scrollTop = Math.min(prevScrollTop, Math.max(0, box.scrollHeight - box.clientHeight));
+  }
 }
 
 /* 悬浮菜单与通用子菜单机制 */
@@ -2754,16 +2760,29 @@ document.querySelectorAll('input[name="vol"]').forEach(rad => {
 });
 
 document.getElementById("entry").addEventListener("input", updateVolumeAvailability);
+let sending = false;
 async function sendNow() {
+  if (sending) return;
   const el = document.getElementById("entry");
-  const text = el.value.trim();
+  const raw = el.value;
+  const text = raw.trim();
   if (!text && (!STATE || !STATE.pending_actions.length)) return;
-  el.value = "";
-  updateVolumeAvailability();
-  await doAction({ type: "send", text });
+  sending = true;
+  try {
+    const r = await doAction({ type: "send", text });
+    if (r && r.ok) {
+      if (el.value === raw) el.value = "";
+      updateVolumeAvailability();
+    } else if (r && !r.toast && !r.error) {
+      showToast("发送失败，请重试", true);
+    }
+  } finally {
+    sending = false;
+  }
 }
 document.getElementById("btnSend").addEventListener("click", sendNow);
 document.getElementById("entry").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendNow();

@@ -488,6 +488,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         has_more = len(all_msgs) > limit
         sliced = all_msgs[-limit:] if limit > 0 else all_msgs
         voice_enabled = bool(c.voice.data.get("enabled"))
+        v_state, v_mid = self._voice_ui_state()
 
         msgs_out = []
         for m in sliced:
@@ -555,6 +556,8 @@ class CommPage(CommVoiceMixin, tk.Frame):
             "me_char": (self.username() or "我")[:1],
             "ai_char": (comm_mod.persona_title(c.persona_name())[:1] or "?"),
             "voice_enabled": voice_enabled,
+            "voice_state": v_state,
+            "voice_msg_id": v_mid,
             "reading_mode": bool(self._reading_mode_flag or getattr(c, "reading_mode", False)),
             "has_more": has_more,
             "messages": msgs_out,
@@ -632,7 +635,8 @@ class CommPage(CommVoiceMixin, tk.Frame):
             m = next((x for x in self.comm.visible() if x.get("id") == mid), None)
             if m is not None:
                 self._voice_manual(m)
-            return {"ok": True}
+            v_state, v_mid = self._voice_ui_state()
+            return {"ok": True, "voice_state": v_state, "voice_msg_id": v_mid}
         # 弹窗 / 切页类动作异步交给 Tk 主线程，不阻塞 WebView2
         if atype == "open_room":
             if callable(self.on_room):
@@ -1258,9 +1262,14 @@ class CommPage(CommVoiceMixin, tk.Frame):
                 text_label.config(cursor="hand2")
                 text_label.bind("<Button-1>", lambda _e, p=img_path: self._show_image(p))
         if not mine and c.voice.data["enabled"]:
-            tk.Button(bubble, text="▶", command=lambda: self._voice_manual(m), bg=fill, fg=COLORS["text_dim"],
-                      activebackground=fill, activeforeground=COLORS["accent"], relief="flat", bd=0,
-                      padx=3, pady=0, cursor="hand2", font=config.font("small"), takefocus=True).pack(anchor="sw", padx=1, pady=1)
+            v_state, v_mid = self._voice_ui_state()
+            v_txt = "…" if (v_mid == m["id"] and v_state == "loading") else ("■" if (v_mid == m["id"] and v_state == "playing") else "▶")
+            v_btn = tk.Button(bubble, text=v_txt, command=lambda: self._voice_manual(m), bg=fill, fg=COLORS["text_dim"],
+                              activebackground=fill, activeforeground=COLORS["accent"], relief="flat", bd=0,
+                              padx=3, pady=0, cursor="hand2", font=config.font("small"), takefocus=True)
+            v_btn.pack(anchor="sw", padx=1, pady=1)
+            row._oit_voice_btn = v_btn
+            row._oit_msg_id = m["id"]
         when = _message_time(m)
         tk.Label(box, text=when, bg=bg, fg=COLORS["text_dim"], font=config.font("small")).pack(
             anchor="e" if mine else "w")
@@ -1312,10 +1321,9 @@ class CommPage(CommVoiceMixin, tk.Frame):
         return "break"
 
     def _report(self, why: str):
-        """不能发的原因: 提示; 是没配置好的(没填 API / 没选人设), 直接带去 设置 → 沟通."""
+        """不能发的原因: 提示错误；仅未选人设时带去设置页，API/模型报错不强行切页打断上下文."""
         toast.warn(tr(why))
-        fixable = why in NEEDS_SETUP or (not self.comm.blocked() and any(k in why for k in ("API", "Base URL", "模型")))
-        if fixable and self.on_open_settings:
+        if why in NEEDS_SETUP and self.on_open_settings:
             self.on_open_settings()
 
     def _send(self):

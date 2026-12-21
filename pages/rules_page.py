@@ -230,6 +230,16 @@ class RulesPage(tk.Frame):
         if not picks:
             toast.info(tr("先在列表里选中要删除的项."))
             return
+        preview = "\n".join(picks[:5]) + (f"\n…（共 {len(picks)} 项）" if len(picks) > 5 else "")
+        is_white = key in (WHITE_DOMAINS, WHITE_APPS)
+        if is_white:
+            msg = tr("确定删除选中的白名单规则吗？\n删除后重新添加可能需要等待冷静期。\n\n{items}", items=preview)
+            ok = toast.ask(msg, title=tr("删除白名单规则"), ok_text=tr("确认删除"), danger=True)
+        else:
+            msg = tr("确定删除选中的 {n} 条规则吗？\n\n{items}", n=len(picks), items=preview)
+            ok = toast.ask(msg, title=tr("删除规则"), ok_text=tr("确认删除"))
+        if not ok:
+            return
         statuses = [self.rules.remove(key, item)[0] for item in picks]
         for st in ("staged", "applied", "cancelled"):
             if st in statuses:
@@ -369,6 +379,13 @@ class RulesPage(tk.Frame):
     def _cancel_pending(self):
         sel = self.lb_pending.curselection()
         if not sel or sel[0] >= len(self._pending_idx):
+            return
+        item_text = self.lb_pending.get(sel[0])
+        if not toast.ask(
+            tr("确定取消这条待生效的改动吗？\n\n{item}", item=item_text),
+            title=tr("取消待生效改动"),
+            ok_text=tr("确认取消"),
+        ):
             return
         if self.rules.cancel_pending(self._pending_idx[sel[0]]):
             self.refresh(force=True)

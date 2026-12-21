@@ -79,10 +79,13 @@ class ScrollArea(tk.Frame):
         """兼容旧调用方与检查脚本; 每个新控件只绑定一次，实际路由仍可由顶层分发器完成。"""
         self._install_wheel_dispatcher()
         def walk(widget):
-            if (not isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox))
+            if (not isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview))
                     and not getattr(widget, "_oit_wheel", False)):
                 try:
-                    widget.bind("<MouseWheel>", self._wheel, add="+")
+                    if isinstance(widget, (ttk.Combobox, ttk.Spinbox, tk.Spinbox)):
+                        widget.bind("<MouseWheel>", self._wheel)
+                    else:
+                        widget.bind("<MouseWheel>", self._wheel, add="+")
                     widget._oit_wheel = True
                 except Exception:
                     return
@@ -96,6 +99,12 @@ class ScrollArea(tk.Frame):
             if getattr(root, "_oit_wheel_dispatch_bound", False):
                 return
             root.bind_all("<MouseWheel>", self._dispatch_wheel, add="+")
+            # 阻止下拉框与微调框的原生类级滚轮改值，统一转发给外层 ScrollArea
+            for cls_name in ("TCombobox", "TSpinbox", "Spinbox"):
+                try:
+                    root.bind_class(cls_name, "<MouseWheel>", self._dispatch_wheel)
+                except Exception:
+                    pass
             root._oit_wheel_dispatch_bound = True
         except Exception:
             pass
@@ -109,17 +118,21 @@ class ScrollArea(tk.Frame):
                 widget = root.winfo_containing(event.x_root, event.y_root) if root is not None else None
             except Exception:
                 widget = None
-        if widget is None or isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox)):
+        if widget is None or isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview)):
             return None
+        is_value_picker = isinstance(widget, (ttk.Combobox, ttk.Spinbox, tk.Spinbox))
         cur = widget
         while cur is not None:
             scroller = getattr(cur, "_oit_scroller", None)
             if scroller is not None:
-                return scroller.on_wheel(event)
+                scroller.on_wheel(event)
+                return "break"
             try:
                 cur = cur.master
             except Exception:
                 break
+        if is_value_picker:
+            return "break"
         return None
 
     def _bind_children_legacy(self):
@@ -154,6 +167,60 @@ class ScrollArea(tk.Frame):
             pass
 
 
+_ACTIVE_MODALS: list = []
+
+
+def _modal_work_area(ref_widget) -> tuple[int, int, int, int]:
+    """获取参考窗口所在显示器的工作区 (left, top, right, bottom)，扣除任务栏。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            u32 = ctypes.windll.user32
+            hmon = None
+            if ref_widget is not None:
+                try:
+                    if ref_widget.winfo_exists():
+                        hwnd = int(ref_widget.winfo_id())
+                        if hwnd:
+                            u32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+                            u32.GetAncestor.restype = wintypes.HWND
+                            root_hwnd = u32.GetAncestor(hwnd, 2) or hwnd
+                            u32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+                            u32.MonitorFromWindow.restype = wintypes.HMONITOR
+                            hmon = u32.MonitorFromWindow(root_hwnd, 2)
+                except Exception:
+                    hmon = None
+            if hmon:
+                info = _MONITORINFO()
+                info.cbSize = ctypes.sizeof(_MONITORINFO)
+                u32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO))
+                u32.GetMonitorInfoW.restype = wintypes.BOOL
+                if u32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                    rc = info.rcWork
+                    if rc.right > rc.left and rc.bottom > rc.top:
+                        return int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
+            rect = wintypes.RECT()
+            if u32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):
+                if rect.right > rect.left and rect.bottom > rect.top:
+                    return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        except Exception:
+            pass
+    try:
+        return 0, 0, int(ref_widget.winfo_screenwidth()), int(ref_widget.winfo_screenheight())
+    except Exception:
+        return 0, 0, 1920, 1080
+
+
 class Modal(tk.Toplevel):
 
     def __init__(self, parent, title: str, width: int = 460, height: int = 260, minimizable: bool = True):
@@ -161,6 +228,9 @@ class Modal(tk.Toplevel):
         self.title(title)
         self._modal_title = str(title or "")
         self._minimized = False
+        self._done = False
+        self._var_owner = self._resolve_var_owner(parent)
+        self._done_var = tk.BooleanVar(master=self._var_owner, value=False)
         self.resizable(False, False)
         self.transient(parent)
         self.result = None
@@ -191,7 +261,34 @@ class Modal(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         ui_motion.fade_in(self)
         self._center(parent, width, height)
-        self.grab_set()
+        if self not in _ACTIVE_MODALS:
+            _ACTIVE_MODALS.append(self)
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _resolve_var_owner(parent):
+        try:
+            return parent.nametowidget(".") if parent is not None else None
+        except Exception:
+            return parent
+
+    @staticmethod
+    def _restore_top_grab(exclude=None):
+        """将模态锁归还给栈顶仍在显示的模态窗，避免关闭或收起后输入锁残留或丢失。"""
+        for m in reversed(list(_ACTIVE_MODALS)):
+            if m is exclude or getattr(m, "_done", False) or getattr(m, "_minimized", False):
+                continue
+            try:
+                if m.winfo_exists():
+                    m.lift()
+                    m.focus_force()
+                    m.grab_set()
+                    return
+            except tk.TclError:
+                continue
 
     def _dock_host(self):
         try:
@@ -202,7 +299,7 @@ class Modal(tk.Toplevel):
 
     def minimize(self):
         """将悬浮窗口最小化到主窗口左侧边栏（释放模态锁，允许同时最小化多个窗口）。"""
-        if self._minimized:
+        if self._minimized or self._done:
             return
         self._minimized = True
         try:
@@ -218,21 +315,46 @@ class Modal(tk.Toplevel):
                 self.iconify()
             except tk.TclError:
                 self.withdraw()
+        self._restore_top_grab(exclude=self)
 
     def restore(self):
         """从侧边栏恢复悬浮窗口。"""
-        if not self.winfo_exists():
+        if self._done or not self.winfo_exists():
             return
         self._minimized = False
         dock = self._dock_host()
         if dock is not None and hasattr(dock, "undock_minimized_window"):
             dock.undock_minimized_window(self)
+        # 移到活动栈顶并先释放其他弹窗的 grab，避免争抢焦点
+        if self in _ACTIVE_MODALS:
+            _ACTIVE_MODALS.remove(self)
+        _ACTIVE_MODALS.append(self)
+        for other in list(_ACTIVE_MODALS):
+            if other is not self and not getattr(other, "_done", False):
+                try:
+                    other.grab_release()
+                except tk.TclError:
+                    pass
         try:
             self.deiconify()
             self.lift()
             self.focus_force()
             self.grab_set()
         except tk.TclError:
+            pass
+
+    def _mark_done(self):
+        if self._done:
+            return
+        self._done = True
+        if self in _ACTIVE_MODALS:
+            try:
+                _ACTIVE_MODALS.remove(self)
+            except ValueError:
+                pass
+        try:
+            self._done_var.set(True)
+        except Exception:
             pass
 
     def destroy(self):
@@ -242,17 +364,29 @@ class Modal(tk.Toplevel):
                 dock.undock_minimized_window(self)
             except Exception:
                 pass
-        super().destroy()
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        try:
+            super().destroy()
+        finally:
+            self._mark_done()
+            self._restore_top_grab(exclude=self)
 
     def _center(self, parent, width, height):
         self.update_idletasks()
+        left, top, right, bottom = _modal_work_area(parent or self)
         try:
             px, py = parent.winfo_rootx(), parent.winfo_rooty()
             pw, ph = parent.winfo_width(), parent.winfo_height()
             x = px + max(0, (pw - width) // 2)
             y = py + max(0, (ph - height) // 3)
         except Exception:
-            x = y = 200
+            x = left + max(0, (right - left - width) // 2)
+            y = top + max(0, (bottom - top - height) // 3)
+        x = max(left, min(int(x), max(left, right - int(width))))
+        y = max(top, min(int(y), max(top, bottom - int(height))))
         self.geometry(f"{width}x{height}{x:+d}{y:+d}")
 
     def cancel(self):
@@ -264,7 +398,17 @@ class Modal(tk.Toplevel):
         self.destroy()
 
     def wait(self):
-        self.wait_window(self)
+        if self._done:
+            return self.result
+        owner = self._var_owner or self.master
+        try:
+            if owner is not None and owner.winfo_exists():
+                while not self._done:
+                    owner.wait_variable(self._done_var)
+            elif self.winfo_exists():
+                self.wait_window(self)
+        except tk.TclError:
+            pass
         return self.result
 
 
@@ -1136,21 +1280,59 @@ class FocusGlow:
         self._place()
         self._job = self.root.after(90, self._tick)
 
-    def _paint(self, w, h, pad, colors):
-        for name, c in zip(("top", "bottom", "left", "right"), self.strips):
-            c.delete("all")
-            if name in ("top", "bottom"):
-                width, height = w + pad * 2, pad
-                c.configure(width=width, height=height)
-                for i, color in enumerate(colors):
-                    y = i if name == "top" else (pad - 1 - i)
-                    c.create_line(0, y + 0.5, width, y + 0.5, fill=color)
-            else:
-                width, height = pad, h
-                c.configure(width=width, height=height)
-                for i, color in enumerate(colors):
-                    x = i if name == "left" else (pad - 1 - i)
-                    c.create_line(x + 0.5, 0, x + 0.5, height, fill=color)
+    def _viewport_clip(self, widget):
+        """计算目标控件所在祖先滚动容器（Canvas / ScrollArea）在 parent 坐标系下的可视交集。"""
+        prx = self.parent.winfo_rootx()
+        pry = self.parent.winfo_rooty()
+        pw = self.parent.winfo_width()
+        ph = self.parent.winfo_height()
+        vx1, vy1 = 0, 0
+        vx2 = pw if pw > 1 else 10**6
+        vy2 = ph if ph > 1 else 10**6
+        cur = getattr(widget, "master", None)
+        while cur is not None and cur is not self.parent:
+            clip_w = None
+            if isinstance(cur, ScrollArea):
+                clip_w = cur.canvas
+            elif isinstance(cur, tk.Canvas):
+                clip_w = cur
+            if clip_w is not None:
+                try:
+                    if clip_w.winfo_exists() and clip_w.winfo_ismapped():
+                        cw = clip_w.winfo_width()
+                        ch = clip_w.winfo_height()
+                        if cw > 1 and ch > 1:
+                            cx1 = clip_w.winfo_rootx() - prx
+                            cy1 = clip_w.winfo_rooty() - pry
+                            vx1 = max(vx1, cx1)
+                            vy1 = max(vy1, cy1)
+                            vx2 = min(vx2, cx1 + cw)
+                            vy2 = min(vy2, cy1 + ch)
+                except Exception:
+                    pass
+            cur = getattr(cur, "master", None)
+        return vx1, vy1, vx2, vy2
+
+    def _hide_strips(self):
+        for c in self.strips:
+            try:
+                c.place_forget()
+            except Exception:
+                pass
+
+    def _paint_strip(self, c, name, bw, bh, pad, colors):
+        c.delete("all")
+        c.configure(width=bw, height=bh)
+        if name in ("top", "bottom"):
+            for i, color in enumerate(colors):
+                y = i if name == "top" else (pad - 1 - i)
+                if 0 <= y < bh:
+                    c.create_line(0, y + 0.5, bw, y + 0.5, fill=color)
+        else:
+            for i, color in enumerate(colors):
+                x = i if name == "left" else (pad - 1 - i)
+                if 0 <= x < bw:
+                    c.create_line(x + 0.5, 0, x + 0.5, bh, fill=color)
 
     def _place(self):
         w = self.widget
@@ -1176,20 +1358,42 @@ class FocusGlow:
         ww, hh = w.winfo_width(), w.winfo_height()
         if ww <= 1 or hh <= 1:
             return
-        if self._geom != (x, y, ww, hh, pad, tuple(colors)):
-            self._paint(ww, hh, pad, colors)
-            self._geom = (x, y, ww, hh, pad, tuple(colors))
-        else:
+
+        vx1, vy1, vx2, vy2 = self._viewport_clip(w)
+        # 目标控件完全滚出可视视口时隐藏 4 条发光边框，避免滚动穿模
+        if min(x + ww, vx2) <= max(x, vx1) or min(y + hh, vy2) <= max(y, vy1):
+            self._hide_strips()
+            self._geom = None
             return
-        boxes = {
-            "top":    (x - pad, y - pad, ww + pad * 2, pad),
-            "bottom": (x - pad, y + hh, ww + pad * 2, pad),
-            "left":   (x - pad, y, pad, hh),
-            "right":  (x + ww, y, pad, hh),
+
+        geom_key = (x, y, ww, hh, vx1, vy1, vx2, vy2, pad, tuple(colors))
+        if self._geom == geom_key:
+            return
+        self._geom = geom_key
+
+        raw_boxes = {
+            "top":    (x - pad, y - pad, x + ww + pad, y),
+            "bottom": (x - pad, y + hh, x + ww + pad, y + hh + pad),
+            "left":   (x - pad, y, x, y + hh),
+            "right":  (x + ww, y, x + ww + pad, y + hh),
         }
         for c in self.strips:
-            bx, by, bw, bh = boxes[c._oit_glow]
-            c.place(x=bx, y=by, width=bw, height=bh)
+            name = c._oit_glow
+            bx1, by1, bx2, by2 = raw_boxes[name]
+            rx1 = max(bx1, vx1)
+            ry1 = max(by1, vy1)
+            rx2 = min(bx2, vx2)
+            ry2 = min(by2, vy2)
+            bw = rx2 - rx1
+            bh = ry2 - ry1
+            if bw <= 0 or bh <= 0:
+                try:
+                    c.place_forget()
+                except Exception:
+                    pass
+                continue
+            self._paint_strip(c, name, bw, bh, pad, colors)
+            c.place(x=rx1, y=ry1, width=bw, height=bh)
             try:
                 c.lift()
             except Exception:

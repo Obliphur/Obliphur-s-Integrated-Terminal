@@ -324,6 +324,7 @@ class ContractMixin:
             if local_ok:
                 self._pending_cam = self.sync.my_id
                 self._rec_pending = True
+                self._set_contract_cam_loading(True)
                 self._stop_recorder("camera")
                 r = self._start_recorder("camera")
                 toast.info(tr("正在打开摄像头…"))
@@ -367,13 +368,30 @@ class ContractMixin:
                 return s["id"]
         return ""
 
+    def _set_contract_cam_loading(self, loading: bool):
+        """同步合约页开始按钮的摄像头连接 Loading 态。"""
+        pages = getattr(self, "pages", None)
+        if not pages:
+            return
+        created = pages.created("contract") if hasattr(pages, "created") else "contract" in pages
+        if not created:
+            return
+        page = pages["contract"]
+        if hasattr(page, "set_camera_loading"):
+            try:
+                page.set_camera_loading(loading)
+            except Exception:
+                pass
+
     def _await_camera(self, terms, r, t0):
         if r.state == "running":
             self._rec_pending = False
+            self._set_contract_cam_loading(False)
             self._begin_contract(terms)
             return
         if r.state in ("failed", "lost", "stopped") or time.monotonic() - t0 > 15:
             self._rec_pending = False
+            self._set_contract_cam_loading(False)
             self._stop_recorder("camera")
             toast.warn(tr("摄像头打不开, 合约没有开始.") + (f"\n{r.error}" if r.error else ""))
             return

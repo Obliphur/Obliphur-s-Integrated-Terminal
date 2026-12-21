@@ -62,16 +62,17 @@ class BreakMixin:
                     self.root.after_cancel(self._bonus_job)
                 except Exception:
                     pass
-            self._bonus_job = self.root.after(int(window * 1000) + 50, self._bonus_reset)
+            self._bonus_job = self.root.after(int(window * 1000) + 50, lambda: self._bonus_reset(timed_out=True))
         self._bonus_clicks += 1
         need = int(config.BONUS_BREAK_CLICKS)
         if self._bonus_clicks < need:
-            self._bonus_show(tr("☕  我累了 ({i})").format(i=self._bonus_clicks))
+            self._bonus_show(tr("☕ 我累了 ({i}/{need})").format(i=self._bonus_clicks, need=need))
             return
         self._bonus_reset()
         self._grant_bonus_break()
 
-    def _bonus_reset(self):
+    def _bonus_reset(self, timed_out: bool = False):
+        had_clicks = self._bonus_clicks > 0
         self._bonus_clicks = 0
         if self._bonus_job:
             try:
@@ -80,6 +81,8 @@ class BreakMixin:
                 pass
         self._bonus_job = None
         self._bonus_show(self._bonus_idle_text())
+        if timed_out and had_clicks:
+            toast.info(tr("「我累了」连点已超时重置。"))
 
     def _bonus_idle_text(self) -> str:
         # 按钮上只写几个字, 不写具体规则 (规则见 MECHANICS.md 6.5)
@@ -227,7 +230,11 @@ class BreakMixin:
     def _show_on_break(self):
         self._sync_timer_buttons()
         self._status(tr("休息中 ☕"), COLORS["warn"])
-        self.lbl_sub.config(text=tr("休息吧,倒计时中…"))
+        sub = tr("休息吧,倒计时中…")
+        why = self._pause_block()
+        if why:
+            sub += "\n" + why
+        self.lbl_sub.config(text=sub)
         self._sync_break_lock()
 
     def _pause_block(self) -> str:

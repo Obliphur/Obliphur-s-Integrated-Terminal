@@ -1,5 +1,6 @@
 
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 
@@ -12,11 +13,13 @@ _RUNTIME = {
     "root": None,
     "toasts": [],
     "queue": [],
+    "notices": [],
     "recording": None,
     "fog": None,          # () -> bool: 黑雾中. 黑雾时普通提示 (info/success/warn) 一律显示为 [???] (违规记录用 error, 不遮)
 }
 
 FOG_TEXT = "[???]"
+MAX_QUEUE = 8
 
 
 def set_fog(fn):
@@ -55,6 +58,78 @@ def _root():
     return _RUNTIME["root"]
 
 
+def _work_area(ref_widget=None) -> tuple[int, int, int, int]:
+    """获取参考窗口（或光标）所在显示器的工作区 (left, top, right, bottom)，扣除任务栏。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            u32 = ctypes.windll.user32
+            hmon = None
+            if ref_widget is not None:
+                try:
+                    if ref_widget.winfo_exists():
+                        hwnd = int(ref_widget.winfo_id())
+                        if hwnd:
+                            u32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+                            u32.GetAncestor.restype = wintypes.HWND
+                            root_hwnd = u32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT = 2
+                            u32.IsIconic.argtypes = (wintypes.HWND,)
+                            u32.IsIconic.restype = wintypes.BOOL
+                            if not u32.IsIconic(root_hwnd):
+                                u32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+                                u32.MonitorFromWindow.restype = wintypes.HMONITOR
+                                hmon = u32.MonitorFromWindow(root_hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+                except Exception:
+                    hmon = None
+            if not hmon:
+                pt = wintypes.POINT()
+                u32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+                u32.GetCursorPos.restype = wintypes.BOOL
+                if u32.GetCursorPos(ctypes.byref(pt)):
+                    u32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+                    u32.MonitorFromPoint.restype = wintypes.HMONITOR
+                    hmon = u32.MonitorFromPoint(pt, 2)
+            if hmon:
+                info = _MONITORINFO()
+                info.cbSize = ctypes.sizeof(_MONITORINFO)
+                u32.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO))
+                u32.GetMonitorInfoW.restype = wintypes.BOOL
+                if u32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                    rc = info.rcWork
+                    if rc.right > rc.left and rc.bottom > rc.top:
+                        return int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
+            rect = wintypes.RECT()
+            if u32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0):  # SPI_GETWORKAREA
+                if rect.right > rect.left and rect.bottom > rect.top:
+                    return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        except Exception:
+            pass
+    w_ref = ref_widget or _root()
+    if w_ref is not None:
+        try:
+            return 0, 0, int(w_ref.winfo_screenwidth()), int(w_ref.winfo_screenheight())
+        except Exception:
+            pass
+    return 0, 0, 1920, 1080
+
+
+def _clamp_to_work_area(x: int, y: int, w: int, h: int, ref_widget=None) -> tuple[int, int]:
+    """将窗口坐标钳制在所在显示器的工作区内。"""
+    left, top, right, bottom = _work_area(ref_widget)
+    x = max(left, min(int(x), max(left, right - int(w))))
+    y = max(top, min(int(y), max(top, bottom - int(h))))
+    return x, y
+
 
 class Toast(tk.Toplevel):
     def __init__(self, master, text: str, kind: str = "info", timeout: int = None):
@@ -62,6 +137,8 @@ class Toast(tk.Toplevel):
         color_key, default_ms = KIND_STYLE.get(kind, KIND_STYLE["info"])
         accent = config.COLORS.get(color_key, config.COLORS["accent"])
         self._alive = True
+        self._text = text
+        self._kind = kind
         self._ms = timeout if timeout is not None else default_ms
 
         self.overrideredirect(True)
@@ -94,8 +171,8 @@ class Toast(tk.Toplevel):
             self.update_idletasks()
             w = max(config.scaled(TOAST_W), self.winfo_reqwidth())
             h = self.winfo_reqheight()
-            sw = self.winfo_screenwidth()
-            sh = self.winfo_screenheight()
+            left, top, right, bottom = _work_area(root)
+            pad = config.scaled(PAD)
             toasts = _RUNTIME["toasts"]
             index = toasts.index(self) if self in toasts else 0
             gap = config.scaled(GAP)
@@ -106,9 +183,10 @@ class Toast(tk.Toplevel):
                 except Exception:
                     oh = h
                 below += oh + gap
-            x = sw - w - config.scaled(PAD)
-            y = sh - config.scaled(PAD) - h - below
-            self.geometry(f"{w}x{h}{max(0, x):+d}{max(config.scaled(PAD), y):+d}")
+            x = max(left, right - w - pad)
+            y = max(top + pad, bottom - pad - h - below)
+            y = min(y, max(top, bottom - h - pad))
+            self.geometry(f"{w}x{h}{x:+d}{y:+d}")
         except Exception:
             pass
 
@@ -165,8 +243,17 @@ def toast(text, kind: str = "info", timeout=None, clear: bool = False):
     _record(text, kind)
     if kind != "error" and not clear and _fogged():      # 黑雾: 遮住除违规记录 (error) 和词条提示外的所有提示
         text = FOG_TEXT
+    # 对当前可见与排队消息按 (kind, text) 去重，避免短时间刷屏堆叠
+    if any(getattr(t, "_alive", False) and getattr(t, "_kind", None) == kind and getattr(t, "_text", None) == text
+           for t in _RUNTIME["toasts"]):
+        return None
+    if any(q_kind == kind and q_text == text for q_text, q_kind, _ in _RUNTIME["queue"]):
+        return None
     if len(_RUNTIME["toasts"]) >= MAX_VISIBLE:
-        _RUNTIME["queue"].append((text, kind, timeout))
+        q = _RUNTIME["queue"]
+        if len(q) >= MAX_QUEUE:
+            del q[:len(q) - MAX_QUEUE + 1]
+        q.append((text, kind, timeout))
         return None
     _show_now(text, kind, timeout)
     return None
@@ -199,7 +286,8 @@ class Confirm(tk.Toplevel):
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.bind("<Escape>", lambda e: self._cancel())
-        self.bind("<Return>", lambda e: self._ok())
+        if not danger:
+            self.bind("<Return>", lambda e: self._ok())
 
         body = tk.Frame(self, bg=config.COLORS["bg"])
         body.pack(fill="both", expand=True, padx=config.scaled(20), pady=config.scaled(16))
@@ -221,15 +309,19 @@ class Confirm(tk.Toplevel):
             btns, text=ok_text or tr("确定"),
             style="Danger.TButton" if danger else "Accent.TButton", command=self._ok
         ).pack(side="right")
-        ttk.Button(
+        cancel_btn = ttk.Button(
             btns, text=cancel_text or tr("取消"), command=self._cancel
-        ).pack(side="right", padx=(0, config.scaled(8)))
+        )
+        cancel_btn.pack(side="right", padx=(0, config.scaled(8)))
 
         ui_motion.fade_in(self)
         self._center(master)
         try:
             self.grab_set()
-            self.focus_force()
+            if danger:
+                cancel_btn.focus_set()
+            else:
+                self.focus_force()
         except Exception:
             pass
 
@@ -242,7 +334,10 @@ class Confirm(tk.Toplevel):
             x = px + max(0, (pw - w) // 2)
             y = py + max(0, (ph - h) // 3)
         except Exception:
-            x = y = 160
+            left, top, right, bottom = _work_area(self)
+            x = left + max(0, (right - left - w) // 2)
+            y = top + max(0, (bottom - top - h) // 3)
+        x, y = _clamp_to_work_area(x, y, w, h, master or self)
         self.geometry(f"{w}x{h}{x:+d}{y:+d}")
 
     def _ok(self):
@@ -298,6 +393,7 @@ class Notice(tk.Toplevel):
         self.resizable(False, False)
         self.attributes("-topmost", True)
         self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda e: self.close())
 
         body = tk.Frame(self, bg=config.COLORS["bg"])
         body.pack(fill="both", expand=True, padx=config.scaled(22), pady=config.scaled(18))
@@ -330,18 +426,38 @@ class Notice(tk.Toplevel):
 
         btns = tk.Frame(self, bg=config.COLORS["bg"])
         btns.pack(fill="x", padx=config.scaled(22), pady=(0, config.scaled(18)))
-        for text, cb, accent in reversed(buttons or [(tr("知道了"), None, True)]):
+        btn_specs = list(buttons or [(tr("知道了"), None, True)])
+        accent_cb = None
+        has_accent = False
+        for _text, cb, accent in btn_specs:
+            if accent and not has_accent:
+                has_accent = True
+                accent_cb = cb
+        for text, cb, accent in reversed(btn_specs):
             ttk.Button(btns, text=text, style="Accent.TButton" if accent else "TButton",
                        command=lambda c=cb: self._press(c)).pack(
                 side="right", padx=(config.scaled(8), 0))
+        if has_accent:
+            self.bind("<Return>", lambda e, c=accent_cb: self._press(c))
+
+        # 追踪存活的 Notice，用于阶梯错位排布，避免多弹窗完全重合盖死
+        _RUNTIME["notices"] = [n for n in _RUNTIME["notices"] if n.alive()]
+        self._stack_index = len(_RUNTIME["notices"])
+        _RUNTIME["notices"].append(self)
+
         ui_motion.fade_in(self)
         self._place(master)
 
     def _place(self, master):
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        left, top, right, bottom = _work_area(master or self)
+        step = config.scaled(28)
+        offset = (self._stack_index % 6) * step
+        x = left + max(0, (right - left - w) // 2) + offset
+        y = top + max(0, (bottom - top - h) // 3) + offset
+        x, y = _clamp_to_work_area(x, y, w, h, master or self)
+        self.geometry(f"{w}x{h}{x:+d}{y:+d}")
 
     def _press(self, cb):
         values = {k: bool(v.get()) for k, v in self._opts.items()}
@@ -361,6 +477,11 @@ class Notice(tk.Toplevel):
         if not self._alive:
             return
         self._alive = False
+        if self in _RUNTIME["notices"]:
+            try:
+                _RUNTIME["notices"].remove(self)
+            except ValueError:
+                pass
         try:
             self.destroy()
         except Exception:
@@ -392,18 +513,19 @@ def notice(title: str, message: str, buttons=None, options=None, on_options=None
 
 
 class NamePrompt(tk.Toplevel):
-    """填写用户名的窗口: 不填就关不掉 (右上角 ✕ 不起作用), 填好按"确定"或回车.
-    置顶但不 grab; 填好后把名字交给 on_done."""
+    """填写用户名的窗口: 填好按"确定"或回车提交，允许关闭或取消（返回空字符串）。"""
 
     def __init__(self, master, title: str, message: str, on_done, limit: int = 24):
         super().__init__(master, bg=config.COLORS["bg"],
                          highlightbackground=config.COLORS["accent"], highlightthickness=2)
         self._on_done = on_done
         self._limit = limit
+        self._finished = False
+        self.result = ""
         self.title(title)
         self.resizable(False, False)
-        self.attributes("-topmost", True)
-        self.protocol("WM_DELETE_WINDOW", lambda: None)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda e: self._cancel())
 
         body = tk.Frame(self, bg=config.COLORS["bg"])
         body.pack(fill="both", expand=True, padx=config.scaled(22), pady=config.scaled(18))
@@ -426,13 +548,19 @@ class NamePrompt(tk.Toplevel):
         self.btn = ttk.Button(btns, text=tr("确定"), style="Accent.TButton", command=self._ok,
                               state="disabled")
         self.btn.pack(side="right")
+        ttk.Button(btns, text=tr("取消"), command=self._cancel).pack(
+            side="right", padx=(0, config.scaled(8)))
         self.var.trace_add("write", lambda *_: self._changed())
         ui_motion.fade_in(self)
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        left, top, right, bottom = _work_area(master or self)
+        x = left + max(0, (right - left - w) // 2)
+        y = top + max(0, (bottom - top - h) // 3)
+        x, y = _clamp_to_work_area(x, y, w, h, master or self)
+        self.geometry(f"{w}x{h}{x:+d}{y:+d}")
         try:
+            self.lift()
             self.entry.focus_force()
         except Exception:
             pass
@@ -444,19 +572,30 @@ class NamePrompt(tk.Toplevel):
             self.var.set(text)         # 写回时不会再触发这个回调
         self.btn.config(state="normal" if text.strip() else "disabled")
 
-    def _ok(self):
-        name = self.var.get().strip()
-        if not name:
+    def _finish(self, name: str):
+        if self._finished:
             return
+        self._finished = True
+        self.result = name
         try:
             self.destroy()
         except Exception:
             pass
-        self._on_done(name)
+        if callable(self._on_done):
+            self._on_done(name)
+
+    def _ok(self):
+        name = self.var.get().strip()
+        if not name:
+            return
+        self._finish(name)
+
+    def _cancel(self):
+        self._finish("")
 
 
 def prompt_name(title: str, message: str, on_done, limit: int = 24):
-    """弹出填写用户名的窗口 (不填就关不掉), 返回窗口对象 (没有主窗口时返回 None)."""
+    """弹出填写用户名的窗口，返回窗口对象（没有主窗口时返回 None）。"""
     root = _root()
     _record(f"[name] {title}: {message}", "notice")
     if root is None:

@@ -521,15 +521,17 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
 
     def poll(job, done):
         """线程里干活,界面线程轮询结果(tk 不允许在别的线程里碰控件)."""
-        if not dlg.winfo_exists():
+        if job.get("cancelled") or not dlg.winfo_exists():
             return
         if job["done"]:
-            done(job)
+            if not job.get("cancelled"):
+                done(job)
         else:
             dlg.after(120, lambda: poll(job, done))
 
     def run_in_thread(fn, done):
-        job = {"done": False, "value": None, "error": None}
+        job = {"done": False, "value": None, "error": None, "cancelled": False}
+        box["job"] = job
 
         def work():
             try:
@@ -540,6 +542,12 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
         threading.Thread(target=work, daemon=True).start()
         poll(job, done)
 
+    def cancel_wait():
+        job = box.get("job")
+        if job is not None:
+            job["cancelled"] = True
+        dlg.cancel()
+
     # ── ① 同意 ──
     var_apps = tk.BooleanVar(value=True)
     var_hist = tk.BooleanVar(value=True)
@@ -548,7 +556,7 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
     var_model = tk.StringVar()
 
     def pick_model():
-        """先暂存本次要用的模型并实时刷新目标显示；真正确认后才写入配置."""
+        """仅暂存本次建议请求使用的模型并实时刷新目标显示，不改写全局聊天主模型."""
         m = var_model.get().strip()
         if not m or m == chosen_model["value"]:
             return
@@ -650,6 +658,7 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
 
         def waiting(fr):
             _label(fr, tr("正在读取本机信息…")).pack(pady=40)
+            btn(tr("取消"), cancel_wait)
         show(waiting)
         run_in_thread(lambda: context_collect.collect_context(
             want_apps=want_a, want_history=want_h, days=days), collected)
@@ -712,13 +721,10 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
 
         def waiting(fr):
             _label(fr, tr("正在请求 {p}…").format(p=provider)).pack(pady=40)
+            btn(tr("取消"), cancel_wait)
         show(waiting)
         selected_model = chosen_model["value"]
         send_prof = dict(prof, model=selected_model)
-        if selected_model and selected_model != prof["model"]:
-            prof["model"] = selected_model
-            cfg.set_profile(cfg.provider, model=selected_model)
-            cfg.save()
         # 清单以「最终要发送的文本」为准(用户可能删改过),而不是采集时的原始结果
         known_d, known_a = ai_assist.extract_known(text)
         run_in_thread(lambda: ai_assist.suggest(send_prof, mode, text, known_d, known_a),
@@ -746,6 +752,7 @@ def open_suggest(parent, cfg: "ai_assist.AIConfig", rules, mode: str, on_done=No
         items = ctx["items"]
         if not items:
             _label(fr, tr("模型没有给出可采纳的条目.")).pack(pady=30)
+            btn(tr("返回修改"), lambda: show(step_preview), accent=True)
             btn(tr("关闭"), dlg.cancel)
             return
         _label(fr, tr("勾选要加入{name}的条目(默认全选):").format(

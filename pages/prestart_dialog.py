@@ -11,6 +11,7 @@ from tkinter import ttk
 
 import config
 import prestart
+import toast
 from config import COLORS
 from i18n import tr
 from .widgets import ScrollArea
@@ -82,9 +83,9 @@ class PrestartDialog(tk.Toplevel):
         self.lbl_count = tk.Label(foot, text="", bg=bg, fg=COLORS["text_dim"],
                                   font=config.font("small"))
         self.lbl_count.pack(side="left")
-        ttk.Button(foot, text=tr("取消"), command=self.close).pack(side="right")
         self.btn_ok = ttk.Button(foot, text=tr("确定"), style="Accent.TButton", command=self._ok)
-        self.btn_ok.pack(side="right", padx=(0, 8))
+        self.btn_ok.pack(side="right")
+        ttk.Button(foot, text=tr("取消"), command=self.close).pack(side="right", padx=(0, 8))
 
     # ---- 清单 / 选中 / 移除 ----
 
@@ -126,7 +127,7 @@ class PrestartDialog(tk.Toplevel):
                            activebackground=COLORS["danger"] if on else COLORS["border"],
                            activeforeground=on_accent if on else COLORS["text"],
                            font=config.font("body", bold=True), cursor="hand2",
-                           command=lambda e=exe: self.remove(e))
+                           command=lambda e=exe, n=app["name"]: self._confirm_remove(e, n))
             rm.pack(side="right", padx=(4, 6))
             for w in (row, lbl):
                 w.bind("<Button-1>", lambda e, x=exe: self.toggle(x))
@@ -151,6 +152,15 @@ class PrestartDialog(tk.Toplevel):
             if len(self.picked) > self.limit:
                 self.picked.pop(0)
         self._render()
+
+    def _confirm_remove(self, exe: str, name: str):
+        """点击行尾 ✕ 删除程序前进行二次确认。"""
+        if not toast.ask(
+            tr("确定从提前启动清单中移除「{name}」吗？").format(name=name),
+            title=tr("移除程序"), ok_text=tr("移除"), danger=True
+        ):
+            return
+        self.remove(exe)
 
     def remove(self, exe: str):
         """点行右边的 ✕: 把这个程序从清单里去掉了."""

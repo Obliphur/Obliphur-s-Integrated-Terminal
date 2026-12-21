@@ -68,8 +68,8 @@ from app import app_comm
 from datetime import datetime
 
 log = []
-app_comm.toast = types.SimpleNamespace(notice=lambda *a, **k: log.append(("notice", a)), info=lambda *a, **k: log.append(("info", a)),
-                                      warn=lambda *a, **k: log.append(("warn", a)))
+app_comm.toast = types.SimpleNamespace(notice=lambda *a, **k: log.append(("notice", a, k)), info=lambda *a, **k: log.append(("info", a, k)),
+                                      warn=lambda *a, **k: log.append(("warn", a, k)))
 
 
 class FakeComm:
@@ -118,17 +118,25 @@ def make(draft):
 
 INV = {"id": "100", "terms": ["retreat1", "deep1"], "start": "2026-11-04T14:00:00", "end": "2026-11-04T18:48:00"}
 
-# 1. 邀请到了: 跳到合约页, 词条换成对方选的, 用户原来选的记着
+# 1. 邀请到了: 不强行切页，词条换成对方选的，用户原来选的记着，弹提醒并提供「前往查看」动作回调
 me, watch, respond = make(["short1"])
 watch()
 assert me.shown == [] and me.contract.draft == ["short1"], "没有邀请什么也不做"
+log.clear()
 me.comm.invite = dict(INV)
 watch()
-assert "contract" in me.shown and me.contract.draft == INV["terms"] and me._inv_id == "100" and me._inv_prev == ["short1"]
-assert any(k == "notice" for k, _ in log), "有一条提示"
+assert "contract" not in me.shown and me.contract.draft == INV["terms"] and me._inv_id == "100" and me._inv_prev == ["short1"]
+notices = [item for item in log if item[0] == "notice"]
+assert len(notices) == 1, "有一条提醒"
+btns = notices[0][2].get("buttons") or []
+go_btn = next((b for b in btns if b[0] == "前往查看" and callable(b[1])), None)
+assert go_btn is not None, "提醒应包含可跳转合约页的「前往查看」按钮"
+go_btn[1]()
+assert "contract" in me.shown, "点击前往查看后跳到合约页"
+n_notices = len(notices)
 n = len(me.shown)
 watch()
-assert len(me.shown) == n, "同一个邀请只跳一次 (用户之后去了别的页面也不再拉回来)"
+assert len(me.shown) == n and len([item for item in log if item[0] == "notice"]) == n_notices, "同一个邀请只提醒一次"
 
 # 2. 拒绝: 换回原来的词条
 respond(False)
@@ -156,8 +164,10 @@ me.contract.active = True
 watch()
 assert me.shown == [] and me._inv_id == ""
 me.contract.active = False
+log.clear()
 watch()
-assert "contract" in me.shown and me._inv_id == "100" and me.contract.draft == INV["terms"] and me._inv_prev == []
+assert "contract" not in me.shown and me._inv_id == "100" and me.contract.draft == INV["terms"] and me._inv_prev == []
+assert any(item[0] == "notice" for item in log), "恢复方便后弹出邀请提醒"
 
 # 5. 邀请过期 / 聊天被清空 (邀请没了, 也没接受): 换回原来的
 me, watch, respond = make(["short1"])
@@ -191,7 +201,7 @@ watch()
 me.comm.answer = "约定的开始时间已经过了"
 log.clear()
 respond(True)
-assert any(k == "warn" for k, _ in log)
+assert any(item[0] == "warn" for item in log)
 
 # 到时提醒更新草稿，但不能因为 lazy page 工厂被 membership 判断误触发而创建合约页
 class LazyPages(dict):
@@ -218,5 +228,5 @@ me._paint_sidebar = lambda: None
 me._log_window = lambda text: (_ for _ in ()).throw(AssertionError(text))
 A.BreakTimerApp._joint_due(me, {"terms": ["deep1"]})
 assert me.contract.draft == ["deep1"] and me.pages.factory_calls == 0
-assert any(k == "notice" for k, _ in log), "联合行动到时仍然显示提示"
+assert any(item[0] == "notice" for item in log), "联合行动到时仍然显示提示"
 print("joint invite check OK")

@@ -1,7 +1,7 @@
 """闹钟的界面 (1.0.359): 设置 → 闹钟 页, 响铃弹窗, 沟通页 ⏰ 的"共时闹钟"弹窗. 逻辑在 alarm.py (本机闹钟) 和 comm.py (共时闹钟)."""
 import os
 import tkinter as tk
-from datetime import datetime
+from datetime import datetime, timedelta
 from tkinter import filedialog, ttk
 
 import alarm as alarm_mod
@@ -190,11 +190,16 @@ class AlarmSettings:
 
 
 class RingWindow(tk.Toplevel):
-    """响铃弹窗: 置顶, 盖在所有页面 (包括睡眠的遮罩) 之上, 点"关闭闹钟"才停."""
+    """响铃弹窗: 首次显示时置顶提醒, 盖在所有页面 (包括睡眠的遮罩) 之上, 支持贪睡 5 分钟或关闭闹钟."""
 
-    def __init__(self, root, at: datetime, co_name: str, on_close):
+    SNOOZE_MINUTES = 5
+
+    def __init__(self, root, at: datetime, co_name: str, on_close, on_snooze=None):
         super().__init__(root, bg=COLORS["bg"])
+        self._root = root
+        self._co_name = co_name
         self._on_close = on_close
+        self._on_snooze = on_snooze
         self._closed = False
         self.title("⏰ " + tr("闹钟"))
         self.resizable(False, False)
@@ -207,11 +212,11 @@ class RingWindow(tk.Toplevel):
         tk.Label(self, text=f"{at:%H:%M}", bg=bg, fg=COLORS["text"], font=config.font("h1", bold=True)).pack()
         sub = tr("{name} 起床了 · 共时闹钟", name=co_name) if co_name else tr("闹钟")
         tk.Label(self, text=sub, bg=bg, fg=COLORS["text_dim"], font=config.font("body")).pack(pady=(2, 14))
-        ttk.Button(self, text=tr("关闭闹钟"), style="Accent.TButton", command=self.close).pack(ipadx=18, ipady=4)
+        btns = tk.Frame(self, bg=bg)
+        btns.pack()
+        ttk.Button(btns, text=tr("贪睡 5 分钟"), command=self.snooze).pack(side="left", padx=(0, 10), ipadx=10, ipady=4)
+        ttk.Button(btns, text=tr("关闭闹钟"), style="Accent.TButton", command=self.close).pack(side="left", ipadx=14, ipady=4)
         self.protocol("WM_DELETE_WINDOW", self.close)
-        self.bind("<Return>", lambda _e: self.close())
-        self.bind("<Escape>", lambda _e: self.close())
-        self.after(1500, self._keep_top)
         # 别的窗口正占着输入 (弹窗的 grab, 例如睡眠的遮罩): 闹钟弹窗先抢过来, 关掉时还给它
         self._prev_grab = None
         try:
@@ -220,20 +225,59 @@ class RingWindow(tk.Toplevel):
             pass
         try:
             self.update_idletasks()
+            self.lift()
             self.grab_set()
             self.focus_force()
         except tk.TclError:
             pass
 
-    def _keep_top(self):
+    def snooze(self):
+        """推迟 5 分钟后再次响铃。"""
         if self._closed:
             return
+        root = self._root
+        co_name = self._co_name
+        on_close = self._on_close
+        on_snooze = self._on_snooze
+        snooze_at = datetime.now() + timedelta(minutes=self.SNOOZE_MINUTES)
+        self.close()
+        prev_job = getattr(root, "_oit_alarm_snooze_job", None)
+        if prev_job is not None:
+            try:
+                root.after_cancel(prev_job)
+            except tk.TclError:
+                pass
+        app = getattr(on_close, "__self__", None)
+
+        def _fire():
+            try:
+                root._oit_alarm_snooze_job = None
+            except Exception:
+                pass
+            if app is not None:
+                if getattr(app, "shutting_down", False):
+                    return
+                dm = getattr(app, "dm", None)
+                if dm is not None and getattr(dm, "resetting", False):
+                    return
+                if hasattr(app, "_alarm_ring"):
+                    if getattr(app, "_alarm_win", None) is None:
+                        app._alarm_ring({"at": snooze_at, "co": bool(co_name)})
+                    return
+            if on_snooze is not None:
+                on_snooze(snooze_at)
+                return
+            try:
+                if root.winfo_exists():
+                    RingWindow(root, snooze_at, co_name, on_close)
+            except tk.TclError:
+                pass
+
         try:
-            self.attributes("-topmost", True)
-            self.lift()
-            self.after(2000, self._keep_top)
+            root._oit_alarm_snooze_job = root.after(self.SNOOZE_MINUTES * 60 * 1000, _fire)
         except tk.TclError:
             pass
+        toast.info(tr("闹钟已推迟 5 分钟（{at} 再响）。", at=f"{snooze_at:%H:%M}"))
 
     def close(self):
         if self._closed:

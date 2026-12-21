@@ -96,6 +96,14 @@ class SettingsMixin:
 
 
     def on_close(self):
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
+        try:
+            self.root.withdraw()
+            self.root.update_idletasks()
+        except Exception:
+            pass
         if not getattr(self, "_update_restart", False):
             try:
                 self.prescripts.note_close()        # 指令 X 的输入框要写今天被手动关闭的时刻

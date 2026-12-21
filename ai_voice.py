@@ -107,6 +107,7 @@ class Voice:
         self.error = ""
         self.play_token = 0
         self.play_state = "idle"
+        self.play_msg_id = None
         self._play_thread = None
         self._stop_event = threading.Event()
         self._mci_opened = False
@@ -262,6 +263,7 @@ class Voice:
         with self.lock:
             self.play_token += 1
             self.play_state = "idle"
+            self.play_msg_id = None
             self._stop_event.set()
             waiting = self._mci_opened
             closed_evt = self._mci_closed
@@ -270,7 +272,9 @@ class Voice:
             closed_evt.wait(timeout=1.5)
 
     def play(self, persona, m):
-        self.stop(wait=True)
+        with self.lock:
+            prev_closed = self._mci_closed if self._mci_opened else None
+        self.stop(wait=False)
         if not self.play_allowed():
             self.error = "仅可在空闲或休息期间播放语音."
             return
@@ -281,12 +285,15 @@ class Voice:
             closed_evt = threading.Event()
             self._mci_closed = closed_evt
             self.play_state = "loading"
+            self.play_msg_id = m.get("id")
             self.error = ""
         job = self.request(persona, m)
         def run():
             opened = False
             try:
                 path = job.result() if hasattr(job, "result") else job
+                if prev_closed is not None and not prev_closed.is_set():
+                    prev_closed.wait(timeout=1.5)
                 with self.lock:
                     if token != self.play_token:
                         return
@@ -295,6 +302,7 @@ class Voice:
                         return
                     if not path or not self.data["enabled"]:
                         self.play_state = "failed"
+                        self.play_msg_id = None
                         return
                     self._mci(f'open "{path}" type mpegvideo alias oit_ai_voice')
                     opened = True
@@ -322,12 +330,14 @@ class Voice:
                             if self._mci_opened and self._mci_closed is closed_evt:
                                 self._mci_opened = False
                             self.play_state = "done"
+                            self.play_msg_id = None
                             return
             except Exception:
                 with self.lock:
                     if token == self.play_token:
                         self.error = "语音播放失败."
                         self.play_state = "failed"
+                        self.play_msg_id = None
             finally:
                 if opened:
                     try:

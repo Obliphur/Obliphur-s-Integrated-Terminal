@@ -379,7 +379,7 @@ _COMM_HTML = r"""<!DOCTYPE html>
     margin-top: 4px; background: transparent; border: none;
     color: var(--text-dim); cursor: pointer; font-size: 12px; padding: 0 2px;
   }
-  .voice-btn:hover { color: var(--accent); }
+  .voice-btn:hover, .voice-btn.active { color: var(--accent); }
 
   .msg-time {
     font-size: 11px; color: var(--text-dim); margin-top: 3px; padding: 0 2px;
@@ -554,6 +554,9 @@ let renderedIds = [];
 let conversation = null;
 let renderedMessages = [];
 let unreadIds = [];
+let voiceState = "idle";
+let voiceMsgId = null;
+let sending = false;
 const chatWrap = document.getElementById("chatWrap");
 const newMessages = document.getElementById("newMessages");
 function atChatBottom() {
@@ -640,9 +643,15 @@ async function doAction(payload) {
     const j = await r.json();
     if (j.toast) showToast(j.toast, !!j.warn);
     if (!j.ok && j.error) showToast(j.error, true);
+    if (j.voice_state !== undefined) {
+      voiceState = j.voice_state || "idle";
+      voiceMsgId = j.voice_msg_id ?? null;
+      syncVoiceButtons();
+    }
     if (j.state) applyState(j.state);
     return j;
   } catch (e) {
+    showToast("请求失败，请重试", true);
     return { ok: false };
   }
 }
@@ -677,6 +686,23 @@ function syncSelect(el, options, current) {
   if (document.activeElement !== el && el.value !== current) {
     el.value = current;
   }
+}
+
+function _voiceButtonMeta(msgId) {
+  if (voiceMsgId !== null && String(voiceMsgId) === String(msgId)) {
+    if (voiceState === "loading") return { text: "…", title: "合成中，点击停止", active: true };
+    if (voiceState === "playing") return { text: "■", title: "播放中，点击停止", active: true };
+  }
+  return { text: "▶", title: "播放语音", active: false };
+}
+
+function syncVoiceButtons() {
+  chatWrap.querySelectorAll(".voice-btn").forEach((vb) => {
+    const meta = _voiceButtonMeta(vb.dataset.msgId);
+    vb.textContent = meta.text;
+    vb.title = meta.title;
+    vb.classList.toggle("active", meta.active);
+  });
 }
 
 function buildMsgRow(m, st) {
@@ -727,8 +753,11 @@ function buildMsgRow(m, st) {
   if (!mine && m.voice_enabled) {
     const vb = document.createElement("button");
     vb.className = "voice-btn";
-    vb.textContent = "▶";
-    vb.title = "播放语音";
+    vb.dataset.msgId = String(m.id);
+    const meta = _voiceButtonMeta(m.id);
+    vb.textContent = meta.text;
+    vb.title = meta.title;
+    if (meta.active) vb.classList.add("active");
     vb.addEventListener("click", () => doAction({ type: "voice_play", msg_id: m.id }));
     bubble.appendChild(vb);
   }
@@ -946,7 +975,12 @@ function applyState(st) {
   const lock = document.getElementById("readingLock");
   lock.classList.toggle("open", !!st.reading_mode);
 
+  if (st.voice_state !== undefined) {
+    voiceState = st.voice_state || "idle";
+    voiceMsgId = st.voice_msg_id ?? null;
+  }
   renderMessages(st);
+  syncVoiceButtons();
 }
 
 /* 顶部与工具栏按钮绑定 */
@@ -971,14 +1005,22 @@ document.getElementById("btnConsent").addEventListener("click", () => doAction({
 document.getElementById("btnEndReading").addEventListener("click", () => doAction({ type: "end_reading" }));
 
 async function sendNow() {
+  if (sending) return;
   const el = document.getElementById("entry");
-  const text = el.value.trim();
+  const raw = el.value;
+  const text = raw.trim();
   if (!text && !(STATE && (STATE.pending_image_url || STATE.pending_image_label))) return;
-  const r = await doAction({ type: "send", text });
-  if (r.ok) el.value = "";
+  sending = true;
+  try {
+    const r = await doAction({ type: "send", text });
+    if (r && r.ok && el.value === raw) el.value = "";
+  } finally {
+    sending = false;
+  }
 }
 document.getElementById("btnSend").addEventListener("click", sendNow);
 document.getElementById("entry").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendNow();
@@ -1009,6 +1051,14 @@ fetchState();
 const es = new EventSource(apiUrl("/api/events"));
 window.oitMotion?.bind(es);
 es.addEventListener("update", () => fetchState());
+es.addEventListener("voice_state", (ev) => {
+  try {
+    const d = JSON.parse(ev.data || "{}");
+    voiceState = d.state || "idle";
+    voiceMsgId = d.msg_id ?? null;
+    syncVoiceButtons();
+  } catch (e) {}
+});
 es.addEventListener("scroll_to", (ev) => {
   try {
     const d = JSON.parse(ev.data || "{}");

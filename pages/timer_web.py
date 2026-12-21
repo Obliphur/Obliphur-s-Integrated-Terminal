@@ -483,6 +483,18 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     padding-top: 6px;
   }
   .hidden { display: none !important; }
+  .web-toast {
+    position: fixed; left: 50%; bottom: 18px;
+    transform: translateX(-50%) translateY(8px);
+    background: var(--bg-card); color: var(--text);
+    border: 1px solid var(--warn); border-radius: 8px;
+    padding: 8px 14px; font-size: 12.5px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s, transform .18s;
+    z-index: 99; max-width: 86%; text-align: center;
+  }
+  .web-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
 </head>
 <body>
@@ -520,6 +532,7 @@ _TIMER_HTML = r"""<!DOCTYPE html>
 
   <div class="spacer"></div>
   <div id="flavor" class="flavor"></div>
+  <div id="webToast" class="web-toast"></div>
 </div>
 <script>
 const TOKEN = __TOKEN__;
@@ -589,14 +602,32 @@ async function fetchState() {
   } catch (_) {}
 }
 
+let toastTimer = null;
+function showWebToast(msg) {
+  const el = $('webToast');
+  if (!el || !msg) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.classList.remove('show'); }, 2800);
+}
+
 async function sendAction(type) {
   try {
-    await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+    const resp = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({type})
     });
-  } catch (_) {}
+    let data = null;
+    try { data = await resp.json(); } catch (_) {}
+    if (!resp.ok || (data && data.ok === false)) {
+      const err = data && data.error ? ('操作失败: ' + data.error) : '操作未生效，请稍后重试';
+      showWebToast(err);
+    }
+  } catch (_) {
+    showWebToast('无法连接计时器服务，请稍后重试');
+  }
 }
 
 $('btnAction').onclick = () => sendAction('action');

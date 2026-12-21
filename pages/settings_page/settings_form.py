@@ -73,9 +73,9 @@ class FormMixin:
             tk.Label(grid, text=spec["unit"], bg=card, fg=COLORS["text_dim"],
                      font=small, width=4, anchor="w").grid(
                 row=r, column=3, sticky="w", padx=(4, 4), pady=py_top)
-            self._track(ttk.Button(grid, text=tr("提交"), width=6,
-                                   command=lambda k=key: self._stage_num(k)), "提交"
-                        ).grid(row=r, column=4, sticky="w", pady=py_top)
+            btn_submit = self._track(ttk.Button(grid, text=tr("提交"), width=6,
+                                                command=lambda k=key: self._stage_num(k)), "提交")
+            btn_submit.grid(row=r, column=4, sticky="w", pady=py_top)
             lbl_cur = tk.Label(grid, text="", bg=card, fg=COLORS["text_dim"],
                                font=small, anchor="w")
             lbl_cur.grid(row=r, column=5, columnspan=2, sticky="w", padx=(10, 6),
@@ -102,14 +102,83 @@ class FormMixin:
             self._num_rows[key] = {
                 "spec": spec, "var": var, "entry": ent, "badge": badge, "name": name,
                 "lbl_current": lbl_cur, "lbl_pending": lbl_pending,
-                "btn_cancel": btn_cancel, "pend": pend, "synced": None,
+                "btn_cancel": btn_cancel, "btn_submit": btn_submit,
+                "frame": grid, "pend": pend, "synced": None,
             }
+            var.trace_add("write", lambda *_a, k=key: self._on_num_edit(k))
+
+    def _contract_override_info(self, key: str):
+        """检查设置项是否被合约覆盖，返回 (是否覆盖, 当前覆盖显示值)。"""
+        overrides = getattr(config, "CONTRACT_OVERRIDES", None) or {}
+        if key in overrides:
+            val = overrides[key]
+            try:
+                disp = tr(self.sm.display_value(key, val))
+            except Exception:
+                disp = str(val)
+            return True, disp
+        if key == "HOUR_LOG_ENABLED":
+            app = getattr(getattr(self.sync, "local", None), "app", None)
+            contract = getattr(app, "contract", None)
+            try:
+                if contract is not None and getattr(contract, "active", False) and contract.hour_forced():
+                    return True, tr(self.sm.display_value(key, True))
+            except Exception:
+                pass
+        return False, None
+
+    def _on_num_edit(self, key: str):
+        if getattr(self, "_syncing", False) or key not in self._num_rows:
+            return
+        if self._num_edited(key):
+            self._dirty_keys.add(key)
+        else:
+            self._dirty_keys.discard(key)
+
+    def _on_field_edit(self, key: str):
+        if getattr(self, "_syncing", False) or key not in self._rows:
+            return
+        spec = SCHEMA_BY_KEY.get(key, {})
+        if key not in EVENTS and spec.get("apply") == APPLY_INSTANT and spec.get("kind") == "choice":
+            return
+        try:
+            cur_val = self._widget_value(key)
+            same = (cur_val == self.sm.value(key))
+        except Exception:
+            same = False
+        if same:
+            self._dirty_keys.discard(key)
+        else:
+            self._dirty_keys.add(key)
+
+    def _discard_dirty(self, keys):
+        """放弃指定设置项的未保存修改并同步回当前生效值。"""
+        prev = getattr(self, "_syncing", False)
+        self._syncing = True
+        try:
+            for key in list(keys):
+                self._dirty_keys.discard(key)
+                if key in self._rows:
+                    if key in EVENTS:
+                        self._rows[key]["picked"] = False
+                    self._sync_widget(key, force=True)
+                elif key in self._num_rows:
+                    self._sync_num(key, force=True)
+        finally:
+            self._syncing = prev
 
     def _sync_num(self, key: str, force: bool = False):
         """把填写框同步成当前生效值; 用户改过但还没提交的框不动 (除非 force)."""
         row = self._num_rows[key]
         text = self.sm.ui_number(key)
-        if force or row["synced"] is None or row["var"].get().strip() == row["synced"]:
+        if force:
+            self._dirty_keys.discard(key)
+            set_var(row["var"], text)
+            row["synced"] = text
+            return
+        if key in self._dirty_keys:
+            return
+        if row["synced"] is None or row["var"].get().strip() == row["synced"]:
             set_var(row["var"], text)
         row["synced"] = text
 
@@ -118,6 +187,8 @@ class FormMixin:
         return row["var"].get().strip() != (row["synced"] or "")
 
     def _stage_num(self, key: str, quiet: bool = False):
+        if self._contract_override_info(key)[0]:
+            return "override", ""
         row = self._num_rows[key]
         value = self.sm.from_ui_number(key, row["var"].get())
         status, msg = self.sm.stage(key, value)
@@ -166,6 +237,9 @@ class FormMixin:
         ctrl.pack(fill="x", padx=12, pady=(6, 4))
 
         custom_var = None
+        custom_entry = None
+        btn_pick = None
+        auto_instant = (key not in EVENTS and spec["apply"] == APPLY_INSTANT and kind == "choice")
         if key in EVENTS:
             var = tk.StringVar()
             widget = ttk.Combobox(ctrl, textvariable=var, state="readonly", width=28)
@@ -173,9 +247,10 @@ class FormMixin:
             ctrl = tk.Frame(inner, bg=card)
             ctrl.pack(fill="x", padx=12, pady=(2, 4))
             custom_var = tk.StringVar()          # 选好的音频文件的完整路径 (不显示)
-            self._track(ttk.Button(ctrl, text=tr("选择音频…"),
-                                   command=lambda: self._pick_wav(widget, custom_var, key)),
-                        "选择音频…").pack(side="left", padx=(8, 0))
+            btn_pick = self._track(ttk.Button(ctrl, text=tr("选择音频…"),
+                                              command=lambda: self._pick_wav(widget, custom_var, key)),
+                                   "选择音频…")
+            btn_pick.pack(side="left", padx=(8, 0))
             self._track(ttk.Button(ctrl, text=tr("▶ 试听"), command=lambda k=key: self._preview_chime(k)),
                         "▶ 试听").pack(side="left", padx=(8, 0))
             widget.bind("<<ComboboxSelected>>", lambda _e: self._rows[key].update(
@@ -187,15 +262,15 @@ class FormMixin:
                 values=[lab for _v, lab in self.sm.labeled_values(key, translate=True)]
             )
             widget.pack(side="left")
-            if spec["apply"] == APPLY_INSTANT and kind == "choice":
+            if auto_instant:
                 # ⚡ 即时生效的项: 选中就生效 (语言 / 字号 / 主题会显示加载页并重建界面).
                 # 稍后再提交: 重建界面会销毁这个下拉框, 不能在它自己的事件里做
                 widget.bind("<<ComboboxSelected>>",
                             lambda _e, k=key: self.after(10, lambda: self._stage(k)))
             if kind == "combo":
                 custom_var = tk.StringVar()
-                ttk.Entry(ctrl, textvariable=custom_var, width=24).pack(
-                    side="left", padx=(8, 0))
+                custom_entry = ttk.Entry(ctrl, textvariable=custom_var, width=24)
+                custom_entry.pack(side="left", padx=(8, 0))
         elif kind == "text":
             # 自由填写的一行字 (行为模式的外出 / 休息自动记录内容)
             var = tk.StringVar()
@@ -206,12 +281,14 @@ class FormMixin:
             widget = ttk.Entry(ctrl, textvariable=var, width=30)
             widget.pack(side="left")
             custom_var = tk.StringVar()
-            ttk.Entry(ctrl, textvariable=custom_var, width=18).pack(
-                side="left", padx=(8, 0))
+            custom_entry = ttk.Entry(ctrl, textvariable=custom_var, width=18)
+            custom_entry.pack(side="left", padx=(8, 0))
 
-        btn = self._track(ttk.Button(ctrl, text=tr("提交修改"), style="Accent.TButton",
-                                     command=lambda k=key: self._stage(k)), "提交修改")
-        btn.pack(side="left", padx=(8, 0))
+        btn_submit = None
+        if not auto_instant:
+            btn_submit = self._track(ttk.Button(ctrl, text=tr("提交修改"), style="Accent.TButton",
+                                                command=lambda k=key: self._stage(k)), "提交修改")
+            btn_submit.pack(side="left", padx=(8, 0))
 
         pending = tk.Frame(inner, bg=card)
         pending.pack(fill="x", padx=12, pady=(0, 8))
@@ -227,8 +304,13 @@ class FormMixin:
         self._rows[key] = {
             "spec": spec, "var": var, "widget": widget, "lbl_current": lbl_cur,
             "lbl_pending": lbl_pending, "btn_cancel": btn_cancel,
+            "btn_submit": btn_submit, "btn_pick": btn_pick,
+            "custom_entry": custom_entry, "readonly": isinstance(widget, ttk.Combobox),
             "frame": inner, "custom": custom_var, "badge": badge,
         }
+        var.trace_add("write", lambda *_a, k=key: self._on_field_edit(k))
+        if custom_var is not None:
+            custom_var.trace_add("write", lambda *_a, k=key: self._on_field_edit(k))
 
         if key not in EVENTS and kind in ("choice", "combo", "float"):
             self._choices_widgets.append((key, widget))
@@ -269,13 +351,17 @@ class FormMixin:
             return self.sm._coerce(key, raw)
         return self.sm._coerce(key, raw)
 
-    def _sync_widget(self, key: str):
+    def _sync_widget(self, key: str, force: bool = False):
+        if not force and key in self._dirty_keys:
+            return
+        if force:
+            self._dirty_keys.discard(key)
         spec = SCHEMA_BY_KEY[key]
         row = self._rows[key]
         current = self.sm.value(key)
         if key in EVENTS:
             path = str(current).strip() if str(current).strip() not in ("", "__beep__", *dict(self.sm.labeled_values(key))) else ""
-            if row.get("picked"):
+            if row.get("picked") and not force:
                 path = row["custom"].get().strip()     # 选了文件还没提交: 不要被刷新盖掉
             else:
                 set_var(row["custom"], path)
@@ -283,13 +369,15 @@ class FormMixin:
             labels = [lab for _v, lab in values]
             if list(row["widget"].cget("values")) != labels:
                 row["widget"].config(values=labels)
-            if not row.get("picked"):
+            if force or not row.get("picked"):
                 set_var(row["var"], sound_display(current))
             return
 
         if spec["kind"] in ("choice", "combo", "instant", "float"):
             label = self.sm.label_for(key, current, translate=True)
             set_var(row["var"], label if label is not None else self.sm.display(key))
+            if row.get("custom") is not None:
+                set_var(row["custom"], "")
         else:
             set_var(row["var"], str(current))
 
@@ -314,13 +402,20 @@ class FormMixin:
         if toast.ask(tr("该模式没有正确适配所有功能,你真的要选择这个模式吗?"), title=tr("Adapter 断网方式"),
                      ok_text=tr("选择"), danger=True):
             return True
-        self._sync_widget(key)
+        self._sync_widget(key, force=True)
         return False
 
     def _stage_now(self, key: str):
-        value = self._widget_value(key)
+        if self._contract_override_info(key)[0]:
+            return
+        try:
+            value = self._widget_value(key)
+        except Exception:
+            spec = SCHEMA_BY_KEY.get(key, {})
+            toast.warn(tr("{label}: 输入无效").format(label=tr(spec.get("label", key))))
+            return
         if not self._confirm_setting_change(key, value):
-            self._sync_widget(key)
+            self._sync_widget(key, force=True)
             return
         if not self._adapter_ok(key, value):
             return
@@ -330,6 +425,8 @@ class FormMixin:
         if status == "invalid":
             toast.warn(msg)
             return
+        self._dirty_keys.discard(key)
+        self._sync_widget(key, force=True)
         self.refresh()
         if status in ("instant", "staged"):
             if self.on_changed:
@@ -390,36 +487,46 @@ class FormMixin:
         ui_keys, errors = [], []
         for spec in choices:
             key = spec["key"]
+            if self._contract_override_info(key)[0]:
+                continue
             try:
                 value = self._widget_value(key)
             except Exception:
+                errors.append(tr("{label}: 输入无效").format(label=tr(spec["label"])))
                 continue
             if spec["apply"] == APPLY_INSTANT:
                 if value != self.sm.value(key):
                     if not self._confirm_setting_change(key, value):
-                        self._sync_widget(key)
+                        self._sync_widget(key, force=True)
                         continue
                     self.sm.stage(key, value)
                     instant += 1
                     ui_keys.append(key)
                 if key in EVENTS:
                     self._rows[key]["picked"] = False
+                self._dirty_keys.discard(key)
                 continue
             if value == self.sm.value(key):
                 same += 1
+                self._dirty_keys.discard(key)
                 continue
             if not self._adapter_ok(key, value):
                 continue
             status, msg = self.sm.stage(key, value)
             if status == "staged":
                 staged += 1
+                self._dirty_keys.discard(key)
             elif status == "instant":
                 instant += 1
+                self._dirty_keys.discard(key)
             elif status == "invalid":
                 errors.append(msg)
         for spec in nums:
             key = spec["key"]
+            if self._contract_override_info(key)[0]:
+                continue
             if not self._num_edited(key):
+                self._dirty_keys.discard(key)
                 continue
             status, msg = self._stage_num(key, quiet=True)
             if status == "invalid":

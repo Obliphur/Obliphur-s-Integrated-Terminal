@@ -5,6 +5,7 @@ from datetime import datetime
 from tkinter import ttk
 
 import config
+import toast
 from config import COLORS
 from i18n import tr
 from settings_manager import SETTINGS_PAGES
@@ -79,6 +80,10 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
         self.areas = {}          # 每个模块一页
         self._tab = "basic"
         self._syncing = False
+        self._dirty_keys = set()
+        self._search_matches = []
+        self._highlight_job = None
+        self._highlight_restore = None
 
         self._i18n_widgets = []
         self._choices_widgets = []
@@ -116,6 +121,21 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
             font=config.font("h1", bold=True)
         ), "⚙  设置").pack(side="left")
 
+        search_box = tk.Frame(hdr, bg=bg)
+        search_box.pack(side="right", pady=(4, 0))
+        tk.Label(search_box, text="🔍", bg=bg, fg=COLORS["text_dim"],
+                 font=config.font("body")).pack(side="left", padx=(0, 4))
+        self.var_search = tk.StringVar()
+        self.ent_search = ttk.Entry(search_box, textvariable=self.var_search, width=22)
+        self.ent_search.pack(side="left")
+        self.ent_search.bind("<Return>", lambda _e: self._jump_search_first())
+        self.ent_search.bind("<Escape>", lambda _e: self._clear_search())
+        self.btn_search_clear = tk.Label(
+            search_box, text="×", bg=bg, fg=COLORS["text_dim"],
+            font=config.font("body", bold=True), cursor="hand2", padx=4)
+        self.btn_search_clear.bind("<Button-1>", lambda _e: self._clear_search())
+        self.var_search.trace_add("write", lambda *_a: self._on_search_change())
+
         # 一个模块一页, 顺序和左侧导航一致
         tabs = tk.Frame(self, bg=bg)
         tabs.pack(fill="x", padx=28, pady=(2, 4))
@@ -140,6 +160,10 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                 used += width
             tabs.configure(height=(row + 1) * height)
         tabs.bind("<Configure>", wrap_tabs)
+
+        self.search_results_frame = tk.Frame(
+            self, bg=COLORS["bg_card"],
+            highlightbackground=COLORS["border"], highlightthickness=1)
 
         self.stack = tk.Frame(self, bg=bg)
         self.stack.pack(fill="both", expand=True, padx=26, pady=(6, 0))
@@ -222,9 +246,156 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
         if self.alarm_ui is not None and self._tab == "alarm":
             self.alarm_ui.refresh()
 
+    def _dirty_in_tab(self, tab: str):
+        choices, nums = self._page_keys.get(tab, ([], []))
+        return [k for k in (choices + nums) if k in self._dirty_keys]
+
+    def _confirm_leave_tab(self, target_tab: str) -> bool:
+        if target_tab == self._tab:
+            return True
+        dirty = self._dirty_in_tab(self._tab)
+        if not dirty:
+            return True
+        if not toast.ask(
+            tr("当前页有未保存的修改，切换分页将放弃这些修改，确定继续吗？"),
+            title=tr("放弃未保存修改"),
+            ok_text=tr("放弃并切换"),
+            cancel_text=tr("留在本页"),
+            danger=True,
+        ):
+            return False
+        self._discard_dirty(dirty)
+        return True
+
     @smooth
     def _click_tab(self, key: str):
+        if key == self._tab:
+            return
+        if not self._confirm_leave_tab(key):
+            return
         self.show_tab(key)
+
+    def _clear_search(self):
+        if self.var_search.get():
+            self.var_search.set("")
+        hide_pack(self.search_results_frame)
+        hide_pack(self.btn_search_clear)
+
+    def _on_search_change(self):
+        kw = self.var_search.get().strip().lower()
+        for w in self.search_results_frame.winfo_children():
+            w.destroy()
+        self._search_matches = []
+        if not kw:
+            hide_pack(self.search_results_frame)
+            hide_pack(self.btn_search_clear)
+            return
+        show_pack(self.btn_search_clear, side="left", padx=(2, 0))
+        page_titles = {k: tr(t) for k, t in SETTINGS_PAGES}
+        matches = []
+        for page, _title in SETTINGS_PAGES:
+            choices, nums = self._page_keys.get(page, ([], []))
+            p_title = page_titles.get(page, page)
+            for key in choices:
+                spec = self._rows[key]["spec"]
+                label = tr(spec.get("label", key))
+                if kw in label.lower() or kw in key.lower() or kw in p_title.lower():
+                    matches.append((page, key, p_title, label))
+            for key in nums:
+                spec = self._num_rows[key]["spec"]
+                label = tr(spec.get("short") or spec.get("label") or key)
+                if kw in label.lower() or kw in key.lower() or kw in p_title.lower():
+                    matches.append((page, key, p_title, label))
+        self._search_matches = matches
+        card = COLORS["bg_card"]
+        if not matches:
+            tk.Label(
+                self.search_results_frame, text=tr("未找到匹配的设置项"),
+                bg=card, fg=COLORS["text_dim"], font=config.font("small"), anchor="w",
+                padx=12, pady=6
+            ).pack(fill="x")
+        else:
+            for page, key, p_title, label in matches[:8]:
+                item = tk.Label(
+                    self.search_results_frame,
+                    text=f"[{p_title}]  {label}",
+                    bg=card, fg=COLORS["text"], font=config.font("small"),
+                    anchor="w", padx=12, pady=4, cursor="hand2"
+                )
+                item.pack(fill="x")
+                item.bind("<Enter>", lambda _e, w=item: cfg(w, fg=COLORS["accent"]))
+                item.bind("<Leave>", lambda _e, w=item: cfg(w, fg=COLORS["text"]))
+                item.bind("<Button-1>", lambda _e, p=page, k=key: self._jump_to_setting(p, k))
+        show_pack(self.search_results_frame, fill="x", padx=28, pady=(2, 4), before=self.stack)
+
+    def _jump_search_first(self):
+        if self._search_matches:
+            page, key, _pt, _lb = self._search_matches[0]
+            self._jump_to_setting(page, key)
+
+    def _jump_to_setting(self, page: str, key: str):
+        if page != self._tab and not self._confirm_leave_tab(page):
+            return
+        self._clear_search()
+        self.show_tab(page)
+        self.after(30, lambda p=page, k=key: self._scroll_and_highlight(p, k))
+
+    def _scroll_and_highlight(self, page: str, key: str):
+        area = self.areas.get(page)
+        if area is None:
+            return
+        if self._highlight_job is not None:
+            try:
+                self.after_cancel(self._highlight_job)
+            except tk.TclError:
+                pass
+            self._highlight_job = None
+        if self._highlight_restore is not None:
+            try:
+                self._highlight_restore()
+            except Exception:
+                pass
+            self._highlight_restore = None
+
+        target = None
+        restore = None
+        if key in self._rows:
+            frame = self._rows[key]["frame"]
+            target = frame
+            old_bg = frame.cget("highlightbackground")
+            old_th = frame.cget("highlightthickness")
+            frame.configure(highlightbackground=COLORS["accent"], highlightthickness=2)
+            restore = lambda f=frame, b=old_bg, t=old_th: f.configure(
+                highlightbackground=b, highlightthickness=t)
+        elif key in self._num_rows:
+            row = self._num_rows[key]
+            target = row["name"]
+            old_fg = target.cget("fg")
+            target.configure(fg=COLORS["accent"])
+            restore = lambda w=target, fg=old_fg: w.configure(fg=fg)
+        if target is None:
+            return
+        try:
+            area.inner.update_idletasks()
+            total_h = max(1, area.inner.winfo_height())
+            y = target.winfo_rooty() - area.inner.winfo_rooty()
+            frac = max(0.0, min(1.0, (y - 40) / float(total_h)))
+            area.canvas.yview_moveto(frac)
+        except Exception:
+            pass
+        self._highlight_restore = restore
+
+        def _clear():
+            self._highlight_job = None
+            fn = self._highlight_restore
+            self._highlight_restore = None
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+        self._highlight_job = self.after(1800, _clear)
 
     def show_tab(self, key: str):
         if key not in self.areas:
@@ -303,8 +474,30 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                 self._sync_widget(key)
                 cfg(row["lbl_current"],
                     text=f"{tr('当前')}: {tr(self.sm.display(key))}")
-                text, color = self._badge(key)
-                cfg(row["badge"], text=text, fg=color)
+                overridden, over_disp = self._contract_override_info(key)
+                if overridden:
+                    cfg(row["badge"],
+                        text=tr("🔒 合约覆盖中 ({v})").format(v=over_disp),
+                        fg=COLORS["warn"])
+                    w = row["widget"]
+                    if row.get("readonly"):
+                        cfg(w, state="disabled")
+                    else:
+                        w.state(["disabled"])
+                    for extra in (row.get("custom_entry"), row.get("btn_submit"), row.get("btn_pick")):
+                        if extra is not None:
+                            extra.state(["disabled"])
+                else:
+                    text, color = self._badge(key)
+                    cfg(row["badge"], text=text, fg=color)
+                    w = row["widget"]
+                    if row.get("readonly"):
+                        cfg(w, state="readonly")
+                    else:
+                        w.state(["!disabled"])
+                    for extra in (row.get("custom_entry"), row.get("btn_submit"), row.get("btn_pick")):
+                        if extra is not None:
+                            extra.state(["!disabled"])
 
                 if self.sm.is_staged(key):
                     cfg(row["lbl_pending"],
@@ -332,8 +525,20 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                         f"  ({tr('今天')})" if is_today else ""),
                         fg=COLORS["accent"] if is_today else COLORS["text"])
                 cfg(row["lbl_current"], text=cur)
-                text, color = self._badge(key)
-                cfg(row["badge"], text=text, fg=color)
+                overridden, over_disp = self._contract_override_info(key)
+                if overridden:
+                    cfg(row["badge"],
+                        text=tr("🔒 合约覆盖中 ({v})").format(v=over_disp),
+                        fg=COLORS["warn"])
+                    row["entry"].state(["disabled"])
+                    if row.get("btn_submit") is not None:
+                        row["btn_submit"].state(["disabled"])
+                else:
+                    text, color = self._badge(key)
+                    cfg(row["badge"], text=text, fg=color)
+                    row["entry"].state(["!disabled"])
+                    if row.get("btn_submit") is not None:
+                        row["btn_submit"].state(["!disabled"])
                 if self.sm.is_staged(key):
                     cfg(row["lbl_pending"],
                         text=tr("待生效: {value}   ·   {when}").format(

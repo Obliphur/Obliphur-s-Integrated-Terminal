@@ -591,9 +591,16 @@ class CommMixin:
             self._joint_pick_cancel()                      # 正在为自己发起的联合行动选词条: 取消
             self.contract.set_draft(terms)
             self._paint_sidebar()
-            self.show_page("contract")
-            toast.notice(tr("🤝  联合行动"), tr("{name} 邀请你一起行动: 词条已换成对方所选的, 在右下角选择「拒绝」或「接受」.",
-                                                name=self.comm.joint_partner()))
+            self._refresh_if_visible("contract")
+            toast.notice(
+                tr("🤝  联合行动"),
+                tr("{name} 邀请你一起行动: 词条已换成对方所选的, 可前往合约页选择「拒绝」或「接受」.",
+                   name=self.comm.joint_partner()),
+                buttons=[
+                    (tr("前往查看"), lambda: self.show_page("contract"), True),
+                    (tr("稍后再说"), None, False),
+                ],
+            )
         elif not iid and self._inv_id:
             self._inv_id = ""
             prev, self._inv_prev = self._inv_prev, []

@@ -410,6 +410,7 @@ class GuardMixin:
         """Proxy / 代理-全屏蔽 (Proxy block-all) 断网方式下生效 (全屏蔽时只剩应用名单起作用);
         开发者模式下不管 (和网络限制一样解除)."""
         if self.dm.resetting or self.net.dev_mode or self.net.net_mode != "proxy":
+            self._app_rule_pending = None
             return
         if getattr(self, "_app_rules_probe_pending", False):
             return
@@ -419,10 +420,20 @@ class GuardMixin:
         self._app_rules_probe_pending = True
 
         def probe():
-            hit, error = None, None
+            info, error = None, None
             try:
                 # 前台窗口 / 进程信息可能被无响应的目标程序拖住, 不要在 Tk 线程里查.
-                hit = window_guard.check_focus_rules(lambda exe: rules.app_allowed(exe, rest, mode))
+                w = window_guard.foreground_window()
+                if w:
+                    try:
+                        d = window_guard._describe(w["hwnd"])
+                        w.update(title=d["title"], owned=d["owned"])
+                    except Exception:
+                        pass
+                    why = window_guard.focus_violation(w, lambda exe: rules.app_allowed(exe, rest, mode))
+                    if why is not None:
+                        root_hwnd = window_guard._root_window(w["hwnd"])
+                        info = (root_hwnd, w.get("exe") or "", str(w.get("title") or ""), why)
             except Exception as e:
                 error = e
             finally:
@@ -431,12 +442,36 @@ class GuardMixin:
                 if error is not None:
                     self.root.after(0, lambda e=error: self._log_window(
                         f"ERROR    app rules {type(e).__name__}: {e}"))
-                elif hit:
-                    self.root.after(0, lambda h=hit: self._apply_app_rule_hit(h))
+                else:
+                    self.root.after(0, lambda x=info: self._handle_app_rule_probe(x))
             except Exception:
                 pass
 
         threading.Thread(target=probe, name="oit-app-rules", daemon=True).start()
+
+    def _handle_app_rule_probe(self, info):
+        """处理前台违规窗口探测结果：首次命中预告 5 秒后关闭，持续停留满 5 秒再执行关闭，切离则清除计时。"""
+        if self.shutting_down or self.dm.resetting:
+            self._app_rule_pending = None
+            return
+        if info is None:
+            self._app_rule_pending = None
+            return
+        root_hwnd, exe, title, why = info
+        key = (root_hwnd, why)
+        now = time.monotonic()
+        pending = getattr(self, "_app_rule_pending", None)
+        if pending is None or pending[0] != key:
+            self._app_rule_pending = (key, now)
+            msg = (tr("{exe} 在黑名单里，5 秒后将关闭该窗口，请切走或保存。", exe=exe) if why == "blacklist-app"
+                   else tr("{exe} 不在白名单里，5 秒后将关闭该窗口，请切走或保存。", exe=exe))
+            toast.warn(msg)
+            return
+        if now - pending[1] < 5.0:
+            return
+        self._app_rule_pending = None
+        if window_guard.close_window(root_hwnd):
+            self._apply_app_rule_hit((exe, title, why))
 
     def _apply_app_rule_hit(self, hit):
         """把后台窗口探测的结果应用到业务状态和界面 (必须回到 Tk 线程)."""

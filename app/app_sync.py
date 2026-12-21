@@ -76,6 +76,19 @@ class SyncMixin:
         self.timer_owner = self.sync.my_id
         self.last_op = time.time() * 1000
 
+    def timer_owner_name(self) -> str:
+        """返回当前计时器主人的设备显示名（本机或对方名称）。"""
+        owner = str(getattr(self, "timer_owner", "") or "")
+        sync = getattr(self, "sync", None)
+        if not owner or (sync is not None and owner == sync.my_id):
+            name = getattr(sync, "my_name", "") if sync is not None else ""
+            return f"本机 ({name})" if name else "本机"
+        if sync is not None:
+            peer = (sync.peers() or {}).get(owner)
+            if isinstance(peer, dict) and peer.get("name"):
+                return str(peer["name"])
+        return owner
+
     def _timer_auto_ok(self) -> bool:
         """自动结束专注, 记下休息这类没人按按钮的操作, 由状态的主人做;
         主人不在线 (2 分钟没同步) 时本机来做."""
@@ -269,7 +282,7 @@ class SyncMixin:
         self.refresh_display()
         self.update_log_badge()
         self.update_settings_badge()
-        self._refresh_if_visible("rules", "stats", "cal", "log")
+        self._refresh_if_visible("rules", "stats", "cal", "log", "settings")
 
     def after_sync_settings(self, keys):
         """同步来的设置生效之后: 和本机修改生效时一样刷新."""

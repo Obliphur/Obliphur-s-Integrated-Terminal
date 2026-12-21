@@ -152,7 +152,7 @@ function renderExternalView(area) {
       });
     }
     const r = await postAction({ type: 'ext_add_problem', title, content, image: imageData });
-    if (r && r.ok) { activeExtProblem = r.problem; await fetchState(); }
+    if (r && r.ok) { clearFormDrafts(['extTitleInput', 'extContentInput']); activeExtProblem = r.problem; await fetchState(); }
     else { extErr = (r && r.error) || '导入失败'; renderMain(); }
   };
   document.querySelectorAll('[data-open-ext]').forEach(btn => {
@@ -181,6 +181,7 @@ function renderExternalView(area) {
         if (inp && !inp.value) inp.value = prompt;
         return;
       }
+      clearFormDrafts(['extAskInput']);
       const jid = r.job_id;
       const finish = async (res) => {
         extBusy = false;
@@ -402,6 +403,15 @@ function connectSSE() {
   });
   es.onerror = () => { try { es.close(); } catch (_) {} setTimeout(connectSSE, 1500); };
 }
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el || !el.closest || !el.closest('#mainArea') || workspace || immersiveMode) return;
+  const key = _draftKeyFor(el);
+  if (!key) return;
+  if (el.value) formDrafts[key] = el.value;
+  else delete formDrafts[key];
+});
 
 if ($('btnCourseExit')) $('btnCourseExit').onclick = async () => { await flushResume(); postAction({ type: 'course_exit_page' }); };
 if ($('btnCourseSidebar')) $('btnCourseSidebar').onclick = () => postAction({ type: 'course_toggle_sidebar' });

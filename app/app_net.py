@@ -246,9 +246,17 @@ class NetMixin:
 
     def on_net_ctrl(self):
         if self.net.mode == "pending":
-            self.net.cancel()
+            if not toast.ask(tr("确定取消本次联网申请的冷静期吗？"),
+                             title=tr("取消申请"), ok_text=tr("取消申请"), danger=True):
+                return
+            if self.net.mode == "pending":
+                self.net.cancel()
         elif self.net.mode == "online":
-            self.net.end_early()
+            if not toast.ask(tr("确定现在提前断开网络吗？"),
+                             title=tr("提前断网"), ok_text=tr("立即断网"), danger=True):
+                return
+            if self.net.mode == "online":
+                self.net.end_early()
         self.refresh_net(force=True)
 
     def on_net_upgrade(self):
@@ -500,6 +508,16 @@ class NetMixin:
         if event:
             self._refresh_if_visible("stats")
         if event == "started":
+            self._net_expire_warned = ""
             toast.success(tr("网络已开启."))
         elif event == "ended":
+            self._net_expire_warned = ""
             toast.warn(tr("时间到,网络已断开."))
+        elif self.net.mode != "online":
+            self._net_expire_warned = ""
+        if self.net.mode == "online" and not self.net.dev_mode:
+            left = float(getattr(self.net, "grant_left", 0.0) or 0.0)
+            lid = str(getattr(self.net, "live_id", "") or "online")
+            if 0 < left <= 60 and getattr(self, "_net_expire_warned", "") != lid:
+                self._net_expire_warned = lid
+                toast.warn(tr("联网将在 1 分钟内到期断开，请注意保存进度。"))

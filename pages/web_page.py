@@ -154,9 +154,33 @@ class WebPageAdapter(tk.Frame):
             except tk.TclError:
                 pass
         if self._wv_host is not None:
+            self._wv_host.set_background_color(COLORS["bg"])
             self._wv_host.set_visible(self._visible)
             if self._visible:
                 self.after_idle(self._sync_webview_visible)
+
+    def apply_theme(self):
+        """同步容器底色与 WebView2 默认背景色，减少切换主题时的闪烁。"""
+        if self._destroyed:
+            return
+        bg = COLORS["bg"]
+        try:
+            self.configure(bg=bg)
+        except tk.TclError:
+            pass
+        if self._native_host is not None:
+            try:
+                self._native_host.configure(bg=bg)
+            except tk.TclError:
+                pass
+        if self._wv_loading is not None:
+            try:
+                self._wv_loading.configure(bg=bg, fg=COLORS["text_dim"])
+            except tk.TclError:
+                pass
+        if self._wv_host is not None:
+            self._wv_host.set_background_color(bg)
+        self._notify()
 
     def _sync_webview_visible(self):
         if self._destroyed or not self._use_webview or self._wv_host is None:
@@ -460,7 +484,16 @@ class WebSidebar:
 
     def _ready(self):
         if self._host:
+            self._host.set_background_color(COLORS["bg_card"])
             self._host.set_visible(self._visible)
+
+    def apply_theme(self):
+        """同步侧边栏宿主背景色并通知前端刷新主题配色。"""
+        if self._destroyed:
+            return
+        if self._host is not None:
+            self._host.set_background_color(COLORS["bg_card"])
+        self.notify()
 
     def fallback(self):
         self._use_webview = False

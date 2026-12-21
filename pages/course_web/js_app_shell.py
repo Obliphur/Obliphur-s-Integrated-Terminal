@@ -197,6 +197,46 @@ function playClick(accent = false, delaySec = 0) {
   } catch (_) {}
 }
 
+const formDrafts = Object.create(null);
+const _DRAFT_SKIP_TYPES = new Set(['file', 'checkbox', 'radio', 'range', 'hidden', 'button', 'submit', 'reset', 'color', 'image']);
+function _draftKeyFor(el) {
+  if (!el || !el.tagName) return '';
+  const tag = el.tagName.toUpperCase();
+  if (tag !== 'TEXTAREA' && tag !== 'INPUT') return '';
+  if (tag === 'INPUT' && _DRAFT_SKIP_TYPES.has(String(el.type || 'text').toLowerCase())) return '';
+  return el.getAttribute('data-draft-key') || el.id || '';
+}
+function clearFormDrafts(keys) {
+  const list = Array.isArray(keys) ? keys : [keys];
+  for (const k of list) {
+    if (k) delete formDrafts[k];
+  }
+}
+function restoreFormDrafts(area) {
+  if (!area || workspace || immersiveMode) return;
+  area.querySelectorAll('textarea, input').forEach(el => {
+    const key = _draftKeyFor(el);
+    if (!key || !Object.prototype.hasOwnProperty.call(formDrafts, key)) return;
+    if (el.value !== formDrafts[key]) el.value = formDrafts[key];
+  });
+}
+const _ACTION_DRAFT_KEYS = {
+  ext_add_problem: ['extTitleInput', 'extContentInput'],
+  ext_ask_problem: ['extAskInput'],
+  eng_add_expression: ['engNewPhrase', 'engNewNote'],
+  eng_save_expression: ['engNewPhrase', 'engNewNote'],
+  lit_add_book: ['litNewTitle', 'litNewAuthor', 'litNewChapter'],
+  chn_classic_ask: ['chnClassicChatInput'],
+  teacher_ask: ['teacherInput'],
+};
+function _clearDraftsForAction(type) {
+  if (!type) return;
+  if (_ACTION_DRAFT_KEYS[type]) clearFormDrafts(_ACTION_DRAFT_KEYS[type]);
+  if (/_(submit_exercise|submit_answer|grade_exercise|grade_answer)$/.test(type)) {
+    clearFormDrafts(['gkeAnswerInput', 'bioAnswerInput', 'chemAnswerInput', 'chnAnsInput', 'chnProcInput', 'physAnsInput', 'physProcInput', 'oepAnsInput', 'oepProcInput']);
+  }
+}
+
 async function postAction(payload) {
   const single = payload && /_generate_exercise$/.test(payload.type) && payload.question_prompt == null;
   if (single) payload.question_prompt = questionPrompts.get(payload.module_id) || '';
@@ -208,6 +248,7 @@ async function postAction(payload) {
     });
     const result = await res.json();
     if (single && result && result.ok) clearPrompt(payload.module_id, payload.question_prompt);
+    if (result && result.ok && payload && payload.type) _clearDraftsForAction(payload.type);
     return result || {ok: false, error: '返回数据为空'};
   } catch (err) {
     return {ok: false, error: (err && err.message) ? String(err.message) : '请求失败，请重试'};
@@ -585,6 +626,11 @@ function renderMain() {
   const area = $('mainArea');
   const route = currentView === 'course' ? state.active_course + '/' + currentTab : currentView;
   if (area.dataset.route !== route) { scrollCourseToTop(); area.dataset.route = route; }
+  _renderMainBody(area);
+  restoreFormDrafts(area);
+}
+
+function _renderMainBody(area) {
   if (currentView === 'overview') { renderOverviewView(area); return; }
   if (currentView === 'external') { renderExternalView(area); return; }
   if (currentView === 'teacher') { renderTeacherView(area, null); return; }

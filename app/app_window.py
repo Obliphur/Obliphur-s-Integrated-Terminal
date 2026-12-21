@@ -100,6 +100,20 @@ class WindowMixin(SidebarMixin):
         self._apply_titlebar()
         # 都市之意: 主窗口标题是"指令终端" (其他主题用程序名)
         self.root.title((tr("指令终端") if getattr(config, "THEME", "") == "urban_will" else APP_NAME) + closedtest.tag())
+        # 同步已存在 WebView2 宿主与侧边栏的主题底色
+        if getattr(self, "web_sidebar", None) is not None and hasattr(self.web_sidebar, "apply_theme"):
+            try:
+                self.web_sidebar.apply_theme()
+            except Exception:
+                pass
+        pages = getattr(self, "pages", None)
+        if isinstance(pages, dict):
+            for pg in list(pages.values()):
+                if hasattr(pg, "apply_theme"):
+                    try:
+                        pg.apply_theme()
+                    except Exception:
+                        pass
 
     def _apply_tk_options(self):
         """没有单独指定颜色的 tk 控件 (列表框, 多行文本, 下拉框弹出列表) 的默认色."""
@@ -568,6 +582,12 @@ class WindowMixin(SidebarMixin):
                 self._rebuilding = False
 
     def _rebuild_ui(self, cover=None):
+        # 重建前记录当前页面与设置页当前标签，重建后尽量恢复原位置
+        prev_page = getattr(self, "current_page", None)
+        prev_settings_tab = None
+        if isinstance(getattr(self, "pages", None), dict) and dict.__contains__(self.pages, "settings"):
+            prev_settings_tab = getattr(self.pages["settings"], "_tab", None)
+
         if hasattr(self, "web_sidebar"):
             try:
                 self.web_sidebar.destroy()
@@ -602,9 +622,25 @@ class WindowMixin(SidebarMixin):
         self.nav_btns = {}
         self._apply_geometry()
         self._build_layout(self.root, cover)
-        key = self.current_page if self.current_page in self.pages else (
-            "room" if self.comm.cfg.get("room_auto_enter", True) else "comm")
+        if prev_page in self.pages:
+            key = prev_page
+        elif prev_page == "prescript":
+            back = getattr(self, "_prescript_back", "timer")
+            key = back if back in self.pages else "timer"
+        elif self.current_page in self.pages:
+            key = self.current_page
+        else:
+            key = "room" if self.comm.cfg.get("room_auto_enter", True) else "comm"
         self.show_page(key)
+        if key == "settings" and prev_settings_tab:
+            try:
+                sp = self.pages["settings"]
+                if hasattr(sp, "show_tab"):
+                    sp.show_tab(prev_settings_tab)
+                if hasattr(sp, "notify_changed"):
+                    sp.notify_changed()
+            except Exception:
+                pass
         self.ach_popups.close_all_windows()       # 达成提示按新的主题 / 语言重新画
         self.ach_popups.sync()
 

@@ -74,11 +74,22 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     padding: 3px 4px; border-radius: 6px;
   }
   .row-label {
-    width: 136px; flex-shrink: 0;
+    width: 156px; flex-shrink: 0;
     font-weight: 700; font-size: 13px;
     color: var(--text-dim);
     white-space: nowrap;
   }
+  .err-banner {
+    display: none;
+    padding: 7px 12px;
+    border-radius: 6px;
+    border: 1px solid #ef4444;
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .err-banner.show { display: block; }
   .row-label.accent { color: var(--accent); }
   .row-label.active { color: var(--text); }
   .cells {
@@ -114,12 +125,38 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
   <div id="dateLine" class="date-line"></div>
+  <div id="errBanner" class="err-banner"></div>
   <div id="listCard" class="list-card"></div>
 </div>
 <script>
 const TOKEN = __TOKEN__;
 const $ = id => document.getElementById(id);
 let pendingScrollSeq = -1;
+let errTimer = null;
+
+function showError(msg) {
+  const el = $('errBanner');
+  if (!el) return;
+  el.textContent = msg || '提交失败，请重试';
+  el.classList.add('show');
+  if (errTimer) clearTimeout(errTimer);
+  errTimer = setTimeout(() => {
+    el.classList.remove('show');
+    errTimer = null;
+  }, 4500);
+}
+
+function clearError() {
+  const el = $('errBanner');
+  if (!el) return;
+  el.classList.remove('show');
+  if (errTimer) {
+    clearTimeout(errTimer);
+    errTimer = null;
+  }
+}
+
+$('errBanner').onclick = clearError;
 
 function applyColors(c) {
   if (!c) return;
@@ -141,10 +178,20 @@ async function postAction(payload) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload)
     });
+    if (!res.ok) {
+      showError('提交失败（状态码 ' + res.status + '），请重试');
+      return null;
+    }
     const j = await res.json();
     if (j && j.state) render(j.state);
+    if (j && j.ok === false && !j.cancelled) {
+      showError('提交失败：' + (j.error || '请重试'));
+    } else if (j && j.ok) {
+      clearError();
+    }
     return j;
   } catch (_) {
+    showError('提交失败：无法连接到本地服务，请重试');
     return null;
   }
 }
@@ -196,20 +243,37 @@ function render(s) {
         inp = document.createElement('input');
         inp.type = 'text';
         inp.className = 'cell-input';
+        inp.dataset.h = String(rowData.h);
+        inp.dataset.i = String(cell.i);
         inp.dataset.cellKey = cellKey;
         inp.addEventListener('keydown', async (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
-            const res = await postAction({type: 'commit', h: rowData.h, i: cell.i, text: inp.value, enter: true});
-            if (!res || res.ok !== false) inp.blur();
+            const curH = Number(inp.dataset.h);
+            const curI = Number(inp.dataset.i);
+            inp.dataset.skipBlur = '1';
+            const res = await postAction({type: 'commit', h: curH, i: curI, text: inp.value, enter: true});
+            if (res && res.ok !== false) {
+              inp.blur();
+            } else {
+              delete inp.dataset.skipBlur;
+            }
           }
         });
         inp.addEventListener('blur', () => {
+          if (inp.dataset.skipBlur === '1') {
+            delete inp.dataset.skipBlur;
+            return;
+          }
           if (inp.disabled) return;
-          postAction({type: 'commit', h: rowData.h, i: cell.i, text: inp.value, enter: false});
+          const curH = Number(inp.dataset.h);
+          const curI = Number(inp.dataset.i);
+          postAction({type: 'commit', h: curH, i: curI, text: inp.value, enter: false});
         });
         cellsEl.appendChild(inp);
       }
+      inp.dataset.h = String(rowData.h);
+      inp.dataset.i = String(cell.i);
       inp.dataset.cellKey = cellKey;
       inp.disabled = !!cell.disabled;
       inp.classList.toggle('wait', !!cell.wait);

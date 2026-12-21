@@ -214,14 +214,27 @@ class HotkeyEdgeDetector:
 
 
 class GlobalHotkeyWatcher:
-    """基于 GetAsyncKeyState 轮询的全局多键快捷键监听器（支持 Ctrl+X+C 等多主键组合）。"""
+    """全局快捷键监听器：单主键组合优先使用 RegisterHotKey 消费按键，多主键或注册失败回退轮询。"""
+
+    _HOTKEY_ID = 1
+    _WM_HOTKEY = 0x0312
+    _PM_REMOVE = 0x0001
+    _MOD_FLAGS = {
+        "Alt": 0x0001,
+        "Ctrl": 0x0002,
+        "Shift": 0x0004,
+        "Win": 0x0008,
+    }
+    _MOD_NOREPEAT = 0x4000
 
     def __init__(self, root: tk.Misc, hotkey: str, on_trigger: Callable[[], None], poll_ms: int = 35):
         self._root = root
         self._on_trigger = on_trigger
         self._poll_s = max(0.015, float(poll_ms) / 1000.0)
         self._lock = threading.Lock()
-        self._detector = HotkeyEdgeDetector(parse_hotkey(hotkey))
+        self._spec = parse_hotkey(hotkey)
+        self._spec_version = 1
+        self._detector = HotkeyEdgeDetector(self._spec)
         self._watch_vks: tuple[int, ...] = self._collect_watch_vks()
         self._paused = False
         self._stop_event = threading.Event()
@@ -237,6 +250,8 @@ class GlobalHotkeyWatcher:
     def set_hotkey(self, hotkey: str):
         spec = parse_hotkey(hotkey)
         with self._lock:
+            self._spec = spec
+            self._spec_version += 1
             self._detector.set_spec(spec)
             extra = set(self._collect_watch_vks())
             if spec is not None:
@@ -272,22 +287,88 @@ class GlobalHotkeyWatcher:
         if t is not None and t.is_alive():
             t.join(timeout=0.3)
 
+    @classmethod
+    def _single_key_register_args(cls, spec: tuple[frozenset[str], tuple[int, ...]] | None) -> tuple[int, int] | None:
+        if spec is None:
+            return None
+        mods, vks = spec
+        if not mods or len(vks) != 1:
+            return None
+        flags = 0
+        for mod in mods:
+            flag = cls._MOD_FLAGS.get(mod)
+            if not flag:
+                return None
+            flags |= flag
+        return flags | cls._MOD_NOREPEAT, int(vks[0])
+
     def _loop(self):
+        from ctypes import wintypes
+
         user32 = ctypes.windll.user32
         get_key = user32.GetAsyncKeyState
-        while not self._stop_event.is_set():
-            with self._lock:
-                paused = self._paused
-                vks = self._watch_vks
-                detector = self._detector
-            if not paused and vks:
-                pressed = {vk for vk in vks if get_key(vk) & 0x8000}
-                if detector.update(pressed):
-                    try:
-                        self._root.after(0, self._on_trigger)
-                    except tk.TclError:
-                        break
-            time.sleep(self._poll_s)
+        reg_hk = user32.RegisterHotKey
+        reg_hk.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
+        reg_hk.restype = wintypes.BOOL
+        unreg_hk = user32.UnregisterHotKey
+        unreg_hk.argtypes = (wintypes.HWND, ctypes.c_int)
+        unreg_hk.restype = wintypes.BOOL
+        peek_msg = user32.PeekMessageW
+        peek_msg.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT)
+        peek_msg.restype = wintypes.BOOL
+
+        msg = wintypes.MSG()
+        registered = False
+        applied_version = -1
+
+        try:
+            while not self._stop_event.is_set():
+                with self._lock:
+                    paused = self._paused
+                    vks = self._watch_vks
+                    detector = self._detector
+                    spec = self._spec
+                    version = self._spec_version
+
+                if version != applied_version:
+                    if registered:
+                        try:
+                            unreg_hk(None, self._HOTKEY_ID)
+                        except Exception:
+                            pass
+                        registered = False
+                    reg_args = self._single_key_register_args(spec)
+                    if reg_args is not None:
+                        try:
+                            registered = bool(reg_hk(None, self._HOTKEY_ID, reg_args[0], reg_args[1]))
+                        except Exception:
+                            registered = False
+                    applied_version = version
+
+                if registered:
+                    triggered = False
+                    while peek_msg(ctypes.byref(msg), None, self._WM_HOTKEY, self._WM_HOTKEY, self._PM_REMOVE):
+                        if msg.wParam == self._HOTKEY_ID and not paused:
+                            triggered = True
+                    if triggered:
+                        try:
+                            self._root.after(0, self._on_trigger)
+                        except tk.TclError:
+                            break
+                elif not paused and vks:
+                    pressed = {vk for vk in vks if get_key(vk) & 0x8000}
+                    if detector.update(pressed):
+                        try:
+                            self._root.after(0, self._on_trigger)
+                        except tk.TclError:
+                            break
+                time.sleep(self._poll_s)
+        finally:
+            if registered:
+                try:
+                    unreg_hk(None, self._HOTKEY_ID)
+                except Exception:
+                    pass
 
 
 # ────────────────────────── Win32 窗口样式工具 ──────────────────────────
@@ -308,8 +389,8 @@ def _top_hwnd(win: tk.Misc) -> int:
         return 0
 
 
-def style_close_only_resizable(win: tk.Toplevel):
-    """保留标题栏、关闭按钮与边框拖拽调整大小，去掉最小化与最大化按钮。"""
+def style_close_only_resizable(win: tk.Toplevel, allow_minimize: bool = False):
+    """保留标题栏、关闭按钮与边框拖拽调整大小，按需保留最小化按钮，去掉最大化按钮。"""
     win.update_idletasks()
     if not IS_WINDOWS:
         return
@@ -331,7 +412,13 @@ def style_close_only_resizable(win: tk.Toplevel):
         SWP_FRAMECHANGED = 0x0020
 
         style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-        style = (style | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME) & ~(WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+        keep_flags = WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+        strip_flags = WS_MAXIMIZEBOX
+        if allow_minimize:
+            keep_flags |= WS_MINIMIZEBOX
+        else:
+            strip_flags |= WS_MINIMIZEBOX
+        style = (style | keep_flags) & ~strip_flags
         user32.SetWindowLongW(hwnd, GWL_STYLE, style)
         user32.SetWindowPos(
             hwnd, 0, 0, 0, 0, 0,
@@ -341,51 +428,30 @@ def style_close_only_resizable(win: tk.Toplevel):
         pass
 
 
-def bring_to_front(win: tk.Toplevel):
-    """将窗口提到最前并聚焦（绕过 Windows 前台窗口锁）。"""
+def bring_to_front(win: tk.Toplevel, topmost: bool | None = None):
+    """温和将窗口提到前台并聚焦，不暴力附加前台线程队列或强改置顶状态。"""
     try:
         win.deiconify()
         win.update_idletasks()
-        win.attributes("-topmost", True)
+        if topmost is not None:
+            win.attributes("-topmost", bool(topmost))
         win.lift()
     except tk.TclError:
         return
     if IS_WINDOWS:
         try:
             user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
             hwnd = _top_hwnd(win)
             if hwnd:
+                SW_RESTORE = 9
                 SW_SHOW = 5
-                HWND_TOPMOST = -1
-                SWP_NOSIZE = 0x0001
-                SWP_NOMOVE = 0x0002
-                SWP_SHOWWINDOW = 0x0040
-                user32.ShowWindow(hwnd, SW_SHOW)
-                fg_hwnd = user32.GetForegroundWindow()
-                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
-                cur_tid = kernel32.GetCurrentThreadId()
-                attached = False
-                if fg_tid and cur_tid and fg_tid != cur_tid:
-                    attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
-                try:
-                    user32.BringWindowToTop(hwnd)
-                    ok = user32.SetForegroundWindow(hwnd)
-                    if not ok:
-                        user32.SetWindowPos(
-                            hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                        )
-                        user32.SetForegroundWindow(hwnd)
-                    user32.SetActiveWindow(hwnd)
-                    user32.SetFocus(hwnd)
-                finally:
-                    if attached:
-                        user32.AttachThreadInput(cur_tid, fg_tid, False)
+                user32.ShowWindow(hwnd, SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW)
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
     try:
-        win.focus_force()
+        win.focus_set()
     except tk.TclError:
         pass
 
@@ -645,7 +711,7 @@ class FloatingToolPicker:
 
 
 class FloatingWebWindow:
-    """只显示网页本身的悬浮窗，右上角仅保留关闭按钮，无任何快捷栏。"""
+    """网页悬浮窗：支持置顶切换、最小化、Esc 关闭与外网右键菜单。"""
 
     def __init__(
         self,
@@ -660,6 +726,7 @@ class FloatingWebWindow:
         self.tool = tool
         self._on_closed = on_closed
         self._closed = False
+        self._topmost = True
         self._host: WebView2Host | None = None
 
         w, h = _clamp_size(width, height)
@@ -670,15 +737,29 @@ class FloatingWebWindow:
         self.win.configure(bg=COLORS["bg"])
 
         self.win.geometry(_center_geometry(self.win, w, h, root))
-        style_close_only_resizable(self.win)
+        style_close_only_resizable(self.win, allow_minimize=True)
         self.win.attributes("-topmost", True)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", lambda _e: self.close())
+
+        top_bar = tk.Frame(self.win, bg=COLORS["bg_card"])
+        top_bar.pack(side="top", fill="x")
+        self._pin_btn = tk.Label(
+            top_bar, text=tr("取消置顶"), bg=COLORS["bg_card"], fg=COLORS["text_dim"],
+            font=config.font("small"), cursor="hand2", padx=10, pady=4,
+        )
+        self._pin_btn.pack(side="right")
+        self._pin_btn.bind("<Button-1>", lambda _e: self.toggle_topmost())
+        self._pin_btn.bind("<Enter>", lambda _e: self._pin_btn.configure(bg=COLORS["border"], fg=COLORS["text"]))
+        self._pin_btn.bind("<Leave>", lambda _e: self._pin_btn.configure(bg=COLORS["bg_card"], fg=COLORS["text_dim"]))
+        tk.Frame(self.win, bg=COLORS["border"], height=1).pack(side="top", fill="x")
 
         if is_webview2_available():
             self._host = WebView2Host(
                 self.win,
                 bg=COLORS["bg"],
                 use_system_proxy=True,
+                allow_context_menu=True,
                 on_error=self._on_web_error,
             )
             self._host.pack(fill="both", expand=True)
@@ -692,7 +773,17 @@ class FloatingWebWindow:
                 wraplength=max(200, w - 32), justify="center",
             ).pack(expand=True, padx=16, pady=16)
 
-        bring_to_front(self.win)
+        bring_to_front(self.win, topmost=self._topmost)
+
+    def toggle_topmost(self):
+        if self._closed:
+            return
+        self._topmost = not self._topmost
+        try:
+            self.win.attributes("-topmost", self._topmost)
+            self._pin_btn.configure(text=tr("取消置顶") if self._topmost else tr("置顶"))
+        except tk.TclError:
+            pass
 
     def _on_web_error(self, msg: str):
         if self._closed:
@@ -709,7 +800,7 @@ class FloatingWebWindow:
 
     def bring_to_front(self):
         if not self._closed:
-            bring_to_front(self.win)
+            bring_to_front(self.win, topmost=self._topmost)
 
     def close(self):
         if self._closed:

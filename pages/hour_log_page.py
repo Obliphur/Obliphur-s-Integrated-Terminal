@@ -268,7 +268,10 @@ class HourLogPage(tk.Frame):
             ended = end <= now or (split and start + timedelta(minutes=30) <= now)
             is_wait = awaiting is not None and start <= awaiting < end
             is_now = enabled and start <= now < end
-            label = f"{start.hour:02d}:00" if seed is None or shown else "???"
+            if seed is None or shown:
+                label = tr("昨日 23:00") if h == 0 else f"{start.hour:02d}:00"
+            else:
+                label = "???"
             if seed is not None and not shown:
                 pass
             elif is_now:
@@ -348,12 +351,19 @@ class HourLogPage(tk.Frame):
             self.after(0, self._open_settings)
             return {"ok": True}
         if atype == "commit":
-            h = int(body.get("h", -1))
-            i = int(body.get("i", 0))
-            raw_text = str(body.get("text") or "")
-            enter = bool(body.get("enter", False))
-            res = self._commit_text(h, i, raw_text, enter=enter)
-            return {"ok": res is not False, "state": self._build_web_state()}
+            try:
+                h = int(body.get("h", -1))
+                i = int(body.get("i", 0))
+                raw_text = str(body.get("text") or "")
+                enter = bool(body.get("enter", False))
+                res = self._commit_text(h, i, raw_text, enter=enter)
+                return {
+                    "ok": res is not False,
+                    "cancelled": res is False,
+                    "state": self._build_web_state(),
+                }
+            except Exception as e:
+                return {"ok": False, "error": str(e) or type(e).__name__}
         return {"ok": False, "error": f"unknown_action:{atype}"}
 
     def _build(self):
@@ -589,7 +599,10 @@ class HourLogPage(tk.Frame):
 
             is_wait = awaiting is not None and start <= awaiting < end
             is_now = enabled and start <= now < end
-            label = f"{start.hour:02d}:00" if seed is None or shown else "???"   # 左边写这一小时的起点
+            if seed is None or shown:
+                label = tr("昨日 23:00") if h == 0 else f"{start.hour:02d}:00"   # 左边写这一小时的起点
+            else:
+                label = "???"
             if seed is not None and not shown:
                 pass
             elif is_now:

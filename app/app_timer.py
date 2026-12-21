@@ -48,6 +48,21 @@ class TimerMixin:
                     self.sync.sync_now()
 
         elif self.state == RUNNING:
+            preview_minutes = self.contract.focus_minutes(self.start_wall, self._focus_wall())
+            deep_tid = self.contract.focus_check(preview_minutes * 60)
+            if deep_tid:
+                if self.contract.fog():
+                    confirm_msg = tr("当前合约包含纵深推进词条，现在结束专注可能触发违约。确定结束吗？")
+                else:
+                    confirm_msg = tr("当前专注只有 {m} 分钟（至少 {n} 分钟），现在结束将触发合约违约。确定结束专注吗？").format(
+                        m=int(preview_minutes), n=contract_mod.DEEP[deep_tid] // 60)
+                if not toast.ask(confirm_msg, title=tr("结束专注"), ok_text=tr("结束专注"), danger=True):
+                    return
+            else:
+                if not toast.ask(tr("确定结束当前专注并进入休息吗？"), title=tr("结束专注"), ok_text=tr("结束专注")):
+                    return
+            if self.state != RUNNING:
+                return
             end_wall = datetime.now()
             self._close_focus_pause()          # 暂停中结束: 先把暂停的时段记为空闲
             # 阻滞: 只减慢合约内那部分专注的时间 (MECHANICS 18.3); 暂停倒退已经扣掉 (6.9)

@@ -17,6 +17,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 
 import config
+import toast
 from config import COLORS
 from i18n import tr
 from prescript import IDLE_ENTRIES, pad_code, type_code
@@ -137,6 +138,7 @@ class PrescriptPage(tk.Frame):
         self._image = None
         self._editor = None           # X 词条的输入框 (打开时盖在页面上)
         self._editor_for = ""         # 已经为哪一条指令打开过输入框 (每条只自动打开一次)
+        self._confirming_close_editor = False
         self._build()
         top = self.winfo_toplevel()
         self._esc_id = top.bind("<Escape>", self._on_escape, add="+")
@@ -299,7 +301,28 @@ class PrescriptPage(tk.Frame):
         self.focus_set()
 
     def _close_editor(self):
-        """没保存就关掉: 等于没改, 指令作废."""
+        """没保存就关掉: 等于没改, 指令作废. 有内容时先二次确认防止误按 Esc 丢文."""
+        if self._confirming_close_editor:
+            return
+        if self._editor is not None and self._editor.content().strip():
+            self._confirming_close_editor = True
+            try:
+                ok = toast.ask(
+                    tr("确定放弃本次反思并作废当前指令吗？\n未保存的内容将会丢失。"),
+                    title=tr("放弃反思"),
+                    ok_text=tr("放弃并作废"),
+                    cancel_text=tr("继续编辑"),
+                    danger=True,
+                )
+            finally:
+                self._confirming_close_editor = False
+            if not ok:
+                if self._editor is not None:
+                    try:
+                        self._editor.text.focus_set()
+                    except tk.TclError:
+                        pass
+                return
         self.engine.abandon_log()
         self._drop_editor()
         self.refresh()

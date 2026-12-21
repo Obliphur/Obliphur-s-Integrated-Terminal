@@ -4,6 +4,7 @@ from datetime import datetime
 
 import config
 import contract as C
+import toast
 from config import COLORS, fmt_hm, fmt_ms
 from i18n import tr
 from .widgets import ScrollArea, cfg, show_pack, hide_pack
@@ -143,6 +144,7 @@ class ContractPage(tk.Frame):
         self.on_invite = on_invite                    # 点了"拒绝" (False) / "接受" (True)
         self.locked_fn = locked_fn or (lambda: False)  # 已接受、尚未开始的联合行动: 词条保持不变
         self._inv = {}                                # refresh() 时读到的邀请
+        self._cam_loading = False                     # 等待摄像头就绪期间的 Loading 态
         self._hover = ""
         self._list_key = None
         self._tile_state = {}
@@ -447,11 +449,14 @@ class ContractPage(tk.Frame):
         sel = list(self.c.draft)
         if tid in sel:
             sel.remove(tid)
-        elif C.blocked_by(tid, sel):
-            return
-        elif not self.on_pick(tid):             # 录像等词条选中前先警告; 用户不同意就不选
-            return
         else:
+            other = C.blocked_by(tid, sel)
+            if other:
+                toast.warn(tr("「{a}」与已选词条「{b}」冲突，无法同时选择。",
+                              a=term_name(tid), b=term_name(other)))
+                return
+            if not self.on_pick(tid):                 # 录像等词条选中前先警告; 用户不同意就不选
+                return
             sel.append(tid)
         self.c.set_draft(sel)
         self.refresh()
@@ -645,18 +650,43 @@ class ContractPage(tk.Frame):
                               fill=P["level"] if i < n else P["clear"], outline="")
 
     def _clear(self):
-        if not self.c.active and not self._terms_locked():
-            self.c.set_draft([])
-            self.refresh()
-            self.on_change()
+        if self.c.active or self._terms_locked():
+            return
+        if not self.c.draft:
+            return
+        if not toast.ask(tr("确定清空当前已选的 {n} 个词条吗？", n=len(self.c.draft)),
+                         title=tr("清空词条"), ok_text=tr("清空"), danger=True):
+            return
+        if self.c.active or self._terms_locked():
+            return
+        self.c.set_draft([])
+        self.refresh()
+        self.on_change()
 
     def _start(self):
         if self._joint_pick:
             if not self.c.active and self.on_joint_pick:
                 self.on_joint_pick(list(self.c.draft))
             return
-        if not self.c.active and self.on_start and not self.blocked():
-            self.on_start(list(self.c.draft))
+        if self.c.active or not self.on_start:
+            return
+        if self._cam_loading:
+            toast.warn(tr("正在连接摄像头，请稍候。"))
+            return
+        why = self.blocked()
+        if why:
+            toast.warn(why)
+            return
+        self.on_start(list(self.c.draft))
+
+    def set_camera_loading(self, loading: bool):
+        """等待摄像头就绪期间将开始按钮置为 Loading 态并禁用，就绪或超时后恢复。"""
+        val = bool(loading)
+        if self._cam_loading == val:
+            return
+        self._cam_loading = val
+        self._start_off = None
+        self.refresh()
 
     def _respond(self, accept: bool):
         """对方发起的联合行动: 点了"拒绝" / "接受" (app 记下回复、恢复 / 保留词条)."""
@@ -758,14 +788,18 @@ class ContractPage(tk.Frame):
             why = self._inv.get("hint") or tr("🤝  对方邀请你一起行动")       # 对方发起的联合行动: 在这里选 拒绝 / 接受
         else:
             why = tr("联合行动: 选好词条后点下面的「确定选择」(去别的页面 = 取消)") if self._joint_pick else self.blocked()
-        cfg(self.btn_start, text=tr("确定选择") if self._joint_pick else tr("开始行动"))
+        cam_loading = bool(self._cam_loading) and not active and not inv and not self._joint_pick
+        if cam_loading:
+            cfg(self.btn_start, text=tr("连接摄像头中…"))
+        else:
+            cfg(self.btn_start, text=tr("确定选择") if self._joint_pick else tr("开始行动"))
         if why:
             cfg(self.lbl_block, text=why, fg=P["text"] if inv else P["dim"])
             show_pack(self.lbl_block, side="top", anchor="e", pady=(0, 2), before=btn)
         else:
             cfg(self.lbl_block, text="")
             hide_pack(self.lbl_block)
-        off = bool(why) and not self._joint_pick and not inv
+        off = cam_loading or (bool(why) and not self._joint_pick and not inv)
         if getattr(self, "_start_off", None) != off:
             self._start_off = off
             bg, fg = (P["start_off"], P["start_off_text"]) if off else (P["start"], P["start_text"])
