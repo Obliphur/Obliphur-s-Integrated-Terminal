@@ -864,13 +864,18 @@ class _BuiltinHandlersMixin:
             rep = self.store.submit_daily_report(persona=persona, course="english")
             if rep is None:
                 return {"ok": False, "error": "no_sessions_today"}
-            if rep.pop("_duplicate_submission", False):
+            is_dup = bool(rep.pop("_duplicate_submission", False))
+            if is_dup and str(rep.get("inspection_reply") or "").strip():
                 return {"ok": True, "report": rep, "duplicate": True}
+            if is_dup:
+                fresh = self.store.build_daily_report(day=rep.get("date"), course="english")
+                ephemeral_ctx = str((fresh or {}).get("ephemeral_context") or "")
+            else:
+                ephemeral_ctx = str(rep.get("ephemeral_context") or "")
             prompt_text = format_english_inspection_prompt(rep)
-            ephemeral_ctx = str(rep.get("ephemeral_context") or "")
             send_err = self._dispatch_daily_inspection(
                 rep, prompt_text, course="english", ephemeral_ctx=ephemeral_ctx,
             )
-            return {"ok": True, "report": rep, "comm_error": send_err}
+            return {"ok": True, "report": rep, "comm_error": send_err, **({"retried": True} if is_dup else {})}
 
         return None

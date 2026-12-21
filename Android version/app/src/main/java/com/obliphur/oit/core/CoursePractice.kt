@@ -389,12 +389,25 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             val next = "$stage.${number + 1}"
             if (mark.grade != "fail" && number < 4 && next !in unlocked.strings()) unlocked.put(next)
         }
+        val meta = JSONObject().put("feedback", mark.feedback.take(2000))
+        if (course.id == "english" && track == "writing") {
+            val wRow = batch.getJSONArray("questions").objects().firstOrNull { it.has("writing") }
+            val wTask = wRow?.optJSONObject("writing")
+            if (wTask != null) {
+                meta.put("task_id", wTask.optString("task_id").take(40))
+                    .put("task_title", wTask.optString("title").take(100))
+                    .put("source_excerpt", wTask.optString("source_excerpt").take(1500))
+                    .put("prompt_en", wTask.optString("prompt_en").take(500))
+                    .put("draft", wRow.optString("answer").take(4000))
+                    .put("evaluator", "ai")
+            }
+        }
         sessions.put(JSONObject().put("id", id).put("course", course.id).put("unit", unit).put("track", track)
             .put("mode", mode).put("date", now.toLocalDate().toString()).put("ts", now.toString())
             .put("score", mark.score).put("grade", mark.grade).put("hard_gate_failed", JSONArray(mark.gates))
             .put("duration_sec", ((System.currentTimeMillis() - batch.getLong("started")) / 1000).coerceAtLeast(0))
             .put("breakdown", JSONObject()).put("highlights", JSONArray()).put("weaknesses", JSONArray(mark.gates))
-            .put("meta", JSONObject().put("feedback", mark.feedback.take(2000))))
+            .put("meta", meta))
         while (sessions.length() > 400) sessions.remove(0)
         check(Store.write(stateFile, root))
     }

@@ -923,17 +923,22 @@ def grade_english_writing_with_ai(
             _ENG_GRADER_SYSTEM,
             user_prompt,
             temperature=0.2,
-            max_tokens=750,
-            timeout=45,
+            max_tokens=4096,
+            timeout=120,
         )
-    except Exception:
+    except Exception as exc:
+        local["fallback_reason"] = f"AI 批改调用失败：{str(exc)[:160]}"
         return local
 
     obj = _extract_json_obj(raw)
-    if not obj or not isinstance(obj.get("breakdown"), dict):
+    bd_raw = obj.get("breakdown") if isinstance(obj, dict) else None
+    if not isinstance(bd_raw, dict) and isinstance(obj, dict):
+        dims_list = obj.get("dimensions")
+        if isinstance(dims_list, list) and len(dims_list) == len(ENG_RUBRIC_DIMS):
+            bd_raw = {d: dims_list[i] for i, d in enumerate(ENG_RUBRIC_DIMS)}
+    if not obj or not isinstance(bd_raw, dict):
+        local["fallback_reason"] = "AI 批改返回格式无效，已改用本地规则评估"
         return local
-
-    bd_raw = obj["breakdown"]
     breakdown: dict[str, float] = {}
     for d in ENG_RUBRIC_DIMS:
         try:
@@ -977,7 +982,9 @@ def grade_english_writing_with_ai(
     raw_wks = obj.get("weaknesses")
     highlights = [str(h)[:120] for h in (raw_hls if isinstance(raw_hls, list) and raw_hls else local["highlights"]) if str(h).strip()][:3]
     weaknesses = [str(w)[:120] for w in (raw_wks if isinstance(raw_wks, list) and raw_wks else local["weaknesses"]) if str(w).strip()][:3]
-    feedback = str(obj.get("feedback") or local["feedback"]).strip()[:240]
+    feedback = str(
+        obj.get("feedback") or obj.get("comment") or obj.get("summary") or local["feedback"]
+    ).strip()[:400]
 
     return {
         "score": total_score,
@@ -1058,8 +1065,8 @@ def generate_english_exemplar_with_ai(
             _ENG_EXEMPLAR_SYSTEM,
             user_prompt,
             temperature=0.4,
-            max_tokens=800,
-            timeout=45,
+            max_tokens=4096,
+            timeout=120,
         )
     except Exception:
         return local, "local"
@@ -1181,8 +1188,8 @@ def generate_english_drill_with_ai(
             _ENG_DRILL_GEN_SYSTEM,
             user_prompt,
             temperature=0.6,
-            max_tokens=1600,
-            timeout=60,
+            max_tokens=4096,
+            timeout=120,
             task_label="英语出题",
         )
         obj = _extract_json_obj(raw)
@@ -1368,8 +1375,8 @@ def generate_english_writing_with_ai(
             _ENG_WRITING_GEN_SYSTEM,
             user_prompt,
             temperature=0.65,
-            max_tokens=1800,
-            timeout=65,
+            max_tokens=4096,
+            timeout=120,
             task_label="英语出题",
         )
     except Exception:

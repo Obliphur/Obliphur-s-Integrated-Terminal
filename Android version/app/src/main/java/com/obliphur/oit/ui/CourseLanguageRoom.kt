@@ -331,6 +331,9 @@ internal fun CoursePractice.reviewLanguage(store: CourseProgressStore, row: JSON
     val dimensions = if (writing != null) "语法与拼写准确度、地道度与去翻译腔、用词精准与语域、逻辑衔接与完成度"
         else "文本抓准度、原文证据力、技法与结构眼力、独立思辨与输出"
     val material = if (writing == null) row.getJSONObject("reading") else JSONObject()
+        .put("scenario_zh", writing.optString("scenario_zh"))
+        .put("source_excerpt", writing.optString("source_excerpt"))
+        .put("prompt_en", writing.optString("prompt_en"))
         .put("required_points", writing.getJSONArray("required_points"))
         .put("target_expressions", writing.getJSONArray("target_expressions"))
         .put("min_words", writing.getInt("min_words"))
@@ -342,10 +345,21 @@ internal fun CoursePractice.reviewLanguage(store: CourseProgressStore, row: JSON
     """.trimIndent(), JSONObject().put("stem", row.getString("stem")).put("material", material)
         .put("answer", answer).toString(), if (writing != null) "英语写作" else "语文阅读", row.getString("stem"))
     return runCatching {
-        val result = JSONObject(raw.removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
-        val values = result.getJSONArray("dimensions")
-        require(values.length() == 4)
-        val scores = List(4) { values.getDouble(it).also { value -> require(value in 0.0..25.0) } }
+        val result = parseJsonObjectLenient(raw) ?: error("invalid_json")
+        val dimKeys = listOf("accuracy", "naturalness", "precision", "coherence")
+        val scores: List<Double> = when {
+            result.optJSONArray("dimensions")?.length() == 4 -> {
+                val values = result.getJSONArray("dimensions")
+                List(4) { values.getDouble(it).also { value -> require(value in 0.0..25.0) } }
+            }
+            writing != null && result.optJSONObject("breakdown") != null -> {
+                val bd = result.getJSONObject("breakdown")
+                dimKeys.map { k -> bd.getDouble(k).also { value -> require(value in 0.0..25.0) } }
+            }
+            else -> error("missing_dimensions")
+        }
+        val fb = result.optString("feedback").ifBlank { result.optString("comment") }.ifBlank { result.optString("summary") }
+        if (fb.isNotBlank()) result.put("feedback", fb)
         val detail = dimensions.split("、").zip(scores).joinToString("\n") { (name, score) -> "$name  $score / 25" }
         val mark = CourseMark.parse(result.put("score", scores.sum()).toString())
         mark.copy(feedback = detail + "\n\n" + mark.feedback)

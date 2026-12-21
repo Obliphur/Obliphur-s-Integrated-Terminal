@@ -957,7 +957,15 @@ def main():
             assert eng_ai_veto["grade"] == "fail" and "insufficient_words" in eng_ai_veto["hard_gate_failed"]
 
             eng_ai_fb = grade_english_writing_with_ai({"api_key": "k"}, good_eng_payload, chat_fn=lambda *a, **k: ("broken", {}))
-            assert eng_ai_fb["evaluator"] == "local"
+            assert eng_ai_fb["evaluator"] == "local" and eng_ai_fb.get("fallback_reason")
+
+            captured_grade_kw = {}
+            def _mock_dims_ai(*a, **k):
+                captured_grade_kw.update(k)
+                return ('{"dimensions":[22,21,23,22],"comment":"句式衔接自然。"}', {})
+            eng_ai_dims = grade_english_writing_with_ai({"api_key": "k"}, good_eng_payload, chat_fn=_mock_dims_ai)
+            assert eng_ai_dims["evaluator"] == "ai" and eng_ai_dims["score"] == 88.0 and eng_ai_dims["feedback"] == "句式衔接自然。"
+            assert captured_grade_kw.get("max_tokens", 0) >= 4096 and captured_grade_kw.get("timeout", 0) >= 120
 
             eng_ex_loc = generate_english_exemplar_local(good_eng_payload, eng_loc)
             assert eng_ex_loc["natural"] and eng_ex_loc["advanced"]
@@ -1215,6 +1223,7 @@ def main():
                 "function esc(", "askTeacherWithContext", "renderSimpleMd",
                 "PC_PIANO_MAP", "pausedWorkspace", "oep_generate_exercise",
                 "renderOverviewView", "renderExternalView", "export_course_archive",
+                "btnEngGoHandin", "展开作答与批改详情", "fallback_reason",
             ):
                 assert marker in _COURSE_HTML, f"缺少前端功能标记: {marker}"
 

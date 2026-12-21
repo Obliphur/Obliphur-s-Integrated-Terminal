@@ -662,6 +662,8 @@ function renderEngWritingWorkspace(area) {
         <textarea class="textarea" id="engDraftBox" rows="7" placeholder="Write your English response here..." ${workspace.submitting ? 'disabled' : ''}>${escHtml(workspace.draft)}</textarea>
       </div>
 
+      ${workspace.submitError ? `<div class="err-banner">${escHtml(workspace.submitError)}</div>` : ''}
+
       <div class="row">
         <div class="spacer"></div>
         <button class="btn btn-primary" id="btnEngWriteSubmit" ${workspace.submitting ? 'disabled' : ''}>
@@ -677,6 +679,7 @@ function renderEngWritingWorkspace(area) {
             <span class="pill">${res.evaluator === 'ai' ? 'AI 精细批改' : '本地规则评估'}</span>
             ${workspace.initialScore !== null && workspace.revisionCount > 0 ? `<span class="pill pill-accent">初稿 ${workspace.initialScore} → 当前 ${res.score}</span>` : ''}
           </div>
+          ${(res.evaluator !== 'ai' && res.fallback_reason) ? `<div class="hint-gray" style="color:var(--warn)">${escHtml(res.fallback_reason)}</div>` : ''}
           <div class="row">
             ${Object.entries(res.breakdown || {}).map(([k, v]) => {
               const lbl = (state.eng_meta && state.eng_meta.dim_labels && state.eng_meta.dim_labels[k]) || k;
@@ -684,7 +687,9 @@ function renderEngWritingWorkspace(area) {
             }).join('')}
           </div>
           ${(res.hard_gate_failed || []).length ? `<div style="color:var(--err);font-size:12.5px">硬门槛未过：${escHtml(res.hard_gate_failed.join('；'))}</div>` : ''}
-          <div>${escHtml(res.feedback || '')}</div>
+          <div style="line-height:1.55">${escHtml(res.feedback || '')}</div>
+          ${(res.highlights || []).length ? `<div style="font-size:12.5px;color:var(--ok)"><strong>亮点：</strong>${res.highlights.map(h => escHtml(h)).join('；')}</div>` : ''}
+          ${(res.weaknesses || []).length ? `<div style="font-size:12.5px;color:var(--warn)"><strong>待改进：</strong>${res.weaknesses.map(w => escHtml(w)).join('；')}</div>` : ''}
           ${(res.chinglish_notes || []).length ? `
             <div style="border-top:1px dashed var(--border);padding-top:8px;display:flex;flex-direction:column;gap:5px">
               <strong>🔍 翻译腔 / 表达升级对照（Before → After）</strong>
@@ -694,10 +699,11 @@ function renderEngWritingWorkspace(area) {
                   <div class="dim">${escHtml(n.reason || '')}</div>
                 </div>`).join('')}
             </div>` : ''}
-          <div class="row" style="margin-top:4px">
+          <div class="row" style="margin-top:4px;flex-wrap:wrap;gap:6px">
             <button class="btn btn-primary" id="btnEngRevise">✏️ 基于原稿修正重交</button>
             <button class="btn" id="btnEngExemplar" ${workspace.exemplarLoading ? 'disabled' : ''}>${workspace.exemplarLoading ? '生成范例中…' : '📖 查看双档示范范例'}</button>
             <div class="spacer"></div>
+            <button class="btn btn-ok" id="btnEngGoHandin">预览并交卷（让人设点评）</button>
             <button class="btn" id="btnEngWriteDone">返回课程主页</button>
           </div>
         </div>
@@ -740,6 +746,7 @@ function renderEngWritingWorkspace(area) {
 
   $('btnEngWriteSubmit').onclick = async () => {
     workspace.submitting = true;
+    workspace.submitError = '';
     renderMain();
     const payload = {
       unit: s.unit,
@@ -766,6 +773,7 @@ function renderEngWritingWorkspace(area) {
       workspace.submitting = false;
       workspace.isRevising = false;
       if (doneRes && doneRes.ok && doneRes.result) {
+        workspace.submitError = '';
         workspace.result = doneRes.result;
         if (workspace.initialScore === null) workspace.initialScore = doneRes.result.score;
         workspace.prevScore = doneRes.result.score;
@@ -781,6 +789,7 @@ function renderEngWritingWorkspace(area) {
       engPollJob(out.job_id, finishGrade);
     } else {
       workspace.submitting = false;
+      workspace.submitError = (out && out.error) || '提交批改失败，请检查网络或模型配置';
       renderMain();
     }
   };
@@ -821,6 +830,7 @@ function renderEngWritingWorkspace(area) {
       else { workspace.exemplarLoading = false; renderMain(); }
     };
   }
+  if ($('btnEngGoHandin')) $('btnEngGoHandin').onclick = async () => { workspace = null; await fetchState(); openHandinPreview('english'); };
   if ($('btnEngWriteDone')) $('btnEngWriteDone').onclick = () => { workspace = null; renderMain(); };
 }
 
@@ -934,16 +944,41 @@ function renderEngArchive(area) {
 
       <div class="card">
         <div class="card-hdr"><div class="card-title">📝 最近练习记录 (${sess.length})</div></div>
-        <div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto">
+        <div style="display:flex;flex-direction:column;gap:8px;max-height:420px;overflow-y:auto">
           ${sess.length ? sess.map(s => {
-            const rc = s.meta && Number(s.meta.revision_count || 0);
+            const m = s.meta || {};
+            const rc = Number(m.revision_count || 0);
+            const isWriting = s.track === 'writing';
+            const evalTag = isWriting ? (m.evaluator === 'ai' ? 'AI 精细批改' : '本地规则评估') : '';
+            const bdEntries = Object.entries(s.breakdown || {}).filter(([k]) => !isWriting || (state.eng_meta && state.eng_meta.dim_labels && state.eng_meta.dim_labels[k]));
+            const notes = Array.isArray(m.chinglish_notes) ? m.chinglish_notes : [];
+            const hasDetail = isWriting && (m.draft || notes.length || bdEntries.length || (s.highlights || []).length || (s.weaknesses || []).length);
             return `
-              <div class="row" style="padding:7px 9px;background:var(--bg-sub);border:1px solid var(--border);border-radius:7px">
-                <span>${escHtml(s.date)} · ${s.track === 'drill' ? '语感听写' : '写作'} ${escHtml(s.unit)}</span>
-                ${rc > 0 ? `<span class="pill pill-accent">修正 ${rc} 次</span>` : ''}
-                <div class="spacer"></div>
-                <strong>${s.score} 分</strong>
-                ${gradeBadge(s.grade)}
+              <div style="padding:9px 11px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:5px">
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <strong>${escHtml(s.track === 'drill' ? '语感听写' : (m.task_title || '写作'))} · ${escHtml(s.unit)}</strong>
+                  ${rc > 0 ? `<span class="pill pill-accent">修正 ${rc} 次</span>` : ''}
+                  <div class="spacer"></div>
+                  <strong>${s.score} 分</strong>
+                  ${gradeBadge(s.grade)}
+                </div>
+                <div class="hint-gray">${escHtml(s.date)}${evalTag ? ` · ${evalTag}` : ''}</div>
+                ${m.feedback ? `<div class="dim" style="line-height:1.5">${escHtml(m.feedback)}</div>` : ''}
+                ${hasDetail ? `
+                  <details class="lit-details" style="margin-top:2px">
+                    <summary>展开作答与批改详情</summary>
+                    <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;font-size:12.5px">
+                      ${bdEntries.length ? `<div class="row" style="flex-wrap:wrap;gap:5px">${bdEntries.map(([k, v]) => {
+                        const lbl = (state.eng_meta && state.eng_meta.dim_labels && state.eng_meta.dim_labels[k]) || k;
+                        return `<span class="pill">${escHtml(lbl)} ${escHtml(v)}/25</span>`;
+                      }).join('')}</div>` : ''}
+                      ${(s.highlights || []).length ? `<div style="color:var(--ok)"><strong>亮点：</strong>${s.highlights.map(h => escHtml(h)).join('；')}</div>` : ''}
+                      ${(s.weaknesses || []).length ? `<div style="color:var(--warn)"><strong>待改进：</strong>${s.weaknesses.map(w => escHtml(w)).join('；')}</div>` : ''}
+                      ${notes.length ? `<div style="display:flex;flex-direction:column;gap:4px">${notes.map(n => `<div style="padding:5px 7px;background:var(--bg-card);border-radius:6px;border:1px solid var(--border)"><span style="color:var(--err)">${escHtml(n.before || '')}</span> → <span style="color:var(--ok)">${escHtml(n.after || '')}</span>${n.reason ? `<div class="dim">${escHtml(n.reason)}</div>` : ''}</div>`).join('')}</div>` : ''}
+                      ${m.prompt_en ? `<div class="hint-gray">题目：${escHtml(m.prompt_en)}</div>` : ''}
+                      ${m.draft ? `<div style="white-space:pre-wrap;line-height:1.55;padding:7px 9px;background:var(--bg-card);border-radius:6px;border:1px solid var(--border)">${escHtml(m.draft)}</div>` : ''}
+                    </div>
+                  </details>` : ''}
               </div>`;
           }).join('') : '<div class="dim">还没有英语练习记录。</div>'}
         </div>

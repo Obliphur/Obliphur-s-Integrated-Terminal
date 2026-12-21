@@ -702,10 +702,32 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
     if (mode == "scores") {
         if (assessments.isEmpty()) Dim(tr("暂无考核成绩"))
         assessments.asReversed().take(turnLimit).forEach { row ->
+            val meta = row.optJSONObject("meta")
+            val title = meta?.optString("task_title").orEmpty()
+            val draft = meta?.optString("draft").orEmpty()
+            val notesArr = meta?.optJSONArray("chinglish_notes")
+            val notes = if (notesArr != null) {
+                (0 until notesArr.length()).mapNotNull { notesArr.optJSONObject(it) }
+            } else {
+                emptyList()
+            }
+            var expanded by rememberSaveable(row.optString("id")) { mutableStateOf(false) }
             OitCard {
-                Dim(row.optString("date") + " · " + trackLabel(course.id, row.optString("track")) + " · " + row.optString("unit"))
+                Dim(row.optString("date") + " · " + (if (title.isNotBlank()) "$title · " else "") +
+                    trackLabel(course.id, row.optString("track")) + " · " + row.optString("unit"))
                 CourseResult(row.optString("grade"), row.optDouble("score", 0.0))
-                Dim(row.optJSONObject("meta")?.optString("feedback").orEmpty())
+                val fb = meta?.optString("feedback").orEmpty()
+                if (fb.isNotBlank()) Text(fb, color = palette.text)
+                if (draft.isNotBlank() || notes.isNotEmpty()) {
+                    PlainButton(tr(if (expanded) "收起作答" else "展开作答")) { expanded = !expanded }
+                    if (expanded) {
+                        notes.forEach { n ->
+                            Dim("${n.optString("before")} → ${n.optString("after")}" +
+                                n.optString("reason").takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty(), color = palette.accent)
+                        }
+                        if (draft.isNotBlank()) SelectionContainer { Text(draft, color = palette.text) }
+                    }
+                }
             }
         }
         if (turnLimit < assessments.size) PlainButton(tr("加载更多")) { turnLimit += 10 }

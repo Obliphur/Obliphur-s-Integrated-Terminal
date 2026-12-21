@@ -432,10 +432,12 @@ def make_chat_fn(profile: dict[str, Any]):
             if "system" in kwargs:
                 system = str(kwargs["system"] or "")
                 messages = args[0] if args else []
-                return call_model_text(prof, system, messages), {}
+                wants_json = bool(kwargs.get("json_output", "json" in system.lower()))
+                return call_model_text(prof, system, messages, json_output=wants_json), {}
             system = str(args[0] if len(args) > 0 else "")
             messages = args[1] if len(args) > 1 else []
-            return call_model_text(prof, system, messages)
+            wants_json = bool(kwargs.get("json_output", "json" in system.lower()))
+            return call_model_text(prof, system, messages, json_output=wants_json)
         return _oep_chat
     return None
 
