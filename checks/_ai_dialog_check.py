@@ -70,4 +70,42 @@ finally:
     config.UI_SCALE = 1.0
 
 root.destroy()
+
+# 回归检查: 已安装 CLI 配置及用户新建的 CLI 预设副本均可删除, 且不会自动复活;
+# 关闭 CLI 订阅时仍保护最后一个可见配置不被删空.
+from unittest.mock import patch
+orig_cli_flag = getattr(config, "CLI_SUBSCRIPTION_ENABLED", 0)
+try:
+    config.CLI_SUBSCRIPTION_ENABLED = 1
+    with patch("ai_assist.ai_cli.installed", return_value=True):
+        cli_cfg_path = os.path.join(tempfile.mkdtemp(), "ai_cli_del.json")
+        cli_cfg = ai_assist.AIConfig(cli_cfg_path)
+        for preset in ("antigravity", "codex", "claude_code"):
+            assert preset in cli_cfg.profiles, (preset, cli_cfg.order)
+        custom_cid = cli_cfg.add_config("Antigravity 副本")
+        cli_cfg.set_profile(custom_cid, preset="antigravity")
+        assert cli_cfg.remove_config(custom_cid) is True
+        assert custom_cid not in cli_cfg.profiles
+        assert cli_cfg.remove_config("antigravity") is True
+        assert "antigravity" not in cli_cfg.profiles
+        assert cli_cfg.save()
+        reopened = ai_assist.AIConfig(cli_cfg_path)
+        assert "antigravity" not in reopened.profiles
+        assert "antigravity" in reopened.dismissed_cli
+
+    config.CLI_SUBSCRIPTION_ENABLED = 0
+    hidden_cfg_path = os.path.join(tempfile.mkdtemp(), "ai_hidden_cli.json")
+    hidden_cfg = ai_assist.AIConfig(hidden_cfg_path)
+    hidden_cfg.order = ["antigravity", "custom"]
+    hidden_cfg.profiles = {
+        "antigravity": ai_assist.default_profile("antigravity"),
+        "custom": ai_assist.default_profile("custom"),
+    }
+    hidden_cfg.names = {"antigravity": "Antigravity", "custom": "自定义"}
+    hidden_cfg.provider = "custom"
+    assert hidden_cfg.remove_config("custom") is False
+    assert "custom" in hidden_cfg.profiles
+finally:
+    config.CLI_SUBSCRIPTION_ENABLED = orig_cli_flag
+
 print("AI 模型设置弹窗 check OK (放得下就收紧, 放不下能滚到底)")

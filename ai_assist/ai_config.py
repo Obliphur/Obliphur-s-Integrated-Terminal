@@ -64,6 +64,7 @@ class AIConfig:
         self.names = {k: PROVIDERS[k]["label"] for k in self.order}
         self.assign = {}
         self.task_assign = {}
+        self.dismissed_cli: set[str] = set()
         self.model_help_seen = False
         self.profiles = {k: default_profile(k) for k in self.order}
         self.needs_migration = False
@@ -124,6 +125,7 @@ class AIConfig:
                 self.profiles = {k: default_profile(k) for k in self.order}
                 self.names = {k: PROVIDERS[k]["label"] for k in self.order}
                 self.provider = self.order[0] if self.order else "custom"
+                self.dismissed_cli = set()
         # 列表顺序: 新格式存了 order; 老格式按预设的固定顺序, 然后是文件里多出来的
         order = data.get("order")
         if isinstance(order, list):
@@ -155,6 +157,11 @@ class AIConfig:
         if isinstance(tasks, dict):
             self.task_assign = {role: cid for role, cid in tasks.items()
                                 if role in ("ocr", "review", "subject", "memory", "image") and cid in self.profiles}
+        dismissed = data.get("dismissed_cli")
+        if isinstance(dismissed, list) and not from_template:
+            self.dismissed_cli = {k for k in dismissed if isinstance(k, str) and k in CLI_PROVIDERS}
+        else:
+            self.dismissed_cli = set()
         self.model_help_seen = bool(data.get("model_help_seen"))
         self._ensure_managed_profiles()
         self._remove_unavailable_cli()
@@ -179,12 +186,12 @@ class AIConfig:
         return key if key in PROVIDERS else "custom"
 
     def _ensure_managed_profiles(self):
-        """已安装的本地客户端始终出现在模型配置里，卸载后才允许删除。"""
+        """已安装的本地客户端首次检测到时自动加入配置列表，用户手动删除后不再自动补回。"""
         if not cli_subscription_enabled():
             return
         from .ai_cli import installed
         for preset in CLI_PROVIDERS:
-            if preset in self.profiles or not installed({"command": PROVIDERS[preset].get("command", "")}):
+            if preset in self.profiles or preset in self.dismissed_cli or not installed({"command": PROVIDERS[preset].get("command", "")}):
                 continue
             self.profiles[preset] = default_profile(preset)
             self.names[preset] = PROVIDERS[preset]["label"]
@@ -341,18 +348,18 @@ class AIConfig:
     def remove_config(self, cid: str) -> bool:
         if cid not in self.profiles or len(self.order) <= 1:
             return False
-        prof = self.profiles.get(cid) or {}
-        if prof.get("kind") == "cli" or prof.get("preset") in CLI_PROVIDERS:
-            from .ai_cli import installed
-            if installed(prof):
-                return False
+        visible = self._visible_ids()
+        if cid in visible and len(visible) <= 1:
+            return False
         self.order.remove(cid)
         self.profiles.pop(cid, None)
         self.names.pop(cid, None)
         self.assign = {p: c for p, c in self.assign.items() if c != cid}
         self.task_assign = {role: value for role, value in self.task_assign.items() if value != cid}
+        if cid in CLI_PROVIDERS:
+            self.dismissed_cli.add(cid)
         if self.provider == cid:
-            self.provider = self._visible_default()
+            self.provider = self._visible_default() or (self.order[0] if self.order else "")
         return True
 
     def save(self) -> bool:
@@ -375,6 +382,7 @@ class AIConfig:
             with securefile.open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"provider": self.provider, "order": list(self.order), "names": dict(self.names),
                            "profiles": profiles, "assign": dict(self.assign), "tasks": dict(self.task_assign),
+                           "dismissed_cli": sorted(self.dismissed_cli),
                            "model_help_seen": bool(self.model_help_seen)},
                           f, ensure_ascii=False, indent=1)
             try:

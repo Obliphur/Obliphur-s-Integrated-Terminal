@@ -365,7 +365,6 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         load()
 
     def remove():
-        store()
         if not cfg.remove_config(state["cid"]):
             toast.info(tr("至少要留一个配置."))
             return
