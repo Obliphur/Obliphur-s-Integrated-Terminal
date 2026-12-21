@@ -245,4 +245,47 @@ finally:
 
 assert "chuanapi" not in Path("pages/voice_dialogs.py").read_text(encoding="utf-8")
 assert "chuanapi" not in Path("Android version/app/src/main/java/com/obliphur/oit/ui/VoiceDialogs.kt").read_text(encoding="utf-8")
+
+# CLI 检测与 Store Python WinError 649 桥接回退回归检查
+from ai_assist import ai_cli
+assert ai_cli._pick_windows_candidate([r"E:\node\codex", r"E:\node\codex.cmd"]) == r"E:\node\codex.cmd"
+assert ai_cli._label({"command": r"C:\Users\u\AppData\Local\agy\bin\agy.EXE"}) == "Antigravity"
+assert ai_cli._label({"command": r"E:\node\codex.cmd"}) == "Codex"
+
+ai_cli.clear_command_cache()
+try:
+    fake_agy = r"C:\Users\u\AppData\Local\agy\bin\agy.EXE"
+    with patch.object(ai_cli.os, "name", "nt"), \
+            patch.object(ai_cli.shutil, "which", return_value=None), \
+            patch.object(ai_cli, "_where_windows", return_value=fake_agy) as where_mock:
+        assert ai_cli.command_path({"command": "agy"}) == fake_agy
+        assert E.CliInstallManager._installed("agy") is True
+        assert where_mock.call_count == 1  # TTL 缓存命中
+finally:
+    ai_cli.clear_command_cache()
+
+win_err = OSError(22, "mount point error")
+win_err.winerror = 649
+bridge_calls = []
+
+
+def fake_run_bridge(args, **kwargs):
+    bridge_calls.append((args, kwargs))
+    if len(bridge_calls) == 1:
+        raise win_err
+    return subprocess.CompletedProcess(args, 0, "1.6.1\n", "")
+
+
+with patch.object(ai_cli.os, "name", "nt"), \
+        patch.object(ai_cli.subprocess, "run", side_effect=fake_run_bridge):
+    res = ai_cli._run_cli([r"C:\Users\u\AppData\Local\agy\bin\agy.EXE", "--version"],
+                          capture_output=True, text=True, cwd=r"C:\temp")
+assert res.returncode == 0 and res.stdout == "1.6.1\n"
+assert len(bridge_calls) == 2
+assert bridge_calls[1][0][0] == "powershell.exe"
+assert bridge_calls[1][1]["env"]["OIT_CLI_EXE"] == r"C:\Users\u\AppData\Local\agy\bin\agy.EXE"
+assert bridge_calls[1][1]["env"]["OIT_CLI_ARGS"] == "--version"
+assert bridge_calls[1][1]["env"]["OIT_CLI_CWD"] == r"C:\temp"
+assert "cwd" not in bridge_calls[1][1]
+
 print("external software check OK")

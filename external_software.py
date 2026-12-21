@@ -532,6 +532,8 @@ class CliInstallManager:
             if proc.returncode:
                 detail = (proc.stderr or proc.stdout or "").strip()[-400:]
                 raise RuntimeError(tr("{name} 安装失败", name=name) + (": " + detail if detail else "."))
+            from ai_assist.ai_cli import clear_command_cache
+            clear_command_cache()
             if not self._installed(command):
                 raise RuntimeError(tr("安装完成，但找不到 {name} 命令.", name=name))
             with self._lock:

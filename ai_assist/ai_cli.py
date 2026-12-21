@@ -88,6 +88,147 @@ def _flatten_content(content, image_dir_holder: list, image_paths: list) -> str:
 
 _HELP = {}
 _HELP_LOCK = threading.Lock()
+_CMD_CACHE: dict[str, tuple[float, str]] = {}
+_CMD_CACHE_LOCK = threading.Lock()
+_CMD_CACHE_TTL = 5.0
+_PS_CLI_BRIDGE = (
+    "$ProgressPreference='SilentlyContinue';"
+    "$psi=New-Object System.Diagnostics.ProcessStartInfo;"
+    "$psi.FileName=$env:OIT_CLI_EXE;"
+    "$psi.Arguments=$env:OIT_CLI_ARGS;"
+    "$psi.UseShellExecute=$false;"
+    "if($env:OIT_CLI_CWD){$psi.WorkingDirectory=$env:OIT_CLI_CWD};"
+    "$pr=[System.Diagnostics.Process]::Start($psi);"
+    "$pr.WaitForExit();"
+    "exit $pr.ExitCode"
+)
+
+
+def clear_command_cache() -> None:
+    """清空 Windows 回退定位缓存，用于新安装或卸载 CLI 后立即重新检测。"""
+    with _CMD_CACHE_LOCK:
+        _CMD_CACHE.clear()
+
+
+def _windows_search_path() -> str:
+    """合并当前进程 PATH、注册表最新用户/系统 PATH 以及常见 CLI 安装目录。"""
+    if os.name != "nt":
+        return ""
+    raw_entries: list[str] = []
+    cur_path = os.environ.get("PATH", "")
+    if cur_path:
+        raw_entries.extend(cur_path.split(os.pathsep))
+    try:
+        import winreg
+        for root, subkey in (
+            (winreg.HKEY_CURRENT_USER, r"Environment"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        ):
+            try:
+                with winreg.OpenKey(root, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, "Path")
+            except OSError:
+                continue
+            if val:
+                raw_entries.extend(os.path.expandvars(str(val)).split(os.pathsep))
+    except ImportError:
+        pass
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    app_data = os.environ.get("APPDATA", "")
+    user_profile = os.environ.get("USERPROFILE", "")
+    if local_app:
+        raw_entries.append(os.path.join(local_app, "agy", "bin"))
+    if app_data:
+        raw_entries.append(os.path.join(app_data, "Antigravity", "bin"))
+        raw_entries.append(os.path.join(app_data, "npm"))
+    if user_profile:
+        raw_entries.append(os.path.join(user_profile, ".local", "bin"))
+    seen: set[str] = set()
+    merged: list[str] = []
+    for item in raw_entries:
+        entry = item.strip().strip('"')
+        if not entry:
+            continue
+        norm = os.path.normcase(os.path.normpath(entry))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        merged.append(entry)
+    return os.pathsep.join(merged)
+
+
+def _pick_windows_candidate(lines: list[str]) -> str:
+    """按 PATHEXT 优先级从 where.exe 输出中选择 Windows 可执行文件。"""
+    cleaned: list[str] = []
+    for line in lines:
+        item = line.strip().strip('"')
+        if item:
+            cleaned.append(item)
+    if not cleaned:
+        return ""
+    pathext_raw = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+    exts = [e.strip().lower() for e in pathext_raw.split(";") if e.strip()]
+    for ext in exts:
+        for item in cleaned:
+            if item.lower().endswith(ext):
+                return item
+    return cleaned[0]
+
+
+def _where_windows(command: str, search_path: str) -> str:
+    """通过非打包的系统工具 where.exe 定位 CLI，绕过 Store Python 文件虚拟化。"""
+    if os.name != "nt":
+        return ""
+    if os.path.isabs(command):
+        dirname, basename = os.path.split(command)
+        if not dirname or not basename:
+            return ""
+        args = ["where.exe", f"{dirname}:{basename}"]
+        env = None
+    else:
+        args = ["where.exe", command]
+        env = {**os.environ, "PATH": search_path} if search_path else None
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+            stdin=subprocess.DEVNULL,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return _pick_windows_candidate((proc.stdout or "").splitlines())
+
+
+def _run_cli(args: list[str], **run_kwargs):
+    """执行本地 CLI；在 Store Python 触发 WinError 649 时经 PowerShell ProcessStartInfo 桥接。"""
+    try:
+        return subprocess.run(args, **run_kwargs)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 649:
+            raise
+        env = dict(run_kwargs.get("env") or os.environ)
+        env["OIT_CLI_EXE"] = args[0]
+        env["OIT_CLI_ARGS"] = subprocess.list2cmdline(args[1:])
+        cwd = run_kwargs.get("cwd")
+        if cwd:
+            env["OIT_CLI_CWD"] = str(cwd)
+        else:
+            env.pop("OIT_CLI_CWD", None)
+        ps_kwargs = dict(run_kwargs)
+        ps_kwargs["env"] = env
+        ps_kwargs.pop("cwd", None)
+        return subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS_CLI_BRIDGE],
+            **ps_kwargs,
+        )
 
 
 def command_path(profile: dict) -> str:
@@ -95,7 +236,33 @@ def command_path(profile: dict) -> str:
     command = str(profile.get("command") or "claude").strip()
     if not command or any(ch in command for ch in "\r\n\"'"):
         return ""
-    return shutil.which(command) or (command if os.path.isabs(command) and os.path.isfile(command) else "")
+    is_abs = os.path.isabs(command)
+    if is_abs:
+        if os.path.isfile(command):
+            return command
+    else:
+        found = shutil.which(command)
+        if found:
+            return found
+    if os.name != "nt":
+        return ""
+    search_path = ""
+    if not is_abs:
+        search_path = _windows_search_path()
+        if search_path:
+            found = shutil.which(command, path=search_path)
+            if found:
+                return found
+    cache_key = command.lower()
+    now = time.monotonic()
+    with _CMD_CACHE_LOCK:
+        cached = _CMD_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _CMD_CACHE_TTL:
+            return cached[1]
+    found = _where_windows(command, search_path)
+    with _CMD_CACHE_LOCK:
+        _CMD_CACHE[cache_key] = (now, found)
+    return found
 
 
 def installed(profile: dict = None) -> bool:
@@ -111,10 +278,10 @@ def capabilities(profile: dict = None) -> dict:
         if path in _HELP:
             return dict(_HELP[path])
         try:
-            p = subprocess.run([path, "--help"], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=8,
-                               stdin=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            p = _run_cli([path, "--help"], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=12,
+                         stdin=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             text = (p.stdout or "") + "\n" + (p.stderr or "")
         except (OSError, subprocess.TimeoutExpired):
             text = ""
@@ -128,10 +295,10 @@ def capabilities(profile: dict = None) -> dict:
 
 def _label(profile: dict) -> str:
     provider = str(profile.get("provider") or "")
-    command = os.path.basename(str(profile.get("command") or ""))
-    if provider == "antigravity" or command == "agy":
+    stem = os.path.splitext(os.path.basename(str(profile.get("command") or "")))[0].lower()
+    if provider == "antigravity" or stem == "agy":
         return "Antigravity"
-    if provider == "codex" or command == "codex":
+    if provider == "codex" or stem == "codex":
         return "Codex"
     return "Claude Code"
 
@@ -216,7 +383,7 @@ def list_models(profile: dict, timeout: float = 15.0) -> list[str]:
     models: list[str] = ["订阅模型"]
     if label == "Antigravity":
         try:
-            proc = subprocess.run(
+            proc = _run_cli(
                 [path, "models"],
                 capture_output=True,
                 text=True,
@@ -363,7 +530,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             if profile.get("_course") and profile.get("strict_course") == "on" and actual == "默认" and effort(profile) != "default":
                 record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "严格模式拒绝降级")
                 raise AIError("config", "当前 CLI 不支持指定推理强度。")
-            proc = subprocess.run(args, **run_kwargs)
+            proc = _run_cli(args, **run_kwargs)
             record(profile, started, actual, "CLI", f"{len(image_paths)}图",
                    "失败" if proc.returncode else "成功" if actual != "默认" or effort(profile) == "default" else "降级至默认")
         except FileNotFoundError:
