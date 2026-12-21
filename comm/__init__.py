@@ -707,7 +707,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         doc["avatar"] = bool(self.cfg.get("show_avatar"))      # 显示头像: 设置页的开关也同步
         doc["answer_images"] = self.answer_images_on()
         doc["room_auto_enter"] = bool(self.cfg.get("room_auto_enter", True))
-        doc["room_npc_always_api"] = bool(self.cfg.get("room_npc_always_api", True))
+        doc["room_npc_always_api"] = bool(self.cfg.get("room_npc_always_api", False))
         doc["room_react_to_move"] = bool(self.cfg.get("room_react_to_move", False))
         rec = self.cfg.get("idle_use") or {}
         if rec.get("d"):
@@ -1057,7 +1057,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                     self.save_cfg()
                     self._changed()
             elif key == "room_npc_always_api" and isinstance(val, bool):
-                if val != bool(self.cfg.get("room_npc_always_api", True)):
+                if val != bool(self.cfg.get("room_npc_always_api", False)):
                     self.cfg["room_npc_always_api"] = val
                     self.save_cfg()
                     self._changed()
@@ -2432,7 +2432,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 prob = int(self.cfg.get("room_npc_prob") or 30)
                 plan = auto_step_plan(self.room_store, self.room_store.current_room_id(),
                                       set(), True, prob, include_other_rooms=True, blocked_ids=blocked,
-                                      always_model=bool(self.cfg.get("room_npc_always_api", True)))
+                                      always_model=bool(self.cfg.get("room_npc_always_api", False)),
+                                      other_room_model=False)
                 # 房间页开着时由页面调模型；这里只管人物不在眼前时的生活模拟
                 if plan and plan[0] == "system":
                     if self.room_store.perform_idle_system_step(plan[1], persona_title(plan[1])):

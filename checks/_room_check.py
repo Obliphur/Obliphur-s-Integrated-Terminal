@@ -1821,6 +1821,139 @@ def main():
                 assert "Claudia.txt" in comm_mp.room_store.occupants, "禁止主动消息后人设仍应在小屋中"
                 assert persona_room_id("Claudia.txt") in comm_mp.room_store.rooms, "禁止主动消息后卧室仍应在小屋中"
 
+            # 12i. 小屋群聊优化 1-5：点名不截断与分层排序、插话清队列、NPC 接茬、Prompt 按需裁剪与防复读、跨房不空烧 API
+            with tempfile.TemporaryDirectory() as g_dir:
+                gs = RoomStore(g_dir)
+                gs.sync_personas([("A.txt", "Alpha"), ("B.txt", "Beta"), ("C.txt", "Gamma")])
+                lounge = "lounge"
+                gs.enter_room("user", lounge, "我", force=True)
+                for aid in ("A.txt", "B.txt", "C.txt"):
+                    gs.enter_room(aid, lounge, aid, force=True)
+                # Prompt 裁剪 + 防复读 + chain 分支
+                sys_grp, msgs_trim = build_actor_turn_prompt(
+                    "你是 Alpha。", gs, gs.rooms[lounge], "A.txt", "Alpha",
+                    {"user": "我", "A.txt": "Alpha", "B.txt": "Beta", "C.txt": "Gamma"},
+                    [{"sender": "user", "sender_name": "我", "kind": "say", "volume": "normal", "text": "今天天气真好"}],
+                    trigger_reason="chain",
+                )
+                assert "不要复读" in sys_grp, "群聊 static guide 应包含防复读提示"
+                assert "另一位成员刚才提到了你" in msgs_trim[0]["content"], "chain 触发分支应生效"
+                assert "查看明细" in msgs_trim[0]["content"] or "无可用衣柜" in msgs_trim[0]["content"], "非换装场景应裁剪衣柜明细"
+                _, msgs_full = build_actor_turn_prompt(
+                    "你是 Alpha。", gs, gs.rooms[lounge], "A.txt", "Alpha",
+                    {"user": "我", "A.txt": "Alpha", "B.txt": "Beta", "C.txt": "Gamma"},
+                    [{"sender": "user", "sender_name": "我", "kind": "say", "volume": "normal", "text": "去衣柜看看换装"}],
+                )
+                assert "查看明细" not in msgs_full[0]["content"], "换装语境应展开衣柜明细"
+                # 跨房不空烧 API
+                g_room = persona_room_id("B.txt")
+                gs.enter_room("B.txt", g_room, "Beta", force=True)
+                gs.enter_room("A.txt", g_room, "Alpha", force=True)
+                gs.enter_room("C.txt", g_room, "Gamma", force=True)
+                gs.raise_attention("B.txt", 1.0)
+                far_plan = auto_step_plan(
+                    gs, lounge, set(), True, 100, rng=random.Random(1),
+                    include_other_rooms=True, always_model=True, other_room_model=False,
+                )
+                assert far_plan is not None and far_plan[0] == "system", f"他房角色在 other_room_model=False 时应走 system: {far_plan}"
+                gs.enter_room("B.txt", lounge, "Beta", force=True)
+                gs.raise_attention("B.txt", 1.0)
+                near_plan = auto_step_plan(
+                    gs, lounge, set(), True, 100, rng=random.Random(1),
+                    include_other_rooms=True, always_model=True, other_room_model=False,
+                )
+                assert near_plan is not None and near_plan == ("model", "B.txt", lounge), f"当前房间角色应走 model: {near_plan}"
+
+            # 测试 RoomPage 点名优先不截断、插话清队列、NPC 接茬深度限制
+            gpage = page
+            orig_queue_fn = gpage._queue_actor_replies
+            orig_start_fn = gpage._start_actor_reply
+            orig_shuffle_fn = random.shuffle
+            try:
+                gpage.store.enter_room("user", gpage.store.current_room_id(), "我", force=True)
+                cur_r = gpage.store.current_room_id()
+                for extra_id in ("Extra1.txt", "Extra2.txt", "Extra3.txt"):
+                    gpage.store.occupants[extra_id] = cur_r
+                    gpage.store.positions[extra_id] = gpage.store.position_of("user")
+                gpage.store.name_map.update({"Extra1.txt": "ExtraOne", "Extra2.txt": "ExtraTwo", "Extra3.txt": "ExtraThree"})
+                orig_pnames = gpage._persona_names
+                gpage._persona_names = lambda: {
+                    **orig_pnames(), "Extra1.txt": "ExtraOne", "Extra2.txt": "ExtraTwo", "Extra3.txt": "ExtraThree"
+                }
+                captured_reqs = []
+                gpage._queue_actor_replies = lambda reqs: captured_reqs.extend(reqs)
+                gpage._actor_reply_queue = [(cur_r, "Extra1.txt", "auto", "")]
+                gpage._queued_actor_ids = {"Extra1.txt"}
+                gpage._send_text("叫一下 ExtraOne ExtraTwo ExtraThree")
+                assert not gpage._actor_reply_queue, "用户插话应清空未开始的旧排队项"
+                direct_ids = [r[1] for r in captured_reqs if r[2] == "direct"]
+                assert set(direct_ids) == {"Extra1.txt", "Extra2.txt", "Extra3.txt"}, f"被点名目标绝不能被截断: {captured_reqs}"
+
+                # 分层排序：direct 必须排在 user / observe 之前
+                gpage._queue_actor_replies = orig_queue_fn
+                gpage._start_actor_reply = lambda *a, **kw: False
+                gpage._active_actor_id = None
+                gpage._busy_actors.clear()
+                gpage._queued_actor_ids.clear()
+                gpage._actor_reply_queue.clear()
+                queued_order = []
+                def rec_start(rid, aid, reason="user", heard=""):
+                    queued_order.append((aid, reason))
+                    gpage._active_actor_id = aid
+                    return True
+                gpage._start_actor_reply = rec_start
+                random.shuffle = lambda items: items.reverse()
+                gpage._queue_actor_replies([
+                    (cur_r, "Extra1.txt", "observe", ""),
+                    (cur_r, "Extra2.txt", "user", ""),
+                    (cur_r, "Extra3.txt", "direct", ""),
+                ])
+                assert queued_order == [("Extra3.txt", "direct")], f"direct 应最先开始: {queued_order}"
+                assert [x[2] for x in gpage._actor_reply_queue] == ["user", "observe"], gpage._actor_reply_queue
+
+                # NPC 接茬：depth=0 触发 Extra2 chain，depth=_MAX_CHAIN_DEPTH 不再继续触发
+                orig_destroyed = gpage._destroyed
+                orig_refresh = gpage.refresh
+                gpage._destroyed = False
+                gpage.refresh = lambda: None
+                gpage._active_actor_id = None
+                gpage._busy_actors.clear()
+                gpage._queued_actor_ids.clear()
+                gpage._actor_reply_queue.clear()
+                gpage._chain_cooldown.clear()
+                queued_chain = []
+                gpage._queue_actor_replies = lambda reqs: queued_chain.extend(reqs)
+                gpage._start_actor_reply = lambda *a, **kw: False
+                gpage._finish_actor_reply(
+                    cur_r, "Extra1.txt",
+                    {"silent": False, "volume": "normal", "speech": "ExtraTwo 你觉得呢", "action": "", "actions": []},
+                    "", generation=gpage._room_log_generation, chain_depth=0,
+                )
+                assert any(r[1] == "Extra2.txt" and r[2] == "chain" for r in queued_chain), f"同房点名应触发 chain 接茬: {queued_chain}"
+                queued_chain.clear()
+                gpage._chain_cooldown.clear()
+                gpage._finish_actor_reply(
+                    cur_r, "Extra1.txt",
+                    {"silent": False, "volume": "normal", "speech": "ExtraThree 你觉得呢", "action": "", "actions": []},
+                    "", generation=gpage._room_log_generation, chain_depth=gpage._MAX_CHAIN_DEPTH,
+                )
+                assert not queued_chain, f"达到最大接力深度后不应再触发 chain: {queued_chain}"
+            finally:
+                gpage._destroyed = orig_destroyed
+                gpage.refresh = orig_refresh
+                gpage._queue_actor_replies = orig_queue_fn
+                gpage._start_actor_reply = orig_start_fn
+                random.shuffle = orig_shuffle_fn
+                gpage._persona_names = orig_pnames
+                for extra_id in ("Extra1.txt", "Extra2.txt", "Extra3.txt"):
+                    gpage.store.occupants.pop(extra_id, None)
+                    gpage.store.positions.pop(extra_id, None)
+                    gpage.store.name_map.pop(extra_id, None)
+                gpage._active_actor_id = None
+                gpage._busy_actors.clear()
+                gpage._queued_actor_ids.clear()
+                gpage._actor_reply_queue.clear()
+
     print("room check OK")
 
 

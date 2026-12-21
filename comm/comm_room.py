@@ -4110,23 +4110,48 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
             for layers in store.outfit_of(aid).values() for item in layers)
         for aid in occ_ids)
 
+    _CLOTHING_WORDS = (
+        "衣柜", "换装", "衣服", "衣物", "穿着", "穿上", "脱下", "脱衣",
+        "包裹", "配装", "拾取", "放下", "修饰", "外套", "裙", "袜", "鞋",
+    )
+    actor_pos = store.position_of(actor_id)
+    recent_blob = " ".join([
+        str(extra_note or ""),
+        str(awareness or ""),
+        " ".join(str(e.get("text") or "") for e in (visible_logs or [])[-6:]),
+    ])
+    need_wardrobe_detail = (
+        "衣柜" in str(actor_pos or "")
+        or any(h.get("state") in ("clothing", "package") for h in store.hands_of(actor_id).values())
+        or any(w in recent_blob for w in _CLOTHING_WORDS)
+    )
+
+    placed_groups = store.dropped_clothing_overview() if actor_id != "user" else []
     placed_desc = []
-    if actor_id != "user":
-        for group in store.dropped_clothing_overview():
-            names = "、".join(
-                f"{item.get('id')}={item.get('name') or item.get('id')}"
-                for item in group["items"])
-            if names:
-                placed_desc.append(f"{group['room_name']}（id={group['room_id']}）/{group['position']}：{names}")
+    for group in placed_groups:
+        names = "、".join(
+            f"{item.get('id')}={item.get('name') or item.get('id')}"
+            for item in group["items"])
+        if names:
+            placed_desc.append(f"{group['room_name']}（id={group['room_id']}）/{group['position']}：{names}")
     placed_desc = "；".join(placed_desc) or "无"
-    wardrobe_global_desc = []
-    for destination in store.wardrobe_destinations(include_items=True):
-        items = "；".join(
-            f"{item['id']}={item['name']}({PART_LABELS[item['part']]},{item['coverage']})"
-            for item in destination.get("items") or []
-        ) or "空衣柜"
-        wardrobe_global_desc.append(f"{destination['name']}(id={destination['room_id']}): {items}")
-    wardrobe_global_desc = "\n".join(wardrobe_global_desc) or "无可用衣柜"
+
+    dests = store.wardrobe_destinations(include_items=True)
+    if need_wardrobe_detail:
+        wardrobe_global_desc = []
+        for destination in dests:
+            items = "；".join(
+                f"{item['id']}={item['name']}({PART_LABELS[item['part']]},{item['coverage']})"
+                for item in destination.get("items") or []
+            ) or "空衣柜"
+            wardrobe_global_desc.append(f"{destination['name']}(id={destination['room_id']}): {items}")
+        wardrobe_global_desc = "\n".join(wardrobe_global_desc) or "无可用衣柜"
+    else:
+        total_items = sum(len(d.get("items") or []) for d in dests)
+        wardrobe_global_desc = (
+            f"共 {len(dests)} 个可访问衣柜（共 {total_items} 件衣物，需要取放时可前往衣柜或提及换装查看明细）"
+            if dests else "无可用衣柜"
+        )
 
     world_lines = []
     for r in store.room_list():
@@ -4151,7 +4176,8 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         "   - 门边偷听与敲门：偷听必须明确指定偷听哪一扇相连房门（listen_door 填相连房间 id，\"none\" 取消），只能听见所选门内音量大于等于正常（normal / shout）的语言，其他门听不到；若门从里侧反锁，门外听到的门内内容会随机屏蔽 60% 的字符（显示为 □）。对着相连房门敲门可填 knock_door，对着门以正常音量说话可填 speak_door（\"none\" 取消）。\n"
         "2. 同一房间内的公开动作（牵手、移动位置、小动作等）大家都看得到；标注了[隐秘]的身体接触只有双方知道，旁人看不见。\n"
         "   TENSION仍表示动作与语言的激烈/直接程度；普通沟通和情景模拟不写动作，动作强度只在这里的 actions 中体现并由系统结算。\n"
-        "3. 为避免显得话多，如果你只是在旁边看着、或者此刻不需要插话，请把 silent 设为 true（此时 speech 留空，不发消息打扰）。\n"
+        "3. 为避免显得话多，如果你只是在旁边看着、或者此刻不需要插话，请把 silent 设为 true（此时 speech 留空，不发消息打扰）。"
+        "多人同室时，先看房间近期记录里其他角色已经说过的话：不要复读相似的观点、安慰或反应，尽量从你独特的人设角度切入或承接前面人的话茬；若话题已被接住且你没有新角度，优先设 silent=true。\n"
         "4. 你可以结合当前位置（如墙边、椅子、沙发、钢琴旁）做位置相关互动，并用 position 字段更新你的室内位置。\n"
         "5. 如果用户言语请求你跟随同行，同意可将 follow 设为 \"user\"（取消跟随设为 \"none\"，不变为 null）。\n"
         "6. 房间之间靠门相连，只有相连的房间才能走过去（move_to 填房间 id；隔了几间房的会依次穿过中间的房间）。"
@@ -4281,6 +4307,14 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
             f"{phone_block}"
             f"【房间近期记录】\n{hist_block}\n\n"
             "你刚刚看到了房间里发生的新动作或状态变化。如果符合你的人设想给出反应就回应；如果没必要出声、只是默默看在眼里，请设 silent=true 避免话多。"
+        )
+    elif trigger_reason == "chain":
+        prompt = (
+            f"{dynamic_block}"
+            f"{note_block}"
+            f"{phone_block}"
+            f"【房间近期记录】\n{hist_block}\n\n"
+            "房间里的另一位成员刚才提到了你或与你互动。请按你的人设自然接话或回应；若觉得没必要继续延展，可设 silent=true。"
         )
     else:
         prompt = (
@@ -4491,10 +4525,12 @@ def auto_step_plan(store: RoomStore, room_id: str, busy_ids: set[str],
                    blocked_ids: set[str] = None,
                    now_ms: int = None,
                    per_hour: int = None,
-                   always_model: bool = False) -> tuple[str, str, str] | None:
+                   always_model: bool = False,
+                   other_room_model: bool = True) -> tuple[str, str, str] | None:
     """一次自动触发该走哪条路：("model", 实体, 房间) 让模型接管，或 ("system", 实体, 房间) 系统打理生活。
 
     注意力在阈值之上且这一小时还有自主额度的人才让模型说话；否则由系统随机活动，不调 API。
+    当 other_room_model=False 时，不在当前房间的角色一律走零成本 system 自主生活步进。
     """
     if not enabled:
         return None
@@ -4509,10 +4545,11 @@ def auto_step_plan(store: RoomStore, room_id: str, busy_ids: set[str],
         candidates = [(aid, room_id) for aid in store.occupants_in(room_id) if aid != "user" and aid not in skip]
     if not candidates:
         return None
-    if always_model:
-        aid, rid = r.choice(candidates)
+    model_pool = candidates if other_room_model else [c for c in candidates if c[1] == room_id]
+    if always_model and model_pool:
+        aid, rid = r.choice(model_pool)
         return "model", aid, rid
-    awake = [c for c in candidates
+    awake = [c for c in model_pool
              if store.awake(c[0], now_ms) and store.auto_budget_left(c[0], now_ms, per_hour) > 0]
     if awake:
         aid, rid = r.choice(awake)

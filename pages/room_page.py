@@ -87,6 +87,9 @@ class RoomPage(tk.Frame):
         self._actor_request_generation: dict[str, int] = {}
         self._actor_reply_queue: list[tuple[str, str, str, str]] = []
         self._queued_actor_ids: set[str] = set()
+        self._actor_chain_depth: dict[str, int] = {}
+        self._chain_cooldown: dict[str, float] = {}
+        self._last_room_error: str = ""
         self._active_actor_id: str | None = None
         self._active_actor_generation: int | None = None
         self._room_log_generation = 0
@@ -974,6 +977,9 @@ class RoomPage(tk.Frame):
                 image_size=str(body.get("image_size") or ""),
                 extra_note=str(body.get("extra_note") or "").strip(),
             )
+        if atype == "cancel_queue":
+            self._cancel_actor_queue()
+            return {"ok": True, "state": self._build_web_state()}
         return {"ok": False, "error": f"unknown_action:{atype}"}
 
     def _start_room_snapshot(self, aspect_ratio: str = "", image_size: str = "", extra_note: str = "") -> dict:
@@ -2692,15 +2698,32 @@ class RoomPage(tk.Frame):
         acted_targets = list(dict.fromkeys(a["target_id"] for a in actions if a.get("target_id") in occ_npcs))
 
         # 直接听见说话或被接触的角色为主回应者；同房里看见公开动作的旁观者以 observe 触发（可 silent）
+        # 点名或直接互动的目标绝不被截断，并排在最前优先级
         direct = []
         if text:
             direct = list(occ_npcs) if "all" in targets else [a for a in targets if a in occ_npcs]
-        for aid in acted_targets + named_here:
-            if aid not in direct:
-                direct.append(aid)
-        observers = [aid for aid in occ_npcs if aid not in direct] if has_public_action else []
+        priority_direct = list(dict.fromkeys(acted_targets + named_here))
+        other_direct = [aid for aid in direct if aid not in priority_direct]
+        if not priority_direct:
+            other_cap = 2
+        elif len(priority_direct) == 1:
+            other_cap = 1
+        else:
+            other_cap = 0
+        chosen_direct = priority_direct + other_direct[:other_cap]
+        observers = [aid for aid in occ_npcs if aid not in chosen_direct] if has_public_action else []
 
-        requests = [(room_id, aid, "user", "") for aid in direct[:2]]
+        # 用户插话时作废尚未开始的旧排队项，优先回应最新发言
+        if self._actor_reply_queue:
+            for item in self._actor_reply_queue:
+                self._actor_chain_depth.pop(item[1], None)
+            self._actor_reply_queue.clear()
+            self._queued_actor_ids.clear()
+        self._chain_cooldown.clear()
+        self._last_room_error = ""
+
+        requests = [(room_id, aid, "direct", "") for aid in priority_direct]
+        requests.extend((room_id, aid, "user", "") for aid in other_direct[:other_cap])
         requests.extend((room_id, aid, "observe", "") for aid in observers[:2])
         # 隔着房间也叫得动：过去看看，或干脆不过来
         requests.extend((self.store.occupants.get(aid) or room_id, aid, "summon", text)
@@ -2709,27 +2732,70 @@ class RoomPage(tk.Frame):
         requests.extend((door_rid, aid, "overhear", htext) for door_rid, aid, htext in door_overhear[:2])
         self._queue_actor_replies(requests)
 
+    _REPLY_PRIORITY = {
+        "direct": 0,
+        "user": 1,
+        "chain": 1,
+        "observe": 2,
+        "summon": 2,
+        "door_speech": 2,
+        "overhear": 2,
+        "auto": 3,
+    }
+    _MAX_CHAIN_DEPTH = 2
+    _CHAIN_COOLDOWN_S = 8.0
+
     def _trigger_actor_reply(self, room_id: str, actor_id: str, trigger_reason: str = "user",
-                             heard: str = ""):
+                             heard: str = "", chain_depth: int = 0):
+        if chain_depth > 0 and actor_id:
+            self._actor_chain_depth[actor_id] = chain_depth
         self._queue_actor_replies([(room_id, actor_id, trigger_reason, heard)])
 
-    def _queue_actor_replies(self, requests: list[tuple[str, str, str, str]]):
+    def _queue_actor_replies(self, requests: list[tuple]):
         if not self.comm:
             return
         added = []
         seen_ids = set(self._queued_actor_ids)
-        for room_id, actor_id, trigger_reason, heard in requests:
+        for req in requests:
+            room_id, actor_id, trigger_reason, heard = req[0], req[1], req[2], req[3]
+            depth = int(req[4]) if len(req) >= 5 else self._actor_chain_depth.get(actor_id, 0)
             if (not actor_id or actor_id == self._active_actor_id or actor_id in self._busy_actors
                     or actor_id in seen_ids):
                 continue
             added.append((room_id, actor_id, trigger_reason, heard))
+            if depth > 0:
+                self._actor_chain_depth[actor_id] = depth
             seen_ids.add(actor_id)
         if added:
             self._actor_reply_queue.extend(added)
             self._queued_actor_ids.update(item[1] for item in added)
-            random.shuffle(self._actor_reply_queue)
+            buckets: dict[int, list[tuple[str, str, str, str]]] = {}
+            for item in self._actor_reply_queue:
+                tier = self._REPLY_PRIORITY.get(item[2], 2)
+                buckets.setdefault(tier, []).append(item)
+            ordered: list[tuple[str, str, str, str]] = []
+            for tier in sorted(buckets):
+                bucket = buckets[tier]
+                if len(bucket) > 1:
+                    random.shuffle(bucket)
+                ordered.extend(bucket)
+            self._actor_reply_queue = ordered
         self._sync_room_action_busy()
         self._start_next_actor_reply()
+
+    def _cancel_actor_queue(self):
+        """取消排队中的回复并使正在返回的旧回复失效。"""
+        self._room_log_generation += 1
+        self._actor_reply_queue.clear()
+        self._queued_actor_ids.clear()
+        self._actor_chain_depth.clear()
+        self._active_actor_id = None
+        self._active_actor_generation = None
+        self._busy_actors.clear()
+        self._actor_request_generation.clear()
+        self._sync_room_action_busy()
+        self._update_busy_label(self._persona_names())
+        self.refresh()
 
     def _sync_room_action_busy(self):
         if self.comm is not None:
@@ -2745,7 +2811,7 @@ class RoomPage(tk.Frame):
                 names.get(item[1], item[1]) for item in self._actor_reply_queue
             ))
         else:
-            return ""
+            return self._last_room_error
         if self._active_actor_id and self._actor_reply_queue:
             waiting = "、".join(names.get(item[1], item[1]) for item in self._actor_reply_queue)
             status += " " + tr("后续顺序：{who}", who=waiting)
@@ -2776,7 +2842,7 @@ class RoomPage(tk.Frame):
             profile = self.comm.profile(actor_id, isolated=True)
             ai_assist.check_profile(profile)
         except Exception:
-            if trigger_reason == "user":
+            if trigger_reason in ("user", "direct"):
                 toast.warn(tr("请先在 设置 → 模型 中配置 AI 接口。"))
             return False
 
@@ -2839,9 +2905,11 @@ class RoomPage(tk.Frame):
         self._actor_request_generation[actor_id] = generation
         self._active_actor_id = actor_id
         self._active_actor_generation = generation
+        chain_depth = self._actor_chain_depth.pop(actor_id, 0)
         self._sync_room_action_busy()
         self._update_busy_label(names)
         summon = (trigger_reason == "summon")
+        user_obs = trigger_reason in ("user", "direct")
 
         def work():
             try:
@@ -2850,18 +2918,18 @@ class RoomPage(tk.Frame):
                 parsed = parse_actor_reply(reply, set(occ_ids), set(self.store.rooms.keys()), default_target="user")
                 self._schedule_ui(lambda: self._finish_actor_reply(
                     room_id, actor_id, parsed, "", summon=summon, generation=generation,
-                    user_observed=trigger_reason == "user"))
+                    user_observed=user_obs, chain_depth=chain_depth))
             except Exception as exc:
                 self._schedule_ui(lambda e=exc: self._finish_actor_reply(
                     room_id, actor_id, None, str(e), summon=summon, generation=generation,
-                    user_observed=trigger_reason == "user"))
+                    user_observed=user_obs, chain_depth=chain_depth))
 
         threading.Thread(target=work, daemon=True, name=f"oit-room-{actor_id}").start()
         return True
 
     def _finish_actor_reply(self, room_id: str, actor_id: str, parsed: dict | None, err: str,
                             summon: bool = False, generation: int | None = None,
-                            user_observed: bool = False):
+                            user_observed: bool = False, chain_depth: int = 0):
         if self._destroyed:
             return
         if (self._actor_request_generation.get(actor_id) == generation
@@ -2877,9 +2945,15 @@ class RoomPage(tk.Frame):
             self.refresh()
             return
         if err or not parsed:
+            if err:
+                who = self._persona_names().get(actor_id, actor_id)
+                self._last_room_error = tr("{who} 回复失败：{err}", who=who, err=str(err)[:80])
+                if self._visible:
+                    toast.warn(self._last_room_error)
             self._start_next_actor_reply()
             self.refresh()
             return
+        self._last_room_error = ""
 
         names = self._persona_names()
         actor_name = names.get(actor_id, actor_id)
@@ -3019,6 +3093,56 @@ class RoomPage(tk.Frame):
         if item_id := parsed.get("wardrobe_item_id"):
             self.store.change_at_wardrobe(room_id, actor_id, actor_id, item_id)
 
+        # NPC 间连锁接话：点名 / 互动 / 敲门 / 隔门说话 / 大声呼喊，带深度上限与冷却防死循环
+        if chain_depth < self._MAX_CHAIN_DEPTH:
+            now_m = time.monotonic()
+            blocked = {aid for aid, k in self._schedule_status_map().items() if k in ("focus", "sleep")}
+            skip = blocked | self._busy_actors | self._queued_actor_ids | {actor_id, "user"}
+            chain_reqs = []
+
+            def _pick_ready(cands: list[str]) -> str | None:
+                for cid in cands:
+                    if cid in skip:
+                        continue
+                    if now_m - self._chain_cooldown.get(cid, 0.0) < self._CHAIN_COOLDOWN_S:
+                        continue
+                    return cid
+                return None
+
+            same_room_npcs = [aid for aid in self.store.occupants_in(room_id) if aid not in skip]
+            if same_room_npcs and (speech or acts):
+                mentioned = [aid for aid in summon_targets(self.store, speech, names) if aid in same_room_npcs] if speech else []
+                acted_npcs = [str(a.get("target_id") or "") for a in acts if str(a.get("target_id") or "") in same_room_npcs]
+                target = _pick_ready(list(dict.fromkeys(mentioned + acted_npcs)))
+                if target:
+                    self._chain_cooldown[target] = now_m
+                    self._actor_chain_depth[target] = chain_depth + 1
+                    chain_reqs.append((room_id, target, "chain", ""))
+                    skip.add(target)
+
+            door_rid = knock_target or (speak_door if speak_door and speak_door != "none" else "")
+            if door_rid and door_rid in self.store.rooms:
+                reason = "knock" if knock_target else "door_speech"
+                heard_txt = (self.store.rooms.get(room_id) or {}).get("name", room_id) if reason == "knock" else speech
+                target = _pick_ready(list(self.store.occupants_in(door_rid)))
+                if target:
+                    self._chain_cooldown[target] = now_m
+                    self._actor_chain_depth[target] = chain_depth + 1
+                    chain_reqs.append((door_rid, target, reason, heard_txt))
+                    skip.add(target)
+
+            if speech and (parsed.get("volume") or "normal") == "shout":
+                for nbr in self.store.neighbors(room_id):
+                    target = _pick_ready(list(self.store.occupants_in(nbr)))
+                    if target:
+                        self._chain_cooldown[target] = now_m
+                        self._actor_chain_depth[target] = chain_depth + 1
+                        chain_reqs.append((nbr, target, "overhear", speech))
+                        break
+
+            if chain_reqs:
+                self._queue_actor_replies(chain_reqs)
+
         self._start_next_actor_reply()
         self.refresh()
 
@@ -3051,7 +3175,8 @@ class RoomPage(tk.Frame):
         rid = self.store.current_room_id()
         plan = auto_step_plan(self.store, rid, self._busy_actors, enabled, prob,
                              include_other_rooms=True, blocked_ids=blocked,
-                             always_model=bool(self.comm.cfg.get("room_npc_always_api", True)))
+                             always_model=bool(self.comm.cfg.get("room_npc_always_api", False)),
+                             other_room_model=False)
         if plan:
             kind, aid, actor_room = plan
             if kind == "model":
