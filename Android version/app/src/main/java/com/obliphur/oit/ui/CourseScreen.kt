@@ -234,12 +234,11 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         if (selectedTopic == null && section in listOf("overview", "today", "outline")) {
             val pending = remember(enabled, section, course.id, refresh) {
                 (if (section == "overview") enabled else listOf(course)).mapNotNull { item ->
-                    store.resume(item.id)?.let { item to it }
+                    store.resume(item.id)?.takeIf { it.kind != "check" }?.let { item to it }
                 }.sortedByDescending { it.second.ts }
             }
             pending.forEach { (item, saved) ->
-                val kind = if (saved.kind == "check") "课时检验" else "练习"
-                AccentButton("续做 · ${item.name} · ${saved.module} · $kind 第${saved.number}题", modifier = Modifier.fillMaxWidth()) {
+                AccentButton("续做 · ${item.name} · ${saved.module} · 练习 第${saved.number}题", modifier = Modifier.fillMaxWidth()) {
                     resumeCourse(item)
                 }
             }
@@ -325,8 +324,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                     } else null
                 }
                 var activeLessonId by rememberSaveable(course.id, selectedTopic?.id) {
-                    mutableStateOf(gaokaoTrack?.lessons?.firstOrNull { it.mastery.has("active") }?.id
-                        ?: gaokaoTrack?.nextLessonId.orEmpty())
+                    mutableStateOf(gaokaoTrack?.nextLessonId.orEmpty())
                 }
                 if (gaokaoTrack != null && activeLessonId !in gaokaoTrack.lessons.map { it.id }) {
                     activeLessonId = gaokaoTrack.nextLessonId
@@ -1069,20 +1067,6 @@ private fun Classroom(
     if (gaokaoTrack != null && topic != null && gaokaoTrack.lessons.isNotEmpty()) {
         val palette = LocalOit.current
         if (activeLesson != null) {
-            if (activeLesson.mastery.has("active")) {
-                key(course.id, topic.id, activeLesson.id) {
-                    MasteryPanel(
-                        course = course,
-                        topic = topic,
-                        lesson = activeLesson,
-                        store = store,
-                        busy = busy,
-                        setBusy = { busy = it },
-                        refresh = refresh,
-                    )
-                }
-                return
-            }
             key(course.id, topic.id, activeLesson.id) {
                 if (course.id != "oep") LessonVisual(course.id)
                 CourseStudioPanel(course, topic, activeLesson, gaokaoTrack, store, busy, { busy = it }, refresh)
@@ -1162,9 +1146,6 @@ private fun Classroom(
                             fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
                             fontSize = 14.sp,
                         )
-                        if (ls.mastery.has("active")) {
-                            Dim("收尾旧检验", color = palette.accent, size = 12)
-                        }
                         if (ls.goal.isNotBlank()) Dim(ls.goal, size = 12)
                     }
                     Spacer(Modifier.width(8.dp))

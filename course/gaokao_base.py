@@ -472,8 +472,6 @@ class GaokaoSubjectStore(CourseSubjectStore):
             if not target or revision(target[field]) != expected_rev:
                 raise ValueError('课时或训练已变化，请刷新后重试')
             if field == 'studio':
-                if target['mastery'].get('active'):
-                    raise ValueError('请先结束本节检验')
                 target['prep_options'] = prerequisites(target, lessons, self.get_module(mid), self.modules_tuple)
             return target
 

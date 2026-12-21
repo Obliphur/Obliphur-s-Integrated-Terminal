@@ -75,12 +75,8 @@ async function openCourseResume(subject, row) {
   const sub = state[subject] || {};
   if (state.active_course !== subject || (sub.selected_module || sub.active_module_id) !== row.module_id) return;
   if (row.kind === 'check') {
-    const lesson = sub.course_track?.lessons?.find(x => x.id === row.lesson_id);
-    if (lesson?.mastery?.active && String(lesson.mastery.rev) === row.id) {
-      openLessonCheck(subject, row.module_id, lesson, '', row);
-    } else {
-      window.alert('这道课时检验已结束，或课时进度还未同步。');
-    }
+    window.alert('旧版课时检验已停用，请使用沉浸式刷题。');
+    return;
   } else {
     await openImmersivePractice(subject, row.module_id, null, false, row);
   }

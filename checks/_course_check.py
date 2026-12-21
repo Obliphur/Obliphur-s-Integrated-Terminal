@@ -2212,11 +2212,22 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _reloaded = GaokaoChemistryStore(_lc_b, course_store=CourseStore(_lc_b))
         _restored = _reloaded.course_track_snapshot('H06')['lessons'][0]
         assert _restored['mastery'] == _mv and _restored['status'] == 'done'
-        # Web 前端检查：旧画像/推荐入口已退出，新统一训练/教学策略/工坊保留
+        # Web 前端检查：旧画像/推荐入口/收尾替换工坊入口已退出，新统一训练/教学策略/工坊保留
         assert 'openLessonCheck' in _COURSE_HTML and 'openUnifiedTraining' in _COURSE_HTML
+        assert 'data-track-check' not in _COURSE_HTML and '收尾未完成旧检验' not in _COURSE_HTML
         assert 'data-track-plan' not in _COURSE_HTML and '本节个性化授课策略' not in _COURSE_HTML and '长期掌握画像' not in _COURSE_HTML
         assert '本学科素养教学策略' in _COURSE_HTML
         assert 'openLessonStudio' in _COURSE_HTML and 'openLessonVisual' in _COURSE_HTML
+        # 即使存在历史残留 mastery.active，也不应拦截学习工坊
+        _legacy_bak = _chem_a._state['lesson_progress']['H06']['lessons']['idx_H06_1'].get('mastery')
+        _chem_a._state['lesson_progress']['H06']['lessons']['idx_H06_1']['mastery'] = _seed_active
+        _chem_a._save()
+        with _patch('course.lesson_studio.call_model_text', return_value='{"focus":"速率","question":"基础题"}'):
+            _studio_with_legacy = _chem_a.lesson_studio('H06', 'idx_H06_1', {'section': 'prep', 'action': 'start', 'rev': 0}, {'mock': True})['studio']
+        assert _studio_with_legacy['prep']['focus'] == '速率'
+        _chem_a._state['lesson_progress']['H06']['lessons']['idx_H06_1'].pop('studio', None)
+        _chem_a._state['lesson_progress']['H06']['lessons']['idx_H06_1']['mastery'] = _legacy_bak
+        _chem_a._save()
         _sample = dict(_restored, mastery={}, status='todo')
         _day = _Date(2026, 12, 30)
 

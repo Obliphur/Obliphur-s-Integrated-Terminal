@@ -29,7 +29,7 @@ internal object CourseStudio {
     fun update(course: CourseDefinition, topic: CourseTopic, lesson: GaokaoLesson, mode: String,
                input: String, target: String, reset: Boolean,
                request: (String, String, JSONObject) -> String): JSONObject {
-        require(mode in modes(course.id) && !lesson.mastery.has("active")) { "当前无法使用学习工坊" }
+        require(mode in modes(course.id)) { "当前无法使用学习工坊" }
         val next = JSONObject(lesson.studio.toString())
         if (reset) return next.apply { remove(mode) }
         val state = next.optJSONObject(mode) ?: JSONObject().also { next.put(mode, it) }

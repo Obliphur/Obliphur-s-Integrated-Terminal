@@ -190,15 +190,13 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
             : '<span class="badge">未开始</span>');
       const kindBadge = '<span class="badge">' + esc(_lessonKindLabel(ls.kind)) + '</span>';
       const actionLabel = isDone ? '复习重听' : (ls.status === 'in_progress' ? '继续上课' : '开始上课');
-      const hasLegacy = !!(ls.has_active_legacy_check || (ls.mastery && ls.mastery.active));
 
       html += '<div class="' + cls + '">' +
         '<span class="lesson-node">' + nodeMark + '</span>' +
         '<div class="row" style="gap:6px;align-items:center">' +
           '<strong style="font-size:13px;color:var(--text-dim)">第 ' + ls.index + ' 节</strong>' +
           kindBadge + statusBadge +
-          (!hasLegacy ? '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' : '') +
-          (hasLegacy ? '<button class="btn" data-track-check="' + esc(ls.id) + '">收尾未完成旧检验</button>' : '') +
+          '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' +
           '<strong style="font-size:13.5px;flex:1">' + esc(ls.title) + '</strong>' +
           '<button class="btn ' + (isActive ? 'btn-primary' : '') + '" style="padding:3px 10px;font-size:12px" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
           '<button class="btn" style="padding:3px 8px;font-size:11.5px;opacity:0.85" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
@@ -272,12 +270,6 @@ function _bindGaokaoCourseTrack(area, subjectKey, obj, curMod, opts) {
     btn.onclick = () => {
       const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackStudio);
       if (lesson) openLessonStudio(subjectKey, sel, lesson);
-    };
-  });
-  area.querySelectorAll('[data-track-check]').forEach(btn => {
-    btn.onclick = () => {
-      const lesson = obj.course_track.lessons.find(ls => ls.id === btn.dataset.trackCheck);
-      if (lesson) openLessonCheck(subjectKey, sel, lesson);
     };
   });
   area.querySelectorAll('[data-track-open]').forEach(btn => {

@@ -83,7 +83,7 @@ function closeLessonCheck() {
 function bindLessonCheck(root, m, inpEl, exit, locked) {
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
-  root.setAttribute('aria-label', '收尾未完成旧检验');
+  root.setAttribute('aria-label', '旧版课时检验已停用');
   document.querySelector('.app').inert = true;
   root.onkeydown = e => {
     if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); exit(); }
