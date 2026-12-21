@@ -939,10 +939,63 @@ ENG_DRILL_BANK: dict[int, dict] = {
 }
 
 
-def generate_english_drill_session(
+def _pick_drill_pool(
+    items: list[dict],
+    count: int,
+    done_set: set[str],
+    weak_prompts: set[str],
+    key_fn,
+) -> tuple[list[dict], list[dict], int]:
+    """优先从未做题中抽取（匹配错题置顶），返回 (picked_unseen, remaining_seen_shuffled, need_more)。"""
+    unseen = [copy.deepcopy(it) for it in items if str(it.get("id") or "") not in done_set]
+    seen = [copy.deepcopy(it) for it in items if str(it.get("id") or "") in done_set]
+    random.shuffle(unseen)
+    random.shuffle(seen)
+
+    picked = unseen[:count]
+    if weak_prompts and unseen:
+        prioritized = [it for it in unseen if key_fn(it)]
+        if prioritized:
+            pri_ids = {str(it.get("id") or "") for it in prioritized}
+            rest = [it for it in picked if str(it.get("id") or "") not in pri_ids]
+            picked = (prioritized + rest)[:count]
+    need_more = max(0, count - len(picked))
+    return picked, seen, need_more
+
+
+def _format_drill_question(item: dict, qtype: str, *, source: str = "local", already_done: bool = False) -> dict:
+    if qtype == "dictation":
+        return {
+            "id": item["id"],
+            "qtype": "dictation",
+            "kind": "dictation",
+            "prompt": "听写句子（可切换英音/美音与语速）：",
+            "sentence": item["sentence"],
+            "hint_zh": item["hint_zh"],
+            "focus_words": item.get("focus_words") or [],
+            "expression": item.get("expression"),
+            "source": source,
+            "already_done": bool(already_done),
+        }
+    return {
+        "id": item["id"],
+        "qtype": "choice",
+        "kind": item["kind"],
+        "prompt": item["prompt"],
+        "options": item["options"],
+        "answer": item["answer"],
+        "explanation": item["explanation"],
+        "expression": item.get("expression"),
+        "source": source,
+        "already_done": bool(already_done),
+    }
+
+
+def _build_drill_parts(
     unit_id: str,
     weak_items: list[dict] | None = None,
     mode: str = "lesson",
+    done_ids: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict:
     meta = get_eng_unit_meta(unit_id)
     stage = int(meta.get("stage", get_eng_stage_for_unit(unit_id)))
@@ -950,66 +1003,89 @@ def generate_english_drill_session(
     is_exam = mode == "exam" or str(unit_id).endswith(".exam")
     n_choice = 5 if is_exam else 4
     n_dict = 3 if is_exam else 2
+    done_set = {str(x).strip() for x in (done_ids or []) if str(x or "").strip()}
+    weak_prompts = {str(w.get("prompt") or "").strip() for w in (weak_items or []) if str(w.get("prompt") or "").strip()}
 
-    choices = copy.deepcopy(bank["choices"])
-    dicts = copy.deepcopy(bank["dictations"])
-    random.shuffle(choices)
-    random.shuffle(dicts)
+    picked_c, seen_c, need_c = _pick_drill_pool(
+        bank["choices"],
+        n_choice,
+        done_set,
+        weak_prompts,
+        lambda c: c.get("prompt") in weak_prompts,
+    )
+    picked_d, seen_d, need_d = _pick_drill_pool(
+        bank["dictations"],
+        n_dict,
+        done_set,
+        weak_prompts,
+        lambda d: (d.get("prompt") in weak_prompts) or (d.get("sentence") in weak_prompts) or (d.get("text") in weak_prompts),
+    )
 
-    selected_choices = choices[:n_choice]
-    # 如果有匹配的短板题 ID，优先置顶
-    weak_prompts = {str(w.get("prompt") or "").strip() for w in (weak_items or [])}
-    if weak_prompts:
-        prioritized = [c for c in bank["choices"] if c["prompt"] in weak_prompts]
-        if prioritized:
-            seen_ids = {c["id"] for c in prioritized}
-            rest = [c for c in selected_choices if c["id"] not in seen_ids]
-            selected_choices = (copy.deepcopy(prioritized) + rest)[:n_choice]
+    unseen_c_count = sum(1 for c in bank["choices"] if str(c.get("id") or "") not in done_set)
+    unseen_d_count = sum(1 for d in bank["dictations"] if str(d.get("id") or "") not in done_set)
+    bank_total = len(bank["choices"]) + len(bank["dictations"])
+    bank_done = bank_total - unseen_c_count - unseen_d_count
 
-    selected_dicts = dicts[:n_dict]
-    if weak_prompts:
-        pri_dicts = [
-            d for d in bank["dictations"]
-            if (d.get("prompt") in weak_prompts) or (d.get("sentence") in weak_prompts) or (d.get("text") in weak_prompts)
-        ]
-        if pri_dicts:
-            seen_dids = {d["id"] for d in pri_dicts}
-            rest_d = [d for d in selected_dicts if d["id"] not in seen_dids]
-            selected_dicts = (copy.deepcopy(pri_dicts) + rest_d)[:n_dict]
-    questions: list[dict] = []
-    for c in selected_choices:
-        questions.append({
-            "id": c["id"],
-            "qtype": "choice",
-            "kind": c["kind"],
-            "prompt": c["prompt"],
-            "options": c["options"],
-            "answer": c["answer"],
-            "explanation": c["explanation"],
-            "expression": c.get("expression"),
-        })
-    for d in selected_dicts:
-        questions.append({
-            "id": d["id"],
-            "qtype": "dictation",
-            "kind": "dictation",
-            "prompt": "听写句子（可切换英音/美音与语速）：",
-            "sentence": d["sentence"],
-            "hint_zh": d["hint_zh"],
-            "focus_words": d.get("focus_words") or [],
-            "expression": d.get("expression"),
-        })
+    return {
+        "meta": meta,
+        "stage": stage,
+        "is_exam": is_exam,
+        "n_choice": n_choice,
+        "n_dict": n_dict,
+        "done_set": done_set,
+        "picked_choices": picked_c,
+        "picked_dicts": picked_d,
+        "seen_choices": seen_c,
+        "seen_dicts": seen_d,
+        "need_choices": need_c,
+        "need_dictations": need_d,
+        "bank_total": bank_total,
+        "bank_done": bank_done,
+        "unseen_choices_count": unseen_c_count,
+        "unseen_dicts_count": unseen_d_count,
+        "done_choice_prompts": [str(c.get("prompt") or "") for c in bank["choices"] if str(c.get("id") or "") in done_set],
+        "done_dict_sentences": [str(d.get("sentence") or "") for d in bank["dictations"] if str(d.get("id") or "") in done_set],
+    }
+
+
+def generate_english_drill_session(
+    unit_id: str,
+    weak_items: list[dict] | None = None,
+    mode: str = "lesson",
+    done_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> dict:
+    parts = _build_drill_parts(unit_id, weak_items=weak_items, mode=mode, done_ids=done_ids)
+    meta = parts["meta"]
+    need_c = parts["need_choices"]
+    need_d = parts["need_dictations"]
+    selected_choices = list(parts["picked_choices"]) + list(parts["seen_choices"][:need_c])
+    selected_dicts = list(parts["picked_dicts"]) + list(parts["seen_dicts"][:need_d])
+
+    done_set = parts["done_set"]
+    questions: list[dict] = [
+        _format_drill_question(c, "choice", source="local", already_done=(str(c.get("id") or "") in done_set))
+        for c in selected_choices
+    ]
+    questions.extend(
+        _format_drill_question(d, "dictation", source="local", already_done=(str(d.get("id") or "") in done_set))
+        for d in selected_dicts
+    )
 
     return {
         "course": "english",
         "track": "drill",
         "unit": str(unit_id),
-        "stage": stage,
-        "mode": "exam" if is_exam else "lesson",
+        "stage": parts["stage"],
+        "mode": "exam" if parts["is_exam"] else "lesson",
         "title": meta["title"],
         "focus": meta.get("drill_focus") or meta.get("focus") or "",
         "questions": questions,
         "auto_generated": True,
+        "source": "local",
+        "bank_exhausted": (need_c > 0 or need_d > 0),
+        "bank_progress": {"done": parts["bank_done"], "total": parts["bank_total"]},
+        "unseen_counts": {"choices": parts["unseen_choices_count"], "dictations": parts["unseen_dicts_count"]},
+        "seen_fallback_counts": {"choices": need_c, "dictations": need_d},
     }
 
 
@@ -1334,12 +1410,15 @@ def generate_english_writing_session(
     unit_id: str,
     mode: str = "lesson",
     due_expressions: list[dict] | None = None,
+    done_ids: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict:
     uid = str(unit_id or "0.1")
     meta = get_eng_unit_meta(uid)
     stage = int(meta.get("stage", get_eng_stage_for_unit(uid)))
     task = copy.deepcopy(ENG_WRITING_TASKS.get(uid) or ENG_WRITING_TASKS["0.1"])
     min_words = int(meta.get("min_words") or _STAGE_MIN_WORDS.get(stage, 35))
+    done_set = {str(x).strip() for x in (done_ids or []) if str(x or "").strip()}
+    already_done = str(task.get("task_id") or "") in done_set
 
     # 表达库 SRS 回流：把到期地道表达注入本轮目标表达
     srs_items = [copy.deepcopy(x) for x in (due_expressions or [])[:3] if isinstance(x, dict) and x.get("phrase")]
@@ -1364,4 +1443,7 @@ def generate_english_writing_session(
         "srs_review_expressions": srs_items,
         "rewrite_warmup": warmup,
         "stage_exemplar": get_eng_stage_exemplar(stage),
+        "source": "local",
+        "bank_exhausted": already_done,
+        "already_done": already_done,
     }

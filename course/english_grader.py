@@ -4,12 +4,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import copy
 import difflib
 import json
 import re
 from typing import Callable
+import uuid
 
-from .english_stages import get_eng_stage_for_unit, get_eng_unit_meta
+from .english_stages import (
+    ENG_STAGES,
+    ENG_WRITING_TASKS,
+    _REWRITE_WARMUPS,
+    _STAGE_MIN_WORDS,
+    _build_drill_parts,
+    _format_drill_question,
+    generate_english_drill_session,
+    generate_english_writing_session,
+    get_eng_stage_exemplar,
+    get_eng_stage_for_unit,
+    get_eng_unit_meta,
+)
 from .grading import EXCELLENCE_LINE, PASS_LINE, classify_grade, get_grade_thresholds
 
 ENG_RUBRIC_DIMS = ("accuracy", "naturalness", "precision", "coherence")
@@ -855,11 +869,12 @@ def _call_english_chat(
     temperature: float,
     max_tokens: int,
     timeout: int,
+    task_label: str = "英语批改",
 ) -> str:
     """统一兼容 ai_assist.chat_messages、make_chat_fn 与自定义测试桩。"""
     messages = [{"role": "user", "content": user_prompt}]
     res = chat_fn(
-        dict(profile, _task="英语批改", _task_effort="high", _course=True) if profile else profile,
+        dict(profile, _task=task_label, _task_effort="high", _course=True) if profile else profile,
         system_prompt,
         messages,
         temperature=temperature,
@@ -1060,6 +1075,367 @@ def generate_english_exemplar_with_ai(
         "key_upgrades": [str(x)[:160] for x in (raw_ku if isinstance(raw_ku, list) and raw_ku else local["key_upgrades"]) if str(x).strip()][:4],
         "rewrite_tips": [str(x)[:160] for x in (raw_rt if isinstance(raw_rt, list) and raw_rt else local["rewrite_tips"]) if str(x).strip()][:4],
     }, "ai"
+
+
+_ENG_DRILL_GEN_SYSTEM = (
+    "你是英语素养课程出题器（无聊天人设），严格按指定 CEFR 阶段、单元教学焦点、学习者薄弱项与防重复约束，"
+    "生成全新的语感选择题与英语听写句。题目必须真实自然、无中式错误、答案唯一明确。\n"
+    "只输出严格 JSON：\n"
+    '{"choices":[{"kind":"搭配|Chinglish|语域|辨析|语法","prompt":"中文题干或改写题目","options":["A","B","C","D"],"answer":0,"explanation":"简洁中文解析","expression":{"phrase":"核心短语","note":"中文释义"}}],'
+    '"dictations":[{"sentence":"自然完整的英文句子","hint_zh":"准确中文句意提示","focus_words":["关键词1","关键词2"],"expression":{"phrase":"核心短语","note":"中文释义"}}]}'
+)
+
+_ENG_WRITING_GEN_SYSTEM = (
+    "你是英语素养课程写作任务出题器（无聊天人设），严格按指定 CEFR 阶段、单元教学焦点、最低词数、学习者薄弱维度与防重复约束，"
+    "设计一道全新的真实交际写作任务，并附自然日常版与进阶凝练版两档参考范文。\n"
+    "严禁照抄或仅替换人名改写给定旧题，必须更换场景与交际对象。\n"
+    "只输出严格 JSON：\n"
+    '{"task":{"title":"中文任务标题","scenario_zh":"中文情境说明","source_excerpt":"英文背景材料或提示","prompt_en":"英文写作指令",'
+    '"required_points":["必需要点1","必需要点2","必需要点3"],"target_expressions":["expr1","expr2","expr3"],'
+    '"natural_exemplar":"达到最低词数的自然日常版英文范文","advanced_exemplar":"达到最低词数的进阶凝练版英文范文",'
+    '"keywords":["kw1","kw2","kw3","kw4","kw5"]},'
+    '"rewrite_warmup":{"bad":"一句贴合本单元的Chinglish例句","hint":"简短中文提示","ref":"地道英文改写"}}'
+)
+
+
+def _stage_meta_info(stage: int) -> dict:
+    for item in ENG_STAGES:
+        if int(item.get("stage", -1)) == int(stage):
+            return item
+    return ENG_STAGES[0]
+
+
+def generate_english_drill_with_ai(
+    profile: dict | None,
+    unit_id: str,
+    *,
+    mode: str = "lesson",
+    weak_items: list[dict] | None = None,
+    done_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    recent_weaknesses: list[str] | None = None,
+    expressions: list[dict] | None = None,
+    recent_prompts: list[str] | None = None,
+    chat_fn=None,
+) -> dict:
+    """内置题库未做题不足时调用 AI 补齐新题；AI 不可用或解析失败时优雅降级回本地题库。"""
+    parts = _build_drill_parts(unit_id, weak_items=weak_items, mode=mode, done_ids=done_ids)
+    need_c = parts["need_choices"]
+    need_d = parts["need_dictations"]
+    if need_c == 0 and need_d == 0:
+        return generate_english_drill_session(unit_id, weak_items=weak_items, mode=mode, done_ids=done_ids)
+
+    local_fallback = generate_english_drill_session(unit_id, weak_items=weak_items, mode=mode, done_ids=done_ids)
+    if not profile and chat_fn is None:
+        return local_fallback
+    if chat_fn is None:
+        try:
+            from ai_assist import chat_messages as _chat
+            chat_fn = _chat
+        except Exception:
+            return local_fallback
+
+    meta = parts["meta"]
+    stage = parts["stage"]
+    st_info = _stage_meta_info(stage)
+    is_exam = parts["is_exam"]
+    weak_lines = [
+        f"- [{w.get('kind', 'choice')}] {str(w.get('prompt') or '')[:100]}"
+        for w in (weak_items or [])[:6]
+        if isinstance(w, dict) and w.get("prompt")
+    ]
+    recent_wk_lines = [str(w).strip()[:100] for w in (recent_weaknesses or [])[:6] if str(w or "").strip()]
+    expr_phrases = [
+        str(e.get("phrase") or "").strip()[:60]
+        for e in (expressions or [])[:8]
+        if isinstance(e, dict) and e.get("phrase")
+    ]
+    avoid_choices = [p[:110] for p in list(parts["done_choice_prompts"])[-12:] if p]
+    avoid_dicts = [s[:110] for s in list(parts["done_dict_sentences"])[-8:] if s]
+    extra_avoid = [str(p).strip()[:110] for p in (recent_prompts or [])[:8] if str(p or "").strip()]
+
+    user_prompt = (
+        f"课程：英语素养 Stage {stage}（CEFR {st_info.get('cefr', '')}）\n"
+        f"阶段标题：{st_info.get('title', '')}\n"
+        f"阶段目标：{st_info.get('goal', '')}\n"
+        f"单元：{unit_id} · {meta.get('title', '')}\n"
+        f"单元焦点：{meta.get('focus', '')}\n"
+        f"特训焦点：{meta.get('drill_focus') or meta.get('focus') or ''}\n"
+        f"练习模式：{'阶段考核（exam）' if is_exam else '日常单元特训（lesson）'}\n"
+        f"题库状态：本阶段内置题库已做 {parts['bank_done']}/{parts['bank_total']}，本次需新生成：\n"
+        f"- 语感选择题 choices：严格 {need_c} 道（每题 4 个选项，answer 为 0~3 的整数索引）\n"
+        f"- 英语听写题 dictations：严格 {need_d} 道（每句自然英文，至少 4 个词，附中文提示 hint_zh）\n"
+        f"待强化错题要点：\n{chr(10).join(weak_lines) if weak_lines else '无特定到期错题'}\n"
+        f"近期薄弱点：{'；'.join(recent_wk_lines) if recent_wk_lines else '暂无'}\n"
+        f"学习者表达库参考：{'；'.join(expr_phrases) if expr_phrases else '暂无'}\n"
+        f"防重复（严禁复述或照抄以下已做题）：\n"
+        f"- 已做选择题：{' | '.join(avoid_choices + extra_avoid) if (avoid_choices or extra_avoid) else '无'}\n"
+        f"- 已做听写句：{' | '.join(avoid_dicts) if avoid_dicts else '无'}"
+    )
+
+    ai_choices: list[dict] = []
+    ai_dicts: list[dict] = []
+    try:
+        raw = _call_english_chat(
+            chat_fn,
+            profile,
+            _ENG_DRILL_GEN_SYSTEM,
+            user_prompt,
+            temperature=0.6,
+            max_tokens=1600,
+            timeout=60,
+            task_label="英语出题",
+        )
+        obj = _extract_json_obj(raw)
+        if isinstance(obj, dict):
+            raw_choices = obj.get("choices") if isinstance(obj.get("choices"), list) else []
+            for item in raw_choices:
+                if len(ai_choices) >= need_c:
+                    break
+                if not isinstance(item, dict):
+                    continue
+                prompt_text = str(item.get("prompt") or "").strip()
+                raw_opts = item.get("options")
+                opts = [str(o or "").strip() for o in raw_opts] if isinstance(raw_opts, list) else []
+                expl = str(item.get("explanation") or "").strip()
+                try:
+                    ans = int(item.get("answer"))
+                except Exception:
+                    continue
+                if not prompt_text or len(opts) != 4 or any(not o for o in opts) or not (0 <= ans <= 3) or not expl:
+                    continue
+                raw_expr = item.get("expression")
+                expr = None
+                if isinstance(raw_expr, dict) and str(raw_expr.get("phrase") or "").strip():
+                    expr = {
+                        "phrase": str(raw_expr.get("phrase") or "").strip()[:80],
+                        "note": str(raw_expr.get("note") or "").strip()[:120],
+                    }
+                ai_choices.append({
+                    "id": f"ai_d{stage}_c_{uuid.uuid4().hex[:8]}",
+                    "kind": str(item.get("kind") or "语感").strip()[:20],
+                    "prompt": prompt_text[:280],
+                    "options": [o[:180] for o in opts],
+                    "answer": ans,
+                    "explanation": expl[:280],
+                    "expression": expr,
+                })
+
+            raw_dicts = obj.get("dictations") if isinstance(obj.get("dictations"), list) else []
+            for item in raw_dicts:
+                if len(ai_dicts) >= need_d:
+                    break
+                if not isinstance(item, dict):
+                    continue
+                sent = str(item.get("sentence") or "").strip()
+                hint_zh = str(item.get("hint_zh") or "").strip()
+                if len(_ENG_WORD_RE.findall(sent)) < 4 or not hint_zh:
+                    continue
+                raw_fw = item.get("focus_words")
+                fw = [str(w).strip()[:40] for w in raw_fw if str(w or "").strip()][:4] if isinstance(raw_fw, list) else []
+                raw_expr = item.get("expression")
+                expr = None
+                if isinstance(raw_expr, dict) and str(raw_expr.get("phrase") or "").strip():
+                    expr = {
+                        "phrase": str(raw_expr.get("phrase") or "").strip()[:80],
+                        "note": str(raw_expr.get("note") or "").strip()[:120],
+                    }
+                ai_dicts.append({
+                    "id": f"ai_d{stage}_t_{uuid.uuid4().hex[:8]}",
+                    "sentence": sent[:260],
+                    "hint_zh": hint_zh[:180],
+                    "focus_words": fw,
+                    "expression": expr,
+                })
+    except Exception:
+        return local_fallback
+
+    if not ai_choices and not ai_dicts:
+        return local_fallback
+
+    done_set = parts["done_set"]
+    questions: list[dict] = [
+        _format_drill_question(c, "choice", source="local", already_done=False)
+        for c in parts["picked_choices"]
+    ]
+    questions.extend(_format_drill_question(c, "choice", source="ai", already_done=False) for c in ai_choices)
+    rem_c = max(0, need_c - len(ai_choices))
+    if rem_c > 0:
+        questions.extend(
+            _format_drill_question(c, "choice", source="local", already_done=(str(c.get("id") or "") in done_set))
+            for c in parts["seen_choices"][:rem_c]
+        )
+
+    questions.extend(
+        _format_drill_question(d, "dictation", source="local", already_done=False)
+        for d in parts["picked_dicts"]
+    )
+    questions.extend(_format_drill_question(d, "dictation", source="ai", already_done=False) for d in ai_dicts)
+    rem_d = max(0, need_d - len(ai_dicts))
+    if rem_d > 0:
+        questions.extend(
+            _format_drill_question(d, "dictation", source="local", already_done=(str(d.get("id") or "") in done_set))
+            for d in parts["seen_dicts"][:rem_d]
+        )
+
+    ai_count = len(ai_choices) + len(ai_dicts)
+    source = "ai" if ai_count == len(questions) else ("mixed" if ai_count > 0 else "local")
+    return {
+        "course": "english",
+        "track": "drill",
+        "unit": str(unit_id),
+        "stage": stage,
+        "mode": "exam" if is_exam else "lesson",
+        "title": meta["title"],
+        "focus": meta.get("drill_focus") or meta.get("focus") or "",
+        "questions": questions,
+        "auto_generated": True,
+        "source": source,
+        "bank_exhausted": True,
+        "bank_progress": {"done": parts["bank_done"], "total": parts["bank_total"]},
+        "unseen_counts": {"choices": parts["unseen_choices_count"], "dictations": parts["unseen_dicts_count"]},
+        "seen_fallback_counts": {"choices": rem_c, "dictations": rem_d},
+    }
+
+
+def generate_english_writing_with_ai(
+    profile: dict | None,
+    unit_id: str,
+    *,
+    mode: str = "lesson",
+    due_expressions: list[dict] | None = None,
+    done_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    recent_titles: list[str] | None = None,
+    recent_weaknesses: list[str] | None = None,
+    rubric_avg: dict[str, float] | None = None,
+    chinglish_examples: list[str] | None = None,
+    chat_fn=None,
+) -> dict:
+    """内置写作题已做过时调用 AI 生成全新语境写作任务；失败时优雅降级回本地任务。"""
+    uid = str(unit_id or "0.1")
+    local_sess = generate_english_writing_session(uid, mode=mode, due_expressions=due_expressions, done_ids=done_ids)
+    if not local_sess.get("bank_exhausted"):
+        return local_sess
+    if not profile and chat_fn is None:
+        return local_sess
+    if chat_fn is None:
+        try:
+            from ai_assist import chat_messages as _chat
+            chat_fn = _chat
+        except Exception:
+            return local_sess
+
+    meta = get_eng_unit_meta(uid)
+    stage = int(meta.get("stage", get_eng_stage_for_unit(uid)))
+    st_info = _stage_meta_info(stage)
+    min_words = int(meta.get("min_words") or _STAGE_MIN_WORDS.get(stage, 35))
+    orig_task = ENG_WRITING_TASKS.get(uid) or ENG_WRITING_TASKS["0.1"]
+    srs_items = [copy.deepcopy(x) for x in (due_expressions or [])[:3] if isinstance(x, dict) and x.get("phrase")]
+    srs_phrases = [str(x.get("phrase") or "").strip() for x in srs_items if x.get("phrase")]
+    rubric_line = "、".join(
+        f"{ENG_DIM_LABELS[d]} {rubric_avg[d]}/25"
+        for d in ENG_RUBRIC_DIMS
+        if isinstance(rubric_avg, dict) and d in rubric_avg
+    )
+    avoid_titles = [str(orig_task.get("title") or "").strip()] + [
+        str(t).strip()[:100] for t in (recent_titles or [])[:8] if str(t or "").strip()
+    ]
+    avoid_titles = list(dict.fromkeys(t for t in avoid_titles if t))
+    wk_list = [str(w).strip()[:100] for w in (recent_weaknesses or [])[:6] if str(w or "").strip()]
+    ch_list = [str(c).strip()[:120] for c in (chinglish_examples or [])[:5] if str(c or "").strip()]
+
+    user_prompt = (
+        f"课程：英语素养 Stage {stage}（CEFR {st_info.get('cefr', '')}）\n"
+        f"阶段标题：{st_info.get('title', '')}\n"
+        f"阶段目标：{st_info.get('goal', '')}\n"
+        f"单元：{uid} · {meta.get('title', '')}\n"
+        f"单元焦点：{meta.get('focus', '')}\n"
+        f"写作焦点：{meta.get('writing_focus') or meta.get('focus') or ''}\n"
+        f"练习模式：{'阶段考核（exam）' if (mode == 'exam' or uid.endswith('.exam')) else '日常单元写作（lesson）'}\n"
+        f"最低词数：不少于 {min_words} 词（两档范文也必须达到此词数）\n"
+        f"防重复（内置原题已做过，请设计全新场景与对象）：\n"
+        f"- 避免标题：{' | '.join(avoid_titles)}\n"
+        f"- 原题场景摘要：{str(orig_task.get('scenario_zh') or '')[:160]}\n"
+        f"表达库到期回流短语（可自然融入推荐搭配）：{'；'.join(srs_phrases) if srs_phrases else '无'}\n"
+        f"学习者近期四维均分：{rubric_line or '暂无'}\n"
+        f"近期薄弱点：{'；'.join(wk_list) if wk_list else '暂无'}\n"
+        f"近期常见中式表达：{'；'.join(ch_list) if ch_list else '暂无'}"
+    )
+
+    try:
+        raw = _call_english_chat(
+            chat_fn,
+            profile,
+            _ENG_WRITING_GEN_SYSTEM,
+            user_prompt,
+            temperature=0.65,
+            max_tokens=1800,
+            timeout=65,
+            task_label="英语出题",
+        )
+    except Exception:
+        return local_sess
+
+    obj = _extract_json_obj(raw)
+    t_raw = obj.get("task") if isinstance(obj, dict) else None
+    if not isinstance(t_raw, dict):
+        return local_sess
+
+    title = str(t_raw.get("title") or "").strip()[:120]
+    scenario_zh = str(t_raw.get("scenario_zh") or "").strip()[:400]
+    prompt_en = str(t_raw.get("prompt_en") or "").strip()[:400]
+    natural_ex = str(t_raw.get("natural_exemplar") or "").strip()[:2000]
+    advanced_ex = str(t_raw.get("advanced_exemplar") or "").strip()[:2000] or natural_ex
+    req_pts = [str(p).strip()[:120] for p in (t_raw.get("required_points") or []) if str(p or "").strip()][:4]
+    if not (title and scenario_zh and prompt_en and natural_ex and req_pts):
+        return local_sess
+
+    tgt_exprs = [str(e).strip()[:80] for e in (t_raw.get("target_expressions") or []) if str(e or "").strip()][:6]
+    for p in srs_phrases:
+        if p and p not in tgt_exprs:
+            tgt_exprs.append(p)
+    kws = [str(k).strip().lower()[:40] for k in (t_raw.get("keywords") or []) if str(k or "").strip()][:8]
+    if not kws:
+        kws = [w.lower() for w in _ENG_WORD_RE.findall(prompt_en) if len(w) >= 4][:6]
+
+    new_task = {
+        "task_id": f"ai_ew_{uid.replace('.', '_')}_{uuid.uuid4().hex[:8]}",
+        "title": title,
+        "scenario_zh": scenario_zh,
+        "source_excerpt": str(t_raw.get("source_excerpt") or "").strip()[:600],
+        "prompt_en": prompt_en,
+        "required_points": req_pts,
+        "target_expressions": tgt_exprs,
+        "natural_exemplar": natural_ex,
+        "advanced_exemplar": advanced_ex,
+        "keywords": kws,
+    }
+
+    warmup = _REWRITE_WARMUPS[stage % len(_REWRITE_WARMUPS)]
+    w_raw = obj.get("rewrite_warmup") if isinstance(obj, dict) else None
+    if isinstance(w_raw, dict) and str(w_raw.get("bad") or "").strip() and str(w_raw.get("ref") or "").strip():
+        warmup = {
+            "bad": str(w_raw.get("bad") or "").strip()[:200],
+            "hint": str(w_raw.get("hint") or "").strip()[:160],
+            "ref": str(w_raw.get("ref") or "").strip()[:200],
+        }
+
+    return {
+        "course": "english",
+        "track": "writing",
+        "unit": uid,
+        "stage": stage,
+        "mode": "exam" if (mode == "exam" or uid.endswith(".exam")) else "lesson",
+        "unit_title": meta["title"],
+        "focus": meta.get("writing_focus") or meta.get("focus") or "",
+        "min_words": min_words,
+        "task": new_task,
+        "srs_review_expressions": srs_items,
+        "rewrite_warmup": warmup,
+        "stage_exemplar": get_eng_stage_exemplar(stage),
+        "source": "ai",
+        "bank_exhausted": True,
+        "already_done": False,
+    }
 
 
 def build_english_ephemeral_context(report: dict) -> str:

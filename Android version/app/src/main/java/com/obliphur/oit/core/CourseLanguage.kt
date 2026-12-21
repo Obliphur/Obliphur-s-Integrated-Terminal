@@ -7,6 +7,7 @@ import kotlin.math.round
 /** 题库取自桌面英语与文学课程。题目随练习保存，续答时不重新抽题。 */
 internal object CourseLanguage {
     private val data by lazy { JSONObject(ToolProtocol.resource("course_language.json")) }
+    private val catalog by lazy { JSONObject(ToolProtocol.resource("course_catalog.json")) }
     private val words = Regex("[a-z]+(?:'[a-z]+)?")
     private val tokens = Regex("[a-z0-9]+(?:'[a-z]+)?")
     private val punctuation = Regex("[\\s\\p{P}]")
@@ -14,23 +15,88 @@ internal object CourseLanguage {
     fun wordCount(text: String) = words.findAll(text.lowercase()).count()
     fun length(text: String) = text.count { !it.isWhitespace() }
     fun writing(unit: String) = data.getJSONObject("writing").getJSONObject(unit)
+    fun writingTaskId(unit: String): String = writing(unit).optString("task_id")
     fun reading(unit: String) = data.getJSONObject("reading").getJSONObject(unit)
 
-    fun drill(stage: Int, exam: Boolean): List<JSONObject> {
-        val bank = data.getJSONObject("english").getJSONObject(stage.toString())
-        val choices = bank.getJSONArray("choices").objects().shuffled().take(if (exam) 5 else 4)
-        val dictations = bank.getJSONArray("dictations").objects().shuffled().take(if (exam) 3 else 2)
-        return (choices + dictations).map {
-            JSONObject().put("stem", it.optString("prompt").ifBlank { tr("听写句子") }).put("english", it)
-        }
+    fun stageMeta(stage: Int): JSONObject {
+        val stages = catalog.optJSONObject("curricula")?.optJSONObject("english")?.optJSONArray("stages")?.objects().orEmpty()
+        return stages.firstOrNull { it.optInt("stage", -1) == stage } ?: stages.firstOrNull() ?: JSONObject()
     }
 
-    fun writingRow(unit: String): JSONObject {
-        val task = writing(unit)
-        val stem = listOf("title", "scenario_zh", "source_excerpt", "prompt_en")
-            .map { task.optString(it) }.filter { it.isNotBlank() }.joinToString("\n\n")
-        return JSONObject().put("stem", stem).put("writing", task)
+    fun unitMeta(unit: String): JSONObject {
+        val eng = catalog.optJSONObject("curricula")?.optJSONObject("english") ?: return JSONObject()
+        val units = eng.optJSONArray("units")?.objects().orEmpty()
+        val exams = eng.optJSONArray("exams")?.objects().orEmpty()
+        return units.firstOrNull { it.optString("id") == unit }
+            ?: exams.firstOrNull { it.optString("id") == unit }
+            ?: units.firstOrNull()
+            ?: JSONObject()
     }
+
+    internal data class DrillPlan(
+        val unseenRows: List<JSONObject>,
+        val seenFallbackRows: List<JSONObject>,
+        val needChoices: Int,
+        val needDictations: Int,
+        val bankDone: Int,
+        val bankTotal: Int,
+        val doneChoicePrompts: List<String>,
+        val doneDictSentences: List<String>,
+    )
+
+    fun planDrill(stage: Int, exam: Boolean, doneIds: Set<String> = emptySet()): DrillPlan {
+        val bank = data.getJSONObject("english").getJSONObject(stage.toString())
+        val nChoice = if (exam) 5 else 4
+        val nDict = if (exam) 3 else 2
+        val allChoices = bank.getJSONArray("choices").objects()
+        val allDicts = bank.getJSONArray("dictations").objects()
+
+        val unseenChoices = allChoices.filter { it.optString("id") !in doneIds }.shuffled()
+        val seenChoices = allChoices.filter { it.optString("id") in doneIds }.shuffled()
+        val unseenDicts = allDicts.filter { it.optString("id") !in doneIds }.shuffled()
+        val seenDicts = allDicts.filter { it.optString("id") in doneIds }.shuffled()
+
+        val pickedChoices = unseenChoices.take(nChoice)
+        val pickedDicts = unseenDicts.take(nDict)
+        val needC = (nChoice - pickedChoices.size).coerceAtLeast(0)
+        val needD = (nDict - pickedDicts.size).coerceAtLeast(0)
+
+        fun wrap(item: JSONObject, alreadyDone: Boolean): JSONObject =
+            JSONObject()
+                .put("stem", item.optString("prompt").ifBlank { tr("听写句子") })
+                .put("english", JSONObject(item.toString()).put("source", "local").put("already_done", alreadyDone))
+
+        val unseenRows = pickedChoices.map { wrap(it, false) } + pickedDicts.map { wrap(it, false) }
+        val seenRows = seenChoices.take(needC).map { wrap(it, true) } + seenDicts.take(needD).map { wrap(it, true) }
+        val total = allChoices.size + allDicts.size
+        val done = total - unseenChoices.size - unseenDicts.size
+
+        return DrillPlan(
+            unseenRows = unseenRows,
+            seenFallbackRows = seenRows,
+            needChoices = needC,
+            needDictations = needD,
+            bankDone = done,
+            bankTotal = total,
+            doneChoicePrompts = allChoices.filter { it.optString("id") in doneIds }.map { it.optString("prompt") },
+            doneDictSentences = allDicts.filter { it.optString("id") in doneIds }.map { it.optString("sentence") },
+        )
+    }
+
+    fun drill(stage: Int, exam: Boolean, doneIds: Set<String> = emptySet()): List<JSONObject> {
+        val plan = planDrill(stage, exam, doneIds)
+        return plan.unseenRows + plan.seenFallbackRows
+    }
+
+    fun writingRowFromTask(task: JSONObject, source: String = "local", alreadyDone: Boolean = false): JSONObject {
+        val copy = JSONObject(task.toString()).put("source", source).put("already_done", alreadyDone)
+        val stem = listOf("title", "scenario_zh", "source_excerpt", "prompt_en")
+            .map { copy.optString(it) }.filter { it.isNotBlank() }.joinToString("\n\n")
+        return JSONObject().put("stem", stem).put("writing", copy)
+    }
+
+    fun writingRow(unit: String, alreadyDone: Boolean = false): JSONObject =
+        writingRowFromTask(writing(unit), source = "local", alreadyDone = alreadyDone)
 
     fun readingRow(unit: String, genre: String, excerpt: String): JSONObject {
         require(length(excerpt) >= 50)

@@ -888,6 +888,13 @@ class CourseProgressStore(private val dataDir: File) {
                 val pl = cobj.optJSONObject("placement")
                 prog.put("placement_done", pl?.optBoolean("done", false) ?: cobj.optBoolean("placement_done", false))
                 prog.put("placement_stage", (pl?.optInt("stage", 0) ?: cobj.optInt("placement_stage", 0)).coerceIn(0, 4))
+                val di = cobj.optJSONObject("done_items")
+                if (di != null) {
+                    val dd = di.optJSONArray("drill")?.strings().orEmpty().takeLast(400)
+                    val dw = di.optJSONArray("writing")?.strings().orEmpty().takeLast(400)
+                    prog.put("done_drill_ids", JSONArray(dd))
+                    prog.put("done_writing_ids", JSONArray(dw))
+                }
             }
             out["prog:$cid"] = prog
             val sesList = cobj.optJSONArray("sessions")?.objects().orEmpty().takeLast(30)
@@ -1024,6 +1031,24 @@ class CourseProgressStore(private val dataDir: File) {
                             if (!prevDone || nextStage > prevStage) {
                                 pl.put("done", true).put("stage", nextStage)
                                 cobj.put("placement_done", true).put("placement_stage", nextStage)
+                                changed = true
+                            }
+                        }
+                        val di = cobj.optJSONObject("done_items") ?: JSONObject().also { cobj.put("done_items", it) }
+                        listOf("drill" to "done_drill_ids", "writing" to "done_writing_ids").forEach { (tname, syncKey) ->
+                            val rem = value.optJSONArray(syncKey) ?: return@forEach
+                            val cur = di.optJSONArray(tname)?.strings().orEmpty().filter { it.isNotBlank() }.toMutableList()
+                            val seen = cur.toMutableSet()
+                            var added = false
+                            for (rid in rem.strings()) {
+                                val clean = rid.trim()
+                                if (clean.isNotEmpty() && seen.add(clean)) {
+                                    cur.add(clean)
+                                    added = true
+                                }
+                            }
+                            if (added) {
+                                di.put(tname, JSONArray(cur.takeLast(400)))
                                 changed = true
                             }
                         }

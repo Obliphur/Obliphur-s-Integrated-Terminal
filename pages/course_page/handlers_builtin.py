@@ -15,9 +15,11 @@ from course import (
     format_inspection_prompt,
     format_literature_inspection_prompt,
     generate_english_drill_session,
+    generate_english_drill_with_ai,
     generate_english_exemplar_local,
     generate_english_exemplar_with_ai,
     generate_english_writing_session,
+    generate_english_writing_with_ai,
     generate_exemplar_local,
     generate_exemplar_with_ai,
     generate_literature_session,
@@ -549,8 +551,57 @@ class _BuiltinHandlersMixin:
             unit_id = str(body.get("unit_id") or "0.1")
             mode = str(body.get("mode") or "lesson")
             weak = self.store.due_weak_items("drill", limit=4, course="english")
-            sess = generate_english_drill_session(unit_id, weak_items=weak, mode=mode)
-            return {"ok": True, "session": sess}
+            done_ids = self.store.get_english_done_ids("drill")
+            local_sess = generate_english_drill_session(
+                unit_id, weak_items=weak, mode=mode, done_ids=done_ids,
+            )
+            use_ai = bool(body.get("use_ai", True))
+            profile = self._ai_profile("generator") if (use_ai and local_sess.get("bank_exhausted")) else None
+            if profile is None:
+                return {"ok": True, "status": "done", "session": local_sess}
+
+            snap = self.store.english_snapshot()
+            recent_wks: list[str] = []
+            for s in (snap.get("recent_sessions") or [])[:8]:
+                for w in (s.get("weaknesses") or []):
+                    sw = str(w or "").strip()
+                    if sw and sw not in recent_wks:
+                        recent_wks.append(sw)
+            exprs = list(snap.get("expression_bank") or [])[:8]
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._eng_jobs_lock:
+                self._eng_jobs[job_id] = {"status": "running", "kind": "drill"}
+                self._prune_jobs(self._eng_jobs)
+
+            def _run_eng_drill_gen():
+                try:
+                    sess = generate_english_drill_with_ai(
+                        profile,
+                        unit_id,
+                        mode=mode,
+                        weak_items=weak,
+                        done_ids=done_ids,
+                        recent_weaknesses=recent_wks,
+                        expressions=exprs,
+                        chat_fn=make_chat_fn(profile),
+                    )
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "done", "kind": "drill", "session": sess}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "drill", "session": sess})
+                except Exception as exc:
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "done", "kind": "drill", "session": local_sess, "warning": str(exc)}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "drill", "session": local_sess, "warning": str(exc)})
+
+            threading.Thread(target=_run_eng_drill_gen, daemon=True, name="OIT-eng-drill-gen").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
 
         if atype == "eng_submit_drill":
             session_obj = dict(body.get("session") or {})
@@ -558,6 +609,9 @@ class _BuiltinHandlersMixin:
             unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
             mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
             do_record = body.get("record", True)
+            qids = [str(q.get("id") or "").strip() for q in (session_obj.get("questions") or []) if isinstance(q, dict)]
+            if qids:
+                self.store.mark_english_items_done("drill", qids)
             res = grade_english_drill_session(session_obj, answers)
             if not do_record:
                 return {"ok": True, "result": res, "session": None}
@@ -585,8 +639,73 @@ class _BuiltinHandlersMixin:
             unit_id = str(body.get("unit_id") or "0.1")
             mode = str(body.get("mode") or "lesson")
             due_exprs = self.store.due_expressions(limit=3)
-            sess = generate_english_writing_session(unit_id, mode=mode, due_expressions=due_exprs)
-            return {"ok": True, "session": sess}
+            done_ids = self.store.get_english_done_ids("writing")
+            local_sess = generate_english_writing_session(
+                unit_id, mode=mode, due_expressions=due_exprs, done_ids=done_ids,
+            )
+            use_ai = bool(body.get("use_ai", True))
+            profile = self._ai_profile("generator") if (use_ai and local_sess.get("bank_exhausted")) else None
+            if profile is None:
+                return {"ok": True, "status": "done", "session": local_sess}
+
+            snap = self.store.english_snapshot()
+            recent_titles: list[str] = []
+            recent_wks: list[str] = []
+            ch_examples: list[str] = []
+            for s in (snap.get("recent_sessions") or [])[:12]:
+                if s.get("track") != "writing":
+                    continue
+                m = s.get("meta") if isinstance(s.get("meta"), dict) else {}
+                if str(s.get("unit") or "") == unit_id:
+                    tt = str(m.get("task_title") or "").strip()
+                    if tt and tt not in recent_titles:
+                        recent_titles.append(tt)
+                for w in (s.get("weaknesses") or []):
+                    sw = str(w or "").strip()
+                    if sw and sw not in recent_wks:
+                        recent_wks.append(sw)
+                for cn in (m.get("chinglish_notes") or [])[:2]:
+                    if isinstance(cn, dict) and cn.get("before"):
+                        cb = str(cn.get("before") or "").strip()
+                        if cb and cb not in ch_examples:
+                            ch_examples.append(cb)
+            rubric_avg = dict(snap.get("rubric_avg") or {})
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._eng_jobs_lock:
+                self._eng_jobs[job_id] = {"status": "running", "kind": "writing"}
+                self._prune_jobs(self._eng_jobs)
+
+            def _run_eng_writing_gen():
+                try:
+                    sess = generate_english_writing_with_ai(
+                        profile,
+                        unit_id,
+                        mode=mode,
+                        due_expressions=due_exprs,
+                        done_ids=done_ids,
+                        recent_titles=recent_titles,
+                        recent_weaknesses=recent_wks,
+                        rubric_avg=rubric_avg,
+                        chinglish_examples=ch_examples,
+                        chat_fn=make_chat_fn(profile),
+                    )
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "done", "kind": "writing", "session": sess}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "writing", "session": sess})
+                except Exception as exc:
+                    with self._eng_jobs_lock:
+                        self._eng_jobs[job_id] = {"status": "done", "kind": "writing", "session": local_sess, "warning": str(exc)}
+                        self._prune_jobs(self._eng_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("eng_job", {"job_id": job_id, "status": "done", "kind": "writing", "session": local_sess, "warning": str(exc)})
+
+            threading.Thread(target=_run_eng_writing_gen, daemon=True, name="OIT-eng-write-gen").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
 
         if atype == "eng_submit_writing":
             payload = dict(body.get("payload") or body)
@@ -610,6 +729,9 @@ class _BuiltinHandlersMixin:
                 init_score = payload.get("initial_score")
                 prev_score = payload.get("prev_score")
                 score_delta = round(float(graded["score"]) - float(prev_score), 1) if prev_score is not None else 0.0
+                tid = str(task.get("task_id") or payload.get("task_id") or "").strip()
+                if tid:
+                    self.store.mark_english_items_done("writing", [tid])
                 return self.store.record_session(
                     track="writing",
                     unit=unit_id,

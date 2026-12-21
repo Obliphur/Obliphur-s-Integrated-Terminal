@@ -42,6 +42,7 @@ ALL_UNIT_ORDER = tuple(f"{s}.{u}" for s in range(5) for u in range(1, 5))
 GRADE_RANK = {"fail": 0, "pass": 1, "excellent": 2}
 MAX_WEAK_ITEMS = 60
 MAX_EXPRESSIONS = 80
+MAX_DONE_ENGLISH_ITEMS = 400
 MAX_SESSIONS = 400
 MAX_REPORTS = 180
 COURSE_LABELS = {
@@ -120,6 +121,7 @@ def _default_english_course() -> dict:
             "writing": _default_track_state(),
         },
         "expression_bank": [],
+        "done_items": {"drill": [], "writing": []},
         "weak_items": [],
         "sessions": [],
         "reports": [],
@@ -474,6 +476,19 @@ class CourseStore:
                             ec["tracks"][tname] = CourseStore._normalize_track(tracks.get(tname))
                     if isinstance(cdata.get("expression_bank"), list):
                         ec["expression_bank"] = copy.deepcopy(cdata["expression_bank"][:MAX_EXPRESSIONS])
+                    di = cdata.get("done_items")
+                    if isinstance(di, dict):
+                        for tname in ("drill", "writing"):
+                            raw_list = di.get(tname)
+                            if isinstance(raw_list, list):
+                                cleaned: list[str] = []
+                                seen_d: set[str] = set()
+                                for x in raw_list:
+                                    sx = str(x or "").strip()
+                                    if sx and sx not in seen_d:
+                                        seen_d.add(sx)
+                                        cleaned.append(sx)
+                                ec["done_items"][tname] = cleaned[-MAX_DONE_ENGLISH_ITEMS:]
                     if isinstance(cdata.get("weak_items"), list):
                         ec["weak_items"] = copy.deepcopy(cdata["weak_items"][-MAX_WEAK_ITEMS:])
                     if isinstance(cdata.get("sessions"), list):
@@ -787,6 +802,57 @@ class CourseStore:
             self._state["triggers"] = nxt
             self._save()
             return True
+
+    def get_english_done_ids(self, track: str) -> list[str]:
+        """返回英语已做题目 ID 列表（writing 同时合并历史 sessions 中的 meta.task_id 以兼容旧记录）。"""
+        tname = "writing" if track == "writing" else "drill"
+        with self._lock:
+            ec = self._eng()
+            di = ec.setdefault("done_items", {"drill": [], "writing": []})
+            base = list(di.get(tname) or [])
+            seen: set[str] = set()
+            out: list[str] = []
+            for x in base:
+                sx = str(x or "").strip()
+                if sx and sx not in seen:
+                    seen.add(sx)
+                    out.append(sx)
+            if tname == "writing":
+                for s in ec.get("sessions") or []:
+                    if s.get("track") != "writing":
+                        continue
+                    tid = str(((s.get("meta") or {}) if isinstance(s.get("meta"), dict) else {}).get("task_id") or "").strip()
+                    if tid and tid not in seen:
+                        seen.add(tid)
+                        out.append(tid)
+            return out
+
+    def mark_english_items_done(
+        self,
+        track: str,
+        item_ids: list[str] | tuple[str, ...] | set[str],
+    ) -> list[str]:
+        """记录英语已做题目 ID，去重并保留最近 MAX_DONE_ENGLISH_ITEMS 条。"""
+        tname = "writing" if track == "writing" else "drill"
+        with self._lock:
+            ec = self._eng()
+            di = ec.setdefault("done_items", {"drill": [], "writing": []})
+            cur = [str(x).strip() for x in (di.get(tname) or []) if str(x or "").strip()]
+            seen = set(cur)
+            changed = False
+            for raw in item_ids or ():
+                sx = str(raw or "").strip()
+                if sx and sx not in seen:
+                    seen.add(sx)
+                    cur.append(sx)
+                    changed = True
+            if len(cur) > MAX_DONE_ENGLISH_ITEMS:
+                cur = cur[-MAX_DONE_ENGLISH_ITEMS:]
+                changed = True
+            di[tname] = cur
+            if changed:
+                self._save()
+            return list(cur)
 
     def remove_expression(self, expr_id: str) -> bool:
         eid = str(expr_id or "")
@@ -1362,6 +1428,10 @@ class CourseStore:
                 "today_report_submitted": any(r.get("date") == date_str for r in ec["reports"]),
                 "weak_items": copy.deepcopy(ec["weak_items"]),
                 "expression_bank": copy.deepcopy(ec.get("expression_bank") or []),
+                "done_items": {
+                    "drill": self.get_english_done_ids("drill"),
+                    "writing": self.get_english_done_ids("writing"),
+                },
                 "recent_sessions": copy.deepcopy(list(reversed(ec["sessions"][-20:]))),
                 "reports": copy.deepcopy(list(reversed(ec["reports"][-20:]))),
                 "latest_report": copy.deepcopy(latest_report),
@@ -1716,6 +1786,9 @@ class CourseStore:
                     pl = cobj.get("placement") if isinstance(cobj.get("placement"), dict) else {}
                     prog["placement_done"] = bool(pl.get("done", cobj.get("placement_done", False)))
                     prog["placement_stage"] = max(0, min(4, int(pl.get("stage", cobj.get("placement_stage", 0)) or 0)))
+                    di = cobj.get("done_items") if isinstance(cobj.get("done_items"), dict) else {}
+                    prog["done_drill_ids"] = list(di.get("drill") or [])[-MAX_DONE_ENGLISH_ITEMS:]
+                    prog["done_writing_ids"] = list(di.get("writing") or [])[-MAX_DONE_ENGLISH_ITEMS:]
                 out[f"prog:{cid}"] = prog
 
                 for s in (cobj.get("sessions") or [])[-30:]:
@@ -1898,6 +1971,23 @@ class CourseStore:
                             pl["done"] = True
                             pl["stage"] = max(int(pl.get("stage") or 0), r_pl_stage)
                             changed = True
+                        di = cobj.setdefault("done_items", {"drill": [], "writing": []})
+                        for tname, sync_key in (("drill", "done_drill_ids"), ("writing", "done_writing_ids")):
+                            rem_ids = val.get(sync_key)
+                            if not isinstance(rem_ids, list):
+                                continue
+                            cur_ids = [str(x).strip() for x in (di.get(tname) or []) if str(x or "").strip()]
+                            seen_ids = set(cur_ids)
+                            added = False
+                            for rid in rem_ids:
+                                srid = str(rid or "").strip()
+                                if srid and srid not in seen_ids:
+                                    seen_ids.add(srid)
+                                    cur_ids.append(srid)
+                                    added = True
+                            if added:
+                                di[tname] = cur_ids[-MAX_DONE_ENGLISH_ITEMS:]
+                                changed = True
                     r_tracks = val.get("tracks") or {}
                     l_tracks = cobj.setdefault("tracks", {})
                     for tname, rt in r_tracks.items():

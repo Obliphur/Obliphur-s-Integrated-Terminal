@@ -102,12 +102,42 @@ async function startEngPlacement() {
 }
 
 async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
-  const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode});
-  if (!res || !res.ok) return;
   const prevLoop = keepLoop && workspace ? Boolean(workspace.loopPractice) : false;
   const prevCount = keepLoop && workspace ? Number(workspace.loopCount || 0) : 0;
+  const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode});
+  if (!res || !res.ok) return;
+  if (res.status === 'running' && res.job_id) {
+    workspace = {
+      mode: 'eng_drill',
+      loading: true,
+      loadingText: '本阶段内置题库已做完，正在由 AI 按当前难度与薄弱点生成新题…',
+      session: {unit: unitId, mode, title: unitId, questions: []},
+      answers: {},
+      result: null,
+      savedExprs: new Set(),
+      loopPractice: prevLoop,
+      loopCount: prevCount,
+      lastSubmission: null,
+    };
+    renderMain();
+    engPollJob(res.job_id, (out) => {
+      if (!workspace || workspace.mode !== 'eng_drill' || !workspace.loading) return;
+      if (out && out.session) {
+        workspace.loading = false;
+        workspace.loadingText = '';
+        workspace.session = out.session;
+        renderMain();
+      } else {
+        workspace = null;
+        renderMain();
+      }
+    });
+    return;
+  }
+  if (!res.session) return;
   workspace = {
     mode: 'eng_drill',
+    loading: false,
     session: res.session,
     answers: {},
     result: null,
@@ -122,8 +152,42 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
 async function startEngWriting(unitId, mode = 'lesson') {
   const res = await postAction({type: 'eng_start_writing', unit_id: unitId, mode});
   if (!res || !res.ok) return;
+  if (res.status === 'running' && res.job_id) {
+    workspace = {
+      mode: 'eng_writing',
+      loading: true,
+      loadingText: '本单元内置写作题已做过，正在由 AI 按当前难度与薄弱维度生成全新语境题…',
+      session: {unit: unitId, mode, unit_title: unitId, task: {}},
+      draft: '',
+      result: null,
+      submitting: false,
+      exemplar: null,
+      exemplarSource: '',
+      exemplarLoading: false,
+      revisionCount: 0,
+      initialScore: null,
+      prevScore: null,
+      isRevising: false,
+    };
+    renderMain();
+    engPollJob(res.job_id, (out) => {
+      if (!workspace || workspace.mode !== 'eng_writing' || !workspace.loading) return;
+      if (out && out.session) {
+        workspace.loading = false;
+        workspace.loadingText = '';
+        workspace.session = out.session;
+        renderMain();
+      } else {
+        workspace = null;
+        renderMain();
+      }
+    });
+    return;
+  }
+  if (!res.session) return;
   workspace = {
     mode: 'eng_writing',
+    loading: false,
     session: res.session,
     draft: '',
     result: null,
@@ -340,14 +404,29 @@ function renderWordDiffHtml(wordDiff) {
 }
 
 function renderEngDrillWorkspace(area) {
+  if (workspace.loading) {
+    area.innerHTML = `
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🎧 正在准备英语特训</div>
+          <button class="btn" id="btnEngDrillBack">返回</button>
+        </div>
+        <div class="dim" style="padding:18px 4px">${escHtml(workspace.loadingText || '正在生成题目…')}</div>
+      </div>`;
+    $('btnEngDrillBack').onclick = () => { workspace = null; renderMain(); };
+    return;
+  }
   const s = workspace.session;
   const qs = s.questions || [];
   const res = workspace.result;
+  const srcBadge = s.source === 'ai'
+    ? '<span class="pill pill-accent">AI 新题</span>'
+    : (s.source === 'mixed' ? '<span class="pill pill-accent">题库 + AI 新题</span>' : '');
 
   area.innerHTML = `
     <div class="card">
       <div class="card-hdr">
-        <div class="card-title">🎧 ${escHtml(s.title)}</div>
+        <div class="card-title">🎧 ${escHtml(s.title)} ${srcBadge}</div>
         <div class="row">
           <select class="select" id="engAccentSel">
             <option value="en-US" ${engSpeechAccent==='en-US'?'selected':''}>美音 en-US</option>
@@ -386,6 +465,7 @@ function renderEngDrillWorkspace(area) {
               <div style="background:var(--bg-sub);padding:10px 12px;border-radius:8px;border:1px solid ${itemRes ? (itemRes.correct ? 'var(--ok)' : 'var(--err)') : 'var(--border)'}">
                 <div class="row" style="margin-bottom:6px">
                   <strong>${idx + 1}. 听写题</strong>
+                  ${q.source === 'ai' ? '<span class="pill pill-accent">AI 新题</span>' : (q.already_done ? '<span class="pill">已做过</span>' : '')}
                   <button class="btn btn-primary" data-play-dict="${escHtml(q.id)}">🔊 播放朗读</button>
                   <span class="dim">中文提示：${escHtml(q.hint_zh || '')}</span>
                 </div>
@@ -404,7 +484,7 @@ function renderEngDrillWorkspace(area) {
           }
           return `
             <div style="background:var(--bg-sub);padding:10px 12px;border-radius:8px;border:1px solid ${itemRes ? (itemRes.correct ? 'var(--ok)' : 'var(--err)') : 'var(--border)'}">
-              <div style="font-weight:600;margin-bottom:6px">${idx + 1}. <span class="pill">${escHtml(q.kind || '')}</span> ${escHtml(q.prompt)}</div>
+              <div style="font-weight:600;margin-bottom:6px">${idx + 1}. <span class="pill">${escHtml(q.kind || '')}</span> ${q.source === 'ai' ? '<span class="pill pill-accent">AI 新题</span>' : (q.already_done ? '<span class="pill">已做过</span>' : '')} ${escHtml(q.prompt)}</div>
               <div style="display:flex;flex-direction:column;gap:5px">
                 ${(q.options || []).map((opt, oi) => {
                   const checked = String(workspace.answers[q.id]) === String(oi);
@@ -514,6 +594,18 @@ function renderEngDrillWorkspace(area) {
 }
 
 function renderEngWritingWorkspace(area) {
+  if (workspace.loading) {
+    area.innerHTML = `
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">✍️ 正在准备英语写作题</div>
+          <button class="btn" id="btnEngWriteBack">返回</button>
+        </div>
+        <div class="dim" style="padding:18px 4px">${escHtml(workspace.loadingText || '正在生成全新写作任务…')}</div>
+      </div>`;
+    $('btnEngWriteBack').onclick = () => { workspace = null; renderMain(); };
+    return;
+  }
   const s = workspace.session;
   const t = s.task || {};
   const stEx = s.stage_exemplar || {};
@@ -521,11 +613,14 @@ function renderEngWritingWorkspace(area) {
   const ex = workspace.exemplar;
   const wc = engCountWords(workspace.draft);
   const minW = Number(s.min_words || 35);
+  const wBadge = s.source === 'ai'
+    ? '<span class="pill pill-accent">AI 新题</span>'
+    : (s.already_done ? '<span class="pill">已做过</span>' : '');
 
   area.innerHTML = `
     <div class="card">
       <div class="card-hdr">
-        <div class="card-title">✍️ ${escHtml(s.unit_title || s.unit)} · ${escHtml(t.title || '')}</div>
+        <div class="card-title">✍️ ${escHtml(s.unit_title || s.unit)} · ${escHtml(t.title || '')} ${wBadge}</div>
         <div class="row">
           ${workspace.revisionCount > 0 ? `<span class="pill pill-accent">修正第 ${workspace.revisionCount} 版</span>` : ''}
           <button class="btn" id="btnAskEngTeacher">带题问教师</button>

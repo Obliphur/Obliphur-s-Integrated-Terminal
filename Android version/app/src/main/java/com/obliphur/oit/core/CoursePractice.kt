@@ -168,11 +168,87 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         return begin(questions, difficulty)
     }
 
+    fun readEnglishDoneIds(track: String): Set<String> {
+        val root = Store.readObj(stateFile) ?: return emptySet()
+        val eng = root.optJSONObject("courses")?.optJSONObject("english") ?: return emptySet()
+        val tname = if (track == "writing") "writing" else "drill"
+        val out = linkedSetOf<String>()
+        eng.optJSONObject("done_items")?.optJSONArray(tname)?.strings().orEmpty()
+            .map { it.trim() }.filter { it.isNotEmpty() }.forEach { out.add(it) }
+        if (tname == "writing") {
+            eng.optJSONArray("sessions")?.objects().orEmpty().forEach { s ->
+                if (s.optString("track") == "writing") {
+                    val tid = s.optJSONObject("meta")?.optString("task_id").orEmpty().trim()
+                    if (tid.isNotEmpty()) out.add(tid)
+                }
+            }
+        }
+        return out
+    }
+
+    fun markEnglishDoneIds(track: String, ids: Collection<String>) {
+        val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }
+        if (clean.isEmpty()) return
+        val root = if (stateFile.exists()) Store.readObj(stateFile) ?: JSONObject() else JSONObject()
+        val eng = root.child("courses").child("english")
+        val di = eng.child("done_items")
+        val tname = if (track == "writing") "writing" else "drill"
+        val cur = di.optJSONArray(tname)?.strings().orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        val seen = cur.toMutableSet()
+        var changed = false
+        for (id in clean) {
+            if (seen.add(id)) {
+                cur.add(id)
+                changed = true
+            }
+        }
+        if (changed) {
+            di.put(tname, JSONArray(cur.takeLast(400)))
+            Store.write(stateFile, root)
+        }
+    }
+
+    fun readEnglishAiContext(unitId: String): JSONObject {
+        val root = Store.readObj(stateFile) ?: return JSONObject()
+        val eng = root.optJSONObject("courses")?.optJSONObject("english") ?: return JSONObject()
+        val expressions = eng.optJSONArray("expression_bank")?.objects().orEmpty()
+            .mapNotNull { it.optString("phrase").trim().takeIf { p -> p.isNotEmpty() } }.take(8)
+        val weakItems = eng.optJSONArray("weak_items")?.objects().orEmpty()
+            .mapNotNull { it.optString("prompt").trim().takeIf { p -> p.isNotEmpty() } }.take(6)
+        val recentWeaknesses = linkedSetOf<String>()
+        val recentTitles = linkedSetOf<String>()
+        eng.optJSONArray("sessions")?.objects().orEmpty().takeLast(12).reversed().forEach { s ->
+            s.optJSONArray("weaknesses")?.strings().orEmpty()
+                .map { it.trim() }.filter { it.isNotEmpty() }.forEach { recentWeaknesses.add(it) }
+            if (s.optString("track") == "writing" && s.optString("unit") == unitId) {
+                val tt = s.optJSONObject("meta")?.optString("task_title").orEmpty().trim()
+                if (tt.isNotEmpty()) recentTitles.add(tt)
+            }
+        }
+        return JSONObject()
+            .put("expressions", JSONArray(expressions))
+            .put("weak_items", JSONArray(weakItems))
+            .put("recent_weaknesses", JSONArray(recentWeaknesses.take(6)))
+            .put("recent_titles", JSONArray(recentTitles.take(8)))
+    }
+
+    fun startLanguageBatch(items: List<JSONObject>, difficulty: String = "课程标准"): JSONObject {
+        require(language && items.isNotEmpty())
+        return begin(items, difficulty)
+    }
+
     fun startLanguage(genre: String = "free", excerpt: String = ""): JSONObject {
         require(language)
         val items = when (track) {
-            "drill" -> CourseLanguage.drill(requireNotNull(topic.stage), mode == "exam")
-            "writing" -> listOf(CourseLanguage.writingRow(unit))
+            "drill" -> {
+                val done = if (course.id == "english") readEnglishDoneIds("drill") else emptySet()
+                CourseLanguage.drill(requireNotNull(topic.stage), mode == "exam", done)
+            }
+            "writing" -> {
+                val done = if (course.id == "english") readEnglishDoneIds("writing") else emptySet()
+                val already = course.id == "english" && CourseLanguage.writingTaskId(unit) in done
+                listOf(CourseLanguage.writingRow(unit, alreadyDone = already))
+            }
             "reading" -> listOf(CourseLanguage.readingRow(unit, genre, excerpt))
             else -> error(track)
         }
@@ -220,6 +296,13 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             if (formal) record(batch, final)
         }
     }.also { saved ->
+        if (course.id == "english") {
+            val row = saved.getJSONArray("questions").getJSONObject(saved.getInt("index"))
+            val eid = row.optJSONObject("english")?.optString("id").orEmpty().trim()
+            if (eid.isNotEmpty()) runCatching { markEnglishDoneIds("drill", listOf(eid)) }
+            val wid = row.optJSONObject("writing")?.optString("task_id").orEmpty().trim()
+            if (wid.isNotEmpty()) runCatching { markEnglishDoneIds("writing", listOf(wid)) }
+        }
         if (mark.grade == "fail") {
             val item = saved.getJSONArray("questions").getJSONObject(saved.getInt("index"))
             if (!CourseProgressStore(dir).addMistake(course.id, track, unit, item)) {

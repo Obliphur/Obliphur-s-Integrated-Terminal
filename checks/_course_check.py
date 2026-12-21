@@ -1000,6 +1000,110 @@ def main():
             })
             assert res_ew_rev["ok"] and res_ew_rev["session"]["meta"]["revision_count"] == 1
 
+            # 8e. 英语已做题标记 + 题库耗尽后 AI 出题参数与降级 + 跨设备同步
+            from course import generate_english_drill_with_ai, generate_english_writing_with_ai
+            from course.english_stages import ENG_DRILL_BANK, ENG_WRITING_TASKS
+
+            done_drill_ids = page.store.get_english_done_ids("drill")
+            assert len(done_drill_ids) == 6
+            done_write_ids = page.store.get_english_done_ids("writing")
+            assert w_sess["task"]["task_id"] in done_write_ids
+
+            # 再抽一轮 2.1（内置 8 选 + 4 听写，已做 4 选 + 2 听写），未做题恰好足够，不应标记耗尽
+            res_ed2 = page._handle_web_action({"type": "eng_start_drill", "unit_id": "2.1", "use_ai": False})
+            assert res_ed2["ok"] and not res_ed2["session"]["bank_exhausted"]
+            assert not (set(q["id"] for q in res_ed2["session"]["questions"]) & set(done_drill_ids))
+
+            # 标记 Stage 2 全部内置题已做，触发 AI 生成并核验传入参数
+            all_s2_ids = [c["id"] for c in ENG_DRILL_BANK[2]["choices"]] + [d["id"] for d in ENG_DRILL_BANK[2]["dictations"]]
+            captured_drill_prompt = {}
+
+            def _mock_drill_ai(prof, sys_p, msgs, **kw):
+                captured_drill_prompt["sys"] = sys_p
+                captured_drill_prompt["user"] = msgs[0]["content"]
+                captured_drill_prompt["task"] = prof.get("_task") if isinstance(prof, dict) else None
+                return (
+                    '{"choices":['
+                    '{"kind":"语域","prompt":"AI题1","options":["A1","B1","C1","D1"],"answer":1,"explanation":"解析1","expression":{"phrase":"keep in mind","note":"记住"}},'
+                    '{"kind":"搭配","prompt":"AI题2","options":["A2","B2","C2","D2"],"answer":0,"explanation":"解析2"},'
+                    '{"kind":"Chinglish","prompt":"AI题3","options":["A3","B3","C3","D3"],"answer":2,"explanation":"解析3"},'
+                    '{"kind":"辨析","prompt":"AI题4","options":["A4","B4","C4","D4"],"answer":3,"explanation":"解析4"}'
+                    '],"dictations":['
+                    '{"sentence":"Could we push the review meeting to Friday morning?","hint_zh":"我们能把评审会推到周五上午吗？","focus_words":["review","meeting"]},'
+                    '{"sentence":"I appreciate you flagging this issue before launch.","hint_zh":"感谢你在上线前指出这个问题。","focus_words":["flagging","launch"]}'
+                    ']}',
+                    {},
+                )
+
+            ai_drill = generate_english_drill_with_ai(
+                {"api_key": "k"},
+                "2.1",
+                mode="lesson",
+                weak_items=[{"kind": "语域", "prompt": "测试薄弱题"}],
+                done_ids=all_s2_ids,
+                recent_weaknesses=["语域衔接偏生硬"],
+                expressions=[{"phrase": "wrap up"}],
+                chat_fn=_mock_drill_ai,
+            )
+            assert ai_drill["source"] == "ai" and ai_drill["bank_exhausted"] and len(ai_drill["questions"]) == 6
+            assert all(q["id"].startswith("ai_d2_") and q["source"] == "ai" and not q["already_done"] for q in ai_drill["questions"])
+            assert "CEFR B2" in captured_drill_prompt["user"] and "2.1" in captured_drill_prompt["user"]
+            assert "测试薄弱题" in captured_drill_prompt["user"] and "语域衔接偏生硬" in captured_drill_prompt["user"]
+            assert "wrap up" in captured_drill_prompt["user"] and captured_drill_prompt["task"] == "英语出题"
+            assert grade_english_drill_session(
+                ai_drill,
+                {q["id"]: (q["sentence"] if q["qtype"] == "dictation" else q["answer"]) for q in ai_drill["questions"]},
+            )["grade"] == "excellent"
+
+            # AI 异常时优雅降级回本地题库
+            fb_drill = generate_english_drill_with_ai({"api_key": "k"}, "2.1", done_ids=all_s2_ids, chat_fn=lambda *a, **k: ("not json", {}))
+            assert fb_drill["source"] == "local" and fb_drill["bank_exhausted"] and len(fb_drill["questions"]) == 6
+            assert all(q["already_done"] for q in fb_drill["questions"])
+
+            # 写作题已做过触发 AI 生成新场景，并核验传入参数
+            captured_write_prompt = {}
+
+            def _mock_write_ai(prof, sys_p, msgs, **kw):
+                captured_write_prompt["user"] = msgs[0]["content"]
+                return (
+                    '{"task":{"title":"给合作方写一封延期致歉信","scenario_zh":"由于测试环境故障，需要向外部合作方委婉延期交付。",'
+                    '"source_excerpt":"Context: Partner expects the demo pack on Tuesday.","prompt_en":"Write a polite reschedule email.",'
+                    '"required_points":["解释原因","提出替代时间","表达感谢"],'
+                    '"target_expressions":["push back","keep you posted","appreciate your patience"],'
+                    '"natural_exemplar":"Hi Alex, thanks for your patience while we finalize the demo pack. Due to an unexpected issue in our test environment, we will need to push back the delivery to Thursday morning. I will keep you posted on our progress tomorrow afternoon.",'
+                    '"advanced_exemplar":"Hi Alex, thank you for bearing with us as we wrap up final checks. An unexpected hiccup in our staging environment means we need to push back delivery until Thursday morning. I will keep you posted once the build passes verification.",'
+                    '"keywords":["patience","test","environment","thursday","delivery"]}}',
+                    {},
+                )
+
+            ai_write = generate_english_writing_with_ai(
+                {"api_key": "k"},
+                "2.1",
+                done_ids=[ENG_WRITING_TASKS["2.1"]["task_id"]],
+                due_expressions=[{"phrase": "touch base"}],
+                recent_titles=["旧标题记录"],
+                recent_weaknesses=["语气偏生硬"],
+                rubric_avg={"accuracy": 22.0, "naturalness": 18.0, "precision": 20.0, "coherence": 21.0},
+                chinglish_examples=["very like"],
+                chat_fn=_mock_write_ai,
+            )
+            assert ai_write["source"] == "ai" and ai_write["bank_exhausted"] and not ai_write["already_done"]
+            assert ai_write["task"]["task_id"].startswith("ai_ew_2_1_")
+            assert "touch base" in ai_write["task"]["target_expressions"]
+            assert "CEFR B2" in captured_write_prompt["user"] and "旧标题记录" in captured_write_prompt["user"]
+            assert "语气偏生硬" in captured_write_prompt["user"] and "very like" in captured_write_prompt["user"]
+            assert "touch base" in captured_write_prompt["user"] and "18.0/25" in captured_write_prompt["user"]
+
+            # 跨设备同步 done_drill_ids / done_writing_ids
+            page.store.mark_english_items_done("drill", all_s2_ids)
+            sdoc = page.store.sync_doc()
+            assert set(all_s2_ids).issubset(set(sdoc["prog:english"]["done_drill_ids"]))
+            assert ENG_WRITING_TASKS["2.1"]["task_id"] in sdoc["prog:english"]["done_writing_ids"]
+            store2 = CourseStore(os.path.join(tmp, "sync_peer"))
+            assert store2.apply_sync_doc({"prog:english": sdoc["prog:english"]})
+            assert set(all_s2_ids).issubset(set(store2.get_english_done_ids("drill")))
+            assert ENG_WRITING_TASKS["2.1"]["task_id"] in store2.get_english_done_ids("writing")
+
             # 表达库增删与去重
             ex1 = page._handle_web_action({"type": "eng_add_expression", "phrase": "bear the brunt", "note": "首当其冲"})
             ex2 = page._handle_web_action({"type": "eng_add_expression", "phrase": "Bear The Brunt", "note": "首当其冲承受"})

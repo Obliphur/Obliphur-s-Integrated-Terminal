@@ -665,7 +665,7 @@ internal fun CoursePracticeScreen(
                     AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy &&
                         (!builtIn || practice.track != "reading" || CourseLanguage.length(excerpt) >= 50), Modifier.fillMaxWidth()) {
                         runTask {
-                            if (builtIn) practice.startLanguage(genre, excerpt.trim())
+                            if (builtIn) practice.startLanguageWithAi(store, genre, excerpt.trim())
                             else practice.generate(
                                 store = store,
                                 count = when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count },
