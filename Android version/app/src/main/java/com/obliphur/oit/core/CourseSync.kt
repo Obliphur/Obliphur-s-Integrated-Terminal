@@ -134,4 +134,77 @@ internal object CourseSync {
         stamp(entry)
         return true
     }
+
+    /** 与桌面 course_sync.touch_setting_mt 一致：为高考设置项写入单调递增毫秒时间戳。 */
+    fun touchSettingMt(owner: JSONObject, key: String, tsMs: Long = System.currentTimeMillis()): Long {
+        val mts = owner.optJSONObject("settings_mt") ?: JSONObject().also { owner.put("settings_mt", it) }
+        val old = mts.optLong(key, 0L)
+        val tick = maxOf(tsMs, old + 1L)
+        mts.put(key, tick)
+        return tick
+    }
+
+    private fun wrongTs(row: JSONObject): String =
+        row.optString("updated_at").ifBlank {
+            row.optString("last_reviewed_at").ifBlank { row.optString("last_wrong_at") }
+        }
+
+    /** 与桌面 course_sync.merge_wrong_book 一致：按 id/exercise_id 合并高考错题本。 */
+    fun mergeWrongBook(localList: JSONArray?, remoteList: JSONArray?, limit: Int = 120): Pair<JSONArray, Boolean> {
+        if (remoteList == null) return (localList ?: JSONArray()) to false
+        val byId = linkedMapOf<String, JSONObject>()
+        val order = mutableListOf<String>()
+        if (localList != null) {
+            for (i in 0 until localList.length()) {
+                val raw = localList.optJSONObject(i) ?: continue
+                val eid = raw.optString("id").ifBlank { raw.optString("exercise_id") }.trim()
+                if (eid.isEmpty()) continue
+                val copy = JSONObject(raw.toString()).put("id", eid).put("exercise_id", eid)
+                byId[eid] = copy
+                order.add(eid)
+            }
+        }
+        var changed = false
+        for (i in 0 until remoteList.length()) {
+            val raw = remoteList.optJSONObject(i) ?: continue
+            val eid = raw.optString("id").ifBlank { raw.optString("exercise_id") }.trim()
+            if (eid.isEmpty()) continue
+            val rem = JSONObject(raw.toString()).put("id", eid).put("exercise_id", eid)
+            val loc = byId[eid]
+            if (loc == null) {
+                byId[eid] = rem
+                order.add(eid)
+                changed = true
+                continue
+            }
+            val lTs = wrongTs(loc)
+            val rTs = wrongTs(rem)
+            val lWc = loc.optInt("wrong_count", 1)
+            val rWc = rem.optInt("wrong_count", 1)
+            if (rTs > lTs) {
+                val merged = JSONObject(rem.toString()).put("wrong_count", maxOf(lWc, rWc))
+                for (k in listOf("stem", "expected_answer", "solution", "diagram_svg", "module_id")) {
+                    if (merged.optString(k).isBlank() && loc.optString(k).isNotBlank()) merged.put(k, loc.optString(k))
+                }
+                if (merged.toString() != loc.toString()) {
+                    byId[eid] = merged
+                    changed = true
+                }
+            } else {
+                var rowChanged = false
+                if (rWc > lWc) { loc.put("wrong_count", rWc); rowChanged = true }
+                if (rTs == lTs && rem.optBoolean("mastered") && !loc.optBoolean("mastered")) {
+                    loc.put("mastered", true)
+                    loc.put("srs_level", maxOf(loc.optInt("srs_level", 0), rem.optInt("srs_level", 0)))
+                    rowChanged = true
+                }
+                if (rowChanged) changed = true
+            }
+        }
+        val sorted = order.mapNotNull { byId[it] }.sortedBy { wrongTs(it) }
+        val trimmed = if (sorted.size > limit) sorted.takeLast(limit) else sorted
+        val out = JSONArray()
+        trimmed.forEach { out.put(it) }
+        return out to changed
+    }
 }

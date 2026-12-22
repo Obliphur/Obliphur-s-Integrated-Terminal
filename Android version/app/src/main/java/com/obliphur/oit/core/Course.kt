@@ -845,11 +845,26 @@ class CourseProgressStore(private val dataDir: File) {
         return Triple(basic, diff, nov)
     }
 
+    fun setGaokaoSelectedModule(courseId: String, moduleId: String): Boolean = synchronized(lessonLock) {
+        val mid = moduleId.trim().uppercase()
+        if (!isGaokao(courseId) || mid.isEmpty()) return@synchronized false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val gobj = gaokaoObj(root, courseId)
+        when (courseId) {
+            "oep" -> (gobj.optJSONObject("selected_modules") ?: JSONObject().also { gobj.put("selected_modules", it) }).put("oep", mid)
+            "physics", "chinese" -> gobj.put("selected_module", mid)
+            else -> gobj.put("active_module_id", mid)
+        }
+        CourseSync.touchSettingMt(gobj, "selected_module")
+        Store.write(desktopStateFile, root)
+    }
+
     fun setGaokaoBasicMode(courseId: String, enabled: Boolean): Boolean = synchronized(lessonLock) {
         if (!isGaokao(courseId)) return@synchronized false
         val root = Store.readObj(desktopStateFile) ?: JSONObject()
         val gobj = gaokaoObj(root, courseId)
         gobj.put("basic_mode", enabled)
+        CourseSync.touchSettingMt(gobj, "basic_mode")
         Store.write(desktopStateFile, root)
     }
 
@@ -862,9 +877,12 @@ class CourseProgressStore(private val dataDir: File) {
         if (moduleId.isNotBlank()) {
             val mts = gobj.optJSONObject("module_targets") ?: JSONObject().also { gobj.put("module_targets", it) }
             mts.put(moduleId, JSONObject().put("difficulty_target", d).put("novelty_target", n))
+            CourseSync.touchSettingMt(gobj, "mt:$moduleId")
         } else {
             gobj.put("difficulty_target", d)
             gobj.put("novelty_target", n)
+            CourseSync.touchSettingMt(gobj, "difficulty_target")
+            CourseSync.touchSettingMt(gobj, "novelty_target")
         }
         Store.write(desktopStateFile, root)
     }
@@ -1067,6 +1085,10 @@ class CourseProgressStore(private val dataDir: File) {
                 val lessons = progress.optJSONObject(mid)?.optJSONObject("lessons") ?: continue
                 for (lid in lessons.keys()) CourseMastery.compactEvidence(lessons.optJSONObject(lid)?.optJSONObject("mastery"))
             }
+            val wbSrc = gobj.optJSONArray("wrong_book") ?: JSONArray()
+            val wbExport = JSONArray()
+            val wbStart = maxOf(0, wbSrc.length() - 120)
+            for (i in wbStart until wbSrc.length()) wbSrc.optJSONObject(i)?.let { wbExport.put(JSONObject(it.toString())) }
             out["gaokao:$gid"] = JSONObject()
                 .put("selected_module", sel)
                 .put("basic_mode", gobj.optBoolean("basic_mode", false))
@@ -1074,6 +1096,8 @@ class CourseProgressStore(private val dataDir: File) {
                 .put("novelty_target", gobj.optInt("novelty_target", 20))
                 .put("memorized_ids", gobj.optJSONArray("memorized_ids") ?: JSONArray())
                 .put("module_targets", gobj.optJSONObject("module_targets") ?: JSONObject())
+                .put("settings_mt", gobj.optJSONObject("settings_mt") ?: JSONObject())
+                .put("wrong_book", wbExport)
                 .put("lesson_progress", progress)
                 .put("lesson_catalog", gobj.optJSONObject("lesson_catalog") ?: JSONObject())
                 .apply {
@@ -1327,38 +1351,53 @@ class CourseProgressStore(private val dataDir: File) {
                             changed = true
                         }
                     }
+                    val locMts = gobj.optJSONObject("settings_mt") ?: JSONObject().also { gobj.put("settings_mt", it) }
+                    val remMts = value.optJSONObject("settings_mt") ?: JSONObject()
+                    fun acceptSetting(mtKey: String, hasLocal: Boolean): Boolean {
+                        val rTs = remMts.optLong(mtKey, 0L)
+                        val lTs = locMts.optLong(mtKey, 0L)
+                        if (rTs > lTs) { locMts.put(mtKey, rTs); return true }
+                        if (rTs == 0L && lTs == 0L && !hasLocal) return true
+                        return false
+                    }
                     val sel = value.optString("selected_module")
                     if (sel.isNotBlank()) {
                         when (gid) {
                             "oep" -> {
                                 val sm = gobj.optJSONObject("selected_modules") ?: JSONObject().also { gobj.put("selected_modules", it) }
-                                if (sm.optString("oep") != sel) { sm.put("oep", sel); changed = true }
+                                if (sm.optString("oep") != sel && acceptSetting("selected_module", sm.optString("oep").isNotBlank())) {
+                                    sm.put("oep", sel); changed = true
+                                }
                             }
                             "physics", "chinese" -> {
-                                if (gobj.optString("selected_module") != sel) { gobj.put("selected_module", sel); changed = true }
+                                if (gobj.optString("selected_module") != sel && acceptSetting("selected_module", gobj.optString("selected_module").isNotBlank())) {
+                                    gobj.put("selected_module", sel); changed = true
+                                }
                             }
                             else -> {
-                                if (gobj.optString("active_module_id") != sel) { gobj.put("active_module_id", sel); changed = true }
+                                if (gobj.optString("active_module_id") != sel && acceptSetting("selected_module", gobj.optString("active_module_id").isNotBlank())) {
+                                    gobj.put("active_module_id", sel); changed = true
+                                }
                             }
                         }
                     }
                     if (value.has("basic_mode")) {
                         val b = value.optBoolean("basic_mode")
-                        if (!gobj.has("basic_mode") || gobj.optBoolean("basic_mode") != b) {
+                        if ((!gobj.has("basic_mode") || gobj.optBoolean("basic_mode") != b) && acceptSetting("basic_mode", gobj.has("basic_mode"))) {
                             gobj.put("basic_mode", b)
                             changed = true
                         }
                     }
                     if (value.has("difficulty_target")) {
                         val d = value.optInt("difficulty_target", 25).coerceIn(0, 100)
-                        if (!gobj.has("difficulty_target") || gobj.optInt("difficulty_target") != d) {
+                        if ((!gobj.has("difficulty_target") || gobj.optInt("difficulty_target") != d) && acceptSetting("difficulty_target", gobj.has("difficulty_target"))) {
                             gobj.put("difficulty_target", d)
                             changed = true
                         }
                     }
                     if (value.has("novelty_target")) {
                         val n = value.optInt("novelty_target", 20).coerceIn(0, 100)
-                        if (!gobj.has("novelty_target") || gobj.optInt("novelty_target") != n) {
+                        if ((!gobj.has("novelty_target") || gobj.optInt("novelty_target") != n) && acceptSetting("novelty_target", gobj.has("novelty_target"))) {
                             gobj.put("novelty_target", n)
                             changed = true
                         }
@@ -1379,10 +1418,17 @@ class CourseProgressStore(private val dataDir: File) {
                             for (axis in listOf("difficulty_target", "novelty_target", "difficulty", "novelty")) {
                                 if (norm.has(axis)) norm.put(axis, norm.optInt(axis).coerceIn(0, 100))
                             }
-                            if (dst.optJSONObject(mk)?.toString() != norm.toString()) {
+                            if (dst.optJSONObject(mk)?.toString() != norm.toString() && acceptSetting("mt:$mk", dst.has(mk))) {
                                 dst.put(mk, norm)
                                 changed = true
                             }
+                        }
+                    }
+                    value.optJSONArray("wrong_book")?.let { rwb ->
+                        val (mergedWb, wbChanged) = CourseSync.mergeWrongBook(gobj.optJSONArray("wrong_book"), rwb)
+                        if (wbChanged) {
+                            gobj.put("wrong_book", mergedWb)
+                            changed = true
                         }
                     }
                     value.optJSONObject("lesson_catalog")?.let { cat ->

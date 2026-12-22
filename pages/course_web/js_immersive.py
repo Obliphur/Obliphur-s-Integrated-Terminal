@@ -324,7 +324,7 @@ function renderImmersiveOverlay() {
             '</div>' +
             (m.cameraPreview
               ? '<div class="row" style="gap:8px;align-items:center">' +
-                  '<img id="imCamPreviewImg" src="' + m.cameraPreview + '" title="点击查看大图预览" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" />' +
+                  '<img id="imCamPreviewImg" src="' + esc(m.cameraPreview) + '" title="点击查看大图预览" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" />' +
                   '<div style="display:flex;flex-direction:column;gap:5px">' +
                     '<button class="btn" type="button" id="btnImCamPreview" style="padding:3px 10px;font-size:12px">查看大图</button>' +
                     '<button class="btn btn-primary" type="button" id="btnImCamUse" style="padding:3px 10px;font-size:12px">使用这张照片</button>' +
@@ -374,7 +374,7 @@ function renderImmersiveOverlay() {
     const nxtL = m.nextLesson;
     headerRight =
       '<button class="btn" id="btnImLessonWrong" title="将本节微检验卡点记入错题本安排次日复刷">' + (m.wrongLogged ? '已记错题本' : '记入错题本') + '</button>' +
-      '<button class="btn ' + (m.lessonPassed ? '' : '') + '" id="btnImLessonToggleDone" title="手动标记本节完成或取消完成">' +
+      '<button class="btn" id="btnImLessonToggleDone" title="手动标记本节完成或取消完成">' +
         (m.lessonPassed ? '已完成（标记未完成）' : '手动完成课时') +
       '</button>' +
       (nxtL
@@ -412,7 +412,7 @@ function renderImmersiveOverlay() {
           '<div class="card-title">' + esc(m.title) + exMeta + ' ' + typeBadge + (apBadge ? ' ' + apBadge : '') + '</div>' +
           '<div class="row">' +
             (ex && ex.solution ? '<details class="lit-details" style="margin:0"><summary>参考解析</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>' : '') +
-            (ex && !ex.disputed ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
+            (ex && !ex.disputed && !m.detached ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
           '</div>' +
         '</div>' +
         (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '') +
@@ -648,7 +648,7 @@ function renderImmersiveOverlay() {
     pv = document.createElement('div');
     pv.id = 'imImgLightbox';
     pv.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,24,20,0.78);display:flex;align-items:center;justify-content:center;padding:24px;cursor:zoom-out';
-    pv.innerHTML = '<img src="' + src + '" style="max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.45);background:#fff" />';
+    pv.innerHTML = '<img src="' + esc(src) + '" style="max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.45);background:#fff" />';
     pv.onclick = () => pv.remove();
     document.body.appendChild(pv);
   };
@@ -826,14 +826,25 @@ function renderImmersiveOverlay() {
     }
     const btnNextL = document.getElementById('btnImNextLesson');
     if (btnNextL && m.nextLesson) {
-      btnNextL.onclick = () => openImmersiveLesson(m.subject, m.moduleId, m.nextLesson.id, { curMod: m.curMod, autoStart: true });
+      btnNextL.onclick = () => {
+        if (m.busy) { m.error = '授课教师正在回复，请稍候再切换课时。'; renderImmersiveOverlay(); return; }
+        openImmersiveLesson(m.subject, m.moduleId, m.nextLesson.id, { curMod: m.curMod, autoStart: true });
+      };
     }
     const btnToPrac = document.getElementById('btnImLessonToPractice');
     if (btnToPrac) {
-      btnToPrac.onclick = () => openImmersivePractice(m.subject, m.moduleId, m.curMod, true);
+      btnToPrac.onclick = () => {
+        if (m.busy) { m.error = '授课教师正在回复，请稍候再切换。'; renderImmersiveOverlay(); return; }
+        const subj = m.subject, mid = m.moduleId, cm = m.curMod;
+        immersiveMode = null;
+        const ov = document.getElementById('immersiveOverlayRoot');
+        if (ov) ov.remove();
+        openImmersivePractice(subj, mid, cm, true);
+      };
     }
     root.querySelectorAll('[data-im-jump-lesson]').forEach(btn => {
       btn.onclick = () => {
+        if (m.busy) { m.error = '授课教师正在回复，请稍候再切换课时。'; renderImmersiveOverlay(); return; }
         const targetId = btn.getAttribute('data-im-jump-lesson') || '';
         if (targetId && targetId !== m.lessonId) {
           openImmersiveLesson(m.subject, m.moduleId, targetId, { curMod: m.curMod, autoStart: true });
@@ -1014,6 +1025,8 @@ function renderImmersiveOverlay() {
     const btnDisp = document.getElementById('btnImDispute');
     if (btnDisp) {
       btnDisp.onclick = async () => {
+        if (btnDisp.disabled) return;
+        btnDisp.disabled = true;
         const dispActionMap = {
           oep: 'oep_dispute_exercise',
           physics: 'phys_dispute_exercise',
@@ -1022,16 +1035,23 @@ function renderImmersiveOverlay() {
           biology: 'bio_dispute_exercise',
           gaokao_english: 'gke_dispute_exercise',
         };
-        const r = await postAction({ type: dispActionMap[m.subject] || 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId, exercise_id: m.currentExercise && m.currentExercise.id });
-        if (r && r.ok) {
-          if (r.oep) state.oep = r.oep;
-          if (r.physics) state.physics = r.physics;
-          if (r.chinese) state.chinese = r.chinese;
-          if (r.chemistry) state.chemistry = r.chemistry;
-          if (r.biology) state.biology = r.biology;
-          if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
-          const nextCur = (state[m.subject] && (state[m.subject].current_exercise || (Array.isArray(state[m.subject].exercises) && state[m.subject].exercises[0]))) || r.exercise;
-          if (nextCur) m.currentExercise = nextCur;
+        try {
+          const r = await postAction({ type: dispActionMap[m.subject] || 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId, exercise_id: m.currentExercise && m.currentExercise.id });
+          if (r && r.ok) {
+            if (r.oep) state.oep = r.oep;
+            if (r.physics) state.physics = r.physics;
+            if (r.chinese) state.chinese = r.chinese;
+            if (r.chemistry) state.chemistry = r.chemistry;
+            if (r.biology) state.biology = r.biology;
+            if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
+            const nextCur = (state[m.subject] && (state[m.subject].current_exercise || (Array.isArray(state[m.subject].exercises) && state[m.subject].exercises[0]))) || r.exercise;
+            if (nextCur) m.currentExercise = nextCur;
+          } else {
+            m.error = (r && r.error) || '标记异议失败，请稍后重试。';
+          }
+        } catch (err) {
+          m.error = '标记异议失败：' + String((err && err.message) || err);
+        } finally {
           renderImmersiveOverlay();
         }
       };

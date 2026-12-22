@@ -218,6 +218,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         openCourse(item.id)
         if (activeCourseId == item.id) {
             activeTrack = "study"
+            practiceMode = if (session != null) "practice" else ""
             resumeLesson = saved.lesson
             resumedPractice = session
             activeTopicId = target.id
@@ -231,9 +232,10 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     if (!trialCourse && selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null) && selectedTopic.id in unlocked) {
         val reportLaunch = activeReportLaunch?.takeIf { it.courseId == course.id }
         val trainingKey = reportLaunch?.launchId.orEmpty()
-        val practice = resumedPractice ?: remember(course.id, activeTrack, selectedTopic.id, practiceMode, trainingKey) {
+        val fallbackPractice = remember(course.id, activeTrack, selectedTopic.id, practiceMode, trainingKey) {
             CoursePractice(core.dir, course, activeTrack, selectedTopic, practiceMode, trainingKey)
         }
+        val practice = resumedPractice ?: fallbackPractice
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             CourseHeader(course.shortLabel + " · " + practice.unit)
             CoursePracticeScreen(
@@ -426,7 +428,10 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                     onStage = { selectedStage = it },
                     onOpen = { topic ->
                         activeTopicId = topic.id
-                        if (topic.id in unlocked) store.setActiveTopic(course.id, activeTrack, topic.id)
+                        if (topic.id in unlocked) {
+                            store.setActiveTopic(course.id, activeTrack, topic.id)
+                            if (store.isGaokao(course.id)) store.setGaokaoSelectedModule(course.id, topic.id)
+                        }
                         refresh += 1
                     },
                 )
@@ -1026,6 +1031,7 @@ private fun Classroom(
     val label = trackLabel(course.id, track)
     var note by rememberSaveable(course.id, track, unit) { mutableStateOf("") }
     val targets = remember(course.id, unit) { if (track == "study" && topic != null) CourseTargets(course.id, unit) else null }
+    LaunchedEffect(targets, gaokaoTrack, busy) { if (!busy) targets?.syncFromStore() }
     val exercise = history.lastOrNull { it.optString("action") == "generate" }?.let { it.questionText(it.optString("reply")) }
     val activeLesson = gaokaoTrack?.lessons?.firstOrNull { it.id == activeLessonId } ?: gaokaoTrack?.lessons?.firstOrNull()
     val activeIdx = if (gaokaoTrack != null && activeLesson != null) gaokaoTrack.lessons.indexOfFirst { it.id == activeLesson.id } else -1
@@ -1035,6 +1041,8 @@ private fun Classroom(
     fun request(action: String, text: String, lessonOverride: GaokaoLesson? = null) {
         if (busy || text.isBlank()) return
         val curLesson = lessonOverride ?: activeLesson
+        val curIdx = if (gaokaoTrack != null && curLesson != null) gaokaoTrack.lessons.indexOfFirst { it.id == curLesson.id } else -1
+        val curPrev = if (gaokaoTrack != null && curIdx > 0) gaokaoTrack.lessons[curIdx - 1] else null
         val prompt = if (action == "generate") note.trim() else ""
         busy = true
         error = ""
@@ -1072,9 +1080,9 @@ private fun Classroom(
                                 day,
                             )
                             if (guidance.isNotBlank()) appendLine("【跨章节素养教学提示】\n$guidance")
-                            if (prevLesson != null) {
-                                appendLine("上一节衔接：第 ${prevLesson.index} 节《${prevLesson.title}》" +
-                                    if (prevLesson.note.isNotBlank()) "，板书：${prevLesson.note}" else "")
+                            if (curPrev != null) {
+                                appendLine("上一节衔接：第 ${curPrev.index} 节《${curPrev.title}》" +
+                                    if (curPrev.note.isNotBlank()) "，板书：${curPrev.note}" else "")
                             }
                             appendLine("授课规范：1) 若开讲，先承接上一节简要导入，再讲透本节要点与易错边界，最后给 1-2 道轻量当堂微检验；2) 确认学生掌握微检验后，在末尾用 [LESSON_NOTE]...[/LESSON_NOTE] 附上 2-4 条板书结论，并以 [LESSON_PASS] 结尾。")
                         }
@@ -1102,12 +1110,12 @@ private fun Classroom(
                         val parsed = parseLessonMarkers(rawReply)
                         displayReply = parsed.reply.ifBlank { rawReply }
                         if (parsed.passed) {
-                            val nxtId = gaokaoTrack?.lessons?.drop(activeIdx + 1)?.firstOrNull { it.status != "done" }?.id
+                            val nxtId = gaokaoTrack?.lessons?.drop(curIdx + 1)?.firstOrNull { it.status != "done" }?.id
                                 ?: gaokaoTrack?.lessons?.firstOrNull { it.id != curLesson.id && it.status != "done" }?.id
                                 ?: curLesson.id
                             store.completeGaokaoLesson(course.id, topic.id, curLesson.id, "teacher", parsed.note, curLesson.memoryIds, nxtId)
-                        } else if (parsed.note.isNotBlank()) {
-                            store.saveGaokaoLessonNote(course.id, topic.id, curLesson.id, parsed.note)
+                        } else if (parsed.note.isNotBlank() && curLesson.note.isBlank()) {
+                            store.saveGaokaoLessonNote(course.id, topic.id, curLesson.id, parsed.note, curLesson.note)
                         }
                     }
                     store.addTurn(course.id, track, unit, action, text, displayReply, prompt)
@@ -1130,7 +1138,7 @@ private fun Classroom(
         val palette = LocalOit.current
         if (activeLesson != null) {
             key(course.id, topic.id, activeLesson.id) {
-                if (course.id != "oep") LessonVisual(course.id)
+                LessonVisual(course.id)
                 CourseStudioPanel(course, topic, activeLesson, gaokaoTrack, store, busy, { busy = it }, refresh)
             }
         }

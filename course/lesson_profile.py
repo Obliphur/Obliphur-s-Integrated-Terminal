@@ -99,7 +99,7 @@ def lesson_profile(lesson, today):
     weak = [r.get('point') or f"第{r['part']}项" for r in groups[-1]
             if not r['passed'] and 'part' in r and not r.get('excluded') and r.get('review_state') != '争议中'] if groups else []
     pending = [r.get('point') or f"第{r['part']}项" for r in groups[-1]
-               if r.get('excluded') or r.get('review_state') == '争议中'] if groups else []
+               if (r.get('excluded') or r.get('review_state') == '争议中') and r.get('review_state') != '已作废'] if groups else []
     rows = [verdict(g) for g in groups if any(not r.get('excluded') and r.get('review_state') not in ('争议中', '已作废') for r in g)]
     independent = [r for r in rows if r['mode'] != 'practice']
     stats['recent'] = [r['passed'] for r in independent[-5:]]

@@ -189,14 +189,15 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             memory_cards = [it for it in existing if it.get("kind") == "memory"]
             if not items:
                 err_msg = used_model[6:] if used_model.startswith("error:") else ("模型返回内容无法解析为课表条目" if used_model == "parse-error" else "")
-                # 生成失败时保留已有索引，避免用本地兜底内容覆盖学习进度。
-                if any(it.get("kind") != "memory" for it in existing):
+                # 生成失败时保留已有非兜底索引，避免用本地兜底内容覆盖学习进度；兜底条目不阻断下次 AI 重试。
+                if any(it.get("kind") != "memory" and not it.get("fallback") for it in existing):
                     return {"module_id": mid, "items": copy.deepcopy(existing), "model": "cached", "ai_error": err_msg}
                 used_model = "local-fallback"
                 items = [
                     {
                         "id": f"bidx_{mid}_k1",
                         "kind": "knowledge",
+                        "fallback": True,
                         "title": f"{mod['name']}核心概念脉络",
                         "summary": mod["scope"],
                         "pitfall": mod.get("teaching_focus") or "注意区分概念边界与实验自变量/因变量。",
@@ -204,6 +205,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                     {
                         "id": f"bidx_{mid}_t1",
                         "kind": "technique",
+                        "fallback": True,
                         "title": "长句因果链答题范式",
                         "summary": "按「题干条件/处理 → 分子或细胞机制变化 → 宏观表型/实验结果」三段式连贯作答。",
                         "pitfall": "避免口语化或漏掉中间关键因果环节。",
@@ -212,7 +214,10 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             self._reset_progress_for_changed_lessons_unlocked(mid, existing, memory_cards + items)
             self._state.setdefault("index_items", {})[mid] = memory_cards + items
             self._save()
-            return {"module_id": mid, "items": memory_cards + items, "model": used_model}
+            res = {"module_id": mid, "items": memory_cards + items, "model": used_model}
+            if err_msg:
+                res["ai_error"] = err_msg
+            return res
 
     def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
@@ -361,10 +366,14 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                     passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
                 if comp_prompt:
                     comp_evidence = extract_competency_evidence(raw_fb)
-            except Exception:
+            except Exception as exc:
                 feedback = ""
+                eval_err = str(exc).strip()[:160]
+        else:
+            eval_err = ""
         if target.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
-            raise ValueError("主观题未获得有效 AI 判定，本次作答未计入结果；请检查阅卷模型后重试。")
+            detail = f"（{eval_err}）" if eval_err else ""
+            raise ValueError(f"主观题未获得有效 AI 判定{detail}，本次作答未计入结果；请检查阅卷模型后重试。")
         if not feedback:
             ref = exercise_answer(target)
             passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
@@ -373,17 +382,18 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
                     was_evaluated = bool(e.get("evaluated_at"))
-                    if not was_evaluated:
+                    if not was_evaluated and not e.get("disputed"):
                         record_practice_result(self._state, mid, e, passed)
                         self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
-                    e["user_answer"] = ans
-                    e["_submitted_answer"] = ans
-                    e["_submitted_fingerprint"] = f"{ans}\u241f"
-                    e["process_feedback"] = feedback
-                    e["status"] = "passed" if passed else "evaluated"
-                    e["evaluated_at"] = _now_iso()
-                    if comp_evidence:
-                        e["competency_evidence"] = comp_evidence
-                    self._save()
+                    if not was_evaluated:
+                        e["user_answer"] = ans
+                        e["_submitted_answer"] = ans
+                        e["_submitted_fingerprint"] = f"{ans}\u241f"
+                        e["process_feedback"] = feedback
+                        e["status"] = "passed" if passed else "evaluated"
+                        e["evaluated_at"] = _now_iso()
+                        if comp_evidence:
+                            e["competency_evidence"] = comp_evidence
+                        self._save()
                     return copy.deepcopy(e)
         raise ValueError(f"题目状态更新失败：{exercise_id}")

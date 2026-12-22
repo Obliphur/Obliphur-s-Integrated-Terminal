@@ -112,7 +112,7 @@ function _gaokaoWrongBookHtml(subjKey, sub) {
         '</div>' +
         '<details class="lit-details" style="margin:0"><summary>' + esc(shortStem || '查看原题') + '</summary>' +
           '<div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(stem) + '</div>' +
-          (w && w.expected_answer ? '<div class="dim" style="margin-top:4px"><strong>参考答案：</strong>' + esc(w.expected_answer) + '</div>' : '') +
+          (w && w.expected_answer ? '<div class="dim" style="margin-top:4px"><strong>参考答案：</strong>' + renderSimpleMd(w.expected_answer) + '</div>' : '') +
           (w && w.solution ? '<div style="margin-top:6px;line-height:1.7"><strong>参考解析：</strong>\n' + renderSimpleMd(w.solution) + '</div>' : '') +
         '</details></div>';
     }).join('') +
@@ -172,7 +172,9 @@ function renderScienceModuleView(area, subjectKey) {
   // 按章连续微课流
   html += _renderGaokaoCourseTrackCard(subjectKey, sub, curMod, {
     genBtnId: 'btnOepGenIdxAI',
-    subtitle: '沿用新高考数学模块大纲，按「前置概念 → 核心方法与思维触发点 → 易错边界」连续推进。',
+    subtitle: subjectKey === 'oep'
+      ? '沿用新高考数学模块大纲，按「前置概念 → 核心方法与思维触发点 → 易错边界」连续推进。'
+      : '按章节大纲由浅入深连续推进：承接上节 → 分段精讲 → 当堂微检验 → 沉淀笔记。',
   });
   html += _gaokaoWrongBookHtml(subjectKey, sub);
   area.innerHTML = html;
@@ -284,6 +286,7 @@ function _bindBasicModeToggles(rootEl) {
   });
   root.querySelectorAll('[data-target-axis]').forEach(inp => {
     const valSpan = inp.parentElement && inp.parentElement.querySelector('[data-target-val]');
+    let committedVal = inp.value;
     inp.addEventListener('input', () => {
       if (valSpan) valSpan.textContent = inp.value;
     });
@@ -297,9 +300,13 @@ function _bindBasicModeToggles(rootEl) {
       payload[axis] = val;
       const r = await postAction(payload);
       if (r && r.ok) {
+        committedVal = String(val);
         if (r[subj]) state[subj] = r[subj];
         if (immersiveMode) renderImmersiveOverlay();
         else renderMain();
+      } else {
+        inp.value = committedVal;
+        if (valSpan) valSpan.textContent = committedVal;
       }
     });
   });
@@ -357,12 +364,15 @@ function renderGaokaoEnglishModuleView(area) {
     '</div></div>';
 
   if (ex) {
+    const gkeSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
+    const gkeSubmitting = gaokaoSubmitBusy.has('gke:' + ex.id);
     html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
       _gaokaoChoiceOptionsHtml(ex) +
       '<textarea id="gkeAnswerInput" class="lit-input" rows="5" placeholder="在此写下你的答案或英文作文...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
-        '<button class="btn btn-primary" id="btnGkeSubmit"' + (ex.status || ex.evaluated_at ? ' disabled' : '') + '>' + (ex.status || ex.evaluated_at ? '已完成阅卷' : '提交五档阅卷') + '</button>' +
+        '<button class="btn btn-primary" id="btnGkeSubmit"' + ((gkeSubmitted || gkeSubmitting) ? ' disabled' : '') + '>' + (gkeSubmitted ? '已完成阅卷' : (gkeSubmitting ? '正在阅卷…' : '提交五档阅卷')) + '</button>' +
         '<button class="btn" id="btnGkeAskEx">带本题去问授课教师</button>' +
+        (!ex.disputed ? '<button class="btn btn-err" id="btnGkeDispute">标记异议</button>' : '') +
       '</div>';
     if (ex.process_feedback) {
       html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷与润色反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
@@ -418,9 +428,7 @@ function renderGaokaoEnglishModuleView(area) {
       renderMain();
     });
   };
-  if ($('btnGkeGenBasic')) $('btnGkeGenBasic').addEventListener('click', () => genEx('basic'));
   if ($('btnGkeGenStd')) $('btnGkeGenStd').addEventListener('click', () => genEx('standard'));
-  if ($('btnGkeGenHard')) $('btnGkeGenHard').addEventListener('click', () => genEx('challenge'));
   if ($('btnGkeSubmit') && ex) $('btnGkeSubmit').addEventListener('click', async () => {
     if (!_gaokaoBeginSubmit('gke:' + ex.id)) return;
     const ans = ($('gkeAnswerInput') && $('gkeAnswerInput').value) || '';
@@ -434,6 +442,12 @@ function renderGaokaoEnglishModuleView(area) {
   });
   if ($('btnGkeAskEx') && ex) $('btnGkeAskEx').addEventListener('click', () => {
     askTeacherWithContext('gaokao_english', '正在讨论高考英语 ' + curMod.id + ' 题目：\n' + questionContext(ex));
+  });
+  if ($('btnGkeDispute') && ex) $('btnGkeDispute').addEventListener('click', async () => {
+    const r = await sendAction('gke_dispute_exercise', { module_id: sel, exercise_id: ex.id });
+    if (r && r.ok) { if (r.gaokao_english) state.gaokao_english = r.gaokao_english; }
+    else gkeStatusMsg = (r && r.error) || '异议标记失败';
+    renderMain();
   });
 }
 
@@ -482,6 +496,8 @@ function renderBiologyModuleView(area) {
     '</div></div>';
 
   if (ex) {
+    const bioSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
+    const bioSubmitting = gaokaoSubmitBusy.has('bio:' + ex.id);
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
@@ -489,8 +505,9 @@ function renderBiologyModuleView(area) {
       _gaokaoChoiceOptionsHtml(ex) +
       '<textarea id="bioAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的答案与长句因果推理...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
-        '<button class="btn btn-primary" id="btnBioSubmit"' + (ex.status || ex.evaluated_at ? ' disabled' : '') + '>' + (ex.status || ex.evaluated_at ? '已完成阅卷' : '提交因果链阅卷') + '</button>' +
+        '<button class="btn btn-primary" id="btnBioSubmit"' + ((bioSubmitted || bioSubmitting) ? ' disabled' : '') + '>' + (bioSubmitted ? '已完成阅卷' : (bioSubmitting ? '正在阅卷…' : '提交因果链阅卷')) + '</button>' +
         '<button class="btn" id="btnBioAskEx">带本题去问授课教师</button>' +
+        (!ex.disputed ? '<button class="btn btn-err" id="btnBioDispute">标记异议</button>' : '') +
       '</div>';
     if (ex.process_feedback) {
       html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
@@ -546,9 +563,7 @@ function renderBiologyModuleView(area) {
       renderMain();
     });
   };
-  if ($('btnBioGenBasic')) $('btnBioGenBasic').addEventListener('click', () => genEx('basic'));
   if ($('btnBioGenStd')) $('btnBioGenStd').addEventListener('click', () => genEx('standard'));
-  if ($('btnBioGenHard')) $('btnBioGenHard').addEventListener('click', () => genEx('challenge'));
   if ($('btnBioSubmit') && ex) $('btnBioSubmit').addEventListener('click', async () => {
     if (!_gaokaoBeginSubmit('bio:' + ex.id)) return;
     const ans = ($('bioAnswerInput') && $('bioAnswerInput').value) || '';
@@ -562,6 +577,12 @@ function renderBiologyModuleView(area) {
   });
   if ($('btnBioAskEx') && ex) $('btnBioAskEx').addEventListener('click', () => {
     askTeacherWithContext('biology', '正在讨论高考生物 ' + curMod.id + ' 题目：\n' + questionContext(ex));
+  });
+  if ($('btnBioDispute') && ex) $('btnBioDispute').addEventListener('click', async () => {
+    const r = await sendAction('bio_dispute_exercise', { module_id: sel, exercise_id: ex.id });
+    if (r && r.ok) { if (r.biology) state.biology = r.biology; }
+    else bioStatusMsg = (r && r.error) || '异议标记失败';
+    renderMain();
   });
 }
 
@@ -610,6 +631,8 @@ function renderChemistryModuleView(area) {
     '</div></div>';
 
   if (ex) {
+    const chemSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
+    const chemSubmitting = gaokaoSubmitBusy.has('chem:' + ex.id);
     if (ex.diagram_svg) {
       html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
     }
@@ -617,8 +640,9 @@ function renderChemistryModuleView(area) {
       _gaokaoChoiceOptionsHtml(ex) +
       '<textarea id="chemAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
       '<div class="row" style="margin-top:8px">' +
-        '<button class="btn btn-primary" id="btnChemSubmit"' + (ex.status || ex.evaluated_at ? ' disabled' : '') + '>' + (ex.status || ex.evaluated_at ? '已完成阅卷' : '提交逐问阅卷') + '</button>' +
+        '<button class="btn btn-primary" id="btnChemSubmit"' + ((chemSubmitted || chemSubmitting) ? ' disabled' : '') + '>' + (chemSubmitted ? '已完成阅卷' : (chemSubmitting ? '正在阅卷…' : '提交逐问阅卷')) + '</button>' +
         '<button class="btn" id="btnChemAskEx">带本题去问授课教师</button>' +
+        (!ex.disputed ? '<button class="btn btn-err" id="btnChemDispute">标记异议</button>' : '') +
       '</div>';
     if (ex.process_feedback) {
       html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
@@ -676,9 +700,7 @@ function renderChemistryModuleView(area) {
       renderMain();
     });
   };
-  if ($('btnChemGenBasic')) $('btnChemGenBasic').addEventListener('click', () => genEx('basic'));
   if ($('btnChemGenStd')) $('btnChemGenStd').addEventListener('click', () => genEx('standard'));
-  if ($('btnChemGenHard')) $('btnChemGenHard').addEventListener('click', () => genEx('challenge'));
   if ($('btnChemSubmit') && ex) $('btnChemSubmit').addEventListener('click', async () => {
     if (!_gaokaoBeginSubmit('chem:' + ex.id)) return;
     const ans = ($('chemAnswerInput') && $('chemAnswerInput').value) || '';
@@ -692,6 +714,12 @@ function renderChemistryModuleView(area) {
   });
   if ($('btnChemAskEx') && ex) $('btnChemAskEx').addEventListener('click', () => {
     askTeacherWithContext('chemistry', '正在讨论高考化学 ' + curMod.id + ' 题目：\n' + questionContext(ex));
+  });
+  if ($('btnChemDispute') && ex) $('btnChemDispute').addEventListener('click', async () => {
+    const r = await sendAction('chem_dispute_exercise', { module_id: sel, exercise_id: ex.id });
+    if (r && r.ok) { if (r.chemistry) state.chemistry = r.chemistry; }
+    else chemStatusMsg = (r && r.error) || '异议标记失败';
+    renderMain();
   });
 }
 
@@ -839,7 +867,11 @@ function renderChineseModuleView(area) {
       const r = await postAction({ type: 'ai_teacher_ask', course: 'chinese', prompt, unit: curCls.id, unit_info: unitInfo });
       if (!r || !r.ok) { chnChatBusy = false; chnChatErr = (r && r.error) || '提问失败'; renderMain(); return; }
       const jid = r.job_id;
+      let jobDone = false;
       const finish = async (res) => {
+        if (jobDone) return;
+        jobDone = true;
+        teacherJobCallbacks.delete(jid);
         chnChatBusy = false;
         if (res && res.status === 'error') chnChatErr = res.error || '模型调用失败';
         else if ((chnDrafts.get(curCls.id) || '').trim() === prompt) chnDrafts.delete(curCls.id);
@@ -847,25 +879,24 @@ function renderChineseModuleView(area) {
       };
       teacherJobCallbacks.set(jid, finish);
       const poll = async () => {
-        if (!teacherJobCallbacks.has(jid)) return;
+        if (jobDone || !teacherJobCallbacks.has(jid)) return;
         try {
           const st = await postAction({ type: 'ai_teacher_job_status', job_id: jid });
+          if (jobDone || !teacherJobCallbacks.has(jid)) return;
           if (!st || !st.ok) {
-            teacherJobCallbacks.delete(jid);
             await finish({ status: 'error', error: (st && st.error) || '轮询任务状态失败' });
             return;
           }
           if (st.status && st.status !== 'running') {
-            teacherJobCallbacks.delete(jid);
             await finish(st);
             return;
           }
         } catch (e) {
-          teacherJobCallbacks.delete(jid);
+          if (jobDone || !teacherJobCallbacks.has(jid)) return;
           await finish({ status: 'error', error: '网络异常：' + String((e && e.message) || e) });
           return;
         }
-        setTimeout(poll, 1200);
+        if (!jobDone && teacherJobCallbacks.has(jid)) setTimeout(poll, 1200);
       };
       setTimeout(poll, 1500);
     };
@@ -895,16 +926,17 @@ function renderChineseModuleView(area) {
   if (!ex) {
     html += '<div class="dim">点击上方按钮开始本模块练习。</div>';
   } else {
+    const chnSubmitting = gaokaoSubmitBusy.has('chn:' + ex.id);
     html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
       _gaokaoChoiceOptionsHtml(ex) +
       '<div class="grid-2"><input class="input" id="chnAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的核心答案…" />' +
-      '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx"' + (ex.submitted ? ' disabled' : '') + '>' + (ex.submitted ? '已完成阅卷' : '提交答案') + '</button>' +
+      '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx"' + ((ex.submitted || chnSubmitting) ? ' disabled' : '') + '>' + (ex.submitted ? '已完成阅卷' : (chnSubmitting ? '正在阅卷…' : '提交答案')) + '</button>' +
       '<button class="btn" id="btnChnAskEx">带题问教师</button>' +
       (!ex.disputed ? '<button class="btn btn-err" id="btnChnDispute">标记异议</button>' : '') + '</div></div>' +
       '<textarea class="textarea" id="chnProcInput" rows="3" placeholder="选填：写下你的审题与文本依据分析，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
     if (ex.submitted) {
       html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
-        (ex.is_correct ? '要点命中！' : ('参考答案：' + esc(ex.expected_answer || ''))) + '</div>';
+        (ex.is_correct ? '要点命中！' : ('参考答案：' + renderSimpleMd(ex.expected_answer || ''))) + '</div>';
       if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
       if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
     }

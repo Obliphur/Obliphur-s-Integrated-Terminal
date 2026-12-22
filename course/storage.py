@@ -69,13 +69,13 @@ def atomic_write_json(path: str, payload: Any) -> None:
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     try:
         import securefile
-
-        if securefile.managed(path):
-            with securefile.open(path, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            return
-    except Exception:
-        pass
+    except ImportError:
+        securefile = None
+    if securefile is not None and securefile.managed(path):
+        # 受加密管理的路径禁止静默降级写明文，以免下次启动读取时误判损坏隔离。
+        with securefile.open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return
     try:
         import continuity
 

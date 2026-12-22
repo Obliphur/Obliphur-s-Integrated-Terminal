@@ -189,6 +189,9 @@ class GaokaoSubjectStore(CourseSubjectStore):
                         return True
                     if any(isinstance(row, dict) and row.get("id") == iid and row.get("kind") == "memory" for row in rows.values()):
                         return True
+            raw_entries = self._module_raw_entries(mid)
+            if any(isinstance(row, dict) and row.get("id") == iid and row.get("kind") == "memory" for row in raw_entries):
+                return True
         return False
 
     def _reset_progress_for_changed_lessons_unlocked(self, module_id: str, old_entries: list[dict[str, Any]], new_entries: list[dict[str, Any]]) -> None:
@@ -225,6 +228,8 @@ class GaokaoSubjectStore(CourseSubjectStore):
     def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
             self._state["basic_mode"] = bool(enabled)
+            from .course_sync import touch_setting_mt
+            touch_setting_mt(self._state, "basic_mode")
             self._save()
         return self.snapshot()
 
@@ -236,10 +241,14 @@ class GaokaoSubjectStore(CourseSubjectStore):
         module_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
+            from .course_sync import touch_setting_mt
             mid = self.get_module(module_id or self._current_module_id())["id"]
             d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
             self._state["difficulty_target"] = d
             self._state["novelty_target"] = n
+            touch_setting_mt(self._state, f"mt:{mid}")
+            touch_setting_mt(self._state, "difficulty_target")
+            touch_setting_mt(self._state, "novelty_target")
             self._save()
         return self.snapshot()
 
@@ -268,6 +277,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 existing["next_review_day"] = _add_days(SRS_WRONG_INTERVALS[0])
                 existing["mastered"] = False
                 existing["last_wrong_at"] = now_s
+                existing["updated_at"] = now_s
                 if user_answer:
                     existing["user_answer"] = str(user_answer)[:2000]
                 if feedback:
@@ -289,6 +299,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     "next_review_day": _add_days(SRS_WRONG_INTERVALS[0]),
                     "mastered": False,
                     "last_wrong_at": now_s,
+                    "updated_at": now_s,
                 })
                 if len(book) > MAX_WRONG_BOOK:
                     del book[:-MAX_WRONG_BOOK]
@@ -298,6 +309,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             existing["next_review_day"] = _add_days(SRS_WRONG_INTERVALS[lvl])
             existing["mastered"] = lvl >= len(SRS_WRONG_INTERVALS) - 1
             existing["last_reviewed_at"] = now_s
+            existing["updated_at"] = now_s
 
     def due_wrong_items(self, module_id: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
         today = _today_str()
@@ -323,7 +335,9 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 if item.get("id") == target:
                     item["mastered"] = True
                     item["srs_level"] = len(SRS_WRONG_INTERVALS) - 1
-                    item["last_reviewed_at"] = _now_iso()
+                    now_s = _now_iso()
+                    item["last_reviewed_at"] = now_s
+                    item["updated_at"] = now_s
                     self._save()
                     return True
         return False
@@ -878,7 +892,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             valid_hist = [h for h in hist if isinstance(h, dict) and not h.get("disputed")]
             total = len(valid_hist)
             correct = sum(1 for h in valid_hist if h.get("is_correct"))
-            mod_hist = [h for h in hist if h.get("module_id") == mid]
+            mod_hist = [h for h in valid_hist if h.get("module_id") == mid]
             mod_ok = sum(1 for h in mod_hist if h.get("is_correct"))
             mem_cnt = len(self._state.get("memorized_ids") or [])
             due_wrong = [
@@ -988,7 +1002,9 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
         if mod is None:
             raise ValueError(f"无效的高考模块编号：{mid or '(空)'}")
         with self._lock:
+            from .course_sync import touch_setting_mt
             self._state["active_module_id"] = mid
+            touch_setting_mt(self._state, "selected_module")
             self._save()
             return dict(mod)
 
@@ -1031,7 +1047,7 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                     **m,
                     "index_count": len(items),
                     "exercise_count": len(exs),
-                    "done_count": sum(1 for e in exs if e.get("teacher_confirmed") or e.get("status") == "passed"),
+                    "done_count": sum(1 for e in exs if not e.get("disputed") and (e.get("teacher_confirmed") or e.get("status") == "passed")),
                     "memory_total": mem_total,
                     "memory_done": mem_done,
                 })
@@ -1179,6 +1195,12 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             if exercise_id and ex.get("id") != exercise_id:
                 raise ValueError("当前题目已切换，请重新进入刷题。")
             ex["disputed"] = True
+            self._state.setdefault("disputes", []).append({
+                "module_id": mid,
+                "exercise_id": ex.get("id", ""),
+                "ts": _now_iso(),
+            })
+            self._state["disputes"] = self._state["disputes"][-100:]
             for h in self._state.get("history") or []:
                 if h.get("id") == ex.get("id"):
                     h["disputed"] = True

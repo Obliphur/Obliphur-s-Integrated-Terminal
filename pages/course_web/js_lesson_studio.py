@@ -83,11 +83,21 @@ function openLessonStudio(subject, moduleId, lesson, initialSection) {
     pending[section] = fields;
     if (names[action]) { section = action; confirming = false; draw(); return; }
     const status = dialog.querySelector('[role=status]');
+    if (action === 'cancelReset') { confirming = false; draw(); return; }
     if (action === 'reset' && !confirming) {
       confirming = true;
       btn.textContent = '确认清除本节「' + names[section] + '」记录';
+      if (!dialog.querySelector('[data-studio="cancelReset"]')) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'btn';
+        cancelBtn.type = 'button';
+        cancelBtn.dataset.studio = 'cancelReset';
+        cancelBtn.textContent = '取消';
+        btn.parentNode.insertBefore(cancelBtn, btn.nextSibling);
+      }
       return;
     }
+    if (action === 'submit') { confirming = false; }
     if (action === 'submit' && (!fields.text.trim() || (fields.topic != null && !fields.topic.trim()))) {
       status.textContent = '请先填写完整'; return;
     }

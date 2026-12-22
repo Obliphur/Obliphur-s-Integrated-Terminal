@@ -160,8 +160,9 @@ class _GaokaoHandlersMixin:
         if fw is None or store is None:
             return ""
         try:
+            norm_mid = store.get_module(module_id)["id"] if hasattr(store, "get_module") else str(module_id or "").strip().upper()
             with store._lock:
-                slot = (getattr(store, "_state", {}) or {}).get("exercises", {}).get(module_id)
+                slot = (getattr(store, "_state", {}) or {}).get("exercises", {}).get(norm_mid)
                 target = None
                 if isinstance(slot, dict):
                     if not exercise_id or str(slot.get("id") or "") == exercise_id:
@@ -342,6 +343,24 @@ class _GaokaoHandlersMixin:
         except Exception:
             pass
 
+    def _void_competency_evidence_safe(self, course_id: str, exercise_id: str) -> None:
+        """题目被标记异议后，同步作废其已写入的 competency.evidence 记录。"""
+        try:
+            store = getattr(self, "store", None)
+            ex_id = str(exercise_id or "").strip()
+            if store is None or not ex_id or not hasattr(store, "regrade_competency_evidence") or not hasattr(store, "get_competency_state"):
+                return
+            prefix = f"ev_gk_{course_id}_{ex_id}_p"
+            comp = store.get_competency_state()
+            ev_map = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
+            for ev_id, ev in list(ev_map.items()):
+                if not isinstance(ev, dict):
+                    continue
+                if (str(ev_id).startswith(prefix) or str(ev.get("question_id") or "") == ex_id) and not ev.get("voided"):
+                    store.regrade_competency_evidence(str(ev_id), voided=True)
+        except Exception:
+            pass
+
     def _handle_list_gaokao(self, prefix: str, subj: str, store, default_mid: str, atype: str, body: dict) -> dict | None:
         if not atype.startswith(prefix):
             return None
@@ -383,6 +402,7 @@ class _GaokaoHandlersMixin:
         if action == "dispute_exercise":
             try:
                 ex = store.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                self._void_competency_evidence_safe(subj, str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -431,36 +451,32 @@ class _GaokaoHandlersMixin:
             return {"ok": True, "oep": st}
 
         if atype == "oep_select_module":
-            subj = str(body.get("subject") or "oep")
-            st = self.oep_math.set_module(str(body.get("module_id") or ""), subject=subj)
+            st = self.oep_math.set_module(str(body.get("module_id") or ""), subject="oep")
             return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot(), "subject_state": st}
 
         if atype == "oep_set_targets":
-            subj = str(body.get("subject") or "oep")
             st = self.oep_math.set_targets(
                 difficulty=body.get("difficulty"),
                 novelty=body.get("novelty"),
-                subject=subj,
+                subject="oep",
             )
             return {"ok": True, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot(), "subject_state": st}
 
         if atype == "oep_generate_index":
-            subj = str(body.get("subject") or "oep")
-            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
+            mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
                 old_sig = self._outline_signature(self.oep_math, mid)
                 idx = self.oep_math.generate_index(mid, profile=self._ai_profile("generator"))
                 new_sig = self._outline_signature(self.oep_math, mid)
-                fw_info = self._post_outline_framework_sync(subj, outline_changed=(old_sig != new_sig))
+                fw_info = self._post_outline_framework_sync("oep", outline_changed=(old_sig != new_sig))
                 return {"ok": True, "index": idx, **fw_info, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "oep_generate_exercise":
-            subj = str(body.get("subject") or "oep")
-            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
+            mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
-                comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan(subj, mid, body)
+                comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("oep", mid, body)
                 ex = self.oep_math.generate_exercise(
                     mid,
                     profile=self._ai_profile("generator"),
@@ -477,11 +493,10 @@ class _GaokaoHandlersMixin:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "oep_submit_exercise":
-            subj = str(body.get("subject") or "oep")
-            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
+            mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
                 ex_id = str(body.get("exercise_id") or "")
-                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise(subj, self.oep_math, mid, ex_id)
+                grading_comp_prompt = self._build_grading_competency_prompt_for_exercise("oep", self.oep_math, mid, ex_id)
                 ex = self.oep_math.submit_exercise(
                     mid,
                     exercise_id=ex_id,
@@ -490,16 +505,16 @@ class _GaokaoHandlersMixin:
                     evaluator_profile=self._ai_profile("evaluator"),
                     grading_competency_prompt=grading_comp_prompt,
                 )
-                self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
+                self._record_competency_evidence_safe("oep", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "oep_dispute_exercise":
-            subj = str(body.get("subject") or "oep")
-            mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
+            mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
                 ex = self.oep_math.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                self._void_competency_evidence_safe("oep", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -563,6 +578,7 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
                 ex = self.gaokao_physics.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                self._void_competency_evidence_safe("physics", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -636,6 +652,7 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
                 ex = self.gaokao_chinese.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                self._void_competency_evidence_safe("chinese", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -706,6 +723,9 @@ class _GaokaoHandlersMixin:
                 staged_by_module = store._state.setdefault("staged_questions", {})
                 staged = staged_by_module.setdefault(mid, [])
                 if atype == "practice_stage_exercise":
+                    active_mid = str(snap.get("selected_module") or snap.get("active_module_id") or "")
+                    if active_mid and mid != active_mid:
+                        return {"ok": False, "error": tr("题目或队列已变化，请重新进入刷题。"), subj: snap}
                     current = snap.get("current_exercise") or {}
                     expected_id = str(body.get("exercise_id") or "")
                     if not current or (expected_id and current.get("id") != expected_id):
@@ -720,7 +740,7 @@ class _GaokaoHandlersMixin:
                     store._save()
                     nxt = store.next_exercise(mid)
                     fresh = store.snapshot()
-                    return {"ok": True, "exercise": nxt, "staged_questions": staged, subj: fresh}
+                    return {"ok": True, "exercise": nxt, "staged_questions": copy.deepcopy(staged), subj: fresh}
                 ex_id = str(body.get("exercise_id") or "")
                 item = next((ex for ex in staged if str(ex.get("id") or "") == ex_id), None)
                 if not item:

@@ -34,6 +34,12 @@ internal class CourseTargets(private val id: String, private val unit: String) {
     fun save() {
         if (!basic) store.setGaokaoModuleTargets(id, unit, difficulty, novelty)
     }
+    fun syncFromStore() {
+        val latest = store.gaokaoTargets(id, unit)
+        basic = latest.first
+        difficulty = latest.second
+        novelty = latest.third
+    }
 }
 
 @Composable

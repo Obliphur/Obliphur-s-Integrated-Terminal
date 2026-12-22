@@ -196,10 +196,30 @@ def verify_android_resources(repo_root: str | Path | None = None) -> list[str]:
             errors.append(f"course_catalog.json {cid} 单元列表漂移: desktop={len(exp_u)} android={len(act_u)}")
 
     for cid, mods in _GAOKAO_MODULES_BY_ID.items():
-        exp_m = [(str(m["id"]), str(m["name"])) for m in mods]
-        act_m = [(str(m.get("id")), str(m.get("title"))) for m in (act_cur.get(cid) or {}).get("modules") or []]
+        exp_m = [
+            (
+                str(m["id"]),
+                str(m.get("name") or ""),
+                str(m.get("scope") or ""),
+                list(m.get("prerequisites") or []),
+                str(m.get("teaching_focus") or ""),
+                list(m.get("must_memorize") or []),
+            )
+            for m in mods
+        ]
+        act_m = [
+            (
+                str(m.get("id")),
+                str(m.get("title") or ""),
+                str(m.get("outline") or ""),
+                list(m.get("prerequisites") or []),
+                str(m.get("teaching_focus") or ""),
+                list(m.get("must_memorize") or []),
+            )
+            for m in (act_cur.get(cid) or {}).get("modules") or []
+        ]
         if exp_m != act_m:
-            errors.append(f"course_catalog.json 高考学科 {cid} 模块列表漂移: desktop={len(exp_m)} android={len(act_m)}")
+            errors.append(f"course_catalog.json 高考学科 {cid} 模块内容漂移: desktop={len(exp_m)} android={len(act_m)}")
 
     # 核对乐理、演奏、语言三份静态题库是否覆盖全部 20 单元，以及 course_outlines.json 存在且有效
     outlines_path = res_dir / "course_outlines.json"

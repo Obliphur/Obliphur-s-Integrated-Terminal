@@ -18,7 +18,7 @@ function _lessonKindLabel(kind) {
 
 function _buildLessonRefMarkdown(curMod, lesson, lessons, prevLesson) {
   const parts = [];
-  parts.push('**所属模块**：' + esc(curMod.id || '') + ' ' + (curMod.name || ''));
+  parts.push('**所属模块**：' + (curMod.id || '') + ' ' + (curMod.name || ''));
   if (curMod.scope) parts.push('**考查范围**：' + curMod.scope);
   parts.push('**本节定位**：第 ' + (lesson.index || 1) + ' / ' + (lesson.total || lessons.length || 1) + ' 节 · [' + _lessonKindLabel(lesson.kind) + '] ' + (lesson.title || ''));
   if (lesson.goal) parts.push('**学习目标**：' + lesson.goal);
@@ -49,8 +49,10 @@ async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
     const r = await postAction({ type: 'lesson_start', subject: subjectKey, module_id: modId, lesson_id: targetId });
     if (seq !== _openLessonSeq) return;
     if (!r || !r.ok) {
-      lessonTrackError = (r && r.error) || '课时已更新，请刷新课程状态后重试。';
-      renderMain();
+      const msg = (r && r.error) || '课时已更新，请刷新课程状态后重试。';
+      lessonTrackError = msg;
+      if (immersiveMode) { immersiveMode.error = msg; renderImmersiveOverlay(); }
+      else renderMain();
       return;
     }
     if (r[subjectKey]) state[subjectKey] = r[subjectKey];
@@ -58,8 +60,10 @@ async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
     lessons = Array.isArray(track.lessons) ? track.lessons : lessons;
   } catch (e) {
     if (seq !== _openLessonSeq) return;
-    lessonTrackError = '开始课时失败：' + String((e && e.message) || e);
-    renderMain();
+    const msg = '开始课时失败：' + String((e && e.message) || e);
+    lessonTrackError = msg;
+    if (immersiveMode) { immersiveMode.error = msg; renderImmersiveOverlay(); }
+    else renderMain();
     return;
   }
   if (seq !== _openLessonSeq) return;
@@ -149,8 +153,8 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
         '<div class="dim">' + esc(subtitle) + '</div>' +
       '</div>' +
       '<div class="row">' +
-        (['physics','chemistry','biology'].includes(subjectKey)
-          ? '<button class="btn" data-track-visual>' + ({physics:'运动图像',chemistry:'化学平衡',biology:'稳态反馈'})[subjectKey] + '</button>' : '') +
+        (['oep','physics','chemistry','biology'].includes(subjectKey)
+          ? '<button class="btn" data-track-visual>' + ({oep:'函数与切线',physics:'运动图像',chemistry:'化学平衡',biology:'稳态反馈'})[subjectKey] + '</button>' : '') +
         '<button class="btn" id="' + esc(genBtnId) + '">' + esc(genLabel) + '</button>' +
       '</div>' +
     '</div>';

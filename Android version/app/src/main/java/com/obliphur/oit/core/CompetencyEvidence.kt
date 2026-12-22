@@ -321,7 +321,13 @@ object CompetencyEvidence {
                 l != null && r != null -> {
                     val lRev = l.optLong("rev", 1L)
                     val rRev = r.optLong("rev", 1L)
-                    if (rRev > lRev) r else l
+                    if (rRev > lRev) {
+                        val merged = cloneObj(r)
+                        for (origKey in listOf("original_passed", "original_cause", "original_evidence_text")) {
+                            if (!merged.has(origKey) && l.has(origKey)) merged.put(origKey, l.opt(origKey))
+                        }
+                        merged
+                    } else l
                 }
                 else -> continue
             }
@@ -341,19 +347,28 @@ object CompetencyEvidence {
             if (r == null && l != null) { out.put(id, cloneObj(l)); continue }
             if (l == null || r == null) continue
 
-            val base = if (r.optLong("updated_at", 0L) >= l.optLong("updated_at", 0L)) cloneObj(r) else cloneObj(l)
-            val spanSet = linkedSetOf<Pair<Long, Long>>()
+            val base = if (r.optLong("updated_at", 0L) > l.optLong("updated_at", 0L)) cloneObj(r) else cloneObj(l)
+            val rawSpans = mutableListOf<Pair<Long, Long>>()
             for (src in listOf(l, r)) {
                 val arr = src.optJSONArray("active_spans") ?: continue
                 for (i in 0 until arr.length()) {
                     val p = arr.optJSONArray(i) ?: continue
                     val s = p.optLong(0, 0L)
                     val e = p.optLong(1, 0L)
-                    if (s > 0L && e > s) spanSet.add(s to e)
+                    if (s > 0L && e > s) rawSpans.add(s to e)
+                }
+            }
+            val mergedList = mutableListOf<Pair<Long, Long>>()
+            for ((s, e) in rawSpans.sortedWith(compareBy<Pair<Long, Long>>({ it.first }, { it.second }))) {
+                val prev = mergedList.lastOrNull()
+                if (prev != null && s <= prev.second) {
+                    mergedList[mergedList.lastIndex] = prev.first to maxOf(prev.second, e)
+                } else {
+                    mergedList.add(s to e)
                 }
             }
             val mergedSpans = JSONArray()
-            spanSet.sortedWith(compareBy<Pair<Long, Long>>({ it.first }, { it.second })).forEach { (s, e) ->
+            mergedList.forEach { (s, e) ->
                 mergedSpans.put(JSONArray().put(s).put(e))
             }
             base.put("active_spans", mergedSpans)

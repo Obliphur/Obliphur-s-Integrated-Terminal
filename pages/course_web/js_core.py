@@ -637,8 +637,8 @@ function renderSimpleMd(text) {
         }
         if (end !== -1 && end > i + 1) {
           const inner = s.slice(i + 1, end);
-          // 排除货币金额误判（如 "$15 ... $8"：首字符是数字且后面含空格、不含 LaTeX 符号/运算）
-          const looksCurrency = /^\d+(?:\.\d+)?\s/.test(inner) && !/[\\^_{}=+\-*/<>]/.test(inner);
+          // 排除货币金额误判（如 "$15 ... $8"：数字后接英文普通词或结尾，不含单字母数学变量/运算符）
+          const looksCurrency = /^\d+(?:\.\d+)?\s+(?![a-zA-Z](?:$|\s|[,.;:]))/.test(inner) && !/[\\^_{}=+\-*/<>]/.test(inner);
           if (!looksCurrency) {
             out += stashInline('<span class="math-inline">' + _prettyTex(inner) + '</span>');
             i = end + 1;
@@ -659,7 +659,7 @@ function renderSimpleMd(text) {
   s = s.replace(/([A-Za-z0-9\)\]])_\{([^{}]+)\}/g, '$1<sub>$2</sub>');
   s = s.replace(/([A-Za-z0-9\)\]])_([0-9a-zA-Z])(?![0-9a-zA-Z_])/g, '$1<sub>$2</sub>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/(^|[^*\w])\*([^\s*\n](?:[^*\n]*[^\s*\n])?)\*(?!\*)/g, '$1<em>$2</em>');
+  s = s.replace(/(^|[^*\w])\*([^\s*\n](?:[^*\n]*[^\s*\n])?)\*(?![*\w])/g, '$1<em>$2</em>');
   // 轻量 Markdown 表格渲染
   s = s.replace(/(?:^\|.+\|\n^\|[\s:|\-]+\|\n(?:^\|.+\|(?:\n|$))+)/gm, (tbl) => {
     const rows = tbl.trim().split('\n').filter(Boolean);

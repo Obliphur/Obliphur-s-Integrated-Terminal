@@ -64,7 +64,7 @@ function renderPhysicsModuleView(area) {
     html += '<textarea class="textarea" id="physProcInput" rows="3" placeholder="选填：写下模型识别、受力/能量/动量方程与临界判断，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
     if (ex.submitted) {
       html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
-        (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + esc(ex.expected_answer || ''))) + '</div>';
+        (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + renderSimpleMd(ex.expected_answer || ''))) + '</div>';
       if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
       if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
     }

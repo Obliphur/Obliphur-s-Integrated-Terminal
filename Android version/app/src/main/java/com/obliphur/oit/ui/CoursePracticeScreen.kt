@@ -590,12 +590,16 @@ internal fun CoursePracticeScreen(
         }
     }
     if (gaokao && current != null && row != null && !ready && !complete) {
+        val latestBatch by rememberUpdatedState(batch)
+        val latestInput by rememberUpdatedState(input)
+        val latestBusy by rememberUpdatedState(busy)
+        val latestIndex by rememberUpdatedState(index)
         fun flush() {
-            val latest = batch ?: return
-            if (busy || latest.optInt("index") != index || latest.has("result")) return
-            val item = latest.getJSONArray("questions").getJSONObject(index)
-            if (item.optBoolean("ready") || item.optString("draft") == input) return
-            try { batch = practice.saveDraft(latest, input) }
+            val latest = latestBatch ?: return
+            if (latestBusy || latest.optInt("index") != latestIndex || latest.has("result")) return
+            val item = latest.getJSONArray("questions").getJSONObject(latestIndex)
+            if (item.optBoolean("ready") || item.optString("draft") == latestInput) return
+            try { batch = practice.saveDraft(latest, latestInput) }
             catch (_: Exception) { error = "草稿保存失败" }
         }
         LaunchedEffect(input, busy) { delay(300); flush() }

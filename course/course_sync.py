@@ -287,3 +287,91 @@ def merge_competency_reports_map(local_map, remote_map, evidence_map=None):
     if evidence_map is not None:
         changed |= recheck_reports_stale(local_map, evidence_map)
     return changed
+
+
+def touch_setting_mt(owner, key, ts_ms=None):
+    """为高考设置项写入单调递增毫秒时间戳，避免默认值设备覆盖新设置。"""
+    mts = owner.setdefault('settings_mt', {})
+    if not isinstance(mts, dict):
+        mts = {}
+        owner['settings_mt'] = mts
+    old = int(mts.get(key) or 0) if str(mts.get(key) or '').isdigit() or isinstance(mts.get(key), (int, float)) else 0
+    now = int(ts_ms) if ts_ms is not None else (time.time_ns() // 1_000_000)
+    tick = max(now, old + 1)
+    mts[str(key)] = tick
+    return tick
+
+
+def _wrong_ts(row):
+    return str(row.get('updated_at') or row.get('last_reviewed_at') or row.get('last_wrong_at') or '')
+
+
+def merge_wrong_book(local_list, remote_list, limit=120):
+    """按 id/exercise_id 合并高考错题本（保留 SRS 进度与更晚时间戳），返回 (merged_list, changed)。"""
+    if not isinstance(remote_list, list):
+        return copy.deepcopy(local_list) if isinstance(local_list, list) else [], False
+    by_id = {}
+    order = []
+    local_orig = {}
+    for raw in (local_list if isinstance(local_list, list) else []):
+        if not isinstance(raw, dict):
+            continue
+        eid = str(raw.get('id') or raw.get('exercise_id') or '').strip()
+        if not eid:
+            continue
+        item = copy.deepcopy(raw)
+        item['id'] = eid
+        item['exercise_id'] = eid
+        by_id[eid] = item
+        local_orig[eid] = item
+        order.append(eid)
+
+    changed = False
+    for raw in remote_list:
+        if not isinstance(raw, dict):
+            continue
+        eid = str(raw.get('id') or raw.get('exercise_id') or '').strip()
+        if not eid:
+            continue
+        rem = copy.deepcopy(raw)
+        rem['id'] = eid
+        rem['exercise_id'] = eid
+        loc = by_id.get(eid)
+        if loc is None:
+            by_id[eid] = rem
+            order.append(eid)
+            changed = True
+            continue
+        l_ts = _wrong_ts(loc)
+        r_ts = _wrong_ts(rem)
+        l_wc = int(loc.get('wrong_count') or 1)
+        r_wc = int(rem.get('wrong_count') or 1)
+        if r_ts > l_ts:
+            merged = copy.deepcopy(rem)
+            merged['wrong_count'] = max(l_wc, r_wc)
+            # 若远端没有新补充的题干/解析，保留本地已有内容
+            for k in ('stem', 'expected_answer', 'solution', 'diagram_svg', 'module_id'):
+                if not merged.get(k) and loc.get(k):
+                    merged[k] = loc[k]
+            if merged != loc:
+                by_id[eid] = merged
+                changed = True
+        else:
+            # 本地更新或同戳：仅合并更大 wrong_count 与同戳 mastered=True
+            row_changed = False
+            if r_wc > l_wc:
+                loc['wrong_count'] = r_wc
+                row_changed = True
+            if r_ts == l_ts and bool(rem.get('mastered')) and not bool(loc.get('mastered')):
+                loc['mastered'] = True
+                loc['srs_level'] = max(int(loc.get('srs_level') or 0), int(rem.get('srs_level') or 0))
+                row_changed = True
+            if row_changed:
+                changed = True
+
+    merged_list = [by_id[eid] for eid in order]
+    merged_list.sort(key=lambda x: _wrong_ts(x))
+    if len(merged_list) > limit:
+        merged_list = merged_list[-limit:]
+    return merged_list, changed
+

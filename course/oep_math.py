@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""理科课程原生引擎：支持高考数学（M01–M18）与高考物理（P01–P12）的目录、按章索引、按章可验算题、AI 出题与过程评估。"""
+"""高考数学原生课程模块（M01–M18）：目录、按章索引、按章可验算题、AI 出题与过程评估。"""
 
 from __future__ import annotations
 
@@ -154,7 +154,9 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         if mid not in valid_ids:
             raise ValueError(f"无效的高考模块编号：{mid or '(空)'}")
         with self._lock:
+            from .course_sync import touch_setting_mt
             self._state["selected_modules"][subj] = mid
+            touch_setting_mt(self._state, "selected_module")
             self._save()
         return self.snapshot(subj)
 
@@ -162,10 +164,14 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         subj = subject if subject in SUBJECT_CONFIG else "oep"
         cfg = SUBJECT_CONFIG[subj]
         with self._lock:
+            from .course_sync import touch_setting_mt
             mid = module_id if (module_id in MODULE_MAP) else (self._state["selected_modules"].get(subj) or cfg["default_module"])
             d, n = update_module_targets(self._state, mid, difficulty=difficulty, novelty=novelty)
             self._state["difficulty_target"] = d
             self._state["novelty_target"] = n
+            touch_setting_mt(self._state, f"mt:{mid}")
+            touch_setting_mt(self._state, "difficulty_target")
+            touch_setting_mt(self._state, "novelty_target")
             self._save()
         return self.snapshot(subj)
 
@@ -198,7 +204,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 "stats": {
                     "module_attempts": total_cnt,
                     "module_correct": correct_cnt,
-                    "total_attempts": len(hist),
+                    "total_attempts": sum(1 for h in hist if isinstance(h, dict) and not h.get("disputed")),
                     "wrong_book_count": wb_cnt,
                     "wrong_book_due": wb_due,
                 },
@@ -259,7 +265,9 @@ class OEPMathStore(GaokaoSingleSubjectStore):
 
     def set_basic_mode(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
+            from .course_sync import touch_setting_mt
             self._state["basic_mode"] = bool(enabled)
+            touch_setting_mt(self._state, "basic_mode")
             self._save()
         return self.snapshot()
 
@@ -402,24 +410,29 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                     ai_verdict = True
                 if comp_prompt:
                     comp_evidence = extract_competency_evidence(raw_fb)
-            except Exception:
+            except Exception as exc:
                 feedback = ""
+                eval_err = str(exc).strip()[:160]
+        else:
+            eval_err = ""
 
         if ex.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
-            raise ValueError("主观题未获得有效 AI 判定，本次作答未计入结果；请检查阅卷模型后重试。")
+            detail = f"（{eval_err}）" if eval_err else ""
+            raise ValueError(f"主观题未获得有效 AI 判定{detail}，本次作答未计入结果；请检查阅卷模型后重试。")
         user_process = str(process or "")[:6000]
         with self._lock:
             current = self._state["exercises"].get(mid)
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
             was_submitted = bool(current.get("submitted"))
-            if not was_submitted:
+            if not was_submitted and not current.get("disputed"):
                 record_practice_result(self._state, mid, current, is_ok)
                 self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
-            current.update(submitted=True, user_answer=ans_clean, _submitted_answer=ans_clean,
-                           _submitted_fingerprint=f"{ans_clean}\u241f{user_process.strip()}", user_process=user_process,
-                           is_correct=is_ok, process_feedback=feedback)
-            if comp_evidence:
-                current["competency_evidence"] = comp_evidence
-            self._save()
+            if not was_submitted:
+                current.update(submitted=True, user_answer=ans_clean, _submitted_answer=ans_clean,
+                               _submitted_fingerprint=f"{ans_clean}\u241f{user_process.strip()}", user_process=user_process,
+                               is_correct=is_ok, process_feedback=feedback)
+                if comp_evidence:
+                    current["competency_evidence"] = comp_evidence
+                self._save()
             return copy.deepcopy(current)

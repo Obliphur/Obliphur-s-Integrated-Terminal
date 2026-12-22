@@ -104,8 +104,9 @@ function renderExternalView(area) {
     html += '</div></div>';
   }
 
+  let p = null;
   if (activeExtProblem) {
-    const p = activeExtProblem;
+    p = activeExtProblem;
     html += '<div class="card"><div class="card-hdr"><div class="card-title">' + esc(p.title) + '</div>' +
       '<button class="btn btn-err" id="btnDelExtProb">删除题目</button></div>' +
       (p.content ? '<div class="exchange-prompt">' + esc(p.content) + '</div>' : '') +

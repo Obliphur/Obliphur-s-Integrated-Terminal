@@ -199,11 +199,18 @@ function playClick(accent = false, delaySec = 0) {
 
 const formDrafts = Object.create(null);
 const _DRAFT_SKIP_TYPES = new Set(['file', 'checkbox', 'radio', 'range', 'hidden', 'button', 'submit', 'reset', 'color', 'image']);
+// 这些输入框已由 practiceDrafts / chnDrafts 按题号或篇目隔离管理，不进全局 formDrafts 以免串台覆盖。
+const _MANAGED_DRAFT_IDS = new Set([
+  'gkeAnswerInput', 'bioAnswerInput', 'chemAnswerInput',
+  'chnAnsInput', 'chnProcInput', 'physAnsInput', 'physProcInput',
+  'oepAnsInput', 'oepProcInput', 'chnClassicChatInput',
+]);
 function _draftKeyFor(el) {
   if (!el || !el.tagName) return '';
   const tag = el.tagName.toUpperCase();
   if (tag !== 'TEXTAREA' && tag !== 'INPUT') return '';
   if (tag === 'INPUT' && _DRAFT_SKIP_TYPES.has(String(el.type || 'text').toLowerCase())) return '';
+  if (el.id && _MANAGED_DRAFT_IDS.has(el.id)) return '';
   return el.getAttribute('data-draft-key') || el.id || '';
 }
 function clearFormDrafts(keys) {
@@ -672,8 +679,10 @@ function _renderMainBody(area) {
   if (immersiveMode) { renderImmersiveOverlay(); return; }
   const oldOv = document.getElementById('immersiveOverlayRoot');
   if (oldOv) oldOv.remove();
+  const appEl = document.querySelector('.app');
+  if (appEl && appEl.inert) appEl.inert = false;
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
-  if (ac === 'oep') { renderScienceModuleView(area, ac); return; }
+  if (ac === 'oep') { renderScienceModuleView(area, ac); _bindBasicModeToggles(area); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chinese') { renderChineseModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chemistry') { renderChemistryModuleView(area); _bindBasicModeToggles(area); return; }

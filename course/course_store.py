@@ -2088,6 +2088,8 @@ class CourseStore:
                     "novelty_target": int(gobj.get("novelty_target") or 20),
                     "memorized_ids": sorted(set(str(x) for x in (gobj.get("memorized_ids") or []) if str(x).strip())),
                     "module_targets": copy.deepcopy(gobj.get("module_targets") or {}),
+                    "settings_mt": copy.deepcopy(gobj.get("settings_mt") or {}),
+                    "wrong_book": copy.deepcopy((gobj.get("wrong_book") or [])[-120:]),
                     "lesson_progress": copy.deepcopy(gobj.get("lesson_progress") or {}),
                     "lesson_catalog": catalog,
                 }
@@ -2356,34 +2358,51 @@ class CourseStore:
                         if merged and merged != local:
                             gobj["classical"] = merged
                             changed = True
+                    from .course_sync import merge_wrong_book
+                    loc_mts = gobj.setdefault("settings_mt", {})
+                    if not isinstance(loc_mts, dict):
+                        loc_mts = {}
+                        gobj["settings_mt"] = loc_mts
+                    rem_mts = val.get("settings_mt") if isinstance(val.get("settings_mt"), dict) else {}
+
+                    def _accept_setting(mt_key: str, has_local: bool) -> bool:
+                        r_ts = int(rem_mts.get(mt_key) or 0)
+                        l_ts = int(loc_mts.get(mt_key) or 0)
+                        if r_ts > l_ts:
+                            loc_mts[mt_key] = r_ts
+                            return True
+                        if r_ts == 0 and l_ts == 0 and not has_local:
+                            return True
+                        return False
+
                     sel = str(val.get("selected_module") or "").strip()
                     if sel:
                         if gid == "oep":
                             smods = gobj.setdefault("selected_modules", {})
-                            if smods.get("oep") != sel:
+                            if smods.get("oep") != sel and _accept_setting("selected_module", bool(smods.get("oep"))):
                                 smods["oep"] = sel
                                 changed = True
                         elif gid in ("physics", "chinese"):
-                            if gobj.get("selected_module") != sel:
+                            if gobj.get("selected_module") != sel and _accept_setting("selected_module", bool(gobj.get("selected_module"))):
                                 gobj["selected_module"] = sel
                                 changed = True
                         else:
-                            if gobj.get("active_module_id") != sel:
+                            if gobj.get("active_module_id") != sel and _accept_setting("selected_module", bool(gobj.get("active_module_id"))):
                                 gobj["active_module_id"] = sel
                                 changed = True
                     if "basic_mode" in val:
                         bm = bool(val["basic_mode"])
-                        if gobj.get("basic_mode") != bm:
+                        if gobj.get("basic_mode") != bm and _accept_setting("basic_mode", "basic_mode" in gobj):
                             gobj["basic_mode"] = bm
                             changed = True
                     if "difficulty_target" in val:
                         dt = max(0, min(100, int(val["difficulty_target"])))
-                        if gobj.get("difficulty_target") != dt:
+                        if gobj.get("difficulty_target") != dt and _accept_setting("difficulty_target", "difficulty_target" in gobj):
                             gobj["difficulty_target"] = dt
                             changed = True
                     if "novelty_target" in val:
                         nt = max(0, min(100, int(val["novelty_target"])))
-                        if gobj.get("novelty_target") != nt:
+                        if gobj.get("novelty_target") != nt and _accept_setting("novelty_target", "novelty_target" in gobj):
                             gobj["novelty_target"] = nt
                             changed = True
                     if isinstance(val.get("memorized_ids"), list):
@@ -2398,12 +2417,17 @@ class CourseStore:
                             if isinstance(mv, dict):
                                 sk = str(mk)
                                 norm_mv = copy.deepcopy(mv)
-                                for axis in ("difficulty", "novelty"):
+                                for axis in ("difficulty", "novelty", "difficulty_target", "novelty_target"):
                                     if isinstance(norm_mv.get(axis), (int, float)):
                                         norm_mv[axis] = max(0, min(100, int(norm_mv[axis])))
-                                if mt.get(sk) != norm_mv:
+                                if mt.get(sk) != norm_mv and _accept_setting(f"mt:{sk}", sk in mt):
                                     mt[sk] = norm_mv
                                     changed = True
+                    if isinstance(val.get("wrong_book"), list):
+                        merged_wb, wb_changed = merge_wrong_book(gobj.get("wrong_book"), val["wrong_book"])
+                        if wb_changed:
+                            gobj["wrong_book"] = merged_wb
+                            changed = True
                     if isinstance(val.get("lesson_catalog"), dict):
                         # 新设备只在缺少本地大纲时使用同步目录，不替换完整索引。
                         fallback = gobj.setdefault("lesson_catalog", {})

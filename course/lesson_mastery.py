@@ -146,10 +146,8 @@ def _ask(profile, task, payload, image_data_url=''):
         from .course_ai import _build_image_user_content
         content = _build_image_user_content(profile, image_data_url, content, max_bytes=4 * 1024 * 1024)
     raw = call_model_text(profile, system, [{'role': 'user', 'content': content}], json_output=True)
-    try:
-        obj = json.loads(raw)
-    except (TypeError, ValueError):
-        obj = None
+    from .gaokao_rubric import extract_json_object
+    obj = extract_json_object(raw)
     if not isinstance(obj, dict):
         raise ValueError('模型结果无法解析，进度未变，请重试')
     return obj

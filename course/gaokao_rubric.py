@@ -361,8 +361,14 @@ def extract_json_object(text: str) -> dict | None:
             continue
 
         raw = source[start:end]
+        # 对 \n/\r/\t/\b/\f 仅当后面紧跟已知 LaTeX 控制命令时才视为未转义反斜杠，避免把 "\nA. "、"\nGiven" 破坏为字面量 "\\n"
         repaired = re.sub(
-            r'\\\\|\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|[bfnrt](?![a-zA-Z]))',
+            r'\\\\|\\(?!(?:["\\/]|u[0-9a-fA-F]{4})|'
+            r'n(?!(?:eq|abla|u|eg|otin|ot|ewline|ormalsize|ode|mid|parallel|subset|atural)\b)|'
+            r'r(?!(?:ight|ho|angle|floor|ceil|m)\b)|'
+            r't(?!(?:heta|imes|ext|an|o|au|ilde|riangle|op)\b)|'
+            r'b(?!(?:eta|ar|egin|inom|ig|oldsymbol|ullet|ot|ackslash)\b)|'
+            r'f(?!(?:rac|orall)\b))',
             lambda m: r'\\' if m.group(0) == r'\\' else r'\\',
             raw,
         )

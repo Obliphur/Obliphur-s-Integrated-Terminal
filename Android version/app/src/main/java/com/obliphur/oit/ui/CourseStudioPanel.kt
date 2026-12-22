@@ -72,8 +72,9 @@ private fun StudioActivity(
     val done = passed || count >= (if (writing) 5 else 6)
     val choices = if (start && prep) CourseStudio.candidates(topic, lesson, track) else emptyList()
     val stamp = state?.toString()?.hashCode()
-    var target by rememberSaveable(stamp) { mutableStateOf(state?.optString("topic").orEmpty().ifBlank { choices.firstOrNull().orEmpty() }) }
-    var answer by rememberSaveable(stamp) { mutableStateOf(if (writing) last?.optString("text").orEmpty() else "") }
+    val draftKey = "${course.id}:${topic.id}:${lesson.id}:$mode"
+    var target by rememberSaveable(draftKey) { mutableStateOf(state?.optString("topic").orEmpty().ifBlank { choices.firstOrNull().orEmpty() }) }
+    var answer by rememberSaveable(draftKey) { mutableStateOf(if (writing) last?.optString("text").orEmpty() else "") }
     var selected by rememberSaveable(stamp) { mutableIntStateOf(count - 1) }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -98,6 +99,12 @@ private fun StudioActivity(
                     store.saveStudio(course.id, lesson, next)
                 }
                 check(saved) { "工坊记录保存失败" }
+                if (reset) {
+                    answer = ""
+                    target = choices.firstOrNull().orEmpty()
+                } else if (!writing) {
+                    answer = ""
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
