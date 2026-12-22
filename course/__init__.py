@@ -111,7 +111,39 @@ from .music_stage0 import (
     generate_theory_session,
     midi_to_name,
 )
-from .music_procedural import generate_dynamic_theory_session, generate_sight_reading
+from .music_procedural import (
+    STAGE0_MUSIC_RULES,
+    generate_dynamic_theory_session,
+    generate_sight_reading,
+    validate_generated_score,
+)
+from .music_practice import (
+    MUSIC_TASK_TYPES,
+    generate_music_practice_local,
+    generate_music_practice_with_ai,
+    sanitize_music_design_brief,
+)
+from .literature_practice import (
+    LIT_TASK_TYPES,
+    generate_literature_practice_local,
+    generate_literature_practice_with_ai,
+)
+from .english_practice import (
+    ENG_TASK_TYPES,
+    generate_english_practice_local,
+    generate_english_practice_with_ai,
+)
+from .practice_spec import (
+    PRACTICE_MODES,
+    PRACTICE_MODE_ORDER,
+    build_practice_prompt_context,
+    export_practice_specs,
+    get_practice_mode_meta,
+    get_unit_practice_spec,
+    list_practice_modes,
+    normalize_practice_mode,
+    practice_duration_profile,
+)
 from .music_repertoire import (
     STAGE_REPERTOIRE,
     extract_mscx_excerpt,

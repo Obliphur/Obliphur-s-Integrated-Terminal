@@ -168,6 +168,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def _build_static_meta() -> dict:
         """返回只读静态课程目录（阶段/单元/曲库/评分维度），由前端通过 /api/meta 一次性拉取缓存。"""
         from course.stage0_content import STAGE0_CONTENT, unit_sort_key
+        from course.practice_spec import list_practice_modes, practice_duration_profile
         from course.trial_access import trial_only
 
         trial = trial_only()
@@ -175,20 +176,28 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         for cid, content in STAGE0_CONTENT.items():
             raw_units = content.get("units") or {}
             ordered_ids = sorted(raw_units.keys(), key=unit_sort_key)
-            units = [
-                {
+            units = []
+            for uid in ordered_ids:
+                u_raw = raw_units[uid]
+                dur = practice_duration_profile(
+                    cid, uid,
+                    int(u_raw.get("estimated_minutes") or 30),
+                    int(u_raw.get("recommended_sessions") or 2),
+                )
+                units.append({
                     "unit_id": uid,
-                    "title": raw_units[uid].get("title", ""),
-                    "objective": raw_units[uid].get("objective", ""),
-                    "estimated_minutes": raw_units[uid].get("estimated_minutes", 30),
-                    "recommended_sessions": raw_units[uid].get("recommended_sessions", 2),
-                    "benchmark_ref": raw_units[uid].get("benchmark_ref", ""),
+                    "title": u_raw.get("title", ""),
+                    "objective": u_raw.get("objective", ""),
+                    "estimated_minutes": dur["study_minutes"],
+                    "study_minutes": dur["study_minutes"],
+                    "practice_minutes": dur["practice_minutes"],
+                    "recommended_sessions": dur["recommended_sessions"],
+                    "recommended_practice_sessions": dur["recommended_practice_sessions"],
+                    "benchmark_ref": u_raw.get("benchmark_ref", ""),
                     "independent_ids": [
-                        str(t.get("id") or "") for t in (raw_units[uid].get("independent_tasks") or []) if isinstance(t, dict) and t.get("id")
+                        str(t.get("id") or "") for t in (u_raw.get("independent_tasks") or []) if isinstance(t, dict) and t.get("id")
                     ],
-                }
-                for uid in ordered_ids
-            ]
+                })
             exam = content.get("exam") or {}
             stage0_catalog[cid] = {
                 "default_unit": ordered_ids[0] if ordered_ids else "0.1",
@@ -206,6 +215,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         return {
             "stage0_trial_only": trial,
             "stage0_catalog": stage0_catalog,
+            "practice_modes": list_practice_modes(),
             "stages": [s for s in MUSIC_STAGES if not trial or int(s.get("stage", 0)) == 0],
             "units": [u for u in ALL_UNITS if not trial or int(u.get("stage", 0)) == 0],
             "exams": [e for _, e in sorted(STAGE_EXAMS.items()) if not trial or int(e.get("stage", 0)) == 0],
@@ -793,6 +803,10 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             },
             "stage0_trial_summary": {
                 cid: self.store.stage0_trial_completion_summary(cid)
+                for cid in ("music", "literature", "english")
+            },
+            "stage0_trial_metrics": {
+                cid: self.store.stage0_trial_metrics(cid)
                 for cid in ("music", "literature", "english")
             },
             "has_ai": self._ai_profile() is not None,

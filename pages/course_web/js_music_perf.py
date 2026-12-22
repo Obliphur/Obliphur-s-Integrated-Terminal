@@ -230,8 +230,8 @@ async function startFunPiece(pieceId, startMeasure = 1, keepPrefs = false) {
   renderMain();
 }
 
-async function startPerf(unitId, mode) {
-  const res = await postAction({type: 'start_performance', unit_id: unitId, mode});
+async function startPerf(unitId, mode, practiceMode = 'similar', forceAi = false, taskType = 'sight_reading') {
+  const res = await postAction({type: 'start_performance', unit_id: unitId, mode, practice_mode: practiceMode, force_ai: forceAi, task_type: taskType});
   if (!res || !res.ok) { alert((res && res.error) || '暂时无法启动演奏练习，请重试。'); return; }
   const sess = res.session;
   workspace = {

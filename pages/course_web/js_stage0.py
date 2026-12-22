@@ -13,6 +13,10 @@ let stage0SubIdx = 0;
 let stage0InfoOpen = false;
 let stage0Drafts = {};
 let stage0RevealedHints = {};
+let stage0PracticeMode = 'similar';
+let stage0LitTaskType = 'auto';
+let stage0LitCustomExcerpt = '';
+let stage0MusicTaskType = 'sight_reading';
 let stage0Lab = {
   taskId: '',
   mode: 'idle',      // 'idle' | 'midi_take' | 'melody_playback' | 'rhythm_tap'
@@ -328,12 +332,26 @@ function _s0StepList(lesson) {
 }
 
 function _s0RenderPracticeButtons(courseId, unitId) {
+  const modes = [
+    ['similar', '同类'],
+    ['variant', '变式'],
+    ['targeted_weak', '补弱'],
+    ['stretch', '拔高'],
+    ['mixed', '综合'],
+    ['delayed_novel', '陌生复测'],
+  ];
+  const modeBar = `<div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">
+    <span class="hint-gray">模式：</span>
+    ${modes.map(([id, lbl]) => `<button type="button" class="btn btn-sm ${stage0PracticeMode === id ? 'btn-primary' : 'btn-ghost'}" style="border-color:var(--border)" data-s0-pmode="${id}">${lbl}</button>`).join('')}
+  </div>`;
   if (courseId === 'music') {
     const reps = (state.repertoire || []).filter(r => Number(r.stage || 0) === 0);
     return `<div style="display:flex;flex-direction:column;gap:12px">
+      ${modeBar}
       <div class="gk-ctrl-bar">
         <div class="gk-ctrl-group">
           <button class="btn btn-sm btn-primary" data-s0-launch="music_perf">连接乐器视奏与实弹</button>
+          <button class="btn btn-sm" data-s0-launch="music_perf_ai">AI 设计新谱并实弹</button>
           <button class="btn btn-sm" data-s0-launch="music_theory">乐理与练耳循环练习</button>
         </div>
         <span class="hint-gray">试学不计正式成绩</span>
@@ -347,7 +365,7 @@ function _s0RenderPracticeButtons(courseId, unitId) {
     </div>`;
   }
   if (courseId === 'english') {
-    return `<div class="gk-ctrl-bar">
+    return `<div style="display:flex;flex-direction:column;gap:8px">${modeBar}<div class="gk-ctrl-bar">
       <div class="gk-ctrl-group">
         <button class="btn btn-sm btn-primary" data-s0-launch="eng_drill">特训循环刷题</button>
         <button class="btn btn-sm" data-s0-launch="eng_drill_ai">AI 生成新特训</button>
@@ -356,29 +374,43 @@ function _s0RenderPracticeButtons(courseId, unitId) {
         <button class="btn btn-sm" data-s0-launch="eng_writing">写作循环练习</button>
         <button class="btn btn-sm btn-ghost" style="border-color:var(--border);background:var(--bg-card)" data-s0-launch="eng_writing_ai">AI 生成新写作题</button>
       </div>
-    </div>`;
+    </div></div>`;
   }
-  return `<div class="gk-ctrl-bar">
+  const litTypes = [['auto','自动'],['close_reading','细读'],['paired_comparison','对照'],['imitation_rewrite','仿写'],['short_critique','短评']];
+  return `<div style="display:flex;flex-direction:column;gap:8px">${modeBar}
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      <span class="hint-gray">题型：</span>
+      ${litTypes.map(([id, lbl]) => `<button type="button" class="btn btn-sm ${stage0LitTaskType === id ? 'pill-accent' : 'btn-ghost'}" style="border-color:var(--border)" data-s0-ltype="${id}">${lbl}</button>`).join('')}
+    </div>
+    <div class="gk-ctrl-bar">
     <div class="gk-ctrl-group">
       <button class="btn btn-sm btn-primary" data-s0-launch="lit_session">阅读拆解循环练习</button>
       <button class="btn btn-sm" data-s0-launch="lit_session_ai">AI 生成新选段练习</button>
     </div>
     <span class="hint-gray">试学不计正式成绩</span>
-  </div>`;
+  </div></div>`;
 }
 
 function _s0BindPracticeButtons(area, courseId, unitId) {
+  area.querySelectorAll('[data-s0-pmode]').forEach(btn => {
+    btn.onclick = () => { stage0PracticeMode = btn.getAttribute('data-s0-pmode') || 'similar'; renderMain(); };
+  });
+  area.querySelectorAll('[data-s0-ltype]').forEach(btn => {
+    btn.onclick = () => { stage0LitTaskType = btn.getAttribute('data-s0-ltype') || 'auto'; renderMain(); };
+  });
   area.querySelectorAll('[data-s0-launch]').forEach(btn => {
     btn.onclick = () => {
       const act = btn.getAttribute('data-s0-launch');
-      if (act === 'music_perf' && typeof startPerf === 'function') startPerf(unitId, 'lesson');
-      else if (act === 'music_theory' && typeof startTheory === 'function') startTheory(unitId, 'lesson');
-      else if (act === 'eng_drill' && typeof startEngDrill === 'function') startEngDrill(unitId, 'lesson', true, false);
-      else if (act === 'eng_drill_ai' && typeof startEngDrill === 'function') startEngDrill(unitId, 'lesson', true, true);
-      else if (act === 'eng_writing' && typeof startEngWriting === 'function') startEngWriting(unitId, 'lesson', false);
-      else if (act === 'eng_writing_ai' && typeof startEngWriting === 'function') startEngWriting(unitId, 'lesson', true);
-      else if (act === 'lit_session' && typeof startLitWorkspace === 'function') startLitWorkspace(unitId, 'lesson', false);
-      else if (act === 'lit_session_ai' && typeof startLitWorkspace === 'function') startLitWorkspace(unitId, 'lesson', true);
+      const pm = stage0PracticeMode || 'similar';
+      if (act === 'music_perf' && typeof startPerf === 'function') startPerf(unitId, 'lesson', pm, false, stage0MusicTaskType);
+      else if (act === 'music_perf_ai' && typeof startPerf === 'function') startPerf(unitId, 'lesson', pm, true, stage0MusicTaskType);
+      else if (act === 'music_theory' && typeof startTheory === 'function') startTheory(unitId, 'lesson', pm);
+      else if (act === 'eng_drill' && typeof startEngDrill === 'function') startEngDrill(unitId, 'lesson', true, false, pm, 'auto');
+      else if (act === 'eng_drill_ai' && typeof startEngDrill === 'function') startEngDrill(unitId, 'lesson', true, true, pm, 'auto');
+      else if (act === 'eng_writing' && typeof startEngWriting === 'function') startEngWriting(unitId, 'lesson', false, pm);
+      else if (act === 'eng_writing_ai' && typeof startEngWriting === 'function') startEngWriting(unitId, 'lesson', true, pm);
+      else if (act === 'lit_session' && typeof startLitWorkspace === 'function') startLitWorkspace(unitId, 'lesson', false, pm, stage0LitTaskType, stage0LitCustomExcerpt);
+      else if (act === 'lit_session_ai' && typeof startLitWorkspace === 'function') startLitWorkspace(unitId, 'lesson', true, pm, stage0LitTaskType, stage0LitCustomExcerpt);
     };
   });
   area.querySelectorAll('[data-s0-fun]').forEach(btn => {
@@ -421,6 +453,13 @@ function renderStage0Trial(area, courseId) {
     const retestDone = Number(summary.retest_units_done || 0);
     const unitsTotal = Number(summary.units_total || units.length);
     const firstUnitId = stage0Lesson.unit_id || (units[0] ? units[0].unit_id : '0.1');
+    const metrics = (state.stage0_trial_metrics || {})[courseId] || {};
+    const firText = metrics.first_independent_rate !== null && metrics.first_independent_rate !== undefined
+      ? `${Math.round(metrics.first_independent_rate * 100)}%` : '—';
+    const novelText = metrics.novel_transfer_avg_score !== null && metrics.novel_transfer_avg_score !== undefined
+      ? `${metrics.novel_transfer_avg_score}` : '—';
+    const ratioText = metrics.actual_vs_estimated_ratio !== null && metrics.actual_vs_estimated_ratio !== undefined
+      ? `${metrics.actual_vs_estimated_ratio}x` : '—';
     const cardHtml = (u, locked = false, isExam = false) => {
       const ids = u.independent_ids || [];
       const done = ids.filter(id => saved[id] && (saved[id].submitted_at || saved[id].updated_at)).length;
@@ -438,7 +477,7 @@ function renderStage0Trial(area, courseId) {
                 ? 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-prompt);border-color:var(--accent)'
                 : 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-card)'));
       const metaText = u.estimated_minutes
-        ? `约 ${u.estimated_minutes} 分钟`
+        ? (u.practice_minutes ? `首学 ${u.study_minutes || u.estimated_minutes}m · 练熟约 ${Math.round(u.practice_minutes / 6) / 10}h` : `约 ${u.estimated_minutes} 分钟`)
         : (isExam ? (locked ? '完成全部独立题后开放' : '综合检验已就绪') : '');
       return `<button type="button" class="gk-mod-card" data-s0-enter="${escHtml(u.unit_id)}" ${locked ? 'disabled' : ''} style="${cardStyle}">
         <div class="gk-mod-card-top">
@@ -480,6 +519,10 @@ function renderStage0Trial(area, courseId) {
         <div class="gk-stat-card">
           <span class="gk-stat-label">综合检验</span>
           <span class="gk-stat-val" style="font-size:1.12rem;padding-top:4px;color:${examReady ? 'var(--ok)' : 'var(--text-dim)'}">${examReady ? '已解锁' : '待解锁'}</span>
+        </div>
+        <div class="gk-stat-card">
+          <span class="gk-stat-label">首次独立率 / 迁移 / 耗时比</span>
+          <span class="gk-stat-val" style="font-size:0.95rem;padding-top:6px">${firText} · ${novelText} · ${ratioText}</span>
         </div>
       </div>
       <div class="card" style="gap:10px">

@@ -339,8 +339,8 @@ function renderLitToday(area) {
   });
 }
 
-async function startLitWorkspace(unitId, mode = 'lesson', forceAi = false) {
-  const res = await postAction({type: 'lit_start_session', unit_id: unitId, mode, force_ai: forceAi});
+async function startLitWorkspace(unitId, mode = 'lesson', forceAi = false, practiceMode = 'similar', taskType = 'auto', customExcerpt = '') {
+  const res = await postAction({type: 'lit_start_session', unit_id: unitId, mode, force_ai: forceAi, practice_mode: practiceMode, task_type: taskType, custom_excerpt: customExcerpt});
   if (!res || !res.ok) { alert((res && res.error) || '暂时无法启动文学练习，请重试。'); return; }
   if (res.status === 'running' && res.job_id) {
     workspace = {

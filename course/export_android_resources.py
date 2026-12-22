@@ -260,8 +260,12 @@ def _build_stage0_export() -> dict[str, Any]:
     """构建 course_stage0.json，并附带 Stage 0 启蒙曲库乐谱供安卓端实时 MIDI 演奏。"""
     import copy
     from .music_repertoire import list_stage_repertoire, load_repertoire_exercise
+    from .practice_spec import export_practice_specs
 
     payload = copy.deepcopy(STAGE0_CONTENT)
+    exported = export_practice_specs()
+    payload["practice_modes"] = exported["modes"]
+    payload["practice_specs"] = exported["specs"]
     music = payload.get("music")
     if isinstance(music, dict):
         rep_out: list[dict[str, Any]] = []

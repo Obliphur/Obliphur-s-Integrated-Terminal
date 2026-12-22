@@ -188,8 +188,8 @@ function bindVirtualPiano(onDown, onUp) {
 }
 
 // ---------------- 轨道 1：乐理与练耳工作台 ----------------
-async function startTheory(unitId, mode) {
-  const res = await postAction({type: 'start_theory', unit_id: unitId, mode});
+async function startTheory(unitId, mode, practiceMode = 'similar') {
+  const res = await postAction({type: 'start_theory', unit_id: unitId, mode, practice_mode: practiceMode});
   if (!res || !res.ok) { alert((res && res.error) || '暂时无法启动乐理练习，请重试。'); return; }
   const sess = res.session;
   workspace = {

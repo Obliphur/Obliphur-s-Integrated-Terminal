@@ -424,6 +424,137 @@ class CourseProgressStore(private val dataDir: File) {
             materialFamily, prompt, criteria, skillIds,
         ) == null
 
+    /** 追加一条单元循环练习记录到 unit_practice_logs（绝不覆盖 stage0_trials 结业记录）。单课每单元最多保留最近 60 条。 */
+    @Synchronized
+    fun appendUnitPracticeLog(
+        courseId: String,
+        unitId: String,
+        mode: String,
+        source: String,
+        score: Double? = null,
+        assisted: Boolean = false,
+        novel: Boolean = true,
+        weakTags: List<String> = emptyList(),
+        taskType: String = "",
+        materialRef: String = "",
+        durationSec: Int = 0,
+    ): Boolean {
+        val cid = courseId.trim().lowercase()
+        val uid = unitId.trim().ifBlank { "0.1" }.take(24)
+        if (cid !in setOf("music", "literature", "english")) return false
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val logsRoot = root.optJSONObject("unit_practice_logs") ?: JSONObject().also { root.put("unit_practice_logs", it) }
+        val courseLogs = logsRoot.optJSONObject(cid) ?: JSONObject().also { logsRoot.put(cid, it) }
+        val arr = courseLogs.optJSONArray(uid) ?: JSONArray().also { courseLogs.put(uid, it) }
+        val entry = JSONObject()
+            .put("ts", stage0NowIso())
+            .put("course", cid)
+            .put("unit_id", uid)
+            .put("mode", mode.trim().ifBlank { "similar" }.take(32))
+            .put("source", source.trim().ifBlank { "local" }.take(40))
+            .put("assisted", assisted)
+            .put("novel", novel)
+            .put("weak_tags", JSONArray(weakTags.map { it.trim().take(60) }.filter { it.isNotBlank() }.take(8)))
+            .put("task_type", taskType.trim().take(40))
+            .put("material_ref", materialRef.trim().take(120))
+            .put("duration_sec", durationSec.coerceAtLeast(0))
+        if (score != null && score.isFinite()) {
+            entry.put("score", score.coerceIn(0.0, 100.0))
+        }
+        arr.put(entry)
+        while (arr.length() > 60) arr.remove(0)
+        return Store.write(desktopStateFile, root)
+    }
+
+    /** 读取指定课程（可选单元）的循环练习日志（按时间升序返回）。 */
+    @Synchronized
+    fun unitPracticeLogs(courseId: String, unitId: String? = null): List<JSONObject> {
+        val courseLogs = Store.readObj(desktopStateFile)
+            ?.optJSONObject("unit_practice_logs")
+            ?.optJSONObject(courseId.trim().lowercase()) ?: return emptyList()
+        if (!unitId.isNullOrBlank()) {
+            return courseLogs.optJSONArray(unitId.trim())?.objects().orEmpty()
+        }
+        val all = mutableListOf<JSONObject>()
+        courseLogs.keys().forEach { uid ->
+            courseLogs.optJSONArray(uid)?.objects()?.let(all::addAll)
+        }
+        return all.sortedBy { parseStage0Instant(it.optString("ts")) ?: Instant.EPOCH }
+    }
+
+    /** 提取指定课程（可选单元）近期循环练习记录的薄弱标签。 */
+    @Synchronized
+    fun stage0RecentWeakTags(courseId: String, unitId: String? = null, limit: Int = 6): List<String> {
+        val counts = LinkedHashMap<String, Int>()
+        unitPracticeLogs(courseId, unitId).takeLast(20).forEach { row ->
+            row.optJSONArray("weak_tags")?.strings().orEmpty().forEach { tag ->
+                val clean = tag.trim()
+                if (clean.isNotBlank()) counts[clean] = (counts[clean] ?: 0) + 1
+            }
+        }
+        return counts.entries.sortedByDescending { it.value }.map { it.key }.take(limit)
+    }
+
+    /** 计算 Stage 0 四项试学指标轻量快照（独立进度/首次无参考率、延后复测完成与均字数、陌生练习次数、用时比）。 */
+    @Synchronized
+    fun stage0TrialMetrics(courseId: String): JSONObject {
+        val packRoot = runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")) }.getOrNull()
+        val pack = packRoot?.optJSONObject(courseId) ?: JSONObject()
+        val units = pack.optJSONObject("units") ?: JSONObject()
+        val attempts = stage0Attempts(courseId)
+
+        var indepTotal = 0
+        var indepDone = 0
+        var firstIndepClean = 0
+        var retestDone = 0
+        var retestCharSum = 0
+        var estStudyMin = 0
+
+        units.keys().forEach { uid ->
+            val uObj = units.optJSONObject(uid) ?: return@forEach
+            val indepArr = uObj.optJSONArray("independent_tasks") ?: JSONArray()
+            indepTotal += indepArr.length()
+            var unitTouched = false
+            repeat(indepArr.length()) { i ->
+                val tid = indepArr.optJSONObject(i)?.optString("id").orEmpty()
+                val row = attempts.optJSONObject(tid)
+                if (row != null && (row.has("submitted_at") || row.has("updated_at"))) {
+                    indepDone++
+                    unitTouched = true
+                    if (!row.optBoolean("reference_opened", false)) firstIndepClean++
+                }
+            }
+            if (unitTouched) estStudyMin += uObj.optInt("estimated_minutes", 35).coerceAtLeast(15)
+            val retArr = uObj.optJSONArray("delayed_retests") ?: JSONArray()
+            repeat(retArr.length()) { i ->
+                val tid = retArr.optJSONObject(i)?.optString("id").orEmpty()
+                val row = attempts.optJSONObject(tid)
+                if (row != null && (row.has("submitted_at") || row.has("updated_at"))) {
+                    retestDone++
+                    retestCharSum += row.optString("answer").trim().length
+                }
+            }
+        }
+
+        val logs = unitPracticeLogs(courseId)
+        val novelCount = logs.count { it.optBoolean("novel", false) }
+        val totalPracticeMin = logs.sumOf { it.optInt("duration_sec", 0) } / 60.0
+        val firstIndepRate = if (indepDone > 0) (firstIndepClean.toDouble() * 100.0 / indepDone.toDouble()) else 0.0
+        val retestAvgChars = if (retestDone > 0) (retestCharSum.toDouble() / retestDone.toDouble()) else 0.0
+        val timeRatio = if (estStudyMin > 0) (totalPracticeMin / estStudyMin.toDouble()) else 0.0
+
+        return JSONObject()
+            .put("independent_done", indepDone)
+            .put("independent_total", indepTotal)
+            .put("first_independent_rate", Math.round(firstIndepRate).toInt())
+            .put("retest_done", retestDone)
+            .put("retest_avg_chars", Math.round(retestAvgChars).toInt())
+            .put("novel_practice_count", novelCount)
+            .put("practice_log_count", logs.size)
+            .put("practice_minutes_logged", Math.round(totalPracticeMin).toInt())
+            .put("time_ratio", Math.round(timeRatio * 100.0) / 100.0)
+    }
+
     @Synchronized
     fun sessions(courseId: String, date: String? = null): List<JSONObject> {
         val rows = progressRoot().optJSONObject("courses")?.optJSONObject(courseId)

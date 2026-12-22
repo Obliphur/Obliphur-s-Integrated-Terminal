@@ -990,4 +990,77 @@ class CourseTest {
             dirB.deleteRecursively()
         }
     }
+
+    @Test fun stage0PracticeLogsAndMetricsDoNotOverwriteTrials() {
+        val dir = tmpDir()
+        try {
+            val store = CourseProgressStore(dir)
+            val err = store.saveStage0AttemptResult(
+                courseId = "english",
+                taskId = "eng_0_1_i1",
+                answer = "This is my first independent answer.",
+                unitId = "0.1",
+                taskKind = "independent",
+            )
+            assertEquals(null, err)
+            repeat(65) { i ->
+                assertTrue(
+                    store.appendUnitPracticeLog(
+                        courseId = "english",
+                        unitId = "0.1",
+                        mode = if (i % 2 == 0) "similar" else "targeted_weak",
+                        source = "ai",
+                        score = 80.0,
+                        assisted = false,
+                        novel = i % 3 == 0,
+                        weakTags = if (i == 64) listOf("english:0.1:chinglish") else emptyList(),
+                        taskType = "writing",
+                        materialRef = "ref_$i",
+                        durationSec = 30,
+                    )
+                )
+            }
+            val unitLogs = store.unitPracticeLogs("english", "0.1")
+            assertEquals(60, unitLogs.size)
+            assertEquals("This is my first independent answer.", store.stage0Attempts("english").getJSONObject("eng_0_1_i1").getString("answer"))
+            val metrics = store.stage0TrialMetrics("english")
+            assertEquals(60, metrics.getInt("practice_log_count"))
+            assertEquals(20, metrics.getInt("novel_practice_count"))
+            assertTrue(store.stage0RecentWeakTags("english", "0.1").contains("english:0.1:chinglish"))
+
+            val u01 = JSONObject()
+                .put("title", "单元标题")
+                .put("objective", "测试目标")
+                .put("skill_ids", JSONArray(listOf("sk1")))
+            val ctx = Stage0Practice.buildStage0PromptContext("english", "0.1", u01, "targeted_weak", listOf("t1"))
+            assertTrue(ctx.contains("测试目标"))
+            assertTrue(ctx.contains("targeted_weak"))
+            assertTrue(ctx.contains("t1"))
+
+            val chk = Stage0Practice.checkEnglishWriting("I very like apples,and there have many books.", 35)
+            assertFalse(chk.ok)
+            assertTrue(chk.spacingIssues.isNotEmpty())
+            assertTrue(chk.chinglishHits.size >= 2)
+
+            val sr01 = Stage0Practice.generateUnitSightReading("0.1", seed = 7L)
+            assertEquals("treble", sr01.getString("clef"))
+            assertEquals("4/4", sr01.getString("time_sig"))
+            val notes01 = sr01.getJSONArray("notes")
+            assertTrue(notes01.length() > 0)
+            repeat(notes01.length()) { i ->
+                val m = notes01.getJSONObject(i).getInt("midi")
+                assertTrue(m in 60..67)
+            }
+            val sr05 = Stage0Practice.generateUnitSightReading("0.5", seed = 9L)
+            assertEquals("grand", sr05.getString("clef"))
+            val mt08 = Stage0Practice.generateMusicTheoryDrill("0.8", count = 4, seed = 11L)
+            assertEquals(4, mt08.size)
+            assertTrue(mt08.all { it.playSequence.isNotEmpty() && it.options.size >= 2 })
+
+            val durText = Stage0Practice.formatUnitDuration(JSONObject().put("estimated_minutes", 35), Stage0Practice.unitPracticeSpec(null, "music", "0.4", JSONObject().put("estimated_minutes", 35)))
+            assertEquals("首学 35m · 练熟约 2.5h", durText)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

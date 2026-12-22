@@ -104,10 +104,10 @@ async function startEngPlacement() {
 let _engTrialSeenDrillIds = [];
 let _engTrialSeenWriteIds = [];
 
-async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi = false) {
+async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi = false, practiceMode = 'similar', taskType = 'auto') {
   const prevLoop = keepLoop && workspace ? Boolean(workspace.loopPractice) : Boolean(state.stage0_trial_only);
   const prevCount = keepLoop && workspace ? Number(workspace.loopCount || 0) : 0;
-  const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode, force_ai: forceAi, seen_ids: _engTrialSeenDrillIds});
+  const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode, force_ai: forceAi, practice_mode: practiceMode, task_type: taskType, seen_ids: _engTrialSeenDrillIds});
   if (!res || !res.ok) { alert((res && res.error) || '暂时无法启动英语特训，请重试。'); return; }
   if (res.status === 'running' && res.job_id) {
     workspace = {
@@ -152,8 +152,8 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi 
   renderMain();
 }
 
-async function startEngWriting(unitId, mode = 'lesson', forceAi = false) {
-  const res = await postAction({type: 'eng_start_writing', unit_id: unitId, mode, force_ai: forceAi, seen_ids: _engTrialSeenWriteIds});
+async function startEngWriting(unitId, mode = 'lesson', forceAi = false, practiceMode = 'similar') {
+  const res = await postAction({type: 'eng_start_writing', unit_id: unitId, mode, force_ai: forceAi, practice_mode: practiceMode, seen_ids: _engTrialSeenWriteIds});
   if (!res || !res.ok) { alert((res && res.error) || '暂时无法启动英语写作练习，请重试。'); return; }
   if (res.status === 'running' && res.job_id) {
     workspace = {

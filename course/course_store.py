@@ -343,6 +343,7 @@ def _default_state() -> dict:
         "version": 1,
         "active_course": "music",
         "stage0_trials": {},
+        "unit_practice_logs": {},
         "courses": {
             "music": _default_music_course(),
             "literature": _default_literature_course(),
@@ -438,6 +439,8 @@ class CourseStore:
         state["competency"] = normalize_competency_state(raw.get("competency"))
         if isinstance(raw.get("stage0_trials"), dict):
             state["stage0_trials"] = copy.deepcopy(raw["stage0_trials"])
+        if isinstance(raw.get("unit_practice_logs"), dict):
+            state["unit_practice_logs"] = copy.deepcopy(raw["unit_practice_logs"])
         ac = _norm_course(raw.get("active_course"))
         en_list = state.get("enabled_courses")
         if isinstance(en_list, list) and en_list and ac not in en_list:
@@ -1088,6 +1091,247 @@ class CourseStore:
             "exam_done": exam_done,
             "full_complete": exam_ready and exam_done and retest_units_done == len(units),
         }
+
+    def append_unit_practice_log(
+        self,
+        course: str,
+        unit_id: str,
+        *,
+        practice_mode: str = "similar",
+        task_type: str = "",
+        source: str = "local",
+        score: float | None = None,
+        assisted: bool = False,
+        novel: bool = True,
+        skill_ids: list[str] | None = None,
+        weak_tags: list[str] | None = None,
+        material_ref: str = "",
+        duration_sec: int = 0,
+        done_ids: list[str] | None = None,
+    ) -> dict:
+        """只追加记录单元循环/回访练习日志，绝不覆盖 stage0_trials 或正式结业成绩。"""
+        cid = _norm_course(course)
+        uid = str(unit_id or "0.1").strip()[:24]
+        now = _stage0_now_iso()
+        entry = {
+            "id": f"pl_{uuid.uuid4().hex[:10]}",
+            "course": cid,
+            "unit_id": uid,
+            "practice_mode": str(practice_mode or "similar").strip()[:32],
+            "task_type": str(task_type or "").strip()[:40],
+            "source": str(source or "local").strip()[:24],
+            "score": round(float(score), 1) if score is not None else None,
+            "assisted": bool(assisted),
+            "novel": bool(novel),
+            "skill_ids": [str(x)[:120] for x in (skill_ids or []) if x][:12],
+            "weak_tags": [str(x).strip()[:160] for x in (weak_tags or []) if str(x or "").strip()][:12],
+            "material_ref": str(material_ref or "")[:160],
+            "duration_sec": max(0, int(duration_sec or 0)),
+            "done_ids": [str(x).strip()[:100] for x in (done_ids or []) if str(x or "").strip()][:20],
+            "created_at": now,
+        }
+        with self._lock:
+            root = self._state.setdefault("unit_practice_logs", {})
+            c_logs = root.setdefault(cid, {})
+            u_logs = c_logs.setdefault(uid, [])
+            u_logs.append(entry)
+            if len(u_logs) > 60:
+                c_logs[uid] = u_logs[-60:]
+            self._save()
+            return copy.deepcopy(entry)
+
+    def unit_practice_logs(self, course: str, unit_id: str | None = None, limit: int = 30) -> list[dict]:
+        """读取指定课程（可选限定单元）的循环/回访练习日志，按时间倒序。"""
+        cid = _norm_course(course)
+        with self._lock:
+            c_logs = (self._state.get("unit_practice_logs") or {}).get(cid) or {}
+            if not isinstance(c_logs, dict):
+                return []
+            if unit_id:
+                rows = list(c_logs.get(str(unit_id).strip()) or [])
+            else:
+                rows = [r for items in c_logs.values() if isinstance(items, list) for r in items]
+            rows = [copy.deepcopy(r) for r in rows if isinstance(r, dict)]
+        rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return rows[:max(1, int(limit or 30))]
+
+    def stage0_weak_tags(self, course: str, unit_id: str | None = None, limit: int = 8) -> list[str]:
+        """从试学练习日志及已记录短板提取薄弱标签，使试学补弱闭环无需污染正式成绩。"""
+        cid = _norm_course(course)
+        tags: list[str] = []
+        for row in self.unit_practice_logs(cid, unit_id=unit_id, limit=24):
+            for wt in row.get("weak_tags") or []:
+                s = str(wt or "").strip()
+                if s and s not in tags:
+                    tags.append(s)
+                if len(tags) >= limit:
+                    return tags
+        return tags
+
+    def unit_done_practice_ids(self, course: str, unit_id: str, limit: int = 80) -> list[str]:
+        """按单元读取已练过的动态题 ID，避免不同单元共享同一池导致误判耗尽。"""
+        cid = _norm_course(course)
+        ids: list[str] = []
+        seen: set[str] = set()
+        for row in self.unit_practice_logs(cid, unit_id=unit_id, limit=60):
+            for did in row.get("done_ids") or []:
+                s = str(did or "").strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    ids.append(s)
+                    if len(ids) >= limit:
+                        return ids
+        return ids
+
+    def stage0_trial_metrics(self, course: str) -> dict:
+        """计算 Stage 0 试学期间建议观察的四项指标（容量比、首次独立完成率、复测表现、陌生迁移）。"""
+        cid = _norm_course(course)
+        if cid not in ("music", "literature", "english"):
+            return {
+                "actual_vs_estimated_ratio": None,
+                "study_minutes_total": 0,
+                "practice_minutes_total": 0,
+                "first_independent_rate": None,
+                "retest_avg_score": None,
+                "retest_units_done": 0,
+                "novel_transfer_avg_score": None,
+                "novel_practice_count": 0,
+                "total_practice_sessions": 0,
+            }
+        from .practice_spec import practice_duration_profile
+        from .stage0_content import STAGE0_CONTENT
+
+        units = (STAGE0_CONTENT.get(cid, {}).get("units") or {})
+        study_total = 0
+        prac_total = 0
+        required_indep: set[str] = set()
+        retest_ids: set[str] = set()
+        for uid, lesson in units.items():
+            dur = practice_duration_profile(
+                cid, uid,
+                int(lesson.get("estimated_minutes") or 35),
+                int(lesson.get("recommended_sessions") or 2),
+            )
+            study_total += dur["study_minutes"]
+            prac_total += dur["practice_minutes"]
+            for t in lesson.get("independent_tasks") or []:
+                if isinstance(t, dict) and t.get("id"):
+                    required_indep.add(str(t["id"]))
+            for t in lesson.get("delayed_retests") or []:
+                if isinstance(t, dict) and t.get("id"):
+                    retest_ids.add(str(t["id"]))
+
+        with self._lock:
+            trials = (self._state.get("stage0_trials") or {}).get(cid) or {}
+            c_logs = (self._state.get("unit_practice_logs") or {}).get(cid) or {}
+            all_logs = [
+                r for items in c_logs.values() if isinstance(items, list)
+                for r in items if isinstance(r, dict)
+            ] if isinstance(c_logs, dict) else []
+
+        indep_submitted = [
+            trials[tid] for tid in required_indep
+            if isinstance(trials.get(tid), dict) and (trials[tid].get("submitted_at") or trials[tid].get("updated_at"))
+        ]
+        first_indep_ok = [
+            r for r in indep_submitted
+            if not bool(r.get("reference_opened", False))
+        ]
+        first_indep_rate = round(len(first_indep_ok) / len(indep_submitted), 3) if indep_submitted else None
+
+        retest_scores = [
+            float(r["score"]) for r in all_logs
+            if r.get("practice_mode") == "delayed_novel" and r.get("score") is not None
+        ]
+        novel_logs = [r for r in all_logs if r.get("novel") and r.get("practice_mode") in ("variant", "delayed_novel", "stretch", "mixed")]
+        novel_scores = [float(r["score"]) for r in novel_logs if r.get("score") is not None]
+
+        dur_sec_total = sum(max(0, int(r.get("duration_sec") or 0)) for r in all_logs)
+        est_sec = max(1, study_total * 60)
+        ratio = round(dur_sec_total / est_sec, 2) if dur_sec_total > 0 else None
+
+        retest_done_count = sum(
+            1 for tid in retest_ids
+            if isinstance(trials.get(tid), dict) and (trials[tid].get("submitted_at") or trials[tid].get("updated_at"))
+        )
+        return {
+            "actual_vs_estimated_ratio": ratio,
+            "study_minutes_total": study_total,
+            "practice_minutes_total": prac_total,
+            "first_independent_rate": first_indep_rate,
+            "retest_avg_score": round(sum(retest_scores) / len(retest_scores), 1) if retest_scores else None,
+            "retest_tasks_done": retest_done_count,
+            "novel_transfer_avg_score": round(sum(novel_scores) / len(novel_scores), 1) if novel_scores else None,
+            "novel_practice_count": len(novel_logs),
+            "total_practice_sessions": len(all_logs),
+        }
+
+    def record_reusable_practice_evidence(
+        self,
+        course: str,
+        unit_id: str,
+        *,
+        practice_mode: str = "similar",
+        skill_ids: list[str] | None = None,
+        score: float = 0.0,
+        assisted: bool = False,
+        novel: bool = True,
+        context_tag: str = "",
+    ) -> dict | None:
+        """将可复用回访练习结果写入 competency_evidence（不改动原结业记录）。"""
+        cid = _norm_course(course)
+        if cid not in ("music", "literature", "english"):
+            return None
+        from .competency_evidence import upsert_evidence
+        from .competency_framework import build_pilot_framework
+        from .practice_spec import get_practice_mode_meta, get_unit_practice_spec
+
+        spec = get_unit_practice_spec(cid, unit_id)
+        pm_meta = get_practice_mode_meta(practice_mode)
+        if not pm_meta.get("record_evidence", True):
+            return None
+        comp_map = spec.get("competency_map") or {}
+        target_skills = list(skill_ids or spec.get("skill_ids") or [])
+        ability_id = ""
+        dim_id = ""
+        for sid in target_skills:
+            entry = comp_map.get(sid)
+            if isinstance(entry, dict) and entry.get("ability"):
+                ability_id = str(entry["ability"])
+                dim_id = str(entry.get("dimension") or "")
+                break
+        if not ability_id:
+            return None
+        eff_mode = "practice" if assisted else str(pm_meta.get("effective_mode") or "practice")
+        ev_item = {
+            "course_id": cid,
+            "chapter_id": str(unit_id or "0.1"),
+            "dimension_id": dim_id,
+            "ability_id": ability_id,
+            "mode": "practice" if assisted else "smart",
+            "effective_mode": eff_mode,
+            "assisted": bool(assisted),
+            "passed": float(score) >= 60.0,
+            "difficulty": 55 if practice_mode == "stretch" else 35,
+            "novelty": 85 if novel else 20,
+            "context_tag": context_tag or f"{unit_id}:{practice_mode}",
+            "evidence_text": f"可复用练习({practice_mode}) 得分 {round(float(score), 1)}",
+        }
+        with self._lock:
+            comp = self._state.setdefault("competency", default_competency_state())
+            fws = comp.setdefault("frameworks", {})
+            if cid not in fws:
+                try:
+                    fws[cid] = build_pilot_framework(cid)
+                except Exception:
+                    pass
+            try:
+                changed, stale_ids = upsert_evidence(comp, ev_item)
+                if changed:
+                    self._save()
+                return {"recorded": changed, "stale_reports": stale_ids, "ability_id": ability_id, "effective_mode": eff_mode}
+            except Exception:
+                return None
 
     def mark_stage0_reference(self, course: str, task_id: str) -> dict | None:
         cid = _norm_course(course)
@@ -1963,6 +2207,8 @@ class CourseStore:
                 out["prog:learning"] = learning
             if self._state.get("stage0_trials"):
                 out["stage0_trials"] = copy.deepcopy(self._state["stage0_trials"])
+            if self._state.get("unit_practice_logs"):
+                out["unit_practice_logs"] = copy.deepcopy(self._state["unit_practice_logs"])
             courses = self._state.get("courses") or {}
             for cid in ("music", "literature", "english"):
                 cobj = courses.get(cid)
@@ -2220,6 +2466,31 @@ class CourseStore:
                                 )[-12:]
                                 if merged != old:
                                     course_rows[str(task_id)] = merged
+                                    changed = True
+                elif key == "unit_practice_logs":
+                    if isinstance(val, dict):
+                        local_root = self._state.setdefault("unit_practice_logs", {})
+                        for cid, unit_map in val.items():
+                            if cid not in ("music", "literature", "english") or not isinstance(unit_map, dict):
+                                continue
+                            local_c = local_root.setdefault(cid, {})
+                            for uid, rows in unit_map.items():
+                                if not isinstance(rows, list):
+                                    continue
+                                cur = list(local_c.get(str(uid)) or [])
+                                seen = {str(r.get("id") or "") for r in cur if isinstance(r, dict) and r.get("id")}
+                                added = False
+                                for r in rows:
+                                    if not isinstance(r, dict):
+                                        continue
+                                    rid = str(r.get("id") or "")
+                                    if rid and rid not in seen:
+                                        seen.add(rid)
+                                        cur.append(copy.deepcopy(r))
+                                        added = True
+                                if added:
+                                    cur.sort(key=lambda item: str(item.get("created_at") or ""))
+                                    local_c[str(uid)] = cur[-60:]
                                     changed = True
                 elif key.startswith("prog:"):
                     cid = key.split(":", 1)[1]

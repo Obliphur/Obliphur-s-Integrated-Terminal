@@ -18,8 +18,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,16 +44,17 @@ import com.obliphur.oit.core.CourseMark
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseScore
 import com.obliphur.oit.core.MusicMidiInput
+import com.obliphur.oit.core.Stage0Practice
 import com.obliphur.oit.core.strings
 import com.obliphur.oit.core.tr
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 private const val PERSONAL_COPYRIGHT_NOTE =
     "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
@@ -117,23 +121,18 @@ private fun buildPreviewScore(media: JSONObject?): CourseScore? {
     return runCatching { CourseScore(piece) }.getOrNull()
 }
 
-private fun generateRandomStage0SightReading(): JSONObject {
-    val scale = listOf(60, 62, 64, 65, 67, 69, 71, 72)
-    val notes = JSONArray()
-    var beat = 0.0
-    repeat(16) { idx ->
-        val dur = if (idx == 15) 2.0 else if (beat % 4.0 == 0.0) 1.0 else listOf(1.0, 1.0, 2.0).random()
-        if (beat + dur > 16.0) return@repeat
-        val midi = scale.random()
-        notes.put(JSONObject().put("midi", midi).put("beat", beat).put("dur", dur).put("hand", "R"))
-        beat += dur
-    }
-    return JSONObject()
-        .put("title", "随机视奏练习（C 大调 · 4 小节）")
-        .put("time_sig", "4/4")
-        .put("clef", "treble")
-        .put("target_bpm", 64)
-        .put("notes", notes)
+private fun parseJsonObjectFromText(raw: String): JSONObject? {
+    val s = raw.indexOf('{')
+    val e = raw.lastIndexOf('}')
+    if (s < 0 || e <= s) return null
+    return runCatching { JSONObject(raw.substring(s, e + 1)) }.getOrNull()
+}
+
+private fun parseJsonArrayFromText(raw: String): JSONArray? {
+    val s = raw.indexOf('[')
+    val e = raw.lastIndexOf(']')
+    if (s < 0 || e <= s) return null
+    return runCatching { JSONArray(raw.substring(s, e + 1)) }.getOrNull()
 }
 
 private fun askStage0Generator(store: CourseProgressStore, system: String, prompt: String): String {
@@ -152,15 +151,17 @@ private fun askStage0Generator(store: CourseProgressStore, system: String, promp
 private data class S0Step(val id: String, val label: String, val count: Int)
 private data class S0LearnSlide(val type: String, val title: String, val obj: JSONObject)
 
-/** 三科 Stage 0 清爽分页工作台：单元目录 -> 独立单元页 + 翻页 + 真实 MIDI 乐器 + 循环/生成新练习。 */
+/** 三科 Stage 0 清爽分页工作台：单元目录 -> 独立单元页 + 8 种训练模式 + 4 项试学指标 + 完整三科对称循环练习。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> Unit) {
     val palette = LocalOit.current
     val scope = rememberCoroutineScope()
-    val pack = remember(courseId) {
-        JSONObject(ToolProtocol.resource("course_stage0.json")).optJSONObject(courseId) ?: JSONObject()
+    val packRoot = remember {
+        runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")) }.getOrNull() ?: JSONObject()
     }
+    val pack = remember(courseId, packRoot) { packRoot.optJSONObject(courseId) ?: JSONObject() }
+    val practiceModes = remember(packRoot) { Stage0Practice.modesFromPack(packRoot) }
     val units = pack.optJSONObject("units") ?: JSONObject()
     val orderedUnitIds = remember(courseId, pack) {
         units.keys().asSequence().toList()
@@ -170,6 +171,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     val store = remember { CourseProgressStore(OitApp.instance.core.dir) }
     val attempts = remember(courseId, refresh) { store.stage0Attempts(courseId) }
     val examReady = remember(courseId, refresh) { store.stage0TrialExamReady(courseId) }
+    val trialMetrics = remember(courseId, refresh) { store.stage0TrialMetrics(courseId) }
     val contentVersion = pack.optString("version").ifBlank { "stage0-2026.2" }
 
     var viewMode by rememberSaveable(courseId) { mutableStateOf("catalog") } // catalog | lesson
@@ -177,50 +179,179 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     var activeStep by rememberSaveable(courseId, selectedUnit) { mutableStateOf("learn") }
     var subIdx by rememberSaveable(courseId, selectedUnit, activeStep) { mutableIntStateOf(0) }
     var infoOpen by rememberSaveable(courseId, selectedUnit) { mutableStateOf(false) }
+    var practiceMode by rememberSaveable(courseId) { mutableStateOf("similar") }
+    var showAllModes by rememberSaveable(courseId) { mutableStateOf(false) }
 
     val drafts = remember(courseId) { mutableStateMapOf<String, String>() }
     val hintOpen = remember(courseId) { mutableStateMapOf<String, Boolean>() }
     val showGuideMap = remember(courseId) { mutableStateMapOf<String, Boolean>() }
 
+    fun unitObjOf(uid: String): JSONObject =
+        if (uid == "0.exam") pack.optJSONObject("exam") ?: JSONObject()
+        else units.optJSONObject(uid) ?: JSONObject()
+
+    fun currentSpec(uid: String): JSONObject =
+        Stage0Practice.unitPracticeSpec(packRoot, courseId, uid, unitObjOf(uid))
+
+    fun currentPromptContext(uid: String): String {
+        val weak = store.stage0RecentWeakTags(courseId, uid)
+        return Stage0Practice.buildStage0PromptContext(
+            courseId = courseId,
+            unitId = uid,
+            unitObj = unitObjOf(uid),
+            practiceMode = practiceMode,
+            weakTags = weak,
+            packRoot = packRoot,
+            modes = practiceModes,
+        )
+    }
+
     // 真实 MIDI 乐器弹层状态（支持 USB / 蓝牙 MIDI + 触屏键盘 + 跟谱评分）
     val midiInput = remember { MusicMidiInput(OitApp.instance) }
     var activeMidiPiece by remember { mutableStateOf<JSONObject?>(null) }
     var activeMidiTaskId by remember { mutableStateOf("") }
+    var activeMidiStartMs by remember { mutableLongStateOf(0L) }
+    var activeMidiSource by remember { mutableStateOf("sight_reading") }
     var lastMidiFeedback by remember { mutableStateOf("") }
+    var lastDesignSheet by remember { mutableStateOf<JSONObject?>(null) }
+    var designLoading by remember { mutableStateOf(false) }
+    var designError by remember { mutableStateOf("") }
 
-    // 循环练习 / AI 生成新练习弹窗状态
+    // 音乐：乐理与练耳循环弹窗
+    var showMusicTheoryDialog by remember { mutableStateOf(false) }
+    var mtQuestions by remember { mutableStateOf<List<Stage0Practice.MusicTheoryQuestion>>(emptyList()) }
+    var mtAnswers by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var mtGraded by remember { mutableStateOf(false) }
+    var mtStartMs by remember { mutableLongStateOf(0L) }
+    var mtPlayTrigger by remember { mutableIntStateOf(0) }
+    var mtPlaySeq by remember { mutableStateOf<List<List<Int>>>(emptyList()) }
+    val previewPiano = remember { CoursePiano() }
+
+    if (showMusicTheoryDialog) {
+        LaunchedEffect(Unit) { previewPiano.play() }
+        LaunchedEffect(mtPlayTrigger) {
+            if (mtPlayTrigger > 0 && mtPlaySeq.isNotEmpty()) {
+                mtPlaySeq.forEach { chord ->
+                    chord.forEach { previewPiano.key(it, true) }
+                    delay(480)
+                    chord.forEach { previewPiano.key(it, false) }
+                    delay(120)
+                }
+            }
+        }
+        DisposableEffect(Unit) { onDispose { previewPiano.silence() } }
+    }
+
+    // 英语循环刷题 & AI 写作弹窗状态
     var showEngDrillDialog by remember { mutableStateOf(false) }
-    var showLitLoopDialog by remember { mutableStateOf(false) }
+    var showEngWritingDialog by remember { mutableStateOf(false) }
     var loopLoading by remember { mutableStateOf(false) }
     var loopError by remember { mutableStateOf("") }
     val seenEngIds = remember(courseId) { mutableStateListOf<String>() }
     var engDrillRows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var engDrillAnswers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var engDrillGraded by remember { mutableStateOf(false) }
+    var engDrillSource by remember { mutableStateOf("local") }
+    var engDrillStartMs by remember { mutableLongStateOf(0L) }
+
+    var engWriteTask by remember { mutableStateOf<JSONObject?>(null) }
+    var engWriteDraft by remember { mutableStateOf("") }
+    var engWriteCheck by remember { mutableStateOf<Stage0Practice.WritingCheckResult?>(null) }
+    var engWriteShowNatural by remember { mutableStateOf(false) }
+    var engWriteShowAdvanced by remember { mutableStateOf(false) }
+    var engWriteStartMs by remember { mutableLongStateOf(0L) }
+    var engWriteSavedMsg by remember { mutableStateOf("") }
+
+    // 文学循环练习弹窗状态
+    var showLitLoopDialog by remember { mutableStateOf(false) }
+    var litTaskType by remember { mutableStateOf("close_reading") } // close_reading | paired_comparison | imitation_rewrite | short_critique
+    var litMaterialMode by remember { mutableStateOf("ai_new") } // ai_new | custom
+    var litCustomExcerpt by remember { mutableStateOf("") }
     var litLoopExcerpt by remember { mutableStateOf("") }
     var litLoopQuestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var litLoopSource by remember { mutableStateOf("") }
+    var litLoopAnswer by remember { mutableStateOf("") }
+    var litLoopStartMs by remember { mutableLongStateOf(0L) }
+    var litLoopSavedMsg by remember { mutableStateOf("") }
 
-    fun openEngLoop(forceAi: Boolean) {
+    fun openMusicTheoryLoop(uid: String) {
+        mtQuestions = Stage0Practice.generateMusicTheoryDrill(uid, 5)
+        mtAnswers = emptyMap()
+        mtGraded = false
+        mtStartMs = SystemClock.elapsedRealtime()
+        showMusicTheoryDialog = true
+    }
+
+    fun launchMusicSightReading(uid: String, useAiDesign: Boolean) {
+        designError = ""
+        val spec = currentSpec(uid)
+        if (!useAiDesign) {
+            lastDesignSheet = null
+            activeMidiTaskId = ""
+            activeMidiSource = "procedural_sight_reading"
+            activeMidiStartMs = SystemClock.elapsedRealtime()
+            activeMidiPiece = Stage0Practice.generateUnitSightReading(uid, spec)
+            return
+        }
+        designLoading = true
+        scope.launch {
+            val out = runCatching {
+                withContext(Dispatchers.IO) {
+                    val ctx = currentPromptContext(uid)
+                    val sys = "你是钢琴视奏练习设计助手。不要直接生成音符列表，只输出严格 JSON 设计单，由程序在单元白名单内钳制并合成乐谱。\n" +
+                        "JSON 格式：{\"mood\":\"...\",\"bpm\":64,\"time_sig\":\"4/4\",\"rhythm_focus\":\"basic|eighth|dotted\",\"practice_steps\":[\"步骤1\",\"步骤2\"],\"self_check_focus\":[\"要点1\",\"要点2\"]}"
+                    val raw = askStage0Generator(store, sys, "$ctx\n请为该单元生成一份简短视奏练习设计单。")
+                    parseJsonObjectFromText(raw) ?: JSONObject()
+                }
+            }
+            designLoading = false
+            out.onSuccess { sheet ->
+                val hasSheet = sheet.optString("mood").isNotBlank() || sheet.optString("time_sig").isNotBlank() || sheet.optInt("bpm", 0) > 0
+                if (hasSheet) {
+                    lastDesignSheet = sheet
+                    activeMidiTaskId = ""
+                    activeMidiSource = "ai_design_sight_reading"
+                    activeMidiStartMs = SystemClock.elapsedRealtime()
+                    activeMidiPiece = Stage0Practice.generateUnitSightReading(uid, spec, sheet)
+                } else {
+                    designError = tr("未解析到设计单，已按单元规则合成乐谱。")
+                    activeMidiTaskId = ""
+                    activeMidiSource = "procedural_sight_reading"
+                    activeMidiStartMs = SystemClock.elapsedRealtime()
+                    activeMidiPiece = Stage0Practice.generateUnitSightReading(uid, spec)
+                }
+            }.onFailure { err ->
+                designError = tr("设计单生成失败，已用本地规则合成：{e}", "e" to (err.message ?: ""))
+                activeMidiTaskId = ""
+                activeMidiSource = "procedural_sight_reading"
+                activeMidiStartMs = SystemClock.elapsedRealtime()
+                activeMidiPiece = Stage0Practice.generateUnitSightReading(uid, spec)
+            }
+        }
+    }
+
+    fun openEngLoop(uid: String, forceAi: Boolean) {
         showEngDrillDialog = true
         engDrillGraded = false
         engDrillAnswers = emptyMap()
+        engDrillStartMs = SystemClock.elapsedRealtime()
         loopError = ""
         if (!forceAi) {
+            engDrillSource = "local"
             val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
             engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(5)
             return
         }
+        engDrillSource = "ai"
         loopLoading = true
         scope.launch {
             val out = runCatching {
                 withContext(Dispatchers.IO) {
-                    val sys = "你是英语学习出题助手。请生成 3 道 Stage 0 (A1-A2) 单项选择题（严格 JSON 数组）。\n" +
-                        "每项格式：{\"prompt\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explanation\":\"...\"}"
-                    val raw = askStage0Generator(store, sys, "请围绕当前英语单元常见易错搭配、介词、时态或礼貌表达出 3 道新题。")
-                    val s = raw.indexOf('[')
-                    val e = raw.lastIndexOf(']')
-                    val arr = if (s >= 0 && e > s) JSONArray(raw.substring(s, e + 1)) else JSONArray()
+                    val ctx = currentPromptContext(uid)
+                    val sys = "你是英语素养出题助手。严格按给定单元上下文与训练模式生成 3 道单项选择题（仅输出 JSON 数组）。\n" +
+                        "每项格式：{\"prompt\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explanation\":\"...\",\"weak_tag\":\"...\"}"
+                    val raw = askStage0Generator(store, sys, "$ctx\n请围绕以上要求出 3 道全新选择题。")
+                    val arr = parseJsonArrayFromText(raw) ?: JSONArray()
                     buildList {
                         repeat(arr.length()) { i ->
                             val q = arr.optJSONObject(i) ?: return@repeat
@@ -235,52 +366,146 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 if (rows.isNotEmpty()) engDrillRows = rows
                 else {
                     loopError = tr("未解析到新题，已切换本地题库。")
-                    engDrillRows = CourseLanguage.planDrill(0, false, seenEngIds.toSet()).unseenRows.take(4)
+                    engDrillSource = "local"
+                    val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
+                    engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(4)
                 }
             }.onFailure { err ->
                 loopError = tr("生成新题失败，已切换本地题库：{e}", "e" to (err.message ?: ""))
+                engDrillSource = "local"
                 val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
                 engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(4)
             }
         }
     }
 
-    fun openLitLoop(forceAi: Boolean) {
-        showLitLoopDialog = true
+    fun openEngWriting(uid: String) {
+        showEngWritingDialog = true
+        engWriteDraft = ""
+        engWriteCheck = null
+        engWriteShowNatural = false
+        engWriteShowAdvanced = false
+        engWriteSavedMsg = ""
+        engWriteStartMs = SystemClock.elapsedRealtime()
         loopError = ""
-        if (!forceAi) {
-            litLoopSource = tr("本地拆解训练")
-            litLoopExcerpt = tr("从手边在读的书或本单元节选中任取 200–350 字，按以下三步独立拆解，不写入正式成绩。")
-            litLoopQuestions = listOf(
-                tr("用一句话概括这一段究竟发生了什么或表达了什么核心判断。"),
-                tr("用引号精确摘录 1–2 处最能支撑你判断的原句。"),
-                tr("说明作者的一个写法选择（视角、细节、对比或转折）为什么有效。"),
-            )
+        loopLoading = true
+        val spec = currentSpec(uid)
+        val minW = spec.optJSONObject("allowed_range")?.optInt("min_words", 35)?.coerceAtLeast(20) ?: 35
+        scope.launch {
+            val out = runCatching {
+                withContext(Dispatchers.IO) {
+                    val ctx = currentPromptContext(uid)
+                    val sys = "你是英语写作命题助手。严格依据给定单元上下文与训练模式生成 1 道写作任务，仅输出 JSON。\n" +
+                        "格式：{\"title\":\"...\",\"scenario_zh\":\"中文场景\",\"prompt_en\":\"英文题目\",\"must_include\":[\"要点1\",\"要点2\"],\"min_words\":$minW,\"natural_exemplar\":\"自然日常版英文范文\",\"advanced_exemplar\":\"进阶凝练版英文范文\"}"
+                    val raw = askStage0Generator(store, sys, "$ctx\n请生成 1 道紧扣本单元能力的短写作任务，并给出两档范文。")
+                    parseJsonObjectFromText(raw) ?: JSONObject()
+                }
+            }
+            loopLoading = false
+            out.onSuccess { obj ->
+                if (obj.optString("prompt_en").isNotBlank()) {
+                    engWriteTask = obj.put("min_words", obj.optInt("min_words", minW).coerceAtLeast(20))
+                } else {
+                    loopError = tr("AI 未返回完整写作题，已加载本地兜底任务。")
+                    engWriteTask = JSONObject()
+                        .put("title", "$uid 短写作练习")
+                        .put("scenario_zh", "向同学简要说明你今晚的安排，并自然改期到明天。")
+                        .put("prompt_en", "Write a short message to reschedule your meeting from tonight to tomorrow afternoon. Give one clear reason and suggest a time.")
+                        .put("must_include", JSONArray(listOf("说明原定时间冲突", "提出新的具体时间", "礼貌收尾")))
+                        .put("min_words", minW)
+                        .put("natural_exemplar", "Hi Alex, sorry to ask at the last minute, but something came up tonight and I can't make it. Could we move our chat to tomorrow at 3 p.m. instead? Let me know if that works for you.")
+                        .put("advanced_exemplar", "Hi Alex, an urgent task came up tonight, so I need to reschedule our meeting. Would tomorrow at 3 p.m. work on your end? Thanks for being flexible.")
+                }
+            }.onFailure { err ->
+                loopError = tr("生成失败，已加载本地任务：{e}", "e" to (err.message ?: ""))
+                engWriteTask = JSONObject()
+                    .put("title", "$uid 短写作练习")
+                    .put("scenario_zh", "向同事说明你需要晚一点回复邮件，并承诺明确时间。")
+                    .put("prompt_en", "Write a brief reply explaining why you need more time before confirming the plan and when you will get back to them.")
+                    .put("must_include", JSONArray(listOf("感谢对方来信", "说明需要确认的事项", "给出明确回复时间")))
+                    .put("min_words", minW)
+                    .put("natural_exemplar", "Thanks for your message. I need to double-check a few details before I confirm the plan. I'll get back to you by tomorrow morning. Hope that works for you.")
+                    .put("advanced_exemplar", "Thank you for reaching out. I am verifying a couple of details before finalizing the plan and will follow up by tomorrow morning.")
+            }
+        }
+    }
+
+    fun litTaskLabel(type: String): String = when (type) {
+        "paired_comparison" -> tr("双文本对照")
+        "imitation_rewrite" -> tr("片段仿写")
+        "short_critique" -> tr("开放短评")
+        else -> tr("细读")
+    }
+
+    fun generateLitLoop(uid: String, forceAi: Boolean) {
+        loopError = ""
+        litLoopSavedMsg = ""
+        litLoopStartMs = SystemClock.elapsedRealtime()
+        if (litMaterialMode == "custom" && litCustomExcerpt.trim().length < 40) {
+            loopError = tr("请先粘贴至少 40 字的自定义选段。")
+            return
+        }
+        if (!forceAi && litMaterialMode != "custom") {
+            litLoopSource = "${tr("本地拆解")} · ${litTaskLabel(litTaskType)}"
+            litLoopExcerpt = tr("从手边在读的书或本单元节选中任取 200–380 字，按以下三步完成「{t}」，不写入正式成绩。", "t" to litTaskLabel(litTaskType))
+            litLoopQuestions = when (litTaskType) {
+                "paired_comparison" -> listOf(
+                    tr("两段文本分别表达了什么核心判断或情绪？"),
+                    tr("各摘录 1 处原句，对比它们在视角或语气上的差异。"),
+                    tr("说明这种差异各自服务于什么表达效果。"),
+                )
+                "imitation_rewrite" -> listOf(
+                    tr("找出原段最关键的一个写法选择（动作细节/句式节奏/对比）。"),
+                    tr("换一个日常场景仿写 120–200 字，保留该写法但避免照抄原句。"),
+                    tr("写一句自评：你保留了什么、又改动了什么？"),
+                )
+                "short_critique" -> listOf(
+                    tr("提出一个明确的小判断（不要只写“写得很好”）。"),
+                    tr("用引号摘录 1–2 处原文证据支撑你的判断。"),
+                    tr("补充一处可能的局限或另一种解读角度。"),
+                )
+                else -> listOf(
+                    tr("用 1–2 句话压缩这一段究竟发生了什么或推进了什么观点。"),
+                    tr("用引号精确摘录 1–2 处最能支撑你判断的原句。"),
+                    tr("说明作者的一个写法选择为什么有效。"),
+                )
+            }
             return
         }
         loopLoading = true
         scope.launch {
             val out = runCatching {
                 withContext(Dispatchers.IO) {
-                    val sys = "你是文学细读出题助手。生成一段 220–360 字经典文学节选或高质量原创文学短段，以及 3 道拆解问题，严格输出 JSON。\n" +
+                    val ctx = currentPromptContext(uid)
+                    val taskDesc = when (litTaskType) {
+                        "paired_comparison" -> "双文本对照（输出两段短文并列对照，每段 120–180 字）"
+                        "imitation_rewrite" -> "片段仿写（提供示范短段与仿写指令）"
+                        "short_critique" -> "开放短评（提供观点鲜明的短段与短评问题）"
+                        else -> "文本细读（220–360 字短段与拆解问题）"
+                    }
+                    val matHint = if (litMaterialMode == "custom") {
+                        "使用以下用户粘贴的选段设计问题（excerpt 字段请直接保留原文）：\n${litCustomExcerpt.trim().take(2000)}"
+                    } else {
+                        "请新生成一段原创或经典短段作为练习素材。"
+                    }
+                    val sys = "你是文学素养出题助手。严格按单元目标、skill_ids、训练模式和任务类型生成练习，仅输出 JSON。\n" +
                         "格式：{\"source_label\":\"...\",\"excerpt\":\"...\",\"questions\":[\"问题1\",\"问题2\",\"问题3\"]}"
-                    val raw = askStage0Generator(store, sys, "当前主题：Stage 0 文学素养单元 $selectedUnit 细读练习。")
-                    val s = raw.indexOf('{')
-                    val e = raw.lastIndexOf('}')
-                    if (s >= 0 && e > s) JSONObject(raw.substring(s, e + 1)) else JSONObject()
+                    val raw = askStage0Generator(store, sys, "$ctx\n任务类型：$taskDesc\n$matHint")
+                    parseJsonObjectFromText(raw) ?: JSONObject()
                 }
             }
             loopLoading = false
             out.onSuccess { obj ->
-                val ex = obj.optString("excerpt")
+                val ex = obj.optString("excerpt").ifBlank { if (litMaterialMode == "custom") litCustomExcerpt.trim() else "" }
                 val qs = obj.optJSONArray("questions")?.strings().orEmpty()
                 if (ex.isNotBlank() && qs.isNotEmpty()) {
-                    litLoopSource = obj.optString("source_label").ifBlank { tr("AI 新选段") }
+                    litLoopSource = obj.optString("source_label").ifBlank { "${tr("AI 新选段")} · ${litTaskLabel(litTaskType)}" }
                     litLoopExcerpt = ex
                     litLoopQuestions = qs
                 } else {
                     loopError = tr("AI 未返回完整选段，已展示本地拆解框架。")
-                    openLitLoop(false)
+                    litMaterialMode = "ai_new"
+                    generateLitLoop(uid, false)
                 }
             }.onFailure { err ->
                 loopError = tr("生成失败：{e}", "e" to (err.message ?: ""))
@@ -294,21 +519,87 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     }
 
     @Composable
-    fun LoopButtons() {
+    fun ModeSelectorBar() {
+        val primaryModes = Stage0Practice.PRIMARY_MODE_IDS.map { Stage0Practice.modeMeta(it, practiceModes) }
+        val extraModes = practiceModes.filter { it.id !in Stage0Practice.PRIMARY_MODE_IDS }
+        val list = if (showAllModes) primaryModes + extraModes else primaryModes
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                list.forEach { m ->
+                    if (m.id == practiceMode) AccentButton(m.shortLabel) { practiceMode = m.id }
+                    else PlainButton(m.shortLabel) { practiceMode = m.id }
+                }
+                if (extraModes.isNotEmpty()) {
+                    PlainButton(if (showAllModes) tr("收起") else "+${extraModes.size}") { showAllModes = !showAllModes }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun MetricsSummaryCard() {
+        val iDone = trialMetrics.optInt("independent_done", 0)
+        val iTotal = trialMetrics.optInt("independent_total", 0)
+        val firstRate = trialMetrics.optInt("first_independent_rate", 0)
+        val retDone = trialMetrics.optInt("retest_done", 0)
+        val retChars = trialMetrics.optInt("retest_avg_chars", 0)
+        val novelCnt = trialMetrics.optInt("novel_practice_count", 0)
+        val ratio = trialMetrics.optDouble("time_ratio", 0.0)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column {
+                Dim(tr("独立进度"), size = 11)
+                Text("$iDone/$iTotal · 首独立 $firstRate%", color = palette.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+            Column {
+                Dim(tr("延后复测"), size = 11)
+                Text("$retDone 题 · 均 ${retChars} 字", color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+            Column {
+                Dim(tr("陌生加练"), size = 11)
+                Text("$novelCnt 次", color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+            Column {
+                Dim(tr("练/学时长比"), size = 11)
+                Text(String.format("%.2fx", ratio), color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+    }
+
+    @Composable
+    fun LoopButtons(targetUnitId: String) {
         when (courseId) {
             "music" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AccentButton(tr("随机视奏实弹（MIDI）")) {
-                        activeMidiTaskId = ""
-                        activeMidiPiece = generateRandomStage0SightReading()
+                    AccentButton(tr("随机视奏实弹")) { launchMusicSightReading(targetUnitId, false) }
+                    PlainButton(if (designLoading) tr("设计中…") else tr("AI 设计单+合成"), enabled = !designLoading) {
+                        launchMusicSightReading(targetUnitId, true)
+                    }
+                    PlainButton(tr("乐理与练耳")) { openMusicTheoryLoop(targetUnitId) }
+                }
+                if (designError.isNotBlank()) Dim(designError, color = palette.warn, size = 12)
+                lastDesignSheet?.let { sheet ->
+                    val stepsText = sheet.optJSONArray("practice_steps")?.strings()?.joinToString("；").orEmpty()
+                    val checksText = sheet.optJSONArray("self_check_focus")?.strings()?.joinToString("；").orEmpty()
+                    if (stepsText.isNotBlank() || checksText.isNotBlank()) {
+                        Dim(
+                            buildString {
+                                if (sheet.optString("mood").isNotBlank()) append("风格：${sheet.optString("mood")} · ")
+                                if (stepsText.isNotBlank()) append("步骤：$stepsText")
+                                if (checksText.isNotBlank()) append(" | 自查：$checksText")
+                            },
+                            size = 12,
+                            color = palette.accent,
+                        )
                     }
                 }
                 if (repertoireList.isNotEmpty()) {
-                    Dim(tr("Stage 0 启蒙曲库（支持 USB/蓝牙 MIDI 与触屏键盘）"), size = 12)
+                    Dim(tr("启蒙曲库"), size = 12)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         repertoireList.forEach { rep ->
                             PlainButton(rep.optString("title")) {
                                 activeMidiTaskId = ""
+                                activeMidiSource = "repertoire"
+                                activeMidiStartMs = SystemClock.elapsedRealtime()
                                 activeMidiPiece = rep
                             }
                         }
@@ -316,12 +607,22 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 }
             }
             "english" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AccentButton(tr("循环刷题")) { openEngLoop(false) }
-                PlainButton(tr("AI 生成新题")) { openEngLoop(true) }
+                AccentButton(tr("循环刷题")) { openEngLoop(targetUnitId, false) }
+                PlainButton(tr("AI 生成新题")) { openEngLoop(targetUnitId, true) }
+                PlainButton(tr("AI 生成写作任务")) { openEngWriting(targetUnitId) }
             }
             else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AccentButton(tr("细读循环练习")) { openLitLoop(false) }
-                PlainButton(tr("AI 生成新选段")) { openLitLoop(true) }
+                AccentButton(tr("细读循环练习")) {
+                    litLoopAnswer = ""
+                    showLitLoopDialog = true
+                    if (litLoopQuestions.isEmpty()) generateLitLoop(targetUnitId, false)
+                }
+                PlainButton(tr("AI 生成新选段")) {
+                    litLoopAnswer = ""
+                    litMaterialMode = "ai_new"
+                    showLitLoopDialog = true
+                    generateLitLoop(targetUnitId, true)
+                }
             }
         }
     }
@@ -349,13 +650,17 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 progress = { (indepDone.toFloat() / indepTotal.toFloat()).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             )
-            Dim(tr("循环练习 / 生成新练习（试学不计正式成绩）"), size = 12, modifier = Modifier.padding(bottom = 4.dp))
-            LoopButtons()
+            MetricsSummaryCard()
+            Spacer(Modifier.height(8.dp))
+            ModeSelectorBar()
+            Spacer(Modifier.height(8.dp))
+            LoopButtons(selectedUnit)
         }
         allUnitIds.forEach { uid ->
             val isExam = uid == "0.exam"
             val locked = isExam && !examReady
-            val uObj = if (isExam) pack.optJSONObject("exam") ?: JSONObject() else units.optJSONObject(uid) ?: JSONObject()
+            val uObj = unitObjOf(uid)
+            val specObj = Stage0Practice.unitPracticeSpec(packRoot, courseId, uid, uObj)
             val arr = uObj.optJSONArray("independent_tasks") ?: JSONArray()
             var done = 0
             repeat(arr.length()) { i ->
@@ -369,6 +674,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 done > 0 -> "$done/${arr.length()}"
                 else -> tr("未开始")
             }
+            val durLabel = Stage0Practice.formatUnitDuration(uObj, specObj)
             OitCard(border = if (arr.length() > 0 && done == arr.length()) palette.accent else palette.border) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -376,7 +682,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                             color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Dim(
                             if (locked) tr("完成全部独立题后开放")
-                            else if (uObj.optInt("estimated_minutes", 0) > 0) tr("约 {m} 分钟 · {s}", "m" to uObj.optInt("estimated_minutes"), "s" to statusLabel)
+                            else if (durLabel.isNotBlank()) "$durLabel · $statusLabel"
                             else statusLabel,
                             size = 12,
                         )
@@ -393,8 +699,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         }
     } else {
         // ---------------- 视图二：独立单元分页工作台 ----------------
-        val lesson = if (selectedUnit == "0.exam") pack.optJSONObject("exam") ?: JSONObject()
-        else units.optJSONObject(selectedUnit) ?: JSONObject()
+        val lesson = unitObjOf(selectedUnit)
         val unitPos = allUnitIds.indexOf(selectedUnit)
         val prevUnit = if (unitPos > 0) allUnitIds[unitPos - 1] else ""
         val nextUnit = if (unitPos >= 0 && unitPos + 1 < allUnitIds.size) allUnitIds[unitPos + 1] else ""
@@ -495,8 +800,22 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             "extra" -> {
                 OitCard {
                     Heading(tr("循环练习与拓展"))
-                    Dim(tr("可反复刷新或让 AI 生成新题，试学不计正式成绩。"), Modifier.padding(bottom = 6.dp), size = 12)
-                    LoopButtons()
+                    MetricsSummaryCard()
+                    Spacer(Modifier.height(8.dp))
+                    ModeSelectorBar()
+                    Spacer(Modifier.height(8.dp))
+                    LoopButtons(selectedUnit)
+                }
+                val unitLogs = remember(courseId, selectedUnit, refresh) {
+                    store.unitPracticeLogs(courseId, selectedUnit).takeLast(5).reversed()
+                }
+                if (unitLogs.isNotEmpty()) OitCard {
+                    Heading(tr("本单元近期加练"))
+                    unitLogs.forEach { row ->
+                        val mLabel = Stage0Practice.modeMeta(row.optString("mode"), practiceModes).shortLabel
+                        val sc = if (row.has("score")) "${row.optDouble("score").roundToInt()}分" else "已记录"
+                        Dim("• $mLabel · ${row.optString("task_type").ifBlank { row.optString("source") }} · $sc", size = 12)
+                    }
                 }
                 val dc = lesson.optJSONArray("daily_collection") ?: JSONArray()
                 val pr = lesson.optJSONArray("practice") ?: JSONArray()
@@ -564,6 +883,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AccentButton(tr("连接乐器实弹（MIDI / 触屏）")) {
                                 activeMidiTaskId = taskId
+                                activeMidiSource = "unit_task"
+                                activeMidiStartMs = SystemClock.elapsedRealtime()
                                 activeMidiPiece = midiPiece
                             }
                         }
@@ -685,22 +1006,98 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             formal = false,
             leave = { activeMidiPiece = null },
             onMark = { mark: CourseMark ->
+                val durSec = if (activeMidiStartMs > 0L) ((SystemClock.elapsedRealtime() - activeMidiStartMs) / 1000L).toInt().coerceAtLeast(1) else 0
                 val summary = "实弹得分 ${mark.score.roundToInt()} · ${mark.feedback}"
                 lastMidiFeedback = summary
                 if (activeMidiTaskId.isNotBlank()) {
                     val prev = drafts[activeMidiTaskId] ?: attempts.optJSONObject(activeMidiTaskId)?.optString("answer").orEmpty()
                     drafts[activeMidiTaskId] = (if (prev.isBlank()) "" else "$prev\n") + "[实弹记录] $summary"
+                } else {
+                    store.appendUnitPracticeLog(
+                        courseId = "music",
+                        unitId = selectedUnit,
+                        mode = practiceMode,
+                        source = activeMidiSource,
+                        score = mark.score,
+                        assisted = false,
+                        novel = activeMidiSource != "repertoire",
+                        taskType = "sight_reading",
+                        materialRef = currentPiece.optString("title"),
+                        durationSec = durSec,
+                    )
+                    onRefresh()
                 }
                 activeMidiPiece = null
             },
         )
     }
 
-    // ---------------- 英语循环刷题 / AI 生成新题弹窗 ----------------
+    // ---------------- 音乐：乐理与练耳循环弹窗 ----------------
+    if (showMusicTheoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showMusicTheoryDialog = false },
+            title = { Text(tr("乐理与练耳循环 · {u}", "u" to selectedUnit)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    mtQuestions.forEachIndexed { idx, q ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${idx + 1}. ${q.prompt}", color = palette.text, fontWeight = FontWeight.Medium)
+                            buildPreviewScore(q.previewNotes)?.let { sc ->
+                                CourseStaff(sc, 0, 1, -1.0, q.prompt, Modifier.fillMaxWidth().height(92.dp))
+                            }
+                            if (q.playSequence.isNotEmpty()) {
+                                PlainButton(tr("试听")) {
+                                    mtPlaySeq = q.playSequence
+                                    mtPlayTrigger++
+                                }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                q.options.forEachIndexed { oi, opt ->
+                                    val picked = mtAnswers[q.id] == oi
+                                    if (picked) AccentButton(opt) { if (!mtGraded) mtAnswers = mtAnswers + (q.id to oi) }
+                                    else PlainButton(opt) { if (!mtGraded) mtAnswers = mtAnswers + (q.id to oi) }
+                                }
+                            }
+                            if (mtGraded) {
+                                val ok = mtAnswers[q.id] == q.answerIndex
+                                Dim(if (ok) tr("正确 · {e}", "e" to q.explanation) else tr("误 · {e}", "e" to q.explanation),
+                                    color = if (ok) palette.accent else palette.warn, size = 12)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (!mtGraded) AccentButton(tr("核对答案")) {
+                    mtGraded = true
+                    val correct = mtQuestions.count { mtAnswers[it.id] == it.answerIndex }
+                    val score = if (mtQuestions.isNotEmpty()) correct * 100.0 / mtQuestions.size else 0.0
+                    val durSec = ((SystemClock.elapsedRealtime() - mtStartMs) / 1000L).toInt().coerceAtLeast(1)
+                    store.appendUnitPracticeLog(
+                        courseId = "music",
+                        unitId = selectedUnit,
+                        mode = practiceMode,
+                        source = "music_theory_loop",
+                        score = score,
+                        assisted = false,
+                        novel = true,
+                        weakTags = if (correct < mtQuestions.size) listOf("music:$selectedUnit:theory") else emptyList(),
+                        taskType = "theory_ear",
+                        materialRef = "unit_$selectedUnit",
+                        durationSec = durSec,
+                    )
+                    onRefresh()
+                } else AccentButton(tr("再练一组")) { openMusicTheoryLoop(selectedUnit) }
+            },
+            dismissButton = { PlainButton(tr("关闭")) { showMusicTheoryDialog = false } },
+        )
+    }
+
+    // ---------------- 英语：循环刷题 / AI 生成新题弹窗 ----------------
     if (showEngDrillDialog) {
         AlertDialog(
             onDismissRequest = { showEngDrillDialog = false },
-            title = { Text(tr("英语循环练习（试学不计分）")) },
+            title = { Text(tr("英语循环练习 · {u}", "u" to selectedUnit)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (loopLoading) Dim(tr("正在生成新练习题…"))
@@ -722,8 +1119,13 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                             if (engDrillGraded) {
                                 val exp = q.optInt("answer", -1)
                                 val ok = engDrillAnswers[qid] == exp.toString()
-                                Dim(if (ok) tr("正确") else tr("参考答案：{a}", "a" to (opts.getOrNull(exp) ?: "")),
-                                    color = if (ok) palette.accent else palette.warn, size = 12)
+                                val expText = opts.getOrNull(exp) ?: ""
+                                val explanation = q.optString("explanation")
+                                Dim(
+                                    if (ok) tr("正确") else tr("参考答案：{a}", "a" to expText) + (if (explanation.isNotBlank()) " · $explanation" else ""),
+                                    color = if (ok) palette.accent else palette.warn,
+                                    size = 12,
+                                )
                             }
                         } else {
                             OutlinedTextField(engDrillAnswers[qid].orEmpty(), { v -> engDrillAnswers = engDrillAnswers + (qid to v) },
@@ -735,40 +1137,216 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             },
             confirmButton = {
                 if (!engDrillGraded) AccentButton(tr("核对答案")) {
-                    engDrillRows.forEach { row ->
-                        val qid = row.optJSONObject("english")?.optString("id").orEmpty()
-                        if (qid.isNotBlank() && engDrillAnswers[qid]?.isNotBlank() == true && qid !in seenEngIds) {
-                            seenEngIds.add(qid)
+                    var okCount = 0
+                    val weak = mutableListOf<String>()
+                    engDrillRows.forEachIndexed { idx, row ->
+                        val q = row.optJSONObject("english") ?: JSONObject()
+                        val qid = q.optString("id").ifBlank { "q$idx" }
+                        val ans = engDrillAnswers[qid].orEmpty()
+                        if (qid.isNotBlank() && ans.isNotBlank() && qid !in seenEngIds) seenEngIds.add(qid)
+                        if (q.has("options")) {
+                            if (ans == q.optInt("answer", -1).toString()) okCount++
+                            else q.optString("weak_tag").ifBlank { "english:$selectedUnit:choice" }.let(weak::add)
+                        } else if (ans.isNotBlank()) {
+                            val mark = CourseLanguage.check(q, ans)
+                            if (mark.score >= 75.0) okCount++ else weak.add("english:$selectedUnit:dictation")
                         }
                     }
+                    val score = if (engDrillRows.isNotEmpty()) okCount * 100.0 / engDrillRows.size else 0.0
+                    val durSec = ((SystemClock.elapsedRealtime() - engDrillStartMs) / 1000L).toInt().coerceAtLeast(1)
+                    store.appendUnitPracticeLog(
+                        courseId = "english",
+                        unitId = selectedUnit,
+                        mode = practiceMode,
+                        source = engDrillSource,
+                        score = score,
+                        assisted = false,
+                        novel = engDrillSource == "ai",
+                        weakTags = weak,
+                        taskType = "drill",
+                        materialRef = "unit_$selectedUnit",
+                        durationSec = durSec,
+                    )
                     engDrillGraded = true
+                    onRefresh()
                 }
-                else AccentButton(tr("再练一轮")) { openEngLoop(false) }
+                else AccentButton(tr("再练一轮")) { openEngLoop(selectedUnit, false) }
             },
             dismissButton = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlainButton(tr("AI 生成")) { openEngLoop(true) }
+                    PlainButton(tr("AI 生成")) { openEngLoop(selectedUnit, true) }
                     PlainButton(tr("关闭")) { showEngDrillDialog = false }
                 }
             },
         )
     }
 
-    // ---------------- 文学细读循环 / AI 生成新选段弹窗 ----------------
+    // ---------------- 英语：AI 生成写作任务弹窗 ----------------
+    if (showEngWritingDialog) {
+        AlertDialog(
+            onDismissRequest = { showEngWritingDialog = false },
+            title = { Text(tr("英语写作任务 · {u}", "u" to selectedUnit)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (loopLoading) Dim(tr("正在生成写作任务…"))
+                    if (loopError.isNotBlank()) Dim(loopError, color = palette.warn, size = 12)
+                    engWriteTask?.let { task ->
+                        val minWords = task.optInt("min_words", 35).coerceAtLeast(20)
+                        Text(task.optString("title"), color = palette.text, fontWeight = FontWeight.Bold)
+                        task.optString("scenario_zh").takeIf { it.isNotBlank() }?.let { Dim(it, size = 12) }
+                        SelectionText(task.optString("prompt_en"))
+                        val must = task.optJSONArray("must_include")?.strings().orEmpty()
+                        if (must.isNotEmpty()) {
+                            Dim(tr("必需要点：{t}", "t" to must.joinToString("；")), size = 12, color = palette.accent)
+                        }
+                        Dim(tr("最低词数：{n} 词", "n" to minWords), size = 12)
+                        OutlinedTextField(
+                            engWriteDraft,
+                            { engWriteDraft = it.take(4000) },
+                            Modifier.fillMaxWidth(),
+                            label = { Text(tr("英文写作作答")) },
+                            minLines = 4,
+                            maxLines = 8,
+                        )
+                        engWriteCheck?.let { chk ->
+                            val statusColor = if (chk.ok) palette.accent else palette.warn
+                            Dim(tr("词数：{w}/{m}", "w" to chk.wordCount, "m" to chk.minWords), color = statusColor, size = 12)
+                            chk.spacingIssues.forEach { Dim("• $it", color = palette.warn, size = 12) }
+                            chk.chinglishHits.forEach { hit ->
+                                Dim("• ${hit.before} → ${hit.after}（${hit.reason}）", color = palette.warn, size = 12)
+                            }
+                            if (chk.ok) Dim(tr("本地自查通过"), color = palette.accent, size = 12)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PlainButton(if (engWriteShowNatural) tr("收起自然日常版") else tr("自然日常版范文")) {
+                                engWriteShowNatural = !engWriteShowNatural
+                            }
+                            PlainButton(if (engWriteShowAdvanced) tr("收起进阶凝练版") else tr("进阶凝练版范文")) {
+                                engWriteShowAdvanced = !engWriteShowAdvanced
+                            }
+                        }
+                        if (engWriteShowNatural) {
+                            Dim(task.optString("natural_exemplar"), color = palette.accent, size = 12)
+                        }
+                        if (engWriteShowAdvanced) {
+                            Dim(task.optString("advanced_exemplar"), color = palette.accent, size = 12)
+                        }
+                        if (engWriteSavedMsg.isNotBlank()) Dim(engWriteSavedMsg, color = palette.accent, size = 12)
+                    }
+                }
+            },
+            confirmButton = {
+                AccentButton(tr("自查并记录"), engWriteTask != null && engWriteDraft.isNotBlank()) {
+                    val task = engWriteTask ?: return@AccentButton
+                    val minW = task.optInt("min_words", 35).coerceAtLeast(20)
+                    val chk = Stage0Practice.checkEnglishWriting(engWriteDraft, minW)
+                    engWriteCheck = chk
+                    val weak = buildList {
+                        if (chk.wordCount < minW) add("english:$selectedUnit:length")
+                        if (chk.spacingIssues.isNotEmpty()) add("english:$selectedUnit:punctuation")
+                        if (chk.chinglishHits.isNotEmpty()) add("english:$selectedUnit:chinglish")
+                    }
+                    val score = (100.0 - (if (chk.wordCount < minW) 25.0 else 0.0) - chk.spacingIssues.size * 8.0 - chk.chinglishHits.size * 10.0)
+                        .coerceIn(0.0, 100.0)
+                    val durSec = ((SystemClock.elapsedRealtime() - engWriteStartMs) / 1000L).toInt().coerceAtLeast(1)
+                    store.appendUnitPracticeLog(
+                        courseId = "english",
+                        unitId = selectedUnit,
+                        mode = practiceMode,
+                        source = "ai_writing",
+                        score = score,
+                        assisted = engWriteShowNatural || engWriteShowAdvanced,
+                        novel = true,
+                        weakTags = weak,
+                        taskType = "writing",
+                        materialRef = task.optString("title"),
+                        durationSec = durSec,
+                    )
+                    engWriteSavedMsg = tr("已记录到加练日志（不影响结业记录）")
+                    onRefresh()
+                }
+            },
+            dismissButton = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlainButton(tr("换一题")) { openEngWriting(selectedUnit) }
+                    PlainButton(tr("关闭")) { showEngWritingDialog = false }
+                }
+            },
+        )
+    }
+
+    // ---------------- 文学：多任务类型细读循环弹窗 ----------------
     if (showLitLoopDialog) {
         AlertDialog(
             onDismissRequest = { showLitLoopDialog = false },
-            title = { Text(tr("文学细读循环（试学不计分）")) },
+            title = { Text(tr("文学循环练习 · {u}", "u" to selectedUnit)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (loopLoading) Dim(tr("正在生成全新文学选段与拆解问题…"))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(
+                            "close_reading" to "细读",
+                            "paired_comparison" to "双文本对照",
+                            "imitation_rewrite" to "片段仿写",
+                            "short_critique" to "开放短评",
+                        ).forEach { (id, label) ->
+                            if (litTaskType == id) AccentButton(label) { litTaskType = id }
+                            else PlainButton(label) { litTaskType = id }
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (litMaterialMode == "ai_new") AccentButton(tr("默认新选段")) { litMaterialMode = "ai_new" }
+                        else PlainButton(tr("默认新选段")) { litMaterialMode = "ai_new" }
+                        if (litMaterialMode == "custom") AccentButton(tr("粘贴自定义选段")) { litMaterialMode = "custom" }
+                        else PlainButton(tr("粘贴自定义选段")) { litMaterialMode = "custom" }
+                    }
+                    if (litMaterialMode == "custom") {
+                        OutlinedTextField(
+                            litCustomExcerpt,
+                            { litCustomExcerpt = it.take(3000) },
+                            Modifier.fillMaxWidth(),
+                            label = { Text(tr("粘贴自定义选段")) },
+                            minLines = 3,
+                            maxLines = 6,
+                        )
+                    }
+                    if (loopLoading) Dim(tr("正在生成选段与拆解问题…"))
                     if (loopError.isNotBlank()) Dim(loopError, color = palette.warn, size = 12)
                     if (litLoopSource.isNotBlank()) Dim(litLoopSource, color = palette.accent, size = 12)
                     if (litLoopExcerpt.isNotBlank()) SelectionText(litLoopExcerpt)
                     litLoopQuestions.forEachIndexed { idx, q -> Dim("${idx + 1}. $q", size = 13) }
+                    OutlinedTextField(
+                        litLoopAnswer,
+                        { litLoopAnswer = it.take(4000) },
+                        Modifier.fillMaxWidth(),
+                        label = { Text(tr("作答记录")) },
+                        minLines = 3,
+                        maxLines = 6,
+                    )
+                    if (litLoopSavedMsg.isNotBlank()) Dim(litLoopSavedMsg, color = palette.accent, size = 12)
                 }
             },
-            confirmButton = { AccentButton(tr("AI 生成新选段")) { openLitLoop(true) } },
+            confirmButton = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlainButton(tr("生成题目"), enabled = !loopLoading) { generateLitLoop(selectedUnit, true) }
+                    AccentButton(tr("提交记录"), litLoopAnswer.isNotBlank()) {
+                        val durSec = ((SystemClock.elapsedRealtime() - litLoopStartMs) / 1000L).toInt().coerceAtLeast(1)
+                        store.appendUnitPracticeLog(
+                            courseId = "literature",
+                            unitId = selectedUnit,
+                            mode = practiceMode,
+                            source = if (litMaterialMode == "custom") "custom_excerpt" else "ai_new_excerpt",
+                            score = null,
+                            assisted = false,
+                            novel = true,
+                            taskType = litTaskType,
+                            materialRef = litLoopSource.ifBlank { litTaskLabel(litTaskType) },
+                            durationSec = durSec,
+                        )
+                        litLoopSavedMsg = tr("已记录到加练日志（不影响结业记录）")
+                        onRefresh()
+                    }
+                }
+            },
             dismissButton = { PlainButton(tr("关闭")) { showLitLoopDialog = false } },
         )
     }

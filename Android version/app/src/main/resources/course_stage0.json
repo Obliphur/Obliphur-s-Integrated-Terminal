@@ -18980,5 +18980,3353 @@
         }
       ]
     }
+  },
+  "practice_modes": [
+    {
+      "id": "similar",
+      "label": "同类练习",
+      "desc": "锁定当前单元知识点与难度，替换全新素材或题目。",
+      "effective_mode": "test",
+      "record_evidence": true,
+      "requires_novel_material": true,
+      "allow_hints": false,
+      "uses_ai": true
+    },
+    {
+      "id": "variant",
+      "label": "变式迁移",
+      "desc": "改变情境、体裁或考查角度，检验迁移能力。",
+      "effective_mode": "variant",
+      "record_evidence": true,
+      "requires_novel_material": true,
+      "allow_hints": false,
+      "uses_ai": true
+    },
+    {
+      "id": "targeted_weak",
+      "label": "针对补弱",
+      "desc": "围绕历史错因、薄弱技能与未达标要点定向出题。",
+      "effective_mode": "practice",
+      "record_evidence": true,
+      "requires_novel_material": true,
+      "allow_hints": true,
+      "uses_ai": true
+    },
+    {
+      "id": "stretch",
+      "label": "难度拔高",
+      "desc": "在当前单元知识边界内增加复杂度，不越级引入未学概念。",
+      "effective_mode": "variant",
+      "record_evidence": true,
+      "requires_novel_material": true,
+      "allow_hints": false,
+      "uses_ai": true
+    },
+    {
+      "id": "mixed",
+      "label": "综合串联",
+      "desc": "串联当前单元与已学先修单元的技能进行综合训练。",
+      "effective_mode": "variant",
+      "record_evidence": true,
+      "requires_novel_material": true,
+      "allow_hints": false,
+      "uses_ai": true
+    },
+    {
+      "id": "delayed_novel",
+      "label": "陌生复测",
+      "desc": "使用全新陌生素材家族检验长期保持。",
+      "effective_mode": "review",
+      "record_evidence": true,
+      "requires_novel_material": true,
+      "allow_hints": false,
+      "uses_ai": true
+    },
+    {
+      "id": "revisit",
+      "label": "重温讲解",
+      "desc": "重读概念讲解、示范与正反例对照，不计分。",
+      "effective_mode": "practice",
+      "record_evidence": false,
+      "requires_novel_material": false,
+      "allow_hints": true,
+      "uses_ai": false
+    },
+    {
+      "id": "redo",
+      "label": "重做原题",
+      "desc": "重做本单元原题并保留修订历史，不覆盖首次原稿。",
+      "effective_mode": "practice",
+      "record_evidence": true,
+      "requires_novel_material": false,
+      "allow_hints": true,
+      "uses_ai": false
+    }
+  ],
+  "practice_specs": {
+    "literature": {
+      "0.1": {
+        "course": "literature",
+        "unit_id": "0.1",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "文本抓主干：事件压缩与段落功能",
+        "objective": "用 2–3 句话忠实压缩文本主干，并对照区分「现代叙事段」与「非虚构论述段」的段落功能。",
+        "benchmark_ref": "课标「整体把握文本脉络」；PISA 阅读素养信息提取与结构压缩层级",
+        "skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast"
+        ],
+        "competency_map": {
+          "lit.s0.main_trunk": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.para_function": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.genre_contrast": {
+            "dimension": "dim_expression",
+            "ability": "ab_clarity_style"
+          }
+        },
+        "prerequisites": [],
+        "prerequisite_skill_ids": [],
+        "concept_titles": [
+          "一、叙事段 vs 非虚构段：两种抓主干坐标",
+          "二、段落功能四问"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：事件的机械复述 vs 主干压缩与功能定位",
+          "shifts": [
+            "删掉空泛赞叹（“非常感人”“歌颂亲情”），改用具体动作链压缩事件。",
+            "把“为什么写这么细”翻译成段落功能（用吃力动作承载情感重心），而非替人物乱下结论。",
+            "若对照非虚构文本，需把“动作链”换成“主张—举例—转折链”。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "只抄大段原文或只写“描写很优美”，未压缩出行动主线，也未说明第二段功能。",
+          "pass": "忠实概括出乘船去赵庄的事件主干，并引用原文指出第二段烘托急切心境/速度感的作用。",
+          "excellent": "主干压缩精炼无脑补，能准确引用“向船尾跑去了”“还以为船慢”等句，精准拆出感官描写对叙事节奏与视点心境的功能。"
+        },
+        "material_families": [
+          "lit.s0.01.narrative-shexi",
+          "lit.s0.01.nonfiction-woolf",
+          "lit.s0.01.retest-baicaoyuan",
+          "lit.s0.01.retest-orwell"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 30,
+        "study_minutes": 30,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.2": {
+        "course": "literature",
+        "unit_id": "0.2",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "事实与推断的硬边界",
+        "objective": "严格划清「原文白纸黑字事实」「有线索支撑的合理推断」与「无依据的过度脑补」三道界线。",
+        "benchmark_ref": "PISA「整合与解释 vs 评估」；课标批判性阅读「实证意识」",
+        "skill_ids": [
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard"
+        ],
+        "competency_map": {
+          "lit.s0.fact_vs_infer": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.overreach_guard": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          }
+        },
+        "prerequisites": [
+          "0.1"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast"
+        ],
+        "concept_titles": [
+          "一、三栏硬边界：事实 / 有据推断 / 过度脑补",
+          "二、四类高危脑补信号"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：混写结论 vs 三栏剥离",
+          "shifts": [
+            "把“专门欺压”“早就看穿”一类全称动机判断从事实栏剔除。",
+            "对“羼水也很为难”作出克制的有据推断，并准确指出支持词句。",
+            "保留文本未交代的动机空白，不替人物强行定罪。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "把“祥林嫂绝望赴死”或“‘我’冷酷敷衍”直接写成原文事实，未分三栏。",
+          "pass": "三栏齐全，能用引号锚定“我说不清”“切切的说”等原句作推断依据，明确标出脑补边界。",
+          "excellent": "事实极干净，有据推断谨慎留有余地，对“过度脑补为什么越界”的解释直指关键证据缺口。"
+        },
+        "material_families": [
+          "lit.s0.02.fiction-zhufu",
+          "lit.s0.02.translated-chekhov",
+          "lit.s0.02.retest-jinan",
+          "lit.s0.02.retest-montaigne"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 30,
+        "study_minutes": 30,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.3": {
+        "course": "literature",
+        "unit_id": "0.3",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "潜台词与留白张力",
+        "objective": "告别“干巴巴的免责声明式阅读”，学会在证据约束下读懂沉默、停顿与反差，并比较多种合理读法的强弱。",
+        "benchmark_ref": "英美文学细读（Close Reading）复义与张力分析；课标「审美鉴赏」言外之意体悟",
+        "skill_ids": [
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue"
+        ],
+        "competency_map": {
+          "lit.s0.subtext_reading": {
+            "dimension": "dim_aesthetic",
+            "ability": "ab_imagery_style"
+          },
+          "lit.s0.multi_reading_eval": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.textual_clue": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard"
+        ],
+        "concept_titles": [
+          "一、警惕“免责声明式伪严谨”",
+          "二、衡量多种合理读法的三档证据尺度"
+        ],
+        "exemplar_contrast": {
+          "title": "干瘪免责 / 武断独断 vs 有线索的多元读法",
+          "shifts": [
+            "拒绝“原文没明说=没有意义”的免责懒政，盯住“动着嘴唇却没有作声”的具体留白信号。",
+            "用“欢喜”一词排除“毫无感情”的武断读法，展示证据约束。",
+            "并列呈现兼容的多种读法，不强迫压缩成单一标签。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "只说“他们吵架了”或把没明说的手术直接当事实强行展开编造后续剧情。",
+          "pass": "抓住至少一处隐喻/反问与“笑着却攥紧桌边”的动作反差，说出潜台词冲突并比较读法。",
+          "excellent": "敏锐抓住字面温和与肢体/言外抗拒的分裂，给出至少两种有文本锚点的读法并论证强弱。"
+        },
+        "material_families": [
+          "lit.s0.03.hemingway-iceberg",
+          "lit.s0.03.ohenry-magi",
+          "lit.s0.03.retest-achang",
+          "lit.s0.03.retest-hetang"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.4": {
+        "course": "literature",
+        "unit_id": "0.4",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "原文立据：「判断—引文—分析」三连击",
+        "objective": "掌握以精确短引文锚定判断的三连击结构，并对接原句硬锚点校验（quote_anchor），告别空谈与改写冒充。",
+        "benchmark_ref": "课标「有据表达」；OIT 文学四维评分硬锚点协议（quote_anchor）",
+        "skill_ids": [
+          "lit.s0.quote_accuracy",
+          "lit.s0.claim_quote_link",
+          "lit.s0.evidence_scope"
+        ],
+        "competency_map": {
+          "lit.s0.quote_accuracy": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.claim_quote_link": {
+            "dimension": "dim_expression",
+            "ability": "ab_clarity_style"
+          },
+          "lit.s0.evidence_scope": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard",
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue"
+        ],
+        "concept_titles": [
+          "一、「判断—引文—分析」三连击公式",
+          "二、原句硬锚点（quote_anchor）避坑提醒"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：改写空谈 / 整段堆砌 vs 三连击锚定",
+          "shifts": [
+            "删掉凭记忆改写的伪引文，严格用原文原字加上引号。",
+            "把“一直讨厌掌柜”替换为更贴近“低声”“恳求”的尊严维护与无力感判断。",
+            "在分析句里逐个拆解“低声”“连用叠字”“恳求”的作用，而不是贴完引文就结束。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "未用引号逐字引用原文，或引号内为自行改写，自查未通过。",
+          "pass": "两组三连击均含准确引文并锚定成功，能解释“排出”“窃书”等细节如何支撑判断。",
+          "excellent": "判断克制精准，引文短小犀利（如对比“站着”与“长衫”），分析不仅解释作用还标出推断边界。"
+        },
+        "material_families": [
+          "lit.s0.04.fiction-kongyiji-open",
+          "lit.s0.04.prose-hetang-open",
+          "lit.s0.04.retest-baicaoyuan-bird",
+          "lit.s0.04.retest-orwell-politics"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.5": {
+        "course": "literature",
+        "unit_id": "0.5",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "人物关系、行动顺序与叙述视角",
+        "objective": "分清时间先后与因果逻辑，并识别第一人称或有限视角的「信息权限与盲区」，避免替视角盲区武断填坑。",
+        "benchmark_ref": "叙事学（Narratology）聚焦权限与时序分析；PISA 因果甄别层级",
+        "skill_ids": [
+          "lit.s0.sequence_causal",
+          "lit.s0.pov_limit",
+          "lit.s0.char_relation"
+        ],
+        "competency_map": {
+          "lit.s0.sequence_causal": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.pov_limit": {
+            "dimension": "dim_aesthetic",
+            "ability": "ab_imagery_style"
+          },
+          "lit.s0.char_relation": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard",
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue",
+          "lit.s0.quote_accuracy",
+          "lit.s0.claim_quote_link",
+          "lit.s0.evidence_scope"
+        ],
+        "concept_titles": [
+          "一、先后不等于因果",
+          "二、叙述视角（POV）的权限与盲区"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：错把 POV 偏见当事实 vs 拆清顺序与视角落差",
+          "shifts": [
+            "先列出无形容词修饰的客观行动时间线。",
+            "把“我料定”“我想”标注为第一人称主观推测，而不是故事铁案。",
+            "指出“走向分驻所”的动机空白，避免乱补因果。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "只说“他是个疯子所以乱想”，未比较小序和正文双视角，也未指出强行因果跳跃。",
+          "pass": "准确指出两层视角的错位，并用原文例子说明他如何把孤立事件连成迫害因果。",
+          "excellent": "敏锐指出小序的“医疗/世俗框”与日记“恐惧自洽链”之间的张力，精准拆出“先后/偶遇≠密谋因果”的机理。"
+        },
+        "material_families": [
+          "lit.s0.05.fiction-kuangren",
+          "lit.s0.05.fiction-chekhov-clerk",
+          "lit.s0.05.retest-tengye-lecture",
+          "lit.s0.05.retest-ohenry-soapy"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.6": {
+        "course": "literature",
+        "unit_id": "0.6",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "非虚构细读入门：主张、论据、隐含前提与限定词",
+        "objective": "运用简化版 Toulmin 论证四要素模型拆解非虚构说理段，识别未明言的隐含前提以及决定论述分寸的限定词。",
+        "benchmark_ref": "简化版 Toulmin 论证图式（Claim–Grounds–Warrant–Qualifier）；课标「思辨性阅读与表达」",
+        "skill_ids": [
+          "lit.s0.claim_grounds",
+          "lit.s0.warrant_premise",
+          "lit.s0.qualifier_tone"
+        ],
+        "competency_map": {
+          "lit.s0.claim_grounds": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.warrant_premise": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.qualifier_tone": {
+            "dimension": "dim_expression",
+            "ability": "ab_clarity_style"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard",
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue",
+          "lit.s0.quote_accuracy",
+          "lit.s0.claim_quote_link",
+          "lit.s0.evidence_scope",
+          "lit.s0.sequence_causal",
+          "lit.s0.pov_limit",
+          "lit.s0.char_relation"
+        ],
+        "concept_titles": [
+          "一、简化版 Toulmin 论证四件套",
+          "二、为什么限定词决定论证的诚实度"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：贴结论标签 vs 拆解四要素",
+          "shifts": [
+            "恢复原文被漏掉的分类限定词（“少数则须”“只限”），不再说出“什么书都要精读”。",
+            "补出连接“书外观察”与“读书长才”的隐含前提。",
+            "分清“论据清单”与“总主张”，避免拿例子复述代替逻辑拆解。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "只概括“要热爱自己的工作”，未拆出隐含前提，也漏掉“只要……实实在在……”的前提条件。",
+          "pass": "完整拆出主张、例证（总统与车夫）、隐含前提及成立条件，并引用原句。",
+          "excellent": "精准指认“学理上的性质”与“俗人眼里的高下”两套评判标准，并敏锐捕捉“信得过才去当”的约束条件。"
+        },
+        "material_families": [
+          "lit.s0.06.nonfiction-liangqichao",
+          "lit.s0.06.nonfiction-luxun-confidence",
+          "lit.s0.06.retest-orwell-loop",
+          "lit.s0.06.retest-montaigne-custom"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 90,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 4,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": true
+        }
+      },
+      "0.7": {
+        "course": "literature",
+        "unit_id": "0.7",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "浅近文言与古典小品精读入门",
+        "objective": "借助简明词注与白话对照表，先打通文言断句、省略主语与古今异义，再品读古典小品的留白、节奏与意境。",
+        "benchmark_ref": "课标「浅易文言文阅读」实词虚词与句式推断；古典小品意境与白描鉴赏",
+        "skill_ids": [
+          "lit.s0.classical_lexicon",
+          "lit.s0.classical_syntax",
+          "lit.s0.classical_taste"
+        ],
+        "competency_map": {
+          "lit.s0.classical_lexicon": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.classical_syntax": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.classical_taste": {
+            "dimension": "dim_aesthetic",
+            "ability": "ab_imagery_style"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard",
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue",
+          "lit.s0.quote_accuracy",
+          "lit.s0.claim_quote_link",
+          "lit.s0.evidence_scope",
+          "lit.s0.sequence_causal",
+          "lit.s0.pov_limit",
+          "lit.s0.char_relation",
+          "lit.s0.claim_grounds",
+          "lit.s0.warrant_premise",
+          "lit.s0.qualifier_tone"
+        ],
+        "concept_titles": [
+          "一、文言精读三步走：先疏通骨肉，再品尝留白",
+          "二、本单元高频虚词与文言线索速查表"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：望文生义+只贴翻译 vs 先疏通词句再品意境",
+          "shifts": [
+            "纠偏“闲人=游手好闲”的现代词望文生义，结合“无与为乐”与“贬官背景”读出双关滋味。",
+            "先落实“盖（大概是）”“但……耳（只是……罢了）”的字面精义，再分析比喻手法。",
+            "不拿整段白话译文凑字数，而是抓出最凝练的一两个字眼品读。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "把古文整段白话复述一遍，未落实字词原义，也未点出对话/动作的刻画妙处。",
+          "pass": "字词解释无误，能引用原文具体动作或对话分析人物性情特点。",
+          "excellent": "词义、句式（如“不”通“否”、省略主语）把握精准，能精妙赏析《世说新语》“言简意足、一字立骨”的小品笔法。"
+        },
+        "material_families": [
+          "lit.s0.07.classical-shishuo",
+          "lit.s0.07.classical-taohuayuan",
+          "lit.s0.07.retest-yueyang",
+          "lit.s0.07.retest-zouji"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 40,
+        "study_minutes": 40,
+        "practice_minutes": 90,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 4,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": true
+        }
+      },
+      "0.8": {
+        "course": "literature",
+        "unit_id": "0.8",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "跨体裁微对照与结构化短评写作",
+        "objective": "围绕同一母题并置两段不同体裁/时代的经典文本，在弱评与强评逐句拆解中掌握 200–280 字结构化短评写作，并完成隔日修订与自选书目迁移。",
+        "benchmark_ref": "课标「跨时代跨体裁比较阅读」；大学人文写作「主张—双证据—对照分析—边界—修订」五步规范",
+        "skill_ids": [
+          "lit.s0.cross_genre_compare",
+          "lit.s0.structured_review",
+          "lit.s0.self_revision",
+          "lit.s0.text_anchor_synth"
+        ],
+        "competency_map": {
+          "lit.s0.cross_genre_compare": {
+            "dimension": "dim_aesthetic",
+            "ability": "ab_imagery_style"
+          },
+          "lit.s0.structured_review": {
+            "dimension": "dim_expression",
+            "ability": "ab_clarity_style"
+          },
+          "lit.s0.self_revision": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.text_anchor_synth": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard",
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue",
+          "lit.s0.quote_accuracy",
+          "lit.s0.claim_quote_link",
+          "lit.s0.evidence_scope",
+          "lit.s0.sequence_causal",
+          "lit.s0.pov_limit",
+          "lit.s0.char_relation",
+          "lit.s0.claim_grounds",
+          "lit.s0.warrant_premise",
+          "lit.s0.qualifier_tone",
+          "lit.s0.classical_lexicon",
+          "lit.s0.classical_syntax",
+          "lit.s0.classical_taste"
+        ],
+        "concept_titles": [
+          "一、同母题双对照：别比谁“更厉害”，要看“分工怎么不同”",
+          "二、200–280 字结构化短评四段骨架 & 弱评强评逐句拆解"
+        ],
+        "exemplar_contrast": {
+          "title": "弱评 vs 强评整体对照（完整 230 字样板）",
+          "shifts": [
+            "第 1 句立刻建立共同对比轴（“视角尺度”与“如何安顿孤意”），拒绝“古文简洁/现代详细”废话。",
+            "甲乙两篇都落回准确短引文（“余舟一芥”“一定要做的事”），且句句围绕“藏情绪 vs 剖心理”互照。",
+            "结尾收住边界（只证明了两篇各自策略，不乱概括古人与现代人全部心态，并指出留白处）。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "字数严重不足或偏离 200–280 字范围；各写各的毫无对照；或缺少两篇原文精确引文。",
+          "pass": "结构完整、对照清楚，两篇各有准确引文，能对比明艳记忆与惨淡家境的写法差异。",
+          "excellent": "200–280 字极其凝练，对比轴犀利、双引文互照紧密、能准确守住“片段节选尚待全篇照应”的边界。"
+        },
+        "material_families": [
+          "lit.s0.08.cross-motif-memory",
+          "lit.s0.08.cross-motif-discipline",
+          "lit.s0.08.retest-revision-cycle",
+          "lit.s0.08.retest-self-book-transfer"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 45,
+        "study_minutes": 45,
+        "practice_minutes": 105,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 4,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": true
+        }
+      },
+      "0.exam": {
+        "course": "literature",
+        "unit_id": "0.exam",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "Stage 0 综合检验：经典双体裁细读与有据表达",
+        "objective": "在两篇全新陌生经典节选（叙事文学 + 古今非虚构小品）上独立调动 Stage 0 全部能力：抓主干、分事实推断、读懂留白、严格引用立据、析视角时序并输出结构化短评。",
+        "benchmark_ref": "Stage 0 毕业门槛：独立完成陌生文本四维客观评估前导训练，不依赖预设剧透或模版填空",
+        "skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.subtext_reading",
+          "lit.s0.quote_accuracy",
+          "lit.s0.pov_limit",
+          "lit.s0.claim_grounds",
+          "lit.s0.classical_lexicon",
+          "lit.s0.structured_review"
+        ],
+        "competency_map": {
+          "lit.s0.main_trunk": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.fact_vs_infer": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.subtext_reading": {
+            "dimension": "dim_aesthetic",
+            "ability": "ab_imagery_style"
+          },
+          "lit.s0.quote_accuracy": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.pov_limit": {
+            "dimension": "dim_aesthetic",
+            "ability": "ab_imagery_style"
+          },
+          "lit.s0.claim_grounds": {
+            "dimension": "dim_reasoning",
+            "ability": "ab_argument_logic"
+          },
+          "lit.s0.classical_lexicon": {
+            "dimension": "dim_reading",
+            "ability": "ab_text_evidence"
+          },
+          "lit.s0.structured_review": {
+            "dimension": "dim_expression",
+            "ability": "ab_clarity_style"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8"
+        ],
+        "prerequisite_skill_ids": [
+          "lit.s0.main_trunk",
+          "lit.s0.para_function",
+          "lit.s0.genre_contrast",
+          "lit.s0.fact_vs_infer",
+          "lit.s0.overreach_guard",
+          "lit.s0.subtext_reading",
+          "lit.s0.multi_reading_eval",
+          "lit.s0.textual_clue",
+          "lit.s0.quote_accuracy",
+          "lit.s0.claim_quote_link",
+          "lit.s0.evidence_scope",
+          "lit.s0.sequence_causal",
+          "lit.s0.pov_limit",
+          "lit.s0.char_relation",
+          "lit.s0.claim_grounds",
+          "lit.s0.warrant_premise",
+          "lit.s0.qualifier_tone",
+          "lit.s0.classical_lexicon",
+          "lit.s0.classical_syntax",
+          "lit.s0.classical_taste",
+          "lit.s0.cross_genre_compare",
+          "lit.s0.structured_review",
+          "lit.s0.self_revision",
+          "lit.s0.text_anchor_synth"
+        ],
+        "concept_titles": [
+          "Stage 0 综合考场五条硬准则"
+        ],
+        "exemplar_contrast": {
+          "title": "综合考场：不及格答卷 vs 优秀达标答卷标尺",
+          "shifts": [
+            "不写空洞赞美，用“嘲笑→视角切回→末段物证串联”解释叙事结构如何生效。",
+            "准确引用末段物证，指出作画过程属于“强证据推断+叙事留白”。",
+            "避免用“一直很爱”“所有伟大艺术家”一类越界拔高。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "四项任务缺漏；未区分物证事实与逆向推断；引文缺失或擅自改字。",
+          "pass": "主干忠实、能指出末段物证拼图式的留白反转效果，至少两处准确引文并守住脑补边界。",
+          "excellent": "四项回应严丝合缝：看透“故意不写夜间现场”的POV控场力，且能诚实指出即使强如物证拼图也仍属文本内极强推断而非目击记叙。"
+        },
+        "material_families": [
+          "lit.s0.exam.narrative-last-leaf",
+          "lit.s0.exam.nonfiction-shishuo",
+          "lit.s0.exam.retest-necklace",
+          "lit.s0.exam.retest-songlian"
+        ],
+        "allowed_range": {
+          "length_chars": [
+            220,
+            420
+          ],
+          "task_types": [
+            "close_reading",
+            "paired_comparison",
+            "imitation_rewrite",
+            "short_critique"
+          ],
+          "genres": [
+            "fiction",
+            "essay",
+            "nonfiction",
+            "documentary",
+            "classic",
+            "free"
+          ],
+          "needs_human_review_for": [
+            "classical_translation",
+            "direct_quote_accuracy"
+          ]
+        },
+        "estimated_minutes": 50,
+        "study_minutes": 50,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 2,
+        "tier_tags": {
+          "core_path": false,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      }
+    },
+    "music": {
+      "0.1": {
+        "course": "music",
+        "unit_id": "0.1",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "坐姿、手型、指法与黑键 2+3 坐标",
+        "objective": "建立自然放松的坐姿与手型，熟记左右手 1–5 指法编号，并用黑键 2+3 分组精准定位白键 C、F 与中央 C4。",
+        "benchmark_ref": "ABRSM Initial Grade 键盘定向与基础姿态；RCM Preparatory A 预备键盘探索",
+        "skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard"
+        ],
+        "competency_map": {
+          "music.s0.posture_finger": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.keyboard": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          }
+        },
+        "prerequisites": [],
+        "prerequisite_skill_ids": [],
+        "concept_titles": [
+          "自然坐姿与「握小球」手型",
+          "左右手对称的指法编号 1–5",
+          "黑键 2+3 坐标法：先找 C 与 F"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：找键与触键姿态",
+          "shifts": [
+            "定位方式：从「逐键死数」升级为「黑键 2+3 几何锚点一眼定位」。",
+            "发力方式：从「手腕下砸/折指僵硬」升级为「自然重量落键、指尖站立」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "仅靠从最左端数白键定位，或指法编号左右手混淆。",
+          "pass": "能用 2+3 黑键组正确找出 C/F，说清 1–5 指编号并检查手型。",
+          "excellent": "定位准确迅速，能同时描述左右手对称指法与 1/5 指触键细节。"
+        },
+        "material_families": [
+          "music.s0.01.family-a",
+          "music.s0.01.family-b",
+          "music.s0.01.retest-a",
+          "music.s0.01.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "treble",
+          "time_sigs": [
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            67
+          ],
+          "lh_range": [],
+          "rhythm": "basic",
+          "bpm": [
+            54,
+            66
+          ],
+          "forbid": [
+            "accidentals",
+            "triads",
+            "eighth",
+            "dotted",
+            "bass_clef",
+            "two_hands"
+          ],
+          "task_types": [
+            "note_id",
+            "keyboard",
+            "rhythm_tap",
+            "sight_reading"
+          ]
+        },
+        "estimated_minutes": 30,
+        "study_minutes": 30,
+        "practice_minutes": 90,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 4,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.2": {
+        "course": "music",
+        "unit_id": "0.2",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "稳定拍点、全二四分音符与休止符",
+        "objective": "在 4/4 拍稳定脉冲下，准确辨认并演奏全/二/四分音符与对应的全/二/四分休止符，配合 Kodály 节奏音节保持满拍时值。",
+        "benchmark_ref": "ABRSM Initial Grade 基本时值与休止符；Kodály 稳定脉冲与 ta / ta-a / ta-a-a-a",
+        "skill_ids": [
+          "music.s0.beat",
+          "music.s0.note_rest_values"
+        ],
+        "competency_map": {
+          "music.s0.beat": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.note_rest_values": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          }
+        },
+        "prerequisites": [
+          "0.1"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard"
+        ],
+        "concept_titles": [
+          "稳定拍点（Steady Beat）与 4/4 拍骨架",
+          "全/二/四分音符与 Kodály 节奏音节",
+          "全/二/四分休止符：静音也是音乐"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：休止符与长音时值",
+          "shifts": [
+            "时值边界：从「只关注何时按下」升级为「同样关心何时抬起（Release）」。",
+            "休止处理：从「跳过空白」升级为「用呼吸和空拍稳稳数出静音拍」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "漏数休止拍或把二分音符当一拍弹完。",
+          "pass": "拍数总计正确，长音基本撑满拍数，休止拍未粘连。",
+          "excellent": "在 60 BPM 下脉冲如钟摆般均匀，起音与抬指干脆准确。"
+        },
+        "material_families": [
+          "music.s0.02.family-a",
+          "music.s0.02.family-b",
+          "music.s0.02.retest-a",
+          "music.s0.02.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "treble",
+          "time_sigs": [
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            67
+          ],
+          "lh_range": [],
+          "rhythm": "basic",
+          "bpm": [
+            58,
+            72
+          ],
+          "forbid": [
+            "accidentals",
+            "triads",
+            "eighth",
+            "dotted",
+            "bass_clef",
+            "two_hands"
+          ],
+          "task_types": [
+            "rhythm_tap",
+            "note_values",
+            "sight_reading",
+            "ear_rhythm"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 120,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 5,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.3": {
+        "course": "music",
+        "unit_id": "0.3",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "高音谱表锚点（C4–G5）与级进跳进识谱",
+        "objective": "不再从下往上死数口诀，而是用 C4、G4、C5 三个高音谱表地标快速定位 C4–G5 全部音高，并一眼分辨级进（Step）与跳进（Skip）。",
+        "benchmark_ref": "ABRSM Initial Grade 高音谱表识谱；RCM Preparatory A 级进与跳进识别",
+        "skill_ids": [
+          "music.s0.treble",
+          "music.s0.step_skip"
+        ],
+        "competency_map": {
+          "music.s0.treble": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.step_skip": {
+            "dimension": "dim_listening",
+            "ability": "ab_aural_discrim"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values"
+        ],
+        "concept_titles": [
+          "高音谱表三锚点：C4 · G4 · C5（拓展到 G5）",
+          "看「形状」识谱：级进（Step）与跳进（Skip）"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：高音谱表读谱方法",
+          "shifts": [
+            "定位路径：从「每次都从最底线重数」升级为「就近找 C4/G4/C5 锚点推算」。",
+            "读谱单位：从「孤立单音」升级为「看相邻两音的线间形状（级进/跳进）」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "混淆第四线/第五线或把上加一间 G5 当成 F5。",
+          "pass": "线间位置与音名准确，能分辨级进与跳进。",
+          "excellent": "直接通过 C5 锚点连读整段，读谱与拍点不断档。"
+        },
+        "material_families": [
+          "music.s0.03.family-a",
+          "music.s0.03.family-b",
+          "music.s0.03.retest-a",
+          "music.s0.03.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "treble",
+          "time_sigs": [
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            79
+          ],
+          "lh_range": [],
+          "rhythm": "basic",
+          "bpm": [
+            60,
+            72
+          ],
+          "forbid": [
+            "accidentals",
+            "triads",
+            "dotted",
+            "bass_clef",
+            "two_hands"
+          ],
+          "task_types": [
+            "staff_treble",
+            "ear_step_skip",
+            "sight_reading",
+            "melody_playback"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 150,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 6,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.4": {
+        "course": "music",
+        "unit_id": "0.4",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "常用拍号（2/4·3/4·4/4）、八分音符与连断奏",
+        "objective": "掌握 2/4、3/4、4/4 三种常用拍号的强弱规律，稳定拆分八分音符与八分休止符（Kodály ti-ti），并用触键清晰区分连奏（Legato）与断奏（Staccato）。",
+        "benchmark_ref": "ABRSM Initial Grade 2/4·3/4·4/4 拍号与奏法；Kodály ti-ti 八分音符分割",
+        "skill_ids": [
+          "music.s0.meter_eighth",
+          "music.s0.articulation"
+        ],
+        "competency_map": {
+          "music.s0.meter_eighth": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.articulation": {
+            "dimension": "dim_expression",
+            "ability": "ab_phrase_shape"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip"
+        ],
+        "concept_titles": [
+          "三种常用拍号与强弱规律",
+          "八分音符与八分休止符（Kodály ti-ti）",
+          "连奏（Legato）与断奏（Staccato）"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：八分音符与断奏处理",
+          "shifts": [
+            "细分稳定性：从「见密就加速」升级为「拍点不变、内部细分」。",
+            "触键控制：从「只靠砸键出声」升级为「手指交替衔接（连）与指尖回弹（断）」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "八分音符抢拍加速，或连/断奏听起来没有区别。",
+          "pass": "半拍均匀、强弱拍清楚，能说出并做出连断差异。",
+          "excellent": "2/4 律动稳健有精神，断奏轻盈有弹性而不砸键。"
+        },
+        "material_families": [
+          "music.s0.04.family-a",
+          "music.s0.04.family-b",
+          "music.s0.04.retest-a",
+          "music.s0.04.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "treble",
+          "time_sigs": [
+            "2/4",
+            "3/4",
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            76
+          ],
+          "lh_range": [],
+          "rhythm": "eighth",
+          "bpm": [
+            60,
+            76
+          ],
+          "forbid": [
+            "accidentals",
+            "triads",
+            "dotted",
+            "bass_clef",
+            "two_hands"
+          ],
+          "task_types": [
+            "rhythm_tap",
+            "articulation",
+            "sight_reading",
+            "ear_rhythm"
+          ]
+        },
+        "estimated_minutes": 38,
+        "study_minutes": 38,
+        "practice_minutes": 150,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 6,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.5": {
+        "course": "music",
+        "unit_id": "0.5",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "低音谱表锚点（C3/F3/C4）与大谱表交替对话",
+        "objective": "掌握低音谱表三锚点 C3、F3、C4 与完整 G2–C4 音域，学会看懂大括号连接的大谱表（Grand Staff），并在双手交替接力时保持不断拍。",
+        "benchmark_ref": "ABRSM Initial Grade 低音谱表与大谱表；RCM Preparatory A 双手交替视奏",
+        "skill_ids": [
+          "music.s0.bass",
+          "music.s0.grand_alternating"
+        ],
+        "competency_map": {
+          "music.s0.bass": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.grand_alternating": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation"
+        ],
+        "concept_titles": [
+          "低音谱表三锚点：C3 · F3 · C4",
+          "大谱表（Grand Staff）与中央 C 的桥梁作用"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：低音读谱与换手接力",
+          "shifts": [
+            "谱表切换：从「用高音口诀硬套低音」升级为「用 F3/C3/C4 独立坐标读低音」。",
+            "换手节奏：从「弹完才找另一只手」升级为「提前 1 拍视觉预读+悬停交棒」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "把低音上加一线 C4 或第五线 A3 读成高音谱音名。",
+          "pass": "准确读出全部低音音名并理解 B3/C4 加线位置。",
+          "excellent": "读谱顺畅无犹豫，手位移动提前准备且脉冲稳定。"
+        },
+        "material_families": [
+          "music.s0.05.family-a",
+          "music.s0.05.family-b",
+          "music.s0.05.retest-a",
+          "music.s0.05.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "4/4",
+            "3/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            74
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "basic",
+          "bpm": [
+            60,
+            74
+          ],
+          "forbid": [
+            "accidentals",
+            "triads",
+            "dotted",
+            "simultaneous_two_hands"
+          ],
+          "task_types": [
+            "staff_bass",
+            "grand_alternating",
+            "sight_reading",
+            "ear_direction"
+          ]
+        },
+        "estimated_minutes": 38,
+        "study_minutes": 38,
+        "practice_minutes": 150,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 6,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.6": {
+        "course": "music",
+        "unit_id": "0.6",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "全半音、升降还原号、等音异名与 C 大调音阶",
+        "objective": "理解键盘全音与半音（含白键自然半音 E-F 与 B-C），掌握升/降/还原号的小节作用域与 E♯=F、C♭=B 等音异名，并规范弹奏左右手单手 C 大调一八度音阶。",
+        "benchmark_ref": "ABRSM Grade 1 乐理（全半音、临时变音记号、等音异名）与单手 C 大调一八度音阶",
+        "skill_ids": [
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale"
+        ],
+        "competency_map": {
+          "music.s0.half_whole_accidental": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.c_major_scale": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation",
+          "music.s0.bass",
+          "music.s0.grand_alternating"
+        ],
+        "concept_titles": [
+          "半音（Half Step）与全音（Whole Step）",
+          "升号（♯）、降号（♭）、还原号（♮）与小节作用域",
+          "等音异名（Enharmonic）：重点认清 E♯ = F 与 C♭ = B",
+          "左右手单手 C 大调一八度音阶（全-全-半-全-全-全-半）"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：变音号识别与音阶穿跨指",
+          "shifts": [
+            "变音认知：从「升降号=黑键」升级为「升降号=左右移半音（含白键等音）」。",
+            "音阶动作：从「弹到 3 指再僵硬拐弯」升级为「拇指提前穿入/手腕水平平滑移动」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "忽略同小节作用域延续规则，或把 E♯ / C♭ 误认为黑键。",
+          "pass": "准确读出全部实际音高、解释作用域，并指明 E♯=F、C♭=B。",
+          "excellent": "能用自然半音原理清晰解释白键等音，且小节线/还原号边界零失误。"
+        },
+        "material_families": [
+          "music.s0.06.family-a",
+          "music.s0.06.family-b",
+          "music.s0.06.retest-a",
+          "music.s0.06.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            74
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "basic",
+          "bpm": [
+            58,
+            72
+          ],
+          "forbid": [
+            "triads",
+            "dotted"
+          ],
+          "task_types": [
+            "accidentals",
+            "half_whole",
+            "c_major_scale",
+            "sight_reading"
+          ]
+        },
+        "estimated_minutes": 42,
+        "study_minutes": 42,
+        "practice_minutes": 180,
+        "recommended_sessions": 3,
+        "recommended_practice_sessions": 7,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.7": {
+        "course": "music",
+        "unit_id": "0.7",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "附点节奏与基础力度表情（p / mf / f / cresc. / dim.）",
+        "objective": "准确数出附点二分音符（3 拍）与「附点四分+八分」（1.5+0.5 拍）的复合时值，并在演奏中通过触键重量变化做出 p、mf、f、cresc. 与 dim. 力度层次。",
+        "benchmark_ref": "ABRSM Grade 1 附点节奏与基础力度记号；RCM Preparatory B 乐句力度变化",
+        "skill_ids": [
+          "music.s0.dotted_rhythm",
+          "music.s0.dynamics"
+        ],
+        "competency_map": {
+          "music.s0.dotted_rhythm": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.dynamics": {
+            "dimension": "dim_expression",
+            "ability": "ab_phrase_shape"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation",
+          "music.s0.bass",
+          "music.s0.grand_alternating",
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale"
+        ],
+        "concept_titles": [
+          "附点法则：原时值 + 一半 = 1.5 倍",
+          "基础力度记号：p / mf / f 与渐强 cresc. / 渐弱 dim."
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：附点四分+八分与力度起伏",
+          "shifts": [
+            "附点定位：从「凭感觉拉长一点」升级为「在心里数出 3 个半拍（1-&-2）再切入 &」。",
+            "强弱表现：从「单一音量平面」升级为「有顶点、有呼应的拱形乐句」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "把附点四分+八分误弹为均等两音，或力度标记与说明缺失。",
+          "pass": "节奏切分点正确，能说出并执行至少两级力度对比。",
+          "excellent": "1.5+0.5 摇摆推进感自然，力度拱形有说服力且 f 不刺耳、p 不虚音。"
+        },
+        "material_families": [
+          "music.s0.07.family-a",
+          "music.s0.07.family-b",
+          "music.s0.07.retest-a",
+          "music.s0.07.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "3/4",
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            76
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "dotted",
+          "bpm": [
+            60,
+            76
+          ],
+          "forbid": [
+            "seventh_chords",
+            "modulation"
+          ],
+          "task_types": [
+            "dotted_rhythm",
+            "dynamics",
+            "rhythm_tap",
+            "sight_reading"
+          ]
+        },
+        "estimated_minutes": 38,
+        "study_minutes": 38,
+        "practice_minutes": 150,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 6,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.8": {
+        "course": "music",
+        "unit_id": "0.8",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "二到五度音程完整清单（m2–P5）",
+        "objective": "系统掌握小二度（m2）、大二度（M2）、小三度（m3）、大三度（M3）、纯四度（P4）、纯五度（P5）的音名度数、半音数、谱面形状与听感锚点。",
+        "benchmark_ref": "ABRSM Grade 1 音程听辨与记谱；RCM Preparatory B 音程视听",
+        "skill_ids": [
+          "music.s0.intervals_theory",
+          "music.s0.intervals_ear"
+        ],
+        "competency_map": {
+          "music.s0.intervals_theory": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.intervals_ear": {
+            "dimension": "dim_listening",
+            "ability": "ab_aural_discrim"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation",
+          "music.s0.bass",
+          "music.s0.grand_alternating",
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale",
+          "music.s0.dotted_rhythm",
+          "music.s0.dynamics"
+        ],
+        "concept_titles": [
+          "先定「几度」（数线间音名），再定「大小纯」（数半音）",
+          "易混音程听辨对照法：m3 vs M3、P4 vs P5"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：音程判定步骤",
+          "shifts": [
+            "计算严谨度：从「直接把白键三度全当大三度」升级为「必须检查途中是否经过 E-F / B-C」。",
+            "听觉抓手：从「模糊猜宽窄」升级为「色彩明暗（m3/M3）+ 稳定号角感（P4/P5）」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "半音数或大/小性质混淆两处以上。",
+          "pass": "全部 6 组音程名称、半音数与谱面关系判断正确。",
+          "excellent": "能结合 B-C / E-F 自然半音说明白键里大小三度分化的底层原因。"
+        },
+        "material_families": [
+          "music.s0.08.family-a",
+          "music.s0.08.family-b",
+          "music.s0.08.retest-a",
+          "music.s0.08.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            76
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "basic",
+          "bpm": [
+            60,
+            74
+          ],
+          "forbid": [
+            "seventh_chords",
+            "modulation"
+          ],
+          "task_types": [
+            "interval_theory",
+            "ear_interval",
+            "melody_playback",
+            "sight_reading"
+          ]
+        },
+        "estimated_minutes": 42,
+        "study_minutes": 42,
+        "practice_minutes": 180,
+        "recommended_sessions": 3,
+        "recommended_practice_sessions": 7,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.9": {
+        "course": "music",
+        "unit_id": "0.9",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "大小三和弦对照与 I–IV–V–I 低音骨架",
+        "objective": "从三度叠加原理辨别并按奏大三和弦（C / F / G）与小三和弦（Am / Dm / Em），看懂三音 1 个半音之差如何改变和声色彩，并用右手和弦/分解配合左手 I–IV–V–I 低音骨架。",
+        "benchmark_ref": "ABRSM Grade 1 主/下属/属三和弦与大小三和弦听辨；RCM Preparatory B 原位三和弦与低音进行",
+        "skill_ids": [
+          "music.s0.triads",
+          "music.s0.bass_cadence"
+        ],
+        "competency_map": {
+          "music.s0.triads": {
+            "dimension": "dim_listening",
+            "ability": "ab_aural_discrim"
+          },
+          "music.s0.bass_cadence": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation",
+          "music.s0.bass",
+          "music.s0.grand_alternating",
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale",
+          "music.s0.dotted_rhythm",
+          "music.s0.dynamics",
+          "music.s0.intervals_theory",
+          "music.s0.intervals_ear"
+        ],
+        "concept_titles": [
+          "大三和弦 vs 小三和弦：三音差半音，明暗分两端",
+          "简易 I–IV–V–I 低音骨架（C–F–G–C）"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：三和弦分辨与按奏",
+          "shifts": [
+            "和声听辨：从「单看名字猜大小」升级为「直接听三音明亮(4)与柔和(3)色彩」。",
+            "触键齐整度：从「1指重、5指慢半拍」升级为「三指手型架稳同时下键」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "误改根音或五音，或无法说出大小三和弦的半音构成。",
+          "pass": "全部四组精准改写三音，正确说出明亮/柔和听觉差异。",
+          "excellent": "能用 4+3 / 3+4 解释原理，齐奏时手指站立整齐不散音。"
+        },
+        "material_families": [
+          "music.s0.09.family-a",
+          "music.s0.09.family-b",
+          "music.s0.09.retest-a",
+          "music.s0.09.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "4/4",
+            "3/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            76
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "basic",
+          "bpm": [
+            60,
+            74
+          ],
+          "forbid": [
+            "seventh_chords",
+            "modulation"
+          ],
+          "task_types": [
+            "triads",
+            "harmony_improv",
+            "ear_triad",
+            "sight_reading"
+          ]
+        },
+        "estimated_minutes": 40,
+        "study_minutes": 40,
+        "practice_minutes": 180,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 7,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.10": {
+        "course": "music",
+        "unit_id": "0.10",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "双手同步配合、声部平衡与 Stage 0 代表曲目",
+        "objective": "整合全阶段知识，掌握双手同时落键的垂直对齐与「右手歌唱突出、左手轻柔托底」的声部平衡（Voicing），完整演奏 8–16 小节 Stage 0 代表曲目（含贝多芬《欢乐颂》双手 C 大调版）。",
+        "benchmark_ref": "ABRSM Initial–Grade 1 完整曲目演奏与视奏；RCM Preparatory B 双手合奏曲目",
+        "skill_ids": [
+          "music.s0.two_hand_sync",
+          "music.s0.voice_balance"
+        ],
+        "competency_map": {
+          "music.s0.two_hand_sync": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.voice_balance": {
+            "dimension": "dim_expression",
+            "ability": "ab_phrase_shape"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8",
+          "0.9"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation",
+          "music.s0.bass",
+          "music.s0.grand_alternating",
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale",
+          "music.s0.dotted_rhythm",
+          "music.s0.dynamics",
+          "music.s0.intervals_theory",
+          "music.s0.intervals_ear",
+          "music.s0.triads",
+          "music.s0.bass_cadence"
+        ],
+        "concept_titles": [
+          "垂直对齐法则：盯紧每小节「第 1 拍共同落点」",
+          "声部平衡（Voicing）：旋律歌唱、伴奏轻托"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例对照：双手合奏表现力",
+          "shifts": [
+            "声部意识：从「两只手平均用力」升级为「右手唱主旋律、左手轻托低音层」。",
+            "排错方法：从「错一个音就从第 1 小节重来」升级为「拆出问题小节单独练齐第 1 拍」。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "合手节奏散乱、第 7 小节左手漏换，或两手音量毫无主次。",
+          "pass": "8 小节对齐与附点节奏准确，能说出分句与声部平衡处理。",
+          "excellent": "演奏流畅且有乐句呼吸感，左手温柔托底、右手旋律动听有起伏。"
+        },
+        "material_families": [
+          "music.s0.10.family-a",
+          "music.s0.10.family-b",
+          "music.s0.10.retest-a",
+          "music.s0.10.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "3/4",
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            76
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "eighth",
+          "bpm": [
+            62,
+            78
+          ],
+          "forbid": [
+            "seventh_chords",
+            "modulation"
+          ],
+          "task_types": [
+            "two_hand_sync",
+            "voice_balance",
+            "harmony_improv",
+            "fingering_interpretation",
+            "sight_reading"
+          ]
+        },
+        "estimated_minutes": 45,
+        "study_minutes": 45,
+        "practice_minutes": 240,
+        "recommended_sessions": 3,
+        "recommended_practice_sessions": 8,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.exam": {
+        "course": "music",
+        "unit_id": "0.exam",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "Stage 0 结业大考：基础素养、识谱与双手协调综合验收",
+        "objective": "综合检验 0.1–0.10 全部核心素养：大谱表与变音等音识谱、附点与拍号节拍、m2–P5 音程、大小三和弦、左右手 C 大调音阶，以及 8 小节双手视奏与《欢乐颂》完整演奏（无实体琴/MIDI 设备时，实弹与触键项明确标注未测，不得猜测通过）。",
+        "benchmark_ref": "",
+        "skill_ids": [
+          "music.s0.treble",
+          "music.s0.bass",
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale",
+          "music.s0.dotted_rhythm",
+          "music.s0.intervals_ear",
+          "music.s0.triads",
+          "music.s0.two_hand_sync",
+          "music.s0.voice_balance"
+        ],
+        "competency_map": {
+          "music.s0.treble": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.bass": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.half_whole_accidental": {
+            "dimension": "dim_theory",
+            "ability": "ab_notation_read"
+          },
+          "music.s0.c_major_scale": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.dotted_rhythm": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.intervals_ear": {
+            "dimension": "dim_listening",
+            "ability": "ab_aural_discrim"
+          },
+          "music.s0.triads": {
+            "dimension": "dim_listening",
+            "ability": "ab_aural_discrim"
+          },
+          "music.s0.two_hand_sync": {
+            "dimension": "dim_control",
+            "ability": "ab_pulse_control"
+          },
+          "music.s0.voice_balance": {
+            "dimension": "dim_expression",
+            "ability": "ab_phrase_shape"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8",
+          "0.9",
+          "0.10"
+        ],
+        "prerequisite_skill_ids": [
+          "music.s0.posture_finger",
+          "music.s0.keyboard",
+          "music.s0.beat",
+          "music.s0.note_rest_values",
+          "music.s0.treble",
+          "music.s0.step_skip",
+          "music.s0.meter_eighth",
+          "music.s0.articulation",
+          "music.s0.bass",
+          "music.s0.grand_alternating",
+          "music.s0.half_whole_accidental",
+          "music.s0.c_major_scale",
+          "music.s0.dotted_rhythm",
+          "music.s0.dynamics",
+          "music.s0.intervals_theory",
+          "music.s0.intervals_ear",
+          "music.s0.triads",
+          "music.s0.bass_cadence",
+          "music.s0.two_hand_sync",
+          "music.s0.voice_balance"
+        ],
+        "concept_titles": [],
+        "exemplar_contrast": {},
+        "rubric_summary": {
+          "fail": "混淆高/低音谱号、漏看等音或音程/三和弦判定错两项以上。",
+          "pass": "识谱、作用域、音程、三和弦与音阶指法全部正确。",
+          "excellent": "作答条理清晰，能直接用半音数与自然半音原理交叉验证答案。"
+        },
+        "material_families": [
+          "music.s0.exam.family-a",
+          "music.s0.exam.family-b",
+          "music.s0.exam.retest-a",
+          "music.s0.exam.retest-b"
+        ],
+        "allowed_range": {
+          "clef": "grand",
+          "time_sigs": [
+            "3/4",
+            "4/4"
+          ],
+          "key": "C_maj",
+          "rh_range": [
+            60,
+            76
+          ],
+          "lh_range": [
+            48,
+            60
+          ],
+          "rhythm": "dotted",
+          "bpm": [
+            62,
+            76
+          ],
+          "forbid": [
+            "seventh_chords",
+            "modulation"
+          ],
+          "task_types": [
+            "sight_reading",
+            "two_hand_sync",
+            "interval_theory",
+            "triads",
+            "ear_interval"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 90,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": false,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      }
+    },
+    "english": {
+      "0.1": {
+        "course": "english",
+        "unit_id": "0.1",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "0.1 高频动宾搭配：make / do / take / have / get",
+        "objective": "区分 make / do / take / have / get 的核心分工，摆脱 big rain、open the light、do a decision、see a book 等逐字直译，写出自然准确的日常短段。",
+        "benchmark_ref": "CEFR A2 → B1 · Cambridge A2 Key / B1 Preliminary 核心词汇 · English Collocations in Use (Units 1–10)",
+        "skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer"
+        ],
+        "competency_map": {
+          "english.s0.collocation": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.delexical_verbs": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          },
+          "english.s0.l1_transfer": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          }
+        },
+        "prerequisites": [],
+        "prerequisite_skill_ids": [],
+        "concept_titles": [
+          "五大高频轻动词（Delexical Verbs）分工矩阵",
+          "高频形名 / 动宾直译纠偏表"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例：清理逐字直译后的动宾搭配",
+          "shifts": [
+            "big rain → heavy rain：描写雨雪密度与强度时用 heavy，不用 big。",
+            "opened the light → turned on the desk lamp：开启灯具或电器用 turn on / switch on，不用 open。",
+            "see a book → read a book：阅读书面文字用 read，see 仅表示“看见物体本身”。",
+            "did a decision → made a decision：“作出决定”属于形成结果，固定搭配为 make a decision。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "词数不足 55 词，或出现 big rain / open the light / do a decision / see a book 等直译错误。",
+          "pass": "达到 55 词以上，包含至少 3–4 个正确的动宾搭配，无高危直译，表达清楚。",
+          "excellent": "搭配丰富自然（兼顾 make/do/take/have/get 与地道形容词），场景连贯且时态统一。"
+        },
+        "material_families": [
+          "english.s0.01.rainy_evening_plan",
+          "english.s0.01.dictation_evening_routine",
+          "english.s0.01.retest_weekend_errands",
+          "english.s0.01.retest_clinic_dictation"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.2": {
+        "course": "english",
+        "unit_id": "0.2",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "0.2 时间与空间介词矩阵：in / on / at 与 for / during / by / until",
+        "objective": "建立“容器—表面—坐标点”三维空间时间矩阵，并分清持续时长（for）、事件窗口（during）、最晚截止（by）与状态终点（until），做到介词选择有据可依。",
+        "benchmark_ref": "CEFR A2 → B1 · Raymond Murphy Essential Grammar in Use (Units 103–108) & English Grammar in Use (Units 119–125)",
+        "skill_ids": [
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame"
+        ],
+        "competency_map": {
+          "english.s0.preposition": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.time_boundary": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.spatial_frame": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          }
+        },
+        "prerequisites": [
+          "0.1"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer"
+        ],
+        "concept_titles": [
+          "时间 × 空间三维坐标矩阵（in / on / at）",
+          "时长 vs 窗口 vs 截止线矩阵（for / during / by / until）"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例：从介词乱拼到坐标清晰",
+          "shifts": [
+            "at Friday → on Friday：星期几对应日历中的某一天平面，固定用 on。",
+            "in the entrance of Room 3 → in Room 3 / at the entrance：Room 3 是封闭室内空间用 in Room 3；entrance 是集合坐标点用 at the entrance。",
+            "during two hours → for two hours：two hours 是数量化的时间长度，用 for；during 只接事件名词。",
+            "finish ... until Thursday → submit ... by Thursday：“周四前交表”指截止期限，用 by；until 用于持续到某刻的状态。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "词数不足 55 词，或出现 in Friday / on Room 3 / until 表截止等明显介词错误。",
+          "pass": "词数达标，基本时间地点介词（in/on/at）正确，至少准确使用一组时间边界介词。",
+          "excellent": "三维介词与时间边界（for/during/by/until）全部精准无误，信息简洁像真实校园通知。"
+        },
+        "material_families": [
+          "english.s0.02.room3_schedule",
+          "english.s0.02.dictation_deadline",
+          "english.s0.02.retest_clinic_notice",
+          "english.s0.02.retest_museum_dictation"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 38,
+        "study_minutes": 38,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.3": {
+        "course": "english",
+        "unit_id": "0.3",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "0.3 英文完整句骨架与标点防粘连",
+        "objective": "立住英文“主语 + 限定动词”基本骨架，学会用 There be 与形式主语 It 化解 Yesterday had... 等无主句直译，并彻底消除逗号拼接（comma splice）。",
+        "benchmark_ref": "CEFR A2 → B1 · Michael Swan Practical English Usage (Basic Clause Structure & Punctuation) · Cambridge B1 Preliminary Writing",
+        "skill_ids": [
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary"
+        ],
+        "competency_map": {
+          "english.s0.subject_verb": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.dummy_subject": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          },
+          "english.s0.punctuation_boundary": {
+            "dimension": "dim_coherence",
+            "ability": "ab_discourse_flow"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame"
+        ],
+        "concept_titles": [
+          "主谓骨架与形式主语：破除 Yesterday had... 等中式无主句",
+          "标点防粘连：逗号拼接（Comma Splice）三种拆解法"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例：把粘连碎句重铸为完整英文句",
+          "shifts": [
+            "Yesterday had a big storm → There was a heavy storm yesterday：时间状语不充当主语，存在事件须用 There was...。",
+            "..., the power went out, I very worried → ..., and the power went out. I was very worried：用 and 与句号拆开逗号拼接，并补回系动词 was。",
+            "Because ..., so ... → Because ..., I turned off ...：去掉冗余的 so，保持单句因果逻辑清晰。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "仍保留 Yesterday had / There have / 缺 be 动词，或存在逗号拼接及 because...so 错误。",
+          "pass": "所有原病句均已修复，正确使用 There 与 It 骨架，词数达标。",
+          "excellent": "改写自然流畅且扩展细节充实，句界标点多种多样（句号/连词/从句）且零粘连。"
+        },
+        "material_families": [
+          "english.s0.03.library_powercut",
+          "english.s0.03.dictation_boundary",
+          "english.s0.03.retest_club_report",
+          "english.s0.03.retest_weather_dictation"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.4": {
+        "course": "english",
+        "unit_id": "0.4",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "0.4 冠词与可数/不可数名词：a / an / the / 零冠词",
+        "objective": "掌握 a / an / the / 零冠词在语篇中的指代推进规律（首次泛指 → 再次特指），并牢记 advice、information、furniture、news、luggage、knowledge 等不可数名词的计量方式。",
+        "benchmark_ref": "CEFR A2 → B1 · Murphy English Grammar in Use (Units 69–78) · Michael Swan Practical English Usage (Articles & Countability)",
+        "skill_ids": [
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking"
+        ],
+        "competency_map": {
+          "english.s0.article": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.countability": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.reference_tracking": {
+            "dimension": "dim_coherence",
+            "ability": "ab_discourse_flow"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary"
+        ],
+        "concept_titles": [
+          "四分法冠词决策表：a / an / the / 零冠词（Ø）",
+          "六大高频“易误数”不可数名词清单"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例：冠词链条与不可数名词纠偏",
+          "shifts": [
+            "asked teacher → asked the teacher：单数可数名词 teacher 不能裸奔，指双方明确的老师应加 the。",
+            "an advice → some advice：advice 不可数，不能接 an 或加 -s。",
+            "many luggages / furnitures → heavy luggage / new furniture：luggage 与 furniture 均为不可数集合名词，绝不加 -s。",
+            "old chair → an old chair：首次引入单数可数名词，且 old 以元音音素开头，用 an。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "词数不足 55 词，或出现 advices / furnitures / luggages / informations，或单数可数名词频繁裸奔。",
+          "pass": "不可数名词使用正确，至少完成一处 a/an → the 的回指衔接，词数达标。",
+          "excellent": "冠词链条清晰细腻，不可数计量自然（some / a piece of），兼具可读性与准确率。"
+        },
+        "material_families": [
+          "english.s0.04.moving_advice_note",
+          "english.s0.04.dictation_travel_bag",
+          "english.s0.04.retest_orientation_story",
+          "english.s0.04.retest_studio_dictation"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 40,
+        "study_minutes": 40,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.5": {
+        "course": "english",
+        "unit_id": "0.5",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "0.5 现在时态对照：一般现在时 vs 现在进行时与状态动词",
+        "objective": "分清一般现在时（长期习惯、事实、状态）与现在进行时（此刻正在进行、近期暂时安排）的时间视角，并掌握 know、believe、belong、prefer、understand 等状态动词的正确句法。",
+        "benchmark_ref": "CEFR A2 → B1 · Raymond Murphy Essential Grammar in Use (Units 1–8) & English Grammar in Use (Units 1–4)",
+        "skill_ids": [
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast"
+        ],
+        "competency_map": {
+          "english.s0.tense_aspect": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.stative_verbs": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.present_contrast": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking"
+        ],
+        "concept_titles": [
+          "一般现在时 vs 现在进行时双轨对照表",
+          "高频状态动词（Stative Verbs）与 belong to 纠偏表"
+        ],
+        "exemplar_contrast": {
+          "title": "弱例 vs 强例：动态切换与状态动词各就各位",
+          "shifts": [
+            "Look! The bus comes ... so I run → is coming ... so I am running：Look! 提示此刻正在眼前的动态画面，须用现在进行时。",
+            "Usually I am taking → Usually I take：usually 表长期日常规律，退回一般现在时。",
+            "I am preferring → I prefer：prefer 属于偏好类状态动词，不用进行时。",
+            "is belong to → belongs to：belong to 本身就是实义状态动词短语，绝不能加 is/are。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "词数不足 55 词，或出现 am preferring / am knowing / is belong to，或进行时漏掉 be 动词。",
+          "pass": "能对照写出常态与此刻/本周差异，状态动词均用一般现在时且三单准确。",
+          "excellent": "两种现在视角切换流畅自然，状态动词与动态动作各司其职，完全没有中式语法干扰。"
+        },
+        "material_families": [
+          "english.s0.05.routine_vs_this_week",
+          "english.s0.05.dictation_stative_contrast",
+          "english.s0.05.retest_study_corner",
+          "english.s0.05.retest_office_dictation"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 60,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.6": {
+        "course": "english",
+        "unit_id": "0.6",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "过去与经验时间轴：一般过去与现在完成",
+        "objective": "区分已结束的过去时间点与延续至今的经验时间轴，准确搭配 for / since / ago / yet / already 与高频不规则动词。",
+        "benchmark_ref": "CEFR A2 → B1 · Cambridge A2 Key / B1 Preliminary · Murphy Unit 7–14 · Swan PEU §419–423",
+        "skill_ids": [
+          "english.s0.past_timeline",
+          "english.s0.present_perfect",
+          "english.s0.irregular_verbs"
+        ],
+        "competency_map": {
+          "english.s0.past_timeline": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.present_perfect": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.irregular_verbs": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking",
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast"
+        ],
+        "concept_titles": [
+          "一条封闭，一条通向现在：两条时间轴的分工",
+          "高频不规则动词三态与 been / gone 辨析"
+        ],
+        "exemplar_contrast": {
+          "title": "时间轴混乱 vs 线索清楚对照",
+          "shifts": [
+            "把 since three years（起点与时长混用）加上一般现在时 live，改为延续至今的 have lived ... for three years。",
+            "Yesterday 是已结束的过去锚点，把 have bought 改回一般过去时 bought。",
+            "this month 尚未结束且强调累计经验，用 have already ridden（ride-rode-ridden）并配合 Have you ... yet?。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "时间锚点与时态冲突（如 ago 配现在完成、since 配时长），或高频不规则动词形态错误。",
+          "pass": "封闭过去与延续至今的线索区分清楚，for/since/ago/yet/already 搭配基本准确，不规则动词无硬伤。",
+          "excellent": "两类时间轴切换自然，不规则动词与否定/疑问句式零失误，并能精准指出改写依据。"
+        },
+        "material_families": [
+          "english.s0.06.family-a",
+          "english.s0.06.family-b",
+          "english.s0.06.retest-a",
+          "english.s0.06.retest-b"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.7": {
+        "course": "english",
+        "unit_id": "0.7",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "将来表达与基础情态动词：计划、临时决定与规则边界",
+        "objective": "按决定时机与确定度区分 will、be going to 与现在进行时表安排，并准确把握 can / could / should / must / have to / don't have to 的义务与许可层级。",
+        "benchmark_ref": "CEFR A2 → B1 · Cambridge B1 Preliminary · Murphy Unit 19–33 · Swan PEU §219–225, §358–361",
+        "skill_ids": [
+          "english.s0.future_forms",
+          "english.s0.modals_nuance",
+          "english.s0.obligation_choice"
+        ],
+        "competency_map": {
+          "english.s0.future_forms": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.modals_nuance": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          },
+          "english.s0.obligation_choice": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking",
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast",
+          "english.s0.past_timeline",
+          "english.s0.present_perfect",
+          "english.s0.irregular_verbs"
+        ],
+        "concept_titles": [
+          "三种常用将来表达：看「什么时候做的决定」",
+          "基础情态动词梯度：能力、建议、强制与「不必」"
+        ],
+        "exemplar_contrast": {
+          "title": "语意误踩 vs 梯度精准对照",
+          "shifts": [
+            "已定好的个人日程（10 a.m. in Room 204）改用 I'm meeting，比 I will meet 更自然。",
+            "把「禁止买票」的 mustn't 改为「不必买票」的 don't have to，避免误导对方以为不能买。",
+            "去掉情态动词后多余的 to（不写 must to bring），并把眼前刚看到重包的主动帮忙改为 I'll help。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "混淆临场决定与既定安排，或误把 mustn't 当作 don't have to 造成规则理解偏差。",
+          "pass": "will / be going to / 现在进行时表安排分工基本清楚，情态动词义务与建议层级大体准确。",
+          "excellent": "语境与时态、情态力度严丝合缝，能自如区分强制、建议与免除义务，表达地道无冗余。"
+        },
+        "material_families": [
+          "english.s0.07.family-a",
+          "english.s0.07.family-b",
+          "english.s0.07.retest-a",
+          "english.s0.07.retest-b"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.8": {
+        "course": "english",
+        "unit_id": "0.8",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "真实交际语用：请求、委婉拒绝、改期与语域切换",
+        "objective": "在室友/朋友与同事/主管两种语域间自然切换，做到请求具体、拒绝有替代方案、改期与确认时间信息无歧义。",
+        "benchmark_ref": "CEFR A2 → B1 · Cambridge B1 Preliminary Speaking/Writing · Swan PEU §464–466",
+        "skill_ids": [
+          "english.s0.pragmatic_request",
+          "english.s0.refusal_reschedule",
+          "english.s0.register_shift"
+        ],
+        "competency_map": {
+          "english.s0.pragmatic_request": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          },
+          "english.s0.refusal_reschedule": {
+            "dimension": "dim_coherence",
+            "ability": "ab_discourse_flow"
+          },
+          "english.s0.register_shift": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking",
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast",
+          "english.s0.past_timeline",
+          "english.s0.present_perfect",
+          "english.s0.irregular_verbs",
+          "english.s0.future_forms",
+          "english.s0.modals_nuance",
+          "english.s0.obligation_choice"
+        ],
+        "concept_titles": [
+          "同一件事，两套语域：室友/朋友 vs 同事/主管",
+          "拒绝与改期四步闭环：让对话能立刻落地"
+        ],
+        "exemplar_contrast": {
+          "title": "生硬模糊 vs 清晰得体对照",
+          "shifts": [
+            "发给主管的消息删除过度铺垫和空洞的 next week，给出具体理由与两个可拍板的替代时段。",
+            "发给室友的消息去掉过度正式套话，换成自然口语和明确动作（turn off the kitchen light，不使用 open/close the light）。",
+            "双方均做到一句就能直接回复确认或微调。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "请求生硬或含糊，拒绝缺少真实可行替代方案，或朋友/职场语域混用。",
+          "pass": "能清楚提出请求、礼貌拒绝并给出可行替代时间，基本区分熟人与职场口吻。",
+          "excellent": "语域贴合对象身份，拒绝有温度且替代方案具体可确认，时间与下一步动作零歧义。"
+        },
+        "material_families": [
+          "english.s0.08.family-a",
+          "english.s0.08.family-b",
+          "english.s0.08.retest-a",
+          "english.s0.08.retest-b"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      },
+      "0.9": {
+        "course": "english",
+        "unit_id": "0.9",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "语音节奏与自然听写：重音、弱读、缩略与词尾音",
+        "objective": "听辨英文句重音与功能词弱读（to/of/for/can），准确拼写出常见缩略形式（'ve / 'd / didn't / won't）及 -ed / -s 词尾变化。",
+        "benchmark_ref": "CEFR A2 → B1 · Cambridge A2 Key / B1 Preliminary Listening · Underhill Sound Foundations · Swan PEU §546–556",
+        "skill_ids": [
+          "english.s0.stress_weak_form",
+          "english.s0.contractions_listen",
+          "english.s0.inflection_endings"
+        ],
+        "competency_map": {
+          "english.s0.stress_weak_form": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.contractions_listen": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.inflection_endings": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking",
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast",
+          "english.s0.past_timeline",
+          "english.s0.present_perfect",
+          "english.s0.irregular_verbs",
+          "english.s0.future_forms",
+          "english.s0.modals_nuance",
+          "english.s0.obligation_choice",
+          "english.s0.pragmatic_request",
+          "english.s0.refusal_reschedule",
+          "english.s0.register_shift"
+        ],
+        "concept_titles": [
+          "句重音与弱读：实词站出来，功能词轻滑过去",
+          "缩略词（'ve / 'd / didn't / won't）与 -ed / -s 词尾线索"
+        ],
+        "exemplar_contrast": {
+          "title": "纯靠音译错听 vs 语音+句法双核对",
+          "shifts": [
+            "补回弱读虚词 the / of / for，避免名词像砖块一样直接堆在一起（list of books for tomorrow）。",
+            "根据 need 原形紧跟其后，判断元音为 /oʊ/ 的词是 won't 而非 want（want 后通常要接 to need）。",
+            "靠 extra（复数提示）补回 copies，靠时间词 Last week 补回 noticed 的 -ed 词尾。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "漏听多个弱读虚词或缩略词（'ve / 'd / didn't / won't），或频繁丢失 -ed / -s 词尾。",
+          "pass": "主干实词与关键缩略词准确听出，词尾时态与名词复数基本符合句法线索。",
+          "excellent": "强弱读与缩略形式全数准确还原，-ed / -s 词尾与标点完整，词级准确率高。"
+        },
+        "material_families": [
+          "english.s0.09.family-a",
+          "english.s0.09.family-b",
+          "english.s0.09.retest-a",
+          "english.s0.09.retest-b"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 35,
+        "study_minutes": 35,
+        "practice_minutes": 90,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 4,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.10": {
+        "course": "english",
+        "unit_id": "0.10",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "因果、转折、顺序与小段落连贯",
+        "objective": "消除 because...so 与 although...but 冗余，熟练运用因果、转折、时间顺序衔接词与清晰代词指代（it/they/this），写出逻辑紧凑的小段落。",
+        "benchmark_ref": "CEFR B1 · Cambridge B1 Preliminary Writing · Swan PEU §71, §175 · Orwell *Politics and the English Language*",
+        "skill_ids": [
+          "english.s0.causal_contrast",
+          "english.s0.sequence_cohesion",
+          "english.s0.pronoun_reference"
+        ],
+        "competency_map": {
+          "english.s0.causal_contrast": {
+            "dimension": "dim_coherence",
+            "ability": "ab_discourse_flow"
+          },
+          "english.s0.sequence_cohesion": {
+            "dimension": "dim_coherence",
+            "ability": "ab_discourse_flow"
+          },
+          "english.s0.pronoun_reference": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8",
+          "0.9"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking",
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast",
+          "english.s0.past_timeline",
+          "english.s0.present_perfect",
+          "english.s0.irregular_verbs",
+          "english.s0.future_forms",
+          "english.s0.modals_nuance",
+          "english.s0.obligation_choice",
+          "english.s0.pragmatic_request",
+          "english.s0.refusal_reschedule",
+          "english.s0.register_shift",
+          "english.s0.stress_weak_form",
+          "english.s0.contractions_listen",
+          "english.s0.inflection_endings"
+        ],
+        "concept_titles": [
+          "单轨逻辑与标点分工：彻底告别 because...so / although...but",
+          "清晰代词指代：让 it / they / this 不变成谜语"
+        ],
+        "exemplar_contrast": {
+          "title": "中式双重连词+指代散乱 vs 清晰紧凑段落对照",
+          "shifts": [
+            "去掉 Because...so 与 Although...but 的双重连接，各只保留一个逻辑枢纽。",
+            "把指代单数店铺的 they 改为 it；把指代两个灯泡（pair/ones）的模糊 This 改为明确的 them 与独立结果句 As a result...。",
+            "用 First... in the end... As a result 拉出清晰推进节奏，避免机械堆砌 then。"
+          ]
+        },
+        "rubric_summary": {
+          "fail": "仍存在 because...so / although...but 双重连接，或 it/they/this 指代对象模糊。",
+          "pass": "去除了双重连接词，因果、转折与顺序词逻辑方向正确，代词有明确先行词。",
+          "excellent": "句间节奏紧凑，句内连词与句首副词标点准确，代词回指零歧义，段落连贯自然。"
+        },
+        "material_families": [
+          "english.s0.10.family-a",
+          "english.s0.10.family-b",
+          "english.s0.10.retest-a",
+          "english.s0.10.retest-b"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 35,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 38,
+        "study_minutes": 38,
+        "practice_minutes": 75,
+        "recommended_sessions": 2,
+        "recommended_practice_sessions": 3,
+        "tier_tags": {
+          "core_path": true,
+          "high_density": true,
+          "optional_stretch": false
+        }
+      },
+      "0.exam": {
+        "course": "english",
+        "unit_id": "0.exam",
+        "stage": 0,
+        "is_stage0_v2": true,
+        "version": "stage0-2026.2",
+        "title": "Stage 0 综合检验：迷你 KET→PET 四板块闭环",
+        "objective": "综合检验过去与将来时态、情态边界、得体交际语用、自然听写与段落连贯表达，完成从 CEFR A2 到 B1 门槛的闭环验收。",
+        "benchmark_ref": "CEFR A2 → B1 · Cambridge A2 Key / B1 Preliminary 四板块综合对标",
+        "skill_ids": [
+          "english.s0.past_timeline",
+          "english.s0.future_forms",
+          "english.s0.pragmatic_request",
+          "english.s0.stress_weak_form",
+          "english.s0.causal_contrast"
+        ],
+        "competency_map": {
+          "english.s0.past_timeline": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.future_forms": {
+            "dimension": "dim_accuracy",
+            "ability": "ab_grammar_colloc"
+          },
+          "english.s0.pragmatic_request": {
+            "dimension": "dim_transfer",
+            "ability": "ab_register_transfer"
+          },
+          "english.s0.stress_weak_form": {
+            "dimension": "dim_comprehension",
+            "ability": "ab_context_clue"
+          },
+          "english.s0.causal_contrast": {
+            "dimension": "dim_coherence",
+            "ability": "ab_discourse_flow"
+          }
+        },
+        "prerequisites": [
+          "0.1",
+          "0.2",
+          "0.3",
+          "0.4",
+          "0.5",
+          "0.6",
+          "0.7",
+          "0.8",
+          "0.9",
+          "0.10"
+        ],
+        "prerequisite_skill_ids": [
+          "english.s0.collocation",
+          "english.s0.delexical_verbs",
+          "english.s0.l1_transfer",
+          "english.s0.preposition",
+          "english.s0.time_boundary",
+          "english.s0.spatial_frame",
+          "english.s0.subject_verb",
+          "english.s0.dummy_subject",
+          "english.s0.punctuation_boundary",
+          "english.s0.article",
+          "english.s0.countability",
+          "english.s0.reference_tracking",
+          "english.s0.tense_aspect",
+          "english.s0.stative_verbs",
+          "english.s0.present_contrast",
+          "english.s0.past_timeline",
+          "english.s0.present_perfect",
+          "english.s0.irregular_verbs",
+          "english.s0.future_forms",
+          "english.s0.modals_nuance",
+          "english.s0.obligation_choice",
+          "english.s0.pragmatic_request",
+          "english.s0.refusal_reschedule",
+          "english.s0.register_shift",
+          "english.s0.stress_weak_form",
+          "english.s0.contractions_listen",
+          "english.s0.inflection_endings",
+          "english.s0.causal_contrast",
+          "english.s0.sequence_cohesion",
+          "english.s0.pronoun_reference"
+        ],
+        "concept_titles": [],
+        "exemplar_contrast": {},
+        "rubric_summary": {
+          "fail": "漏掉原文关键时间/规则对照，或摘要照抄原句、出现双重连词或情态误读。",
+          "pass": "三个问题均切中原文事实与规则边界，摘要用自己的话连接基本通顺。",
+          "excellent": "信息压缩凝练、不照抄原句，时态与情态细节零失误，因果转折自然。"
+        },
+        "material_families": [
+          "english.s0.exam.family-a",
+          "english.s0.exam.family-b",
+          "english.s0.exam.retest-a",
+          "english.s0.exam.retest-b"
+        ],
+        "allowed_range": {
+          "cefr": "A2-B1",
+          "min_words": 45,
+          "task_types": [
+            "collocation",
+            "grammar_skeleton",
+            "dictation",
+            "dialogue_register",
+            "reading_cloze",
+            "translation",
+            "writing"
+          ]
+        },
+        "estimated_minutes": 45,
+        "study_minutes": 45,
+        "practice_minutes": 60,
+        "recommended_sessions": 1,
+        "recommended_practice_sessions": 2,
+        "tier_tags": {
+          "core_path": false,
+          "high_density": false,
+          "optional_stretch": false
+        }
+      }
+    }
   }
 }
