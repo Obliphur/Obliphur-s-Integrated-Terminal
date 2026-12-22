@@ -69,15 +69,10 @@ class _BuiltinHandlersMixin:
     """音乐、文学、英语内置课程及公共课程切换/弱项动作。"""
 
     def _handle_builtin_action(self, atype: str, body: dict) -> dict | None:
+        from course.trial_access import trial_only, unit_is_open
+        is_trial = trial_only()
         if atype not in {"stage0_get_lesson", "stage0_save_attempt", "stage0_mark_reference", "stage0_auto_check", "set_active_course", "set_course_enabled", "reconnect_midi", "piano_samples_status", "install_piano_samples", "clear_weak_item"}:
-            from course.trial_access import trial_only, unit_is_open
-            if trial_only():
-                if atype in {
-                    "start_theory", "reroll_theory_phase", "finish_theory_session", "start_performance",
-                    "new_sight_reading", "finish_performance_session", "lit_start_session", "lit_submit_session",
-                    "eng_start_drill", "eng_submit_drill", "eng_start_writing", "eng_submit_writing",
-                }:
-                    return {"ok": False, "error": "试用期间请在 Stage 0 试学页学习和保存作答，不计正式成绩。"}
+            if is_trial:
                 action_course = "music"
                 if atype.startswith("lit_"):
                     action_course = "literature"
@@ -327,15 +322,21 @@ class _BuiltinHandlersMixin:
         # ---- 音乐素养 ----
 
         if atype == "start_theory":
-            unit_id = str(body.get("unit_id") or "0.1")
-            weak = self.store.due_weak_items("theory", limit=3)
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("music", raw_unit) if is_trial else raw_unit
+            weak = [] if is_trial else self.store.due_weak_items("theory", limit=3)
             sess = generate_music_theory_session(unit_id, weak_items=weak)
+            sess["trial_only"] = is_trial
+            sess["origin_unit"] = raw_unit
             return {"ok": True, "session": sess}
 
         if atype == "reroll_theory_phase":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("music", raw_unit) if is_trial else raw_unit
             phase = str(body.get("phase") or "drills")
-            weak = self.store.due_weak_items("theory", limit=3) if phase == "drills" else []
+            weak = [] if is_trial else (self.store.due_weak_items("theory", limit=3) if phase == "drills" else [])
             sess = generate_music_theory_session(unit_id, weak_items=weak)
             items = sess.get("quiz" if phase == "quiz" else "drills") or []
             return {"ok": True, "items": items, "seed": sess.get("seed")}
@@ -356,9 +357,14 @@ class _BuiltinHandlersMixin:
             return {"ok": True, **res}
 
         if atype == "finish_theory_session":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("music", raw_unit) if is_trial else raw_unit
             results = body.get("results") or []
             graded = grade_theory_session(results, unit_id=unit_id)
+            if is_trial or body.get("record") is False:
+                graded["trial_only"] = True
+                return {"ok": True, "result": graded, "trial_only": True}
             for r in results:
                 if isinstance(r, dict) and r.get("weak_item_id"):
                     self.store.mark_weak_item_reviewed(
@@ -385,16 +391,22 @@ class _BuiltinHandlersMixin:
             return {"ok": True, "result": graded}
 
         if atype == "start_performance":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("music", raw_unit) if is_trial else raw_unit
             mode = str(body.get("mode") or "lesson")
-            if mode == "exam" or unit_id.endswith(".exam"):
-                sess = generate_stage_exam(get_stage_for_unit(unit_id))
+            if mode == "exam" or raw_unit.endswith(".exam"):
+                sess = generate_stage_exam(0 if is_trial else get_stage_for_unit(unit_id))
             else:
                 sess = generate_music_performance_session(unit_id)
+            sess["trial_only"] = is_trial
+            sess["origin_unit"] = raw_unit
             return {"ok": True, "session": sess}
 
         if atype == "new_sight_reading":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("music", raw_unit) if is_trial else raw_unit
             return {"ok": True, "exercise": generate_sight_reading(unit_id)}
 
         if atype == "start_fun_piece":
@@ -452,6 +464,16 @@ class _BuiltinHandlersMixin:
             else:
                 avg, grade, gates, hls, wks, bd = 0.0, "fail", ["未完成任何曲目"], [], ["请至少录制一遍练习"], {}
 
+            if is_trial or body.get("record") is False:
+                return {
+                    "ok": True,
+                    "trial_only": True,
+                    "session": {
+                        "track": "performance", "unit": unit_id, "score": avg, "grade": grade,
+                        "hard_gate_failed": gates, "breakdown": bd, "highlights": hls, "weaknesses": wks,
+                        "trial_only": True,
+                    },
+                }
             unit_meta = get_unit_meta(unit_id)
             ses = self.store.record_session(
                 track="performance",
@@ -572,8 +594,11 @@ class _BuiltinHandlersMixin:
             return {"ok": True, "status": "running", "job_id": job_id}
 
         if atype == "lit_start_session":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("literature", raw_unit) if is_trial else raw_unit
             mode = str(body.get("mode") or "lesson")
+            force_ai = bool(body.get("force_ai", False))
             lit_snap = self.store.literature_snapshot()
             shelf = lit_snap.get("bookshelf") or []
             book_id = str(body.get("book_id") or lit_snap.get("active_book_id") or "")
@@ -582,9 +607,68 @@ class _BuiltinHandlersMixin:
                 book = shelf[0]
             if book is None and lit_snap.get("preferred_genre"):
                 book = {"title": "自选书目", "author": "", "genre": lit_snap["preferred_genre"], "current_chapter": ""}
-            weak = self.store.due_weak_items("reading", limit=4, course="literature")
-            sess = generate_literature_session(unit_id, book=book, mode=mode, weak_items=weak)
-            return {"ok": True, "session": sess}
+            if force_ai and book is None:
+                import random
+                genre = random.choice(["fiction", "essay", "nonfiction", "classic", "documentary"])
+                book = {"title": "AI 生成精读短练", "author": "", "genre": genre, "current_chapter": ""}
+            weak = [] if is_trial else self.store.due_weak_items("reading", limit=4, course="literature")
+            local_sess = generate_literature_session(unit_id, book=book, mode=mode, weak_items=weak)
+            local_sess["trial_only"] = is_trial
+            local_sess["origin_unit"] = raw_unit
+            profile = self._ai_profile("generator") if force_ai else None
+            if profile is None:
+                if force_ai:
+                    local_sess["fallback_note"] = "未配置出题模型，已切换本地阅读拆解练习。"
+                return {"ok": True, "status": "done", "session": local_sess}
+
+            job_id = f"job_{uuid.uuid4().hex[:10]}"
+            with self._lit_jobs_lock:
+                self._lit_jobs[job_id] = {"status": "running", "kind": "session"}
+                self._prune_jobs(self._lit_jobs)
+
+            def _run_lit_gen():
+                import json as _json
+                try:
+                    from course.course_ai import PERSONAL_USE_COPYRIGHT_NOTE
+                    sys_prompt = (
+                        "你是文学细读课程出题助手。请为 Stage 0 初学者生成一段 220–400 字的中文经典文学节选或高质量新编文学练习段落，"
+                        "并给出 3 道对应单元目标的拆解练习题（严格只输出 JSON）。\n"
+                        f"{PERSONAL_USE_COPYRIGHT_NOTE}\n"
+                        'JSON 格式：{"excerpt":"...","source_label":"作品名/作者或原创练习","questions":[{"id":"q1","prompt":"...","hint":"...","dim":"comprehension"}]}'
+                    )
+                    user_prompt = f"单元：{raw_unit}（{local_sess.get('title') or ''}），目标：{local_sess.get('objective') or ''}，体裁：{(book or {}).get('genre') or 'free'}。"
+                    raw = make_chat_fn(profile)(sys_prompt, user_prompt)
+                    m = re.search(r"\{[\s\S]*\}", raw or "")
+                    parsed = _json.loads(m.group(0)) if m else {}
+                    gen_sess = dict(local_sess)
+                    if str(parsed.get("excerpt") or "").strip():
+                        gen_sess["generated_excerpt"] = str(parsed["excerpt"]).strip()
+                        gen_sess["source_label"] = str(parsed.get("source_label") or "AI 生成练习")
+                        gen_sess["source"] = "ai"
+                    qs = [q for q in (parsed.get("questions") or []) if isinstance(q, dict) and str(q.get("prompt") or "").strip()]
+                    if qs:
+                        gen_sess["questions"] = [
+                            {"id": str(q.get("id") or f"gq{i+1}"), "prompt": str(q["prompt"]).strip(), "hint": str(q.get("hint") or ""), "dim": str(q.get("dim") or "analysis")}
+                            for i, q in enumerate(qs[:3])
+                        ]
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "done", "kind": "session", "session": gen_sess}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "session", "session": gen_sess})
+                except Exception as exc:
+                    fb = dict(local_sess)
+                    fb["fallback_note"] = f"AI 生成新练习失败，已回退本地练习：{exc}"
+                    with self._lit_jobs_lock:
+                        self._lit_jobs[job_id] = {"status": "done", "kind": "session", "session": fb, "warning": str(exc)}
+                        self._prune_jobs(self._lit_jobs)
+                    srv = self._web_server
+                    if srv is not None and not self._destroyed:
+                        srv.notify("lit_job", {"job_id": job_id, "status": "done", "kind": "session", "session": fb, "warning": str(exc)})
+
+            threading.Thread(target=_run_lit_gen, daemon=True, name="OIT-lit-gen").start()
+            return {"ok": True, "status": "running", "job_id": job_id}
 
         if atype == "lit_submit_session":
             payload = dict(body.get("payload") or body)
@@ -594,7 +678,10 @@ class _BuiltinHandlersMixin:
             unit_meta = get_lit_unit_meta(unit_id)
             profile = self._ai_profile() if body.get("use_ai", True) else None
 
-            def _commit_lit_result(graded: dict) -> dict:
+            def _commit_lit_result(graded: dict) -> dict | None:
+                if is_trial or body.get("record") is False:
+                    graded["trial_only"] = True
+                    return None
                 for wk in graded.get("weak_items") or []:
                     self.store.record_weak_item(
                         "reading", unit_id, wk.get("kind", "lit"), wk.get("prompt", ""), wk.get("target") or {},
@@ -765,16 +852,24 @@ class _BuiltinHandlersMixin:
             return {"ok": True, "result": res, "placement": placement}
 
         if atype == "eng_start_drill":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("english", raw_unit) if is_trial else raw_unit
             mode = str(body.get("mode") or "lesson")
-            weak = self.store.due_weak_items("drill", limit=4, course="english")
-            done_ids = self.store.get_english_done_ids("drill")
+            force_ai = bool(body.get("force_ai", False))
+            weak = [] if is_trial else self.store.due_weak_items("drill", limit=4, course="english")
+            seen_ids = [str(x) for x in (body.get("seen_ids") or []) if x]
+            done_ids = list(dict.fromkeys(list(self.store.get_english_done_ids("drill")) + seen_ids)) if not is_trial else seen_ids
             local_sess = generate_english_drill_session(
                 unit_id, weak_items=weak, mode=mode, done_ids=done_ids,
             )
+            local_sess["trial_only"] = is_trial
+            local_sess["origin_unit"] = raw_unit
             use_ai = bool(body.get("use_ai", True))
-            profile = self._ai_profile("generator") if (use_ai and local_sess.get("bank_exhausted")) else None
+            profile = self._ai_profile("generator") if (force_ai or (use_ai and local_sess.get("bank_exhausted"))) else None
             if profile is None:
+                if force_ai:
+                    local_sess["fallback_note"] = "未配置出题模型，已从本地题库重新抽题。"
                 return {"ok": True, "status": "done", "session": local_sess}
 
             snap = self.store.english_snapshot()
@@ -825,13 +920,14 @@ class _BuiltinHandlersMixin:
             answers = dict(body.get("answers") or {})
             unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
             mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
-            do_record = body.get("record", True)
+            do_record = (not is_trial) and bool(body.get("record", True))
             qids = [str(q.get("id") or "").strip() for q in (session_obj.get("questions") or []) if isinstance(q, dict)]
-            if qids:
+            if do_record and qids:
                 self.store.mark_english_items_done("drill", qids)
             res = grade_english_drill_session(session_obj, answers)
             if not do_record:
-                return {"ok": True, "result": res, "session": None}
+                res["trial_only"] = is_trial
+                return {"ok": True, "result": res, "session": None, "trial_only": is_trial}
             for wk in res.get("weak_items") or []:
                 self.store.record_weak_item(
                     "drill", unit_id, wk.get("kind", "choice"), wk.get("prompt", ""), wk.get("target") or "",
@@ -853,16 +949,24 @@ class _BuiltinHandlersMixin:
             return {"ok": True, "result": res, "session": ses}
 
         if atype == "eng_start_writing":
-            unit_id = str(body.get("unit_id") or "0.1")
+            from course.stage0_content import legacy_stage0_unit
+            raw_unit = str(body.get("unit_id") or "0.1")
+            unit_id = legacy_stage0_unit("english", raw_unit) if is_trial else raw_unit
             mode = str(body.get("mode") or "lesson")
-            due_exprs = self.store.due_expressions(limit=3)
-            done_ids = self.store.get_english_done_ids("writing")
+            force_ai = bool(body.get("force_ai", False))
+            due_exprs = [] if is_trial else self.store.due_expressions(limit=3)
+            seen_ids = [str(x) for x in (body.get("seen_ids") or []) if x]
+            done_ids = list(dict.fromkeys(list(self.store.get_english_done_ids("writing")) + seen_ids)) if not is_trial else seen_ids
             local_sess = generate_english_writing_session(
                 unit_id, mode=mode, due_expressions=due_exprs, done_ids=done_ids,
             )
+            local_sess["trial_only"] = is_trial
+            local_sess["origin_unit"] = raw_unit
             use_ai = bool(body.get("use_ai", True))
-            profile = self._ai_profile("generator") if (use_ai and local_sess.get("bank_exhausted")) else None
+            profile = self._ai_profile("generator") if (force_ai or (use_ai and local_sess.get("bank_exhausted"))) else None
             if profile is None:
+                if force_ai:
+                    local_sess["fallback_note"] = "未配置出题模型，已切换本地写作题。"
                 return {"ok": True, "status": "done", "session": local_sess}
 
             snap = self.store.english_snapshot()
@@ -933,7 +1037,10 @@ class _BuiltinHandlersMixin:
             unit_meta = get_eng_unit_meta(unit_id)
             profile = self._ai_profile() if body.get("use_ai", True) else None
 
-            def _commit_eng_result(graded: dict) -> dict:
+            def _commit_eng_result(graded: dict) -> dict | None:
+                if is_trial or body.get("record") is False:
+                    graded["trial_only"] = True
+                    return None
                 draft_lower = str(payload.get("draft") or "").lower()
                 srs_list = [it for it in (payload.get("srs_review_expressions") or []) if isinstance(it, dict) and it.get("id")]
                 hit_ids = [str(it["id"]) for it in srs_list if _phrase_in_draft(str(it.get("phrase") or ""), draft_lower)]

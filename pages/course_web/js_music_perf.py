@@ -294,6 +294,7 @@ function renderPerfWorkspace(area) {
         `).join('')}
       </div>
       <div class="spacer"></div>
+      ${state.stage0_trial_only ? '<span class="pill pill-accent">试学模式（不计正式成绩）</span>' : ''}
       ${ex.auto_generated ? `<button class="btn ${w.loopPractice?'btn-ok':''}" id="btnTogglePerfLoop">${w.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
       <button class="btn btn-primary" id="btnFinishPerf">完成本次演奏课</button>
     </div>

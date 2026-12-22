@@ -360,6 +360,7 @@ function renderTheoryWorkspace(area) {
         ${phaseStep('done', '4. 结算')}
       </div>
       <div class="spacer"></div>
+      ${state.stage0_trial_only ? '<span class="pill pill-accent">试学循环（不计正式成绩）</span>' : ''}
       ${isAutoPhase ? `<button class="btn ${w.loopPractice ? 'btn-ok' : ''}" id="btnToggleTheoryLoop">${w.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
       ${canAdvanceAfterLoop ? `<button class="btn btn-primary" id="btnFinishTheoryLoop">${w.phase === 'drills' ? '进入下一阶段 →' : '结束循环并结算 →'}</button>` : ''}
       <button class="btn" id="btnRerollTheory">🎲 换一组新题</button>

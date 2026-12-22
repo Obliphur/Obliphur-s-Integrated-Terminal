@@ -166,7 +166,7 @@ def verify_android_resources(repo_root: str | Path | None = None) -> list[str]:
     else:
         try:
             stage0 = json.loads(stage0_path.read_text(encoding="utf-8"))
-            if stage0 != STAGE0_CONTENT:
+            if stage0 != _build_stage0_export():
                 errors.append("course_stage0.json 与桌面 Stage 0 试学内容漂移")
         except Exception as exc:
             errors.append(f"course_stage0.json 解析失败: {exc}")
@@ -256,6 +256,36 @@ def verify_android_resources(repo_root: str | Path | None = None) -> list[str]:
     return errors
 
 
+def _build_stage0_export() -> dict[str, Any]:
+    """构建 course_stage0.json，并附带 Stage 0 启蒙曲库乐谱供安卓端实时 MIDI 演奏。"""
+    import copy
+    from .music_repertoire import list_stage_repertoire, load_repertoire_exercise
+
+    payload = copy.deepcopy(STAGE0_CONTENT)
+    music = payload.get("music")
+    if isinstance(music, dict):
+        rep_out: list[dict[str, Any]] = []
+        for meta in list_stage_repertoire():
+            if int(meta.get("stage", 0)) != 0:
+                continue
+            pid = str(meta.get("id") or "")
+            ex = load_repertoire_exercise(pid, start_measure=1, num_measures=16)
+            if not ex:
+                continue
+            rep_out.append({
+                "id": pid,
+                "title": str(meta.get("title_zh") or ex.get("title") or pid),
+                "composer": str(meta.get("composer") or ""),
+                "clef": str(ex.get("clef") or "grand"),
+                "time_sig": str(ex.get("time_sig") or "4/4"),
+                "target_bpm": int(ex.get("target_bpm") or 64),
+                "tips": str(ex.get("tips") or ""),
+                "notes": [n for n in (ex.get("notes") or []) if isinstance(n, dict)],
+            })
+        music["repertoire"] = rep_out
+    return payload
+
+
 def write_android_resources(repo_root: str | Path | None = None) -> list[str]:
     """将桌面课程目录写入 Android resources/course_catalog.json 与 course_outlines.json。"""
     res_dir = _android_res_dir(repo_root)
@@ -264,7 +294,7 @@ def write_android_resources(repo_root: str | Path | None = None) -> list[str]:
     for fname, payload in (
         ("course_catalog.json", build_course_catalog()),
         ("course_outlines.json", build_course_outlines()),
-        ("course_stage0.json", STAGE0_CONTENT),
+        ("course_stage0.json", _build_stage0_export()),
     ):
         target = res_dir / fname
         target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

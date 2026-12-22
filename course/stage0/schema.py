@@ -218,3 +218,35 @@ def apply_prerequisites(pack: dict[str, Any]) -> dict[str, Any]:
     if isinstance(exam, dict):
         exam["prerequisites"] = list(ordered_ids)
     return pack
+
+
+LEGACY_STAGE0_UNIT_MAP: dict[str, dict[str, str]] = {
+    "english": {
+        "0.1": "0.1", "0.2": "0.1", "0.3": "0.1", "0.4": "0.1",
+        "0.5": "0.2", "0.6": "0.2", "0.7": "0.2",
+        "0.8": "0.3", "0.9": "0.3",
+        "0.10": "0.4", "0.exam": "0.4",
+    },
+    "literature": {
+        "0.1": "0.1", "0.2": "0.1",
+        "0.3": "0.2", "0.4": "0.2",
+        "0.5": "0.3", "0.6": "0.3",
+        "0.7": "0.4", "0.8": "0.4", "0.exam": "0.4",
+    },
+    "music": {
+        "0.1": "0.1", "0.2": "0.1",
+        "0.3": "0.2", "0.4": "0.2",
+        "0.5": "0.3", "0.6": "0.3", "0.7": "0.3",
+        "0.8": "0.4", "0.9": "0.4", "0.10": "0.4", "0.exam": "0.4",
+    },
+}
+
+
+def legacy_stage0_unit(course: str, unit_id: str) -> str:
+    """将新版 Stage 0 单元编号映射到原有循环练习题库单元（0.1..0.4）。"""
+    cid = str(course or "").strip()
+    uid = str(unit_id or "0.1").strip()
+    table = LEGACY_STAGE0_UNIT_MAP.get(cid) or {}
+    if uid in table:
+        return table[uid]
+    return uid if uid in ("0.1", "0.2", "0.3", "0.4") else "0.1"

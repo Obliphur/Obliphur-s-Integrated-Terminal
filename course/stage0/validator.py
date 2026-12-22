@@ -110,6 +110,11 @@ def validate_stage0_content(stage0_content: dict[str, dict[str, Any]]) -> list[s
                         rubric = task.get("rubric_levels") or {}
                         if not all(str(rubric.get(k) or "").strip() for k in ("fail", "pass", "excellent")):
                             errors.append(f"{course}/{uid}/{tid} rubric_levels 缺少 fail/pass/excellent")
+                    chk = task.get("auto_check") or {}
+                    if isinstance(chk, dict) and chk.get("engine") == "midi_take":
+                        params = chk.get("params") or {}
+                        if not (params.get("notes") or []) or float(params.get("bpm") or 0) <= 0:
+                            errors.append(f"{course}/{uid}/{tid} midi_take 缺少有效 notes 或 bpm")
 
             # 确保单元声明的每个技能在当前单元练习/独立/复测中至少被覆盖一次
             if uid != "0.exam":

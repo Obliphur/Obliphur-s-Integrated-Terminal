@@ -311,6 +311,14 @@ document.addEventListener('keydown', (e) => {
     startActualRec();
     return;
   }
+  if (typeof handleStage0Midi === 'function' && (!workspace || workspace.mode === 'stage0')) {
+    const midi = PC_PIANO_MAP[e.code];
+    if (midi !== undefined && !pcHeldKeys.has(e.code)) {
+      pcHeldKeys.add(e.code);
+      if (handleStage0Midi(midi, true)) { pianoNoteOn(midi, 96); return; }
+      pcHeldKeys.delete(e.code);
+    }
+  }
   if (workspace && (workspace.mode === 'theory' || workspace.mode === 'performance')) {
     const midi = PC_PIANO_MAP[e.code];
     if (midi !== undefined && !pcHeldKeys.has(e.code)) {
@@ -326,6 +334,7 @@ document.addEventListener('keyup', (e) => {
   pcHeldKeys.delete(e.code);
   const midi = PC_PIANO_MAP[e.code];
   if (midi !== undefined) {
+    if (typeof handleStage0Midi === 'function' && handleStage0Midi(midi, false)) { pianoNoteOff(midi); return; }
     pianoNoteOff(midi);
     if (workspace && workspace.mode === 'theory') handleTheoryMidi(midi, false);
     else if (workspace && workspace.mode === 'performance') handlePerfMidi(midi, false);
@@ -407,6 +416,7 @@ function connectSSE() {
       if (!isOn && !isOff) return;
       if (isOn) pianoNoteOn(d.key, d.value || 96);
       else pianoNoteOff(d.key);
+      if (typeof handleStage0Midi === 'function' && (!workspace) && handleStage0Midi(d.key, isOn)) return;
       if (workspace && workspace.mode === 'theory') handleTheoryMidi(d.key, isOn);
       else if (workspace && workspace.mode === 'performance') handlePerfMidi(d.key, isOn);
     } catch (_) {}

@@ -316,15 +316,42 @@ function renderLitToday(area) {
   });
 }
 
-async function startLitWorkspace(unitId, mode) {
-  const res = await postAction({type: 'lit_start_session', unit_id: unitId, mode});
+async function startLitWorkspace(unitId, mode = 'lesson', forceAi = false) {
+  const res = await postAction({type: 'lit_start_session', unit_id: unitId, mode, force_ai: forceAi});
   if (!res || !res.ok) return;
+  if (res.status === 'running' && res.job_id) {
+    workspace = {
+      mode: 'literature',
+      loading: true,
+      session: {unit_id: unitId, title: '正在生成文学细读练习…', book: {}, questions: [], origin_unit: unitId, trial_only: Boolean(state.stage0_trial_only)},
+      chapter: '', excerpt: '', quotesText: '', answers: [], review: '',
+      submitting: false, result: null, revisionCount: 0, initialScore: null, prevResult: null,
+      exemplar: null, exemplarLoading: false, seenExemplarReview: '',
+    };
+    renderMain();
+    litPollJob(res.job_id, (out) => {
+      if (!workspace || workspace.mode !== 'literature' || !workspace.loading) return;
+      const sess = out && out.session;
+      if (!sess) { workspace = null; renderMain(); return; }
+      workspace = {
+        mode: 'literature', loading: false, session: sess,
+        chapter: sess.source_label || (sess.book && sess.book.current_chapter) || '',
+        excerpt: sess.generated_excerpt || '', quotesText: '',
+        answers: (sess.questions || []).map(q => ({id: q.id, prompt: q.prompt, dim: q.dim, answer: ''})),
+        review: '', submitting: false, result: null, revisionCount: 0, initialScore: null, prevResult: null,
+        exemplar: null, exemplarLoading: false, seenExemplarReview: '',
+      };
+      renderMain();
+    });
+    return;
+  }
   const sess = res.session;
   workspace = {
     mode: 'literature',
+    loading: false,
     session: sess,
-    chapter: (sess.book && sess.book.current_chapter) || '',
-    excerpt: '',
+    chapter: sess.source_label || (sess.book && sess.book.current_chapter) || '',
+    excerpt: sess.generated_excerpt || '',
     quotesText: '',
     answers: (sess.questions || []).map(q => ({id: q.id, prompt: q.prompt, dim: q.dim, answer: ''})),
     review: '',
@@ -342,6 +369,11 @@ async function startLitWorkspace(unitId, mode) {
 
 function renderLitWorkspace(area) {
   const w = workspace;
+  if (w.loading) {
+    area.innerHTML = `<div class="card"><div class="card-hdr"><div class="card-title">正在生成新的文学细读练习…</div><button class="btn" id="btnLitExit">返回</button></div><div class="dim">正在按当前 Stage 0 单元目标准备选段与拆解问题…</div></div>`;
+    $('btnLitExit').onclick = () => { workspace = null; renderMain(); };
+    return;
+  }
   const s = w.session;
   const bk = s.book || {};
   const dimLabels = (state.lit_meta && state.lit_meta.dim_labels) || {comprehension:'文本抓准度', evidence:'原文证据力', craft:'技法与结构眼力', reflection:'独立思辨与输出'};
@@ -417,8 +449,8 @@ function renderLitWorkspace(area) {
           <button class="btn btn-primary" id="btnLitRevise">✏️ 基于原稿修正重交</button>
           <button class="btn" id="btnLitExemplar" ${w.exemplarLoading ? 'disabled' : ''}>📖 查看本段原文示范范例</button>
           <div class="spacer"></div>
-          <button class="btn" id="btnLitBackToday">返回今日</button>
-          <button class="btn btn-ok" id="btnLitGoHandin">预览并交卷（附原文临时参考）</button>
+          <button class="btn" id="btnLitBackToday">${s.trial_only ? '返回 Stage 0' : '返回今日'}</button>
+          ${s.trial_only ? '<button class="btn btn-ok" id="btnLitNextPractice">生成新练习</button>' : '<button class="btn btn-ok" id="btnLitGoHandin">预览并交卷（附原文临时参考）</button>'}
         </div>
       </div>
       ${exCard}`;
@@ -463,7 +495,8 @@ function renderLitWorkspace(area) {
       }
     };
     $('btnLitBackToday').onclick = async () => { workspace = null; await fetchState(); };
-    $('btnLitGoHandin').onclick = async () => { workspace = null; await fetchState(); openHandinPreview('literature'); };
+    if ($('btnLitNextPractice')) $('btnLitNextPractice').onclick = () => startLitWorkspace(s.origin_unit || s.unit_id || '0.1', 'lesson', true);
+    if ($('btnLitGoHandin')) $('btnLitGoHandin').onclick = async () => { workspace = null; await fetchState(); openHandinPreview('literature'); };
     return;
   }
 
@@ -500,9 +533,14 @@ function renderLitWorkspace(area) {
       ${s.weak_gate_prompt ? `<div class="err-banner" style="margin-top:6px">${escHtml(s.weak_gate_prompt)}</div>` : ''}
       ${s.contrast_prompt ? `<div class="ok-banner" style="margin-top:6px">${escHtml(s.contrast_prompt)}</div>` : ''}
         </div>
-        <button class="btn" id="btnAskLitTeacher">带题问教师</button>
-        <button class="btn" id="btnLitExit">返回</button>
+        <div class="row" style="gap:6px">
+          <button class="btn" id="btnLitGenNew">生成新练习</button>
+          <button class="btn" id="btnAskLitTeacher">带题问教师</button>
+          <button class="btn" id="btnLitExit">返回</button>
+        </div>
       </div>
+      ${s.trial_only ? '<div class="hint-gray" style="margin-bottom:4px">试学循环模式：结果仅作练习反馈，不计入正式成绩。</div>' : ''}
+      ${s.fallback_note ? `<div class="hint-gray" style="color:var(--warn)">${escHtml(s.fallback_note)}</div>` : ''}
       ${(s.weak_reminders || []).length ? `<div class="hint-gray">本次顺带留意短板：${s.weak_reminders.map(escHtml).join('；')}</div>` : ''}
       <div class="row">
         <span class="pill">在读：《${escHtml(bk.title || '自选书目')}》</span>
@@ -557,6 +595,7 @@ function renderLitWorkspace(area) {
     };
   }
   $('btnLitExit').onclick = () => { workspace = null; renderMain(); };
+  if ($('btnLitGenNew')) $('btnLitGenNew').onclick = () => startLitWorkspace(s.origin_unit || s.unit_id || '0.1', 'lesson', true);
   $('wsLitChapter').oninput = () => { w.chapter = $('wsLitChapter').value; };
   $('wsLitExcerpt').oninput = () => {
     w.excerpt = $('wsLitExcerpt').value;

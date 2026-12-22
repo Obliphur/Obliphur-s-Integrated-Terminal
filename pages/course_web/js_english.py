@@ -101,17 +101,20 @@ async function startEngPlacement() {
   renderMain();
 }
 
-async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
-  const prevLoop = keepLoop && workspace ? Boolean(workspace.loopPractice) : false;
+let _engTrialSeenDrillIds = [];
+let _engTrialSeenWriteIds = [];
+
+async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi = false) {
+  const prevLoop = keepLoop && workspace ? Boolean(workspace.loopPractice) : Boolean(state.stage0_trial_only);
   const prevCount = keepLoop && workspace ? Number(workspace.loopCount || 0) : 0;
-  const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode});
+  const res = await postAction({type: 'eng_start_drill', unit_id: unitId, mode, force_ai: forceAi, seen_ids: _engTrialSeenDrillIds});
   if (!res || !res.ok) return;
   if (res.status === 'running' && res.job_id) {
     workspace = {
       mode: 'eng_drill',
       loading: true,
-      loadingText: '本阶段内置题库已做完，正在由 AI 按当前难度与薄弱点生成新题…',
-      session: {unit: unitId, mode, title: unitId, questions: []},
+      loadingText: forceAi ? '正在由 AI 生成一套全新的 Stage 0 英语特训题…' : '本阶段内置题库已做完，正在由 AI 按当前难度与薄弱点生成新题…',
+      session: {unit: unitId, mode, title: unitId, questions: [], origin_unit: unitId},
       answers: {},
       result: null,
       savedExprs: new Set(),
@@ -126,6 +129,7 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
         workspace.loading = false;
         workspace.loadingText = '';
         workspace.session = out.session;
+        (out.session.questions || []).forEach(q => { if (q && q.id && !_engTrialSeenDrillIds.includes(q.id)) _engTrialSeenDrillIds.push(q.id); });
         renderMain();
       } else {
         workspace = null;
@@ -135,6 +139,7 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
     return;
   }
   if (!res.session) return;
+  (res.session.questions || []).forEach(q => { if (q && q.id && !_engTrialSeenDrillIds.includes(q.id)) _engTrialSeenDrillIds.push(q.id); });
   workspace = {
     mode: 'eng_drill',
     loading: false,
@@ -149,15 +154,15 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false) {
   renderMain();
 }
 
-async function startEngWriting(unitId, mode = 'lesson') {
-  const res = await postAction({type: 'eng_start_writing', unit_id: unitId, mode});
+async function startEngWriting(unitId, mode = 'lesson', forceAi = false) {
+  const res = await postAction({type: 'eng_start_writing', unit_id: unitId, mode, force_ai: forceAi, seen_ids: _engTrialSeenWriteIds});
   if (!res || !res.ok) return;
   if (res.status === 'running' && res.job_id) {
     workspace = {
       mode: 'eng_writing',
       loading: true,
-      loadingText: '本单元内置写作题已做过，正在由 AI 按当前难度与薄弱维度生成全新语境题…',
-      session: {unit: unitId, mode, unit_title: unitId, task: {}},
+      loadingText: forceAi ? '正在由 AI 生成一道全新的英语写作题…' : '本单元内置写作题已做过，正在由 AI 按当前难度与薄弱维度生成全新语境题…',
+      session: {unit: unitId, mode, unit_title: unitId, task: {}, origin_unit: unitId},
       draft: '',
       result: null,
       submitting: false,
@@ -176,6 +181,8 @@ async function startEngWriting(unitId, mode = 'lesson') {
         workspace.loading = false;
         workspace.loadingText = '';
         workspace.session = out.session;
+        const tid = (out.session.task || {}).task_id;
+        if (tid && !_engTrialSeenWriteIds.includes(tid)) _engTrialSeenWriteIds.push(tid);
         renderMain();
       } else {
         workspace = null;
@@ -185,6 +192,8 @@ async function startEngWriting(unitId, mode = 'lesson') {
     return;
   }
   if (!res.session) return;
+  const tid = (res.session.task || {}).task_id;
+  if (tid && !_engTrialSeenWriteIds.includes(tid)) _engTrialSeenWriteIds.push(tid);
   workspace = {
     mode: 'eng_writing',
     loading: false,
@@ -438,9 +447,12 @@ function renderEngDrillWorkspace(area) {
             <option value="1.2" ${engSpeechRate===1.2?'selected':''}>1.2x 较快</option>
           </select>
           ${s.auto_generated ? `<button class="btn ${workspace.loopPractice?'btn-ok':''}" id="btnEngDrillLoop">${workspace.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
+          <button class="btn" id="btnEngDrillGenNew">生成新练习</button>
           <button class="btn" id="btnEngDrillBack">返回</button>
         </div>
       </div>
+      ${s.trial_only ? '<div class="hint-gray" style="margin-bottom:4px">试学循环模式：结果仅作练习反馈，不计入正式成绩。</div>' : ''}
+      ${s.fallback_note ? `<div class="hint-gray" style="color:var(--warn)">${escHtml(s.fallback_note)}</div>` : ''}
       <div class="dim">${escHtml(s.focus || '')}</div>
 
       ${res ? `
@@ -508,12 +520,13 @@ function renderEngDrillWorkspace(area) {
 
       <div class="row" style="margin-top:10px">
         <div class="spacer"></div>
-        ${res ? (workspace.loopPractice ? `<button class="btn" id="btnEngDrillNextRound">🔁 再练一轮</button><button class="btn btn-primary" id="btnEngDrillDone">结束循环并记入最终成绩</button>` : `<button class="btn btn-primary" id="btnEngDrillDone">完成返回</button>`) : `<button class="btn btn-primary" id="btnEngDrillSubmit">提交批改</button>`}
+        ${res ? (workspace.loopPractice ? `<button class="btn" id="btnEngDrillNextRound">🔁 再练一轮</button><button class="btn btn-primary" id="btnEngDrillDone">${s.trial_only ? '完成并返回 Stage 0' : '结束循环并记入最终成绩'}</button>` : `<button class="btn btn-primary" id="btnEngDrillDone">完成返回</button>`) : `<button class="btn btn-primary" id="btnEngDrillSubmit">提交批改</button>`}
       </div>
     </div>
   `;
 
   $('btnEngDrillBack').onclick = () => { workspace = null; renderMain(); };
+  if ($('btnEngDrillGenNew')) $('btnEngDrillGenNew').onclick = () => startEngDrill(s.origin_unit || s.unit || '0.1', s.mode || 'lesson', true, true);
   if ($('btnEngDrillLoop')) $('btnEngDrillLoop').onclick = () => {
     workspace.loopPractice = !workspace.loopPractice;
     renderMain();
@@ -560,11 +573,11 @@ function renderEngDrillWorkspace(area) {
   });
   if ($('btnEngDrillSubmit')) {
     $('btnEngDrillSubmit').onclick = async () => {
-      const recordNow = !(workspace.loopPractice && s.auto_generated);
+      const recordNow = !s.trial_only && !(workspace.loopPractice && s.auto_generated);
       const out = await postAction({type: 'eng_submit_drill', session: s, answers: workspace.answers, record: recordNow});
       if (out && out.ok) {
         workspace.result = out.result;
-        workspace.lastSubmission = recordNow ? null : {session: s, answers: {...workspace.answers}};
+        workspace.lastSubmission = (recordNow || s.trial_only) ? null : {session: s, answers: {...workspace.answers}};
         if (recordNow) await fetchState();
         renderMain();
       }
@@ -573,12 +586,12 @@ function renderEngDrillWorkspace(area) {
   if ($('btnEngDrillNextRound')) {
     $('btnEngDrillNextRound').onclick = async () => {
       workspace.loopCount = (workspace.loopCount || 0) + 1;
-      await startEngDrill(s.unit || '0.1', s.mode || 'lesson', true);
+      await startEngDrill(s.origin_unit || s.unit || '0.1', s.mode || 'lesson', true, false);
     };
   }
   if ($('btnEngDrillDone')) {
     $('btnEngDrillDone').onclick = async () => {
-      if (workspace.lastSubmission) {
+      if (workspace.lastSubmission && !s.trial_only) {
         await postAction({
           type: 'eng_submit_drill',
           session: workspace.lastSubmission.session,
@@ -604,6 +617,7 @@ function renderEngWritingWorkspace(area) {
         <div class="dim" style="padding:18px 4px">${escHtml(workspace.loadingText || '正在生成全新写作任务…')}</div>
       </div>`;
     $('btnEngWriteBack').onclick = () => { workspace = null; renderMain(); };
+  if ($('btnEngWriteGenNew')) $('btnEngWriteGenNew').onclick = () => startEngWriting(s.origin_unit || s.unit || '0.1', s.mode || 'lesson', true);
     return;
   }
   const s = workspace.session;
@@ -623,10 +637,13 @@ function renderEngWritingWorkspace(area) {
         <div class="card-title">✍️ ${escHtml(s.unit_title || s.unit)} · ${escHtml(t.title || '')} ${wBadge}</div>
         <div class="row">
           ${workspace.revisionCount > 0 ? `<span class="pill pill-accent">修正第 ${workspace.revisionCount} 版</span>` : ''}
+          <button class="btn" id="btnEngWriteGenNew">生成新练习</button>
           <button class="btn" id="btnAskEngTeacher">带题问教师</button>
           <button class="btn" id="btnEngWriteBack">返回</button>
         </div>
       </div>
+      ${s.trial_only ? '<div class="hint-gray" style="margin-bottom:4px">试学循环模式：结果仅作练习反馈，不计入正式成绩。</div>' : ''}
+      ${s.fallback_note ? `<div class="hint-gray" style="color:var(--warn)">${escHtml(s.fallback_note)}</div>` : ''}
 
       <div style="background:var(--bg-sub);padding:10px 12px;border-radius:8px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
         <div><strong>场景说明：</strong>${escHtml(t.scenario_zh || '')}</div>
@@ -703,8 +720,8 @@ function renderEngWritingWorkspace(area) {
             <button class="btn btn-primary" id="btnEngRevise">✏️ 基于原稿修正重交</button>
             <button class="btn" id="btnEngExemplar" ${workspace.exemplarLoading ? 'disabled' : ''}>${workspace.exemplarLoading ? '生成范例中…' : '📖 查看双档示范范例'}</button>
             <div class="spacer"></div>
-            <button class="btn btn-ok" id="btnEngGoHandin">预览并交卷（让人设点评）</button>
-            <button class="btn" id="btnEngWriteDone">返回课程主页</button>
+            ${s.trial_only ? '<button class="btn btn-ok" id="btnEngWriteNextNew">生成新练习</button>' : '<button class="btn btn-ok" id="btnEngGoHandin">预览并交卷（让人设点评）</button>'}
+            <button class="btn" id="btnEngWriteDone">${s.trial_only ? '返回 Stage 0' : '返回课程主页'}</button>
           </div>
         </div>
       ` : ''}
@@ -738,6 +755,7 @@ function renderEngWritingWorkspace(area) {
     };
   }
   $('btnEngWriteBack').onclick = () => { workspace = null; renderMain(); };
+  if ($('btnEngWriteGenNew')) $('btnEngWriteGenNew').onclick = () => startEngWriting(s.origin_unit || s.unit || '0.1', s.mode || 'lesson', true);
   $('engDraftBox').oninput = () => {
     workspace.draft = $('engDraftBox').value;
     const c = engCountWords(workspace.draft);
@@ -830,6 +848,7 @@ function renderEngWritingWorkspace(area) {
       else { workspace.exemplarLoading = false; renderMain(); }
     };
   }
+  if ($('btnEngWriteNextNew')) $('btnEngWriteNextNew').onclick = () => startEngWriting(s.origin_unit || s.unit || '0.1', s.mode || 'lesson', true);
   if ($('btnEngGoHandin')) $('btnEngGoHandin').onclick = async () => { workspace = null; await fetchState(); openHandinPreview('english'); };
   if ($('btnEngWriteDone')) $('btnEngWriteDone').onclick = () => { workspace = null; renderMain(); };
 }

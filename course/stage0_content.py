@@ -10,6 +10,7 @@ from .stage0 import (
     MUSIC_STAGE0,
     STAGE0_CONTENT,
     get_stage0_lesson,
+    legacy_stage0_unit,
     unit_sort_key,
     validate_stage0_content,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "ENGLISH_STAGE0",
     "STAGE0_CONTENT",
     "get_stage0_lesson",
+    "legacy_stage0_unit",
     "validate_stage0_content",
     "unit_sort_key",
 ]

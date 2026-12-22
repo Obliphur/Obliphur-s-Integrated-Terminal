@@ -9,7 +9,7 @@ from typing import Any
 from .english import ENGLISH_STAGE0
 from .literature import LITERATURE_STAGE0
 from .music import MUSIC_STAGE0
-from .schema import CONTENT_VERSION, unit_sort_key
+from .schema import CONTENT_VERSION, legacy_stage0_unit, unit_sort_key
 from .validator import validate_stage0_content as _validate_pack
 
 STAGE0_CONTENT: dict[str, dict[str, Any]] = {
@@ -44,4 +44,5 @@ __all__ = [
     "get_stage0_lesson",
     "validate_stage0_content",
     "unit_sort_key",
+    "legacy_stage0_unit",
 ]

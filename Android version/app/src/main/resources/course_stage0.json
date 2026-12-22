@@ -3141,8 +3141,37 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 60,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  }
+                ],
+                "bpm": 60.0,
+                "time_sig": "4/4",
+                "clef": "treble",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           },
           {
@@ -4736,8 +4765,58 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 67,
+                    "beat": 0.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 71,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 74,
+                    "beat": 3.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 72,
+                    "beat": 4.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  }
+                ],
+                "bpm": 62.0,
+                "time_sig": "4/4",
+                "clef": "treble",
+                "kind": "sight_reading",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -5699,8 +5778,82 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 67,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 5,
+                    "staccato": true
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "staccato": true
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "staccato": true
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 3.0,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 4.0,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 9.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  }
+                ],
+                "bpm": 66.0,
+                "time_sig": "3/4",
+                "clef": "treble",
+                "kind": "repertoire",
+                "articulation": "legato_staccato"
+              }
             }
           }
         ],
@@ -6547,8 +6700,107 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 60,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 53,
+                    "beat": 4.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 50,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 47,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 8.0,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 8.5,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 9.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 10.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 55,
+                    "beat": 12.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 52,
+                    "beat": 13.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 14.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 5
+                  }
+                ],
+                "bpm": 64.0,
+                "time_sig": "4/4",
+                "clef": "grand",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -7459,8 +7711,96 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 64,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2,
+                    "spelling": "E4"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "spelling": "E#4"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "spelling": "E#4"
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 3.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2,
+                    "spelling": "E♮4"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 4.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "spelling": "F4"
+                  },
+                  {
+                    "midi": 66,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "spelling": "F#4"
+                  },
+                  {
+                    "midi": 66,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "spelling": "F#4"
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2,
+                    "spelling": "C4"
+                  },
+                  {
+                    "midi": 59,
+                    "beat": 9.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "spelling": "Cb4"
+                  },
+                  {
+                    "midi": 59,
+                    "beat": 10.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "spelling": "B3"
+                  }
+                ],
+                "bpm": 60.0,
+                "time_sig": "4/4",
+                "clef": "treble",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           },
           {
@@ -7612,8 +7952,128 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 60,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 3.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 4.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 71,
+                    "beat": 6.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 72,
+                    "beat": 7.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 50,
+                    "beat": 9.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 52,
+                    "beat": 10.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 53,
+                    "beat": 11.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 55,
+                    "beat": 12.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 57,
+                    "beat": 13.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 59,
+                    "beat": 14.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 15.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 1
+                  }
+                ],
+                "bpm": 60.0,
+                "time_sig": "4/4",
+                "clef": "grand",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -8394,8 +8854,123 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 48,
+                    "beat": 0.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 5,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 53,
+                    "beat": 3.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 2,
+                    "dyn": "cresc."
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 3.0,
+                    "dur": 1.5,
+                    "hand": "R",
+                    "finger": 4,
+                    "dyn": "cresc."
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 4.5,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 55,
+                    "beat": 6.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 1,
+                    "dyn": "f"
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 6.0,
+                    "dur": 1.5,
+                    "hand": "R",
+                    "finger": 3,
+                    "dyn": "f"
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 7.5,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2,
+                    "dyn": "dim."
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 9.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 5,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 9.0,
+                    "dur": 3.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "dyn": "p"
+                  }
+                ],
+                "bpm": 64.0,
+                "time_sig": "3/4",
+                "clef": "grand",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -8956,8 +9531,44 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 48,
+                    "beat": 0.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 53,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 50,
+                    "beat": 4.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 57,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 1
+                  }
+                ],
+                "bpm": 60.0,
+                "time_sig": "4/4",
+                "clef": "bass",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -9071,8 +9682,88 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 59,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 3.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 4.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 72,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 6.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 71,
+                    "beat": 7.0,
+                    "dur": 1.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 8.0,
+                    "dur": 2.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 10.0,
+                    "dur": 2.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 12.0,
+                    "dur": 2.0,
+                    "hand": "R"
+                  },
+                  {
+                    "midi": 72,
+                    "beat": 14.0,
+                    "dur": 2.0,
+                    "hand": "R"
+                  }
+                ],
+                "bpm": 60.0,
+                "time_sig": "4/4",
+                "clef": "treble",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           },
           {
@@ -9854,8 +10545,100 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 62,
+                    "beat": 0.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 0.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 0.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 71,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 57,
+                    "beat": 4.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 4.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 4.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 72,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  }
+                ],
+                "bpm": 58.0,
+                "time_sig": "4/4",
+                "clef": "treble",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           },
           {
@@ -10008,8 +10791,128 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 48,
+                    "beat": 0.0,
+                    "dur": 4.0,
+                    "hand": "L",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 2.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 41,
+                    "beat": 4.0,
+                    "dur": 4.0,
+                    "hand": "L",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 4.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 69,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 72,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 43,
+                    "beat": 8.0,
+                    "dur": 4.0,
+                    "hand": "L",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 71,
+                    "beat": 9.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 74,
+                    "beat": 10.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 12.0,
+                    "dur": 4.0,
+                    "hand": "L",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 12.0,
+                    "dur": 4.0,
+                    "hand": "R",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 12.0,
+                    "dur": 4.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 12.0,
+                    "dur": 4.0,
+                    "hand": "R",
+                    "finger": 5
+                  }
+                ],
+                "bpm": 60.0,
+                "time_sig": "4/4",
+                "clef": "grand",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -10924,8 +11827,221 @@
               }
             },
             "auto_check": {
-              "engine": "none",
-              "params": {}
+              "engine": "midi_take",
+              "params": {
+                "notes": [
+                  {
+                    "midi": 48,
+                    "beat": 0.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 5,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 0.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3,
+                    "dyn": "mf"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 1.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 2.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 3.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 3.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 5.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "staccato": true
+                  },
+                  {
+                    "midi": 43,
+                    "beat": 6.0,
+                    "dur": 2.0,
+                    "hand": "L",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 6.0,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 6.5,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 7.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 47,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "L",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 8.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 9.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 5,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 9.0,
+                    "dur": 3.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 52,
+                    "beat": 12.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 12.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 5,
+                    "dyn": "f"
+                  },
+                  {
+                    "midi": 65,
+                    "beat": 13.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 4
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 14.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 53,
+                    "beat": 15.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 15.0,
+                    "dur": 2.0,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 67,
+                    "beat": 17.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 5
+                  },
+                  {
+                    "midi": 55,
+                    "beat": 18.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 1
+                  },
+                  {
+                    "midi": 64,
+                    "beat": 18.0,
+                    "dur": 1.5,
+                    "hand": "R",
+                    "finger": 3
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 19.5,
+                    "dur": 0.5,
+                    "hand": "R",
+                    "finger": 2
+                  },
+                  {
+                    "midi": 62,
+                    "beat": 20.0,
+                    "dur": 1.0,
+                    "hand": "R",
+                    "finger": 2,
+                    "dyn": "dim."
+                  },
+                  {
+                    "midi": 48,
+                    "beat": 21.0,
+                    "dur": 3.0,
+                    "hand": "L",
+                    "finger": 5,
+                    "dyn": "p"
+                  },
+                  {
+                    "midi": 60,
+                    "beat": 21.0,
+                    "dur": 3.0,
+                    "hand": "R",
+                    "finger": 1,
+                    "dyn": "p"
+                  }
+                ],
+                "bpm": 68.0,
+                "time_sig": "3/4",
+                "clef": "grand",
+                "kind": "repertoire",
+                "articulation": "normal"
+              }
             }
           }
         ],
@@ -11230,8 +12346,93 @@
             }
           },
           "auto_check": {
-            "engine": "none",
-            "params": {}
+            "engine": "midi_take",
+            "params": {
+              "notes": [
+                {
+                  "midi": 65,
+                  "beat": 0.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "spelling": "E#4"
+                },
+                {
+                  "midi": 67,
+                  "beat": 1.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "spelling": "G4"
+                },
+                {
+                  "midi": 72,
+                  "beat": 2.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "spelling": "C5"
+                },
+                {
+                  "midi": 76,
+                  "beat": 3.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "spelling": "E5"
+                },
+                {
+                  "midi": 53,
+                  "beat": 4.0,
+                  "dur": 1.0,
+                  "hand": "L",
+                  "spelling": "F3"
+                },
+                {
+                  "midi": 48,
+                  "beat": 5.0,
+                  "dur": 1.0,
+                  "hand": "L",
+                  "spelling": "C3"
+                },
+                {
+                  "midi": 47,
+                  "beat": 6.0,
+                  "dur": 1.0,
+                  "hand": "L",
+                  "spelling": "B2"
+                },
+                {
+                  "midi": 59,
+                  "beat": 7.0,
+                  "dur": 1.0,
+                  "hand": "L",
+                  "spelling": "Cb4"
+                },
+                {
+                  "midi": 58,
+                  "beat": 8.0,
+                  "dur": 1.0,
+                  "hand": "L",
+                  "spelling": "Bb3"
+                },
+                {
+                  "midi": 58,
+                  "beat": 9.0,
+                  "dur": 1.0,
+                  "hand": "L",
+                  "spelling": "Bb3"
+                },
+                {
+                  "midi": 59,
+                  "beat": 10.0,
+                  "dur": 2.0,
+                  "hand": "L",
+                  "spelling": "B♮3"
+                }
+              ],
+              "bpm": 60.0,
+              "time_sig": "4/4",
+              "clef": "grand",
+              "kind": "sight_reading",
+              "articulation": "normal"
+            }
           }
         },
         {
@@ -11517,8 +12718,252 @@
             }
           },
           "auto_check": {
-            "engine": "none",
-            "params": {}
+            "engine": "midi_take",
+            "params": {
+              "notes": [
+                {
+                  "midi": 48,
+                  "beat": 0.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5,
+                  "dyn": "p"
+                },
+                {
+                  "midi": 60,
+                  "beat": 0.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 1,
+                  "dyn": "mf"
+                },
+                {
+                  "midi": 64,
+                  "beat": 1.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 3
+                },
+                {
+                  "midi": 67,
+                  "beat": 2.0,
+                  "dur": 1.5,
+                  "hand": "R",
+                  "finger": 5
+                },
+                {
+                  "midi": 65,
+                  "beat": 3.5,
+                  "dur": 0.5,
+                  "hand": "R",
+                  "finger": 4
+                },
+                {
+                  "midi": 43,
+                  "beat": 4.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5
+                },
+                {
+                  "midi": 64,
+                  "beat": 4.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 3,
+                  "staccato": true
+                },
+                {
+                  "midi": 62,
+                  "beat": 5.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 2,
+                  "staccato": true
+                },
+                {
+                  "midi": 60,
+                  "beat": 6.0,
+                  "dur": 2.0,
+                  "hand": "R",
+                  "finger": 1
+                },
+                {
+                  "midi": 43,
+                  "beat": 8.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5
+                },
+                {
+                  "midi": 62,
+                  "beat": 8.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 2
+                },
+                {
+                  "midi": 64,
+                  "beat": 9.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 3
+                },
+                {
+                  "midi": 65,
+                  "beat": 10.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 4
+                },
+                {
+                  "midi": 67,
+                  "beat": 11.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 5,
+                  "dyn": "cresc."
+                },
+                {
+                  "midi": 48,
+                  "beat": 12.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5
+                },
+                {
+                  "midi": 64,
+                  "beat": 12.0,
+                  "dur": 3.0,
+                  "hand": "R",
+                  "finger": 3,
+                  "dyn": "dim."
+                },
+                {
+                  "midi": 53,
+                  "beat": 16.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 2
+                },
+                {
+                  "midi": 69,
+                  "beat": 16.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 5,
+                  "dyn": "f"
+                },
+                {
+                  "midi": 67,
+                  "beat": 17.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 4
+                },
+                {
+                  "midi": 65,
+                  "beat": 18.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 3
+                },
+                {
+                  "midi": 64,
+                  "beat": 19.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 2
+                },
+                {
+                  "midi": 48,
+                  "beat": 20.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5
+                },
+                {
+                  "midi": 62,
+                  "beat": 20.0,
+                  "dur": 1.5,
+                  "hand": "R",
+                  "finger": 2
+                },
+                {
+                  "midi": 64,
+                  "beat": 21.5,
+                  "dur": 0.5,
+                  "hand": "R",
+                  "finger": 3
+                },
+                {
+                  "midi": 60,
+                  "beat": 22.0,
+                  "dur": 2.0,
+                  "hand": "R",
+                  "finger": 1
+                },
+                {
+                  "midi": 43,
+                  "beat": 24.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5
+                },
+                {
+                  "midi": 67,
+                  "beat": 24.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 5,
+                  "staccato": true
+                },
+                {
+                  "midi": 64,
+                  "beat": 25.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 3,
+                  "staccato": true
+                },
+                {
+                  "midi": 62,
+                  "beat": 26.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 2
+                },
+                {
+                  "midi": 59,
+                  "beat": 27.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 1,
+                  "dyn": "dim."
+                },
+                {
+                  "midi": 48,
+                  "beat": 28.0,
+                  "dur": 4.0,
+                  "hand": "L",
+                  "finger": 5,
+                  "dyn": "p"
+                },
+                {
+                  "midi": 60,
+                  "beat": 28.0,
+                  "dur": 4.0,
+                  "hand": "R",
+                  "finger": 2,
+                  "dyn": "p"
+                }
+              ],
+              "bpm": 70.0,
+              "time_sig": "4/4",
+              "clef": "grand",
+              "kind": "repertoire",
+              "articulation": "normal"
+            }
           }
         }
       ],
@@ -11670,8 +13115,123 @@
             }
           },
           "auto_check": {
-            "engine": "none",
-            "params": {}
+            "engine": "midi_take",
+            "params": {
+              "notes": [
+                {
+                  "midi": 48,
+                  "beat": 0.0,
+                  "dur": 3.0,
+                  "hand": "L",
+                  "finger": 5,
+                  "dyn": "p"
+                },
+                {
+                  "midi": 64,
+                  "beat": 0.0,
+                  "dur": 1.5,
+                  "hand": "R",
+                  "finger": 2,
+                  "dyn": "mf"
+                },
+                {
+                  "midi": 65,
+                  "beat": 1.5,
+                  "dur": 0.5,
+                  "hand": "R",
+                  "finger": 3
+                },
+                {
+                  "midi": 67,
+                  "beat": 2.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 4
+                },
+                {
+                  "midi": 53,
+                  "beat": 3.0,
+                  "dur": 3.0,
+                  "hand": "L",
+                  "finger": 2
+                },
+                {
+                  "midi": 69,
+                  "beat": 3.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 5,
+                  "staccato": true
+                },
+                {
+                  "midi": 65,
+                  "beat": 4.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 3,
+                  "staccato": true
+                },
+                {
+                  "midi": 62,
+                  "beat": 5.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 1,
+                  "staccato": true
+                },
+                {
+                  "midi": 55,
+                  "beat": 6.0,
+                  "dur": 3.0,
+                  "hand": "L",
+                  "finger": 1
+                },
+                {
+                  "midi": 64,
+                  "beat": 6.0,
+                  "dur": 1.5,
+                  "hand": "R",
+                  "finger": 3,
+                  "dyn": "cresc."
+                },
+                {
+                  "midi": 62,
+                  "beat": 7.5,
+                  "dur": 0.5,
+                  "hand": "R",
+                  "finger": 2
+                },
+                {
+                  "midi": 59,
+                  "beat": 8.0,
+                  "dur": 1.0,
+                  "hand": "R",
+                  "finger": 1,
+                  "dyn": "dim."
+                },
+                {
+                  "midi": 48,
+                  "beat": 9.0,
+                  "dur": 3.0,
+                  "hand": "L",
+                  "finger": 5,
+                  "dyn": "p"
+                },
+                {
+                  "midi": 60,
+                  "beat": 9.0,
+                  "dur": 3.0,
+                  "hand": "R",
+                  "finger": 2,
+                  "dyn": "p"
+                }
+              ],
+              "bpm": 68.0,
+              "time_sig": "3/4",
+              "clef": "grand",
+              "kind": "repertoire",
+              "articulation": "normal"
+            }
           }
         },
         {
@@ -11730,7 +13290,1486 @@
           "edition": "基础入门卷"
         }
       ]
-    }
+    },
+    "repertoire": [
+      {
+        "id": "s0-beyer-no12",
+        "title": "拜厄风格五指位练习",
+        "composer": "Ferdinand Beyer 风格",
+        "clef": "grand",
+        "time_sig": "4/4",
+        "target_bpm": 64,
+        "tips": "Ferdinand Beyer 风格 · C 大调五指位双手交替练习，保持手腕放松、左右手接力拍点均匀。",
+        "notes": [
+          {
+            "midi": 60,
+            "beat": 0.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 1.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 2.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 3.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 4.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 6.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 8.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 50,
+            "beat": 9.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 52,
+            "beat": 10.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 53,
+            "beat": 11.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 55,
+            "beat": 12.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 48,
+            "beat": 14.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 16.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 17.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 19.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 55,
+            "beat": 20.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 53,
+            "beat": 21.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 52,
+            "beat": 22.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 50,
+            "beat": 23.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 48,
+            "beat": 24.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 24.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 55,
+            "beat": 26.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 26.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 28.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 28.0,
+            "dur": 4.0,
+            "hand": "R"
+          }
+        ]
+      },
+      {
+        "id": "s0-czerny-599-no1",
+        "title": "车尔尼 Op.599 风格入门曲",
+        "composer": "Carl Czerny 风格",
+        "clef": "grand",
+        "time_sig": "4/4",
+        "target_bpm": 66,
+        "tips": "Carl Czerny 风格 · 左手稳住全音符低音支点，右手在 C4–G4 五指位内平稳走位并衔接八分音符。",
+        "notes": [
+          {
+            "midi": 48,
+            "beat": 0.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 0.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 1.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 2.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 3.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 4.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 4.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 6.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 8.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 8.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 9.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 10.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 11.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 12.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 12.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 13.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 14.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 41,
+            "beat": 16.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 65,
+            "beat": 16.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 17.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 17.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 19.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 20.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 20.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 21.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 21.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 22.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 24.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 24.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 25.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 26.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 27.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 28.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 28.0,
+            "dur": 4.0,
+            "hand": "R"
+          }
+        ]
+      },
+      {
+        "id": "s0-bartok-micro-mirror",
+        "title": "巴托克风格双手镜像级进",
+        "composer": "Béla Bartók 风格",
+        "clef": "grand",
+        "time_sig": "4/4",
+        "target_bpm": 62,
+        "tips": "Béla Bartók 风格 · 先体会前四小节双手反向镜像级进，再过渡到后四小节同向级进与八度收束。",
+        "notes": [
+          {
+            "midi": 55,
+            "beat": 0.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 0.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 53,
+            "beat": 1.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 1.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 2.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 2.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 3.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 65,
+            "beat": 3.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 4.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 4.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 6.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 6.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 8.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 65,
+            "beat": 8.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 9.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 9.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 53,
+            "beat": 10.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 10.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 55,
+            "beat": 11.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 11.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 53,
+            "beat": 12.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 12.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 14.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 14.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 16.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 16.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 17.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 17.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 55,
+            "beat": 19.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 19.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 53,
+            "beat": 20.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 65,
+            "beat": 20.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 21.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 21.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 22.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 22.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 24.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 24.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 25.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 25.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 26.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 26.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 27.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 27.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 28.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 28.0,
+            "dur": 4.0,
+            "hand": "R"
+          }
+        ]
+      },
+      {
+        "id": "s0-bach-minuet-c-easy",
+        "title": "巴赫风格 C 大调极简小步舞曲",
+        "composer": "J. S. Bach 风格",
+        "clef": "grand",
+        "time_sig": "3/4",
+        "target_bpm": 68,
+        "tips": "J. S. Bach 风格 · 3/4 拍三拍子律动，第 1 拍重心略沉、第 2–3 拍轻巧流动，左手稳稳托住低音。",
+        "notes": [
+          {
+            "midi": 48,
+            "beat": 0.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 0.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 1.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 1.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 2.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 2.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 2.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 3.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 3.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 72,
+            "beat": 4.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 5.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 72,
+            "beat": 5.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 41,
+            "beat": 6.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 69,
+            "beat": 6.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 7.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 7.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 45,
+            "beat": 8.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 69,
+            "beat": 8.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 71,
+            "beat": 8.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 9.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 9.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 11.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 50,
+            "beat": 12.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 65,
+            "beat": 12.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 13.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 13.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 14.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 14.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 14.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 15.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 15.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 16.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 16.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 52,
+            "beat": 17.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 17.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 17.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 41,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 19.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 65,
+            "beat": 19.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 19.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 20.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 21.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 21.0,
+            "dur": 2.0,
+            "hand": "R"
+          }
+        ]
+      },
+      {
+        "id": "s0-ode-to-joy-hands",
+        "title": "欢乐颂（双手启蒙版）",
+        "composer": "Ludwig van Beethoven",
+        "clef": "grand",
+        "time_sig": "4/4",
+        "target_bpm": 72,
+        "tips": "Ludwig van Beethoven · 完整 16 小节双手 C 大调版，留意第 4、8、16 小节附点四分音符与八分音符的换拍。",
+        "notes": [
+          {
+            "midi": 48,
+            "beat": 0.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 0.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 1.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 2.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 3.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 4.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 4.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 5.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 6.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 7.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 8.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 8.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 9.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 10.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 11.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 12.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 12.0,
+            "dur": 1.5,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 13.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 14.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 16.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 16.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 17.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 18.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 19.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 20.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 20.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 21.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 22.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 23.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 24.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 24.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 25.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 26.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 27.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 28.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 28.0,
+            "dur": 1.5,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 29.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 30.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 30.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 32.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 32.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 33.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 34.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 35.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 36.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 36.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 37.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 37.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 38.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 38.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 39.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 41,
+            "beat": 40.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 40.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 41.0,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 41.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 42.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 42.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 43.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 44.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 44.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 45.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 46.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 55,
+            "beat": 46.0,
+            "dur": 2.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 48.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 64,
+            "beat": 48.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 49.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 50.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 67,
+            "beat": 51.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 52.0,
+            "dur": 4.0,
+            "hand": "L"
+          },
+          {
+            "midi": 67,
+            "beat": 52.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 65,
+            "beat": 53.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 54.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 62,
+            "beat": 55.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 56.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 56.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 57.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 41,
+            "beat": 58.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 58.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 64,
+            "beat": 59.0,
+            "dur": 1.0,
+            "hand": "R"
+          },
+          {
+            "midi": 43,
+            "beat": 60.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 62,
+            "beat": 60.0,
+            "dur": 1.5,
+            "hand": "R"
+          },
+          {
+            "midi": 60,
+            "beat": 61.5,
+            "dur": 0.5,
+            "hand": "R"
+          },
+          {
+            "midi": 48,
+            "beat": 62.0,
+            "dur": 2.0,
+            "hand": "L"
+          },
+          {
+            "midi": 60,
+            "beat": 62.0,
+            "dur": 2.0,
+            "hand": "R"
+          }
+        ]
+      }
+    ]
   },
   "english": {
     "course": "english",

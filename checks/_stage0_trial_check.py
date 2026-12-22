@@ -148,6 +148,33 @@ def main() -> None:
             assert merged_i1["feedback_state"] == "reference_opened"
             assert merged_i1["submitted_at"] == "2020-01-01T00:00:00Z"
 
+        # 1.5 确认音乐 Stage 0 接入真实 midi_take，且 trial_only 下三科循环练习可用但不计正式成绩
+        music_midi_count = sum(
+            1
+            for row in list(STAGE0_CONTENT["music"]["units"].values()) + [STAGE0_CONTENT["music"]["exam"]]
+            for field in ("guided_practice", "independent_tasks", "delayed_retests")
+            for task in (row.get(field) or [])
+            if (task.get("auto_check") or {}).get("engine") == "midi_take"
+        )
+        assert music_midi_count >= 15, f"expected >=15 midi_take tasks, got {music_midi_count}"
+        with tempfile.TemporaryDirectory() as tmp2:
+            s2 = CourseStore(tmp2)
+            h2 = _TrialHandler(s2)
+            assert h2._handle_builtin_action("start_theory", {"unit_id": "0.10"})["ok"]
+            assert not h2._handle_builtin_action("start_theory", {"unit_id": "1.1"})["ok"]
+            assert h2._handle_builtin_action("new_sight_reading", {"unit_id": "0.10"})["ok"]
+            th_done = h2._handle_builtin_action("finish_theory_session", {"unit_id": "0.10", "results": []})
+            assert th_done["ok"] and th_done.get("trial_only") is True
+            assert h2._handle_builtin_action("eng_start_drill", {"unit_id": "0.8", "use_ai": False})["ok"]
+            assert not h2._handle_builtin_action("eng_start_drill", {"unit_id": "1.1", "use_ai": False})["ok"]
+            dr_sess = h2._handle_builtin_action("eng_start_drill", {"unit_id": "0.1", "use_ai": False})["session"]
+            dr_done = h2._handle_builtin_action("eng_submit_drill", {"session": dr_sess, "answers": {}})
+            assert dr_done["ok"] and dr_done.get("trial_only") is True
+            assert h2._handle_builtin_action("eng_start_writing", {"unit_id": "0.10", "use_ai": False})["ok"]
+            assert h2._handle_builtin_action("lit_start_session", {"unit_id": "0.7"})["ok"]
+            assert not h2._handle_builtin_action("lit_start_session", {"unit_id": "1.1"})["ok"]
+            assert not (s2._state.get("sessions") or []), "trial loop practice must not record official sessions"
+
         # 2. 静态 meta 顺序正确且不泄漏 answer_guidance / guidance
         meta = CoursePage._build_static_meta()
         assert meta["stage0_trial_only"] is True

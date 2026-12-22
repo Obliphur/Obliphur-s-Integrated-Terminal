@@ -2921,4 +2921,51 @@ MUSIC_STAGE0: dict = {
     },
 }
 
+_MIDI_TAKE_UPGRADES: dict[str, dict[str, str]] = {
+    "mu01-i1": {"kind": "repertoire", "articulation": "normal"},
+    "mu03-i2": {"kind": "sight_reading", "articulation": "normal"},
+    "mu04-i2": {"kind": "repertoire", "articulation": "legato_staccato"},
+    "mu05-i2": {"kind": "repertoire", "articulation": "normal"},
+    "mu06-i1": {"kind": "repertoire", "articulation": "normal"},
+    "mu06-i2": {"kind": "repertoire", "articulation": "normal"},
+    "mu07-i2": {"kind": "repertoire", "articulation": "normal"},
+    "mu08-g2": {"kind": "repertoire", "articulation": "normal"},
+    "mu08-i1": {"kind": "repertoire", "articulation": "normal"},
+    "mu09-i1": {"kind": "repertoire", "articulation": "normal"},
+    "mu09-i2": {"kind": "repertoire", "articulation": "normal"},
+    "mu10-i2": {"kind": "repertoire", "articulation": "normal"},
+    "mu0-exam-a": {"kind": "sight_reading", "articulation": "normal"},
+    "mu0-exam-b": {"kind": "repertoire", "articulation": "normal"},
+    "mu0-exam-r1": {"kind": "repertoire", "articulation": "normal"},
+}
+
+
+def _upgrade_music_midi_takes(pack: dict) -> None:
+    """为所有带完整五线谱的实操任务绑定真实 midi_take 演奏判分参数（与谱面单一来源同步）。"""
+    rows = list((pack.get("units") or {}).values())
+    if isinstance(pack.get("exam"), dict):
+        rows.append(pack["exam"])
+    for lesson in rows:
+        for field in ("guided_practice", "independent_tasks", "delayed_retests"):
+            for task in lesson.get(field) or []:
+                tid = str(task.get("id") or "")
+                cfg = _MIDI_TAKE_UPGRADES.get(tid)
+                if not cfg:
+                    continue
+                payload = ((task.get("media") or {}).get("payload")) or {}
+                raw_notes = [n for n in (payload.get("notes") or []) if isinstance(n, dict) and not n.get("rest")]
+                if not raw_notes:
+                    continue
+                task["auto_check"] = make_auto_check(
+                    "midi_take",
+                    notes=raw_notes,
+                    bpm=float(payload.get("bpm") or 60),
+                    time_sig=str(payload.get("time_sig") or "4/4"),
+                    clef=str(payload.get("clef") or "treble"),
+                    kind=cfg["kind"],
+                    articulation=cfg["articulation"],
+                )
+
+
+_upgrade_music_midi_takes(MUSIC_STAGE0)
 apply_prerequisites(MUSIC_STAGE0)
