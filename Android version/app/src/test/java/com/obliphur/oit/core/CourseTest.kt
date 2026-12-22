@@ -519,6 +519,42 @@ class CourseTest {
         }
     }
 
+    @Test
+    fun reportTrainingUsesIsolatedSessionQueuesAndConfiguredRanges() {
+        val dir = tmpDir()
+        try {
+            val physics = CourseCatalog.course("physics")!!
+            val topic = CourseCatalog.curriculum("physics")!!.topics.first { it.id == "P03" }
+            val runA = CoursePractice(dir, physics, "study", topic, "practice", "launch_a")
+            val runB = CoursePractice(dir, physics, "study", topic, "practice", "launch/b:1")
+            assertTrue(runA.queuePath.name.contains("_report_launch_a.json"))
+            assertTrue(runB.queuePath.name.contains("_report_launch_b_1.json"))
+            assertTrue(runA.queuePath != runB.queuePath)
+
+            val batchA = runA.start(listOf("题目A"), "定向训练")
+            val batchB = runB.start(listOf("题目B"), "定向训练")
+            assertEquals("题目A", runA.load()!!.getJSONArray("questions").getJSONObject(0).getString("stem"))
+            assertEquals("题目B", runB.load()!!.getJSONArray("questions").getJSONObject(0).getString("stem"))
+            assertTrue(batchA.getString("id") != batchB.getString("id"))
+
+            val ses = CompetencyEvidence.newSession(
+                courseId = "physics",
+                mode = "smart",
+                scope = "chapter",
+                scopeIds = listOf("P03"),
+                difficultyRange = 70 to 90,
+                noveltyRange = 30 to 50,
+                id = "ses_rep_launch_a",
+            )
+            assertEquals("ses_rep_launch_a", ses.getString("id"))
+            val dr = ses.getJSONArray("difficulty_range")
+            val nr = ses.getJSONArray("novelty_range")
+            assertEquals(80, (dr.getInt(0) + dr.getInt(1)) / 2)
+            assertEquals(40, (nr.getInt(0) + nr.getInt(1)) / 2)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun catalogIncludesAllDesktopCurricula() {

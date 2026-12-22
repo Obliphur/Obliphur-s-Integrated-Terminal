@@ -27,7 +27,7 @@ from .gaokao_rubric import (
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .competency_framework import extract_competency_evidence
-from .gaokao_base import GaokaoSingleSubjectStore
+from .gaokao_base import GaokaoSingleSubjectStore, guard_submission
 
 
 # 依据《普通高中物理课程标准（2017年版2020年修订）》必修1-3 + 选择性必修1-3 + 高考教研高频实验与模型体系
@@ -323,9 +323,9 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         return st
 
     def set_module(self, module_id: str) -> dict[str, Any]:
-        mid = str(module_id or "P03")
+        mid = str(module_id or "").strip().upper()
         if mid not in PHYSICS_MODULE_MAP:
-            mid = "P03"
+            raise ValueError(f"无效的高考物理模块编号：{mid or '(空)'}")
         with self._lock:
             self._state["selected_module"] = mid
             self._save()
@@ -334,7 +334,9 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
     def toggle_memorized(self, entry_id: str) -> dict[str, Any]:
         eid = str(entry_id or "").strip()
         if not eid:
-            return self.snapshot()
+            raise ValueError("必背条目编号不能为空")
+        if eid not in (self._state.get("memorized_ids") or []) and not self.is_memory_item(eid, self._state.get("selected_module")):
+            raise ValueError(f"无效的必背条目编号：{eid}")
         with self._lock:
             mems = list(self._state.get("memorized_ids") or [])
             if eid in mems:
@@ -513,6 +515,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             self._save()
         return copy.deepcopy(ex)
 
+    @guard_submission
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None, grading_competency_prompt: str = "") -> dict[str, Any]:
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         with self._lock:
@@ -528,6 +531,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             raise ValueError("请输入答案。")
         is_ok = _phys_answers_match(ans_clean, ex.get("expected_answer", ""))
         feedback = ""
+        ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
         if (process.strip() or not is_ok or ex.get("question_type") == "open_ended" or comp_prompt) and evaluator_profile:
@@ -548,19 +552,25 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     is_ok = verdict
+                    ai_verdict = True
                 if comp_prompt:
                     comp_evidence = extract_competency_evidence(raw_fb)
             except Exception:
                 feedback = ""
 
+        if ex.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
+            raise ValueError("主观题未获得有效 AI 判定，本次作答未计入结果；请检查阅卷模型后重试。")
         user_process = str(process or "")[:6000]
         with self._lock:
             current = self._state["exercises"].get(mid)
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
-            record_practice_result(self._state, mid, current, is_ok)
-            self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
-            current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
+            was_submitted = bool(current.get("submitted"))
+            if not was_submitted:
+                record_practice_result(self._state, mid, current, is_ok)
+                self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
+            current.update(submitted=True, user_answer=ans_clean, _submitted_answer=ans_clean,
+                           _submitted_fingerprint=f"{ans_clean}\u241f{user_process.strip()}", user_process=user_process,
                            is_correct=is_ok, process_feedback=feedback)
             if comp_evidence:
                 current["competency_evidence"] = comp_evidence

@@ -24,7 +24,7 @@ from .gaokao_rubric import (
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .competency_framework import extract_competency_evidence
-from .gaokao_base import GaokaoListSubjectStore
+from .gaokao_base import GaokaoListSubjectStore, guard_submission
 
 
 # 依据《普通高中化学课程标准（2017年版2020年修订）》必修1-2 + 选择性必修1-3 + 2026 新高考化学命题趋势
@@ -371,6 +371,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
             self._save()
             return copy.deepcopy(item)
 
+    @guard_submission
     def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None, grading_competency_prompt: str = "") -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
@@ -383,6 +384,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
             raise ValueError("作答内容不能为空")
         feedback = ""
         passed = False
+        ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
         prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
@@ -412,6 +414,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     passed = verdict
+                    ai_verdict = True
                 else:
                     ref = exercise_answer(target)
                     passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
@@ -419,6 +422,8 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
                     comp_evidence = extract_competency_evidence(raw_fb)
             except Exception:
                 feedback = ""
+        if target.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
+            raise ValueError("主观题未获得有效 AI 判定，本次作答未计入结果；请检查阅卷模型后重试。")
         if not feedback:
             ref = exercise_answer(target)
             passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
@@ -426,9 +431,13 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         with self._lock:
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
-                    record_practice_result(self._state, mid, e, passed)
-                    self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
+                    was_evaluated = bool(e.get("evaluated_at"))
+                    if not was_evaluated:
+                        record_practice_result(self._state, mid, e, passed)
+                        self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
                     e["user_answer"] = ans
+                    e["_submitted_answer"] = ans
+                    e["_submitted_fingerprint"] = f"{ans}\u241f"
                     e["process_feedback"] = feedback
                     e["status"] = "passed" if passed else "evaluated"
                     e["evaluated_at"] = _now_iso()

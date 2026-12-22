@@ -56,6 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.util.UUID
 
 @Composable
 fun CourseScreen(scroll: androidx.compose.foundation.ScrollState, go: (String) -> Unit) {
@@ -124,7 +125,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val workspace = section in listOf("overview", "report", "modules", "style", "models")
     var resumeLesson by rememberSaveable { mutableStateOf("") }
     var resumedPractice by remember { mutableStateOf<CoursePractice?>(null) }
-    var pendingLaunch by remember { mutableStateOf<ReportLaunchConfig?>(null) }
+    var activeReportLaunch by remember { mutableStateOf<ReportLaunchConfig?>(null) }
     fun launchTraining(config: ReportLaunchConfig) {
         val targetId = config.courseId.takeIf { id -> courses.any { it.id == id } } ?: course.id
         if (!store.selectCourse(targetId)) {
@@ -139,7 +140,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
             resumedPractice = null
             section = "stage0"
             activeTopicId = ""
-            pendingLaunch = null
+            activeReportLaunch = null
             practiceMode = ""
             status = ""
             statusIsError = false
@@ -149,7 +150,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         val targetTopics = CourseCatalog.curriculum(targetId)?.topics.orEmpty()
             .filter { it.stage == null || CourseCatalog.stageIsOpen(targetId, it.stage) }
         val chosenTopic = when {
-            config.scope in listOf("chapter", "chapters") && config.scopeIds.isNotEmpty() ->
+            config.scope in listOf("chapter", "chapters", "diagnosis") && config.scopeIds.isNotEmpty() ->
                 targetTopics.firstOrNull { it.id in config.scopeIds }
             config.abilityIds.isNotEmpty() -> {
                 val fw = store.competency().optJSONObject("frameworks")?.optJSONObject(targetId)
@@ -168,8 +169,12 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         resumedPractice = null
         section = "outline"
         activeTopicId = chosenTopic?.id.orEmpty()
-        pendingLaunch = config.copy(courseId = targetId)
-        practiceMode = if (chosenTopic != null && !store.isGaokao(targetId)) "practice" else ""
+        activeReportLaunch = config.copy(
+            courseId = targetId,
+            launchId = UUID.randomUUID().toString().replace("-", "").take(16),
+        )
+        // 报告定向训练对所有课程（含高考六科）都进入统一练习屏；高考页仍可由原课程页继续访问。
+        practiceMode = if (chosenTopic != null) "practice" else ""
         status = ""
         statusIsError = false
         refresh++
@@ -177,6 +182,8 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     fun navigate(next: String) {
         resumeLesson = ""
         resumedPractice = null
+        practiceMode = ""
+        activeReportLaunch = null
         section = next
         activeTopicId = ""
         status = ""
@@ -222,8 +229,10 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     }
     LaunchedEffect(section, course.id, activeTrack, activeTopicId, practiceMode) { scroll.scrollTo(0) }
     if (!trialCourse && selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null) && selectedTopic.id in unlocked) {
-        val practice = resumedPractice ?: remember(course.id, activeTrack, selectedTopic.id, practiceMode) {
-            CoursePractice(core.dir, course, activeTrack, selectedTopic, practiceMode)
+        val reportLaunch = activeReportLaunch?.takeIf { it.courseId == course.id }
+        val trainingKey = reportLaunch?.launchId.orEmpty()
+        val practice = resumedPractice ?: remember(course.id, activeTrack, selectedTopic.id, practiceMode, trainingKey) {
+            CoursePractice(core.dir, course, activeTrack, selectedTopic, practiceMode, trainingKey)
         }
         Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             CourseHeader(course.shortLabel + " · " + practice.unit)
@@ -232,11 +241,12 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 store = store,
                 scroll = scroll,
                 label = trackLabel(course.id, activeTrack),
-                launchConfig = pendingLaunch?.takeIf { it.courseId == course.id },
-                onConsumeLaunch = { pendingLaunch = null },
+                launchConfig = reportLaunch,
+                onConsumeLaunch = {},
             ) { advance ->
                 practiceMode = ""
                 resumedPractice = null
+                activeReportLaunch = null
                 if (advance) {
                     val next = topics.getOrNull(topics.indexOf(selectedTopic) + 1)
                     if (next != null && store.isUnlocked(course.id, activeTrack, next.id)) {
@@ -317,7 +327,6 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
             CourseStage0Trial(course.id, refresh) { refresh++ }
             return@CourseWorkspace
         }
-
         if (course.id == "chinese" && section == "classical") {
             CourseClassicalPanel(store, refresh, { refresh++ }) { work ->
                 val unit = "classical:${work.id}"
@@ -1164,7 +1173,7 @@ private fun Classroom(
                         refresh()
                         request("lesson_start", tr("开始第 {idx} 节《{title}》", "idx" to activeLesson.index, "title" to activeLesson.title), activeLesson)
                     }
-                    PlainButton(tr(if (activeLesson.status == "done") "取消完成" else "标记完成"), !busy) {
+                    PlainButton(tr(if (activeLesson.status == "done") "标记未完成" else "标记完成"), !busy) {
                         if (activeLesson.status == "done") {
                             store.resetGaokaoLesson(course.id, topic.id, activeLesson.id)
                         } else {

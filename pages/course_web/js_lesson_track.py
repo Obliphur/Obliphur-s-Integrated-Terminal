@@ -31,6 +31,7 @@ function _buildLessonRefMarkdown(curMod, lesson, lessons, prevLesson) {
 }
 
 let _openLessonSeq = 0;
+let lessonTrackError = '';
 async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
   const seq = ++_openLessonSeq;
   const options = opts || {};
@@ -43,15 +44,24 @@ async function openImmersiveLesson(subjectKey, moduleId, lessonId, opts) {
   let targetId = lessonId || track.next_lesson_id || track.current_lesson_id || (lessons[0] && lessons[0].id) || '';
   if (!targetId) return;
 
+  lessonTrackError = '';
   try {
     const r = await postAction({ type: 'lesson_start', subject: subjectKey, module_id: modId, lesson_id: targetId });
     if (seq !== _openLessonSeq) return;
-    if (r && r.ok) {
-      if (r[subjectKey]) state[subjectKey] = r[subjectKey];
-      if (r.course_track) track = r.course_track;
-      lessons = Array.isArray(track.lessons) ? track.lessons : lessons;
+    if (!r || !r.ok) {
+      lessonTrackError = (r && r.error) || '课时已更新，请刷新课程状态后重试。';
+      renderMain();
+      return;
     }
-  } catch (_) {}
+    if (r[subjectKey]) state[subjectKey] = r[subjectKey];
+    if (r.course_track) track = r.course_track;
+    lessons = Array.isArray(track.lessons) ? track.lessons : lessons;
+  } catch (e) {
+    if (seq !== _openLessonSeq) return;
+    lessonTrackError = '开始课时失败：' + String((e && e.message) || e);
+    renderMain();
+    return;
+  }
   if (seq !== _openLessonSeq) return;
 
   const idx = Math.max(0, lessons.findIndex(x => x.id === targetId));
@@ -132,7 +142,7 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
     primaryBtnHtml = '<button class="btn btn-primary" data-track-open="' + esc(nextLesson.id) + '">' + verb + '：第 ' + nextLesson.index + ' 节</button>';
   }
 
-  let html = '<div class="card">' +
+  let html = (lessonTrackError ? '<div class="err-banner" role="alert">' + esc(lessonTrackError) + '</div>' : '') + '<div class="card">' +
     '<div class="card-hdr">' +
       '<div>' +
         '<div class="card-title">本章连续微课（已完成 ' + completed + '/' + total + ' 节）</div>' +
@@ -199,8 +209,8 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
           '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' +
           '<strong style="font-size:13.5px;flex:1">' + esc(ls.title) + '</strong>' +
           '<button class="btn ' + (isActive ? 'btn-primary' : '') + '" style="padding:3px 10px;font-size:12px" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
-          '<button class="btn" style="padding:3px 8px;font-size:11.5px;opacity:0.85" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
-            (isDone ? '取消完成' : '标记完成') +
+          '<button class="btn" title="重置课时状态时保留已掌握条目与笔记" style="padding:3px 8px;font-size:11.5px;opacity:0.85" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
+            (isDone ? '标记未完成' : '标记完成') +
           '</button>' +
         '</div>' +
         (ls.goal ? '<div class="dim" style="font-size:12.5px">' + esc(ls.goal) + '</div>' : '') +

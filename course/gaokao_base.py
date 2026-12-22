@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import copy
+import inspect
+from functools import wraps
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -26,6 +28,61 @@ from .lesson_studio import normalize_studio, prerequisites, update_studio
 SRS_WRONG_INTERVALS = (1, 3, 7, 14, 30)
 MAX_WRONG_BOOK = 120
 LESSON_STATUS_RANK = {"todo": 0, "in_progress": 1, "done": 2}
+
+
+def guard_submission(method):
+    """防止同一题相同答案的并发/重复请求重复阅卷及记账。"""
+    signature = inspect.signature(method)
+
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        mid = self.get_module(bound.arguments.get("module_id"))["id"]
+        exercise_id = str(bound.arguments.get("exercise_id") or "").strip()
+        answer = str(bound.arguments.get("answer", bound.arguments.get("user_answer", "")) or "").strip()
+        process = str(bound.arguments.get("process") or "").strip()
+        fingerprint = f"{answer}\u241f{process}"
+        with self._lock:
+            collection = (self._state.get("exercises") or {}).get(mid)
+            if isinstance(collection, list):
+                target = next((row for row in collection if row.get("id") == exercise_id), None)
+            else:
+                target = collection if isinstance(collection, dict) else None
+                exercise_id = exercise_id or str((target or {}).get("id") or "")
+                if target and exercise_id and target.get("id") != exercise_id:
+                    target = None
+            previous_fingerprint = ""
+            if target:
+                previous_fingerprint = str(target.get("_submitted_fingerprint") or "") or (
+                    f"{str(target.get('user_answer') or '').strip()}\u241f{str(target.get('user_process') or '').strip()}"
+                )
+            if target and previous_fingerprint == fingerprint and (
+                target.get("submitted") or target.get("evaluated_at")
+            ):
+                return copy.deepcopy(target)
+            if target is None:
+                key = None
+                inflight = None
+            else:
+                inflight = getattr(self, "_grading_inflight", None)
+                if inflight is None:
+                    inflight = set()
+                    self._grading_inflight = inflight
+                key = (mid, str(target.get("id") or exercise_id))
+                if key in inflight:
+                    raise ValueError("这道题正在阅卷，请稍候。")
+                inflight.add(key)
+        if key is None:
+            # 让原方法返回其既有、较具体的过期题目错误；不持锁调用，避免长时间阻塞其他课程操作。
+            return method(self, *args, **kwargs)
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            with self._lock:
+                inflight.discard(key)
+
+    return wrapped
 
 
 def _pack_memory_chunks(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -111,7 +168,28 @@ class GaokaoSubjectStore(CourseSubjectStore):
         mmap = self._module_map()
         if mid in mmap:
             return dict(mmap[mid])
+        if self.default_module_id in mmap:
+            return dict(mmap[self.default_module_id])
         return dict(self.modules_tuple[0]) if self.modules_tuple else {"id": mid, "name": mid}
+
+    def is_memory_item(self, item_id: str, module_id: str | None = None) -> bool:
+        iid = str(item_id or "").strip()
+        if not iid:
+            return False
+        module_ids = [self.get_module(module_id)["id"]] if module_id else [m["id"] for m in self.modules_tuple]
+        for mid in module_ids:
+            for key in ("indexes", "index_items"):
+                bucket = self._state.get(key) or {}
+                rows = bucket.get(mid) if isinstance(bucket, dict) else None
+                if isinstance(rows, list) and any(isinstance(row, dict) and row.get("id") == iid and row.get("kind") == "memory" for row in rows):
+                    return True
+                if isinstance(rows, dict):
+                    entries = rows.get("entries")
+                    if isinstance(entries, list) and any(isinstance(row, dict) and row.get("id") == iid and row.get("kind") == "memory" for row in entries):
+                        return True
+                    if any(isinstance(row, dict) and row.get("id") == iid and row.get("kind") == "memory" for row in rows.values()):
+                        return True
+        return False
 
     def _reset_progress_for_changed_lessons_unlocked(self, module_id: str, old_entries: list[dict[str, Any]], new_entries: list[dict[str, Any]]) -> None:
         """索引重生成后，只重置内容发生变化或已移除课时的进度，保留未变条目。"""
@@ -197,6 +275,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             else:
                 book.append({
                     "id": ex_id,
+                    "exercise_id": ex_id,
                     "module_id": module_id,
                     "question_type": str(ex.get("question_type") or "open_ended"),
                     "stem": str(ex.get("stem") or "")[:3000],
@@ -862,6 +941,12 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                 base["wrong_book"] = []
             else:
                 base["wrong_book"] = base["wrong_book"][-MAX_WRONG_BOOK:]
+                for item in base["wrong_book"]:
+                    if isinstance(item, dict):
+                        eid = str(item.get("id") or item.get("exercise_id") or "").strip()
+                        if eid:
+                            item["id"] = eid
+                            item["exercise_id"] = eid
             if not isinstance(base.get("disputes"), list):
                 base["disputes"] = []
             else:
@@ -898,11 +983,14 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                     })
 
     def set_active_module(self, module_id: str) -> dict[str, Any]:
+        mid = str(module_id or "").strip().upper()
+        mod = self._module_map().get(mid)
+        if mod is None:
+            raise ValueError(f"无效的高考模块编号：{mid or '(空)'}")
         with self._lock:
-            mod = self.get_module(module_id)
-            self._state["active_module_id"] = mod["id"]
+            self._state["active_module_id"] = mid
             self._save()
-            return mod
+            return dict(mod)
 
     def set_module(self, module_id: str) -> dict[str, Any]:
         """兼容统一 set_module 调用约定。"""
@@ -917,10 +1005,12 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                 mem.remove(iid)
                 memorized = False
             elif iid:
+                if not self.is_memory_item(iid):
+                    raise ValueError(f"无效的必背条目编号：{iid}")
                 mem.append(iid)
                 memorized = True
             else:
-                memorized = False
+                raise ValueError("item_id 不能为空")
             self._state["memorized_ids"] = mem
             self._save()
             return {"item_id": iid, "memorized": memorized}
@@ -1008,30 +1098,33 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             self._save()
             return copy.deepcopy(ex)
 
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
+    def dispute_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             exs = (self._state.get("exercises") or {}).get(mid) or []
             if not exs:
                 raise ValueError(f"当前模块暂无可标记异议的{self.not_found_label}。")
-            exs[0]["disputed"] = True
+            ex = next((row for row in exs if row.get("id") == exercise_id), None) if exercise_id else exs[0]
+            if ex is None:
+                raise ValueError("当前题目已切换，请重新进入刷题。")
+            ex["disputed"] = True
             self._state.setdefault("disputes", []).append({
                 "module_id": mid,
-                "exercise_id": exs[0].get("id", ""),
+                "exercise_id": ex.get("id", ""),
                 "ts": _now_iso(),
             })
             self._state["disputes"] = self._state["disputes"][-100:]
             for h in self._state.get("history") or []:
-                if h.get("id") == exs[0].get("id"):
+                if h.get("id") == ex.get("id"):
                     h["disputed"] = True
-            ex_id = str(exs[0].get("id") or "")
+            ex_id = str(ex.get("id") or "")
             if ex_id:
                 self._state["wrong_book"] = [
                     w for w in (self._state.get("wrong_book") or [])
-                    if str((w or {}).get("exercise_id") or "") != ex_id
+                    if str((w or {}).get("id") or (w or {}).get("exercise_id") or "") != ex_id
                 ]
             self._save()
-            return copy.deepcopy(exs[0])
+            return copy.deepcopy(ex)
 
 
 class GaokaoSingleSubjectStore(GaokaoSubjectStore):
@@ -1040,6 +1133,13 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
     def _normalize_wrong_book(self, st: dict[str, Any], raw: dict[str, Any]) -> None:
         wb = raw.get("wrong_book") if isinstance(raw, dict) else None
         st["wrong_book"] = copy.deepcopy(wb[-MAX_WRONG_BOOK:]) if isinstance(wb, list) else []
+        for item in st["wrong_book"]:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("id") or item.get("exercise_id") or "").strip()
+            if eid:
+                item["id"] = eid
+                item["exercise_id"] = eid
 
     def _wrong_book_stats(self) -> tuple[int, int, list[dict[str, Any]]]:
         today = _today_str()
@@ -1070,12 +1170,14 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             self._save()
             return copy.deepcopy(ex)
 
-    def dispute_exercise(self, module_id: str) -> dict[str, Any]:
+    def dispute_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             ex = self._state["exercises"].get(mid)
             if not ex:
                 raise ValueError("没有可标记异议的题目。")
+            if exercise_id and ex.get("id") != exercise_id:
+                raise ValueError("当前题目已切换，请重新进入刷题。")
             ex["disputed"] = True
             for h in self._state.get("history") or []:
                 if h.get("id") == ex.get("id"):
@@ -1084,7 +1186,7 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             if ex_id:
                 self._state["wrong_book"] = [
                     w for w in (self._state.get("wrong_book") or [])
-                    if str((w or {}).get("exercise_id") or "") != ex_id
+                    if str((w or {}).get("id") or (w or {}).get("exercise_id") or "") != ex_id
                 ]
             self._save()
             return copy.deepcopy(ex)

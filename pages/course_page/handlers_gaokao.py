@@ -382,7 +382,7 @@ class _GaokaoHandlersMixin:
                 return {"ok": False, "error": str(exc)}
         if action == "dispute_exercise":
             try:
-                ex = store.dispute_exercise(mid)
+                ex = store.dispute_exercise(mid, str(body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -499,7 +499,7 @@ class _GaokaoHandlersMixin:
             subj = str(body.get("subject") or "oep")
             mid = str(body.get("module_id") or self.oep_math.snapshot(subj).get("selected_module") or "M01")
             try:
-                ex = self.oep_math.dispute_exercise(mid)
+                ex = self.oep_math.dispute_exercise(mid, str(body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -562,7 +562,7 @@ class _GaokaoHandlersMixin:
         if atype == "phys_dispute_exercise":
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
-                ex = self.gaokao_physics.dispute_exercise(mid)
+                ex = self.gaokao_physics.dispute_exercise(mid, str(body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -635,7 +635,7 @@ class _GaokaoHandlersMixin:
         if atype == "chn_dispute_exercise":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
-                ex = self.gaokao_chinese.dispute_exercise(mid)
+                ex = self.gaokao_chinese.dispute_exercise(mid, str(body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}

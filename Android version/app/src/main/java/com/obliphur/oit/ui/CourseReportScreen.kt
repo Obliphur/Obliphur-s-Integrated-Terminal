@@ -98,6 +98,7 @@ internal data class ReportLaunchConfig(
     val budgetQuestions: Int = 0,
     val budgetMinutes: Int = 0,
     val reason: String = "",
+    val launchId: String = "",
 )
 
 private fun romanLevel(raw: String?): String = when (raw?.trim()?.uppercase()) {

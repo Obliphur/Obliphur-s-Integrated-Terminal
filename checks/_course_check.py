@@ -243,6 +243,9 @@ def _check_practice_history(subjects):
             ex = st.snapshot()["current_exercise"]
             if hasattr(st, "submit_attempt"):
                 assert st.submit_attempt(None, mid, ex["id"], "10")["status"] == "evaluated"
+                history_after_first = len(st._state.get("history", []))
+                assert st.submit_attempt(None, mid, ex["id"], "10")["status"] == "evaluated"
+                assert len(st._state.get("history", [])) == history_after_first
                 target = st.snapshot()["difficulty_target"]
                 assert st.submit_attempt(None, mid, ex["id"], "0")["status"] == "passed"
             else:
@@ -1400,7 +1403,22 @@ def main():
                 lesson_states = {row["id"]: row["status"] for row in gp.course_track_snapshot("P03")["lessons"]}
                 assert lesson_states["K1"] == "todo" and lesson_states["T1"] == "done"
 
+                # 注入有效的 kind="memory" 必背条目，并验证非必背条目会被拒绝。
+                gp._state["indexes"]["P03"]["entries"].append({
+                    "id": "M1", "kind": "memory", "name": "必背结论1",
+                    "goal": "掌握必背二级结论", "pitfall": "注意适用条件",
+                })
+                try:
+                    gp.toggle_memorized("K1")
+                    raise AssertionError("非必背条目不应允许加入必背清单")
+                except ValueError:
+                    pass
                 assert "M1" in gp.toggle_memorized("M1")["memorized_ids"]
+                assert "M1" not in gp.toggle_memorized("M1")["memorized_ids"]
+                assert "M1" in gp.toggle_memorized("M1")["memorized_ids"]
+                # 校验 get_module / guard_submission 的失效模块回退目标与 store.default_module_id 一致
+                assert gp.get_module("P99")["id"] == gp.default_module_id == "P03"
+                assert GaokaoChineseStore(tmp).get_module("C99")["id"] == GaokaoChineseStore.default_module_id == "C03"
                 pex = gp.generate_exercise("P01", profile=_mock_prof, difficulty=60, novelty=40)
                 assert pex["source"] == "ai" and gp.submit_exercise("P01", answer=pex["expected_answer"])["is_correct"] is True
 
@@ -1726,7 +1744,7 @@ console.log('JS_MATH_OK');
         practice_js = JS_CORE.replace("<script>", "").replace("__TOKEN__", "null") + JS_RESUME + JS_IMMERSIVE + JS_LESSON_TRACK + JS_GAOKAO
         from pages.course_web import JS_LESSON_CHECK
         practice_js += JS_LESSON_CHECK
-        practice_js += JS_APP_SHELL[JS_APP_SHELL.index("async function postAction("):JS_APP_SHELL.index("function sendAction(")]
+        practice_js += JS_APP_SHELL[JS_APP_SHELL.index("const _actionInFlight = new Map()"):JS_APP_SHELL.index("function sendAction(")]
         practice_js += r"""
 const assert = require('node:assert/strict');
 const el = {};
@@ -1763,6 +1781,42 @@ async function run() {
   assert.equal(el.chnAnsInput.value, 'draft');
   renderScienceModuleView(area, 'oep');
   renderPhysicsModuleView(area);
+  // 校验物理提交按钮的 in-flight 锁在 renderMain() 重绘后仍阻止重复提交，并在失败时释放
+  {
+    const prevState = state.physics;
+    const prevPost = postAction;
+    const prevFetch = global.fetchState;
+    const prevRender = global.renderMain;
+    const physEx = { id: 'phys_lock_ex', stem: '受力分析', difficulty: 40, novelty: 30, submitted: false, user_answer: '10', user_process: '' };
+    state.physics = { selected_module: 'P03', modules: [{ id: 'P03', name: '牛顿定律', scope: '' }], current_exercise: physEx, stats: {} };
+    let physCalls = 0;
+    let resolvePhys;
+    postAction = payload => {
+      if (payload && payload.type === 'phys_submit_exercise') {
+        physCalls++;
+        return new Promise(res => { resolvePhys = res; });
+      }
+      return Promise.resolve({ ok: true });
+    };
+    global.fetchState = async () => {};
+    global.renderMain = () => renderPhysicsModuleView(area);
+    renderPhysicsModuleView(area);
+    el.physAnsInput.value = '10';
+    const submitHandler = el.btnPhysSubmitEx.onclick;
+    const p1 = submitHandler();
+    assert(area.innerHTML.includes('id="btnPhysSubmitEx" disabled'), '物理提交请求在途中重绘后必须保持 disabled');
+    await submitHandler();
+    assert.equal(physCalls, 1, '物理提交 in-flight 期间不应重复发请求');
+    resolvePhys({ ok: false, error: 'mock error' });
+    await p1;
+    assert(!area.innerHTML.includes('id="btnPhysSubmitEx" disabled'), '物理提交失败后必须释放锁并恢复按钮');
+    assert.equal(physStatusMsg, 'mock error');
+    state.physics = prevState;
+    postAction = prevPost;
+    if (prevFetch === undefined) delete global.fetchState; else global.fetchState = prevFetch;
+    if (prevRender === undefined) delete global.renderMain; else global.renderMain = prevRender;
+    physStatusMsg = '';
+  }
   renderChemistryModuleView(area);
   renderBiologyModuleView(area);
   renderGaokaoEnglishModuleView(area);
@@ -2183,11 +2237,14 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _bio = GaokaoBiologyStore(_gk_tmp, course_store=_cs_gk)
         _bio._state["exercises"]["B04"] = [{
             "id": "bio_ex1", "module_id": "B04", "stem": "遗传系谱判断", "answer": "A", "expected_answer": "A",
-            "solution": "解析", "status": "pending",
+            "solution": "解析", "status": "pending", "question_type": "fill_blank",
         }]
         _bio.submit_attempt(None, "B04", "bio_ex1", "B")
         _bsnap = _bio.snapshot()
         assert _bsnap["stats"]["wrong_book_count"] == 1 and _bsnap["modules"][3]["done_count"] == 0
+        assert _bsnap["wrong_book"][0]["exercise_id"] == "bio_ex1"
+        assert _bio.resolve_wrong_item("bio_ex1") is True
+        assert _bio.snapshot()["stats"]["wrong_book_count"] == 0
         assert "B04" in _bio.learner_summary_text()
         _wk = _cs_gk.record_weak_item("theory", "0.1", "rhythm_tap", "打拍子", {"beats": [0.0, 1.0], "bpm": 60})
         assert _wtd(_wk, 0) is not None
@@ -2472,7 +2529,12 @@ console.log('URBAN_THEME_OK');
     from course.oep_math import OEPMathStore as _OepMathStoreReg
     with tempfile.TemporaryDirectory() as _rtmp:
         _om = _OepMathStoreReg(_rtmp)
-        assert _om.set_module("P01", subject="physics")["selected_module"]
+        try:
+            _om.set_module("P01", subject="physics")
+            raise AssertionError("OEPMathStore 不应接受无效模块 P01")
+        except ValueError:
+            pass
+        assert _om.set_module("m02", subject="oep")["selected_module"] == "M02"
         _cs = CourseStore(_rtmp)
         _cs.apply_english_placement(2, 85.0)
         _sdoc = _cs.sync_doc()

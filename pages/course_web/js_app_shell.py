@@ -232,26 +232,38 @@ const _ACTION_DRAFT_KEYS = {
 function _clearDraftsForAction(type) {
   if (!type) return;
   if (_ACTION_DRAFT_KEYS[type]) clearFormDrafts(_ACTION_DRAFT_KEYS[type]);
-  if (/_(submit_exercise|submit_answer|grade_exercise|grade_answer)$/.test(type)) {
+  if (/_(submit_exercise|submit_answer|grade_exercise|grade_answer|submit_attempt)$/.test(type) || type === 'training_submit_answer') {
     clearFormDrafts(['gkeAnswerInput', 'bioAnswerInput', 'chemAnswerInput', 'chnAnsInput', 'chnProcInput', 'physAnsInput', 'physProcInput', 'oepAnsInput', 'oepProcInput']);
   }
 }
 
+const _actionInFlight = new Map();
 async function postAction(payload) {
-  const single = payload && /_generate_exercise$/.test(payload.type) && payload.question_prompt == null;
-  if (single) payload.question_prompt = questionPrompts.get(payload.module_id) || '';
+  const body = payload || {};
+  const single = /_generate_exercise$/.test(body.type || '') && body.question_prompt == null;
+  if (single) body.question_prompt = questionPrompts.get(body.module_id) || '';
+  const key = JSON.stringify(body);
+  if (_actionInFlight.has(key)) return _actionInFlight.get(key);
+  const request = (async () => {
+    try {
+      const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: key
+      });
+      const result = await res.json();
+      if (single && result && result.ok) clearPrompt(body.module_id, body.question_prompt);
+      if (result && result.ok && body.type) _clearDraftsForAction(body.type);
+      return result || {ok: false, error: '返回数据为空'};
+    } catch (err) {
+      return {ok: false, error: (err && err.message) ? String(err.message) : '请求失败，请重试'};
+    }
+  })();
+  _actionInFlight.set(key, request);
   try {
-    const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload || {})
-    });
-    const result = await res.json();
-    if (single && result && result.ok) clearPrompt(payload.module_id, payload.question_prompt);
-    if (result && result.ok && payload && payload.type) _clearDraftsForAction(payload.type);
-    return result || {ok: false, error: '返回数据为空'};
-  } catch (err) {
-    return {ok: false, error: (err && err.message) ? String(err.message) : '请求失败，请重试'};
+    return await request;
+  } finally {
+    if (_actionInFlight.get(key) === request) _actionInFlight.delete(key);
   }
 }
 function sendAction(type, payload) {
@@ -661,7 +673,7 @@ function _renderMainBody(area) {
   const oldOv = document.getElementById('immersiveOverlayRoot');
   if (oldOv) oldOv.remove();
   if (currentTab === 'teacher') { renderTeacherView(area, ac); return; }
-  if (ac === 'oep') { renderScienceModuleView(area, ac); _bindBasicModeToggles(area); return; }
+  if (ac === 'oep') { renderScienceModuleView(area, ac); return; }
   if (ac === 'physics') { renderPhysicsModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chinese') { renderChineseModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'chemistry') { renderChemistryModuleView(area); _bindBasicModeToggles(area); return; }

@@ -27,7 +27,7 @@ from .gaokao_rubric import (
     module_targets, pick_next_basic_item, update_module_targets,
 )
 from .competency_framework import extract_competency_evidence
-from .gaokao_base import GaokaoSingleSubjectStore
+from .gaokao_base import GaokaoSingleSubjectStore, guard_submission
 
 
 # 依据《普通高中数学课程标准（2017年版2020年修订）》及 2024–2026 新高考 19 题新结构教研趋势：
@@ -150,9 +150,9 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         subj = subject if subject in SUBJECT_CONFIG else "oep"
         cfg = SUBJECT_CONFIG[subj]
         valid_ids = {m["id"] for m in cfg["modules"]}
-        mid = str(module_id or cfg["default_module"])
+        mid = str(module_id or cfg["default_module"]).strip().upper()
         if mid not in valid_ids:
-            mid = cfg["default_module"]
+            raise ValueError(f"无效的高考模块编号：{mid or '(空)'}")
         with self._lock:
             self._state["selected_modules"][subj] = mid
             self._save()
@@ -361,6 +361,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             self._save()
         return copy.deepcopy(ex)
 
+    @guard_submission
     def submit_exercise(self, module_id: str, *, answer: str, process: str = "", exercise_id: str = "", evaluator_profile: dict | None = None, grading_competency_prompt: str = "") -> dict[str, Any]:
         mid = module_id if module_id in MODULE_MAP else "M01"
         with self._lock:
@@ -376,6 +377,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             raise ValueError("请输入答案。")
         is_ok = _norm_math_answer(ans_clean) == _norm_math_answer(ex.get("expected_answer", ""))
         feedback = ""
+        ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
         if (process.strip() or not is_ok or ex.get("question_type") == "open_ended" or comp_prompt) and evaluator_profile:
@@ -397,19 +399,25 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:
                     is_ok = verdict
+                    ai_verdict = True
                 if comp_prompt:
                     comp_evidence = extract_competency_evidence(raw_fb)
             except Exception:
                 feedback = ""
 
+        if ex.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
+            raise ValueError("主观题未获得有效 AI 判定，本次作答未计入结果；请检查阅卷模型后重试。")
         user_process = str(process or "")[:6000]
         with self._lock:
             current = self._state["exercises"].get(mid)
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
-            record_practice_result(self._state, mid, current, is_ok)
-            self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
-            current.update(submitted=True, user_answer=ans_clean, user_process=user_process,
+            was_submitted = bool(current.get("submitted"))
+            if not was_submitted:
+                record_practice_result(self._state, mid, current, is_ok)
+                self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
+            current.update(submitted=True, user_answer=ans_clean, _submitted_answer=ans_clean,
+                           _submitted_fingerprint=f"{ans_clean}\u241f{user_process.strip()}", user_process=user_process,
                            is_correct=is_ok, process_feedback=feedback)
             if comp_evidence:
                 current["competency_evidence"] = comp_evidence

@@ -50,7 +50,7 @@ private fun JSONObject.rows(key: String) = optJSONArray(key) ?: JSONArray().also
 
 /** 课堂队列按单元和方向持久化。课程正式成绩使用与桌面相同的字段。 */
 class CoursePractice(private val dir: File, val course: CourseDefinition, val track: String,
-                     val topic: CourseTopic, val mode: String) {
+                     val topic: CourseTopic, val mode: String, private val sessionKey: String = "") {
     init {
         require(track in course.tracks.ifEmpty { listOf("study") })
         require(mode in listOf("practice", "lesson", "exam"))
@@ -66,10 +66,12 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     val theory = course.id == "music" && track == "theory"
     val language = course.id in setOf("literature", "english")
     val unit = if (mode == "exam") "${topic.stage}.exam" else topic.id
+    internal val safeSessionKey: String = sessionKey.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
     private val stateFile = File(dir, "course/course_state.json")
-    private val checkpoints = if (track == "study" && mode == "practice" && CourseProgressStore(dir).isGaokao(course.id))
+    private val checkpoints = if (safeSessionKey.isBlank() && track == "study" && mode == "practice" && CourseProgressStore(dir).isGaokao(course.id))
         CourseResumeStore(dir, course.id) else null
-    private val localFile = File(dir, "course/android_practice/${course.id}_${track}_${unit}_$mode.json")
+    private val localFile = File(dir, "course/android_practice/${course.id}_${track}_${unit}_$mode${safeSessionKey.takeIf { it.isNotBlank() }?.let { "_report_$it" }.orEmpty()}.json")
+    internal val queuePath: File get() = localFile
     private val singleFile = File(dir, "course/android_practice/${course.id}_single.json")
     private var queueFile = localFile
 

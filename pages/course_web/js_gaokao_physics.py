@@ -12,6 +12,8 @@ function renderPhysicsModuleView(area) {
   const ktEntries = entries.filter(e => e.kind !== 'memory');
   const memSet = new Set(phy.memorized_ids || []);
   const ex = phy.current_exercise;
+  const physSubmitKey = ex ? ('phys:' + ex.id) : '';
+  const physSubmitting = !!(physSubmitKey && gaokaoSubmitBusy.has(physSubmitKey));
   const stats = phy.stats || {};
 
   let html = '<div class="card">' +
@@ -55,7 +57,7 @@ function renderPhysicsModuleView(area) {
       _gaokaoChoiceOptionsHtml(ex);
     html += '<div class="grid-2">' +
       '<input class="input" id="physAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入最终答案…" />' +
-      '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx">提交答案</button>' +
+      '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx"' + ((ex.submitted || physSubmitting) ? ' disabled' : '') + '>' + (ex.submitted ? '已完成阅卷' : (physSubmitting ? '正在阅卷…' : '提交答案')) + '</button>' +
       '<button class="btn" id="btnPhysAskEx">带题问教师</button>' +
       (!ex.disputed ? '<button class="btn btn-err" id="btnPhysDispute">标记题目异议</button>' : '') + '</div>' +
     '</div>';
@@ -109,22 +111,41 @@ function renderPhysicsModuleView(area) {
     physStatusMsg = (r && r.ok) ? '' : ('出题失败：' + ((r && r.error) || '未知错误'));
     await fetchState();
   };
-  if ($('btnPhysSubmitEx')) {
+  if ($('btnPhysSubmitEx') && ex) {
     $('btnPhysSubmitEx').onclick = async () => {
-      const btn = $('btnPhysSubmitEx');
-      if (btn) btn.disabled = true;
-      const ans = $('physAnsInput').value || '';
-      const proc = $('physProcInput').value || '';
-      physStatusMsg = '正在阅卷评估…'; renderMain();
-      const r = await postAction({
-        type: 'phys_submit_exercise',
-        exercise_id: ex.id,
-        module_id: sel,
-        answer: ans,
-        process: proc,
-      });
-      if (r && r.ok) { physStatusMsg = ''; await fetchState(); }
-      else { physStatusMsg = (r && r.error) || '提交失败'; renderMain(); }
+      if (!_gaokaoBeginSubmit(physSubmitKey)) return;
+      const ans = ($('physAnsInput') && $('physAnsInput').value) || '';
+      const proc = ($('physProcInput') && $('physProcInput').value) || '';
+      if (!ans.trim()) {
+        _gaokaoEndSubmit(physSubmitKey);
+        physStatusMsg = '请先输入答案';
+        renderMain();
+        return;
+      }
+      physStatusMsg = '正在阅卷评估…';
+      renderMain();
+      let ok = false;
+      try {
+        const r = await postAction({
+          type: 'phys_submit_exercise',
+          exercise_id: ex.id,
+          module_id: sel,
+          answer: ans,
+          process: proc,
+        });
+        if (r && r.ok) {
+          ok = true;
+          physStatusMsg = '';
+          await fetchState();
+        } else {
+          physStatusMsg = (r && r.error) || '提交失败';
+        }
+      } catch (err) {
+        physStatusMsg = (err && err.message) || '提交失败';
+      } finally {
+        _gaokaoEndSubmit(physSubmitKey);
+        if (!ok) renderMain();
+      }
     };
   }
   if ($('btnPhysAskEx') && ex) {
@@ -134,7 +155,7 @@ function renderPhysicsModuleView(area) {
   }
   if ($('btnPhysDispute')) {
     $('btnPhysDispute').onclick = async () => {
-      const r = await postAction({ type: 'phys_dispute_exercise', module_id: sel });
+      const r = await postAction({ type: 'phys_dispute_exercise', module_id: sel, exercise_id: ex.id });
       if (r && r.ok) { physStatusMsg = '已标记题目异议并从统计中排除。'; await fetchState(); }
     };
   }

@@ -375,7 +375,7 @@ function renderImmersiveOverlay() {
     headerRight =
       '<button class="btn" id="btnImLessonWrong" title="将本节微检验卡点记入错题本安排次日复刷">' + (m.wrongLogged ? '已记错题本' : '记入错题本') + '</button>' +
       '<button class="btn ' + (m.lessonPassed ? '' : '') + '" id="btnImLessonToggleDone" title="手动标记本节完成或取消完成">' +
-        (m.lessonPassed ? '已完成（取消标记）' : '手动完成课时') +
+        (m.lessonPassed ? '已完成（标记未完成）' : '手动完成课时') +
       '</button>' +
       (nxtL
         ? '<button class="btn ' + (m.lessonPassed ? 'btn-ok' : 'btn-primary') + '" id="btnImNextLesson">下一节 → 第 ' + nxtL.index + ' 节</button>'
@@ -1022,7 +1022,7 @@ function renderImmersiveOverlay() {
           biology: 'bio_dispute_exercise',
           gaokao_english: 'gke_dispute_exercise',
         };
-        const r = await postAction({ type: dispActionMap[m.subject] || 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId });
+        const r = await postAction({ type: dispActionMap[m.subject] || 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId, exercise_id: m.currentExercise && m.currentExercise.id });
         if (r && r.ok) {
           if (r.oep) state.oep = r.oep;
           if (r.physics) state.physics = r.physics;

@@ -172,6 +172,7 @@ private fun CoursePractice.generate(
     questionType: String = "normal",
     session: JSONObject? = null,
     preferredAbilityIds: List<String> = emptyList(),
+    reportTraining: Boolean = false,
 ): JSONObject {
     if (theory) return start(emptyList(), difficulty)
     if (performance) return start(CoursePerformance.exercises(unit).map { it.getString("title") }, difficulty)
@@ -194,6 +195,15 @@ private fun CoursePractice.generate(
             partCount = partCount,
         )
     } else JSONArray()
+    val diffRange = session?.optJSONArray("difficulty_range")
+    val novRange = session?.optJSONArray("novelty_range")
+    val trainingConstraint = if (reportTraining) {
+        val dLow = diffRange?.optInt(0, 20)?.coerceIn(0, 100) ?: 20
+        val dHigh = diffRange?.optInt(1, 80)?.coerceIn(dLow, 100) ?: 80
+        val nLow = novRange?.optInt(0, 20)?.coerceIn(0, 100) ?: 20
+        val nHigh = novRange?.optInt(1, 80)?.coerceIn(nLow, 100) ?: 80
+        "本次定向训练必须将难度控制在 $dLow–$dHigh / 100，创新度控制在 $nLow–$nHigh / 100；题目设计与该范围相符，不得超出。"
+    } else ""
     val qTypePrompt = when (normQType) {
         "composite" -> "每道题设计为 3 个编号且可独立评分的小问（综合题）。"
         "extended" -> "每道题设计为 5 个编号且可独立评分的小问（拓展题）。"
@@ -212,6 +222,7 @@ private fun CoursePractice.generate(
         你是${course.name}的$label 出题教师。本次类型 $mode。只生成 $count 道互不重复、独立可答的题目，难度 $difficulty。
         $qTypePrompt
         难度和创新度数值按百分制理解，基础模式优先检查必背清单和基本概念。
+        $trainingConstraint
         必须提供全部阅读材料和必要条件，适合纯文本作答，不依赖图片、音频或外部链接。不得给出答案或解析。
         考试要覆盖指定范围，按顺序每单元一道。
         $planPrompt
@@ -292,6 +303,12 @@ private fun recordPracticeEvidence(
     novelty: Int,
 ) {
     val row = batchAfter.optJSONArray("questions")?.optJSONObject(questionIndex) ?: return
+    val batchId = batchAfter.optString("id").ifBlank { practice.unit }
+    val qid = "${batchId}_q${questionIndex}"
+    val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
+    if (qid !in qids.strings()) qids.put(qid)
+    session.put("updated_at", maxOf(session.optLong("updated_at", 0L), System.currentTimeMillis()))
+    store.saveTrainingSession(session)
     val comp = store.competency()
     val fw = comp.optJSONObject("frameworks")?.optJSONObject(practice.course.id) ?: return
     val savedPlan = validateAssessmentPlan(fw, row.optJSONArray("assessment_plan"))
@@ -349,8 +366,6 @@ private fun recordPracticeEvidence(
     // 3. 若仍无任何显式可归因能力（无 savedPlan 且无有效 competency_evidence），跳过写入 comp.evidence
     if (verifiedParts.isEmpty()) return
 
-    val batchId = batchAfter.optString("id").ifBlank { practice.unit }
-    val qid = "${batchId}_q${questionIndex}"
     val hasHint = row.optString("hint").isNotBlank()
     val assisted = hasHint
     val effMode = if (assisted) "practice" else "test"
@@ -391,8 +406,6 @@ private fun recordPracticeEvidence(
         store.upsertCompetencyEvidence(ev)
     }
 
-    val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
-    if (qid !in qids.strings()) qids.put(qid)
     session.put("updated_at", maxOf(session.optLong("updated_at", 0L), nowMs))
     store.saveTrainingSession(session)
 }
@@ -428,8 +441,9 @@ internal fun CoursePracticeScreen(
     var input by rememberSaveable(current?.optString("id"), index) { mutableStateOf(row?.optString("draft").orEmpty()) }
     val targets = remember(practice) { if (practice.track == "study") CourseTargets(practice.course.id, practice.unit) else null }
     var preferredAbilityIds by remember(practice) { mutableStateOf(launchConfig?.abilityIds.orEmpty()) }
+    var reportTraining by remember(practice) { mutableStateOf(launchConfig != null) }
     var questionType by rememberSaveable(practice.course.id, practice.unit) { mutableStateOf("normal") }
-    var trainingSession by remember(practice, current?.optString("id")) {
+    var trainingSession by remember(practice) {
         mutableStateOf(
             CompetencyEvidence.newSession(
                 courseId = practice.course.id,
@@ -440,13 +454,15 @@ internal fun CoursePracticeScreen(
                 noveltyRange = launchConfig?.noveltyRange ?: (20 to 80),
                 budgetQuestions = launchConfig?.budgetQuestions ?: 0,
                 budgetMinutes = launchConfig?.budgetMinutes ?: 0,
+                id = launchConfig?.launchId?.takeIf { it.isNotBlank() }?.let { "ses_rep_$it" }.orEmpty(),
             ),
         )
     }
     var spanStartMs by remember { mutableStateOf(0L) }
+    var budgetClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var difficulty by rememberSaveable { mutableStateOf("基础") }
     var note by rememberSaveable(practice.unit, practice.mode) { mutableStateOf("") }
-    var custom by rememberSaveable(practice.unit, practice.track) { mutableStateOf(false) }
+    var custom by rememberSaveable(practice.unit, practice.track, launchConfig?.launchId ?: launchConfig?.reason) { mutableStateOf(launchConfig != null) }
     val attachments = remember(practice, current?.optString("id"), index) { mutableStateListOf<AnswerImage>() }
     val builtIn = practice.language && (!custom || practice.formal)
     var excerpt by rememberSaveable(practice.unit) { mutableStateOf("") }
@@ -473,8 +489,43 @@ internal fun CoursePracticeScreen(
     LaunchedEffect(launchConfig) {
         if (launchConfig != null) {
             preferredAbilityIds = launchConfig.abilityIds
+            reportTraining = true
+            withContext(Dispatchers.IO) { store.saveTrainingSession(JSONObject(trainingSession.toString())) }
             onConsumeLaunch()
         }
+    }
+    LaunchedEffect(trainingSession.optString("id"), current?.optString("id"), index, ready, complete) {
+        while (!complete) {
+            budgetClock = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val questionBudget = trainingSession.optInt("budget_questions", 0)
+    val usedQuestions = trainingSession.optJSONArray("question_ids")?.length() ?: 0
+    val questionBudgetReached = questionBudget > 0 && usedQuestions >= questionBudget
+    val configuredDifficulty = trainingSession.optJSONArray("difficulty_range")?.let {
+        val low = it.optInt(0, 20).coerceIn(0, 100)
+        val high = it.optInt(1, 80).coerceIn(low, 100)
+        (low + high) / 2
+    } ?: 50
+    val configuredNovelty = trainingSession.optJSONArray("novelty_range")?.let {
+        val low = it.optInt(0, 20).coerceIn(0, 100)
+        val high = it.optInt(1, 80).coerceIn(low, 100)
+        (low + high) / 2
+    } ?: 50
+    val evidenceDifficulty = if (reportTraining) configuredDifficulty else targets?.level ?: 50
+    val evidenceNovelty = if (reportTraining) configuredNovelty else targets?.creativity ?: 50
+    val minuteBudget = trainingSession.optInt("budget_minutes", 0)
+    val spans = trainingSession.optJSONArray("active_spans") ?: JSONArray()
+    val elapsedMs = (0 until spans.length()).sumOf { i ->
+        val span = spans.optJSONArray(i) ?: return@sumOf 0L
+        (span.optLong(1) - span.optLong(0)).coerceAtLeast(0L)
+    } + if (spanStartMs > 0L) (budgetClock - spanStartMs).coerceAtLeast(0L) else 0L
+    val timeBudgetReached = minuteBudget > 0 && elapsedMs >= minuteBudget * 60_000L
+    val trainingStopReason = when {
+        questionBudgetReached -> "已达到本次定向训练题量预算。"
+        timeBudgetReached -> "已达到本次定向训练时长预算。"
+        else -> ""
     }
 
     // 首次进入某学科训练且尚无已保存素养体系时，尽力自动生成一次（失败保持待生成，不阻塞正常刷题）
@@ -662,22 +713,34 @@ internal fun CoursePracticeScreen(
                         }
                     }
                     if (!builtIn && !practice.performance && !practice.theory) QuestionPromptField(note, busy) { note = it }
-                    AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy &&
+                    AccentButton(tr(if (current == null) "开始" else "再来一轮"), !busy && trainingStopReason.isEmpty() &&
                         (!builtIn || practice.track != "reading" || CourseLanguage.length(excerpt) >= 50), Modifier.fillMaxWidth()) {
                         runTask {
+                            check(trainingStopReason.isEmpty()) { trainingStopReason }
                             if (builtIn) practice.startLanguageWithAi(store, genre, excerpt.trim())
-                            else practice.generate(
-                                store = store,
-                                count = when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count },
-                                difficulty = if (practice.formal) "课程标准" else targets?.label ?: difficulty,
-                                label = label,
-                                note = note.trim(),
-                                questionType = if (practice.formal) "normal" else questionType,
-                                session = trainingSession,
-                                preferredAbilityIds = preferredAbilityIds,
-                            )
+                            else {
+                                val requested = when (practice.mode) { "exam" -> 4; "lesson" -> 3; else -> count }
+                                val remaining = if (questionBudget > 0) (questionBudget - usedQuestions).coerceAtLeast(0) else requested
+                                val generationDifficulty = if (reportTraining) {
+                                    val dr = trainingSession.optJSONArray("difficulty_range")
+                                    val nr = trainingSession.optJSONArray("novelty_range")
+                                    "定向训练：难度 ${dr?.optInt(0, 20) ?: 20}–${dr?.optInt(1, 80) ?: 80}，创新度 ${nr?.optInt(0, 20) ?: 20}–${nr?.optInt(1, 80) ?: 80}"
+                                } else if (practice.formal) "课程标准" else targets?.label ?: difficulty
+                                practice.generate(
+                                    store = store,
+                                    count = minOf(requested, remaining),
+                                    difficulty = generationDifficulty,
+                                    label = label,
+                                    note = note.trim(),
+                                    questionType = if (practice.formal) "normal" else questionType,
+                                    session = trainingSession,
+                                    preferredAbilityIds = preferredAbilityIds,
+                                    reportTraining = reportTraining,
+                                )
+                            }
                         }
                     }
+                    if (trainingStopReason.isNotEmpty()) Dim(trainingStopReason, color = o.accent)
                 }
             }
         } else if (row != null) {
@@ -702,7 +765,7 @@ internal fun CoursePracticeScreen(
                         runTask {
                             val mark = CourseLanguage.check(item, answer)
                             val saved = practice.answer(current, answer, mark)
-                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, targets?.level ?: 50, targets?.creativity ?: 50)
+                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, evidenceDifficulty, evidenceNovelty)
                             saved
                         }
                     }
@@ -712,7 +775,7 @@ internal fun CoursePracticeScreen(
                     runTask {
                         val mark = practice.reviewLanguage(store, row, answer)
                         val saved = practice.answer(current, answer, mark)
-                        recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, targets?.level ?: 50, targets?.creativity ?: 50)
+                        recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, evidenceDifficulty, evidenceNovelty)
                         saved
                     }
                 }
@@ -723,7 +786,7 @@ internal fun CoursePracticeScreen(
                     MidiExercise(midi, piece, busy, error, row.has("grade"), practice.formal, { leave() }) { mark ->
                         runTask {
                             val saved = practice.answer(current, "", mark)
-                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, targets?.level ?: 50, targets?.creativity ?: 50)
+                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, evidenceDifficulty, evidenceNovelty)
                             saved
                         }
                     }
@@ -738,8 +801,8 @@ internal fun CoursePracticeScreen(
                     val images = attachments.map { it.bytes }
                     val answer = input.trim().ifEmpty { "（作答见附图）" }
                     val original = input
-                    val diffVal = targets?.level ?: practiceDifficultyNum(current.getString("difficulty"))
-                    val novVal = targets?.creativity ?: 50
+                    val diffVal = if (reportTraining) configuredDifficulty else targets?.level ?: practiceDifficultyNum(current.getString("difficulty"))
+                    val novVal = if (reportTraining) configuredNovelty else targets?.creativity ?: 50
                     runTask {
                         val pending = if (gaokao && original != row.optString("draft")) practice.saveDraft(current, original) else current
                         val savedFw = store.competency().optJSONObject("frameworks")?.optJSONObject(practice.course.id)
