@@ -587,7 +587,7 @@ class FlowMixin:
             except Exception:
                 pass
         mem_live = str(st.get("mem_live") or "") if isinstance(st, dict) else ""
-        has_sermon_mem = "说教" in mem_live or "未完成" in mem_live
+        has_sermon_mem = any(k in mem_live for k in ("说教", "抵触", "违约", "熬夜未改", "拖延未改", "敷衍"))
         has_sermon = ("sermon_resistance" in persona_text) or bool(tension_rules(persona_text))
         is_primary = self.is_primary_persona(owner_name) if hasattr(self, "is_primary_persona") else True
         rel_pending = bool(self._relationship_pending_user()) if is_primary and hasattr(self, "_relationship_pending_user") and target_pid == self.pid else False

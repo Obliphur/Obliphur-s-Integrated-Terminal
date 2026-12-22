@@ -470,6 +470,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
         ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
+        eval_err = ""
         need_eval = bool(
             evaluator_profile
             and (process.strip() or ex.get("question_type") == "open_ended" or not is_ok or comp_prompt)

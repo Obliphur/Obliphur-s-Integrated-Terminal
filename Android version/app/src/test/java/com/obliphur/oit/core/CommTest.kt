@@ -1709,7 +1709,8 @@ class CommTest {
         assertTrue(disciplinePrompt.contains("oit_query(modules=[\"course\"])") )
         assertFalse(CommInteraction().note(0, false, consentItems = disciplineItems).contains("oit_query(modules=[\"course\"])") )
         val courseCatalog = JSONObject(ToolProtocol.resource("course_outlines.json"))
-        assertTrue(courseCatalog.getJSONObject("music").getJSONObject("units").getJSONObject("0.1").getString("outline").isNotBlank())
+        val musicUnit01 = courseCatalog.getJSONObject("music").getJSONObject("units").getJSONObject("0.1")
+        assertTrue(musicUnit01.optString("outline", musicUnit01.optString("summary")).isNotBlank())
         assertEquals(3.0, CommRules.burstConsentItems("[burst:consent]\nlegacy_item:默认三级\n[/burst:consent]")["legacy_item"]?.level)
         // Consent applies independently of tension stage, and leaving items unchecked does not gate BURST.
         val now = 1_700_000_000_000L

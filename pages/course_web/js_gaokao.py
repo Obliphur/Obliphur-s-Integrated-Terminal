@@ -410,8 +410,8 @@ function _acBuildSubmitPayload(subjKey, ex, ans, proc) {
 
 function _openQuickZoom(src) {
   if (!src) return;
-  if (typeof window._imOpenImageLightbox === 'function') {
-    window._imOpenImageLightbox(src);
+  if (typeof _imOpenImageLightbox === 'function') {
+    _imOpenImageLightbox(src);
     return;
   }
   let pv = document.getElementById('imImgLightbox');
@@ -427,7 +427,7 @@ function _openQuickZoom(src) {
 let _acGlobalPasteHandler = null;
 function bindAnswerComposer(area, opts) {
   const { subjKey, ex, noteInputId, submitBtnId, onStatus, onSubmit } = opts;
-  if (!ex || !ex.id) return;
+  if (!ex || !ex.id || !area || typeof area.querySelector !== 'function') return;
   const dk = _acDraftKey(subjKey, ex.id);
   const root = area.querySelector('[data-ac-root="' + dk + '"]');
   if (!root) return;

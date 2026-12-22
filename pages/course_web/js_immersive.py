@@ -18,6 +18,7 @@ function _imExtractImageRefs(obj) {
   return [];
 }
 function _imAnalyzeImageQuality(src) {
+  if (typeof Image === 'undefined') return Promise.resolve({ blur: false, dark: false, glare: false, msg: '' });
   return new Promise(resolve => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -209,7 +210,9 @@ function _imOpenImageEditor(src, opts) {
     };
   }
 }
-window._imOpenImageLightbox = (src) => _imOpenImageEditor(src, null);
+function _imOpenImageLightbox(src) {
+  return _imOpenImageEditor(src, null);
+}
 
 function _sendImmersiveMessage(promptText, imageData) {
   if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
@@ -217,7 +220,8 @@ function _sendImmersiveMessage(promptText, imageData) {
   const session = immersiveMode;
   const q = String(promptText || '').trim();
   const img = Array.isArray(imageData) ? imageData : (imageData ? [imageData] : []);
-  const imgRefs = Array.isArray(session.pendingImageRefs) ? session.pendingImageRefs.slice() : [];
+  const imgRefsRaw = Array.isArray(session.pendingImageRefs) ? session.pendingImageRefs.slice() : [];
+  const imgRefs = imgRefsRaw.filter(Boolean);
   if (session.imageReading || session.cameraBusy || (!q && !img.length)) return;
   if (typeof _checkUnifiedHintConvert === 'function' && _checkUnifiedHintConvert(session, q, img)) return;
   session._bypassHintConvert = false;
@@ -236,7 +240,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     if (index < 0) return;
     session.messages.splice(index, 1);
     session.pendingImages = img.concat(session.pendingImages || []);
-    session.pendingImageRefs = imgRefs.concat(session.pendingImageRefs || []);
+    session.pendingImageRefs = imgRefsRaw.concat(session.pendingImageRefs || []);
     const input = document.getElementById('imChatInput');
     if (input && !input.value) input.value = session.draftText = q;
   };
@@ -332,7 +336,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     course: jobSubject,
     unit: jobModuleId,
     prompt: ctxPrefix,
-    image: imgRefs.length ? [] : img,
+    image: imgRefs.length ? img.filter((_, i) => !imgRefsRaw[i]) : img,
     image_refs: imgRefs,
     practice_mode: jobKind === 'practice',
     lesson_mode: jobKind === 'lesson',

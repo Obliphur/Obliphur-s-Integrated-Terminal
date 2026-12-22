@@ -749,6 +749,9 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 if assigned and assigned in getattr(cfg, "profiles", {}):
                     prof = cfg.profile(assigned)
                     if isinstance(prof, dict):
+                        if role in ("vision_reader", "grader_primary", "grader_secondary", "arbiter") and prof.get("supports_vision") is False:
+                            prof = None
+                    if isinstance(prof, dict):
                         if ai_assist.is_cli_profile(prof):
                             return prof
                         try:

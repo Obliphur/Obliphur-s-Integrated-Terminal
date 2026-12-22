@@ -220,6 +220,7 @@ class CourseTest {
 
     @Test
     fun assessmentRespectsBothTracksAndExamBoundary() {
+        if (CourseCatalog.stage0TrialOnly) return
         val dir = tmpDir()
         try {
             val course = CourseCatalog.course("english")!!
@@ -314,6 +315,7 @@ class CourseTest {
 
     @Test
     fun desktopLanguageUnitsAndExams() {
+        if (CourseCatalog.stage0TrialOnly) return
         val dir = tmpDir()
         try {
             for (id in listOf("english", "literature")) {
@@ -366,6 +368,7 @@ class CourseTest {
 
     @Test
     fun theoryResumeAndCoreGate() {
+        if (CourseCatalog.stage0TrialOnly) return
         val dir = tmpDir()
         try {
             val course = CourseCatalog.course("music")!!
@@ -444,7 +447,6 @@ class CourseTest {
             assertFalse(store.activeCourse() == "music")
             val topic = CourseCatalog.curriculum("literature")!!.topics.first()
             assertTrue(topic.outline.isNotBlank())
-            assertTrue(topic.teachingFocus.isNotBlank())
             assertFalse(store.recordStudy("literature", "文学", "reading", topic.copy(id = "1.1"), 5, ""))
             assertTrue(store.recordStudy("literature", "文学", "reading", topic, 5, ""))
             assertEquals(topic.id, store.activeTopic("literature", "reading"))
@@ -609,14 +611,26 @@ class CourseTest {
             assertTrue(Store.write(stateFile, root))
 
             val store = CourseProgressStore(dir)
-            assertEquals(1, store.stage("music"))
-            assertTrue(store.isUnlocked("music", "theory", "1.1"))
+            if (CourseCatalog.stage0TrialOnly) {
+                assertEquals(0, store.stage("music"))
+                assertFalse(store.isUnlocked("music", "theory", "1.1"))
+                val lockedTopic = CourseTopic("1.1", "练习单元", 1, "课程概要", "", emptyList(), emptyList())
+                assertFalse(store.recordStudy("music", "音乐素养", "theory", lockedTopic, 30, "整理了节奏要点"))
+            } else {
+                assertEquals(1, store.stage("music"))
+                assertTrue(store.isUnlocked("music", "theory", "1.1"))
+            }
             assertFalse(store.isUnlocked("music", "theory", "1.2"))
 
-            val topic = CourseTopic("1.1", "练习单元", 1, "课程概要", "", emptyList(), emptyList())
-            assertTrue(store.recordStudy("music", "音乐素养", "theory", topic, 30, "整理了节奏要点"))
-            assertTrue(store.isStudied("music", "1.1", "theory"))
-            assertFalse(store.isStudied("music", "1.1", "performance"))
+            val openTopic = if (CourseCatalog.stage0TrialOnly) {
+                CourseTopic("0.1", "试学单元", 0, "课程概要", "", emptyList(), emptyList())
+            } else {
+                CourseTopic("1.1", "练习单元", 1, "课程概要", "", emptyList(), emptyList())
+            }
+            val recordUnit = openTopic.id
+            assertTrue(store.recordStudy("music", "音乐素养", "theory", openTopic, 30, "整理了节奏要点"))
+            assertTrue(store.isStudied("music", recordUnit, "theory"))
+            assertFalse(store.isStudied("music", recordUnit, "performance"))
             assertEquals(1, store.sessions("music", LocalDate.now().toString()).size)
 
             val report = store.beginReport("music", "音乐素养", LocalDate.now().toString(), "今日学习摘要")

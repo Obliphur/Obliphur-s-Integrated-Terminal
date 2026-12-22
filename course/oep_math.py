@@ -495,6 +495,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
+        eval_err = ""
         if (process.strip() or not is_ok or ex.get("question_type") == "open_ended" or comp_prompt) and evaluator_profile:
             try:
                 sys_p = (

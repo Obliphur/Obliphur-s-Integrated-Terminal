@@ -526,10 +526,12 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
     disable_think = False
     disable_stream = False
     for round_index in range(http.WEB_ROUNDS + 2):
-        use_cache = cache and ep not in http.CACHE_REJECT
+        with http._STATE_LOCK:
+            use_cache = cache and ep not in http.CACHE_REJECT
+            use_stream = bool(on_delta and not disable_stream and ep not in http.STREAM_REJECT)
+            max_rejected = ep in http.MAX_TOKENS_REJECT
         use_think = think and not disable_think and max_tokens > http.THINK_BUDGET
-        use_stream = bool(on_delta and not disable_stream and ep not in http.STREAM_REJECT)
-        req_max_tokens = max_tokens if ep in http.MAX_TOKENS_REJECT else http.effective_max_tokens(profile, max_tokens, use_think)
+        req_max_tokens = max_tokens if max_rejected else http.effective_max_tokens(profile, max_tokens, use_think)
         last_dropped = ""
         upstream_retried = False
         truncation_retries = 0
@@ -551,12 +553,13 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
                                             if use_stream else http._send(profile, b, timeout, opener))
                 if not use_stream:
                     http._check_response_finish(data, protocol)
-                if last_dropped == "stream":
-                    http.STREAM_REJECT.add(ep)
-                elif last_dropped == "cache":
-                    http.CACHE_REJECT.add(ep)
-                elif last_dropped == "max_tokens":
-                    http.MAX_TOKENS_REJECT.add(ep)
+                with http._STATE_LOCK:
+                    if last_dropped == "stream":
+                        http.STREAM_REJECT.add(ep)
+                    elif last_dropped == "cache":
+                        http.CACHE_REJECT.add(ep)
+                    elif last_dropped == "max_tokens":
+                        http.MAX_TOKENS_REJECT.add(ep)
                 break
             except AIError as e:
                 if e.truncated and truncation_retries < 1:

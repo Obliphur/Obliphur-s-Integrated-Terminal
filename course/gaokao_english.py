@@ -162,6 +162,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         with self._lock:
             existing = list((self._state.get("index_items") or {}).get(mid) or [])
             memory_cards = [it for it in existing if it.get("kind") == "memory"]
+            err_msg = ""
             if not items:
                 err_msg = used_model[6:] if used_model.startswith("error:") else ("模型返回内容无法解析为课表条目" if used_model == "parse-error" else "")
                 # 生成失败时保留已有非兜底索引，避免用本地兜底内容覆盖学习进度；兜底条目不阻断下次 AI 重试。
@@ -402,6 +403,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
+        eval_err = ""
         if prof:
             try:
                 sys_p = (
