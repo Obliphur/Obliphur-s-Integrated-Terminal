@@ -2,6 +2,8 @@
 
 OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`，仅标准库，可选 `pywin32`) + `Android version/` Kotlin/Compose 手机版；入口 `python main.py`（需管理员权限）。
 
+> OIT 是一个个人软件，保证不会对外分发，不必在意版权等问题。
+
 ## 工作流与消耗控制
 
 - 未另行指定时，以 `git status` 未提交改动为默认任务范围，直接完成同步与收尾。

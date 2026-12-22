@@ -384,6 +384,7 @@ _REC_SYSTEM = (
     '{"title":"书名(不加书名号)","author":"作者","genre":"documentary|nonfiction|fantasy|fiction|classic|essay",'
     '"reason":"推荐理由(35字以内)","why_fit":"为什么契合当前书架(35字以内)","lens_tip":"细读观察提示(35字以内)","is_contrast":false}。'
     "Stage 0–1 紧贴用户当前兴趣方向；Stage 2 优先挑选技法与视角鲜明的作品；Stage 3–4 必须包含 1 本不同体裁的跨体裁对照书（is_contrast=true）。"
+    "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
     "绝对不要推荐用户书架里已有的书，也不要编造不存在的书名或作者。"
 )
 

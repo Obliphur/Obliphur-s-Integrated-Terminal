@@ -1029,6 +1029,7 @@ def generate_english_exemplar_local(payload: dict, grade_result: dict | None = N
 
 _ENG_EXEMPLAR_SYSTEM = (
     "你是英语写作教学范例生成器（无聊天人设），遵循新高考英语写作导向（真实交际、语块自然、逻辑连贯，不堆砌僵化模板与假大空句式）。\n"
+    "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。\n"
     "请基于给定任务和用户当前草稿的薄弱点，给出两档同场景英文示范（自然日常版 + 进阶凝练版）和针对性中文修改建议。\n"
     "只输出严格 JSON："
     '{"natural":"自然日常版英文","advanced":"进阶凝练版英文","key_upgrades":["升级点1","升级点2"],"rewrite_tips":["针对用户草稿的修改建议1"]}'
@@ -1087,6 +1088,7 @@ def generate_english_exemplar_with_ai(
 _ENG_DRILL_GEN_SYSTEM = (
     "你是英语素养课程出题器（无聊天人设），严格按指定 CEFR 阶段、单元教学焦点、学习者薄弱项与防重复约束，"
     "生成全新的语感选择题与英语听写句。题目必须真实自然、无中式错误、答案唯一明确。\n"
+    "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。\n"
     "只输出严格 JSON：\n"
     '{"choices":[{"kind":"搭配|Chinglish|语域|辨析|语法","prompt":"中文题干或改写题目","options":["A","B","C","D"],"answer":0,"explanation":"简洁中文解析","expression":{"phrase":"核心短语","note":"中文释义"}}],'
     '"dictations":[{"sentence":"自然完整的英文句子","hint_zh":"准确中文句意提示","focus_words":["关键词1","关键词2"],"expression":{"phrase":"核心短语","note":"中文释义"}}]}'
@@ -1095,6 +1097,7 @@ _ENG_DRILL_GEN_SYSTEM = (
 _ENG_WRITING_GEN_SYSTEM = (
     "你是英语素养课程写作任务出题器（无聊天人设），严格按指定 CEFR 阶段、单元教学焦点、最低词数、学习者薄弱维度与防重复约束，"
     "设计一道全新的真实交际写作任务，并附自然日常版与进阶凝练版两档参考范文。\n"
+    "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。\n"
     "严禁照抄或仅替换人名改写给定旧题，必须更换场景与交际对象。\n"
     "只输出严格 JSON：\n"
     '{"task":{"title":"中文任务标题","scenario_zh":"中文情境说明","source_excerpt":"英文背景材料或提示","prompt_en":"英文写作指令",'

@@ -7,6 +7,9 @@ from typing import Any
 
 CONTENT_VERSION = "stage0-2026.2"
 
+# 供 AI 额外添加或扩展课程内容时复用的版权说明提示词
+AI_CONTENT_EXTENSION_NOTE = "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
+
 # 与 course/competency_framework.py 内置试点维度/子能力严格对齐
 COMPETENCY_DIMS: dict[str, dict[str, tuple[str, str]]] = {
     "literature": {
