@@ -63,8 +63,40 @@ object Schema {
         Spec("FONT_SCALE", "界面字号", Kind.CHOICE, false, "basic", "0.9",
             choices = listOf("0.9" to "偏小 (90%)", "1.0" to "标准 (100%)", "1.15" to "偏大 (115%)",
                 "1.3" to "很大 (130%)", "1.5" to "极大 (150%)")),
-        Spec("THEME", "界面主题", Kind.CHOICE, false, "basic", "classic",
+        Spec("THEME", "全局默认主题", Kind.CHOICE, false, "theme", "classic",
             choices = listOf("classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("CONTRACT_THEME", "合约页主题", Kind.CHOICE, false, "theme", "ops",
+            choices = listOf("ops" to "起源", "urban" to "都市之意", "ui" to "跟随界面主题")),
+        Spec("PAGE_THEME_TIMER", "计时器 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_NET", "联网 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_LOG", "整点记录 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_CAL", "日历 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_STATS", "统计 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_COURSE", "课程 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_SETTINGS", "设置 / 成就 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_COMM", "沟通 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_RESET", "重置 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
+                "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
+        Spec("PAGE_THEME_PRESCRIPT", "指令 主题", Kind.CHOICE, false, "theme", "",
+            choices = listOf("" to "跟随全局主题", "classic" to "经典 (蓝白)", "claude" to "Claude (浅色)",
                 "claude_dark" to "Claude (深色)", "urban_will" to "都市之意")),
         Spec("UPDATE_CHECK", "打开时检查更新", Kind.CHOICE, false, "basic", "1", choices = ONOFF),
         Spec("UPDATE_AUTO", "自动更新", Kind.CHOICE, false, "basic", "1", choices = ONOFF),
@@ -100,9 +132,6 @@ object Schema {
         Spec("AUTO_TEXT", "超时自动记录内容", Kind.INSTANT_TEXT, false, "log", "Distracted",
             choices = listOf("Distracted" to "Distracted(分心)", "Sleeping" to "Sleeping(睡觉)", "Idle" to "Idle(发呆)", "Break" to "Break(休息)")),
         num("FILL_WINDOW", "整点记录补填时限", "min", 60.0, 1.0, 1440.0, true, 3600.0, "log"),
-        // ---- 合约 ----
-        Spec("CONTRACT_THEME", "合约页主题", Kind.CHOICE, false, "contract", "ops",
-            choices = listOf("ops" to "起源", "urban" to "都市之意", "ui" to "跟随界面主题")),
         // ---- 录像 (目光 / 刻痕, MECHANICS 18.8): 要不要录声音 (默认都录). 手机上录屏录不到系统音 ----
         Spec("REC_FOCUS_ONLY", "只在专注期间录像", Kind.CHOICE, false, "record", "1", choices = ONOFF),   // 随设备同步
         // ---- 应用 (Android: 应用使用时间统计; 没有后台应用数检测, MECHANICS 14.6) ----
@@ -131,8 +160,8 @@ object Schema {
     }
 
     val PAGES = listOf(
-        "basic" to "基本设置", "timer" to "计时器", "net" to "联网",
-        "log" to "整点记录", "contract" to "合约", "window" to "应用",
+        "basic" to "基本设置", "theme" to "主题", "timer" to "计时器", "net" to "联网",
+        "log" to "整点记录", "window" to "应用",
         "record" to "录像", "daily" to "日常", "comm" to "沟通", "extra" to "额外功能", "alarm" to "闹钟", "sound" to "音效",
     )
 
@@ -250,6 +279,26 @@ class Settings(
     }
 
     fun bool(key: String): Boolean = str(key) == "1"
+
+    /** 返回指定页面的生效主题名；空值或未知值退回全局 THEME。 */
+    fun pageTheme(page: String): String {
+        val base = str("THEME").let { if (it in setOf("classic", "claude", "claude_dark", "urban_will")) it else "classic" }
+        val key = when (page) {
+            "timer" -> "PAGE_THEME_TIMER"
+            "net" -> "PAGE_THEME_NET"
+            "log" -> "PAGE_THEME_LOG"
+            "cal" -> "PAGE_THEME_CAL"
+            "stats" -> "PAGE_THEME_STATS"
+            "course" -> "PAGE_THEME_COURSE"
+            "settings", "ach" -> "PAGE_THEME_SETTINGS"
+            "comm" -> "PAGE_THEME_COMM"
+            "reset" -> "PAGE_THEME_RESET"
+            "prescript" -> "PAGE_THEME_PRESCRIPT"
+            else -> return base
+        }
+        val v = str(key)
+        return if (v in setOf("classic", "claude", "claude_dark", "urban_will")) v else base
+    }
 
     fun dailyQuota(day: java.time.LocalDate): Double = num("DAILY_LIMIT") * quotaMultiplier(day)
     fun quotaMultiplier(day: java.time.LocalDate): Double = maxOf(0.0, num(Cfg.weekdayKey(day)))

@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1148"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1149"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 COURSE_STAGE0_TRIAL_ONLY = True            # 三科素养课程试用期仅开放 Stage 0；结束试用时改为 False
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
@@ -427,6 +427,34 @@ def font(size_key: str = "body", bold: bool = False, family: str = None):
     return (family, max(8, scaled(size)), "bold") if bold else (family, max(8, scaled(size)))
 
 
+def web_theme_payload(page: str | None = None) -> dict:
+    """给 WebView2 页面注入的统一主题色板（含 name / dark / seamless / pixel）。"""
+    info = page_theme_colors(page)
+    c = info["colors"]
+    return {
+        "name": info["name"],
+        "dark": info["dark"],
+        "seamless": info["seamless"],
+        "pixel": info["pixel"],
+        "bg": c.get("bg", ""),
+        "bg_card": c.get("bg_card", ""),
+        "border": c.get("border", ""),
+        "text": c.get("text", ""),
+        "text_dim": c.get("text_dim", ""),
+        "text_strong": c.get("text_strong", c.get("text", "")),
+        "accent": c.get("accent", ""),
+        "accent_hover": c.get("accent_hover", c.get("accent", "")),
+        "accent_fill": c.get("accent_fill", c.get("accent", "")),
+        "accent_fill_hover": c.get("accent_fill_hover", c.get("accent_hover", "")),
+        "on_accent": c.get("on_accent", "#ffffff"),
+        "on_accent_fill": c.get("on_accent_fill", c.get("on_accent", "#ffffff")),
+        "danger": c.get("danger", ""),
+        "warn": c.get("warn", ""),
+        "success": c.get("success", ""),
+        "danger_bg": c.get("danger_bg", ""),
+    }
+
+
 def _contract_pixel_family():
     """合约页主题是都市之意时的像素字体名 (字体文件加载不了 = None, 退回默认字体)."""
     if CONTRACT_THEME == "urban":
@@ -567,6 +595,17 @@ DEFAULT_SETTINGS = {
     "CLI_SUBSCRIPTION_ENABLED": CLI_SUBSCRIPTION_ENABLED,
     "THEME": "classic",
     "CONTRACT_THEME": "ops",
+    "PAGE_THEME_TIMER": "",
+    "PAGE_THEME_NET": "",
+    "PAGE_THEME_LOG": "",
+    "PAGE_THEME_CAL": "",
+    "PAGE_THEME_STATS": "",
+    "PAGE_THEME_COURSE": "",
+    "PAGE_THEME_SETTINGS": "",
+    "PAGE_THEME_COMM": "",
+    "PAGE_THEME_ROOM": "",
+    "PAGE_THEME_RESET": "",
+    "PAGE_THEME_PRESCRIPT": "",
     "REC_FOCUS_ONLY": 1,
     "REC_ASK": 1,
     "REC_CAMERA": "",
@@ -617,7 +656,96 @@ FONT_FAMILY_DEFAULT = FONT_FAMILY
 FONT_MONO_DEFAULT = FONT_MONO
 _FONTS_LOADED = set()
 _PIXEL_SAFE_CACHE = {}
-CONTRACT_THEME = "ops"           # 合约页主题: ops 起源 / urban 都市之意 (设置 → 基本设置, 不同步; 开始合约时记进合约)
+CONTRACT_THEME = "ops"           # 合约页主题: ops 起源 / urban 都市之意 (设置 → 主题, 不同步; 开始合约时记进合约)
+# 各页面独立主题覆盖（"" 表示跟随全局 THEME；键名对应 PAGE_THEME_KEYS）
+PAGE_THEME_TIMER = ""
+PAGE_THEME_NET = ""
+PAGE_THEME_LOG = ""
+PAGE_THEME_CAL = ""
+PAGE_THEME_STATS = ""
+PAGE_THEME_COURSE = ""
+PAGE_THEME_SETTINGS = ""
+PAGE_THEME_COMM = ""
+PAGE_THEME_ROOM = ""
+PAGE_THEME_RESET = ""
+PAGE_THEME_PRESCRIPT = ""
+PAGE_THEME_KEYS = {
+    "timer": "PAGE_THEME_TIMER",
+    "net": "PAGE_THEME_NET",
+    "log": "PAGE_THEME_LOG",
+    "cal": "PAGE_THEME_CAL",
+    "stats": "PAGE_THEME_STATS",
+    "course": "PAGE_THEME_COURSE",
+    "settings": "PAGE_THEME_SETTINGS",
+    "ach": "PAGE_THEME_SETTINGS",
+    "comm": "PAGE_THEME_COMM",
+    "room": "PAGE_THEME_ROOM",
+    "reset": "PAGE_THEME_RESET",
+    "prescript": "PAGE_THEME_PRESCRIPT",
+}
+PAGE_THEME_LIST = (
+    ("timer", "PAGE_THEME_TIMER", "计时器"),
+    ("net", "PAGE_THEME_NET", "联网"),
+    ("log", "PAGE_THEME_LOG", "整点记录"),
+    ("cal", "PAGE_THEME_CAL", "日历"),
+    ("stats", "PAGE_THEME_STATS", "统计"),
+    ("course", "PAGE_THEME_COURSE", "课程"),
+    ("settings", "PAGE_THEME_SETTINGS", "设置 / 成就"),
+    ("comm", "PAGE_THEME_COMM", "沟通"),
+    ("room", "PAGE_THEME_ROOM", "情景房间"),
+    ("reset", "PAGE_THEME_RESET", "重置"),
+    ("prescript", "PAGE_THEME_PRESCRIPT", "指令"),
+)
+
+
+def page_theme_name(page: str | None = None) -> str:
+    """返回指定页面的生效主题名；空值或未知值退回全局 THEME。"""
+    base = str(globals().get("THEME") or DEFAULT_THEME)
+    if base not in THEMES:
+        base = DEFAULT_THEME
+    if not page:
+        return base
+    cfg_key = PAGE_THEME_KEYS.get(str(page))
+    if not cfg_key:
+        return base
+    val = str(globals().get(cfg_key) or "").strip()
+    return val if val in THEMES else base
+
+
+def page_theme_colors(page: str | None = None) -> dict:
+    """返回指定页面的语义色板（含 name / dark / seamless / pixel / font_url 字段）。"""
+    name = page_theme_name(page)
+    t = THEMES[name]
+    c = dict(t["colors"])
+    c.setdefault("topbar", c["accent"])
+    c.setdefault("accent_fill", c["accent"])
+    c.setdefault("accent_fill_hover", c["accent_hover"])
+    c.setdefault("on_accent_fill", c["on_accent"])
+    c.setdefault("chip_fill", c["text"])
+    c.setdefault("chip_fill_hover", c["border"])
+    c.setdefault("chip_text", c["bg"])
+    c.setdefault("focus", c["accent"])
+    c.setdefault("input_focus", c["accent"])
+    c.setdefault("danger_fill", c["danger"])
+    c.setdefault("danger_fill_hover", c["danger_hover"])
+    c.setdefault("on_danger_fill", c["on_accent"])
+    is_pixel = bool((t.get("font") or {}).get("pixel")) or name == "urban_will"
+    return {
+        "name": name,
+        "dark": bool(t.get("dark")),
+        "seamless": bool(t.get("seamless")),
+        "pixel": is_pixel,
+        "colors": c,
+    }
+
+
+def unifont_path() -> str:
+    """返回项目内置 GNU Unifont 字体文件绝对路径。"""
+    spec = (THEMES.get("urban_will") or {}).get("font") or {}
+    rel = spec.get("file") or ("themes", "urban_will", "fonts", "unifont-16.0.04-oit.ttf")
+    return asset_path(*rel)
+
+
 REC_FOCUS_ONLY = 1               # 目光 / 刻痕只在专注期间录像 (设置 → 录像, 随设备同步)
 REC_ASK = 1                      # 录像前询问 (合约的目光 / 刻痕, 设置 → 录像)
 REC_CAMERA = ""                  # 目光用哪台摄像头: "" 自动 / "pc|<id>" 本机 / "phone|<设备 id>" 手机 (不同步)

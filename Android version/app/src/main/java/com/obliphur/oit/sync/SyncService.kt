@@ -221,7 +221,10 @@ class SyncService(
         const val PAIR_TIMEOUT_MS = 120_000L
         /** 设置里每台设备各自决定的项, 不同步. */
         val LOCAL_SETTINGS = setOf("NET_MODE", "FILTER_MODE", "FONT_SCALE", "CHIME_WAV",
-            "WINDOW_FOCUS_ENABLED", "UPDATE_CHECK", "UPDATE_AUTO", "CONTRACT_THEME") + com.obliphur.oit.core.SoundEffects.events.keys
+            "WINDOW_FOCUS_ENABLED", "UPDATE_CHECK", "UPDATE_AUTO", "CONTRACT_THEME",
+            "PAGE_THEME_TIMER", "PAGE_THEME_NET", "PAGE_THEME_LOG", "PAGE_THEME_CAL",
+            "PAGE_THEME_STATS", "PAGE_THEME_COURSE", "PAGE_THEME_SETTINGS", "PAGE_THEME_COMM",
+            "PAGE_THEME_RESET", "PAGE_THEME_PRESCRIPT") + com.obliphur.oit.core.SoundEffects.events.keys
 
         /** 值的规范文字: 数字一律按 numText, 对象按键排序 (用来判断改没改过). */
         fun canon(v: Any?): String = when (v) {

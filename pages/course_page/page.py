@@ -9,6 +9,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+import urllib.parse
 from tkinter import ttk
 
 import ai_assist
@@ -300,7 +301,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _build_webview(self):
         self._web_server = LocalWebServer(
-            html_provider=lambda tok: _COURSE_HTML.replace("__TOKEN__", json.dumps(tok)),
+            html_provider=lambda tok: _COURSE_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
             get_state=self._build_live_web_state,
             handle_action=self._dispatch_web_action,
             thread_name="oit-course-web",
@@ -756,26 +757,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 ],
             }
         return {
-            "theme": {
-                "name": str(getattr(config, "THEME", "classic") or "classic"),
-                "dark": bool(getattr(config, "THEME_DARK", False)),
-                "seamless": bool((getattr(config, "THEME_DATA", None) or {}).get("seamless", False)),
-                "bg": COLORS.get("bg", "#f5f4ed"),
-                "bg_card": COLORS.get("bg_card", "#fffef9"),
-                "border": COLORS.get("border", "#d8ded0"),
-                "text": COLORS.get("text", "#1f302b"),
-                "text_dim": COLORS.get("text_dim", "#526459"),
-                "text_strong": COLORS.get("text_strong", COLORS.get("text", "#1f302b")),
-                "accent": COLORS.get("accent", "#365344"),
-                "accent_hover": COLORS.get("accent_hover", COLORS.get("accent", "#243d33")),
-                "accent_fill": COLORS.get("accent_fill", "#243d33"),
-                "accent_fill_hover": COLORS.get("accent_fill_hover", COLORS.get("accent_fill", "#243d33")),
-                "on_accent": COLORS.get("on_accent", "#fffdf3"),
-                "on_accent_fill": COLORS.get("on_accent_fill", "#fffdf3"),
-                "success": COLORS.get("success", "#294c34"),
-                "warn": COLORS.get("warn", "#72531c"),
-                "danger": COLORS.get("danger", "#882d21"),
-            },
+            "theme": config.web_theme_payload("course"),
             "question_prompt_title": tr("出题提示词"),
             "question_prompt_label": tr("出题提示词（选填）"),
             "practice_changed": tr("题目或队列已变化，请重新进入刷题。"),

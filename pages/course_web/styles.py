@@ -8,6 +8,11 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OIT 长期课程</title>
 <style>
+  @font-face { font-family: "OITUnifont"; src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype"); font-display: swap; }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button, html[data-pixel="1"] input, html[data-pixel="1"] select, html[data-pixel="1"] textarea, html[data-pixel="1"] summary, html[data-pixel="1"] .math-inline, html[data-pixel="1"] .math-block, html[data-pixel="1"] .cls-body {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   :root {
     /* OEP 统一视觉体系：暖纸底 + 深森绿主色 + 柔边卡片（深色/都市之意由 applyTheme 动态覆写全部语义变量） */
     --bg: #f5f4ed;

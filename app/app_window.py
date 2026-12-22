@@ -422,7 +422,7 @@ class WindowMixin(SidebarMixin):
             self.pages.add_factory("prescript", lambda: WebPageAdapter(
                 self.shell, lambda p: PrescriptPage(p, self.prescripts, on_exit=self._exit_prescript),
                 model=lambda p: prescript_model.PrescriptModel(p, self.prescripts, on_exit=self._exit_prescript),
-                renderer=prescript_model))
+                renderer=prescript_model, page_key="prescript"))
         yield
 
         # 只有当前页挂在界面上 (grid), 其余页 grid_remove:
@@ -433,7 +433,7 @@ class WindowMixin(SidebarMixin):
                 page.fog = self._fog_seed
                 page.live = self._calendar_live
                 return page
-            return WebPageAdapter(self.content, build, tr("📅  日历"))
+            return WebPageAdapter(self.content, build, tr("📅  日历"), page_key="cal")
         self.pages.add_factory("cal", make_cal)
         yield
         def make_stats():
@@ -448,7 +448,8 @@ class WindowMixin(SidebarMixin):
                 page.violation_log = lambda: self.dm.recent_violations()
                 return page
             return WebPageAdapter(self.content, build, tr("📊  统计"),
-                                  model=lambda p: build(p, stats_model.StatsModel), renderer=stats_model)
+                                  model=lambda p: build(p, stats_model.StatsModel), renderer=stats_model,
+                                  page_key="stats")
         self.pages.add_factory("stats", make_stats)
         yield
         self.pages.add_factory("log", lambda: HourLogPage(
@@ -505,14 +506,15 @@ class WindowMixin(SidebarMixin):
             )
         self.pages.add_factory("settings", lambda: WebPageAdapter(
             self.content, build_settings, tr("⚙  设置"),
-            model=lambda p: build_settings(p, settings_model.SettingsModel), renderer=settings_model))
+            model=lambda p: build_settings(p, settings_model.SettingsModel), renderer=settings_model,
+            page_key="settings"))
         yield
         # 成就 (MECHANICS 17): 单独一页, 左侧导航里没有它 (由 设置 → 基本设置 的"🏆 成就"按钮打开)
         self.pages.add_factory("ach", lambda: WebPageAdapter(
             self.content, lambda parent: AchievementsPage(
                 parent, self.ach, on_back=lambda: self.show_page("settings")), tr("🏆  成就"),
             model=lambda p: achievements_model.AchievementsModel(p, self.ach, on_back=lambda: self.show_page("settings")),
-            renderer=achievements_model))
+            renderer=achievements_model, page_key="ach"))
         yield
         def make_comm():
             page = CommPage(
@@ -539,7 +541,8 @@ class WindowMixin(SidebarMixin):
                 self._build_net_page(page)
                 return page
             return WebPageAdapter(self.content, build, tr("🌐  联网申请"),
-                                  model=lambda p: net_model.NetModel(p, self), renderer=net_model)
+                                  model=lambda p: net_model.NetModel(p, self), renderer=net_model,
+                                  page_key="net")
         self.pages.add_factory("net", make_net)
         yield
         def make_timer():
@@ -553,7 +556,8 @@ class WindowMixin(SidebarMixin):
                 self._build_reset_page(page)
                 return page
             return WebPageAdapter(self.content, build, tr("🔄  重置"),
-                                  model=lambda p: reset_model.ResetModel(p, self), renderer=reset_model)
+                                  model=lambda p: reset_model.ResetModel(p, self), renderer=reset_model,
+                                  page_key="reset")
         self.pages.add_factory("reset", make_reset)
         # share data: 页面下方的聊天悬浮窗 (第 1 行), 和盖在原页面上的"AI 的数据" (第 0 行, 在所有页面上面)
         self.share_dock = ShareDock(self.content, self.comm, on_view=lambda: self._share_sync_ui(True))

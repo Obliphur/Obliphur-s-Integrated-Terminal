@@ -489,15 +489,7 @@ class RoomPage(tk.Frame):
                 "aspect_ratio": snap_aspect,
                 "image_size": snap_size,
             },
-            "colors": {
-                "bg": COLORS.get("bg", "#0f131b"),
-                "bg_card": COLORS.get("bg_card", "#171c28"),
-                "border": COLORS.get("border", "#2a3346"),
-                "text": COLORS.get("text", "#e6edf7"),
-                "text_dim": COLORS.get("text_dim", "#8b97ad"),
-                "accent": COLORS.get("accent", "#67d5f7"),
-                "accent_hover": COLORS.get("accent_hover", "#8be0fa"),
-            },
+            "colors": config.web_theme_payload("room"),
             "room": {
                 "id": rid,
                 "name": room["name"],

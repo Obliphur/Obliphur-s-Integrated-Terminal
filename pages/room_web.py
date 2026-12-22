@@ -81,7 +81,7 @@ class RoomWebServer:
                     return
                 path = parsed.path
                 if path in ("/", "/index.html"):
-                    html = ui_motion.web_motion(_ROOM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token)))
+                    html = ui_motion.web_motion(_ROOM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token)).replace("__TOKEN_RAW__", urllib.parse.quote(srv_ref.token)))
                     self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path == "/api/state":
@@ -94,6 +94,18 @@ class RoomWebServer:
                             self._send_json(200, {"ok": True, "state": data})
                     except Exception as exc:
                         self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                if path == "/fonts/unifont.ttf":
+                    try:
+                        import config as _cfg
+                        fp = _cfg.unifont_path()
+                        if fp and os.path.isfile(fp):
+                            with open(fp, "rb") as _ff:
+                                self._send_bytes(200, _ff.read(), "font/ttf", cache="public, max-age=86400")
+                            return
+                    except Exception:
+                        pass
+                    self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
                 if path == "/api/events":
                     self._handle_sse()
@@ -226,6 +238,11 @@ _ROOM_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OIT 小屋</title>
 <style>
+  @font-face { font-family: "OITUnifont"; src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype"); font-display: swap; }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button, html[data-pixel="1"] input, html[data-pixel="1"] select, html[data-pixel="1"] textarea {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   :root {
     --bg: #0f131b;
     --bg-card: #171c28;
@@ -866,6 +883,9 @@ function applyTheme(colors) {
   if (colors.text_dim) r.setProperty("--text-dim", colors.text_dim);
   if (colors.accent) r.setProperty("--accent", colors.accent);
   if (colors.accent_hover) r.setProperty("--accent-hover", colors.accent_hover);
+  if (colors.accent_fill) r.setProperty("--accent-fill", colors.accent_fill);
+  if (colors.on_accent_fill) r.setProperty("--on-accent-fill", colors.on_accent_fill);
+  document.documentElement.dataset.pixel = colors.pixel ? "1" : "0";
 }
 
 function applyState(st) {

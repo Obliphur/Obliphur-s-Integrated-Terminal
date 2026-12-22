@@ -348,6 +348,7 @@ function applyTheme(t) {
   const isUrban = themeName === 'urban_will' || (isDark && t.seamless && _hexLum(t.bg) < 0.03);
   root.dataset.theme = isDark ? 'dark' : 'light';
   root.dataset.themeName = themeName;
+  root.dataset.pixel = (t.pixel || isUrban) ? '1' : '0';
   if (!isDark) {
     // 浅色模式保留暖纸深森绿基调，并温和同步主背景/卡片/边框变量
     root.style.setProperty('--bg', t.bg || '#f5f4ed');

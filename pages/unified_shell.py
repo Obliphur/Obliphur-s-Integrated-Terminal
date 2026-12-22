@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.parse
 from typing import Any, Callable
 
 from pages.webview2_host import LocalWebServer
@@ -24,6 +25,11 @@ _SHELL_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>OIT</title>
 <style>
+  @font-face { font-family: "OITUnifont"; src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype"); font-display: swap; }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   :root {
     /* 与课程页统一的暖纸深森绿外壳变量（支持暗色主题与都市之意主题自动切换） */
     --bg: #f5f4ed;
@@ -285,7 +291,7 @@ class UnifiedWebShellServer:
         self._order: list[str] = list(order or [])
         self._current: str = ""
         self._server = LocalWebServer(
-            html_provider=lambda tok: _SHELL_HTML.replace("__TOKEN__", json.dumps(tok)),
+            html_provider=lambda tok: _SHELL_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
             get_state=self.get_state,
             handle_action=self.handle_action,
             thread_name="oit-unified-shell",

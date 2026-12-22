@@ -349,7 +349,7 @@ fun ContractScreen() {
             val bandW = BOARD_BAND
             val gap = BOARD_GAP
             val n = pageCols
-            val tileW = maxOf(BOARD_TILE, minOf(84.dp, (maxWidth - bandW - gap * (n + 1)) / n))
+            val tileW = maxOf(72.dp, minOf(88.dp, (maxWidth - bandW - gap * (n + 1)) / n))
             val tileH = tileW * (SQRT3 / 2)
             Row {
                 Column(Modifier.width(bandW).background(p.band).padding(vertical = gap),
@@ -422,8 +422,9 @@ fun ContractScreen() {
                                         core.changed()
                                     }, contentAlignment = Alignment.Center) {
                                     Text(marks(t.level) + "\n" + termShort(t.id), color = fg, fontSize = 10.sp, lineHeight = 12.sp,
-                                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(horizontal = 8.dp))
+                                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 3,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp))
                                 }
                             }
                         }

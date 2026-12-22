@@ -884,6 +884,18 @@ class LocalWebServer:
                     except Exception as exc:
                         self._send_json(500, {"ok": False, "error": str(exc)})
                     return
+                if path == "/fonts/unifont.ttf":
+                    try:
+                        import config as _cfg
+                        fp = _cfg.unifont_path()
+                        if fp and os.path.isfile(fp):
+                            with open(fp, "rb") as _ff:
+                                self._send_bytes(200, _ff.read(), "font/ttf", cache="public, max-age=86400")
+                            return
+                    except Exception:
+                        pass
+                    self._send_json(404, {"ok": False, "error": "font_not_found"})
+                    return
                 if path == "/api/events":
                     self._handle_sse()
                     return

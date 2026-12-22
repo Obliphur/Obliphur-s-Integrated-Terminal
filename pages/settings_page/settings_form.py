@@ -383,7 +383,7 @@ class FormMixin:
 
 
     def _stage(self, key: str):
-        if key in ("FONT_SCALE", "THEME", "CONTRACT_THEME"):
+        if key in ("FONT_SCALE", "THEME", "CONTRACT_THEME") or key in config.PAGE_THEME_KEYS.values():
             # 这几项会重建整个界面, 由 rebuild_ui 自己显示加载页
             return self._stage_now(key)
         with frozen(self):
@@ -456,6 +456,9 @@ class FormMixin:
             self.on_theme()
             return True
         if "CONTRACT_THEME" in keys and self.on_contract_theme:      # 只重建界面, 不弹界面主题的提示
+            self.on_contract_theme()
+            return True
+        if any(k in config.PAGE_THEME_KEYS.values() for k in keys) and self.on_contract_theme:
             self.on_contract_theme()
             return True
         return False

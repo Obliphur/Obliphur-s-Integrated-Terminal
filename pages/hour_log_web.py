@@ -8,6 +8,11 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OIT 整点记录</title>
 <style>
+  @font-face { font-family: "OITUnifont"; src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype"); font-display: swap; }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button, html[data-pixel="1"] input, html[data-pixel="1"] select, html[data-pixel="1"] textarea {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   :root {
     /* 默认采用暖纸深森绿中性色板；运行时由 applyColors(s.colors) 动态覆写适配所有主题 */
     --bg: #f5f4ed;
@@ -303,7 +308,8 @@ function applyColors(c) {
   r.setProperty('--accent', c.accent);
   r.setProperty('--accent-hover', c.accent_hover || c.accent);
   r.setProperty('--success', c.success || '#2e6b43');
-  document.documentElement.setAttribute('data-theme', isDarkHex(c.bg) ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', (typeof c.dark === 'boolean' ? c.dark : isDarkHex(c.bg)) ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-pixel', c.pixel ? '1' : '0');
 }
 
 async function postAction(payload) {

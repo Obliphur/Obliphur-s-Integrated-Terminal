@@ -2,6 +2,7 @@
 
 import json
 import tkinter as tk
+import urllib.parse
 from tkinter import ttk
 from datetime import datetime, timedelta
 
@@ -100,7 +101,7 @@ class HourLogPage(tk.Frame):
 
     def _build_webview(self):
         self._web_server = LocalWebServer(
-            html_provider=lambda tok: _HOUR_LOG_HTML.replace("__TOKEN__", json.dumps(tok)),
+            html_provider=lambda tok: _HOUR_LOG_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
             get_state=lambda: self._call_on_ui(self._build_web_state),
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-hourlog-web",
@@ -287,16 +288,7 @@ class HourLogPage(tk.Frame):
             self.after_idle(self._commit_text, h, i, draft, False)
 
         return {
-            "colors": {
-                "bg": COLORS.get("bg", "#0f131b"),
-                "bg_card": COLORS.get("bg_card", "#171c28"),
-                "border": COLORS.get("border", "#2a3346"),
-                "text": COLORS.get("text", "#e6edf7"),
-                "text_dim": COLORS.get("text_dim", "#8b97ad"),
-                "accent": COLORS.get("accent", "#67d5f7"),
-                "accent_hover": COLORS.get("accent_hover", "#8be0fa"),
-                "success": COLORS.get("success", "#22c55e"),
-            },
+            "colors": config.web_theme_payload("log"),
             "title": tr("📝  整点记录"),
             "settings_label": tr("⚙  设置"),
             "enabled": enabled,

@@ -84,7 +84,7 @@ class CommWebServer:
                     return
                 path = parsed.path
                 if path in ("/", "/index.html"):
-                    html = ui_motion.web_motion(_COMM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token)))
+                    html = ui_motion.web_motion(_COMM_HTML.replace("__TOKEN__", json.dumps(srv_ref.token)).replace("__TOKEN_RAW__", urllib.parse.quote(srv_ref.token)))
                     self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                     return
                 if path == "/api/state":
@@ -116,6 +116,18 @@ class CommWebServer:
                         self._send_bytes(200, raw, ctype, cache="private, max-age=60")
                     except OSError:
                         self._send_json(404, {"ok": False, "error": "read_failed"})
+                    return
+                if path == "/fonts/unifont.ttf":
+                    try:
+                        import config as _cfg
+                        fp = _cfg.unifont_path()
+                        if fp and os.path.isfile(fp):
+                            with open(fp, "rb") as _ff:
+                                self._send_bytes(200, _ff.read(), "font/ttf", cache="public, max-age=86400")
+                            return
+                    except Exception:
+                        pass
+                    self._send_json(404, {"ok": False, "error": "font_not_found"})
                     return
                 if path == "/api/events":
                     self._handle_sse()
@@ -226,6 +238,11 @@ _COMM_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OIT 沟通</title>
 <style>
+  @font-face { font-family: "OITUnifont"; src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype"); font-display: swap; }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button, html[data-pixel="1"] input, html[data-pixel="1"] select, html[data-pixel="1"] textarea {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   :root {
     --bg: #0f131b;
     --bg-card: #171c28;
@@ -733,6 +750,7 @@ function applyTheme(c) {
   if (c.accent_fill) s.setProperty("--accent-fill", c.accent_fill);
   if (c.on_accent_fill) s.setProperty("--on-accent-fill", c.on_accent_fill);
   if (c.danger) s.setProperty("--danger", c.danger);
+  document.documentElement.dataset.pixel = c.pixel ? "1" : "0";
 }
 
 function syncSelect(el, options, current) {

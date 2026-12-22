@@ -488,10 +488,12 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
         if (parts.size > 1) settingsTab = parts[1]
     }
     LaunchedEffect(req) { req?.let { go(it); pageRequest.value = null } }
-    // 都市之意的像素字体: 第一次用时下载 (不放进安装包), 下不下来隔一分钟重试
-    val contractUrban = core.settings.str("CONTRACT_THEME") == "urban"      // 合约页主题选了都市之意也要这个字体
-    LaunchedEffect(theme, contractUrban) {
-        if (theme != "urban_will" && !contractUrban) return@LaunchedEffect
+    // 都市之意的像素字体: 全局主题、任意单页主题或合约页主题选了都市之意都要这个字体
+    val anyUrban = theme == "urban_will" || core.settings.str("CONTRACT_THEME") == "urban" ||
+        listOf("timer", "net", "log", "cal", "stats", "course", "settings", "comm", "reset", "prescript")
+            .any { core.settings.pageTheme(it) == "urban_will" }
+    LaunchedEffect(anyUrban) {
+        if (!anyUrban) return@LaunchedEffect
         if (!PixelFont.present(act)) core.toast(tr("正在下载像素字体 (5 MB)…"), "info")
         var failed = false
         while (!PixelFont.ensure(act)) {
@@ -563,9 +565,10 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     OitTheme(theme, fs) {
         CompositionLocalProvider(LocalTick provides v) {
             val o = LocalOit.current
-            // 合约页 (合约页主题不是"跟随界面主题"时): 顶栏和侧边栏换成合约页主题的颜色 (MECHANICS 18)
+            val effectiveChromeTheme = if (page == "contract") theme else core.settings.pageTheme(page)
             val cp = if (page == "contract") contractColors().takeIf { it.side != null } else null
             val sideBg = cp?.side ?: o.card
+            val chromeO = if (cp == null && effectiveChromeTheme != theme) (THEMES[effectiveChromeTheme] ?: o) else o
             fun navLabel(key: String, base: String): String = when (key) {
                 "log" -> if (!core.dm.hourEnabled) "$base  (off)" else base + if (core.dm.awaitingSlot() != null) " ●" else ""
                 "settings" -> base + (if (core.settings.pending.isNotEmpty()) "  ⏳${core.settings.pending.size}" else "")
@@ -598,15 +601,15 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                 }
             }) {
                 Scaffold(
-                    containerColor = cp?.bg ?: o.bg,
+                    containerColor = cp?.bg ?: chromeO.bg,
                     topBar = {
                         TopAppBar(
                             title = { Text(if (page == "ach") tr("🏆  成就") else navLabel(page, tr(pages.first { it.first == page }.second))) },
                             navigationIcon = {
-                                TextButton({ scope.launch { drawer.open() } }) { Text(I18n.ic("☰"), fontSize = 22.sp, color = cp?.text ?: o.text) }
+                                TextButton({ scope.launch { drawer.open() } }) { Text(I18n.ic("☰"), fontSize = 22.sp, color = cp?.text ?: chromeO.text) }
                             },
-                            colors = TopAppBarDefaults.topAppBarColors(containerColor = cp?.side ?: o.bg,
-                                titleContentColor = cp?.text ?: o.text),
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = cp?.side ?: chromeO.bg,
+                                titleContentColor = cp?.text ?: chromeO.text),
                             // 合约页 (横屏) 的顶栏矮一些
                             expandedHeight = if (page == "contract") 44.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                         )
@@ -658,6 +661,11 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                         val showDock = shareUi.first && shareUi.second.isNotEmpty()
                         val shareAi = showDock && shareUi.second in Comm.SHARE_DATA_PAGES && core.comm.shareHasAi()
                         Box(Modifier.weight(1f).fillMaxWidth()) {
+                        val pageTheme = core.settings.pageTheme(page)
+                        val wrapPageTheme: @Composable (@Composable () -> Unit) -> Unit = { body ->
+                            if (page != "contract" && pageTheme != theme) OitTheme(pageTheme, fs, body) else body()
+                        }
+                        wrapPageTheme {
                         Column(if (scrollable) Modifier.verticalScroll(scroll) else Modifier.fillMaxSize()) {
                             when (page) {
                                 "timer" -> TimerScreen()
@@ -684,6 +692,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                         }
                         if (shareAi && shareUi.third == "ai") ShareAiScreen(shareUi.second)       // 看 AI 的数据: 盖在原页面上
                         }
+                        }
                         if (showDock) ShareDock(shareUi.second, shareAi)
                         }
                     }
@@ -693,7 +702,12 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                 }
             }
             // 指令页整页盖在界面上 (遮住顶栏), 左上角 × 或返回键退出
-            if (page == "prescript") PrescriptScreen { go(prescriptBack.takeIf { it != "prescript" } ?: "timer") }
+            if (page == "prescript") {
+                val pTheme = core.settings.pageTheme("prescript")
+                OitTheme(pTheme, fs) {
+                    PrescriptScreen { go(prescriptBack.takeIf { it != "prescript" } ?: "timer") }
+                }
+            }
             // 换走了都市之意主题: 指令页不存在了
             if (page == "prescript" && theme != "urban_will") LaunchedEffect(Unit) { page = "timer" }
             // 达成成就的提示浮在界面上, 手动关闭才消失 (MECHANICS 17)

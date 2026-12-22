@@ -3,7 +3,7 @@
 from datetime import datetime
 
 import contract as C
-from config import fmt_hm, fmt_ms, scaled
+from config import fmt_hm, fmt_ms
 from i18n import tr
 from .contract_page import (ContractPage, RESULTS, fmt_hms, marks, palette, term_desc,
                             term_name, term_short, theme)
@@ -17,7 +17,7 @@ _COLOR_KEYS = (
     "sel_dim", "bar", "start", "start_hover", "start_text", "start_off",
     "start_off_text", "clear", "clear_hover", "clear_text", "danger", "idle",
     "live", "live_rim", "hint", "nav", "nav_off", "badge_hi", "badge_hi_text",
-    "badge_lo", "badge_lo_text",
+    "badge_lo", "badge_lo_text", "tag", "tag_text",
 )
 
 
@@ -70,8 +70,9 @@ class ContractModel:
         self.theme = theme()
         self.page = 0
         self.pages = list(C.PAGES)
-        # 网页格子的最小宽度、间隔、左栏及内外边距。
-        self.tw, self.gap, self.band = scaled(64), scaled(6), scaled(112 + 44 + 32)
+        # 网页格子的最小宽度、间隔、左栏及内外边距（都市之意像素字体格子更宽）。
+        is_px = self.theme == "urban"
+        self.tw, self.gap, self.band = (108 if is_px else 96), 8, (108 + 32 + 40)
 
     def show(self):
         self._visible = True
@@ -203,7 +204,8 @@ class ContractModel:
         elif not active:
             why = tr("联合行动: 选好词条后点下面的「确定选择」(去别的页面 = 取消)") if self._joint_pick else self.blocked()
         state = {
-            "theme": self.theme, "colors": {k: p[k] for k in _COLOR_KEYS},
+            "theme": self.theme, "pixel": self.theme == "urban",
+            "colors": {k: p[k] for k in _COLOR_KEYS},
             "title": tr("⚔  合约"), "brand": p["brand"], "tag": tr(p["tag_name"]),
             "page": self.page + 1, "page_count": self._page_count(), "combo_page": self._on_combo_page(),
             "tiles": [], "cols": 1, "rows": 1, "combos": [], "selected": [],

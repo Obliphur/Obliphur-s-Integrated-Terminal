@@ -508,18 +508,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             })
 
         return {
-            "colors": {
-                "bg": COLORS.get("bg", "#0f131b"),
-                "bg_card": COLORS.get("bg_card", "#171c28"),
-                "border": COLORS.get("border", "#2a3346"),
-                "text": COLORS.get("text", "#e6edf7"),
-                "text_dim": COLORS.get("text_dim", "#8b97ad"),
-                "accent": COLORS.get("accent", "#67d5f7"),
-                "accent_hover": COLORS.get("accent_hover", "#8be0fa"),
-                "accent_fill": COLORS.get("accent_fill", COLORS.get("accent", "#2563eb")),
-                "on_accent_fill": COLORS.get("on_accent_fill", COLORS.get("on_accent", "#ffffff")),
-                "danger": COLORS.get("danger", "#ef4444"),
-            },
+            "colors": config.web_theme_payload("comm"),
             "labels": {
                 "title": tr("💬  沟通"),
                 "clear": tr("清空"),

@@ -275,8 +275,9 @@ SETTINGS_SCHEMA = [
         "desc": "仅此电脑，立即生效。",
     },
     {
-        "key": "THEME", "label": "界面主题",
+        "key": "THEME", "label": "全局默认主题",
         "kind": "choice", "apply": APPLY_INSTANT,
+        "page": "theme",
         "choices": [
             ("classic", "经典 (蓝白)"),
             ("claude", "Claude (浅色)"),
@@ -285,16 +286,34 @@ SETTINGS_SCHEMA = [
         ],
         "fmt": lambda v: {"claude": "Claude", "claude_dark": "Claude Dark",
                           "urban_will": "The Will of the City"}.get(str(v), "Classic"),
-        "desc": "即时生效.界面配色:经典蓝白,参考 Claude 的米白 / 炭灰,或全黑像素风的都市之意.",
+        "desc": "即时生效.全局默认界面配色；下方各页面也可单独指定主题。",
     },
     {
         "key": "CONTRACT_THEME", "label": "合约页主题",
         "kind": "choice", "apply": APPLY_INSTANT,
+        "page": "theme",
         "choices": [("ops", "起源"), ("urban", "都市之意")],
         "fmt": lambda v: {"urban": "The Will of the City"}.get(str(v), "Basepoint"),
-        "desc": "即时生效 (重建界面).合约页的样式: 起源 (深灰红) 或都市之意 (全黑青色, 参考都市之意主题).开始合约时记进这次合约: "
-                "起源 + 无懈可击 凑齐着完成合约, 结算休息时间额外 +5 分钟 (都市之意没有加成).每台设备各自设置, 不同步.",
+        "desc": "即时生效 (重建界面).合约页的样式: 起源 (深灰红) 或都市之意 (全黑青色).每台设备各自设置, 不同步.",
     },
+    *[
+        {
+            "key": cfg_key, "label": f"{label} 主题",
+            "kind": "choice", "apply": APPLY_INSTANT,
+            "page": "theme",
+            "choices": [
+                ("", "跟随全局主题"),
+                ("classic", "经典 (蓝白)"),
+                ("claude", "Claude (浅色)"),
+                ("claude_dark", "Claude (深色)"),
+                ("urban_will", "都市之意"),
+            ],
+            "fmt": lambda v: {"": "跟随全局", "classic": "Classic", "claude": "Claude",
+                              "claude_dark": "Claude Dark", "urban_will": "The Will of the City"}.get(str(v), "跟随全局"),
+            "desc": f"即时生效.{label}页面的独立主题。",
+        }
+        for _pk, cfg_key, label in config.PAGE_THEME_LIST
+    ],
     {
         "key": "REC_FOCUS_ONLY", "label": "只在专注期间录像",
         "kind": "choice", "apply": APPLY_INSTANT,
@@ -388,6 +407,7 @@ for _s in SETTINGS_SCHEMA:
 # 每页上半部分是选项 / 开关, 下半部分是数值. 数值按 group 各排一格 (没有 group 的排第一格).
 SETTINGS_PAGES = [
     ("basic", "基本设置"),
+    ("theme", "主题"),
     ("timer", "计时器"),
     ("net", "联网"),
     ("log", "整点记录"),
@@ -838,6 +858,9 @@ class SettingsManager:
                 return 1.0
         if key == "THEME":
             return str(value) if str(value) in config.THEMES else config.DEFAULT_THEME
+        if key in config.PAGE_THEME_KEYS.values():
+            s = str(value or "").strip()
+            return s if s in config.THEMES else ""
         if key == "CONTRACT_THEME":
             return str(value) if str(value) in ("ops", "urban") else "ops"
         if key == "AUTO_TEXT":

@@ -214,7 +214,7 @@ class PrescriptModel(tk.Frame):
 
 
 CSS = r'''
-.ps-view{position:fixed;inset:0;background:#000;color:#fff;font:1.06667em/1.3 Unifont,"Microsoft YaHei UI",sans-serif;outline:0}
+.ps-view{position:fixed;inset:0;background:var(--bg,#000);color:var(--text,#fff);font:1.06667em/1.3 "OITUnifont","Unifont","Microsoft YaHei UI",sans-serif;outline:0}
 .ps-view [hidden]{display:none!important}
 .ps-view .ps-screen{height:100%;display:flex;flex-direction:column;overflow:auto;align-items:center;padding:32px 8px}
 .ps-view .ps-center{margin:auto;max-width:100%;text-align:center}

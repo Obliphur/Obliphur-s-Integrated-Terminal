@@ -3,6 +3,7 @@
 
 import json
 import tkinter as tk
+import urllib.parse
 from typing import Callable
 
 import config
@@ -151,7 +152,7 @@ class TimerPage(tk.Frame):
 
     def _build_webview(self):
         self._web_server = LocalWebServer(
-            html_provider=lambda tok: _TIMER_HTML.replace("__TOKEN__", json.dumps(tok)),
+            html_provider=lambda tok: _TIMER_HTML.replace("__TOKEN__", json.dumps(tok)).replace("__TOKEN_RAW__", urllib.parse.quote(tok)),
             get_state=lambda: self._call_on_ui(self._build_web_state),
             handle_action=lambda body: self._call_on_ui(lambda: self._handle_web_action(body)),
             thread_name="oit-timer-web",
@@ -304,20 +305,7 @@ class TimerPage(tk.Frame):
         dot_color = app.dot_canvas.item_prop(app.dot_id, "fill", COLORS["text_dim"])
         peers_fg = str(app.lbl_peers.cget("fg") or COLORS["text_dim"])
         return {
-            "colors": {
-                "bg": COLORS.get("bg", "#0f131b"),
-                "bg_card": COLORS.get("bg_card", "#171c28"),
-                "border": COLORS.get("border", "#2a3346"),
-                "text": COLORS.get("text", "#e6edf7"),
-                "text_dim": COLORS.get("text_dim", "#8b97ad"),
-                "accent": COLORS.get("accent", "#67d5f7"),
-                "accent_hover": COLORS.get("accent_hover", "#8be0fa"),
-                "accent_fill": COLORS.get("accent_fill", COLORS.get("accent", "#2563eb")),
-                "on_accent_fill": COLORS.get("on_accent_fill", COLORS.get("on_accent", "#ffffff")),
-                "danger": COLORS.get("danger", "#ef4444"),
-                "warn": COLORS.get("warn", "#f59e0b"),
-                "success": COLORS.get("success", "#22c55e"),
-            },
+            "colors": config.web_theme_payload("timer"),
             "title": tr("⏱  Focus Timer"),
             "dot_color": dot_color,
             "status": str(app.lbl_status.cget("text") or ""),
@@ -371,6 +359,11 @@ _TIMER_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OIT Timer</title>
 <style>
+  @font-face { font-family: "OITUnifont"; src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype"); font-display: swap; }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button, html[data-pixel="1"] input, html[data-pixel="1"] select, html[data-pixel="1"] textarea {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   :root {
     /* 默认采用暖纸深森绿中性色板；运行时由 applyColors(s.colors) 动态覆写适配所有主题 */
     --bg: #f5f4ed;
@@ -686,7 +679,8 @@ function applyColors(c) {
   r.setProperty('--warn', c.warn || '#9a6b1d');
   r.setProperty('--danger', c.danger || '#a63a2a');
   r.setProperty('--success', c.success || '#2e6b43');
-  document.documentElement.setAttribute('data-theme', isDarkHex(c.bg) ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', (typeof c.dark === 'boolean' ? c.dark : isDarkHex(c.bg)) ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-pixel', c.pixel ? '1' : '0');
 }
 
 function render(s) {
