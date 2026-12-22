@@ -345,7 +345,7 @@ object Ai {
     }
     /** 这个线程里的下一次请求, 最后一条用户消息带上这张图片 (请求线程开头设置, 用完清掉; chatFn 的签名不变). */
     val imageLocal = ThreadLocal<ImagePart?>()
-    const val OCR_MAX_BYTES = 4_500_000                 // 图片文件最大多大 (Anthropic 接口的上限是 5 MB)
+    const val OCR_MAX_BYTES = 4_500_000                 // 图片文件最大多大 (Anthropic 接口按 base64 ≤ 5 MB 兜底至 3.6 MiB)
     const val OCR_TOKENS = 4096
     const val OCR_USER = "请提取这张图片上的文字."
     const val OCR_SYSTEM = "你是文字识别工具. 把用户给的图片上的文字原样提取出来: 保持原来的语言, 顺序和换行, 不要翻译, 不要总结, 不要解释, " +
@@ -382,7 +382,7 @@ object Ai {
     }
 
     internal fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray {
-        val parts = imageContent(p.protocol, img.prepared(p.quality), text)
+        val parts = imageContent(p.protocol, img.prepared(p.quality, p.protocol), text)
         if (familyOf(p) == "chatgpt" || isOpenAiReasoning(p.model)) {
             val detail = when (p.quality) {
                 "high", "original" -> "high"

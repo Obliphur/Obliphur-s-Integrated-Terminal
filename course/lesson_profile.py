@@ -36,9 +36,13 @@ def archive(raw, *, totals_only=False):
                         and all(type(n) is int and n >= 0 for n in v)} if isinstance(raw.get('points'), dict) else {}
     for key in ('sessions', 'answer_ms', 'wait_ms'):
         result[key] = raw[key] if type(raw.get(key)) is int and raw[key] > 0 else 0
+    result['upload_ms'] = raw['upload_ms'] if type(raw.get('upload_ms')) is int and raw['upload_ms'] > 0 else 0
     causes = raw.get('causes')
     result['causes'] = {k: v for k, v in causes.items() if isinstance(k, str) and 0 < len(k) <= 12
                         and type(v) is int and v > 0} if isinstance(causes, dict) else {}
+    sub_tags = raw.get('sub_tags')
+    result['sub_tags'] = {k: v for k, v in sub_tags.items() if isinstance(k, str) and 0 < len(k) <= 12
+                          and type(v) is int and v > 0} if isinstance(sub_tags, dict) else {}
     for k in ('last_day', 'last_independent'):
         result[k] = _day(raw.get(k))
     if totals_only:
@@ -60,6 +64,8 @@ def accumulate(raw, rows):
             stats['sessions'] += 1
             for key in ('answer_ms', 'wait_ms'):
                 stats[key] += first.get(key, 0)
+            if type(first.get('upload_ms')) is int and first['upload_ms'] > 0:
+                stats['upload_ms'] += first['upload_ms']
         for row in group:
             if row.get('review_state') in ('争议中', '已作废'):
                 continue
@@ -88,6 +94,11 @@ def accumulate(raw, rows):
         if not row['passed'] and row['cause']:
             cause = row['cause']
             stats['causes'][cause] = stats['causes'].get(cause, 0) + 1
+        if isinstance(row.get('sub_tags'), list):
+            for st in row['sub_tags']:
+                if isinstance(st, str) and 0 < len(st.strip()) <= 12:
+                    k = st.strip()
+                    stats['sub_tags'][k] = stats['sub_tags'].get(k, 0) + 1
     return stats
 
 
@@ -151,6 +162,13 @@ def lesson_profile(lesson, today):
     if cause and cause != '待确认':
         guide += f'上次错因记录：{cause}。先核对，勿当成定论。'
         difficulty += f'针对可能的{cause}，不在题干披露诊断。'
+    st_map = stats.get('sub_tags') or {}
+    if st_map.get('跳步失分', 0) >= 2:
+        guide += '近期多次跳步失分，提醒学生保留关键中间式并完整拍入。'
+    if st_map.get('涂改犹豫', 0) >= 2:
+        guide += '近期涂改犹豫较多，可先让其口述第一步方案再落笔。'
+    if st_map.get('单位/条件漏写', 0) >= 2:
+        difficulty += '留意单位、反应条件与定义域等规范细节检查。'
     if weak or pending:
         focus = '待补强：' + '、'.join(dict.fromkeys(weak)) if weak else ''
         if pending:

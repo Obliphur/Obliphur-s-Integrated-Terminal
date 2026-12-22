@@ -245,18 +245,64 @@ function _clearDraftsForAction(type) {
 }
 
 const _actionInFlight = new Map();
+function _actionDedupeKey(body) {
+  const b = body || {};
+  const type = String(b.type || '');
+  const hasLarge = !!(
+    b.image_data_url || b.prev_image_data_url || b.data_url || b.bytes_b64 ||
+    (Array.isArray(b.image) && b.image.length) ||
+    (typeof b.image === 'string' && b.image.length > 512) ||
+    (Array.isArray(b.images) && b.images.length) ||
+    (Array.isArray(b.image_refs) && b.image_refs.length) ||
+    (b.resume && Array.isArray(b.resume.draft_images) && b.resume.draft_images.length)
+  );
+  if (!hasLarge) {
+    try { return JSON.stringify(b); } catch (_) { return type; }
+  }
+  const imgs = [];
+  if (Array.isArray(b.image_refs)) {
+    b.image_refs.forEach(r => imgs.push(typeof r === 'string' ? r : String((r && (r.sha256 || r.id)) || '')));
+  }
+  if (Array.isArray(b.images)) {
+    b.images.forEach(x => imgs.push(typeof x === 'string' ? ('len:' + x.length + ':' + x.slice(-16)) : String((x && (x.sha256 || x.id)) || '')));
+  }
+  if (Array.isArray(b.image)) {
+    b.image.forEach(x => imgs.push(typeof x === 'string' ? ('len:' + x.length + ':' + x.slice(-16)) : String((x && (x.sha256 || x.id)) || '')));
+  } else if (typeof b.image === 'string' && b.image) {
+    imgs.push('len:' + b.image.length + ':' + b.image.slice(-16));
+  }
+  if (typeof b.image_data_url === 'string' && b.image_data_url) {
+    imgs.push('idu:' + b.image_data_url.length + ':' + b.image_data_url.slice(-16));
+  }
+  if (typeof b.data_url === 'string' && b.data_url) {
+    imgs.push('du:' + b.data_url.length + ':' + b.data_url.slice(-16));
+  }
+  if (typeof b.bytes_b64 === 'string' && b.bytes_b64) {
+    imgs.push('b64:' + b.bytes_b64.length + ':' + b.bytes_b64.slice(-16));
+  }
+  imgs.sort();
+  const txt = String(b.prompt || b.answer || b.user_answer || b.process || b.confirmed_transcription || '');
+  return [
+    type,
+    String(b.subject || b.course || ''),
+    String(b.module_id || b.unit || ''),
+    String(b.exercise_id || b.lesson_id || ''),
+    imgs.join(','),
+    't' + txt.length + ':' + txt.slice(0, 40),
+  ].join('|');
+}
 async function postAction(payload) {
   const body = payload || {};
   const single = /_generate_exercise$/.test(body.type || '') && body.question_prompt == null;
   if (single) body.question_prompt = questionPrompts.get(body.module_id) || '';
-  const key = JSON.stringify(body);
+  const key = _actionDedupeKey(body);
   if (_actionInFlight.has(key)) return _actionInFlight.get(key);
   const request = (async () => {
     try {
       const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: key
+        body: JSON.stringify(body)
       });
       const result = await res.json();
       if (single && result && result.ok) clearPrompt(body.module_id, body.question_prompt);

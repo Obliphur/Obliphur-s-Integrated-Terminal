@@ -135,6 +135,10 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
         self.offers = {}          # token -> (文件, 过期时刻[, (密钥, nonce), 语音键]): 等对方来取
         self._voice_sending = set()
         self._voice_receiving = set()
+        self._course_media_sending = set()
+        self._course_media_receiving = set()
+        self._course_media_sem = threading.Semaphore(2)
+        self._photo_sessions = {}  # (peer_id, session_id) -> {"cancelled": bool}
         # 本机算作离线吗 (电脑: 用户切到了 OIT 不在的虚拟桌面, MECHANICS 15.7): 这时不同步, 也不接受同步
         self.away = lambda: False
         self._httpd = None
@@ -273,7 +277,7 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
                          headers={"Content-Type": "application/json", "Connection": "close",
                                   "Content-Length": str(len(data))})
             r = conn.getresponse()
-            raw = r.read(8_000_000)
+            raw = r.read(16_000_000)
             try:
                 payload = json.loads(raw.decode("utf-8")) if raw else {}
             except ValueError:
@@ -282,27 +286,109 @@ class SyncService(DiscoverMixin, PairMixin, WipeMixin, LinkMixin, DocSyncMixin, 
         finally:
             conn.close()
 
-    def request_phone_photo(self, peer_id: str, timeout: float = 8.0, read_timeout: float = 120.0) -> bytes:
-        """向已绑定的在线手机发送远程拍照请求，等待手机系统相机拍完后返回图片字节。"""
-        peer = self.peers().get(str(peer_id))
+    def request_phone_photo(
+        self,
+        peer_id: str,
+        timeout: float = 8.0,
+        read_timeout: float = 120.0,
+        *,
+        session_id: str = "",
+        multi: bool = False,
+    ) -> bytes | dict:
+        """向已绑定的在线手机发送远程拍照请求，等待手机系统相机拍完后返回图片字节或引用结果。
+
+        兼容旧版返回纯 bytes（仅含 image_b64）；当对端返回 waiting_user_tap / image_ref /
+        image_refs 等新协议字段时返回完整 dict，便于前端展示等待点击提示或连续多拍。
+        """
+        pid = str(peer_id)
+        peer = self.peers().get(pid)
         if not peer:
             raise RuntimeError("该手机未绑定或已解绑")
-        env = seal(bytes.fromhex(peer["key"]), self.my_id, {"photo": True})
-        st, reply = self._http(peer["addr"], peer["port"], "POST", "/oit/v1/photo", env,
-                               timeout=timeout, read_timeout=read_timeout)
-        if st != 200:
-            raise RuntimeError(str(reply.get("error") or f"HTTP {st}"))
+        sid = str(session_id or "").strip()[:64]
+        sess_key = (pid, sid) if sid else None
+        if sess_key is not None:
+            with self.lock:
+                self._photo_sessions[sess_key] = {"cancelled": False}
+        payload_req: dict = {"photo": True}
+        if sid:
+            payload_req["session_id"] = sid
+        if multi:
+            payload_req["multi"] = True
         try:
-            body = unseal(bytes.fromhex(peer["key"]), reply)
-        except (KeyError, TypeError, ValueError, SealError) as exc:
-            raise RuntimeError("手机返回的照片数据校验失败") from exc
-        if body.get("error"):
-            raise RuntimeError(str(body.get("error")))
-        b64 = str(body.get("image_b64") or "").strip()
-        if not b64:
-            raise RuntimeError("手机未返回照片内容")
-        import base64
-        return base64.b64decode(b64)
+            env = seal(bytes.fromhex(peer["key"]), self.my_id, payload_req)
+            st, reply = self._http(
+                peer["addr"], peer["port"], "POST", "/oit/v1/photo", env,
+                timeout=timeout, read_timeout=read_timeout,
+            )
+            if sess_key is not None:
+                with self.lock:
+                    if (self._photo_sessions.get(sess_key) or {}).get("cancelled"):
+                        raise RuntimeError("拍照已取消")
+            if st != 200:
+                raise RuntimeError(str(reply.get("error") or f"HTTP {st}"))
+            try:
+                body = unseal(bytes.fromhex(peer["key"]), reply)
+            except (KeyError, TypeError, ValueError, SealError) as exc:
+                raise RuntimeError("手机返回的照片数据校验失败") from exc
+            if not isinstance(body, dict):
+                raise RuntimeError("手机返回的照片数据格式异常")
+            if body.get("error"):
+                raise RuntimeError(str(body.get("error")))
+            # 兼容新协议：等待用户点击通知/确认，或返回已同步内容寻址引用
+            if body.get("waiting_user_tap") or body.get("status") == "waiting_user_tap":
+                return {
+                    "waiting_user_tap": True,
+                    "status": "waiting_user_tap",
+                    "session_id": str(body.get("session_id") or sid),
+                    "multi": bool(body.get("multi", multi)),
+                }
+            if body.get("image_ref") or body.get("image_refs"):
+                res = {
+                    "session_id": str(body.get("session_id") or sid),
+                    "multi": bool(body.get("multi", multi)),
+                }
+                if isinstance(body.get("image_ref"), dict):
+                    res["image_ref"] = body["image_ref"]
+                if isinstance(body.get("image_refs"), list):
+                    res["image_refs"] = body["image_refs"]
+                b64 = str(body.get("image_b64") or "").strip()
+                if b64:
+                    res["image_bytes"] = base64.b64decode(b64)
+                return res
+            b64 = str(body.get("image_b64") or "").strip()
+            if not b64:
+                raise RuntimeError("手机未返回照片内容")
+            return base64.b64decode(b64)
+        finally:
+            if sess_key is not None:
+                with self.lock:
+                    self._photo_sessions.pop(sess_key, None)
+
+    def cancel_phone_photo(self, peer_id: str, session_id: str = "") -> bool:
+        """取消指定手机上的远程拍照会话（先标记本地取消，再尽力通知对端）。"""
+        pid = str(peer_id)
+        sid = str(session_id or "").strip()[:64]
+        with self.lock:
+            if sid:
+                entry = self._photo_sessions.get((pid, sid))
+                if entry is not None:
+                    entry["cancelled"] = True
+            else:
+                for (p, _s), entry in self._photo_sessions.items():
+                    if p == pid:
+                        entry["cancelled"] = True
+        peer = self.peers().get(pid)
+        if not peer:
+            return False
+        payload: dict = {"photo": True, "cancel": True}
+        if sid:
+            payload["session_id"] = sid
+        try:
+            env = seal(bytes.fromhex(peer["key"]), self.my_id, payload)
+            st, _reply = self._http(peer["addr"], peer["port"], "POST", "/oit/v1/photo", env, timeout=5.0)
+            return st == 200
+        except Exception:
+            return False
 
     def request_ai(self, peer_id: str, body: dict, timeout: float = 8.0, read_timeout: float = 300.0) -> dict:
         """向绑定设备发送一次加密 AI 请求，返回目标设备的加密回复。"""

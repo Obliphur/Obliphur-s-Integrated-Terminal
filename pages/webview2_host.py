@@ -901,10 +901,14 @@ class LocalWebServer:
                     return
                 if srv_ref._extra_get is not None:
                     try:
-                        extra = srv_ref._extra_get(path)
+                        full_path = f"{path}?{parsed.query}" if parsed.query else path
+                        extra = srv_ref._extra_get(full_path)
+                        if extra is None and parsed.query:
+                            extra = srv_ref._extra_get(path)
                         if extra is not None:
                             code, data, ctype = extra
-                            self._send_bytes(code, data, ctype, cache="public, max-age=3600")
+                            cache = "private, max-age=31536000, immutable" if path.startswith("/api/course_media/") else "public, max-age=3600"
+                            self._send_bytes(code, data, ctype, cache=cache)
                             return
                     except Exception:
                         pass

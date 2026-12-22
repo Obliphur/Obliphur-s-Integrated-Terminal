@@ -208,6 +208,29 @@ def _compute_window_stats(
 
     hint_usage_rate = round(len(hint_used_qids) / completed_questions, 4) if completed_questions > 0 else None
 
+    # 四项轻量视觉闭环指标（纯本地聚合，旧无图数据自动退化为 None/0）
+    norm_tags = {"跳步失分", "单位/条件漏写", "作图不规范", "书写/错别字", "标点/占格"}
+    norm_issue_qids = set()
+    draft_upload_qids = set()
+    retry_qids = set()
+    retry_passed_qids = set()
+    unreadable_count = 0
+    for qid, rows in q_groups.items():
+        if any(bool(set(r.get("sub_tags") or ()) & norm_tags) for r in rows if isinstance(r.get("sub_tags"), list)):
+            norm_issue_qids.add(qid)
+        if any(bool(r.get("has_draft_image") or r.get("submission_mode") in ("image_only", "image_with_text") and int(r.get("image_count") or 0) >= 2) for r in rows):
+            draft_upload_qids.add(qid)
+        if any(bool(r.get("is_retry")) for r in rows):
+            retry_qids.add(qid)
+            if all(bool(r.get("passed")) for r in rows):
+                retry_passed_qids.add(qid)
+        if any(str(r.get("verdict") or "") == "UNREADABLE" or ("模糊待核" in (r.get("sub_tags") or ())) for r in rows):
+            unreadable_count += 1
+    norm_issue_rate = round(len(norm_issue_qids) / completed_questions, 4) if completed_questions > 0 else None
+    correction_rate = round(len(retry_passed_qids) / len(retry_qids), 4) if retry_qids else None
+    draft_upload_rate = round(len(draft_upload_qids) / completed_questions, 4) if completed_questions > 0 else None
+    unreadable_rate = round(unreadable_count / max(1, completed_questions), 4) if completed_questions > 0 else None
+
     for r in filtered:
         if not bool(r.get("passed")):
             cause = str(r.get("cause") or "").strip() or "未标注错因"
@@ -256,6 +279,10 @@ def _compute_window_stats(
         "review_part_total": review_part_total,
         "review_part_rate": review_part_rate,
         "review_part_rate_display": f"{review_part_rate * 100:.1f}%" if review_part_rate is not None else "暂无延迟复验",
+        "norm_issue_rate": norm_issue_rate,
+        "correction_rate": correction_rate,
+        "draft_upload_rate": draft_upload_rate,
+        "unreadable_rate": unreadable_rate,
         "active_duration_ms": active_duration_ms,
         "duration_missing": duration_missing,
         "by_subject_duration": by_subject_duration,

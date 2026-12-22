@@ -445,34 +445,41 @@ def norm_objective_answer(text: str) -> str:
     return s.rstrip(".").lower()
 
 
-def parse_eval_verdict(raw: str) -> tuple[bool | None, str]:
-    """从 AI 阅卷输出中稳健解析通过/未通过判定与展示评语（兼容 JSON 与自然语言格式）。"""
+def extract_verdict_status(raw: str) -> str:
+    """提取五态阅卷结论：PASS/NEEDS_WORK/UNREADABLE/CONFLICT/QUESTION_INVALID/UNKNOWN。"""
     text = str(raw or "").strip()
     if not text:
-        return None, ""
+        return "UNKNOWN"
     obj = extract_json_object(text)
     if isinstance(obj, dict) and ("passed" in obj or "verdict" in obj):
+        v_raw = str(obj.get("verdict") or "").strip().upper()
+        if v_raw in ("UNREADABLE", "CONFLICT", "QUESTION_INVALID", "PASS", "NEEDS_WORK"):
+            return v_raw
+        if "UNREADABLE" in v_raw:
+            return "UNREADABLE"
+        if "CONFLICT" in v_raw:
+            return "CONFLICT"
+        if "INVALID" in v_raw:
+            return "QUESTION_INVALID"
+        if "NEEDS_WORK" in v_raw or "FAIL" in v_raw:
+            return "NEEDS_WORK"
+        if "PASS" in v_raw:
+            return "PASS"
         val = obj.get("passed")
-        verdict: bool | None = None
+        if val is None and "passed" in obj:
+            return "UNREADABLE"
         if isinstance(val, bool):
-            verdict = val
-        elif isinstance(val, str):
+            return "PASS" if val else "NEEDS_WORK"
+        if isinstance(val, str):
             vl = val.strip().upper()
             if vl in ("TRUE", "PASS", "PASSED", "YES", "1"):
-                verdict = True
-            elif vl in ("FALSE", "FAIL", "FAILED", "NEEDS_WORK", "NO", "0"):
-                verdict = False
-        if verdict is None and "verdict" in obj:
-            vl = str(obj.get("verdict") or "").strip().upper()
-            if "NEEDS_WORK" in vl or "FAIL" in vl:
-                verdict = False
-            elif "PASS" in vl:
-                verdict = True
-        fb = str(obj.get("feedback") or "").strip() or text
-        if verdict is not None:
-            return verdict, fb
-
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()][:4]
+                return "PASS"
+            if vl in ("FALSE", "FAIL", "FAILED", "NEEDS_WORK", "NO", "0"):
+                return "NEEDS_WORK"
+            if vl in ("UNREADABLE", "NULL", "NONE"):
+                return "UNREADABLE"
+        return "UNKNOWN"
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()][:2]
     for ln in lines:
         cleaned = re.sub(r"^[\s*#>`【】\[\]()（）\-—·]+", "", ln)
         cleaned = re.sub(
@@ -481,11 +488,32 @@ def parse_eval_verdict(raw: str) -> tuple[bool | None, str]:
             cleaned,
         )
         cleaned = re.sub(r"^[\s*#`【\[]+", "", cleaned)
+        if re.match(r"^(?:UNREADABLE|无法辨认|看不清)\b", cleaned, re.I):
+            return "UNREADABLE"
+        if re.match(r"^(?:CONFLICT|图字冲突)\b", cleaned, re.I):
+            return "CONFLICT"
+        if re.match(r"^(?:QUESTION_INVALID|原题有误|题目有误)\b", cleaned, re.I):
+            return "QUESTION_INVALID"
         if re.match(r"^(?:NEEDS_WORK|FAIL(?:ED)?|NOT\s+PASS|未通过|不通过|错误|有误)\b", cleaned, re.I):
-            return False, text
-        if re.match(r"^(?:PASS(?:ED)?(?![A-Z_])|通过|正确)", cleaned, re.I):
-            return True, text
-    return None, text
+            return "NEEDS_WORK"
+        if re.match(r"^(?:PASS(?:ED)?(?![A-Z_])|通过|正确)\s*$", cleaned, re.I) or re.match(r"^(?:PASS(?:ED)?(?![A-Z_])|通过|正确)[：:，,。\s]", cleaned, re.I):
+            return "PASS"
+    return "UNKNOWN"
+
+
+def parse_eval_verdict(raw: str) -> tuple[bool | None, str]:
+    """从 AI 阅卷输出中稳健解析通过/未通过判定与展示评语（兼容 JSON 与自然语言格式）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None, ""
+    obj = extract_json_object(text)
+    fb = (str(obj.get("feedback") or "").strip() or text) if isinstance(obj, dict) else text
+    status = extract_verdict_status(text)
+    if status == "PASS":
+        return True, fb
+    if status == "NEEDS_WORK":
+        return False, fb
+    return None, fb
 
 
 def extract_index_items(text: str) -> list:

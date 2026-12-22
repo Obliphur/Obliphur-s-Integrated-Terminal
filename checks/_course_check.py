@@ -2566,7 +2566,205 @@ console.log('URBAN_THEME_OK');
         _cs.mark_expression_reviewed([_ex_item["id"]], hit=True, day="2026-12-05")
         assert _cs.english_snapshot()["expression_bank"][0]["next_review_day"] == "2026-12-12"
 
+    _check_vision_first_six_subjects()
     print("_course_check OK")
+
+
+def _check_vision_first_six_subjects():
+    """验证六科传图主路径、指纹去重、拒判护栏、红笔 SVG、错题本图片引用与 lesson_studio 传图。"""
+    import base64
+    import json
+    import struct
+    import zlib
+    from unittest.mock import patch
+
+    from course.attempt_media import AttemptMediaStore
+    from course.course_ai import CourseAIStore
+    from course.diagram_renderer import render_annotation_overlay
+    from course.gaokao_biology import GaokaoBiologyStore
+    from course.gaokao_chemistry import GaokaoChemistryStore
+    from course.gaokao_chinese import GaokaoChineseStore
+    from course.gaokao_english import GaokaoEnglishStore
+    from course.gaokao_physics import GaokaoPhysicsStore
+    from course.lesson_studio import normalize_studio, update_studio
+    from course.oep_math import OEPMathStore
+
+    def _png_url(color: tuple[int, int, int]) -> str:
+        def _chunk(tag: bytes, data: bytes) -> bytes:
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        ihdr = struct.pack(">IIBBBBB", 6, 4, 8, 2, 0, 0, 0)
+        raw = b"".join(b"\x00" + bytes(color) * 6 for _ in range(4))
+        b = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+        return "data:image/png;base64," + base64.b64encode(b).decode("ascii")
+
+    img1 = _png_url((20, 40, 60))
+    img2 = _png_url((80, 100, 120))
+    prof = {"id": "v1", "protocol": "openai", "base_url": "https://example.invalid", "model": "gpt-4o", "api_key": "dummy"}
+
+    # 红笔批注 SVG 覆层渲染与 XSS 净化
+    overlay = render_annotation_overlay(
+        [
+            {"kind": "skip_step", "bbox": [0.1, 0.2, 0.5, 0.3], "text": "跳步"},
+            {"kind": "correct_tick", "bbox": [0.6, 0.2, 0.8, 0.3], "text": "ok"},
+        ],
+        first_error={"bbox": [0.1, 0.4, 0.6, 0.5], "error_type": "符号错<script>"},
+    )
+    assert overlay.startswith("<svg") and "<script" not in overlay.lower() and "&lt;script&gt;" in overlay
+
+    def _make_grade_reply(verdict: str, passed, ans: str = "x=1", feedback: str = "批改意见"):
+        return json.dumps({
+            "verdict": verdict,
+            "passed": passed,
+            "recognized_answer": ans,
+            "transcription": ans,
+            "transcription_confidence": "high" if passed is not None else "low",
+            "first_error": {"step_index": 1, "bbox": [0.1, 0.2, 0.5, 0.35], "anchor_text": "首错处", "error_type": "运算失误"},
+            "annotations": [{"kind": "error_box", "bbox": [0.1, 0.2, 0.5, 0.35], "text": "检查符号"}],
+            "sub_tags": ["跳步失分"],
+            "confidence": 0.9 if passed is not None else 0.4,
+            "feedback": feedback,
+        }, ensure_ascii=False)
+
+    with tempfile.TemporaryDirectory() as td:
+        media = AttemptMediaStore(td)
+        ai_store = CourseAIStore(td)
+
+        # 三科单题字典结构：oep / physics / chinese
+        single_specs = [
+            ("oep", OEPMathStore(td), "M01"),
+            ("physics", GaokaoPhysicsStore(td), "P03"),
+            ("chinese", GaokaoChineseStore(td), "C03"),
+        ]
+        for cid, st, mid in single_specs:
+            st.attach_media_store(media)
+            ex_id = f"{cid}_v_ex_1"
+            ex = {
+                "id": ex_id, "module_id": mid, "question_type": "open_ended",
+                "stem": f"{cid} 测试题", "expected_answer": "42", "solution": "解析",
+                "submitted": False, "user_answer": "", "user_process": "", "is_correct": None,
+                "process_feedback": "", "disputed": False,
+            }
+            with st._lock:
+                st._state["exercises"][mid] = ex
+                st._save()
+
+            calls = {"n": 0}
+            def _fake_unreadable(*a, **k):
+                calls["n"] += 1
+                return _make_grade_reply("UNREADABLE", None, feedback="模糊不清")
+
+            # 拒判护栏：UNREADABLE 不得置 submitted=True，也不写入错题本
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_unreadable):
+                pending = st.submit_exercise(mid, exercise_id=ex_id, evaluator_profile=prof, image_data_url=img1)
+            assert pending["verdict"] == "UNREADABLE" and pending["submitted"] is False and pending["needs_rescan"] is True
+            assert not st.snapshot().get("wrong_book")
+
+            # 正常错题传图（image_only）-> 写入红笔 SVG + 错题本图片引用
+            calls["n"] = 0
+            def _fake_wrong(*a, **k):
+                calls["n"] += 1
+                return _make_grade_reply("NEEDS_WORK", False, ans="41", feedback="符号错误")
+
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_wrong):
+                res = st.submit_exercise(mid, exercise_id=ex_id, evaluator_profile=prof, image_data_url=img1, upload_ms=320)
+            assert res["submission_mode"] == "image_only" and res["is_correct"] is False
+            assert res.get("annotation_overlay", "").startswith("<svg")
+            assert res.get("user_image_refs") and len(res["user_image_refs"][0]["sha256"]) == 64
+            wb = st.snapshot().get("wrong_book") or []
+            assert wb and wb[0]["id"] == ex_id and wb[0].get("user_image_refs")
+            assert wb[0].get("annotation_overlay", "").startswith("<svg")
+            assert wb[0]["user_image_refs"][0]["sha256"] in st.referenced_image_hashes()
+            assert calls["n"] == 1
+
+            # 同图重复提交 -> 指纹去重，不再触发模型调用
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_wrong):
+                dup = st.submit_exercise(mid, exercise_id=ex_id, evaluator_profile=prof, image_data_url=img1)
+            assert dup["id"] == ex_id and calls["n"] == 1
+
+            # 空文字换图且 is_retry=True -> 指纹不同，重新调用模型并标记订正图
+            def _fake_pass(*a, **k):
+                calls["n"] += 1
+                return _make_grade_reply("PASS", True, ans="42", feedback="订正通过")
+
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_pass):
+                retried = st.submit_exercise(mid, exercise_id=ex_id, evaluator_profile=prof, image_data_url=img2, is_retry=True)
+            assert retried["is_correct"] is True and calls["n"] == 2
+            wb_after = st.snapshot().get("wrong_book") or []
+            assert wb_after and wb_after[0].get("correction_verified") is True and wb_after[0].get("corrected_img_ref")
+
+        # 三科列表结构：chemistry / biology / gaokao_english
+        list_specs = [
+            ("chemistry", GaokaoChemistryStore(td), "K01"),
+            ("biology", GaokaoBiologyStore(td), "B01"),
+            ("gaokao_english", GaokaoEnglishStore(td), "E01"),
+        ]
+        for cid, st, mid in list_specs:
+            st.attach_media_store(media)
+            ex_id = f"{cid}_v_ex_1"
+            mid_real = st.get_module(mid)["id"]
+            item = {
+                "id": ex_id, "module_id": mid_real, "question_type": "open_ended",
+                "stem": f"{cid} 主观题", "answer": "标准答案", "solution": "解析",
+                "status": "open", "disputed": False, "user_answer": "", "process_feedback": "",
+            }
+            with st._lock:
+                st._state.setdefault("exercises", {})[mid_real] = [item]
+                st._save()
+
+            # 拒判护栏
+            with patch("course.vision_pipeline._default_call_model", return_value=_make_grade_reply("CONFLICT", None, feedback="图字冲突")):
+                p = st.submit_attempt(ai_store, mid_real, ex_id, "文字A", profile=prof, image_data_url=img1)
+            assert p["verdict"] == "CONFLICT" and p["needs_user_confirm"] is True
+            assert not st.snapshot().get("wrong_book")
+
+            # 错题传图写入错题本与红笔 SVG
+            calls_l = {"n": 0}
+            def _fake_l_wrong(*a, **k):
+                calls_l["n"] += 1
+                return _make_grade_reply("NEEDS_WORK", False, ans="错误草稿", feedback="待修正")
+
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_l_wrong):
+                r = st.submit_attempt(ai_store, mid_real, ex_id, "", profile=prof, image_data_url=img1)
+            assert r["submission_mode"] == "image_only" and r["is_correct"] is False
+            assert r.get("annotation_overlay", "").startswith("<svg")
+            assert st.snapshot()["wrong_book"][0].get("user_image_refs")
+            assert calls_l["n"] == 1
+
+            # 同图重复提交命中指纹去重
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_l_wrong):
+                st.submit_attempt(ai_store, mid_real, ex_id, "", profile=prof, image_data_url=img1)
+            assert calls_l["n"] == 1
+
+            # 换图重交不误判重复
+            def _fake_l_pass(*a, **k):
+                calls_l["n"] += 1
+                return _make_grade_reply("PASS", True, ans="标准答案", feedback="通过")
+
+            with patch("course.vision_pipeline._default_call_model", side_effect=_fake_l_pass):
+                r2 = st.submit_attempt(ai_store, mid_real, ex_id, "", profile=prof, image_data_url=img2, is_retry=True)
+            assert r2["is_correct"] is True and calls_l["n"] == 2
+
+        # lesson_studio 传图（writing / teach / repair），不填纯文字也可提交并保留 image_refs
+        fake_sha = media.put_data_url(img1)["sha256"]
+        ref_item = {"sha256": fake_sha, "mime": "image/png", "role": "answer"}
+        base_lesson = {"id": "L1", "title": "导数", "goal": "掌握求导", "summary": "概要", "prep_options": ["函数"], "studio": {}}
+        with patch("course.lesson_studio.call_model_text", return_value=json.dumps({"feedback": "卷面清晰，注意分段"}, ensure_ascii=False)):
+            st_w = update_studio(base_lesson, "英语", "gaokao_english", "writing", "submit",
+                                 {"topic": "邀请信", "text": "", "image_data_url": img1, "image_refs": [ref_item]}, prof)
+        assert st_w["writing"]["drafts"][0]["image_refs"][0]["sha256"] == fake_sha
+        norm_w = normalize_studio(st_w)
+        assert norm_w["writing"]["drafts"][0]["image_refs"][0]["sha256"] == fake_sha
+
+        with patch("course.lesson_studio.call_model_text", return_value=json.dumps({"feedback": "思维导图结构清楚"}, ensure_ascii=False)):
+            st_t = update_studio(base_lesson, "数学", "oep", "teach", "submit",
+                                 {"text": "", "image_data_url": img1, "image_refs": [ref_item]}, prof)
+        assert st_t["teach"]["turns"][0]["image_refs"][0]["sha256"] == fake_sha
+
+        repair_lesson = dict(base_lesson, studio={"rev": 1, "repair": {"question": "错解如下", "text": "", "feedback": "", "passed": False}})
+        with patch("course.lesson_studio.call_model_text", return_value=json.dumps({"passed": True, "feedback": "订正准确", "question": ""}, ensure_ascii=False)):
+            st_r = update_studio(repair_lesson, "物理", "physics", "repair", "submit",
+                                 {"text": "", "image_data_url": img2, "image_refs": [ref_item]}, prof)
+        assert st_r["repair"]["passed"] is True and st_r["repair"]["image_refs"][0]["sha256"] == fake_sha
 
 
 if __name__ == "__main__":

@@ -308,7 +308,7 @@ def normalize_evidence(item: dict[str, Any]) -> dict[str, Any]:
     tl_raw = str(item.get("target_level") or "").strip().upper()
     tl = tl_raw if tl_raw in LEVEL_KEYS else ("III" if tl_raw == "" else rank_to_level(level_rank(tl_raw)))
 
-    return {
+    out = {
         "id": eid,
         "session_id": str(item.get("session_id") or "").strip(),
         "question_id": str(item.get("question_id") or eid).strip(),
@@ -343,6 +343,30 @@ def normalize_evidence(item: dict[str, Any]) -> dict[str, Any]:
         "target_level": tl or "III",
         "due_day": str(item.get("due_day") or "").strip(),
     }
+    ev_src = str(item.get("evidence_source") or "").strip().lower()
+    if ev_src in ("typed_answer", "handwritten_image", "mixed"):
+        out["evidence_source"] = ev_src
+    sub_tags = item.get("sub_tags")
+    if isinstance(sub_tags, list):
+        cleaned_tags = [str(t).strip() for t in sub_tags if str(t).strip()]
+        if cleaned_tags:
+            out["sub_tags"] = cleaned_tags
+    if "has_draft_image" in item:
+        out["has_draft_image"] = bool(item.get("has_draft_image"))
+    if "is_retry" in item:
+        out["is_retry"] = bool(item.get("is_retry"))
+    sub_mode = str(item.get("submission_mode") or "").strip().lower()
+    if sub_mode in ("text_only", "image_only", "image_with_text"):
+        out["submission_mode"] = sub_mode
+    if item.get("image_count") is not None:
+        try:
+            out["image_count"] = max(0, int(item.get("image_count") or 0))
+        except (TypeError, ValueError):
+            pass
+    verdict = str(item.get("verdict") or "").strip().upper()
+    if verdict in ("PASS", "NEEDS_WORK", "UNREADABLE", "CONFLICT", "QUESTION_INVALID"):
+        out["verdict"] = verdict
+    return out
 
 
 def mark_stale_reports_for_evidence(

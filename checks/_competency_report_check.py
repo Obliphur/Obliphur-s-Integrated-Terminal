@@ -1002,6 +1002,88 @@ def test_phases_one_to_five_invariants():
     assert guide and "条件遗漏" in guide
 
 
+def test_vision_evidence_and_loop_metrics():
+    """验证 evidence_source 提取、低置信度/拒判不写入证据，以及 4 项视觉闭环报告指标。"""
+    from course.competency_framework import extract_competency_evidence
+    from pages.course_page.handlers_gaokao import _GaokaoHandlersMixin
+
+    fw = build_pilot_framework("oep")
+    ab_id = fw["dimensions"][0]["sub_abilities"][0]["id"]
+
+    # 1. evidence_source 合法值保留、非法值归一化为 image_transcription
+    valid_evs = extract_competency_evidence(json.dumps({
+        "verdict": "PASS",
+        "transcription_confidence": "high",
+        "competency_evidence": [
+            {"part_index": 1, "ability_id": ab_id, "passed": True, "evidence_source": "diagram_observation"},
+            {"part_index": 2, "ability_id": ab_id, "passed": True, "evidence_source": "unknown_src"},
+        ],
+    }))
+    assert len(valid_evs) == 2
+    assert valid_evs[0]["evidence_source"] == "diagram_observation"
+    assert valid_evs[1]["evidence_source"] == "image_transcription"
+
+    # 2. 低置信度或拒判 verdict 严禁产出证据
+    for bad_payload in (
+        {"verdict": "PASS", "transcription_confidence": "low", "competency_evidence": [{"ability_id": ab_id, "passed": True}]},
+        {"verdict": "UNREADABLE", "transcription_confidence": "high", "competency_evidence": [{"ability_id": ab_id, "passed": False}]},
+        {"verdict": "CONFLICT", "transcription_confidence": "high", "competency_evidence": [{"ability_id": ab_id, "passed": False}]},
+        {"verdict": "QUESTION_INVALID", "transcription_confidence": "high", "competency_evidence": [{"ability_id": ab_id, "passed": False}]},
+    ):
+        assert extract_competency_evidence(json.dumps(bad_payload)) == [], bad_payload
+
+    assert _GaokaoHandlersMixin._should_skip_competency_evidence({"verdict": "UNREADABLE"}) is True
+    assert _GaokaoHandlersMixin._should_skip_competency_evidence({"verdict": "CONFLICT"}) is True
+    assert _GaokaoHandlersMixin._should_skip_competency_evidence({"needs_rescan": True}) is True
+    assert _GaokaoHandlersMixin._should_skip_competency_evidence({"needs_user_confirm": True}) is True
+    assert _GaokaoHandlersMixin._should_skip_competency_evidence({"verdict": "PASS"}) is False
+
+    # 3. 4 项轻量视觉闭环报告指标聚合（norm_issue_rate / correction_rate / draft_upload_rate / unreadable_rate）
+    comp = default_competency_state()
+    base_ms = _local_ms(2026, 12, 20, 10, 0)
+    ev_rows = [
+        {
+            "id": "ev_v1", "question_id": "qv1", "course_id": "oep", "chapter_id": "M01",
+            "ability_id": ab_id, "dimension_id": fw["dimensions"][0]["id"],
+            "passed": False, "submitted_at": base_ms, "submitted_day": "2026-12-20",
+            "sub_tags": ["跳步失分"], "has_draft_image": True,
+        },
+        {
+            "id": "ev_v2", "question_id": "qv2", "course_id": "oep", "chapter_id": "M01",
+            "ability_id": ab_id, "dimension_id": fw["dimensions"][0]["id"],
+            "passed": True, "submitted_at": base_ms + 1000, "submitted_day": "2026-12-20",
+            "is_retry": True, "submission_mode": "image_only", "image_count": 2,
+        },
+        {
+            "id": "ev_v3", "question_id": "qv3", "course_id": "oep", "chapter_id": "M01",
+            "ability_id": ab_id, "dimension_id": fw["dimensions"][0]["id"],
+            "passed": False, "submitted_at": base_ms + 2000, "submitted_day": "2026-12-20",
+            "is_retry": True, "verdict": "UNREADABLE",
+        },
+        {
+            "id": "ev_v4", "question_id": "qv4", "course_id": "oep", "chapter_id": "M01",
+            "ability_id": ab_id, "dimension_id": fw["dimensions"][0]["id"],
+            "passed": True, "submitted_at": base_ms + 3000, "submitted_day": "2026-12-20",
+        },
+    ]
+    for ev in ev_rows:
+        upsert_evidence(comp, ev)
+    # 注入原始视觉统计字段（normalize_evidence 当前未透传这些扩展键，按存储层或未来扩展结构测聚合逻辑）
+    comp["evidence"]["ev_v1"]["sub_tags"] = ["跳步失分"]
+    comp["evidence"]["ev_v1"]["has_draft_image"] = True
+    comp["evidence"]["ev_v2"]["is_retry"] = True
+    comp["evidence"]["ev_v2"]["submission_mode"] = "image_only"
+    comp["evidence"]["ev_v2"]["image_count"] = 2
+    comp["evidence"]["ev_v3"]["is_retry"] = True
+    comp["evidence"]["ev_v3"]["verdict"] = "UNREADABLE"
+
+    ov = compute_overview_stats(comp, course_id="oep", preset="custom", start_day="2026-12-20", end_day="2026-12-20", today="2026-12-20")
+    assert ov["norm_issue_rate"] == 0.25, ov["norm_issue_rate"]
+    assert ov["correction_rate"] == 0.5, ov["correction_rate"]
+    assert ov["draft_upload_rate"] == 0.5, ov["draft_upload_rate"]
+    assert ov["unreadable_rate"] == 0.25, ov["unreadable_rate"]
+
+
 def main() -> None:
     test_math_three_question_chain()
     test_zero_extra_model_calls()
@@ -1012,6 +1094,7 @@ def main() -> None:
     test_diagnosis_budget_framework_diff_and_legacy_archive()
     test_nav_order_and_course_html_js_syntax()
     test_phases_one_to_five_invariants()
+    test_vision_evidence_and_loop_metrics()
     print("_competency_report_check OK")
 
 

@@ -89,6 +89,216 @@ class TransferMixin:
         threading.Thread(target=work, name="oit-voice-receive", daemon=True).start()
         return ""
 
+    def _attempt_media_store(self):
+        """获取本机 AttemptMediaStore；未挂载 data_dir 或加载失败时返回 None。"""
+        try:
+            data_dir = os.path.dirname(self.file)
+            if not data_dir:
+                return None
+            from course.attempt_media import AttemptMediaStore
+            return AttemptMediaStore(data_dir)
+        except Exception:
+            return None
+
+    def _course_media_inventory(self) -> dict:
+        """导出课程答题图片轻量清单：{sha256: {"thumb": bool, "orig": bool}}。"""
+        fn = getattr(self.local, "course_media_inventory", None)
+        if callable(fn):
+            try:
+                inv = fn()
+                if isinstance(inv, dict):
+                    return inv
+            except Exception:
+                pass
+        store = self._attempt_media_store()
+        if store is None:
+            return {}
+        try:
+            idx = store._load_index()
+            out = {}
+            for sha in (idx.get("items") or {}).keys():
+                h = str(sha or "").strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{64}", h):
+                    continue
+                out[h] = {
+                    "thumb": store.has_blob(h, kind="thumb"),
+                    "orig": store.has_blob(h, kind="orig"),
+                }
+            return out
+        except Exception:
+            return {}
+
+    def _send_course_media(self, peer_id, want=None, snap=None):
+        """复用既有加密文件通道静默推送课程媒体。
+
+        - L1 (thumb)：当 snap 中包含 course_media 清单时，自动把对端缺失的缩略图推送过去（并发上限 2）。
+        - L2 (orig / thumb)：按 want 列表（[{"sha256": ..., "kind": "orig"|"thumb"}] 或哈希字符串）按需推送。
+        - 对端缺少 course_media 字段时静默跳过，兼容旧版本。
+        """
+        tasks: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        store = self._attempt_media_store()
+        if store is None:
+            return 0
+
+        if want is not None:
+            items = want if isinstance(want, (list, tuple)) else []
+            for it in items[:20]:
+                if isinstance(it, str):
+                    sha, kind = it.strip().lower(), "orig"
+                elif isinstance(it, dict):
+                    sha = str(it.get("sha256") or it.get("hash") or "").strip().lower()
+                    kind = "thumb" if str(it.get("kind") or "orig").strip().lower() == "thumb" else "orig"
+                else:
+                    continue
+                if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                    continue
+                if (sha, kind) in seen:
+                    continue
+                if store.has_blob(sha, kind=kind):
+                    seen.add((sha, kind))
+                    tasks.append((sha, kind))
+        elif isinstance(snap, dict):
+            remote = snap.get("course_media")
+            if not isinstance(remote, dict):
+                return 0  # 旧版本对端没有 course_media 字段，静默跳过
+            local_inv = self._course_media_inventory()
+            for sha, meta in local_inv.items():
+                if not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
+                    continue
+                if not (isinstance(meta, dict) and meta.get("thumb")):
+                    continue
+                r_meta = remote.get(sha)
+                if isinstance(r_meta, dict) and r_meta.get("thumb") is True:
+                    continue
+                if (sha, "thumb") not in seen and store.has_blob(sha, kind="thumb"):
+                    seen.add((sha, "thumb"))
+                    tasks.append((sha, "thumb"))
+        else:
+            return 0
+
+        if not tasks:
+            return 0
+
+        sem = getattr(self, "_course_media_sem", None)
+        if sem is None:
+            sem = threading.Semaphore(2)
+            self._course_media_sem = sem
+        with self.lock:
+            busy = self.__dict__.setdefault("_course_media_sending", set())
+            queued = []
+            for sha, kind in tasks:
+                key = (peer_id, sha, kind)
+                if key in busy:
+                    continue
+                busy.add(key)
+                queued.append((sha, kind))
+        if not queued:
+            return 0
+
+        def _push_one(sha: str, kind: str):
+            folder = None
+            try:
+                if self.dead or peer_id not in self.peers():
+                    return
+                sem.acquire()
+                try:
+                    if self.dead or peer_id not in self.peers():
+                        return
+                    raw, mime = store.read_bytes(sha, kind=kind)
+                    ext = ".jpg" if "jpeg" in (mime or "") else (".png" if "png" in (mime or "") else ".bin")
+                    folder = tempstore.mkdtemp("misc", prefix="cmedia_tx_")
+                    tmp_path = os.path.join(folder, f"{sha}_{kind}{ext}")
+                    with open(tmp_path, "wb") as f:
+                        f.write(raw)
+                    self.send_file(
+                        peer_id,
+                        tmp_path,
+                        course_media={"sha256": sha, "kind": kind, "mime": mime or ""},
+                    )
+                finally:
+                    sem.release()
+            except Exception:
+                pass
+            finally:
+                if folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                with self.lock:
+                    busy.discard((peer_id, sha, kind))
+
+        for sha, kind in queued:
+            threading.Thread(
+                target=_push_one,
+                args=(sha, kind),
+                name=f"oit-cmedia-tx-{kind}",
+                daemon=True,
+            ).start()
+        return len(queued)
+
+    def _receive_course_media(self, peer_id, offer):
+        """静默接收课程媒体：校验 SHA-256 后写入 AttemptMediaStore，不弹“收到文件”提示。"""
+        cm = offer.get("course_media")
+        if not isinstance(cm, dict):
+            return "bad-request"
+        sha = str(cm.get("sha256") or "").strip().lower()
+        kind = "thumb" if str(cm.get("kind") or "orig").strip().lower() == "thumb" else "orig"
+        mime = str(cm.get("mime") or "").strip().lower()[:64]
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            return "bad-request"
+        store = self._attempt_media_store()
+        if store is None:
+            return "unsupported"
+        if store.has_blob(sha, kind=kind):
+            return "already"
+        key = (sha, kind)
+        with self.lock:
+            busy = self.__dict__.setdefault("_course_media_receiving", set())
+            if key in busy:
+                return "busy"
+            busy.add(key)
+
+        def work():
+            folder = None
+            try:
+                folder = tempstore.mkdtemp("misc", prefix="cmedia_rx_")
+                dest = os.path.join(folder, f"{sha}_{kind}.bin")
+                self.fetch_file(peer_id, offer, dest)
+                if peer_id not in self.peers():
+                    return
+                with open(dest, "rb") as f:
+                    raw = f.read()
+                if kind == "orig":
+                    actual = hashlib.sha256(raw).hexdigest()
+                    if actual != sha:
+                        return
+                    store.put_bytes(raw, mime=mime, make_thumb=True)
+                else:
+                    # thumb 文件传输本身的完整性已在 fetch_file 中对照 offer["sha256"] 校验
+                    if hashlib.sha256(raw).hexdigest() != offer.get("sha256"):
+                        return
+                    from course.attempt_media import _atomic_write_bytes, _ext_for_mime, seal_media
+                    t_ext = _ext_for_mime(mime or "image/jpeg", raw)
+                    t_path = store._blob_path("thumb", sha, t_ext)
+                    with store._lock:
+                        _atomic_write_bytes(t_path, seal_media(raw))
+                        idx = store._load_index()
+                        item = idx["items"].setdefault(sha, {"sha256": sha})
+                        item["thumb_rel"] = os.path.relpath(t_path, store.root).replace("\\", "/")
+                        if mime:
+                            item["thumb_mime"] = mime
+                        item["updated_at"] = int(time.time())
+                        store._save_index()
+            except Exception:
+                pass
+            finally:
+                if folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                with self.lock:
+                    busy.discard(key)
+
+        threading.Thread(target=work, name=f"oit-cmedia-rx-{kind}", daemon=True).start()
+        return ""
+
     def offer_update(self, peer_id: str, path: str, platform: str, version: str) -> str:
         """把安装包发给一台设备: 先发签名的说明 (平台, 版本, 大小, SHA-256, 取件码), 对方再来取文件,
         取到后核对大小和 SHA-256. 返回 'sent', 或对方不要的原因 (platform / not-newer / dev …)."""
@@ -129,11 +339,12 @@ class TransferMixin:
         return None, None
 
 
-    def send_file(self, peer_id: str, path: str, cid: str = "", kind: str = "", final: bool = False, voice: str = "") -> str:
+    def send_file(self, peer_id: str, path: str, cid: str = "", kind: str = "", final: bool = False, voice: str = "", course_media: dict = None) -> str:
         """后台线程: 先发签名的说明 (文件名, 大小, SHA-256, 取件码, nonce), 对方同意后来取 (内容加密传).
         cid: 不为空时这是合约录像 (MECHANICS 18.8), 对方自动收下 (不问用户存到哪里): kind = camera / screen;
         final=True 时是合约主人合并好的最终录像 (对方直接存进 merged 展示), 否则是片段 (发给主人合并).
         voice 不为空时自动接收为聊天语音缓存，等待取件确认后再传下一条。
+        course_media 不为空时静默同步课程答题图片（L1 thumb / L2 orig），不弹收到文件提示。
         返回 'sent', 或对方不要的原因 ('old' = 对方的 OIT 太旧)."""
         p = self.peers().get(peer_id)
         if not p:
@@ -150,7 +361,7 @@ class TransferMixin:
         now = time.time()
         with self.lock:
             self.offers = {t: v for t, v in self.offers.items() if v[1] > now}
-            self.offers[token] = (path, now + OFFER_TTL, (file_key(k), nonce), bool(voice or cid))
+            self.offers[token] = (path, now + OFFER_TTL, (file_key(k), nonce), bool(voice or cid or course_media))
         offer = {"name": os.path.basename(path), "size": size, "sha256": h.hexdigest(),
                  "token": token, "nonce": nonce.hex()}
         if cid:
@@ -160,6 +371,12 @@ class TransferMixin:
                 offer["final"] = True
         if voice:
             offer["voice"] = voice
+        if isinstance(course_media, dict) and course_media.get("sha256"):
+            offer["course_media"] = {
+                "sha256": str(course_media["sha256"]).strip().lower(),
+                "kind": "thumb" if str(course_media.get("kind") or "orig").strip().lower() == "thumb" else "orig",
+                "mime": str(course_media.get("mime") or "")[:64],
+            }
         env = seal(k, self.my_id, {"send": offer})
         st, reply = self._http(p["addr"], p["port"], "POST", "/oit/v1/send", env, timeout=10.0)
         if st == 404:
@@ -172,7 +389,7 @@ class TransferMixin:
             with self.lock:
                 self.offers.pop(token, None)
             return "sent"
-        if (voice or cid) and reply.get("ok"):
+        if (voice or cid or course_media) and reply.get("ok"):
             wait_sec = 90 if cid else 35
             end = time.monotonic() + wait_sec
             got = False
@@ -269,6 +486,13 @@ class TransferMixin:
                  "token": str(raw["token"]), "nonce": str(raw["nonce"])}
             if "voice" in raw:
                 o["voice"] = str(raw["voice"])
+            if isinstance(raw.get("course_media"), dict):
+                cm_raw = raw["course_media"]
+                o["course_media"] = {
+                    "sha256": str(cm_raw.get("sha256") or "").strip().lower(),
+                    "kind": "thumb" if str(cm_raw.get("kind") or "orig").strip().lower() == "thumb" else "orig",
+                    "mime": str(cm_raw.get("mime") or "")[:64],
+                }
             if raw.get("cid"):
                 o["cid"] = re.sub(r"[^0-9A-Za-z]", "", str(raw["cid"]))[:24]
                 o["kind"] = "camera" if str(raw.get("kind")) == "camera" else "screen"
@@ -285,6 +509,11 @@ class TransferMixin:
             if not re.fullmatch(r"[0-9a-f]{64}/[0-9a-f]{64}", o["voice"]):
                 return 400, {"error": "bad-request"}
             why = self._receive_voice(pid, o)
+            return 200, {"ok": not why, "why": why}
+        if "course_media" in o:
+            why = self._receive_course_media(pid, o)
+            if why == "bad-request":
+                return 400, {"error": "bad-request"}
             return 200, {"ok": not why, "why": why}
         # 刻痕的录屏片段 (18.8): 合约主人自动收下合并, 不问用户存到哪里
         if o.get("cid"):
@@ -305,6 +534,28 @@ class TransferMixin:
             return 503, {"error": str(e)}
         return 200, ({"ok": True} if not why else {"ok": False, "why": why})
 
+
+    def _on_media_want(self, env: dict):
+        """对端按需请求课程媒体（带鉴权，单次上限 20 条，触发后台静默推送）。"""
+        pid = str(env.get("from"))
+        p = self.peers().get(pid)
+        if not p:
+            return 401, {"error": "unpaired"}
+        try:
+            body = unseal(bytes.fromhex(p["key"]), env)
+        except SealError as e:
+            return 403, {"error": str(e)}
+        except Exception:
+            return 400, {"error": "bad-request"}
+        want_raw = body.get("want") if isinstance(body, dict) else None
+        if not isinstance(want_raw, list):
+            want_raw = body.get("media_want") if isinstance(body, dict) else None
+        if not isinstance(want_raw, list):
+            return 400, {"error": "bad-request"}
+        if len(want_raw) > 20:
+            want_raw = want_raw[:20]
+        queued = self._send_course_media(pid, want=want_raw)
+        return 200, {"ok": True, "queued": int(queued or 0)}
 
     def fetch_file(self, peer_id: str, o: dict, dest: str):
         """后台线程: 到发来说明的那台设备上取文件, 解密, 核对大小和 SHA-256, 写到 dest; 告诉对方收到了.

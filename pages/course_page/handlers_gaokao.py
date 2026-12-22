@@ -9,6 +9,71 @@ from i18n import tr
 class _GaokaoHandlersMixin:
     """高考六科选章、出题、判卷、异议、基础模式与错题本操作。"""
 
+    _UNGRADED_VERDICTS = ("UNREADABLE", "CONFLICT", "QUESTION_INVALID")
+
+    @staticmethod
+    def _extract_media_submission_kwargs(body: dict) -> dict:
+        """提取前端透传的多图作答字段（保持向后兼容，缺省字段不塞冗余垃圾）。"""
+        out: dict = {}
+        for key in ("image_data_url", "image_meta", "image_refs", "confirmed_transcription", "prev_image_data_url"):
+            if key in body and body.get(key) not in (None, ""):
+                out[key] = body.get(key)
+        if "is_retry" in body:
+            out["is_retry"] = bool(body.get("is_retry"))
+        if body.get("upload_ms") is not None:
+            try:
+                out["upload_ms"] = float(body.get("upload_ms"))
+            except (TypeError, ValueError):
+                pass
+        return out
+
+    @classmethod
+    def _should_skip_competency_evidence(cls, ex: dict | None) -> bool:
+        """严格守门：无法读图、图文冲突、题干无效或待重拍/待确认时禁止推进掌握度与素养证据。"""
+        if not isinstance(ex, dict):
+            return True
+        if ex.get("needs_rescan") or ex.get("needs_user_confirm"):
+            return True
+        verdict = str(ex.get("verdict") or ex.get("grading_verdict") or "").strip().upper()
+        if verdict in cls._UNGRADED_VERDICTS:
+            return True
+        return False
+
+    @staticmethod
+    def _call_compat(fn, *args, **kwargs):
+        """调用 store 方法并自动过滤旧签名暂不支持的可选关键字参数（兼容平滑过渡）。"""
+        import inspect
+        try:
+            return fn(*args, **kwargs)
+        except TypeError as exc:
+            try:
+                sig = inspect.signature(fn)
+                if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                    raise exc
+                allowed = {k: v for k, v in kwargs.items() if k in sig.parameters}
+                if len(allowed) == len(kwargs):
+                    raise exc
+                return fn(*args, **allowed)
+            except (ValueError, TypeError):
+                raise exc
+
+    def _vision_role_kwargs(self) -> dict:
+        """读取可选的多模型双路判卷与仲裁档案。"""
+        if hasattr(self, "_vision_grading_profiles"):
+            try:
+                vp = self._vision_grading_profiles() or {}
+                out: dict = {}
+                if vp.get("secondary_profiles"):
+                    out["secondary_profiles"] = vp["secondary_profiles"]
+                if vp.get("arbiter_profile"):
+                    out["arbiter_profile"] = vp["arbiter_profile"]
+                if vp.get("vision_reader"):
+                    out["vision_reader_profile"] = vp["vision_reader"]
+                return out
+            except Exception:
+                pass
+        return {}
+
     def _outline_signature(self, store, mid: str) -> tuple:
         """提取章节当前大纲签名（用于判断重新生成索引是否发生实质变更）。"""
         if store is None:
@@ -401,24 +466,54 @@ class _GaokaoHandlersMixin:
                 return {"ok": False, "error": str(exc)}
         if action == "dispute_exercise":
             try:
-                ex = store.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                ex = self._call_compat(
+                    store.dispute_exercise,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    reason=str(body.get("reason") or ""),
+                    arbiter_profile=self._ai_profile("arbiter"),
+                )
                 self._void_competency_evidence_safe(subj, str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        if action == "transcribe_exercise":
+            try:
+                ex_id = str(body.get("exercise_id") or "")
+                if not hasattr(store, "transcribe_exercise"):
+                    return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
+                vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                res = self._call_compat(
+                    store.transcribe_exercise,
+                    mid,
+                    exercise_id=ex_id,
+                    profile=prof,
+                    evaluator_profile=prof,
+                    **self._extract_media_submission_kwargs(body),
+                )
+                return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
         if action == "submit_attempt":
             try:
                 ex_id = str(body.get("exercise_id") or "")
                 grading_comp_prompt = self._build_grading_competency_prompt_for_exercise(subj, store, mid, ex_id)
-                ex = store.submit_attempt(
+                media_kw = self._extract_media_submission_kwargs(body)
+                role_kw = self._vision_role_kwargs()
+                ex = self._call_compat(
+                    store.submit_attempt,
                     self.ai_store,
                     mid,
                     ex_id,
                     str(body.get("user_answer") or ""),
                     profile=self._ai_profile("evaluator"),
                     grading_competency_prompt=grading_comp_prompt,
+                    **media_kw,
+                    **role_kw,
                 )
-                self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
+                if not self._should_skip_competency_evidence(ex):
+                    self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -427,7 +522,29 @@ class _GaokaoHandlersMixin:
     def _handle_gaokao_action(self, atype: str, body: dict) -> dict | None:
         if atype == 'practice_resume_save':
             subject = str(body.get('subject') or '')
-            row = body.get('resume') or {}
+            row = dict(body.get('resume') or {})
+            if 'draft_images' in body and 'draft_images' not in row:
+                raw_imgs = body.get('draft_images')
+                if isinstance(raw_imgs, list):
+                    # 只允许保存轻量引用对象（严禁把 data URL / base64 塞进断点状态）
+                    clean_imgs = []
+                    for it in raw_imgs[:24]:
+                        if isinstance(it, dict):
+                            sha = str(it.get('sha256') or it.get('id') or '').strip()
+                            if not sha:
+                                continue
+                            clean_imgs.append({
+                                'sha256': sha,
+                                'id': sha,
+                                'thumb_url': str(it.get('thumb_url') or f'/api/course_media/{sha}?variant=thumb'),
+                                'orig_url': str(it.get('orig_url') or f'/api/course_media/{sha}?variant=orig'),
+                                'width': it.get('width'),
+                                'height': it.get('height'),
+                                'name': str(it.get('name') or '')[:80],
+                            })
+                        elif isinstance(it, str) and not it.startswith('data:') and len(it) <= 128:
+                            clean_imgs.append({'sha256': it, 'id': it, 'thumb_url': f'/api/course_media/{it}?variant=thumb', 'orig_url': f'/api/course_media/{it}?variant=orig'})
+                    row['draft_images'] = clean_imgs
             return {'ok': self.store.save_resume(subject, row, clear_id=str(body.get('clear_id') or ''))}
         if atype == 'practice_resume_open':
             subject = str(body.get('subject') or '')
@@ -497,23 +614,52 @@ class _GaokaoHandlersMixin:
             try:
                 ex_id = str(body.get("exercise_id") or "")
                 grading_comp_prompt = self._build_grading_competency_prompt_for_exercise("oep", self.oep_math, mid, ex_id)
-                ex = self.oep_math.submit_exercise(
+                ex = self._call_compat(
+                    self.oep_math.submit_exercise,
                     mid,
                     exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                     grading_competency_prompt=grading_comp_prompt,
+                    **self._extract_media_submission_kwargs(body),
+                    **self._vision_role_kwargs(),
                 )
-                self._record_competency_evidence_safe("oep", mid, ex, session_id=str(body.get("session_id") or ""))
+                if not self._should_skip_competency_evidence(ex):
+                    self._record_competency_evidence_safe("oep", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "oep_transcribe_exercise":
+            mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
+            try:
+                if not hasattr(self.oep_math, "transcribe_exercise"):
+                    return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
+                vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                res = self._call_compat(
+                    self.oep_math.transcribe_exercise,
+                    mid,
+                    exercise_id=str(body.get("exercise_id") or ""),
+                    profile=prof,
+                    evaluator_profile=prof,
+                    **self._extract_media_submission_kwargs(body),
+                )
+                return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), "oep": self.oep_math.snapshot("oep")}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "oep_dispute_exercise":
             mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
-                ex = self.oep_math.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                ex = self._call_compat(
+                    self.oep_math.dispute_exercise,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    reason=str(body.get("reason") or ""),
+                    arbiter_profile=self._ai_profile("arbiter"),
+                )
                 self._void_competency_evidence_safe("oep", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -561,23 +707,52 @@ class _GaokaoHandlersMixin:
             try:
                 ex_id = str(body.get("exercise_id") or "")
                 grading_comp_prompt = self._build_grading_competency_prompt_for_exercise("physics", self.gaokao_physics, mid, ex_id)
-                ex = self.gaokao_physics.submit_exercise(
+                ex = self._call_compat(
+                    self.gaokao_physics.submit_exercise,
                     mid,
                     exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                     grading_competency_prompt=grading_comp_prompt,
+                    **self._extract_media_submission_kwargs(body),
+                    **self._vision_role_kwargs(),
                 )
-                self._record_competency_evidence_safe("physics", mid, ex, session_id=str(body.get("session_id") or ""))
+                if not self._should_skip_competency_evidence(ex):
+                    self._record_competency_evidence_safe("physics", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "phys_transcribe_exercise":
+            mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
+            try:
+                if not hasattr(self.gaokao_physics, "transcribe_exercise"):
+                    return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
+                vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                res = self._call_compat(
+                    self.gaokao_physics.transcribe_exercise,
+                    mid,
+                    exercise_id=str(body.get("exercise_id") or ""),
+                    profile=prof,
+                    evaluator_profile=prof,
+                    **self._extract_media_submission_kwargs(body),
+                )
+                return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "phys_dispute_exercise":
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
-                ex = self.gaokao_physics.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                ex = self._call_compat(
+                    self.gaokao_physics.dispute_exercise,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    reason=str(body.get("reason") or ""),
+                    arbiter_profile=self._ai_profile("arbiter"),
+                )
                 self._void_competency_evidence_safe("physics", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -635,23 +810,52 @@ class _GaokaoHandlersMixin:
             try:
                 ex_id = str(body.get("exercise_id") or "")
                 grading_comp_prompt = self._build_grading_competency_prompt_for_exercise("chinese", self.gaokao_chinese, mid, ex_id)
-                ex = self.gaokao_chinese.submit_exercise(
+                ex = self._call_compat(
+                    self.gaokao_chinese.submit_exercise,
                     mid,
                     exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
                     evaluator_profile=self._ai_profile("evaluator"),
                     grading_competency_prompt=grading_comp_prompt,
+                    **self._extract_media_submission_kwargs(body),
+                    **self._vision_role_kwargs(),
                 )
-                self._record_competency_evidence_safe("chinese", mid, ex, session_id=str(body.get("session_id") or ""))
+                if not self._should_skip_competency_evidence(ex):
+                    self._record_competency_evidence_safe("chinese", mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "chn_transcribe_exercise":
+            mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
+            try:
+                if not hasattr(self.gaokao_chinese, "transcribe_exercise"):
+                    return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
+                vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                res = self._call_compat(
+                    self.gaokao_chinese.transcribe_exercise,
+                    mid,
+                    exercise_id=str(body.get("exercise_id") or ""),
+                    profile=prof,
+                    evaluator_profile=prof,
+                    **self._extract_media_submission_kwargs(body),
+                )
+                return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         if atype == "chn_dispute_exercise":
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
-                ex = self.gaokao_chinese.dispute_exercise(mid, str(body.get("exercise_id") or ""))
+                ex = self._call_compat(
+                    self.gaokao_chinese.dispute_exercise,
+                    mid,
+                    str(body.get("exercise_id") or ""),
+                    reason=str(body.get("reason") or ""),
+                    arbiter_profile=self._ai_profile("arbiter"),
+                )
                 self._void_competency_evidence_safe("chinese", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
@@ -668,6 +872,30 @@ class _GaokaoHandlersMixin:
                 return res
 
         # ---- 统一沉浸式刷题提交入口 ----
+        if atype == "training_transcribe_answer":
+            subj = str(body.get("subject") or body.get("course_id") or "oep").strip().lower()
+            store = self._practice_store(subj)
+            if store is None:
+                return {"ok": False, "error": f"不支持的学科：{subj}"}
+            mid = str(body.get("module_id") or store.snapshot().get("selected_module") or store.snapshot().get("active_module_id") or "")
+            ex_id = str(body.get("exercise_id") or "")
+            try:
+                if not hasattr(store, "transcribe_exercise"):
+                    return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
+                vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                res = self._call_compat(
+                    store.transcribe_exercise,
+                    mid,
+                    exercise_id=ex_id,
+                    profile=prof,
+                    evaluator_profile=prof,
+                    **self._extract_media_submission_kwargs(body),
+                )
+                return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), subj: store.snapshot()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         if atype == "training_submit_answer":
             subj = str(body.get("subject") or body.get("course_id") or "oep").strip().lower()
             store = self._practice_store(subj)
@@ -679,25 +907,34 @@ class _GaokaoHandlersMixin:
             proc = str(body.get("process") or "")
             try:
                 grading_comp_prompt = self._build_grading_competency_prompt_for_exercise(subj, store, mid, ex_id)
+                media_kw = self._extract_media_submission_kwargs(body)
+                role_kw = self._vision_role_kwargs()
                 if hasattr(store, "submit_exercise"):
-                    ex = store.submit_exercise(
+                    ex = self._call_compat(
+                        store.submit_exercise,
                         mid,
                         exercise_id=ex_id,
                         answer=ans,
                         process=proc,
                         evaluator_profile=self._ai_profile("evaluator"),
                         grading_competency_prompt=grading_comp_prompt,
+                        **media_kw,
+                        **role_kw,
                     )
                 else:
-                    ex = store.submit_attempt(
+                    ex = self._call_compat(
+                        store.submit_attempt,
                         self.ai_store,
                         mid,
                         ex_id,
                         ans,
                         profile=self._ai_profile("evaluator"),
                         grading_competency_prompt=grading_comp_prompt,
+                        **media_kw,
+                        **role_kw,
                     )
-                self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
+                if not self._should_skip_competency_evidence(ex):
+                    self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -807,7 +1044,12 @@ class _GaokaoHandlersMixin:
                     role = {"start": "generator", "submit": "evaluator"}.get(body.get("action"))
                     if body.get("section") == "teach" and role:
                         role = "teacher"
-                    res = store.lesson_studio(mid, lid, body, self._ai_profile(role) if role else None)
+                    studio_body = dict(body)
+                    if "image_data_url" in body and body.get("image_data_url"):
+                        studio_body["image_data_url"] = body.get("image_data_url")
+                    if "image_refs" in body and body.get("image_refs"):
+                        studio_body["image_refs"] = body.get("image_refs")
+                    res = store.lesson_studio(mid, lid, studio_body, self._ai_profile(role) if role else None)
                 elif atype == "lesson_check":
                     action = str(body.get("action") or "").strip().lower()
                     if action == "start":

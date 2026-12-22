@@ -364,7 +364,19 @@ function renderModelsView(area) {
   const cfg = (state && state.ai_models) || { profiles: [], main: null, roles: {}, role_labels: {} };
   const profiles = cfg.profiles || [];
   const mainProf = profiles.find(p => p.id === cfg.main);
-  const roleLabels = cfg.role_labels || { teacher: '授课教师', generator: '命题与知识索引', verifier: '独立验证', evaluator: '过程评估', compressor: '记忆压缩' };
+  const defaultRoleLabels = {
+    teacher: '授课教师（仅讲授与答疑，不负责出题）',
+    generator: '出题模型（独立负责出题与知识索引）',
+    verifier: '独立验证',
+    evaluator: '过程评估',
+    compressor: '记忆压缩',
+    vision_reader: '视觉读图（转写手写稿）',
+    grader_primary: '主判卷模型（可选）',
+    grader_secondary: '副判卷模型（可选双路复核）',
+    arbiter: '仲裁复核模型（可选）',
+  };
+  const roleLabels = Object.assign({}, defaultRoleLabels, cfg.role_labels || {});
+  const optionalVisionRoles = new Set(['vision_reader', 'grader_primary', 'grader_secondary', 'arbiter']);
 
   let html = '';
   if (modelErr) html += '<div class="err-banner">' + esc(modelErr) + '</div>';
@@ -392,9 +404,13 @@ function renderModelsView(area) {
     '<div class="grid-2">';
   Object.keys(roleLabels).forEach(rk => {
     const cur = (cfg.roles || {})[rk] || '';
+    const isOpt = optionalVisionRoles.has(rk);
+    const emptyLabel = (rk === 'grader_secondary' || rk === 'arbiter')
+      ? '不启用（保持单模型 / 手动复核）'
+      : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认');
     html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
       '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
-      '<option value="">' + (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认') + '</option>' +
+      '<option value="">' + emptyLabel + '</option>' +
       profiles.map(p => '<option value="' + esc(p.id) + '"' + (cur === p.id ? ' selected' : '') + '>' + esc(p.label) + '</option>').join('') +
       '</select></div>';
   });

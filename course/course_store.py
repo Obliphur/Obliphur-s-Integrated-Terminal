@@ -2073,7 +2073,111 @@ class CourseStore:
             return {}
         number = raw.get("number")
         out["number"] = max(1, min(number, 10000)) if type(number) is int else 1
+        raw_imgs = raw.get("draft_images")
+        if isinstance(raw_imgs, list) and raw_imgs:
+            clean_imgs = CourseStore._normalize_draft_images(raw_imgs)
+            if clean_imgs:
+                out["draft_images"] = clean_imgs
         return out
+
+    @staticmethod
+    def _normalize_draft_images(raw_imgs: Any) -> list[dict]:
+        """清洗断点中的草稿图片引用：最多 10 项，严格剔除 base64 / data URL 与冗余字段。"""
+        if not isinstance(raw_imgs, list):
+            return []
+        sha_re = re.compile(r"^[0-9a-f]{64}$")
+        out: list[dict] = []
+        seen: set[str] = set()
+        for it in raw_imgs:
+            if len(out) >= 10:
+                break
+            if isinstance(it, str):
+                cand = it.strip().lower()
+                if not cand or cand.startswith("data:") or "base64" in cand or len(cand) > 128:
+                    continue
+                sha = cand if sha_re.match(cand) else ""
+                if not sha or sha in seen:
+                    continue
+                seen.add(sha)
+                out.append({
+                    "sha256": sha,
+                    "id": sha,
+                    "thumb_url": f"/api/course_media/{sha}?variant=thumb",
+                    "orig_url": f"/api/course_media/{sha}?variant=orig",
+                })
+                continue
+            if not isinstance(it, dict):
+                continue
+            raw_sha = str(it.get("sha256") or it.get("id") or "").strip().lower()
+            if not raw_sha or raw_sha.startswith("data:") or "base64" in raw_sha or not sha_re.match(raw_sha):
+                continue
+            if raw_sha in seen:
+                continue
+            seen.add(raw_sha)
+            row: dict[str, Any] = {"sha256": raw_sha, "id": raw_sha}
+            for uk in ("thumb_url", "orig_url"):
+                uv = it.get(uk)
+                if isinstance(uv, str):
+                    s = uv.strip()
+                    if s and not s.lower().startswith("data:") and "base64" not in s.lower() and len(s) <= 256:
+                        row[uk] = s
+                if uk not in row:
+                    variant = "thumb" if uk == "thumb_url" else "orig"
+                    row[uk] = f"/api/course_media/{raw_sha}?variant={variant}"
+            for nk in ("width", "height"):
+                nv = it.get(nk)
+                if isinstance(nv, int) and not isinstance(nv, bool) and 0 < nv <= 65535:
+                    row[nk] = nv
+            name = it.get("name")
+            if isinstance(name, str) and name.strip() and not name.strip().lower().startswith("data:"):
+                row["name"] = name.strip()[:80]
+            mime = it.get("mime")
+            if isinstance(mime, str) and mime.strip() and mime.strip().lower().startswith("image/") and "base64" not in mime.lower():
+                row["mime"] = mime.strip().lower()[:64]
+            out.append(row)
+        return out
+
+    def course_media_manifest(self) -> dict[str, dict[str, bool]]:
+        """导出课程媒体轻量同步清单：{sha256: {"thumb": bool, "orig": bool}}。"""
+        from .attempt_media import AttemptMediaStore
+        refs: set[str] = set()
+        sha_re = re.compile(r"^[0-9a-f]{64}$")
+        with self._lock:
+            courses = self._state.get("courses") or {}
+            for gid in self._SYNC_GAOKAO_IDS:
+                gobj = courses.get(gid)
+                if not isinstance(gobj, dict):
+                    continue
+                resume = gobj.get("resume")
+                if isinstance(resume, dict):
+                    for it in resume.get("draft_images") or []:
+                        h = str((it.get("sha256") or it.get("id")) if isinstance(it, dict) else it or "").strip().lower()
+                        if sha_re.match(h):
+                            refs.add(h)
+                for wb in (gobj.get("wrong_book") or [])[-120:]:
+                    if not isinstance(wb, dict):
+                        continue
+                    for field_key in ("image_refs", "draft_images", "media_refs"):
+                        for it in wb.get(field_key) or []:
+                            h = str((it.get("sha256") or it.get("id")) if isinstance(it, dict) else it or "").strip().lower()
+                            if sha_re.match(h):
+                                refs.add(h)
+        try:
+            store = AttemptMediaStore(self.data_dir)
+            idx = store._load_index()
+            for h in (idx.get("items") or {}).keys():
+                hs = str(h or "").strip().lower()
+                if sha_re.match(hs):
+                    refs.add(hs)
+            out: dict[str, dict[str, bool]] = {}
+            for h in sorted(refs):
+                out[h] = {
+                    "thumb": store.has_blob(h, kind="thumb"),
+                    "orig": store.has_blob(h, kind="orig"),
+                }
+            return out
+        except Exception:
+            return {}
 
     def resumes(self) -> dict:
         """按学科读取未完成题目；界面不接收墓碑。"""

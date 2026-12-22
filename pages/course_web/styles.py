@@ -723,6 +723,82 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     border: 1px solid #d9be83; background: var(--warn-bg); color: var(--warn);
     display: flex; flex-direction: column; gap: 8px; font-size: 13px;
   }
+  /* 传图为主作答区（AnswerComposer）与批注对比 */
+  .ac-wrap { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .ac-dropzone {
+    border: 1.5px dashed var(--border-strong); border-radius: 0.65rem;
+    background: var(--bg-sub); padding: 14px 12px; min-height: 92px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    transition: border-color .15s, background .15s; cursor: pointer;
+  }
+  .ac-dropzone.is-drag { border-color: var(--accent); background: var(--bg-hover); }
+  .ac-dropzone.has-pages { align-items: stretch; padding: 10px; cursor: default; }
+  .ac-drop-hint { font-size: 13px; color: var(--text-dim); text-align: center; }
+  .ac-drop-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+  .ac-pages { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-start; }
+  .ac-page {
+    position: relative; width: 92px; border: 1px solid var(--border); border-radius: 0.45rem;
+    background: var(--bg-card); padding: 4px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .ac-page:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ac-page img { width: 100%; height: 74px; object-fit: cover; border-radius: 0.3rem; cursor: zoom-in; background: #fff; }
+  .ac-page-badge {
+    position: absolute; top: 6px; left: 6px; padding: 1px 5px; border-radius: 4px;
+    background: rgba(36, 61, 51, 0.85); color: #fffdf3; font-size: 10.5px; font-weight: 700;
+  }
+  .ac-page-ops { display: flex; justify-content: space-between; gap: 2px; }
+  .ac-page-ops button { padding: 1px 5px; font-size: 11px; min-width: 0; }
+  .ac-page-add {
+    width: 74px; height: 104px; border: 1.5px dashed var(--border-strong); border-radius: 0.45rem;
+    background: transparent; color: var(--text-dim); font-size: 12px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .ac-page-add:hover { border-color: var(--accent); color: var(--accent); background: var(--bg-hover); }
+  .ac-note-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .ac-note-row .input { flex: 1; min-width: 180px; }
+  .ac-alert {
+    border-radius: 0.5rem; padding: 9px 12px; display: flex; flex-direction: column; gap: 6px;
+    font-size: 13px; border: 1px solid #d9be83; background: var(--warn-bg); color: var(--warn);
+  }
+  .ac-alert.is-err { border-color: var(--err-border); background: var(--err-bg); color: var(--err); }
+  .ac-confirm-ta { width: 100%; min-height: 64px; }
+  .ac-badge-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+  .ac-badge-ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
+  .ac-badge-warn { background: var(--warn-bg); color: var(--warn); border-color: #d9be83; }
+  .ac-badge-err { background: var(--err-bg); color: var(--err); border-color: var(--err-border); }
+  .ac-result-media { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .ac-annot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .ac-annot-box {
+    position: relative; border: 1px solid var(--border); border-radius: 0.5rem;
+    overflow: hidden; background: var(--bg-card); display: inline-block; max-width: 100%;
+  }
+  .ac-annot-box img { display: block; width: 100%; height: auto; max-height: 360px; object-fit: contain; background: #fff; }
+  .ac-annot-overlay { position: absolute; inset: 0; pointer-events: none; width: 100%; height: 100%; }
+  .ac-annot-overlay svg { width: 100%; height: 100%; display: block; }
+  .ac-wb-thumbs { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+  .ac-wb-thumb {
+    width: 48px; height: 48px; object-fit: cover; border-radius: 4px;
+    border: 1px solid var(--border); cursor: zoom-in; background: #fff;
+  }
+  .ac-triple-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-top: 8px; }
+  .ac-triple-card { border: 1px solid var(--border); border-radius: 0.45rem; padding: 6px; background: var(--bg-card); }
+  .ac-triple-card img { width: 100%; max-height: 180px; object-fit: contain; border-radius: 4px; background: #fff; }
+  .im-drop-active { outline: 2.5px dashed var(--accent); outline-offset: -6px; background: rgba(54, 83, 68, 0.06); }
+  .im-soft-warn {
+    padding: 6px 10px; border-radius: 0.4rem; font-size: 12px;
+    border: 1px solid #d9be83; background: var(--warn-bg); color: var(--warn);
+  }
+  .im-editor-panel {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.65rem;
+    padding: 12px; max-width: 94vw; max-height: 92vh; display: flex; flex-direction: column; gap: 10px;
+    cursor: default;
+  }
+  .im-editor-stage {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    background: #1a211e; border-radius: 0.45rem; overflow: hidden; max-height: 68vh;
+  }
+  .im-editor-stage canvas { max-width: 86vw; max-height: 66vh; display: block; cursor: crosshair; }
+  .im-editor-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   @media (max-width: 820px) {
     .workspace-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
       width: calc(100% - 1.5rem); gap: .65rem; margin-top: .5rem; padding-bottom: .5rem; }

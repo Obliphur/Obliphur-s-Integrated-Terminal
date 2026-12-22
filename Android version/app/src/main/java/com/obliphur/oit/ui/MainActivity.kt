@@ -271,15 +271,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private var remotePhotoFile: java.io.File? = null
+    private var remotePhotoReqId: String = ""
     private val remotePhotoLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = remotePhotoFile
+        val reqId = remotePhotoReqId
         remotePhotoFile = null
-        val cb = pendingRemotePhotoCb
-        pendingRemotePhotoCb = null
+        remotePhotoReqId = ""
+        val cb = takePendingRemotePhotoCb(reqId)
+        cancelRemotePhotoNotification(this)
         if (ok && file != null && file.isFile) {
             Thread {
                 try {
-                    cb?.invoke(file.readBytes(), "")
+                    val raw = file.readBytes()
+                    // 回传前压 JPEG q88（最长边 ≤ 2560px），降低局域网传输体积与内存压力
+                    val compressed = try {
+                        com.obliphur.oit.ai.compressJpeg(raw, maxEdge = 2560, quality = 88)
+                    } catch (_: Exception) {
+                        raw
+                    }
+                    cb?.invoke(compressed, "")
                 } catch (e: Exception) {
                     cb?.invoke(null, e.message ?: "读取照片失败")
                 } finally {
@@ -292,18 +302,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchRemoteCamera() {
+    private fun launchRemoteCamera(reqId: String = pendingRemotePhotoReqId) {
+        if (reqId.isEmpty() || reqId != pendingRemotePhotoReqId) return
         try {
             val dir = java.io.File(cacheDir, "comm_camera").apply { mkdirs() }
             val file = java.io.File(dir, "remote-${java.util.UUID.randomUUID()}.jpg")
             val uri = androidx.core.content.FileProvider.getUriForFile(this, "${packageName}.files", file)
             remotePhotoFile = file
+            remotePhotoReqId = reqId
             remotePhotoLauncher.launch(uri)
         } catch (e: Exception) {
             remotePhotoFile = null
-            val cb = pendingRemotePhotoCb
-            pendingRemotePhotoCb = null
-            cb?.invoke(null, e.message ?: "无法打开系统相机")
+            remotePhotoReqId = ""
+            takePendingRemotePhotoCb(reqId)?.invoke(null, e.message ?: "无法打开系统相机")
         }
     }
 
@@ -312,36 +323,118 @@ class MainActivity : ComponentActivity() {
         private var batteryAsked = false
         /** 此刻开着的界面 (别的设备请本机重新启动 OIT 时重新载入它, MECHANICS 15.3). */
         @Volatile var current: MainActivity? = null
+        private val remotePhotoLock = Any()
         @Volatile private var pendingRemotePhotoCb: ((ByteArray?, String) -> Unit)? = null
+        @Volatile private var pendingRemotePhotoReqId: String = ""
 
         private const val KEY_REMOTE_PHOTO_PATH = "remote_photo_path"
+        private const val KEY_REMOTE_PHOTO_REQ_ID = "remote_photo_req_id"
+        private const val REMOTE_PHOTO_CHANNEL_ID = "oit_remote_photo"
+        private const val REMOTE_PHOTO_NOTIFY_ID = 44091
 
-        fun requestRemotePhoto(ctx: android.content.Context, who: String, cb: (ByteArray?, String) -> Unit): Boolean {
-            pendingRemotePhotoCb?.invoke(null, "被新的远程拍照请求覆盖")
-            pendingRemotePhotoCb = cb
+        private fun takePendingRemotePhotoCb(reqId: String): ((ByteArray?, String) -> Unit)? =
+            synchronized(remotePhotoLock) {
+                if (reqId.isNotEmpty() && reqId != pendingRemotePhotoReqId) return null
+                val cb = pendingRemotePhotoCb
+                pendingRemotePhotoCb = null
+                pendingRemotePhotoReqId = ""
+                cb
+            }
+
+        private fun showRemotePhotoNotification(ctx: android.content.Context, who: String, reqId: String) {
+            runCatching {
+                val nm = ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                if (Build.VERSION.SDK_INT >= 26) {
+                    val ch = android.app.NotificationChannel(
+                        REMOTE_PHOTO_CHANNEL_ID,
+                        "远程拍照请求",
+                        android.app.NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        description = "电脑端请求手机拍摄作答图片"
+                        enableVibration(true)
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+                val tapIntent = Intent(ctx, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("remote_photo", true)
+                    putExtra(KEY_REMOTE_PHOTO_REQ_ID, reqId)
+                }
+                val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 23) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
+                val pi = android.app.PendingIntent.getActivity(ctx, REMOTE_PHOTO_NOTIFY_ID, tapIntent, flags)
+                val builder = if (Build.VERSION.SDK_INT >= 26) {
+                    android.app.Notification.Builder(ctx, REMOTE_PHOTO_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.app.Notification.Builder(ctx).setPriority(android.app.Notification.PRIORITY_HIGH)
+                }
+                val notif = builder
+                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                    .setContentTitle("来自 $who 的拍照请求")
+                    .setContentText("点击打开相机拍摄作答图片")
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(REMOTE_PHOTO_NOTIFY_ID, notif)
+            }
+        }
+
+        private fun cancelRemotePhotoNotification(ctx: android.content.Context) {
+            runCatching {
+                val nm = ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                nm.cancel(REMOTE_PHOTO_NOTIFY_ID)
+            }
+        }
+
+        /**
+         * 发起远程拍照请求：
+         * - 使用 `request_id` 防止并发请求相互覆盖或旧回调误清当前状态；
+         * - 若当前处于前台则直接唤起系统相机，返回 `"launched"`；
+         * - 若处于后台且无悬浮窗权限，发送高优先级通知并返回 `"waiting_user_tap"`；
+         * - 失败返回 `"error"`。
+         */
+        fun requestRemotePhoto(
+            ctx: android.content.Context,
+            who: String,
+            requestId: String = "",
+            cb: (ByteArray?, String) -> Unit,
+        ): String {
+            val reqId = requestId.ifBlank { java.util.UUID.randomUUID().toString() }
+            val prevCb: ((ByteArray?, String) -> Unit)?
+            synchronized(remotePhotoLock) {
+                prevCb = pendingRemotePhotoCb
+                pendingRemotePhotoCb = cb
+                pendingRemotePhotoReqId = reqId
+            }
+            prevCb?.invoke(null, "被新的远程拍照请求覆盖")
+
             val act = current
             if (act != null && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
-                    OitApp.instance.core.toast("来自 $who 的拍照请求", "info")
-                    act.launchRemoteCamera()
+                    if (pendingRemotePhotoReqId == reqId) {
+                        OitApp.instance.core.toast("来自 $who 的拍照请求", "info")
+                        act.launchRemoteCamera(reqId)
+                    }
                 }
-                return true
+                return "launched"
             }
-            // 后台无悬浮窗权限时 Android 10+ 会拦截后台拉起 Activity，提前返回避免卡死等待 110 秒
+            // 后台无悬浮窗权限时 Android 10+ 会拦截后台拉起 Activity：发高优先级通知并返回 waiting_user_tap
             if (Build.VERSION.SDK_INT >= 29 && !com.obliphur.oit.service.AppLock.canOverlay(ctx)) {
-                pendingRemotePhotoCb = null
-                return false
+                showRemotePhotoNotification(ctx, who, reqId)
+                return "waiting_user_tap"
             }
             return try {
                 val i = Intent(ctx, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra("remote_photo", true)
+                    putExtra(KEY_REMOTE_PHOTO_REQ_ID, reqId)
                 }
                 ctx.startActivity(i)
-                true
+                "launched"
             } catch (_: Exception) {
-                pendingRemotePhotoCb = null
-                false
+                showRemotePhotoNotification(ctx, who, reqId)
+                "waiting_user_tap"
             }
         }
     }
@@ -354,6 +447,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         remotePhotoFile?.absolutePath?.let { outState.putString(KEY_REMOTE_PHOTO_PATH, it) }
+        if (remotePhotoReqId.isNotEmpty()) outState.putString(KEY_REMOTE_PHOTO_REQ_ID, remotePhotoReqId)
         super.onSaveInstanceState(outState)
     }
 
@@ -361,6 +455,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         savedInstanceState?.getString(KEY_REMOTE_PHOTO_PATH)?.takeIf { it.isNotEmpty() }?.let {
             remotePhotoFile = java.io.File(it)
+        }
+        savedInstanceState?.getString(KEY_REMOTE_PHOTO_REQ_ID)?.takeIf { it.isNotEmpty() }?.let {
+            remotePhotoReqId = it
         }
         current = this
         com.obliphur.oit.service.CoreService.start(this)
@@ -370,18 +467,28 @@ class MainActivity : ComponentActivity() {
         // 界面主题在打开界面时定下来, 改了要重启才生效 (MECHANICS 14.8)
         uiTheme = app.core.settings.str("THEME")
         setContent { Root(this, pageRequest) }
-        if (intent?.getBooleanExtra("remote_photo", false) == true && pendingRemotePhotoCb != null) {
+        if (intent?.getBooleanExtra("remote_photo", false) == true) {
+            val reqId = intent.getStringExtra(KEY_REMOTE_PHOTO_REQ_ID).orEmpty().ifEmpty { pendingRemotePhotoReqId }
             intent.removeExtra("remote_photo")
-            window.decorView.post { launchRemoteCamera() }
+            intent.removeExtra(KEY_REMOTE_PHOTO_REQ_ID)
+            if (reqId.isNotEmpty() && reqId == pendingRemotePhotoReqId && pendingRemotePhotoCb != null) {
+                cancelRemotePhotoNotification(this)
+                window.decorView.post { launchRemoteCamera(reqId) }
+            }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra("page")?.let { pageRequest.value = it }
-        if (intent.getBooleanExtra("remote_photo", false) && pendingRemotePhotoCb != null) {
+        if (intent.getBooleanExtra("remote_photo", false)) {
+            val reqId = intent.getStringExtra(KEY_REMOTE_PHOTO_REQ_ID).orEmpty().ifEmpty { pendingRemotePhotoReqId }
             intent.removeExtra("remote_photo")
-            launchRemoteCamera()
+            intent.removeExtra(KEY_REMOTE_PHOTO_REQ_ID)
+            if (reqId.isNotEmpty() && reqId == pendingRemotePhotoReqId && pendingRemotePhotoCb != null) {
+                cancelRemotePhotoNotification(this)
+                launchRemoteCamera(reqId)
+            }
         }
     }
 

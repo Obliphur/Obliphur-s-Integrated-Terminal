@@ -1193,9 +1193,17 @@ def shrink_image(data: bytes, max_side: int = CHAT_IMAGE_MAX_SIDE) -> bytes:
     try:
         import tempfile
         import avatar
+        if mime == "image/jpeg":
+            try:
+                from course import image_pipeline
+                out = image_pipeline.encode_jpeg_win32(data, quality=92, max_side=max_side)
+                if out and image_mime(out) == "image/jpeg":
+                    return out if 0 < len(out) < len(data) else data
+            except Exception:
+                pass
         with tempfile.TemporaryDirectory() as td:
             src = os.path.join(td, "in" + ext)
-            dst = os.path.join(td, "out.png")
+            dst = os.path.join(td, "out" + (".jpg" if mime == "image/jpeg" else ".png"))
             with open(src, "wb") as f:
                 f.write(data)
             avatar.render_full(src, dst, max_side=max_side)
@@ -1210,6 +1218,9 @@ def image_content(profile: dict, data: bytes, mime: str, text: str) -> list:
     """一条带图片的用户消息的 content (各协议的写法不同)."""
     from .quality import quality
     mode = quality(profile)
+    force_high = bool(profile.get("_course") or profile.get("_force_high_detail"))
+    if force_high and mode == "economy" and not profile.get("_allow_economy_image"):
+        mode = "original"
     before = policy.dimensions(data)
     if mode != "original":
         data = shrink_image(data, {"economy": 1536, "standard": 2560, "high": 4096}.get(mode, 2560))
@@ -1225,7 +1236,9 @@ def image_content(profile: dict, data: bytes, mime: str, text: str) -> list:
     encoded = policy.EncodedImage(f"data:{mime};base64,{b64}")
     encoded.original = before
     url = {"url": encoded}
-    if family_of(profile) == "chatgpt" or is_openai_reasoning(profile):
+    if force_high and protocol == "openai":
+        url["detail"] = "low" if mode == "economy" else "high"
+    elif family_of(profile) == "chatgpt" or is_openai_reasoning(profile):
         if mode in ("high", "original", "economy"):
             url["detail"] = "low" if mode == "economy" else "high"
     return [{"type": "image_url", "image_url": url},

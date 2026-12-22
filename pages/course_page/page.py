@@ -52,6 +52,29 @@ from .handlers_builtin import _BuiltinHandlersMixin
 from .handlers_gaokao import _GaokaoHandlersMixin
 from .handlers_report import _ReportHandlersMixin
 
+_ALL_AI_ROLES = (
+    "teacher",
+    "generator",
+    "verifier",
+    "evaluator",
+    "compressor",
+    "vision_reader",
+    "grader_primary",
+    "grader_secondary",
+    "arbiter",
+)
+_AI_ROLE_LABELS = {
+    "teacher": "授课教师（仅讲授与答疑，不负责出题）",
+    "generator": "出题模型（独立负责出题与知识索引）",
+    "verifier": "独立验证",
+    "evaluator": "过程评估",
+    "compressor": "记忆压缩",
+    "vision_reader": "视觉读图（转写手写稿）",
+    "grader_primary": "主判卷模型（可选）",
+    "grader_secondary": "副判卷模型（可选双路复核）",
+    "arbiter": "仲裁复核模型（可选）",
+}
+
 _MAX_GEN_LOG_BYTES = 512 * 1024
 
 
@@ -70,12 +93,31 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         self.store = get_course_store(self.data_dir)
         self.registry = get_course_registry()
         self.ai_store = get_course_ai_store(self.data_dir)
+        try:
+            from course.attempt_media import AttemptMediaStore
+            self.attempt_media = AttemptMediaStore(self.data_dir)
+        except Exception:
+            self.attempt_media = None
         self.oep_math = OEPMathStore(self.data_dir, course_store=self.store)
         self.gaokao_physics = GaokaoPhysicsStore(self.data_dir, course_store=self.store)
         self.gaokao_chinese = GaokaoChineseStore(self.data_dir, course_store=self.store)
         self.gaokao_chemistry = GaokaoChemistryStore(self.data_dir, course_store=self.store)
         self.gaokao_biology = GaokaoBiologyStore(self.data_dir, course_store=self.store)
         self.gaokao_english = GaokaoEnglishStore(self.data_dir, course_store=self.store)
+        if self.attempt_media is not None:
+            for _st in (
+                self.oep_math,
+                self.gaokao_physics,
+                self.gaokao_chinese,
+                self.gaokao_chemistry,
+                self.gaokao_biology,
+                self.gaokao_english,
+            ):
+                if hasattr(_st, "attach_media_store"):
+                    try:
+                        _st.attach_media_store(self.attempt_media)
+                    except Exception:
+                        pass
         self._teacher_jobs_lock = threading.Lock()
         self._teacher_jobs: dict[str, dict] = {}
         self._inspection_lock = threading.Lock()
@@ -247,6 +289,44 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                     ensure_ascii=False,
                 ).encode("utf-8")
             return 200, self._static_meta_bytes, "application/json; charset=utf-8"
+        if path.startswith("/api/course_media/"):
+            import urllib.parse
+            parsed_m = urllib.parse.urlsplit(path)
+            sha = parsed_m.path[len("/api/course_media/"):].strip("/").lower()
+            if len(sha) != 64 or not all(c in "0123456789abcdef" for c in sha):
+                return 400, b'{"ok":false,"error":"invalid_sha"}', "application/json; charset=utf-8"
+            if self.attempt_media is None:
+                return 404, b'{"ok":false,"error":"media_store_unavailable"}', "application/json; charset=utf-8"
+            qs_m = urllib.parse.parse_qs(parsed_m.query or "")
+            variant = str((qs_m.get("variant") or qs_m.get("kind") or ["orig"])[0] or "orig").strip().lower()
+            if variant not in ("orig", "thumb", "cache"):
+                variant = "orig"
+            if not qs_m and hasattr(self._web_server, "_last_media_variant"):
+                variant = str(getattr(self._web_server, "_last_media_variant") or "orig")
+            try:
+                res = self.attempt_media.read_bytes(sha, kind=variant)
+            except TypeError:
+                try:
+                    res = self.attempt_media.read_bytes(sha, variant=variant)
+                except Exception:
+                    res = None
+            except Exception:
+                res = None
+            if isinstance(res, tuple):
+                data, ctype = res[0], (res[1] or "image/jpeg")
+            else:
+                data, ctype = res, ""
+            if not data:
+                return 404, b'{"ok":false,"error":"not_found"}', "application/json; charset=utf-8"
+            if not ctype:
+                ctype = "image/jpeg"
+                if data[:8] == b"\x89PNG\r\n\x1a\n":
+                    ctype = "image/png"
+                elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                    ctype = "image/webp"
+                elif data[:6] in (b"GIF87a", b"GIF89a"):
+                    ctype = "image/gif"
+            return 200, data, ctype
         if path.startswith("/piano/") and path.endswith(".mp3"):
             stem = path[len("/piano/"):-4]
             if stem.isdigit():
@@ -287,7 +367,8 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         bg_actions = (
             "eng_speak", "set_basic_mode", "set_module_targets", "set_course_enabled",
             "add_trigger", "remove_trigger", "lit_list_coread_books", "lit_fetch_coread_page",
-            "export_course_archive",
+            "export_course_archive", "course_media_upload", "course_media_stats",
+            "course_media_clear_cache", "vision_traces",
         )
         is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
         t0 = time.monotonic()
@@ -656,14 +737,8 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "source": "oit",
             "profiles": profiles,
             "main": main_id,
-            "roles": {r: course_roles.get(r) for r in ("teacher", "generator", "verifier", "evaluator", "compressor")},
-            "role_labels": {
-                "teacher": "授课教师（仅讲授与答疑，不负责出题）",
-                "generator": "出题模型（独立负责出题与知识索引）",
-                "verifier": "独立验证",
-                "evaluator": "过程评估",
-                "compressor": "记忆压缩",
-            },
+            "roles": {r: course_roles.get(r) for r in _ALL_AI_ROLES},
+            "role_labels": dict(_AI_ROLE_LABELS),
         }
 
     def _ai_profile(self, role: str = "evaluator") -> dict | None:
@@ -683,6 +758,19 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                             pass
             except Exception:
                 pass
+        if role in ("vision_reader", "grader_primary", "grader_secondary", "arbiter"):
+            # 视觉/双路/仲裁角色优先尊重 ai_store.resolve_role_profiles / resolve_role_profile；
+            # 若用户未单独指派副模型或仲裁模型，返回 None 而非强行回退到默认单模型，避免假双路一致。
+            assigned = (self.ai_store.public_model_config().get("roles") or {}).get(role)
+            if not assigned and role in ("grader_secondary", "arbiter"):
+                return None
+            if hasattr(self.ai_store, "resolve_role_profile"):
+                try:
+                    rp = self.ai_store.resolve_role_profile(role)
+                    if isinstance(rp, dict):
+                        return rp
+                except Exception:
+                    pass
         if cfg is not None:
             try:
                 prof = cfg.profile()
@@ -712,6 +800,109 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 pass
 
         return self.ai_store.resolve_role_profile(role)
+
+    def _resolve_role_profiles(self, role: str) -> list[dict]:
+        """解析某角色可用的模型列表（优先使用 ai_store.resolve_role_profiles）。"""
+        if hasattr(self.ai_store, "resolve_role_profiles"):
+            try:
+                res = self.ai_store.resolve_role_profiles(role)
+                if isinstance(res, list) and res:
+                    return [p for p in res if isinstance(p, dict)]
+            except Exception:
+                pass
+        prof = self._ai_profile(role)
+        return [prof] if isinstance(prof, dict) else []
+
+    def _vision_grading_profiles(self) -> dict:
+        """聚合主判卷、副判卷、仲裁与读图角色档案，未配置独立副/仲裁模型时为 None/空。"""
+        primary = self._ai_profile("grader_primary") or self._ai_profile("evaluator")
+        vision_reader = self._ai_profile("vision_reader") or primary
+        sec_raw = self._resolve_role_profiles("grader_secondary")
+        sec_list = [p for p in sec_raw if isinstance(p, dict)]
+        if not sec_list:
+            sp = self._ai_profile("grader_secondary")
+            if isinstance(sp, dict):
+                sec_list = [sp]
+        arbiter = self._ai_profile("arbiter")
+        return {
+            "vision_reader": vision_reader,
+            "grader_primary": primary,
+            "secondary_profiles": sec_list,
+            "arbiter_profile": arbiter,
+        }
+
+    def _media_url(self, sha: str, variant: str = "orig") -> str:
+        s = str(sha or "").strip().lower()
+        if not s:
+            return ""
+        return f"/api/course_media/{s}?variant={urllib.parse.quote(variant)}"
+
+    def _handle_course_media_action(self, atype: str, body: dict) -> dict | None:
+        """处理课程作答图片上传、存储统计、缓存清理与视觉链路诊断轨迹。"""
+        if atype == "course_media_upload":
+            if self.attempt_media is None:
+                return {"ok": False, "error": "媒体存储未就绪（course.attempt_media 尚未加载）。"}
+            try:
+                data_url = str(body.get("data_url") or body.get("image_data_url") or body.get("image") or "").strip()
+                b64_raw = str(body.get("bytes_b64") or "").strip()
+                kind = str(body.get("kind") or "answer").strip() or "answer"
+                meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
+                if kind and "role" not in meta:
+                    meta = {**meta, "role": kind}
+                if data_url:
+                    if hasattr(self.attempt_media, "put_data_url"):
+                        ref = self.attempt_media.put_data_url(data_url, meta=meta)
+                    else:
+                        return {"ok": False, "error": "媒体存储缺少 put_data_url 接口。"}
+                elif b64_raw:
+                    import base64
+                    raw_bytes = base64.b64decode(b64_raw)
+                    mime = str(body.get("mime") or "image/jpeg")
+                    ref = self.attempt_media.put_bytes(raw_bytes, mime=mime, meta=meta)
+                else:
+                    return {"ok": False, "error": "缺少图片数据。"}
+                if not isinstance(ref, dict):
+                    ref = {"id": str(ref or ""), "sha256": str(ref or "")}
+                sha = str(ref.get("sha256") or ref.get("id") or ref.get("hash") or "").strip().lower()
+                thumb_sha = str(ref.get("thumb_sha256") or ref.get("thumb_hash") or sha).strip().lower()
+                out_ref = dict(ref)
+                out_ref.setdefault("sha256", sha)
+                out_ref.setdefault("id", sha)
+                thumb_url = self._media_url(thumb_sha or sha, "thumb")
+                orig_url = self._media_url(sha, "orig")
+                out_ref["thumb_url"] = thumb_url
+                out_ref["orig_url"] = orig_url
+                return {"ok": True, "image_ref": out_ref, "thumb_url": thumb_url, "orig_url": orig_url}
+            except Exception as exc:
+                return {"ok": False, "error": f"图片上传落盘失败：{exc}"}
+
+        if atype == "course_media_stats":
+            if self.attempt_media is None:
+                return {"ok": False, "error": "媒体存储未就绪。"}
+            try:
+                stats = self.attempt_media.storage_stats()
+                return {"ok": True, "stats": stats}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "course_media_clear_cache":
+            if self.attempt_media is None:
+                return {"ok": False, "error": "媒体存储未就绪。"}
+            try:
+                res = self.attempt_media.clear_cache()
+                return {"ok": True, "cleared": res}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if atype == "vision_traces":
+            try:
+                from course import vision_pipeline
+                limit = int(body.get("limit") or 50)
+                traces = vision_pipeline.recent_traces(limit=limit) if hasattr(vision_pipeline, "recent_traces") else []
+                return {"ok": True, "traces": traces}
+            except Exception as exc:
+                return {"ok": False, "error": f"读取视觉轨迹失败：{exc}", "traces": []}
+        return None
 
     def _attach_track_guidance(self, comp: dict, course_id: str, subj_snap: dict | None) -> dict | None:
         """为课程轨道快照附加跨章节素养教学指导（0 次模型请求，不读取旧版课时掌握度）。"""
@@ -1001,15 +1192,29 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
         if not isinstance(exercise, dict):
             return exercise
+        verify_err = ""
         try:
             from course.course_ai import verify_and_correct_exercise
             corrected = verify_and_correct_exercise(self._ai_profile("verifier"), exercise, subject=subject)
-        except Exception:
-            return exercise
+        except Exception as exc:
+            verify_err = str(exc)[:300]
+            out = dict(exercise)
+            prev_v = out.get("verification") if isinstance(out.get("verification"), dict) else {}
+            out["verification"] = {
+                **prev_v,
+                "status": "error",
+                "ok": False,
+                "error": verify_err or "核验异常",
+            }
+            return out
         store = self._practice_store(subject)
         mid = exercise.get("module_id")
+        v_status = corrected.get("verification") if isinstance(corrected, dict) and isinstance(corrected.get("verification"), dict) else None
         if corrected == exercise or store is None or not mid:
-            return exercise
+            out = dict(corrected if isinstance(corrected, dict) else exercise)
+            if v_status is None:
+                out.setdefault("verification", {"status": "verified", "ok": True, "corrected": False})
+            return out
         with store._lock:
             current = store._state["exercises"].get(mid)
             candidates = list(current) if isinstance(current, list) else [current]
@@ -1018,11 +1223,17 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 if not item or item.get("id") != exercise["id"]:
                     continue
                 if not (item.get("submitted") or item.get("evaluated_at") or item.get("teacher_confirmed")):
-                    item.update({k: v for k, v in corrected.items() if v != exercise.get(k)})
+                    diff = {k: v for k, v in corrected.items() if v != exercise.get(k)}
+                    if v_status is None:
+                        diff["verification"] = {"status": "corrected", "ok": True, "corrected": True, "fields": sorted(diff.keys())}
+                    item.update(diff)
                     remember_exercise(store._state, item, correction=True)
                     store._save()
                 return dict(item)
-        return exercise
+        out = dict(corrected if isinstance(corrected, dict) else exercise)
+        if v_status is None:
+            out["verification"] = {"status": "corrected", "ok": True, "corrected": True}
+        return out
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str((body or {}).get("type") or "")
@@ -1046,7 +1257,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 return {"ok": False, "error": "英语试用期暂不开放跨阶段摸底，请从 Stage 0 开始。"}
             if unit_id and not unit_is_open(course_id, unit_id):
                 return {"ok": False, "error": "试用期仅开放 Stage 0。"}
-        for handler in (self._handle_builtin_action, self._handle_gaokao_action, self._handle_ai_action, self._handle_report_action):
+        for handler in (self._handle_course_media_action, self._handle_builtin_action, self._handle_gaokao_action, self._handle_ai_action, self._handle_report_action):
             res = handler(atype, body)
             if res is not None:
                 return res

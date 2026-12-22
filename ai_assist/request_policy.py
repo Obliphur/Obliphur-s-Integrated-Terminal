@@ -14,6 +14,24 @@ _lock = Lock()
 _routes = {}
 _fields = re.compile(r"reasoning(?:_effort)?|effort|thinking(?:level|budget|config)?|budget_tokens|output_config", re.I)
 _reject = re.compile(r"unsupported|not support|unknown|invalid|unexpected|not (?:allowed|permitted|available)|unrecognized|must be|only supports|extra inputs|不支持|未知|无效|不允许", re.I)
+_REJECT_IMAGE_RE = re.compile(
+    r"(?:"
+    r"image_url|inline_?data|input_image|media_type|base64"
+    r"|(?:images?|vision|multimodal|media|pictures?)\b.{0,40}\b(?:not supported|unsupported|not allowed|invalid|disabled|unavailable|does not support)"
+    r"|(?:does not support|do not support|not support|cannot process|can't process|no support for)\b.{0,40}\b(?:images?|vision|multimodal|media|pictures?|image_url)"
+    r"|unknown variant.*image|expected.*string.*content"
+    r"|不支持.{0,12}(?:图片|图像|视觉|多模态)|无法.{0,10}(?:识别|处理|读取).{0,8}(?:图片|图像)|(?:图片|图像|视觉).{0,12}(?:不支持|无效|不允许)"
+    r")",
+    re.I | re.S,
+)
+
+
+def is_vision_rejected(error_text: str) -> bool:
+    """判定错误文本是否明确表明当前模型/代理拒绝图片或不支持视觉输入。"""
+    text = str(error_text or "")
+    if not text:
+        return False
+    return bool(_REJECT_IMAGE_RE.search(text))
 
 
 def task(profile, name, level):
@@ -151,7 +169,8 @@ def dispatch(profile, body, send):
     """重试范围仅限当前 HTTP 请求，避免重放已经完成的工具调用。"""
     started = time.monotonic()
     level = effort(profile)
-    strict = profile.get("_course") and profile.get("strict_course") == "on"
+    strict_vision = bool(profile.get("_strict_vision"))
+    strict = bool((profile.get("_course") and profile.get("strict_course") == "on") or strict_vision)
     images = image_info(body)
     route = []
     key = (profile.get("base_url"), profile.get("config_id"), profile.get("protocol"), profile.get("model"),
@@ -175,7 +194,7 @@ def dispatch(profile, body, send):
                           and _fields.search(msg) and _reject.search(msg)
                           and not re.search("quota|balance|billing|credit|rate limit|余额|额度|context length", msg, re.I))
             if not compatible or level == "default" or strict or actual == "默认":
-                record(profile, started, actual, limit, images, "严格模式拒绝降级" if strict and compatible else "失败")
+                record(profile, started, actual, limit, images, "严格视觉模式拒绝降级" if strict_vision and compatible else ("严格模式拒绝降级" if strict and compatible else "失败"))
                 raise
             level = "high" if level in ("max", "xhigh") else "default"
             candidate = lower(profile, body, level)

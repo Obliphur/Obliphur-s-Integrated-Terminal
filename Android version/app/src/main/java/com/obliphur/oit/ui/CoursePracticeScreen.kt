@@ -775,14 +775,38 @@ internal fun CoursePracticeScreen(
                     }
                 }
             } else if (row.has("reading") || row.has("writing")) {
-                LanguageAssignment(row, input, !busy, { input = it }) { answer ->
-                    runTask {
-                        val mark = practice.reviewLanguage(store, row, answer)
-                        val saved = practice.answer(current, answer, mark)
-                        recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, evidenceDifficulty, evidenceNovelty)
-                        saved
-                    }
-                }
+                LanguageAssignment(
+                    row = row,
+                    draft = input,
+                    enabled = !busy,
+                    change = { input = it },
+                    submit = { answer ->
+                        val attached = attachments.toList()
+                        val images = attached.map { it.bytes }
+                        runTask {
+                            val refs = if (attached.isNotEmpty()) {
+                                persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)
+                            } else emptyList()
+                            val mark = withAnswerImages(images) {
+                                practice.reviewLanguage(store, row, answer)
+                            }
+                            val saved = if (refs.isNotEmpty()) {
+                                val withRefs = practice.update(current) { _, item ->
+                                    val arr = JSONArray()
+                                    refs.forEach { arr.put(it) }
+                                    item.put("user_image_refs", arr)
+                                        .put("submission_mode", if (input.isNotBlank()) "mixed" else "photo")
+                                }
+                                practice.answer(withRefs, answer, mark)
+                            } else practice.answer(current, answer, mark)
+                            recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, evidenceDifficulty, evidenceNovelty)
+                            saved
+                        }
+                    },
+                    attachments = attachments,
+                    setBusy = { busy = it },
+                    reportError = { error = it },
+                )
             } else if (midi != null) {
                 key(current.getString("id"), index) {
                     val exList = CoursePerformance.exercises(practice.unit)
@@ -797,24 +821,36 @@ internal fun CoursePracticeScreen(
                 }
             } else {
                 Dim(row.optString("hint"), color = o.accent)
-                CourseAnswerField(input, !busy) { input = it }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnswerImages(attachments, busy, { busy = it }, { error = it })
-                }
+                AnswerImages(attachments, busy, { busy = it }, { error = it })
+                var showText by rememberSaveable(current.optString("id"), index) { mutableStateOf(input.isNotBlank()) }
+                PlainButton(if (showText) "收起文字补充" else "文字补充（可选）", !busy) { showText = !showText }
+                if (showText) CourseAnswerField(input, !busy) { input = it }
                 AccentButton(tr("提交批改"), !busy && (input.isNotBlank() || attachments.isNotEmpty()), Modifier.fillMaxWidth()) {
-                    val images = attachments.map { it.bytes }
+                    val attached = attachments.toList()
+                    val images = attached.map { it.bytes }
                     val answer = input.trim().ifEmpty { "（作答见附图）" }
                     val original = input
                     val diffVal = if (reportTraining) configuredDifficulty else targets?.level ?: practiceDifficultyNum(current.getString("difficulty"))
                     val novVal = if (reportTraining) configuredNovelty else targets?.creativity ?: 50
                     runTask {
+                        val refs = if (attached.isNotEmpty()) {
+                            persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)
+                        } else emptyList()
                         val pending = if (gaokao && original != row.optString("draft")) practice.saveDraft(current, original) else current
                         val savedFw = store.competency().optJSONObject("frameworks")?.optJSONObject(practice.course.id)
                         val plan = row.optJSONArray("assessment_plan")
                         val mark = withAnswerImages(images) {
                             practice.review(store, stem, answer, label, current.getString("difficulty"), assessmentPlan = plan, savedFw = savedFw)
                         }
-                        val saved = practice.answer(pending, answer, mark)
+                        val prepared = if (refs.isNotEmpty()) {
+                            practice.update(pending) { _, item ->
+                                val arr = JSONArray()
+                                refs.forEach { arr.put(it) }
+                                item.put("user_image_refs", arr)
+                                    .put("submission_mode", if (original.isNotBlank()) "mixed" else "photo")
+                            }
+                        } else pending
+                        val saved = practice.answer(prepared, answer, mark)
                         recordPracticeEvidence(store, practice, trainingSession, saved, index, mark, diffVal, novVal)
                         saved
                     }

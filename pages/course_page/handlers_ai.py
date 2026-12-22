@@ -40,10 +40,13 @@ class _AIHandlersMixin:
         if atype == "ai_assign_role":
             role = str(body.get("role") or "")
             pid = str(body.get("profile_id") or "").strip() or None
-            if role not in ("teacher", "generator", "verifier", "evaluator", "compressor"):
+            if role not in (
+                "teacher", "generator", "verifier", "evaluator", "compressor",
+                "vision_reader", "grader_primary", "grader_secondary", "arbiter",
+            ):
                 return {"ok": False, "error": f"未知角色：{role}"}
             with self.ai_store._lock:
-                self.ai_store._state["models"]["roles"][role] = pid
+                self.ai_store._state.setdefault("models", {}).setdefault("roles", {})[role] = pid
                 self.ai_store._save()
             return {"ok": True, "ai_models": self._oit_public_model_config()}
 
@@ -129,14 +132,39 @@ class _AIHandlersMixin:
             course_label = desc.name if desc else course
             prompt = str(body.get("prompt") or "").strip()
             image_data = body.get("image") or ""
+            image_refs = body.get("image_refs") if isinstance(body.get("image_refs"), list) else []
             unit = str(body.get("unit") or "")
             unit_info = str(body.get("unit_info") or "")
             exercise_id = str(body.get("exercise_id") or "")
             lesson_mode = bool(body.get("lesson_mode", False))
             lesson_id = str(body.get("lesson_id") or "").strip()
             req_id = str(body.get("request_id") or uuid.uuid4().hex)
-            if not prompt and not image_data:
+            if not prompt and not image_data and not image_refs:
                 return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
+            # 若前端只传 image_refs 而未传 base64，按需从 AttemptMediaStore 解码回填给多模态教师
+            resolved_images = image_data
+            if not resolved_images and image_refs and getattr(self, "attempt_media", None) is not None:
+                tmp_urls = []
+                for ref in image_refs[:12]:
+                    sha = str(ref.get("sha256") or ref.get("id") or "").strip().lower() if isinstance(ref, dict) else str(ref or "").strip().lower()
+                    if not sha:
+                        continue
+                    try:
+                        res = self.attempt_media.read_bytes(sha, kind="orig")
+                    except TypeError:
+                        res = self.attempt_media.read_bytes(sha)
+                    except Exception:
+                        res = None
+                    if isinstance(res, tuple):
+                        raw, mime = res[0], (res[1] or "")
+                    else:
+                        raw, mime = res, ""
+                    if raw:
+                        if not mime:
+                            mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else ("image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg")
+                        tmp_urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
+                if tmp_urls:
+                    resolved_images = tmp_urls
             fallback = self._ai_profile("teacher")
             job_id = f"tjob_{uuid.uuid4().hex[:10]}"
             with self._teacher_jobs_lock:
@@ -147,7 +175,7 @@ class _AIHandlersMixin:
 
             def _run_teacher():
                 try:
-                    res = self.ai_store.ask_teacher(
+                    ask_kw = dict(
                         course=course,
                         course_label=course_label,
                         prompt=prompt,
@@ -155,10 +183,31 @@ class _AIHandlersMixin:
                         unit_info=unit_info,
                         learner_summary=learner_summary,
                         request_id=req_id,
-                        image_data=image_data,
+                        image_data=resolved_images,
                         practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
                         fallback_profile=fallback,
                     )
+                    if image_refs:
+                        ask_kw["image_refs"] = image_refs
+                    try:
+                        res = self.ai_store.ask_teacher(**ask_kw)
+                    except TypeError:
+                        ask_kw.pop("image_refs", None)
+                        res = self.ai_store.ask_teacher(**ask_kw)
+                    if image_refs and isinstance(res, dict) and isinstance(res.get("exchange"), dict):
+                        res["exchange"].setdefault("image_refs", image_refs)
+                        # 同步写入历史记录（若 store 未自动记录 image_refs）
+                        try:
+                            eid = res["exchange"].get("id")
+                            if eid is not None:
+                                with self.ai_store._lock:
+                                    for ex_item in reversed(self.ai_store._state.get("context", {}).get("exchanges", [])):
+                                        if ex_item.get("id") == eid:
+                                            ex_item.setdefault("image_refs", image_refs)
+                                            self.ai_store._save()
+                                            break
+                        except Exception:
+                            pass
                     reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")
                     teacher_confirmed = bool(
                         exercise_id and body.get("practice_mode", True)
@@ -332,21 +381,76 @@ class _AIHandlersMixin:
         if atype == "camera_capture":
             try:
                 cam = str(body.get("camera") or "").strip()
+                want_ref = bool(body.get("store_media", False))
                 if cam.startswith("phone|"):
                     if self.sync is None:
                         return {"ok": False, "error": "设备同步未就绪，无法调用手机相机。"}
                     pid = cam[6:]
-                    raw = self.sync.request_phone_photo(pid)
-                    b64 = base64.b64encode(raw).decode("ascii")
+                    photo_res = self.sync.request_phone_photo(pid)
+                    if isinstance(photo_res, dict):
+                        if photo_res.get("waiting_user_tap") or photo_res.get("status") == "waiting_user_tap":
+                            return {"ok": True, **photo_res}
+                        out = {"ok": True, **photo_res}
+                        iref = photo_res.get("image_ref")
+                        if isinstance(iref, dict):
+                            sha = str(iref.get("sha256") or iref.get("id") or "").strip().lower()
+                            if sha:
+                                out.setdefault("thumb_url", f"/api/course_media/{sha}?variant=thumb")
+                                out.setdefault("orig_url", f"/api/course_media/{sha}?variant=orig")
+                        return out
+                    raw = photo_res
                     mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
-                    return {"ok": True, "image": f"data:{mime};base64,{b64}"}
+                    out: dict = {"ok": True}
+                    if getattr(self, "attempt_media", None) is not None:
+                        try:
+                            ref = self.attempt_media.put_bytes(raw, mime=mime, meta={"role": "camera"})
+                            sha = str((ref or {}).get("sha256") or (ref or {}).get("id") or "").strip().lower()
+                            if sha:
+                                out["image_ref"] = {
+                                    **ref,
+                                    "sha256": sha,
+                                    "id": sha,
+                                    "thumb_url": f"/api/course_media/{sha}?variant=thumb",
+                                    "orig_url": f"/api/course_media/{sha}?variant=orig",
+                                }
+                                out["thumb_url"] = out["image_ref"]["thumb_url"]
+                                out["orig_url"] = out["image_ref"]["orig_url"]
+                        except Exception:
+                            pass
+                    if not want_ref or "image_ref" not in out:
+                        b64 = base64.b64encode(raw).decode("ascii")
+                        out["image"] = f"data:{mime};base64,{b64}"
+                    return out
                 from camera_capture import capture
                 local_cam = cam[3:] if cam.startswith("pc|") else cam
-                raw = capture(camera=local_cam)
+                try:
+                    raw = capture(camera=local_cam, fmt="jpeg", quality=92)
+                except TypeError:
+                    raw = capture(camera=local_cam)
                 if not raw:
                     return {"ok": False, "error": "没有找到可用的摄像头或拍照失败。"}
-                b64 = base64.b64encode(raw).decode("ascii")
-                return {"ok": True, "image": f"data:image/png;base64,{b64}"}
+                mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"
+                out = {"ok": True}
+                if getattr(self, "attempt_media", None) is not None:
+                    try:
+                        ref = self.attempt_media.put_bytes(raw, mime=mime, meta={"role": "camera"})
+                        sha = str((ref or {}).get("sha256") or (ref or {}).get("id") or "").strip().lower()
+                        if sha:
+                            out["image_ref"] = {
+                                **ref,
+                                "sha256": sha,
+                                "id": sha,
+                                "thumb_url": f"/api/course_media/{sha}?variant=thumb",
+                                "orig_url": f"/api/course_media/{sha}?variant=orig",
+                            }
+                            out["thumb_url"] = out["image_ref"]["thumb_url"]
+                            out["orig_url"] = out["image_ref"]["orig_url"]
+                    except Exception:
+                        pass
+                if not want_ref or "image_ref" not in out:
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    out["image"] = f"data:{mime};base64,{b64}"
+                return out
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 

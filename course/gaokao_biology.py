@@ -318,7 +318,26 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             return copy.deepcopy(item)
 
     @guard_submission
-    def submit_attempt(self, ai_store: Any, module_id: str, exercise_id: str, user_answer: str, *, profile: dict | None = None, grading_competency_prompt: str = "") -> dict[str, Any]:
+    def submit_attempt(
+        self,
+        ai_store: Any,
+        module_id: str,
+        exercise_id: str,
+        user_answer: str = "",
+        *,
+        process: str = "",
+        profile: dict | None = None,
+        grading_competency_prompt: str = "",
+        image_data_url: str | list[str] | None = None,
+        image_meta: list[dict[str, Any]] | None = None,
+        image_refs: list[dict[str, Any]] | None = None,
+        confirmed_transcription: str = "",
+        secondary_profiles: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
+        arbiter_profile: dict[str, Any] | None = None,
+        is_retry: bool = False,
+        prev_image_data_url: str | list[str] | None = None,
+        upload_ms: int = 0,
+    ) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             exs = list((self._state.get("exercises") or {}).get(mid) or [])
@@ -326,14 +345,94 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             if not target:
                 raise ValueError(f"未找到生物题目：{exercise_id}")
         ans = (user_answer or "").strip()
-        if not ans:
-            raise ValueError("作答内容不能为空")
+        img_pack = self._prepare_submission_inputs(
+            image_data_url=image_data_url, image_meta=image_meta,
+            image_refs=image_refs, prev_image_data_url=prev_image_data_url,
+        )
+        has_images = bool(img_pack["urls"] or img_pack["hashes"])
+        if not ans and not has_images:
+            raise ValueError("请上传作答图片或填写作答内容")
+        prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
+        if has_images and not prof and not secondary_profiles:
+            raise ValueError("图片作答需要配置支持视觉的阅卷模型，本次作答未计入结果。")
+        submission_mode = ("image_with_text" if ans else "image_only") if has_images else "text_only"
+        if has_images:
+            from .vision_pipeline import grade_multimodal
+            g_prof = practice_profile(prof, question=target, has_images=True, image_count=len(img_pack["urls"])) if prof else None
+            res = grade_multimodal(
+                subject_id=self.course_id,
+                question_text=question_text(target),
+                expected_answer=str(target.get("answer") or target.get("expected_answer") or ""),
+                solution=str(target.get("solution") or ""),
+                user_answer=ans,
+                user_process=str(process or ""),
+                images=img_pack["urls"],
+                image_metas=img_pack["metas"],
+                image_hashes=img_pack["hashes"],
+                primary_profile=g_prof,
+                secondary_profiles=secondary_profiles,
+                arbiter_profile=arbiter_profile,
+                competency_prompt=str(grading_competency_prompt or "").strip(),
+                confirmed_transcription=confirmed_transcription,
+                prev_images=img_pack["prev_urls"] or None,
+            )
+            if res["verdict"] in ("UNREADABLE", "CONFLICT", "QUESTION_INVALID") or res["passed"] is None:
+                pending = copy.deepcopy(target)
+                self._apply_vision_fields(pending, res, submission_mode=submission_mode, img_pack=img_pack, upload_ms=upload_ms, is_retry=is_retry)
+                pending.update(
+                    verdict=res["verdict"],
+                    submitted=False,
+                    is_correct=None,
+                    process_feedback=res.get("feedback") or "",
+                    unreadable_regions=res.get("unreadable_regions") or [],
+                    needs_rescan=(res["verdict"] == "UNREADABLE"),
+                    needs_user_confirm=(res["verdict"] == "CONFLICT" or res.get("transcription_confidence") == "low"),
+                )
+                return pending
+            passed = bool(res["passed"])
+            feedback = str(res.get("feedback") or "")
+            comp_evidence = extract_competency_evidence(res.get("raw") or "") if grading_competency_prompt else []
+            fp = f"{ans}\u241f{str(process or '').strip()}\u241f{','.join(img_pack['hashes'])}"
+            with self._lock:
+                for e in self._state.get("exercises", {}).get(mid, []):
+                    if e.get("id") == exercise_id:
+                        was_evaluated = bool(e.get("evaluated_at")) and not is_retry
+                        self._apply_vision_fields(e, res, submission_mode=submission_mode, img_pack=img_pack, upload_ms=upload_ms, is_retry=is_retry)
+                        if not was_evaluated and not e.get("disputed"):
+                            record_practice_result(self._state, mid, e, passed)
+                            fe = res.get("first_error") or {}
+                            self._record_wrong_book(
+                                mid, e, passed,
+                                user_answer=ans or str(res.get("recognized_answer") or "[图片作答]"),
+                                feedback=feedback,
+                                submission_mode=submission_mode,
+                                recognized_answer=str(res.get("recognized_answer") or ""),
+                                image_count=len(img_pack["hashes"]),
+                                image_hashes=img_pack["hashes"],
+                                user_image_refs=img_pack["refs"],
+                                annotation_overlay=str(e.get("annotation_overlay") or ""),
+                                first_error_summary=str(fe.get("anchor_text") or fe.get("error_type") or ""),
+                                sub_tags=res.get("sub_tags") or [],
+                                consensus_state=str(res.get("consensus_state") or ""),
+                                transcription=str(res.get("transcription") or ""),
+                                is_retry=is_retry,
+                            )
+                        if not was_evaluated or is_retry:
+                            e.update(
+                                user_answer=ans, _submitted_answer=ans, _submitted_fingerprint=fp,
+                                process_feedback=feedback, status="passed" if passed else "evaluated",
+                                is_correct=passed, verdict=res["verdict"], evaluated_at=_now_iso(),
+                            )
+                            if comp_evidence:
+                                e["competency_evidence"] = comp_evidence
+                            self._save()
+                        return copy.deepcopy(e)
+            raise ValueError(f"题目状态更新失败：{exercise_id}")
         feedback = ""
         passed = False
         ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
-        prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
         if prof:
             try:
                 sys_p = (
@@ -361,9 +460,6 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                 if verdict is not None:
                     passed = verdict
                     ai_verdict = True
-                else:
-                    ref = exercise_answer(target)
-                    passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
                 if comp_prompt:
                     comp_evidence = extract_competency_evidence(raw_fb)
             except Exception as exc:
@@ -374,6 +470,9 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         if target.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
             detail = f"（{eval_err}）" if eval_err else ""
             raise ValueError(f"主观题未获得有效 AI 判定{detail}，本次作答未计入结果；请检查阅卷模型后重试。")
+        if not ai_verdict and prof:
+            detail = f"（{eval_err}）" if eval_err else ""
+            raise ValueError(f"未获得有效 AI 判定{detail}，本次作答未计入结果；请重试。")
         if not feedback:
             ref = exercise_answer(target)
             passed = bool(ref and norm_objective_answer(ans) == norm_objective_answer(ref))
@@ -388,7 +487,8 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                     if not was_evaluated:
                         e["user_answer"] = ans
                         e["_submitted_answer"] = ans
-                        e["_submitted_fingerprint"] = f"{ans}\u241f"
+                        e["_submitted_fingerprint"] = f"{ans}\u241f{str(process or '').strip()}\u241f"
+                        e["submission_mode"] = "text_only"
                         e["process_feedback"] = feedback
                         e["status"] = "passed" if passed else "evaluated"
                         e["evaluated_at"] = _now_iso()

@@ -55,13 +55,15 @@ function renderPhysicsModuleView(area) {
       }
       html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
-        '<div class="grid-2">' +
-          '<input class="input" id="physAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入最终答案…" />' +
-          '<div class="row"><button class="btn btn-primary" id="btnPhysSubmitEx"' + ((ex.submitted || physSubmitting) ? ' disabled' : '') + '>' + (ex.submitted ? '已完成阅卷' : (physSubmitting ? '正在阅卷…' : '提交答案')) + '</button>' +
-          '<button class="btn" id="btnPhysAskEx">带题问教师</button>' +
-          (!ex.disputed ? '<button class="btn btn-err" id="btnPhysDispute">标记异议</button>' : '') + '</div>' +
-        '</div>' +
-        '<textarea class="textarea" id="physProcInput" rows="3" placeholder="选填：写下模型识别、受力/能量/动量方程与临界判断，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
+        renderAnswerComposerHtml({
+          subjKey: 'physics', ex,
+          noteInputId: 'physAnsInput', procInputId: 'physProcInput',
+          submitBtnId: 'btnPhysSubmitEx', askBtnId: 'btnPhysAskEx', disputeBtnId: 'btnPhysDispute',
+          notePlaceholder: '补充说明或终答，选填',
+          procPlaceholder: '仅在需要补充模型识别/受力/能量方程时填写…',
+          submitted: !!ex.submitted, submitting: physSubmitting,
+          askLabel: '带题问教师',
+        });
       if (ex.submitted) {
         html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
           (ex.is_correct ? '答案正确！' : ('答案不匹配，参考答案：' + renderSimpleMd(ex.expected_answer || ''))) + '</div>';
@@ -82,7 +84,14 @@ function renderPhysicsModuleView(area) {
 
   area.innerHTML = html;
   _bindGaokaoTabActions(area, 'physics', curMod, runGen);
-  if (tab === 'practice') bindPracticeDrafts(ex, 'physAnsInput', 'physProcInput');
+  if (tab === 'practice') {
+    bindPracticeDrafts(ex, 'physAnsInput', 'physProcInput');
+    bindAnswerComposer(area, {
+      subjKey: 'physics', ex, noteInputId: 'physAnsInput', submitBtnId: 'btnPhysSubmitEx',
+      onStatus: msg => { physStatusMsg = msg; },
+      onSubmit: extra => { if ($('btnPhysSubmitEx')) $('btnPhysSubmitEx')._acExtra = extra; $('btnPhysSubmitEx')?.click(); },
+    });
+  }
   _bindGaokaoWrongBook(area, 'physics', phy);
 
   area.querySelectorAll('[data-phys-mod]').forEach(btn => {
@@ -119,9 +128,12 @@ function renderPhysicsModuleView(area) {
       if (!_gaokaoBeginSubmit(physSubmitKey)) return;
       const ans = ($('physAnsInput') && $('physAnsInput').value) || '';
       const proc = ($('physProcInput') && $('physProcInput').value) || '';
-      if (!ans.trim()) {
+      const pages = _acGetPages('physics', ex.id);
+      const extra = $('btnPhysSubmitEx')._acExtra || {};
+      $('btnPhysSubmitEx')._acExtra = null;
+      if (!ans.trim() && !pages.length) {
         _gaokaoEndSubmit(physSubmitKey);
-        physStatusMsg = '请先输入答案';
+        physStatusMsg = '请先上传作答图片或填写补充文字';
         renderMain();
         return;
       }
@@ -129,16 +141,18 @@ function renderPhysicsModuleView(area) {
       renderMain();
       let ok = false;
       try {
-        const r = await postAction({
+        const media = _acBuildSubmitPayload('physics', ex, ans, proc);
+        const r = await postAction(Object.assign({
           type: 'phys_submit_exercise',
           exercise_id: ex.id,
           module_id: sel,
           answer: ans,
           process: proc,
-        });
+        }, media, extra));
         if (r && r.ok) {
           ok = true;
-          physStatusMsg = '';
+          if (!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm))) _acClearPages('physics', ex.id);
+          physStatusMsg = (r.exercise && r.exercise.needs_rescan) ? '图片需重拍' : ((r.exercise && r.exercise.needs_user_confirm) ? '请核对识别转写' : '');
           await fetchState();
         } else {
           physStatusMsg = (r && r.error) || '提交失败';

@@ -12,7 +12,7 @@ from ctypes import byref, c_int, c_void_p, c_ulong
 import tempstore
 
 
-def _media_foundation_photo(camera: str = "") -> bytes:
+def _media_foundation_photo(camera: str = "", fmt: str = "png", quality: int = 92) -> bytes:
     """通过 OIT 已有的 Media Foundation 封装抓取一帧，不依赖外部相机包。"""
     if os.name != "nt":
         return b""
@@ -84,10 +84,26 @@ def _media_foundation_photo(camera: str = "") -> bytes:
             if g.GdipCreateBitmapFromScan0(width, height, width * 4, avatar._FORMAT_ARGB,
                                            ctypes.cast(pixels, c_void_p), byref(bitmap)) != 0:
                 return b""
-            fd, path = tempstore.mkstemp("misc", prefix="camera-shot-", suffix=".png")
+            want_jpeg = str(fmt or "png").strip().lower() in ("jpg", "jpeg")
+            suffix = ".jpg" if want_jpeg else ".png"
+            fd, path = tempstore.mkstemp("misc", prefix="camera-shot-", suffix=suffix)
             os.close(fd)
             try:
-                avatar._save_png(g, bitmap, path)
+                if want_jpeg:
+                    saved = False
+                    try:
+                        from course import image_pipeline
+                        jpg_bytes = image_pipeline.encode_rgba_to_jpeg(bytes(frame), width, height, quality=quality)
+                        if jpg_bytes:
+                            with open(path, "wb") as jf:
+                                jf.write(jpg_bytes)
+                            saved = True
+                    except Exception:
+                        saved = False
+                    if not saved:
+                        avatar._save_png(g, bitmap, path)
+                else:
+                    avatar._save_png(g, bitmap, path)
                 with open(path, "rb") as stream_file:
                     return stream_file.read()
             finally:
@@ -129,9 +145,12 @@ def _opencv():
         return None
 
 
-def capture(camera: str = "") -> bytes:
-    """打开本机指定或默认摄像头抓取一帧，返回 PNG 字节；不可用时返回空字节。"""
-    native = _media_foundation_photo(camera)
+def capture(camera: str = "", fmt: str = "png", quality: int = 92) -> bytes:
+    """打开本机指定或默认摄像头抓取一帧，默认返回 PNG 字节（可选 fmt='jpeg' + quality）；不可用时返回空字节。"""
+    norm_fmt = str(fmt or "png").strip().lower()
+    want_jpeg = norm_fmt in ("jpg", "jpeg")
+    q = max(1, min(100, int(quality or 92)))
+    native = _media_foundation_photo(camera, fmt="jpeg" if want_jpeg else "png", quality=q)
     if native:
         return native
     cv2 = _opencv()
@@ -147,7 +166,12 @@ def capture(camera: str = "") -> bytes:
                         if ok and candidate is not None and getattr(candidate, "size", 0):
                             frame = candidate
                     if frame is not None:
-                        ok, encoded = cv2.imencode(".png", frame)
+                        if want_jpeg:
+                            ok, encoded = cv2.imencode(".jpg", frame, [int(getattr(cv2, "IMWRITE_JPEG_QUALITY", 1)), q])
+                            if not ok:
+                                ok, encoded = cv2.imencode(".png", frame)
+                        else:
+                            ok, encoded = cv2.imencode(".png", frame)
                         if ok:
                             return bytes(encoded)
             finally:
@@ -166,11 +190,16 @@ def capture(camera: str = "") -> bytes:
     name = str(camera or (devices[0].get("name") if devices else "") or "")
     if not name:
         return b""
-    fd, out = tempstore.mkstemp("misc", prefix="camera-shot-", suffix=".png")
+    fd, out = tempstore.mkstemp("misc", prefix="camera-shot-", suffix=".jpg" if want_jpeg else ".png")
     os.close(fd)
     try:
-        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "dshow", "-i", f"video={name}",
-                        "-frames:v", "1", "-y", out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "dshow", "-i", f"video={name}",
+               "-frames:v", "1"]
+        if want_jpeg:
+            qscale = max(2, min(31, int(round(31 - (q / 100.0) * 29))))
+            cmd.extend(["-q:v", str(qscale)])
+        cmd.extend(["-y", out])
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=20, check=False)
         try:
             with open(out, "rb") as stream:

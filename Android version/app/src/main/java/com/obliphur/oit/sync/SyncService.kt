@@ -76,6 +76,22 @@ interface SyncLocal {
     fun recStop(cid: String) {}
     /** 电脑端请求调用手机系统相机拍一张照片并回传；返回 Pair(图片字节?, 错误消息)。 */
     fun takeRemotePhoto(who: String): Pair<ByteArray?, String> = null to "unsupported"
+    /** 兼容新协议：携带 request_id 发起远程拍照，可返回 waiting_user_tap 状态。 */
+    fun takeRemotePhotoEx(who: String, requestId: String): JSONObject {
+        val (bytes, err) = takeRemotePhoto(who)
+        val out = JSONObject()
+        if (requestId.isNotEmpty()) out.put("request_id", requestId)
+        if (bytes != null && bytes.isNotEmpty()) {
+            out.put("image_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+        } else {
+            out.put("error", err.ifEmpty { "拍照已取消或失败" })
+        }
+        return out
+    }
+    /** 课程媒体清单（orig/thumb sha256 列表）。 */
+    fun courseMediaInventory(): JSONObject = JSONObject()
+    /** 课程媒体静默接收回调，返回 "" 表示接受拉取，"already" 表示本地已有，其他为拒绝原因。 */
+    fun courseMediaOffered(peerId: String, who: String, o: JSONObject): String = "unsupported"
 }
 
 /** 在界面线程里执行, 等它做完 (同 devsync.MainRunner). post=null 时直接在当前线程执行 (测试用). */
@@ -693,17 +709,17 @@ class SyncService(
         val id = env.optString("from")
         val p = peers()[id] ?: return 401 to JSONObject().put("error", "unpaired")
         val k = SyncCrypto.unhex(p.getString("key"))
-        try { SyncCrypto.unseal(k, env) } catch (_: Exception) {
+        val req = try { SyncCrypto.unseal(k, env) } catch (_: Exception) {
             return 400 to JSONObject().put("error", "bad-request")
         }
         val who = p.optString("name", id)
-        val (bytes, err) = try { local.takeRemotePhoto(who) } catch (e: Exception) { null to (e.message ?: "拍照失败") }
-        val payload = JSONObject()
-        if (bytes != null && bytes.isNotEmpty()) {
-            payload.put("image_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
-        } else {
-            payload.put("error", err.ifEmpty { "拍照已取消或失败" })
+        val reqId = req.optString("request_id").ifBlank { req.optString("session_id") }.trim().take(64)
+        val payload = try {
+            local.takeRemotePhotoEx(who, reqId)
+        } catch (e: Exception) {
+            JSONObject().put("error", e.message ?: "拍照失败")
         }
+        if (reqId.isNotEmpty() && !payload.has("request_id")) payload.put("request_id", reqId)
         return 200 to SyncCrypto.seal(k, myId, payload)
     }
 
@@ -737,6 +753,21 @@ class SyncService(
             val key = o.optString("voice")
             if (!Regex("[0-9a-f]{64}/[0-9a-f]{64}").matches(key)) return bad
             val why = receiveVoice(id, key, clean)
+            return 200 to JSONObject().put("ok", why.isEmpty()).put("why", why)
+        }
+        // 课程答题图片静默通道：存入 CourseMediaStore，不弹“收到文件”提示
+        val cmRaw = o.optJSONObject("course_media")
+        if (cmRaw != null) {
+            val sha = cmRaw.optString("sha256").trim().lowercase()
+            if (!Regex("[0-9a-f]{64}").matches(sha)) return bad
+            val kind = if (cmRaw.optString("kind").trim().lowercase() == "thumb") "thumb" else "orig"
+            val mime = cmRaw.optString("mime").trim().lowercase().take(64)
+            clean.put("course_media", JSONObject().put("sha256", sha).put("kind", kind).put("mime", mime))
+            val why = try {
+                runner.call { local.courseMediaOffered(id, p.optString("name", "?"), clean) }
+            } catch (e: Exception) {
+                return 503 to JSONObject().put("error", e.message)
+            }
             return 200 to JSONObject().put("ok", why.isEmpty()).put("why", why)
         }
         // 合约录像 (18.8): 带 cid 的发给 recOffered (自动收下), 不走 fileOffered (不问用户存到哪里)
@@ -1575,6 +1606,7 @@ class SyncService(
             for (k in gone.keys().asSequence().toList()) if (gone.optLong(k) < cutoff) gone.remove(k)
             JSONObject().put("v", PROTO).put("device", deviceInfo()).put("ledgers", ledgers).put("docs", docs).put("status", status)
                 .put("gone", JSONObject(gone.toString())).put("dev", local.devMode()).put("voices", voiceInventory())
+                .put("course_media", local.courseMediaInventory())
         }
     }
 

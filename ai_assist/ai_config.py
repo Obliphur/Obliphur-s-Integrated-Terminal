@@ -100,6 +100,18 @@ class AIConfig:
                 for field in ("base_url", "model", "protocol", "api_key", "family", "kind", "command", "effort", "image_quality", "strict_course", "preset", "target_device", "target_name"):
                     if isinstance(prof.get(field), str):
                         out[field] = prof[field]
+                if isinstance(prof.get("supports_vision"), bool):
+                    out["supports_vision"] = prof["supports_vision"]
+                if isinstance(prof.get("max_image_bytes"), (int, float)) and not isinstance(prof.get("max_image_bytes"), bool):
+                    if prof["max_image_bytes"] > 0:
+                        out["max_image_bytes"] = int(prof["max_image_bytes"])
+                if isinstance(prof.get("vision_score_by_subject"), dict):
+                    scores = {}
+                    for subj, val in prof["vision_score_by_subject"].items():
+                        if isinstance(subj, str) and isinstance(val, (int, float)) and not isinstance(val, bool):
+                            scores[subj] = float(val)
+                    if scores:
+                        out["vision_score_by_subject"] = scores
                 enc = prof.get("api_key_enc")
                 if isinstance(enc, str) and enc:
                     out["api_key"] = decrypt_key(enc)
@@ -429,6 +441,28 @@ class AIConfig:
         for k, v in fields.items():
             if k in prof and isinstance(v, str):
                 prof[k] = v.strip()
+            elif k == "supports_vision":
+                if v is None:
+                    prof.pop(k, None)
+                elif isinstance(v, bool):
+                    prof[k] = v
+            elif k == "max_image_bytes":
+                if v is None or v == "" or v == 0:
+                    prof.pop(k, None)
+                elif isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                    prof[k] = int(v)
+            elif k == "vision_score_by_subject":
+                if v is None:
+                    prof.pop(k, None)
+                elif isinstance(v, dict):
+                    scores = {}
+                    for subj, val in v.items():
+                        if isinstance(subj, str) and isinstance(val, (int, float)) and not isinstance(val, bool):
+                            scores[subj] = float(val)
+                    if scores:
+                        prof[k] = scores
+                    else:
+                        prof.pop(k, None)
         if fields.get("preset") in PROVIDERS:
             prof["preset"] = fields["preset"]
         preset = prof.get("preset") or "custom"

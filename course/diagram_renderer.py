@@ -621,3 +621,91 @@ def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
                     rendered = rendered.replace(f'id="{mid_name}"', f'id="{uniq}"').replace(f'url(#{mid_name})', f'url(#{uniq})')
             return rendered
     return sanitize_svg(diagram_svg)
+
+
+def render_annotation_overlay(
+    annotations: list[dict[str, Any]] | None = None,
+    *,
+    first_error: dict[str, Any] | None = None,
+    width: int = 1000,
+    height: int = 1000,
+) -> str:
+    """根据归一化 [0..1] bbox 渲染透明底红笔批注 SVG 覆层，经严格白名单净化。"""
+    w = max(100, min(4000, int(width or 1000)))
+    h = max(100, min(4000, int(height or 1000)))
+    items: list[dict[str, Any]] = []
+    if isinstance(first_error, dict) and first_error.get("bbox"):
+        items.append({
+            "kind": "error_box",
+            "bbox": first_error["bbox"],
+            "text": str(first_error.get("error_type") or "首错处")[:16],
+            "primary": True,
+        })
+    for ann in (annotations or [])[:8]:
+        if isinstance(ann, dict) and ann.get("bbox"):
+            items.append(ann)
+    if not items:
+        return ""
+
+    uid = f"ov_{abs(hash(str(items))) & 0xFFFFF:05x}"
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" preserveAspectRatio="none">',
+        f'<defs><marker id="{uid}_arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">'
+        f'<path d="M0,0 L8,3 L0,6 Z" fill="#dc2626"/></marker></defs>',
+    ]
+    for item in items:
+        bbox = item.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            continue
+        try:
+            x1, y1, x2, y2 = [max(0.0, min(1.0, float(v))) for v in bbox]
+        except (TypeError, ValueError):
+            continue
+        if x2 <= x1 or y2 <= y1:
+            continue
+        px, py = x1 * w, y1 * h
+        pw, ph = (x2 - x1) * w, (y2 - y1) * h
+        kind = str(item.get("kind") or "error_box").strip().lower()
+        label = _e(str(item.get("text") or "").strip()[:24])
+        is_primary = bool(item.get("primary"))
+        if kind == "correct_tick":
+            tx, ty = px + pw * 0.85, py + ph * 0.5
+            parts.append(
+                f'<path d="M{tx - 18:.1f},{ty:.1f} L{tx - 6:.1f},{ty + 14:.1f} L{tx + 20:.1f},{ty - 16:.1f}" '
+                f'fill="none" stroke="#16a34a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>'
+            )
+            if label:
+                parts.append(f'<text x="{px + 4:.1f}" y="{max(22.0, py - 6):.1f}" font-size="22" font-weight="700" fill="#15803d">{label}</text>')
+        elif kind == "skip_step":
+            parts.append(
+                f'<rect x="{px:.1f}" y="{py:.1f}" width="{pw:.1f}" height="{ph:.1f}" rx="8" '
+                f'fill="#f59e0b" fill-opacity="0.08" stroke="#d97706" stroke-width="4" stroke-dasharray="10,6"/>'
+            )
+            if label:
+                parts.append(f'<text x="{px:.1f}" y="{max(24.0, py - 8):.1f}" font-size="22" font-weight="700" fill="#b45309">{label}</text>')
+        elif kind == "arrow":
+            parts.append(
+                f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{px + pw:.1f}" y2="{py + ph:.1f}" '
+                f'stroke="#dc2626" stroke-width="5" marker-end="url(#{uid}_arr)"/>'
+            )
+            if label:
+                parts.append(f'<text x="{px + pw * 0.5:.1f}" y="{max(24.0, py - 8):.1f}" font-size="22" font-weight="700" fill="#b91c1c">{label}</text>')
+        elif kind == "label":
+            if label:
+                parts.append(
+                    f'<rect x="{px:.1f}" y="{max(0.0, py - 26):.1f}" width="{max(64, len(label) * 24):.1f}" height="32" rx="6" fill="#dc2626" fill-opacity="0.9"/>'
+                    f'<text x="{px + 8:.1f}" y="{max(22.0, py - 3):.1f}" font-size="20" font-weight="700" fill="#ffffff">{label}</text>'
+                )
+        else:
+            sw = "5" if is_primary else "3.5"
+            parts.append(
+                f'<rect x="{px:.1f}" y="{py:.1f}" width="{pw:.1f}" height="{ph:.1f}" rx="8" '
+                f'fill="#dc2626" fill-opacity="{0.11 if is_primary else 0.06}" stroke="#dc2626" stroke-width="{sw}"/>'
+            )
+            if label:
+                parts.append(
+                    f'<rect x="{px:.1f}" y="{max(0.0, py - 30):.1f}" width="{max(68, len(label) * 24 + 14):.1f}" height="30" rx="6" fill="#dc2626"/>'
+                    f'<text x="{px + 8:.1f}" y="{max(22.0, py - 8):.1f}" font-size="20" font-weight="700" fill="#ffffff">{label}</text>'
+                )
+    parts.append("</svg>")
+    return sanitize_svg("".join(parts))

@@ -321,6 +321,8 @@ def _make_handler(svc):
                 return self._send(*svc._on_recdel(body))
             if self.path == "/oit/v1/recstop":
                 return self._send(*svc._on_recstop(body))
+            if self.path == "/oit/v1/media_want":
+                return self._send(*svc._on_media_want(body))
             self._send(404, {"error": "not found"})
 
         def _send_file(self, path, enc=None):

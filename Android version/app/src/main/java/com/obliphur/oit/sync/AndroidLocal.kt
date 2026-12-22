@@ -132,23 +132,88 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
     /** 录像 (MECHANICS 18.8): 别的设备终止了录制, 本机也停. */
     override fun recStop(cid: String) = app.recordManager.recStop(cid)
 
+    private val courseMediaReceiving = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    override fun courseMediaInventory(): JSONObject =
+        runCatching { com.obliphur.oit.core.CourseMediaStore(core.dir).inventory() }.getOrDefault(JSONObject())
+
+    /** 静默自动接收 course_media（校验 SHA-256 后存入 CourseMediaStore，不弹“收到文件”提示）。 */
+    override fun courseMediaOffered(peerId: String, who: String, o: JSONObject): String {
+        val s = app.sync ?: return "busy"
+        val cm = o.optJSONObject("course_media") ?: return "bad-request"
+        val sha = com.obliphur.oit.core.CourseMediaStore.normalizeHash(cm.optString("sha256")) ?: return "bad-request"
+        val kind = if (cm.optString("kind") == "thumb") "thumb" else "orig"
+        val mime = cm.optString("mime")
+        val mediaStore = com.obliphur.oit.core.CourseMediaStore(core.dir)
+        if (mediaStore.hasBlob(sha, kind)) return "already"
+        val rxKey = "$sha:$kind"
+        if (!courseMediaReceiving.add(rxKey)) return "busy"
+        Thread {
+            val tmp = java.io.File(java.io.File(app.cacheDir, "incoming").apply { mkdirs() }, "cm_${o.optString("token")}")
+            try {
+                s.fetchFile(peerId, o, tmp)
+                val raw = tmp.readBytes()
+                if (kind == "orig") {
+                    if (com.obliphur.oit.core.CourseMediaStore.sha256Hex(raw) != sha) return@Thread
+                    mediaStore.putBytes(raw, mime = mime, makeThumb = true, enqueuePush = false)
+                } else {
+                    if (com.obliphur.oit.core.CourseMediaStore.sha256Hex(raw) != o.optString("sha256").lowercase()) return@Thread
+                    mediaStore.putThumbBytes(sha, raw, mime.ifBlank { "image/jpeg" })
+                }
+            } catch (_: Exception) {
+                // 静默失败：下轮清单仍缺失，会自动重试补传
+            } finally {
+                tmp.delete()
+                courseMediaReceiving.remove(rxKey)
+            }
+        }.apply { isDaemon = true; name = "oit-cmedia-rx" }.start()
+        return ""
+    }
+
     override fun takeRemotePhoto(who: String): Pair<ByteArray?, String> {
+        val res = takeRemotePhotoEx(who, "")
+        val b64 = res.optString("image_b64")
+        return if (b64.isNotEmpty()) {
+            android.util.Base64.decode(b64, android.util.Base64.NO_WRAP) to ""
+        } else {
+            null to res.optString("error", if (res.optBoolean("waiting_user_tap")) "等待手机端点击通知拍照" else "拍照失败")
+        }
+    }
+
+    override fun takeRemotePhotoEx(who: String, requestId: String): JSONObject {
+        val reqId = requestId.ifBlank { java.util.UUID.randomUUID().toString() }
         val latch = java.util.concurrent.CountDownLatch(1)
         var result: Pair<ByteArray?, String> = null to "等待手机拍照超时（请确保手机屏幕已点亮并打开 OIT）"
         val cb: (ByteArray?, String) -> Unit = { bytes, err ->
             result = bytes to err
             latch.countDown()
         }
-        if (!com.obliphur.oit.ui.MainActivity.requestRemotePhoto(app, who, cb)) {
-            return null to "无法唤起手机相机界面（请先打开 OIT 或授予悬浮窗权限）"
+        val state = com.obliphur.oit.ui.MainActivity.requestRemotePhoto(app, who, reqId, cb)
+        if (state == "waiting_user_tap") {
+            return JSONObject()
+                .put("waiting_user_tap", true)
+                .put("status", "waiting_user_tap")
+                .put("request_id", reqId)
+        }
+        if (state != "launched") {
+            return JSONObject()
+                .put("request_id", reqId)
+                .put("error", "无法唤起手机相机界面（请先打开 OIT 或授予悬浮窗权限）")
         }
         try {
             latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return null to "等待手机拍照被中断"
+            return JSONObject().put("request_id", reqId).put("error", "等待手机拍照被中断")
         }
-        return result
+        val (bytes, err) = result
+        return JSONObject().put("request_id", reqId).apply {
+            if (bytes != null && bytes.isNotEmpty()) {
+                put("image_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+            } else {
+                put("error", err.ifEmpty { "拍照已取消或失败" })
+            }
+        }
     }
 
     // ---- 账 ----

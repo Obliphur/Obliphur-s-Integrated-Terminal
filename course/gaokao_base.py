@@ -26,8 +26,38 @@ from .lesson_mastery import advance, normalize_mastery, revision
 from .lesson_studio import normalize_studio, prerequisites, update_studio
 
 SRS_WRONG_INTERVALS = (1, 3, 7, 14, 30)
-MAX_WRONG_BOOK = 120
+MAX_WRONG_BOOK = 240
 LESSON_STATUS_RANK = {"todo": 0, "in_progress": 1, "done": 2}
+
+
+def _submission_image_hashes(kwargs: dict[str, Any]) -> list[str]:
+    """为 guard_submission 计算保序图片哈希（前 16 位 hex），避免空文字换图误判重复提交。"""
+    import base64
+    import hashlib
+
+    hashes: list[str] = []
+    refs = kwargs.get("image_refs")
+    if isinstance(refs, list):
+        for r in refs:
+            sha = str((r.get("sha256") if isinstance(r, dict) else r) or "").strip().lower()
+            if sha:
+                hashes.append(sha[:16])
+    raw_imgs = kwargs.get("image_data_url")
+    if raw_imgs and not hashes:
+        seq = [raw_imgs] if isinstance(raw_imgs, str) else list(raw_imgs)
+        for url in seq:
+            s = str(url or "").strip()
+            if not s:
+                continue
+            if "," in s and s.startswith("data:image/"):
+                enc = s.partition(",")[2]
+                try:
+                    hashes.append(hashlib.sha256(base64.b64decode(enc, validate=False)).hexdigest()[:16])
+                except Exception:
+                    hashes.append(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16])
+            else:
+                hashes.append(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16])
+    return hashes
 
 
 def guard_submission(method):
@@ -42,7 +72,9 @@ def guard_submission(method):
         exercise_id = str(bound.arguments.get("exercise_id") or "").strip()
         answer = str(bound.arguments.get("answer", bound.arguments.get("user_answer", "")) or "").strip()
         process = str(bound.arguments.get("process") or "").strip()
-        fingerprint = f"{answer}\u241f{process}"
+        img_hashes = _submission_image_hashes(bound.arguments)
+        fingerprint = f"{answer}\u241f{process}\u241f{','.join(img_hashes)}"
+        legacy_fp = f"{answer}\u241f{process}"
         with self._lock:
             collection = (self._state.get("exercises") or {}).get(mid)
             if isinstance(collection, list):
@@ -57,7 +89,8 @@ def guard_submission(method):
                 previous_fingerprint = str(target.get("_submitted_fingerprint") or "") or (
                     f"{str(target.get('user_answer') or '').strip()}\u241f{str(target.get('user_process') or '').strip()}"
                 )
-            if target and previous_fingerprint == fingerprint and (
+            same_fp = previous_fingerprint == fingerprint or (not img_hashes and previous_fingerprint == legacy_fp)
+            if target and same_fp and not bound.arguments.get("is_retry") and (
                 target.get("submitted") or target.get("evaluated_at")
             ):
                 return copy.deepcopy(target)
@@ -163,6 +196,147 @@ class GaokaoSubjectStore(CourseSubjectStore):
     def _module_map(self) -> dict[str, dict[str, Any]]:
         return {m["id"]: m for m in self.modules_tuple}
 
+    def attach_media_store(self, media_store: Any) -> None:
+        """挂载内容寻址 AttemptMediaStore，用于持久化作答图与读取原图做订正/重判。"""
+        self._media_store = media_store
+
+    def _prepare_submission_inputs(
+        self,
+        *,
+        image_data_url: str | list[str] | None = None,
+        image_meta: list[dict[str, Any]] | None = None,
+        image_refs: list[dict[str, Any]] | None = None,
+        prev_image_data_url: str | list[str] | None = None,
+    ) -> dict[str, Any]:
+        """统一归一化六科作答图片（兼容 data URL 与 CAS image_refs），绝不把 base64 写进 JSON。"""
+        from .grading_prompts import normalize_submission_images, resolve_image_refs
+        media_store = getattr(self, "_media_store", None)
+        urls: list[str] = []
+        metas: list[dict[str, Any]] = []
+        hashes: list[str] = []
+        persisted_refs: list[dict[str, Any]] = []
+        if image_refs:
+            persisted_refs = [dict(r) for r in image_refs if isinstance(r, dict) and r.get("sha256")]
+            if media_store is not None:
+                urls, metas, hashes = resolve_image_refs(persisted_refs, media_store, variant="orig")
+            else:
+                hashes = [str(r["sha256"])[:16] for r in persisted_refs]
+        if image_data_url:
+            u2, m2, h2 = normalize_submission_images(image_data_url, image_meta=image_meta)
+            urls.extend(u2)
+            metas.extend(m2)
+            hashes.extend(h2)
+            if media_store is not None:
+                for idx, u in enumerate(u2):
+                    try:
+                        role = m2[idx].get("role") if idx < len(m2) else "answer"
+                        ref = media_store.put_data_url(u, meta={"role": role})
+                        if ref:
+                            persisted_refs.append(ref)
+                    except Exception:
+                        pass
+        prev_urls: list[str] = []
+        if prev_image_data_url:
+            prev_urls, _, _ = normalize_submission_images(prev_image_data_url)
+        return {
+            "urls": urls,
+            "metas": metas,
+            "hashes": hashes,
+            "refs": persisted_refs,
+            "prev_urls": prev_urls,
+        }
+
+    def _apply_vision_fields(
+        self,
+        target: dict[str, Any],
+        result: dict[str, Any],
+        *,
+        submission_mode: str,
+        img_pack: dict[str, Any],
+        upload_ms: int = 0,
+        is_retry: bool = False,
+    ) -> None:
+        from .diagram_renderer import render_annotation_overlay
+        overlay = render_annotation_overlay(
+            result.get("annotations"),
+            first_error=result.get("first_error"),
+        )
+        target["submission_mode"] = submission_mode
+        target["image_count"] = len(img_pack.get("hashes") or ())
+        target["image_hashes"] = list(img_pack.get("hashes") or ())
+        if img_pack.get("refs"):
+            target["user_image_refs"] = list(img_pack["refs"])
+            media_store = getattr(self, "_media_store", None)
+            if media_store is not None and overlay:
+                try:
+                    first_sha = str(img_pack["refs"][0].get("sha256") or "")
+                    if first_sha:
+                        media_store.save_annotation(first_sha, {"svg": overlay, "first_error": result.get("first_error")})
+                except Exception:
+                    pass
+        for key in ("recognized_answer", "transcription", "transcription_confidence", "first_error",
+                    "annotations", "sub_tags", "consensus_state", "trace_id", "error_attribution",
+                    "models_used", "arbitrated", "single_model_fallback"):
+            if key in result and result.get(key) not in (None, ""):
+                target[key] = result.get(key)
+        if overlay:
+            target["annotation_overlay"] = overlay
+        if upload_ms:
+            target["upload_ms"] = max(0, int(upload_ms))
+        if is_retry:
+            target["is_retry"] = True
+
+    def referenced_image_hashes(self) -> set[str]:
+        """导出本学科当前所有活跃引用的 SHA-256 哈希集合（供 CAS 垃圾回收使用）。"""
+        out: set[str] = set()
+        def _collect(refs: Any) -> None:
+            if isinstance(refs, dict):
+                sha = str(refs.get("sha256") or "").strip().lower()
+                if len(sha) == 64:
+                    out.add(sha)
+            elif isinstance(refs, list):
+                for item in refs:
+                    _collect(item)
+        with self._lock:
+            for w in self._state.get("wrong_book") or []:
+                if isinstance(w, dict):
+                    for k in ("user_image_refs", "first_image_refs", "question_image_refs", "origin_img_ref", "corrected_img_ref"):
+                        _collect(w.get(k))
+            for h in self._state.get("history") or []:
+                if isinstance(h, dict):
+                    _collect(h.get("user_image_refs"))
+            exs = self._state.get("exercises") or {}
+            if isinstance(exs, dict):
+                for v in exs.values():
+                    rows = v if isinstance(v, list) else [v]
+                    for r in rows:
+                        if isinstance(r, dict):
+                            _collect(r.get("user_image_refs"))
+        return out
+
+    def transcribe_exercise(
+        self,
+        module_id: str,
+        *,
+        image_data_url: str | list[str] | None = None,
+        image_meta: list[dict[str, Any]] | None = None,
+        image_refs: list[dict[str, Any]] | None = None,
+        reader_profiles: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    ) -> dict[str, Any]:
+        """两阶段 Stage 1：双路视觉转录并返回可编辑摘要供学生确认。"""
+        del module_id
+        from .vision_pipeline import transcribe_dual
+        pack = self._prepare_submission_inputs(
+            image_data_url=image_data_url, image_meta=image_meta, image_refs=image_refs,
+        )
+        if not pack["urls"]:
+            raise ValueError("请先上传作答图片。")
+        res = transcribe_dual(pack["urls"], self.course_id, list(reader_profiles or ()), metas=pack["metas"])
+        res["image_hashes"] = pack["hashes"]
+        if pack["refs"]:
+            res["user_image_refs"] = pack["refs"]
+        return res
+
     def get_module(self, module_id: str) -> dict[str, Any]:
         mid = str(module_id or self.default_module_id).strip().upper()
         mmap = self._module_map()
@@ -262,6 +436,18 @@ class GaokaoSubjectStore(CourseSubjectStore):
         *,
         user_answer: str = "",
         feedback: str = "",
+        submission_mode: str = "",
+        recognized_answer: str = "",
+        image_count: int = 0,
+        image_hashes: list[str] | None = None,
+        user_image_refs: list[dict[str, Any]] | None = None,
+        origin_img_ref: dict[str, Any] | None = None,
+        annotation_overlay: str = "",
+        first_error_summary: str = "",
+        sub_tags: list[str] | None = None,
+        consensus_state: str = "",
+        transcription: str = "",
+        is_retry: bool = False,
     ) -> None:
         """答错自动入错题本并安排次日复刷；复刷答对推进 SRS 间隔等级。"""
         book = self._state.setdefault("wrong_book", [])
@@ -270,6 +456,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             return
         now_s = _now_iso()
         existing = next((item for item in book if item.get("id") == ex_id), None)
+        refs_list = [dict(r) for r in (user_image_refs or ()) if isinstance(r, dict) and r.get("sha256")]
         if not is_correct:
             if existing is not None:
                 existing["wrong_count"] = int(existing.get("wrong_count") or 1) + 1
@@ -282,8 +469,30 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     existing["user_answer"] = str(user_answer)[:2000]
                 if feedback:
                     existing["feedback"] = str(feedback)[:2000]
+                if refs_list:
+                    if not existing.get("first_image_refs"):
+                        existing["first_image_refs"] = list(refs_list)
+                    existing["user_image_refs"] = list(refs_list)
+                if image_hashes:
+                    existing["image_hashes"] = list(image_hashes)
+                if image_count:
+                    existing["image_count"] = int(image_count)
+                if submission_mode:
+                    existing["submission_mode"] = submission_mode
+                if recognized_answer:
+                    existing["recognized_answer"] = str(recognized_answer)[:1000]
+                if annotation_overlay:
+                    existing["annotation_overlay"] = str(annotation_overlay)[:16000]
+                if first_error_summary:
+                    existing["first_error_summary"] = str(first_error_summary)[:240]
+                if sub_tags:
+                    existing["sub_tags"] = list(sub_tags)[:6]
+                if consensus_state:
+                    existing["consensus_state"] = consensus_state
+                if transcription:
+                    existing["transcription"] = str(transcription)[:3000]
             else:
-                book.append({
+                entry: dict[str, Any] = {
                     "id": ex_id,
                     "exercise_id": ex_id,
                     "module_id": module_id,
@@ -300,7 +509,31 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     "mastered": False,
                     "last_wrong_at": now_s,
                     "updated_at": now_s,
-                })
+                }
+                if refs_list:
+                    entry["first_image_refs"] = list(refs_list)
+                    entry["user_image_refs"] = list(refs_list)
+                if origin_img_ref and isinstance(origin_img_ref, dict):
+                    entry["origin_img_ref"] = dict(origin_img_ref)
+                if image_hashes:
+                    entry["image_hashes"] = list(image_hashes)
+                if image_count:
+                    entry["image_count"] = int(image_count)
+                if submission_mode:
+                    entry["submission_mode"] = submission_mode
+                if recognized_answer:
+                    entry["recognized_answer"] = str(recognized_answer)[:1000]
+                if annotation_overlay:
+                    entry["annotation_overlay"] = str(annotation_overlay)[:16000]
+                if first_error_summary:
+                    entry["first_error_summary"] = str(first_error_summary)[:240]
+                if sub_tags:
+                    entry["sub_tags"] = list(sub_tags)[:6]
+                if consensus_state:
+                    entry["consensus_state"] = consensus_state
+                if transcription:
+                    entry["transcription"] = str(transcription)[:3000]
+                book.append(entry)
                 if len(book) > MAX_WRONG_BOOK:
                     del book[:-MAX_WRONG_BOOK]
         elif existing is not None:
@@ -310,6 +543,9 @@ class GaokaoSubjectStore(CourseSubjectStore):
             existing["mastered"] = lvl >= len(SRS_WRONG_INTERVALS) - 1
             existing["last_reviewed_at"] = now_s
             existing["updated_at"] = now_s
+            if is_retry and refs_list:
+                existing["corrected_img_ref"] = dict(refs_list[0])
+                existing["correction_verified"] = True
 
     def due_wrong_items(self, module_id: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
         today = _today_str()
@@ -1114,7 +1350,7 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             self._save()
             return copy.deepcopy(ex)
 
-    def dispute_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any]:
+    def dispute_exercise(self, module_id: str, exercise_id: str = "", *, reason: str = "", arbiter_profile: dict[str, Any] | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             exs = (self._state.get("exercises") or {}).get(mid) or []
@@ -1123,10 +1359,45 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             ex = next((row for row in exs if row.get("id") == exercise_id), None) if exercise_id else exs[0]
             if ex is None:
                 raise ValueError("当前题目已切换，请重新进入刷题。")
+            ex_copy = copy.deepcopy(ex)
+        arb_res = None
+        if arbiter_profile:
+            try:
+                from .vision_pipeline import arbitrate_dispute
+                imgs: list[str] = []
+                media_store = getattr(self, "_media_store", None)
+                if media_store is not None and ex_copy.get("user_image_refs"):
+                    for r in ex_copy["user_image_refs"]:
+                        if isinstance(r, dict) and r.get("sha256"):
+                            u = media_store.to_data_url(r["sha256"], kind="orig")
+                            if u:
+                                imgs.append(u)
+                arb_res = arbitrate_dispute(
+                    subject_id=self.course_id,
+                    exercise=ex_copy,
+                    arbiter_profile=arbiter_profile,
+                    dispute_reason=reason,
+                    images=imgs,
+                )
+            except Exception:
+                arb_res = None
+        with self._lock:
+            exs = (self._state.get("exercises") or {}).get(mid) or []
+            ex = next((row for row in exs if row.get("id") == ex_copy.get("id")), None)
+            if ex is None:
+                raise ValueError("当前题目已切换，请重新进入刷题。")
             ex["disputed"] = True
+            if reason:
+                ex["dispute_reason"] = str(reason)[:500]
+            if isinstance(arb_res, dict) and arb_res.get("ok"):
+                ex["error_attribution"] = str(arb_res.get("error_attribution") or "")
+                ex["arbitration_feedback"] = str(arb_res.get("feedback") or "")[:1500]
+                ex["arbitrated"] = True
             self._state.setdefault("disputes", []).append({
                 "module_id": mid,
                 "exercise_id": ex.get("id", ""),
+                "reason": str(reason)[:300],
+                "error_attribution": str((arb_res or {}).get("error_attribution") or ""),
                 "ts": _now_iso(),
             })
             self._state["disputes"] = self._state["disputes"][-100:]
@@ -1186,7 +1457,7 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             self._save()
             return copy.deepcopy(ex)
 
-    def dispute_exercise(self, module_id: str, exercise_id: str = "") -> dict[str, Any]:
+    def dispute_exercise(self, module_id: str, exercise_id: str = "", *, reason: str = "", arbiter_profile: dict[str, Any] | None = None) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
         with self._lock:
             ex = self._state["exercises"].get(mid)
@@ -1194,10 +1465,44 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
                 raise ValueError("没有可标记异议的题目。")
             if exercise_id and ex.get("id") != exercise_id:
                 raise ValueError("当前题目已切换，请重新进入刷题。")
+            ex_copy = copy.deepcopy(ex)
+        arb_res = None
+        if arbiter_profile:
+            try:
+                from .vision_pipeline import arbitrate_dispute
+                imgs: list[str] = []
+                media_store = getattr(self, "_media_store", None)
+                if media_store is not None and ex_copy.get("user_image_refs"):
+                    for r in ex_copy["user_image_refs"]:
+                        if isinstance(r, dict) and r.get("sha256"):
+                            u = media_store.to_data_url(r["sha256"], kind="orig")
+                            if u:
+                                imgs.append(u)
+                arb_res = arbitrate_dispute(
+                    subject_id=self.course_id,
+                    exercise=ex_copy,
+                    arbiter_profile=arbiter_profile,
+                    dispute_reason=reason,
+                    images=imgs,
+                )
+            except Exception:
+                arb_res = None
+        with self._lock:
+            ex = self._state["exercises"].get(mid)
+            if not ex:
+                raise ValueError("没有可标记异议的题目。")
             ex["disputed"] = True
+            if reason:
+                ex["dispute_reason"] = str(reason)[:500]
+            if isinstance(arb_res, dict) and arb_res.get("ok"):
+                ex["error_attribution"] = str(arb_res.get("error_attribution") or "")
+                ex["arbitration_feedback"] = str(arb_res.get("feedback") or "")[:1500]
+                ex["arbitrated"] = True
             self._state.setdefault("disputes", []).append({
                 "module_id": mid,
                 "exercise_id": ex.get("id", ""),
+                "reason": str(reason)[:300],
+                "error_attribution": str((arb_res or {}).get("error_attribution") or ""),
                 "ts": _now_iso(),
             })
             self._state["disputes"] = self._state["disputes"][-100:]

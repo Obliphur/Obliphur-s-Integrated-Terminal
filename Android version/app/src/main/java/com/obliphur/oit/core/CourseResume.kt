@@ -1,5 +1,6 @@
 package com.obliphur.oit.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -7,16 +8,65 @@ import java.io.File
 internal data class CourseResume(
     val ts: Long, val kind: String = "", val module: String = "", val lesson: String = "",
     val id: String = "", val stem: String = "", val draft: String = "", val number: Int = 1,
+    val draftImages: List<JSONObject> = emptyList(),
 ) {
     fun json() = JSONObject().put("ts", ts).apply {
         if (kind.isNotEmpty()) put("kind", kind).put("module_id", module).put("lesson_id", lesson)
             .put("id", id).put("stem", stem).put("draft", draft).put("number", number)
+        val cleanImages = sanitizeDraftImages(draftImages)
+        if (cleanImages.isNotEmpty()) {
+            val arr = JSONArray()
+            cleanImages.forEach { arr.put(it) }
+            put("draft_images", arr)
+        }
     }
 
     fun matches(item: GaokaoLesson) = kind == "check" && module == item.moduleId && lesson == item.id &&
         id == item.mastery.optLong("rev").toString() && stem == item.mastery.optJSONObject("active")?.optString("stem")
 
     companion object {
+        /** 仅保留轻量图片引用（sha256/mime/size/width/height/enhance/rotation），剔除任何 data: base64。 */
+        fun sanitizeDraftImages(raw: List<JSONObject>): List<JSONObject> {
+            val out = mutableListOf<JSONObject>()
+            val seen = linkedSetOf<String>()
+            for (item in raw) {
+                val sha = item.optString("sha256").trim().lowercase()
+                if (sha.isEmpty() || sha.startsWith("data:", ignoreCase = true) || !seen.add(sha)) continue
+                val clean = JSONObject().put("sha256", sha.take(128))
+                val mime = item.optString("mime").trim().lowercase()
+                if (mime.isNotEmpty() && !mime.startsWith("data:")) clean.put("mime", mime.take(64))
+                if (item.has("size") && item.optLong("size", 0L) > 0L) clean.put("size", item.optLong("size"))
+                if (item.has("width") && item.optInt("width", 0) > 0) clean.put("width", item.optInt("width"))
+                if (item.has("height") && item.optInt("height", 0) > 0) clean.put("height", item.optInt("height"))
+                val enhance = item.optString("enhance").trim()
+                if (enhance.isNotEmpty() && enhance in listOf("orig", "deshadow", "bw_high_contrast")) {
+                    clean.put("enhance", enhance)
+                }
+                val rot = item.optInt("rotation", 0)
+                if (rot != 0) clean.put("rotation", ((rot % 4) + 4) % 4)
+                out.add(clean)
+                if (out.size >= 24) break
+            }
+            return out
+        }
+
+        private fun parseDraftImages(arr: JSONArray?): List<JSONObject> {
+            if (arr == null) return emptyList()
+            val raw = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                when (val entry = arr.opt(i)) {
+                    is JSONObject -> raw.add(entry)
+                    is String -> {
+                        val s = entry.trim()
+                        if (s.isNotEmpty() && !s.startsWith("data:", ignoreCase = true)) {
+                            raw.add(JSONObject().put("sha256", s))
+                        }
+                    }
+                }
+            }
+            return sanitizeDraftImages(raw)
+        }
+
         fun parse(course: String, obj: JSONObject?): CourseResume? {
             if (obj == null) return null
             val stamp = obj.opt("ts")
@@ -33,8 +83,9 @@ internal data class CourseResume(
             if (kind !in listOf("practice", "check") || kind == "check" && lesson.isBlank() ||
                 id.isBlank() || stem.isBlank() ||
                 CourseCatalog.curriculum(course)?.topics?.none { it.id == module } != false) return null
+            val draftImages = parseDraftImages(obj.optJSONArray("draft_images"))
             return CourseResume(ts, kind, module, lesson.take(256), id.take(256), stem.take(18000),
-                obj.optString("draft").take(12000), number)
+                obj.optString("draft").take(12000), number, draftImages)
         }
     }
 }
@@ -57,7 +108,7 @@ internal class CourseResumeStore(dir: File, private val course: String) {
         Store.write(file, next.copy(ts = ts).json())
     }
 
-    fun check(item: GaokaoLesson, draft: String? = null): Boolean = update { old ->
+    fun check(item: GaokaoLesson, draft: String? = null, draftImages: List<JSONObject>? = null): Boolean = update { old ->
         val active = item.mastery.optJSONObject("active")
         val same = old?.kind == "check" && old.module == item.moduleId && old.lesson == item.id
         if (active == null) CourseResume(0).takeIf { same }
@@ -65,7 +116,8 @@ internal class CourseResumeStore(dir: File, private val course: String) {
             val stem = active.optString("stem")
             val previous = old?.takeIf { same && it.stem == stem }
             CourseResume(0, "check", item.moduleId, item.id, item.mastery.optLong("rev").toString(), stem,
-                draft ?: previous?.draft.orEmpty(), previous?.number ?: 1)
+                draft ?: previous?.draft.orEmpty(), previous?.number ?: 1,
+                draftImages ?: previous?.draftImages.orEmpty())
         }
     }
 

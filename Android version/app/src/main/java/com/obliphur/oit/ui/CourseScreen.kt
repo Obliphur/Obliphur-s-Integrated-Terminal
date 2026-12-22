@@ -1,10 +1,17 @@
 package com.obliphur.oit.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,6 +48,7 @@ import kotlinx.coroutines.delay
 import com.obliphur.oit.core.ClassicalReading
 import com.obliphur.oit.core.CompetencyFramework
 import com.obliphur.oit.core.CourseCatalog
+import com.obliphur.oit.core.CourseMediaStore
 import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
@@ -720,12 +728,60 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
         }
         if (error) Dim(tr("学习记录保存失败"), color = palette.danger)
         if (rows.isEmpty()) Dim(tr("暂无错题"))
+        val mediaStore = remember(OitApp.instance.core.dir) { CourseMediaStore(OitApp.instance.core.dir) }
         rows.take(turnLimit).forEach { row ->
             val id = row.getString("id")
             var reveal by rememberSaveable(id) { mutableStateOf(false) }
+            val imageShas = remember(row) {
+                buildList {
+                    for (rk in listOf("user_image_refs", "first_image_refs", "question_image_refs")) {
+                        val arr = row.optJSONArray(rk) ?: continue
+                        for (i in 0 until arr.length()) {
+                            val sha = arr.optJSONObject(i)?.optString("sha256")?.trim()?.lowercase().orEmpty()
+                            if (sha.isNotEmpty() && sha !in this) add(sha)
+                        }
+                    }
+                    row.optJSONObject("corrected_img_ref")?.optString("sha256")?.trim()?.lowercase()
+                        ?.takeIf { it.isNotEmpty() && it !in this }?.let { add(it) }
+                    val hashes = row.optJSONArray("image_hashes")
+                    if (hashes != null) {
+                        for (i in 0 until hashes.length()) {
+                            val sha = hashes.optString(i).trim().lowercase()
+                            if (sha.isNotEmpty() && sha !in this) add(sha)
+                        }
+                    }
+                }.take(8)
+            }
             OitCard {
                 Dim(row.optString("date") + " · " + trackLabel(course.id, row.optString("track")) + " · " + row.optString("unit"))
                 SelectionContainer { Text(row.getString("stem"), color = palette.text) }
+                if (imageShas.isNotEmpty()) {
+                    var thumbs by remember(id, imageShas) { mutableStateOf<List<androidx.compose.ui.graphics.ImageBitmap>>(emptyList()) }
+                    LaunchedEffect(id, imageShas) {
+                        thumbs = withContext(Dispatchers.IO) {
+                            imageShas.mapNotNull { sha ->
+                                mediaStore.getThumb(sha)?.let { decodePreviewImage(it) }
+                            }
+                        }
+                    }
+                    if (thumbs.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            thumbs.forEachIndexed { idx, bmp ->
+                                Image(
+                                    bmp,
+                                    "错题原稿 ${idx + 1}",
+                                    Modifier.height(92.dp).width(92.dp).clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            }
+                        }
+                    } else {
+                        Dim("已关联 ${imageShas.size} 张原稿图片（同步中）", size = 12)
+                    }
+                }
                 if (reveal) {
                     CourseResult("fail", row.getDouble("score"))
                     Dim(row.optString("answer"))

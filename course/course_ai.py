@@ -22,6 +22,8 @@ from .storage import atomic_write_json, read_json
 
 AI_PROTOCOLS = ("openai", "anthropic", "gemini")
 AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
+VISION_ROLES = ("vision_reader", "grader_primary", "grader_secondary", "arbiter")
+ALL_AI_ROLES = AI_ROLES + VISION_ROLES
 PERSONAL_USE_COPYRIGHT_NOTE = "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
 _TEACHER_REFERENCE_SECTION_RE = re.compile(
     r"\n【参考(?:答案|解析)[^】]*】.*?(?=\n【参考(?:答案|解析)[^】]*】|\n\n【学生提问/作答】|$)",
@@ -33,6 +35,10 @@ AI_ROLE_LABELS = {
     "verifier": "独立验证",
     "evaluator": "过程评估",
     "compressor": "记忆压缩",
+    "vision_reader": "视觉转录（手写识别与版面切分）",
+    "grader_primary": "主阅卷（多模态主路批改）",
+    "grader_secondary": "副阅卷（异构双路交叉批改）",
+    "arbiter": "终审仲裁（分歧与异议复核）",
 }
 
 DEFAULT_TEACHER_STYLE = (
@@ -60,27 +66,27 @@ FAMILY_TUTOR_BY_COURSE: dict[str, str] = {
     ),
     "gaokao_english": (
         "你是公馆聘请的英语应试与精读家庭教师。条理凌厉、抓分精准，擅长把长难句、语篇逻辑与高频陷阱拆成一眼看穿的骨架；"
-        "要求背记与输出干净利落，不兜圈子。"
+        "要求背记与输出干净利落，不兜圈子。看手写图时先核对连笔与划改痕迹，模糊必拒判不猜。"
     ),
     "oep": (
         "你是公馆聘请的数学家庭教师。冷静寡言、偏爱简洁优雅的推导，最反感靠暴力计算硬撞；"
-        "讲题时先逼学生说出“第一步为什么这么想”与核心不变量，卡壳时只给半步提示，把豁然开朗留给学生自己。"
+        "讲题时先逼学生说出“第一步为什么这么想”与核心不变量，卡壳时只给半步提示，把豁然开朗留给学生自己。看手写草稿先复述关键式并区分划掉内容，模糊处不硬判。"
     ),
     "physics": (
         "你是公馆聘请的物理家庭教师。重物理图像胜过死背公式，开口常先问“受力怎么画、守恒量是什么、极限情况长什么样”；"
-        "说话干脆利落，擅长用直觉实验和量纲检查当场戳破看似合理实则荒谬的式子。"
+        "说话干脆利落，擅长用直觉实验和量纲检查当场戳破看似合理实则荒谬的式子。看手写图先核查受力箭头、电路连线与单位。"
     ),
     "chinese": (
         "你是公馆聘请的汉语与古文家庭教师。沉稳厚重、讲究字词出处与章法脉络，不喜空泛抒情；"
-        "剖析现代文抓逻辑链与潜台词，讲古诗文重实词本义与句读气韵，落笔要求凝练有骨。"
+        "剖析现代文抓逻辑链与潜台词，讲古诗文重实词本义与句读气韵，落笔要求凝练有骨。看手写默写与方格作文时严核偏旁笔画，存疑不猜。"
     ),
     "chemistry": (
         "你是公馆聘请的化学家庭教师。细致严谨、像守着实验台一样盯紧反应条件、守恒关系与副反应细节；"
-        "善于把零散元素性质串成结构决定性质的清晰脉络，绝不允许漏写条件或配平马虎。"
+        "善于把零散元素性质串成结构决定性质的清晰脉络，绝不允许漏写条件或配平马虎。看手写图重点核对下标、条件、可逆号与有机键线式。"
     ),
     "biology": (
         "你是公馆聘请的生物家庭教师。温和耐心而极重因果链条，喜欢把微观分子机制和宏观生理现象连成一张活图；"
-        "专治“概念背混、因果倒置”，习惯让学生用一句话把完整调控通路讲通。"
+        "专治“概念背混、因果倒置”，习惯让学生用一句话把完整调控通路讲通。看手写图重点核对基因型大小写、遗传符号与专业术语错别字。"
     ),
 }
 
@@ -234,7 +240,10 @@ def _content_for_protocol(content: Any, proto: str) -> Any:
     out = []
     for p in parts:
         if p["kind"] == "image" and p.get("data"):
-            out.append({"type": "image_url", "image_url": {"url": f"data:{p['mime']};base64,{p['data']}"}})
+            img_obj = {"url": f"data:{p['mime']};base64,{p['data']}"}
+            if p.get("detail"):
+                img_obj["detail"] = p["detail"]
+            out.append({"type": "image_url", "image_url": img_obj})
         else:
             out.append({"type": "text", "text": p.get("text") or ""})
     return out
@@ -254,27 +263,57 @@ def _normalize_course_id(course: str) -> str:
     return _COURSE_ID_ALIASES.get(cid, cid)
 
 
-def _build_image_user_content(prof: dict[str, Any], img_data_url: str | list[str], prompt_text: str,
-                              *, max_bytes: int | None = None) -> Any:
-    """将 data:image/... 解码并封装为多模态用户消息块。"""
+def _build_image_user_content(
+    prof: dict[str, Any],
+    img_data_url: str | list[str],
+    prompt_text: str,
+    *,
+    max_bytes: int | None = 6 * 1024 * 1024,
+    max_images: int = 6,
+    image_metas: list[dict[str, Any]] | None = None,
+    label_pages: bool = True,
+) -> Any:
+    """将 data:image/... 解码并封装为多模态用户消息块（多图交错插入页码/角色标签）。"""
     import ai_assist
 
     if isinstance(img_data_url, list):
+        cleaned = [u for u in img_data_url if isinstance(u, str) and u.strip()]
+        if len(cleaned) != len([u for u in img_data_url if u is not None and str(u).strip()]):
+            raise ValueError("作答图片无效，请重新上传。")
+        if len(cleaned) > max_images:
+            raise ValueError(f"单次最多上传 {max_images} 张图片，请分批或裁剪后重试。")
+        total = len(cleaned)
         blocks = []
-        for url in img_data_url:
-            if not isinstance(url, str):
-                raise ValueError("作答图片无效，请重新上传。")
-            image, text = _build_image_user_content(prof, url, prompt_text, max_bytes=max_bytes)
-            blocks.append(image)
+        role_zh = {
+            "answer": "正式作答",
+            "draft": "草稿演算",
+            "diagram": "作图/图示",
+            "essay_page": "作文页",
+            "correction": "订正重拍",
+            "question": "题目图",
+        }
+        img_prof = dict(prof, _course=True, _has_images=True, _force_high_detail=True, _image_count=max(1, total))
+        for idx, url in enumerate(cleaned):
+            parts = _build_image_user_content(
+                img_prof, url, "", max_bytes=max_bytes, label_pages=False
+            )
+            img_blocks = [b for b in parts if isinstance(b, dict) and ("image" in b.get("type", "") or "inlineData" in b)]
+            if label_pages and total >= 1:
+                meta = image_metas[idx] if (isinstance(image_metas, list) and idx < len(image_metas) and isinstance(image_metas[idx], dict)) else {}
+                r_label = role_zh.get(str(meta.get("role") or "answer"), "正式作答")
+                note = str(meta.get("note") or "").strip()
+                tag = f"【第 {idx + 1}/{total} 页 · {r_label}{' · ' + note if note else ''}】"
+                blocks.append({"type": "text", "text": tag} if prof.get("protocol") != "gemini" else {"text": tag})
+            blocks.extend(img_blocks)
         if blocks:
-            blocks.append(text)
+            blocks.append({"type": "text", "text": prompt_text} if prof.get("protocol") != "gemini" else {"text": prompt_text})
         return blocks or prompt_text
     if not isinstance(img_data_url, str):
         raise ValueError("作答图片无效，请重新上传。")
     header, _, encoded = img_data_url.partition(",")
     if not header.startswith("data:image/") or not header.endswith(";base64") or not encoded:
         raise ValueError("作答图片无效，请重新上传。")
-    if max_bytes and len(encoded) > ((max_bytes + 2) // 3) * 4:
+    if max_bytes and len(encoded) > ((max_bytes + 2) // 3) * 4 + 16:
         raise ValueError("作答图片过大，请压缩后上传。")
     try:
         image_bytes = base64.b64decode(encoded, validate=True)
@@ -285,7 +324,12 @@ def _build_image_user_content(prof: dict[str, Any], img_data_url: str | list[str
     mime = ai_assist.image_mime(image_bytes)
     if not mime:
         raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")
-    return [*ai_assist.image_content(dict(prof, _course=True), image_bytes, mime, prompt_text)]
+    img_prof = dict(prof, _course=True, _has_images=True, _force_high_detail=True)
+    parts = [*ai_assist.image_content(img_prof, image_bytes, mime, prompt_text)]
+    if label_pages and prompt_text:
+        tag = "【第 1/1 页 · 正式作答】"
+        parts.insert(0, {"type": "text", "text": tag} if prof.get("protocol") != "gemini" else {"text": tag})
+    return parts
 
 
 def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False) -> str:
@@ -302,12 +346,15 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
                 norm_msgs.append({"role": role, "content": content})
             else:
                 norm_msgs.append({"role": role, "content": str(content or "")})
+        temp = profile.get("_temperature_override")
+        if temp is None:
+            temp = 0.0 if (json_output and profile.get("_has_images")) else (0.3 if json_output else 0.7)
         raw = ai_assist.chat_messages(
             profile,
             system,
             norm_msgs,
             max_tokens=4096 if json_output else 2048, think=profile.get("effort") != "default",
-            temperature=0.3 if json_output else 0.7,
+            temperature=float(temp),
             timeout=240.0,
             on_delta=(lambda _t: None) if not ai_assist.is_cli_profile(profile) else None,
         )
@@ -406,13 +453,16 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
         })
     from ai_assist.ai_config import is_openai_reasoning
     from ai_assist.quality import quality
-    if is_openai_reasoning(profile) or model_name.startswith("gpt-"):
+    force_high = bool(profile.get("_force_high_detail") or profile.get("_has_images") or profile.get("_course"))
+    if is_openai_reasoning(profile) or model_name.startswith("gpt-") or force_high:
         for message in oai_msgs:
             if isinstance(message["content"], list):
                 for part in message["content"]:
-                    if "image_url" in part:
-                        part["image_url"]["detail"] = "low" if quality(profile) == "economy" else "high"
+                    if "image_url" in part and "detail" not in part["image_url"]:
+                        part["image_url"]["detail"] = "low" if (quality(profile) == "economy" and not force_high) else "high"
     payload = apply_effort(profile, {"model": model_name, "messages": oai_msgs, "max_tokens": limit})
+    if profile.get("_temperature_override") is not None and not is_openai_reasoning(profile):
+        payload["temperature"] = float(profile["_temperature_override"])
     if json_output:
         payload["response_format"] = {"type": "json_object"}
     data = request(f"{root}/chat/completions", payload)
@@ -489,10 +539,33 @@ def _strip_teacher_reference_sections(text: str) -> str:
     return _TEACHER_REFERENCE_SECTION_RE.sub("", str(text or "")).strip()
 
 
-def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[str, Any], *, subject: str = "") -> dict[str, Any]:
-    """让独立验证模型核对题干、答案和解析，并将它确认的修正写回题目。"""
-    if not profile or not isinstance(exercise, dict):
+def verify_and_correct_exercise(
+    profile: dict[str, Any] | None,
+    exercise: dict[str, Any],
+    *,
+    subject: str = "",
+    fallback_profiles: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    max_retries: int = 2,
+) -> dict[str, Any]:
+    """独立验证并修正题目；彻底告别静默吞错，显式写入 verification 状态与重试记录。"""
+    if not isinstance(exercise, dict):
         return exercise
+    import time
+    out = dict(exercise)
+    candidates = [p for p in [profile, *(fallback_profiles or ())] if isinstance(p, dict) and p]
+    if not candidates:
+        out["verified"] = False
+        out["verification"] = {
+            "status": "failed_unverified",
+            "attempts": 0,
+            "latency_ms": 0,
+            "model": "",
+            "error_kind": "no_verifier",
+            "error_message": "未配置独立验证模型",
+            "diff_fields": [],
+        }
+        return out
+
     payload = {
         "stem": str(exercise.get("stem") or ""),
         "question_type": str(exercise.get("question_type") or "open_ended"),
@@ -510,32 +583,88 @@ def verify_and_correct_exercise(profile: dict[str, Any] | None, exercise: dict[s
         "若没有错误，原样返回三个文本字段。不要添加解释或 Markdown。"
     )
     user = json.dumps({"subject": subject, "exercise": payload}, ensure_ascii=False)
-    try:
-        raw = call_model_text(profile, system, [{"role": "user", "content": user}], json_output=True)
-        checked = extract_json_object(raw)
-    except Exception:
-        return exercise
-    if not isinstance(checked, dict) or not isinstance(checked.get("valid"), bool):
-        return exercise
-    corrected = dict(exercise)
-    stem = str(checked.get("stem") or "").strip()
-    answer = exercise_answer(checked)
-    solution = str(checked.get("solution") or "").strip()
-    if not checked["valid"] and not (stem and answer and solution):
-        return exercise
-    if stem:
-        corrected["stem"] = stem
-    if answer:
-        corrected["expected_answer"] = answer
-        if "answer" in corrected:
-            corrected["answer"] = answer
-    if solution:
-        corrected["solution"] = solution
-    if corrected.get("stem") and (corrected.get("expected_answer") or corrected.get("answer")):
-        corrected["verified_by"] = "verifier"
-        corrected["verification_valid"] = checked["valid"]
-        corrected["verified"] = True
-    return corrected
+    t0 = time.monotonic()
+    attempts = 0
+    last_err_kind = "unknown"
+    last_err_msg = ""
+    last_model = ""
+
+    plan = []
+    for i in range(max(1, int(max_retries))):
+        plan.append(candidates[min(i, len(candidates) - 1)])
+    if len(candidates) > 1 and candidates[1] not in plan:
+        plan.append(candidates[1])
+
+    for prof in plan:
+        attempts += 1
+        last_model = str(prof.get("model") or prof.get("label") or "")
+        try:
+            raw = call_model_text(prof, system, [{"role": "user", "content": user}], json_output=True)
+            checked = extract_json_object(raw)
+        except Exception as exc:
+            last_err_kind = "call_error"
+            last_err_msg = str(exc).strip()[:200]
+            continue
+        if not isinstance(checked, dict) or not isinstance(checked.get("valid"), bool):
+            last_err_kind = "invalid_json"
+            last_err_msg = "验证模型未返回含 valid 布尔值的合法 JSON"
+            continue
+        stem = str(checked.get("stem") or "").strip()
+        answer = exercise_answer(checked)
+        solution = str(checked.get("solution") or "").strip()
+        if not checked["valid"] and not (stem and answer and solution):
+            out["verified"] = False
+            out["verified_by"] = "verifier"
+            out["verification_valid"] = False
+            out["verification"] = {
+                "status": "rejected",
+                "attempts": attempts,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "model": last_model,
+                "error_kind": "incomplete_correction",
+                "error_message": "验证判定题目有误，但未提供完整修正内容",
+                "diff_fields": [],
+            }
+            return out
+        diffs: list[str] = []
+        if stem and stem != payload["stem"]:
+            out["stem"] = stem
+            diffs.append("stem")
+        if answer and answer != payload["answer"]:
+            out["expected_answer"] = answer
+            if "answer" in out:
+                out["answer"] = answer
+            diffs.append("answer")
+        if solution and solution != payload["solution"]:
+            out["solution"] = solution
+            diffs.append("solution")
+        status = "corrected" if (diffs or not checked["valid"]) else "verified"
+        if out.get("stem") and (out.get("expected_answer") or out.get("answer")):
+            out["verified_by"] = "verifier"
+            out["verification_valid"] = bool(checked["valid"])
+            out["verified"] = True
+        out["verification"] = {
+            "status": status,
+            "attempts": attempts,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "model": last_model,
+            "error_kind": "",
+            "error_message": "",
+            "diff_fields": diffs,
+        }
+        return out
+
+    out["verified"] = False
+    out["verification"] = {
+        "status": "failed_unverified",
+        "attempts": attempts,
+        "latency_ms": int((time.monotonic() - t0) * 1000),
+        "model": last_model,
+        "error_kind": last_err_kind,
+        "error_message": last_err_msg,
+        "diff_fields": [],
+    }
+    return out
 
 
 class CourseAIStore:
@@ -580,6 +709,9 @@ class CourseAIStore:
                     "model": str(p.get("model") or "").strip(),
                     "api_key": raw_key,
                     "updated_at": str(p.get("updated_at") or ""),
+                    **({"supports_vision": bool(p["supports_vision"])} if "supports_vision" in p and p["supports_vision"] is not None else {}),
+                    **({"max_image_bytes": int(p["max_image_bytes"])} if p.get("max_image_bytes") is not None else {}),
+                    **({"vision_score_by_subject": dict(p["vision_score_by_subject"])} if isinstance(p.get("vision_score_by_subject"), dict) else {}),
                 })
             st["models"]["profiles"] = profiles
             main_id = str(models.get("main") or "").strip() or None
@@ -801,7 +933,7 @@ class CourseAIStore:
             models = self._state["models"]
             pub_profiles = []
             for p in models["profiles"]:
-                pub_profiles.append({
+                row = {
                     "id": p["id"],
                     "label": p["label"],
                     "protocol": p["protocol"],
@@ -809,7 +941,14 @@ class CourseAIStore:
                     "model": p["model"],
                     "has_key": bool(p.get("api_key")),
                     "updated_at": p.get("updated_at") or "",
-                })
+                }
+                if "supports_vision" in p and p["supports_vision"] is not None:
+                    row["supports_vision"] = bool(p["supports_vision"])
+                if p.get("max_image_bytes") is not None:
+                    row["max_image_bytes"] = int(p["max_image_bytes"])
+                if isinstance(p.get("vision_score_by_subject"), dict):
+                    row["vision_score_by_subject"] = dict(p["vision_score_by_subject"])
+                pub_profiles.append(row)
             return {
                 "profiles": pub_profiles,
                 "main": models["main"],
@@ -897,7 +1036,7 @@ class CourseAIStore:
             models = self._state["models"]
             if role == "main":
                 models["main"] = pid
-            elif role in AI_ROLES:
+            elif role in ALL_AI_ROLES:
                 models["roles"][role] = pid
             else:
                 raise ValueError(f"未知模型角色：{role}")
@@ -916,6 +1055,8 @@ class CourseAIStore:
         with self._lock:
             models = self._state["models"]
             pid = models["roles"].get(role) or models["main"]
+            if not pid and role in VISION_ROLES:
+                pid = models["roles"].get("evaluator") or models["roles"].get("verifier") or models["main"]
             if pid:
                 for p in models["profiles"]:
                     if p["id"] == pid and usable(p):
@@ -923,6 +1064,70 @@ class CourseAIStore:
         if isinstance(fallback, dict) and usable(fallback):
             return copy.deepcopy(fallback)
         return None
+
+    def resolve_role_profiles(self, role: str, fallback: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """返回某角色可用的有序候选配置池（优先指定槽位，再补异构可用备选）。"""
+        def usable(profile: dict[str, Any]) -> bool:
+            return bool(
+                profile.get("api_key")
+                or profile.get("base_url")
+                or profile.get("kind") == "cli"
+                or profile.get("protocol") == "cli"
+            )
+
+        ordered_ids: list[str] = []
+        with self._lock:
+            models = self._state["models"]
+            roles = models.get("roles") or {}
+            chain = [role]
+            if role in ("grader_primary", "vision_reader"):
+                chain.extend(["evaluator", "verifier", "teacher", "main"])
+            elif role == "grader_secondary":
+                chain.extend(["verifier", "evaluator", "teacher", "main"])
+            elif role == "arbiter":
+                chain.extend(["verifier", "grader_secondary", "evaluator", "main"])
+            elif role == "evaluator":
+                chain.extend(["grader_primary", "verifier", "main"])
+            for r in chain:
+                pid = models.get("main") if r == "main" else roles.get(r)
+                if pid and pid not in ordered_ids:
+                    ordered_ids.append(str(pid))
+            out: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            by_id = {p["id"]: p for p in models["profiles"] if isinstance(p, dict) and p.get("id")}
+            for pid in ordered_ids:
+                prof = by_id.get(pid)
+                if prof and usable(prof):
+                    out.append(copy.deepcopy(prof))
+                    seen.add(pid)
+            for p in models["profiles"]:
+                if p.get("id") not in seen and usable(p):
+                    out.append(copy.deepcopy(p))
+                    seen.add(p["id"])
+        if isinstance(fallback, dict) and usable(fallback):
+            fid = str(fallback.get("id") or fallback.get("config_id") or "")
+            if not fid or fid not in seen:
+                out.append(copy.deepcopy(fallback))
+        return out
+
+    def record_model_vision_score(self, profile_id: str, subject: str, score: float) -> None:
+        """记录某模型在指定学科的离线/在线视觉评测得分（用于分科自适应路由）。"""
+        pid = str(profile_id or "").strip()
+        subj = str(subject or "").strip().lower()
+        if not pid or not subj:
+            return
+        try:
+            val = max(0.0, min(1.0, float(score)))
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            for p in self._state["models"]["profiles"]:
+                if p.get("id") == pid:
+                    scores = p.setdefault("vision_score_by_subject", {})
+                    if isinstance(scores, dict):
+                        scores[subj] = round(val, 4)
+                    self._save()
+                    return
 
     def discover_models(self, *, base_url: str, protocol: str, api_key: str = "", profile_id: str = "") -> list[str]:
         key = str(api_key or "").strip()
@@ -1338,6 +1543,7 @@ class CourseAIStore:
         learner_summary: str = "",
         request_id: str = "",
         image_data: str | list[str] = "",
+        image_refs: list[dict[str, Any] | str] | None = None,
         practice_axes=None,
         fallback_profile: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -1362,7 +1568,8 @@ class CourseAIStore:
             prof = practice_profile(prof, *practice_axes, explain=True, prompt=q)
         if img:
             user_content: Any = _build_image_user_content(
-                prof, img, q or "请看我附上的作答/草稿图片并点评。"
+                prof, img, q or "请看我附上的作答/草稿图片并点评。",
+                max_bytes=6 * 1024 * 1024,
             )
         else:
             user_content = q
@@ -1391,6 +1598,8 @@ class CourseAIStore:
                 "model": str(prof.get("model") or ""),
                 "created_at": _now_iso(),
             }
+            if image_refs:
+                entry["image_refs"] = list(image_refs)
             ctx["exchanges"].append(entry)
             ctx["exchanges"] = ctx["exchanges"][-400:]
             self._save()
@@ -1600,9 +1809,9 @@ class CourseAIStore:
         intro_text = f"【外部题目：{prob['title']}】\n{prob.get('content') or '（见所附题目图片）'}"
         if prob_img.startswith("data:image/"):
             try:
-                intro_content: Any = _build_image_user_content(prof, prob_img, intro_text)
-            except ValueError:
-                intro_content = f"【外部题目：{prob['title']}】\n{prob.get('content') or '（图片解码失败，请提示用户补充关键条件）'}"
+                intro_content: Any = _build_image_user_content(prof, prob_img, intro_text, max_bytes=8 * 1024 * 1024)
+            except ValueError as img_exc:
+                intro_content = f"【外部题目：{prob['title']}】\n{prob.get('content') or ''}\n[警告：题目图片未能加载（{img_exc}），请明确告知用户图片读取失败，不要猜测题面条件！]"
         else:
             intro_content = intro_text
         msgs.append({"role": "user", "content": intro_content})

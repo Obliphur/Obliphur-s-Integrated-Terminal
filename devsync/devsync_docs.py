@@ -95,7 +95,8 @@ class DocSyncMixin:
             gone = dict(self.state["gone"])
         return {"v": PROTO, "device": self.device_info(), "ledgers": ledgers, "gone": gone,
                 "dev": bool(_call(self.local, "dev_mode", False)),
-                "docs": docs, "status": status, "voices": self._voice_inventory()}
+                "docs": docs, "status": status, "voices": self._voice_inventory(),
+                "course_media": self._course_media_inventory()}
 
 
     def merge(self, snap: dict, init: bool = False):
@@ -233,7 +234,7 @@ class DocSyncMixin:
         try:
             if init:
                 # 子端第一次: 只要母端的内容, 自己的文档不发过去
-                snap = self.runner.call(lambda: dict(self.snapshot(), docs={}, ledgers={}, voices={}))
+                snap = self.runner.call(lambda: dict(self.snapshot(), docs={}, ledgers={}, voices={}, course_media={}))
             else:
                 snap = self.runner.call(self.snapshot)
             env = seal(k, self.my_id, {"snap": snap, "init": init})
@@ -252,6 +253,7 @@ class DocSyncMixin:
             self._record_clock_offset(peer_id, reply.get("ts"))
             self.runner.call(lambda: self.merge(body.get("snap"), init=init))
             self._send_voices(peer_id, body.get("snap") or {})
+            self._send_course_media(peer_id, snap=body.get("snap") or {})
             with self.lock:
                 q = self.state["peers"].get(peer_id)
                 if q:
@@ -319,6 +321,7 @@ class DocSyncMixin:
                 if (snap.get("device") or {}).get("version"):
                     q["version"] = str(snap["device"]["version"])
         self._send_voices(str(env.get("from")), snap)
+        self._send_course_media(str(env.get("from")), snap=snap)
         return 200, seal(k, self.my_id, {"snap": mine})
 
 

@@ -78,26 +78,43 @@ private fun DictationPlayer(sentence: String) {
 }
 
 @Composable
-internal fun LanguageAssignment(row: JSONObject, draft: String, enabled: Boolean,
-                                change: (String) -> Unit, submit: (String) -> Unit) {
+internal fun LanguageAssignment(
+    row: JSONObject,
+    draft: String,
+    enabled: Boolean,
+    change: (String) -> Unit,
+    submit: (String) -> Unit,
+    attachments: MutableList<AnswerImage>? = null,
+    setBusy: (Boolean) -> Unit = {},
+    reportError: (String) -> Unit = {},
+) {
     val o = LocalOit.current
+    val hasImages = !attachments.isNullOrEmpty()
     val task = row.optJSONObject("writing")
     if (task != null) {
         val minimum = task.getInt("min_words")
         val words = CourseLanguage.wordCount(draft)
         val copied = remember(draft) { CourseLanguage.copied(draft, task) }
+        var showText by rememberSaveable(row.optString("stem")) { mutableStateOf(draft.isNotBlank() || attachments == null) }
         OitCard {
             Heading(tr("写作要点"))
             task.getJSONArray("required_points").strings().forEach { Text("•  " + it, color = o.text) }
             Heading(tr("目标表达"))
             Dim(task.getJSONArray("target_expressions").strings().joinToString("  ·  "))
         }
-        OutlinedTextField(draft, { change(it.take(12000)) }, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text(tr("英文写作")) }, minLines = 8, maxLines = 18)
-        Dim("$words / $minimum " + tr("词"), color = if (words >= minimum) o.success else o.warn)
-        if (copied) Dim(tr("与题干或范文重合过多，请重新组织表达"), color = o.danger)
-        AccentButton(tr("提交批改"), enabled && words >= minimum && !copied, Modifier.fillMaxWidth()) {
-            submit(draft.trim())
+        if (attachments != null) {
+            AnswerImages(attachments, !enabled, setBusy, reportError)
+            PlainButton(if (showText) "收起文字补充" else "文字补充（可选）", enabled) { showText = !showText }
+        }
+        if (showText) {
+            OutlinedTextField(draft, { change(it.take(12000)) }, Modifier.fillMaxWidth(), enabled = enabled,
+                label = { Text(tr("英文写作")) }, minLines = 6, maxLines = 18)
+            Dim("$words / $minimum " + tr("词"), color = if (words >= minimum) o.success else o.warn)
+            if (copied) Dim(tr("与题干或范文重合过多，请重新组织表达"), color = o.danger)
+        }
+        // 有图时跳过 words >= minimum 与文字重复硬拦截，由阅卷模型直接看手写稿
+        AccentButton(tr("提交批改"), enabled && (hasImages || (words >= minimum && !copied)), Modifier.fillMaxWidth()) {
+            submit(draft.trim().ifEmpty { if (hasImages) "（作答见附图）" else "" })
         }
         return
     }
@@ -108,6 +125,7 @@ internal fun LanguageAssignment(row: JSONObject, draft: String, enabled: Boolean
         if (draft.isBlank()) JSONObject()
         else runCatching { JSONObject(draft) }.getOrDefault(JSONObject())
     }
+    var showText by rememberSaveable(row.optString("stem")) { mutableStateOf(draft.isNotBlank() || attachments == null) }
     fun update(id: String, text: String) {
         change(JSONObject(fields.toString()).put(id, text.take(4000)).toString())
     }
@@ -115,38 +133,48 @@ internal fun LanguageAssignment(row: JSONObject, draft: String, enabled: Boolean
         Heading(tr("原文节选"))
         SelectionContainer { Text(excerpt, color = o.text, fontSize = 16.sp, lineHeight = 26.sp) }
     }
+    if (attachments != null) {
+        AnswerImages(attachments, !enabled, setBusy, reportError)
+        PlainButton(if (showText) "收起文字补充" else "文字补充（可选）", enabled) { showText = !showText }
+    }
     val quote = fields.optString("quote")
     val found = CourseLanguage.anchor(excerpt, quote)
-    OutlinedTextField(quote, { update("quote", it) }, Modifier.fillMaxWidth(), enabled = enabled,
-        label = { Text(tr("摘录原文关键句")) }, minLines = 2, maxLines = 6)
-    if (quote.isNotBlank()) Dim(tr(if (found) "已定位原句" else "未找到对应原句"), color = if (found) o.success else o.danger)
-    questions.forEachIndexed { i, q ->
-        OitCard {
-            Text("${i+1}. " + q.getString("prompt"), color = o.text, fontWeight = FontWeight.SemiBold)
-            Dim(q.optString("hint"))
-            OutlinedTextField(fields.optString("q$i"), { update("q$i", it) }, Modifier.fillMaxWidth(),
-                enabled = enabled, minLines = 3, maxLines = 8)
-        }
-    }
     val review = fields.optString("review")
     val target = reading.getInt("min")
     val minimum = maxOf(35, target/2)
     val size = CourseLanguage.length(review)
-    Text(reading.getString("review"), color = o.text)
-    if (reading.optString("contrast").isNotEmpty()) Dim(reading.getString("contrast"))
-    OutlinedTextField(review, { update("review", it) }, Modifier.fillMaxWidth(), enabled = enabled,
-        label = { Text(tr("微短评")) }, minLines = 5, maxLines = 14)
-    Dim(tr("已写 {count} 字 · 最少 {min} 字 · 目标 {target} 字", "count" to size, "min" to minimum, "target" to target))
-    AccentButton(tr("提交批改"), enabled && found && size >= minimum &&
-        questions.indices.all { fields.optString("q$it").isNotBlank() }, Modifier.fillMaxWidth()) {
-        submit(buildString {
-            appendLine(tr("摘录原文关键句") + " · " + quote)
-            questions.forEachIndexed { i, q ->
-                appendLine(q.getString("prompt"))
-                appendLine(fields.getString("q$i"))
+    if (showText) {
+        OutlinedTextField(quote, { update("quote", it) }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text(tr("摘录原文关键句")) }, minLines = 2, maxLines = 6)
+        if (quote.isNotBlank()) Dim(tr(if (found) "已定位原句" else "未找到对应原句"), color = if (found) o.success else o.danger)
+        questions.forEachIndexed { i, q ->
+            OitCard {
+                Text("${i+1}. " + q.getString("prompt"), color = o.text, fontWeight = FontWeight.SemiBold)
+                Dim(q.optString("hint"))
+                OutlinedTextField(fields.optString("q$i"), { update("q$i", it) }, Modifier.fillMaxWidth(),
+                    enabled = enabled, minLines = 3, maxLines = 8)
             }
-            append(tr("微短评") + " · " + review)
-        })
+        }
+        Text(reading.getString("review"), color = o.text)
+        if (reading.optString("contrast").isNotEmpty()) Dim(reading.optString("contrast"))
+        OutlinedTextField(review, { update("review", it) }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text(tr("微短评")) }, minLines = 5, maxLines = 14)
+        Dim(tr("已写 {count} 字 · 最少 {min} 字 · 目标 {target} 字", "count" to size, "min" to minimum, "target" to target))
+    }
+    val textReady = found && size >= minimum && questions.indices.all { fields.optString("q$it").isNotBlank() }
+    AccentButton(tr("提交批改"), enabled && (hasImages || textReady), Modifier.fillMaxWidth()) {
+        val textAnswer = buildString {
+            if (quote.isNotBlank()) appendLine(tr("摘录原文关键句") + " · " + quote)
+            questions.forEachIndexed { i, q ->
+                val ans = fields.optString("q$i")
+                if (ans.isNotBlank()) {
+                    appendLine(q.getString("prompt"))
+                    appendLine(ans)
+                }
+            }
+            if (review.isNotBlank()) append(tr("微短评") + " · " + review)
+        }.trim()
+        submit(textAnswer.ifEmpty { if (hasImages) "（作答见附图）" else "" })
     }
 }
 

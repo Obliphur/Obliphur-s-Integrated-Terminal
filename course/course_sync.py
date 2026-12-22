@@ -306,7 +306,25 @@ def _wrong_ts(row):
     return str(row.get('updated_at') or row.get('last_reviewed_at') or row.get('last_wrong_at') or '')
 
 
-def merge_wrong_book(local_list, remote_list, limit=120):
+def _merge_image_refs(local_refs, remote_refs):
+    """按 sha256 保序合并图片引用数组，防止旧版本覆盖丢图。"""
+    out = []
+    seen = set()
+    for src in (remote_refs or [], local_refs or []):
+        if not isinstance(src, list):
+            continue
+        for ref in src:
+            if not isinstance(ref, dict):
+                continue
+            sha = str(ref.get('sha256') or '').strip().lower()
+            if not sha or sha in seen:
+                continue
+            seen.add(sha)
+            out.append(copy.deepcopy(ref))
+    return out
+
+
+def merge_wrong_book(local_list, remote_list, limit=240):
     """按 id/exercise_id 合并高考错题本（保留 SRS 进度与更晚时间戳），返回 (merged_list, changed)。"""
     if not isinstance(remote_list, list):
         return copy.deepcopy(local_list) if isinstance(local_list, list) else [], False
@@ -349,10 +367,18 @@ def merge_wrong_book(local_list, remote_list, limit=120):
         if r_ts > l_ts:
             merged = copy.deepcopy(rem)
             merged['wrong_count'] = max(l_wc, r_wc)
-            # 若远端没有新补充的题干/解析，保留本地已有内容
-            for k in ('stem', 'expected_answer', 'solution', 'diagram_svg', 'module_id'):
+            # 若远端没有新补充的题干/解析/图片引用，保留本地已有内容
+            for k in ('stem', 'expected_answer', 'solution', 'diagram_svg', 'module_id',
+                      'origin_img_ref', 'corrected_img_ref', 'submission_mode', 'recognized_answer',
+                      'annotation_overlay', 'first_error_summary', 'sub_tags', 'image_hashes', 'image_count', 'transcription'):
                 if not merged.get(k) and loc.get(k):
                     merged[k] = loc[k]
+            for rk in ('user_image_refs', 'first_image_refs', 'question_image_refs'):
+                comb = _merge_image_refs(loc.get(rk), merged.get(rk))
+                if comb:
+                    merged[rk] = comb
+            if loc.get('correction_verified') and not merged.get('correction_verified'):
+                merged['correction_verified'] = True
             if merged != loc:
                 by_id[eid] = merged
                 changed = True
@@ -366,6 +392,15 @@ def merge_wrong_book(local_list, remote_list, limit=120):
                 loc['mastered'] = True
                 loc['srs_level'] = max(int(loc.get('srs_level') or 0), int(rem.get('srs_level') or 0))
                 row_changed = True
+            for rk in ('user_image_refs', 'first_image_refs', 'question_image_refs'):
+                comb = _merge_image_refs(loc.get(rk), rem.get(rk))
+                if comb and comb != (loc.get(rk) or []):
+                    loc[rk] = comb
+                    row_changed = True
+            for k in ('origin_img_ref', 'corrected_img_ref', 'annotation_overlay', 'first_error_summary', 'recognized_answer'):
+                if not loc.get(k) and rem.get(k):
+                    loc[k] = copy.deepcopy(rem[k])
+                    row_changed = True
             if row_changed:
                 changed = True
 
@@ -374,4 +409,3 @@ def merge_wrong_book(local_list, remote_list, limit=120):
     if len(merged_list) > limit:
         merged_list = merged_list[-limit:]
     return merged_list, changed
-

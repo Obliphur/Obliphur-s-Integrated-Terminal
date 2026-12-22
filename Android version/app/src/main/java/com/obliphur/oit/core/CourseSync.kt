@@ -149,8 +149,59 @@ internal object CourseSync {
             row.optString("last_reviewed_at").ifBlank { row.optString("last_wrong_at") }
         }
 
-    /** 与桌面 course_sync.merge_wrong_book 一致：按 id/exercise_id 合并高考错题本。 */
-    fun mergeWrongBook(localList: JSONArray?, remoteList: JSONArray?, limit: Int = 120): Pair<JSONArray, Boolean> {
+    /** 按 sha256 保序合并图片引用数组，防止旧版本覆盖丢图，同时剔除任何 data: base64。 */
+    private fun mergeImageRefs(localRefs: JSONArray?, remoteRefs: JSONArray?): JSONArray {
+        val out = JSONArray()
+        val seen = linkedSetOf<String>()
+        for (src in listOf(remoteRefs, localRefs)) {
+            if (src == null) continue
+            for (i in 0 until src.length()) {
+                val ref = src.optJSONObject(i) ?: continue
+                val sha = ref.optString("sha256").trim().lowercase()
+                if (sha.isEmpty() || !seen.add(sha)) continue
+                val copy = JSONObject(ref.toString()).put("sha256", sha)
+                // 防御性剔除可能混入的 data URL 或内联 base64
+                for (k in listOf("data", "data_url", "b64", "image_b64")) {
+                    if (copy.has(k)) copy.remove(k)
+                }
+                val url = copy.optString("url")
+                if (url.startsWith("data:", ignoreCase = true)) copy.remove("url")
+                out.put(copy)
+            }
+        }
+        return out
+    }
+
+    /** 合并字符串数组（保序去重）。 */
+    private fun mergeStringArray(primary: JSONArray?, secondary: JSONArray?, limit: Int = 24): JSONArray {
+        val out = JSONArray()
+        val seen = linkedSetOf<String>()
+        for (src in listOf(primary, secondary)) {
+            if (src == null) continue
+            for (i in 0 until src.length()) {
+                val s = src.optString(i).trim()
+                if (s.isNotEmpty() && seen.add(s)) {
+                    out.put(s)
+                    if (out.length() >= limit) return out
+                }
+            }
+        }
+        return out
+    }
+
+    /** 判断 JSON 字段是否有实质内容。 */
+    private fun hasValue(obj: JSONObject, key: String): Boolean {
+        if (!obj.has(key) || obj.isNull(key)) return false
+        return when (val v = obj.opt(key)) {
+            is String -> v.isNotBlank()
+            is JSONArray -> v.length() > 0
+            is JSONObject -> v.length() > 0
+            else -> true
+        }
+    }
+
+    /** 与桌面 course_sync.merge_wrong_book 一致：按 id/exercise_id 合并高考错题本并保留图片引用。 */
+    fun mergeWrongBook(localList: JSONArray?, remoteList: JSONArray?, limit: Int = 240): Pair<JSONArray, Boolean> {
         if (remoteList == null) return (localList ?: JSONArray()) to false
         val byId = linkedMapOf<String, JSONObject>()
         val order = mutableListOf<String>()
@@ -164,6 +215,17 @@ internal object CourseSync {
                 order.add(eid)
             }
         }
+        val refKeys = listOf("user_image_refs", "first_image_refs", "question_image_refs")
+        val keepKeys = listOf(
+            "stem", "expected_answer", "solution", "diagram_svg", "module_id",
+            "origin_img_ref", "corrected_img_ref", "submission_mode", "recognized_answer",
+            "annotation_overlay", "first_error_summary", "sub_tags", "image_hashes",
+            "image_count", "transcription",
+        )
+        val backfillLocalKeys = listOf(
+            "origin_img_ref", "corrected_img_ref", "submission_mode", "recognized_answer",
+            "annotation_overlay", "first_error_summary", "sub_tags", "image_hashes",
+        )
         var changed = false
         for (i in 0 until remoteList.length()) {
             val raw = remoteList.optJSONObject(i) ?: continue
@@ -183,8 +245,19 @@ internal object CourseSync {
             val rWc = rem.optInt("wrong_count", 1)
             if (rTs > lTs) {
                 val merged = JSONObject(rem.toString()).put("wrong_count", maxOf(lWc, rWc))
-                for (k in listOf("stem", "expected_answer", "solution", "diagram_svg", "module_id")) {
-                    if (merged.optString(k).isBlank() && loc.optString(k).isNotBlank()) merged.put(k, loc.optString(k))
+                for (k in keepKeys) {
+                    if (!hasValue(merged, k) && hasValue(loc, k)) merged.put(k, loc.opt(k))
+                }
+                for (rk in refKeys) {
+                    val comb = mergeImageRefs(loc.optJSONArray(rk), merged.optJSONArray(rk))
+                    if (comb.length() > 0) merged.put(rk, comb)
+                }
+                val mergedHashes = mergeStringArray(merged.optJSONArray("image_hashes"), loc.optJSONArray("image_hashes"), limit = 64)
+                if (mergedHashes.length() > 0) merged.put("image_hashes", mergedHashes)
+                val mergedTags = mergeStringArray(merged.optJSONArray("sub_tags"), loc.optJSONArray("sub_tags"), limit = 16)
+                if (mergedTags.length() > 0) merged.put("sub_tags", mergedTags)
+                if (loc.optBoolean("correction_verified") && !merged.optBoolean("correction_verified")) {
+                    merged.put("correction_verified", true)
                 }
                 if (merged.toString() != loc.toString()) {
                     byId[eid] = merged
@@ -196,6 +269,32 @@ internal object CourseSync {
                 if (rTs == lTs && rem.optBoolean("mastered") && !loc.optBoolean("mastered")) {
                     loc.put("mastered", true)
                     loc.put("srs_level", maxOf(loc.optInt("srs_level", 0), rem.optInt("srs_level", 0)))
+                    rowChanged = true
+                }
+                for (rk in refKeys) {
+                    val prev = loc.optJSONArray(rk)
+                    val comb = mergeImageRefs(prev, rem.optJSONArray(rk))
+                    if (comb.length() > 0 && comb.toString() != (prev?.toString() ?: "[]")) {
+                        loc.put(rk, comb)
+                        rowChanged = true
+                    }
+                }
+                for (k in backfillLocalKeys) {
+                    if (!hasValue(loc, k) && hasValue(rem, k)) {
+                        loc.put(k, rem.opt(k))
+                        rowChanged = true
+                    }
+                }
+                val prevHashes = loc.optJSONArray("image_hashes")
+                val mergedHashes = mergeStringArray(prevHashes, rem.optJSONArray("image_hashes"), limit = 64)
+                if (mergedHashes.length() > 0 && mergedHashes.toString() != (prevHashes?.toString() ?: "[]")) {
+                    loc.put("image_hashes", mergedHashes)
+                    rowChanged = true
+                }
+                val prevTags = loc.optJSONArray("sub_tags")
+                val mergedTags = mergeStringArray(prevTags, rem.optJSONArray("sub_tags"), limit = 16)
+                if (mergedTags.length() > 0 && mergedTags.toString() != (prevTags?.toString() ?: "[]")) {
+                    loc.put("sub_tags", mergedTags)
                     rowChanged = true
                 }
                 if (rowChanged) changed = true

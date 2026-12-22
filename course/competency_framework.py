@@ -1260,7 +1260,9 @@ def format_grading_competency_prompt(
         "\n【逐问素养归因要求】请仅输出唯一一个合法 JSON 对象（不要用 Markdown 围栏），字段为："
         '{"passed":布尔值,"feedback":"简明批改评语","competency_evidence":['
         '{"part_index":1,"ability_id":"...","dimension_id":"...","passed":布尔值,'
-        '"cause":"错因简述（通过可为空）","evidence_text":"学生原文关键依据","target_level":"III"}]}。'
+        '"cause":"错因简述（通过可为空）","evidence_text":"学生原文/手写转写/图元观察关键依据",'
+        '"evidence_source":"image_transcription|typed_text|diagram_observation","target_level":"III"}]}。'
+        "若 verdict 为 UNREADABLE/CONFLICT/QUESTION_INVALID 或转录置信度为 low，必须返回空数组 competency_evidence: []。"
         "其中 competency_evidence 必须逐问严格对应以下考核规划，禁止编造未列出的 ability_id："
         + json.dumps(valid_items, ensure_ascii=False)
     )
@@ -1271,7 +1273,21 @@ def extract_competency_evidence(raw_reply: Any) -> list[dict[str, Any]]:
     obj = _extract_json_dict(raw_reply)
     if not isinstance(obj, dict):
         return []
+    verdict = str(obj.get("verdict") or "").strip().upper()
+    if verdict in ("UNREADABLE", "CONFLICT", "QUESTION_INVALID"):
+        return []
+    if str(obj.get("transcription_confidence") or "").strip().lower() == "low":
+        return []
     ev = obj.get("competency_evidence")
     if not isinstance(ev, list):
         return []
-    return [dict(x) for x in ev if isinstance(x, dict)]
+    out: list[dict[str, Any]] = []
+    for x in ev:
+        if not isinstance(x, dict):
+            continue
+        row = dict(x)
+        src = str(row.get("evidence_source") or "").strip()
+        if src and src not in ("image_transcription", "typed_text", "diagram_observation"):
+            row["evidence_source"] = "image_transcription"
+        out.append(row)
+    return out

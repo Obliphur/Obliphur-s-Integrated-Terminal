@@ -42,10 +42,39 @@ function saveImmersiveResume(m, immediate = false) {
   const row = resumeRecord(m);
   if (!row) return;
   const draft = m.draftText || '';
-  if (m.savedResumeId === row.id && m.savedResumeDraft === draft) return;
+  const draftImages = Array.isArray(m.pendingImageRefs)
+    ? m.pendingImageRefs
+        .map(r => {
+          if (!r) return null;
+          if (typeof r === 'string') {
+            if (r.startsWith('data:')) return null;
+            return { sha256: r, id: r, thumb_url: '/api/course_media/' + r + '?variant=thumb', orig_url: '/api/course_media/' + r + '?variant=orig' };
+          }
+          const sha = String(r.sha256 || r.id || '').trim();
+          if (!sha || sha.startsWith('data:')) return null;
+          return {
+            sha256: sha,
+            id: sha,
+            thumb_url: String(r.thumb_url || ('/api/course_media/' + sha + '?variant=thumb')),
+            orig_url: String(r.orig_url || ('/api/course_media/' + sha + '?variant=orig')),
+            width: r.width || null,
+            height: r.height || null,
+            name: String(r.name || '').slice(0, 80),
+          };
+        })
+        .filter(Boolean)
+    : [];
+  const imgSig = draftImages.map(x => x.sha256).join(',');
+  if (m.savedResumeId === row.id && m.savedResumeDraft === draft && m.savedResumeImgSig === imgSig) return;
   m.savedResumeId = row.id;
   m.savedResumeDraft = draft;
-  resumePending = {type:'practice_resume_save', subject:m.subject, resume:{...row, draft, ts:resumeTimestamp()}};
+  m.savedResumeImgSig = imgSig;
+  resumePending = {
+    type: 'practice_resume_save',
+    subject: m.subject,
+    resume: {...row, draft, draft_images: draftImages, ts: resumeTimestamp()},
+    draft_images: draftImages,
+  };
   clearTimeout(resumeTimer);
   if (immediate) return flushResume();
   resumeTimer = setTimeout(flushResume, 250);
@@ -163,6 +192,25 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
         : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
     });
   }
+  const restoredRefs = Array.isArray(resume?.draft_images)
+    ? resume.draft_images
+        .map(r => {
+          if (!r) return null;
+          const sha = typeof r === 'string' ? r : String(r.sha256 || r.id || '').trim();
+          if (!sha || sha.startsWith('data:')) return null;
+          return {
+            sha256: sha,
+            id: sha,
+            thumb_url: (typeof r === 'object' && r.thumb_url) || ('/api/course_media/' + sha + '?variant=thumb'),
+            orig_url: (typeof r === 'object' && r.orig_url) || ('/api/course_media/' + sha + '?variant=orig'),
+            width: (typeof r === 'object' && r.width) || null,
+            height: (typeof r === 'object' && r.height) || null,
+            name: (typeof r === 'object' && r.name) || '',
+          };
+        })
+        .filter(Boolean)
+    : [];
+  const restoredUrls = restoredRefs.map(r => (r.thumb_url || r.orig_url) + ((r.thumb_url || r.orig_url).includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN));
   immersiveMode = {
     kind: 'practice',
     subject: subjectKey,
@@ -174,8 +222,11 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
     detached,
     questionNumber: resume?.number || 1,
     draftText: resume?.draft || '',
+    pendingImages: restoredUrls,
+    pendingImageRefs: restoredRefs,
     savedResumeId: resume?.id,
     savedResumeDraft: resume?.draft,
+    savedResumeImgSig: restoredRefs.map(x => x.sha256).join(','),
     sentRefKey: null,
     teacherConfirmed: confirmed,
     messages: initMsgs,

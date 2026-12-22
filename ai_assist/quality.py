@@ -13,7 +13,8 @@ def course_profile(profile, level="high"):
     return dict(profile, _task_effort=level, _course=True, _task=profile.get("_task", "课程教学"))
 
 
-def practice_profile(profile, difficulty=None, novelty=None, *, question=None, explain=False, prompt=""):
+def practice_profile(profile, difficulty=None, novelty=None, *, question=None, explain=False, prompt="",
+                     has_images=False, image_count=0):
     if question:
         difficulty, novelty = question.get("difficulty"), question.get("novelty")
         prompt = str(question.get("stem") or question.get("question") or "")
@@ -25,12 +26,30 @@ def practice_profile(profile, difficulty=None, novelty=None, *, question=None, e
     proof = bool(re.search("证明|求证|推导|复杂几何", prompt or ""))
     if proof:
         index = min(index + 1, 3)
+    img_cnt = max(0, int(image_count or 0))
+    with_images = bool(has_images or img_cnt > 0)
+    if with_images:
+        # 传图批改/讲解最低保底 high；多图(>=3)或主观大题再抬到 xhigh/max
+        index = max(index, 1)
+        subjective = bool(re.search("解答|简答|论述|计算题|作文|材料分析|实验设计|证明|求证|推导", prompt or ""))
+        if img_cnt >= 3 or subjective:
+            index = max(index, 2)
+        if (img_cnt >= 3 and subjective) or (proof and img_cnt >= 3):
+            index = 3
     role = "讲解" if explain else "批改" if question else "出题"
-    return course_profile(dict(profile, _practice=True, _task="刷题" + role, _proof=proof), ("medium", "high", "xhigh", "max")[index])
+    extra = dict(profile, _practice=True, _task="刷题" + role, _proof=proof)
+    if with_images:
+        extra["_has_images"] = True
+        extra["_image_count"] = img_cnt or 1
+        extra["_force_high_detail"] = True
+    return course_profile(extra, ("medium", "high", "xhigh", "max")[index])
 
 
 def quality(profile):
     value = profile.get("image_quality", "auto")
+    if profile.get("_force_high_detail") or profile.get("_has_images"):
+        if value == "auto" or (value == "economy" and not profile.get("_allow_economy_image")):
+            return "original"
     return ("original" if profile.get("_course") else "standard") if value == "auto" else value
 
 

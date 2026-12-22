@@ -1,12 +1,215 @@
 # -*- coding: utf-8 -*-
 """长期课程沉浸式精讲覆盖层与消息流逻辑。"""
 
-JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
+JS_IMMERSIVE = r"""let _imGlobalPasteFn = null, _imGlobalKeyFn = null, _imCameraSeq = 0;
+function _imRefToUrl(ref) {
+  if (!ref) return '';
+  if (typeof ref === 'string') return ref.startsWith('data:') ? ref : ('/api/course_media/' + ref + '?variant=thumb&token=' + encodeURIComponent(TOKEN));
+  const u = ref.thumb_url || ref.orig_url || (ref.sha256 ? ('/api/course_media/' + ref.sha256 + '?variant=thumb') : '');
+  if (!u) return '';
+  return u + (u.includes('token=') ? '' : ((u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN)));
+}
+function _imAnalyzeImageQuality(src) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const maxSide = 256;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(16, Math.round((img.width || 1) * scale));
+        const h = Math.max(16, Math.round((img.height || 1) * scale));
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const d = ctx.getImageData(0, 0, w, h).data;
+        const gray = new Float32Array(w * h);
+        let sum = 0, over = 0;
+        for (let i = 0; i < w * h; i++) {
+          const g = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+          gray[i] = g; sum += g;
+          if (g > 248) over++;
+        }
+        const mean = sum / (w * h);
+        let lapSum = 0, lapSq = 0, cnt = 0;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const idx = y * w + x;
+            const lap = -4 * gray[idx] + gray[idx - 1] + gray[idx + 1] + gray[idx - w] + gray[idx + w];
+            lapSum += lap; lapSq += lap * lap; cnt++;
+          }
+        }
+        const lapMean = cnt ? lapSum / cnt : 0;
+        const lapVar = cnt ? (lapSq / cnt - lapMean * lapMean) : 999;
+        const warns = [];
+        if (lapVar < 42) warns.push('可能略模糊');
+        if (mean < 72) warns.push('偏暗');
+        if (over / (w * h) > 0.35) warns.push('局部过曝/反光');
+        resolve(warns);
+      } catch (_) { resolve([]); }
+    };
+    img.onerror = () => resolve([]);
+    img.src = src;
+  });
+}
+function _imApplyDocEnhance(ctx, w, h, mode) {
+  if (!mode || mode === 'orig') return;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const grid = 16;
+  const gw = Math.ceil(w / grid), gh = Math.ceil(h / grid);
+  const bg = new Float32Array(gw * gh);
+  for (let gy = 0; gy < gh; gy++) {
+    for (let gx = 0; gx < gw; gx++) {
+      let maxL = 60;
+      const y0 = gy * grid, x0 = gx * grid;
+      for (let y = y0; y < Math.min(h, y0 + grid); y += 2) {
+        for (let x = x0; x < Math.min(w, x0 + grid); x += 2) {
+          const i = (y * w + x) * 4;
+          const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          if (l > maxL) maxL = l;
+        }
+      }
+      bg[gy * gw + gx] = maxL;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    const gy = Math.min(gh - 1, Math.floor(y / grid));
+    for (let x = 0; x < w; x++) {
+      const gx = Math.min(gw - 1, Math.floor(x / grid));
+      const i = (y * w + x) * 4;
+      const norm = 240 / Math.max(80, bg[gy * gw + gx]);
+      if (mode === 'deshadow') {
+        d[i] = Math.min(255, Math.round(d[i] * norm));
+        d[i + 1] = Math.min(255, Math.round(d[i + 1] * norm));
+        d[i + 2] = Math.min(255, Math.round(d[i + 2] * norm));
+      } else if (mode === 'bw') {
+        const l = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) * norm;
+        const v = l > 182 ? 255 : (l < 110 ? 0 : Math.round((l - 110) * 255 / 72));
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+function _imOpenImageEditor(src, opts) {
+  if (!src) return;
+  const onSave = opts && typeof opts.onSave === 'function' ? opts.onSave : null;
+  let pv = document.getElementById('imImgLightbox');
+  if (pv) pv.remove();
+  pv = document.createElement('div');
+  pv.id = 'imImgLightbox';
+  pv.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,24,20,0.82);display:flex;align-items:center;justify-content:center;padding:18px;cursor:zoom-out';
+  pv.innerHTML =
+    '<div class="im-editor-panel">' +
+      '<div class="im-editor-bar">' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-sm" id="imEdRotL">左转 90°</button>' +
+          '<button type="button" class="btn btn-sm" id="imEdRotR">右转 90°</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-im-ed-mode="orig">原图</button>' +
+          '<button type="button" class="btn btn-sm" data-im-ed-mode="deshadow">去阴影</button>' +
+          '<button type="button" class="btn btn-sm" data-im-ed-mode="bw">黑白高对比</button>' +
+          '<button type="button" class="btn btn-sm" id="imEdClearCrop">重置裁剪</button>' +
+        '</div>' +
+        '<div class="row" style="gap:6px">' +
+          (onSave ? '<button type="button" class="btn btn-sm btn-primary" id="imEdApply">应用并替换</button>' : '') +
+          '<button type="button" class="btn btn-sm" id="imEdClose">关闭</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="im-editor-stage"><canvas id="imEdCanvas"></canvas></div>' +
+      '<div class="dim" style="font-size:12px">拖动画面可框选裁剪区域</div>' +
+    '</div>';
+  document.body.appendChild(pv);
+  const canvas = pv.querySelector('#imEdCanvas');
+  const ctx = canvas.getContext('2d');
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  let rot = 0, mode = 'orig', crop = null, dragging = false, startPt = null;
+  const renderClean = (targetCanvas, targetCtx) => {
+    const odd = (rot % 180) !== 0;
+    const baseW = odd ? img.naturalHeight : img.naturalWidth;
+    const baseH = odd ? img.naturalWidth : img.naturalHeight;
+    const scale = Math.min(1, 1600 / Math.max(baseW, baseH));
+    targetCanvas.width = Math.max(1, Math.round(baseW * scale));
+    targetCanvas.height = Math.max(1, Math.round(baseH * scale));
+    targetCtx.save();
+    targetCtx.translate(targetCanvas.width / 2, targetCanvas.height / 2);
+    targetCtx.rotate(rot * Math.PI / 180);
+    targetCtx.drawImage(img, -img.naturalWidth * scale / 2, -img.naturalHeight * scale / 2, img.naturalWidth * scale, img.naturalHeight * scale);
+    targetCtx.restore();
+    _imApplyDocEnhance(targetCtx, targetCanvas.width, targetCanvas.height, mode);
+  };
+  const draw = () => {
+    if (!img.naturalWidth) return;
+    renderClean(canvas, ctx);
+    if (crop && crop.w > 8 && crop.h > 8) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(0, 0, canvas.width, crop.y);
+      ctx.fillRect(0, crop.y + crop.h, canvas.width, canvas.height - (crop.y + crop.h));
+      ctx.fillRect(0, crop.y, crop.x, crop.h);
+      ctx.fillRect(crop.x + crop.w, crop.y, canvas.width - (crop.x + crop.w), crop.h);
+      ctx.strokeStyle = '#6fe39c'; ctx.lineWidth = 2;
+      ctx.strokeRect(crop.x, crop.y, crop.w, crop.h);
+      ctx.restore();
+    }
+  };
+  img.onload = draw;
+  img.src = src;
+  const toCanvasPt = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: Math.max(0, Math.min(canvas.width, (e.clientX - r.left) * canvas.width / r.width)), y: Math.max(0, Math.min(canvas.height, (e.clientY - r.top) * canvas.height / r.height)) };
+  };
+  canvas.onmousedown = (e) => { dragging = true; startPt = toCanvasPt(e); crop = null; };
+  canvas.onmousemove = (e) => {
+    if (!dragging || !startPt) return;
+    const p = toCanvasPt(e);
+    crop = { x: Math.min(startPt.x, p.x), y: Math.min(startPt.y, p.y), w: Math.abs(p.x - startPt.x), h: Math.abs(p.y - startPt.y) };
+    draw();
+  };
+  const stopDrag = () => { dragging = false; };
+  window.addEventListener('mouseup', stopDrag);
+  const closeModal = () => { window.removeEventListener('mouseup', stopDrag); pv.remove(); };
+  pv.onclick = (e) => { if (e.target === pv) closeModal(); };
+  pv.querySelector('#imEdRotL').onclick = () => { rot = (rot + 270) % 360; crop = null; draw(); };
+  pv.querySelector('#imEdRotR').onclick = () => { rot = (rot + 90) % 360; crop = null; draw(); };
+  pv.querySelector('#imEdClearCrop').onclick = () => { crop = null; draw(); };
+  pv.querySelector('#imEdClose').onclick = closeModal;
+  pv.querySelectorAll('[data-im-ed-mode]').forEach(btn => {
+    btn.onclick = () => {
+      mode = btn.getAttribute('data-im-ed-mode') || 'orig';
+      pv.querySelectorAll('[data-im-ed-mode]').forEach(b => b.classList.toggle('btn-primary', b === btn));
+      draw();
+    };
+  });
+  const applyBtn = pv.querySelector('#imEdApply');
+  if (applyBtn && onSave) {
+    applyBtn.onclick = () => {
+      const full = document.createElement('canvas');
+      renderClean(full, full.getContext('2d'));
+      let outCanvas = full;
+      if (crop && crop.w > 12 && crop.h > 12) {
+        const tmp = document.createElement('canvas');
+        tmp.width = Math.round(crop.w); tmp.height = Math.round(crop.h);
+        tmp.getContext('2d').drawImage(full, crop.x, crop.y, crop.w, crop.h, 0, 0, tmp.width, tmp.height);
+        outCanvas = tmp;
+      }
+      const dataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
+      closeModal();
+      onSave(dataUrl);
+    };
+  }
+}
+window._imOpenImageLightbox = (src) => _imOpenImageEditor(src, null);
+
+function _sendImmersiveMessage(promptText, imageData) {
   if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
   let practiceAxes = null;
   const session = immersiveMode;
   const q = String(promptText || '').trim();
   const img = Array.isArray(imageData) ? imageData : (imageData ? [imageData] : []);
+  const imgRefs = Array.isArray(session.pendingImageRefs) ? session.pendingImageRefs.slice() : [];
   if (session.imageReading || session.cameraBusy || (!q && !img.length)) return;
   if (typeof _checkUnifiedHintConvert === 'function' && _checkUnifiedHintConvert(session, q, img)) return;
   session._bypassHintConvert = false;
@@ -15,14 +218,17 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
   immersiveMode.error = '';
   immersiveMode.draftText = '';
   immersiveMode.pendingImages = [];
+  immersiveMode.pendingImageRefs = [];
+  immersiveMode.imageQualityWarns = [];
   const outgoing = { role: 'user', text: q || '（已附上作答/草稿截图）', images: img };
   immersiveMode.messages.push(outgoing);
   const restoreImages = () => {
-    if (!img.length) return;
+    if (!img.length && !imgRefs.length) return;
     const index = session.messages.indexOf(outgoing);
     if (index < 0) return;
     session.messages.splice(index, 1);
     session.pendingImages = img.concat(session.pendingImages || []);
+    session.pendingImageRefs = imgRefs.concat(session.pendingImageRefs || []);
     const input = document.getElementById('imChatInput');
     if (input && !input.value) input.value = session.draftText = q;
   };
@@ -118,7 +324,8 @@ JS_IMMERSIVE = r"""function _sendImmersiveMessage(promptText, imageData) {
     course: jobSubject,
     unit: jobModuleId,
     prompt: ctxPrefix,
-    image: img,
+    image: imgRefs.length ? [] : img,
+    image_refs: imgRefs,
     practice_mode: jobKind === 'practice',
     lesson_mode: jobKind === 'lesson',
     lesson_id: jobLessonId,
@@ -304,10 +511,19 @@ function renderImmersiveOverlay() {
       (m.pendingImages?.length
         ? '<div style="display:flex;gap:8px;overflow-x:auto;padding:4px">' +
           m.pendingImages.map((src, i) =>
-            '<div style="flex:none;text-align:center"><img data-im-preview="' + i + '" src="' + esc(src) +
-            '" title="点击查看大图" style="display:block;height:64px;max-width:130px;object-fit:contain;cursor:zoom-in" />' +
-            '<button class="btn" type="button" data-im-remove="' + i + '" style="padding:2px 6px;font-size:12px">移除 ' + (i+1) + '</button></div>'
+            '<div class="ac-page" tabindex="0" data-im-thumb="' + i + '" style="flex:none;width:104px">' +
+            '<span class="ac-page-badge">P' + (i + 1) + '</span>' +
+            '<img data-im-preview="' + i + '" src="' + esc(src) + '" title="点击编辑 / 旋转 / 裁剪 / 去阴影" style="display:block;height:68px;width:100%;object-fit:cover;cursor:zoom-in" />' +
+            '<div class="ac-page-ops">' +
+              '<button class="btn" type="button" data-im-edit="' + i + '">编</button>' +
+              '<button class="btn" type="button" data-im-move="-1" data-im-idx="' + i + '"' + (i === 0 ? ' disabled' : '') + '>←</button>' +
+              '<button class="btn" type="button" data-im-move="1" data-im-idx="' + i + '"' + (i === m.pendingImages.length - 1 ? ' disabled' : '') + '>→</button>' +
+              '<button class="btn btn-err" type="button" data-im-remove="' + i + '">×</button>' +
+            '</div></div>'
           ).join('') + '</div>'
+        : '') +
+      ((m.imageQualityWarns && m.imageQualityWarns.length)
+        ? '<div class="im-soft-warn">画质提示：' + esc(m.imageQualityWarns.join('、')) + '（点击缩略图可旋转/裁剪/去阴影，也可直接提交）</div>'
         : '') +
       (m.cameraOpen
         ? '<div style="background:var(--bg-sub);padding:8px 10px;border-radius:6px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">' +
@@ -318,20 +534,23 @@ function renderImmersiveOverlay() {
                   ? m.cameraDevices.map(d => '<option value="' + esc(d.id) + '" ' + (d.id === m.selectedCamera ? 'selected' : '') + '>' + esc(d.name) + '</option>').join('')
                   : '<option value="">默认摄像头</option>') +
               '</select>' +
+              '<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer">' +
+                '<input type="checkbox" id="chkImBurst" ' + (m.burstMode ? 'checked' : '') + ' />连拍</label>' +
               '<button class="btn" type="button" id="btnImCamRefresh" style="padding:2px 8px;font-size:12px">刷新</button>' +
               '<button class="btn btn-primary" type="button" id="btnImCamShot" ' + (m.cameraBusy ? 'disabled' : '') + ' style="padding:2px 10px;font-size:12px">' + (m.cameraBusy ? '拍照中…' : '立即拍照') + '</button>' +
+              (m.cameraBusy && String(m.selectedCamera || '').startsWith('phone|') ? '<button class="btn btn-err" type="button" id="btnImCamCancel" style="padding:2px 8px;font-size:12px">取消等待</button>' : '') +
               '<button class="btn" type="button" id="btnImCamClose" style="padding:2px 8px;font-size:12px">收起</button>' +
             '</div>' +
             (m.cameraPreview
               ? '<div class="row" style="gap:8px;align-items:center">' +
                   '<img id="imCamPreviewImg" src="' + esc(m.cameraPreview) + '" title="点击查看大图预览" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" />' +
                   '<div style="display:flex;flex-direction:column;gap:5px">' +
-                    '<button class="btn" type="button" id="btnImCamPreview" style="padding:3px 10px;font-size:12px">查看大图</button>' +
+                    '<button class="btn" type="button" id="btnImCamPreview" style="padding:3px 10px;font-size:12px">编辑/放大</button>' +
                     '<button class="btn btn-primary" type="button" id="btnImCamUse" style="padding:3px 10px;font-size:12px">使用这张照片</button>' +
                     '<button class="btn" type="button" id="btnImCamRetake" style="padding:3px 10px;font-size:12px">重拍</button>' +
                   '</div>' +
                 '</div>'
-              : '<div class="dim" style="font-size:12px">选择摄像头后点「立即拍照」，拍完可在此预览确认后再发送。</div>') +
+              : '<div class="dim" style="font-size:12px">' + (m.burstMode ? '连拍模式已开启：每次拍照自动追加为 P1/P2/P3…，面板不关闭。' : '选择摄像头后点「立即拍照」（Alt+P），拍完可预览编辑后再用。') + '</div>') +
           '</div>'
         : '') +
       '<div class="row" style="align-items:flex-end;gap:8px">' +
@@ -339,9 +558,12 @@ function renderImmersiveOverlay() {
           (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
           '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + ' style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
-          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy ? 'disabled' : '') + '>' + (isCheck ? '提交作答' : '发送') + '</button>' +
+          (isPractice && ex && ex.id && !m.detached
+            ? '<button class="btn btn-primary" type="button" id="btnImFormalGrade" ' + (locked || m.busy || m.gradeBusy ? 'disabled' : '') + '>' + (m.gradeBusy ? '批改中…' : ((m.pendingImages && m.pendingImages.length) ? ('提交批改（' + m.pendingImages.length + ' 页）') : '提交批改')) + '</button>'
+            : '') +
+          '<button class="btn' + (isPractice && ex && ex.id && !m.detached ? '' : ' btn-primary') + '" type="button" id="btnImSend" ' + (locked || m.busy ? 'disabled' : '') + '>' + (isCheck ? '提交作答' : (isPractice ? '问教师' : '发送')) + '</button>' +
           '<div class="row" style="gap:4px">' +
-            '<input type="file" id="imImgFile" multiple accept="image/*" style="display:none" />' +
+            '<input type="file" id="imImgFile" multiple accept="image/*,.heic,.heif,.bmp,.tif,.tiff" style="display:none" />' +
             '<button class="btn" type="button" id="btnImPickImg" title="上传手写草稿/题目截图" style="padding:2px 7px;font-size:11.5px">贴图</button>' +
             '<button class="btn" type="button" id="btnImCamera" title="选择摄像头并拍照" style="padding:2px 7px;font-size:11.5px">拍照</button>' +
             '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);cursor:pointer;white-space:nowrap" title="勾选后按 Enter 换行，Ctrl+Enter 发送">' +
@@ -502,12 +724,40 @@ function renderImmersiveOverlay() {
 
   const appendImage = src => {
     const images = m.pendingImages ||= [];
-    // 课程请求上限 32 MiB，为题干、文字和 JSON 留出空间。
     if (images.reduce((n, item) => n + item.length, src.length) > 31 * 1024 * 1024) {
       m.error = '图片总大小超限，请压缩或移除部分图片后再添加';
       return false;
     }
     images.push(src);
+    return true;
+  };
+  const appendUploadedImage = async (dataUrl, fileMeta) => {
+    let previewUrl = dataUrl;
+    let ref = null;
+    try {
+      const r = await postAction({ type: 'course_media_upload', data_url: dataUrl, meta: fileMeta || {} });
+      if (r && r.ok && r.image_ref) {
+        ref = r.image_ref;
+        previewUrl = _imRefToUrl(r.thumb_url || ref);
+      }
+    } catch (_) {}
+    if (immersiveMode !== m) return false;
+    const images = m.pendingImages ||= [];
+    const refs = m.pendingImageRefs ||= [];
+    if (ref) {
+      images.push(previewUrl);
+      refs.push(ref);
+    } else {
+      if (!appendImage(dataUrl)) return false;
+      refs.push(null);
+    }
+    _imAnalyzeImageQuality(previewUrl).then(warns => {
+      if (immersiveMode === m && warns.length) {
+        m.imageQualityWarns = Array.from(new Set((m.imageQualityWarns || []).concat(warns)));
+        renderImmersiveOverlay();
+      }
+    });
+    if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
     return true;
   };
   const readImages = async files => {
@@ -517,9 +767,12 @@ function renderImmersiveOverlay() {
     renderImmersiveOverlay();
     try {
       for (const file of files) {
-        if (file.size > 4 * 1024 * 1024) { m.error = '单张图片不能超过 4 MiB'; continue; }
-        if (!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)) {
-          m.error = '仅支持 PNG / JPG / WEBP / GIF 图片'; continue;
+        if (file.size > 20 * 1024 * 1024) { m.error = '单张图片不能超过 20 MiB'; continue; }
+        const fname = String(file.name || '').toLowerCase();
+        const isHeic = fname.endsWith('.heic') || fname.endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif';
+        const isBmpTiff = fname.endsWith('.bmp') || fname.endsWith('.tif') || fname.endsWith('.tiff') || file.type === 'image/bmp' || file.type === 'image/tiff';
+        if (!file.type.startsWith('image/') && !isHeic && !isBmpTiff) {
+          m.error = '支持 PNG / JPG / WEBP / GIF / BMP / TIFF / HEIC 图片'; continue;
         }
         const src = await new Promise(resolve => {
           const reader = new FileReader();
@@ -527,8 +780,11 @@ function renderImmersiveOverlay() {
           reader.readAsDataURL(file);
         });
         if (immersiveMode !== m) return;
-        if (src) appendImage(src);
-        else m.error = '图片读取失败';
+        if (src) {
+          await appendUploadedImage(src, { name: String(file.name || '').slice(0, 80), size: file.size || 0, type: file.type || '' });
+        } else {
+          m.error = isHeic ? 'HEIC 图片暂无法在此浏览器解码，请转为 JPG/PNG 或用手机拍照上传' : '图片读取失败';
+        }
       }
     } catch { m.error = '图片读取失败'; }
     finally {
@@ -587,6 +843,8 @@ function renderImmersiveOverlay() {
   const exit = () => {
     if (locked) return;
     if (typeof _finishUnifiedTrainingOnExit === 'function') _finishUnifiedTrainingOnExit(m);
+    if (_imGlobalPasteFn) { window.removeEventListener('paste', _imGlobalPasteFn); _imGlobalPasteFn = null; }
+    if (_imGlobalKeyFn) { window.removeEventListener('keydown', _imGlobalKeyFn); _imGlobalKeyFn = null; }
     const saved = flushResume();
     immersiveMode = null;
     const ov = document.getElementById('immersiveOverlayRoot');
@@ -597,6 +855,92 @@ function renderImmersiveOverlay() {
   if (typeof _bindUnifiedBarEvents === 'function') _bindUnifiedBarEvents(m);
   document.getElementById('btnImExit').onclick = exit;
   if (isCheck) bindLessonCheck(root, m, inpEl, exit, locked);
+  root.ondragover = (e) => { e.preventDefault(); root.classList.add('im-drop-active'); };
+  root.ondragleave = (e) => { if (e.target === root) root.classList.remove('im-drop-active'); };
+  root.ondrop = (e) => {
+    e.preventDefault();
+    root.classList.remove('im-drop-active');
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f => f.type.startsWith('image/') || /\.(heic|heif|bmp|tiff?)$/i.test(f.name || ''));
+    if (files.length) readImages(files);
+  };
+  if (_imGlobalPasteFn) window.removeEventListener('paste', _imGlobalPasteFn);
+  _imGlobalPasteFn = (e) => {
+    if (immersiveMode !== m) return;
+    if (document.getElementById('imImgLightbox')) return;
+    const items = (e.clipboardData && e.clipboardData.items) || [];
+    const files = Array.from(items).filter(it => it.type?.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+    if (files.length) { e.preventDefault(); readImages(files); }
+  };
+  window.addEventListener('paste', _imGlobalPasteFn);
+  if (_imGlobalKeyFn) window.removeEventListener('keydown', _imGlobalKeyFn);
+  _imGlobalKeyFn = (e) => {
+    if (immersiveMode !== m) return;
+    if (document.getElementById('imImgLightbox')) {
+      if (e.key === 'Escape') document.getElementById('imImgLightbox').remove();
+      return;
+    }
+    if (e.altKey && (e.key === 'p' || e.key === 'P')) {
+      e.preventDefault();
+      const btnCam = document.getElementById('btnImCamera');
+      if (btnCam) btnCam.click();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && (!inpEl || document.activeElement !== inpEl)) {
+      if ((m.pendingImages && m.pendingImages.length) && isPractice && document.getElementById('btnImFormalGrade')) {
+        e.preventDefault();
+        document.getElementById('btnImFormalGrade').click();
+      }
+    }
+  };
+  window.addEventListener('keydown', _imGlobalKeyFn);
+  const btnFormalGrade = document.getElementById('btnImFormalGrade');
+  if (btnFormalGrade && isPractice && ex && ex.id) {
+    btnFormalGrade.onclick = async () => {
+      if (locked || m.busy || m.gradeBusy || m.advancing) return;
+      const ans = (inpEl && inpEl.value) || '';
+      const refs = (m.pendingImageRefs || []).filter(Boolean);
+      if (!ans.trim() && !(m.pendingImages && m.pendingImages.length)) {
+        m.error = '请先粘贴/拍照上传作答图片，或填写补充文字';
+        renderImmersiveOverlay();
+        return;
+      }
+      m.gradeBusy = true; m.error = ''; renderImmersiveOverlay();
+      try {
+        const payload = {
+          type: 'training_submit_answer',
+          subject: m.subject,
+          module_id: m.moduleId,
+          exercise_id: ex.id,
+          answer: ans,
+          process: '',
+        };
+        if (refs.length) payload.image_refs = refs;
+        else if (m.pendingImages && m.pendingImages[0] && String(m.pendingImages[0]).startsWith('data:')) payload.image_data_url = m.pendingImages[0];
+        const r = await postAction(payload);
+        if (immersiveMode !== m) return;
+        if (r && r.ok && r.exercise) {
+          if (r[m.subject]) state[m.subject] = r[m.subject];
+          m.currentExercise = r.exercise;
+          const needAction = !!(r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || '').toUpperCase()));
+          if (!needAction) {
+            m.pendingImages = [];
+            m.pendingImageRefs = [];
+            m.imageQualityWarns = [];
+            m.draftText = '';
+            if (inpEl) inpEl.value = '';
+            saveImmersiveResume(m, true);
+          }
+          const fb = r.exercise.process_feedback || (r.exercise.needs_rescan ? '图片暂不可读，请重拍或用编辑器去阴影后再提交。' : (r.exercise.needs_user_confirm ? '请核对识别转写后重新提交批改。' : (r.exercise.is_correct ? '批改通过！' : '已生成批改反馈，请查看解析。')));
+          m.messages.push({ role: 'ai', text: fb });
+        } else {
+          m.error = (r && r.error) || '正式批改失败，请稍后重试。';
+        }
+      } catch (e) {
+        m.error = '正式批改异常：' + String((e && e.message) || e);
+      } finally {
+        m.gradeBusy = false;
+        renderImmersiveOverlay();
+      }
+    };
+  }
   const sendNow = () => {
     if (locked || m.busy || m.advancing) return;
     const inp = document.getElementById('imChatInput');
@@ -641,27 +985,86 @@ function renderImmersiveOverlay() {
       readImages(files);
     };
   }
-  const openImgPreviewModal = (src) => {
+  const openImgPreviewModal = (src, idx) => {
     if (!src) return;
-    let pv = document.getElementById('imImgLightbox');
-    if (pv) pv.remove();
-    pv = document.createElement('div');
-    pv.id = 'imImgLightbox';
-    pv.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,24,20,0.78);display:flex;align-items:center;justify-content:center;padding:24px;cursor:zoom-out';
-    pv.innerHTML = '<img src="' + esc(src) + '" style="max-width:92vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,0.45);background:#fff" />';
-    pv.onclick = () => pv.remove();
-    document.body.appendChild(pv);
+    _imOpenImageEditor(src, idx != null ? {
+      onSave: async (newDataUrl) => {
+        if (immersiveMode !== m) return;
+        let preview = newDataUrl;
+        let ref = null;
+        try {
+          const r = await postAction({ type: 'course_media_upload', data_url: newDataUrl, meta: { edited: true } });
+          if (r && r.ok && r.image_ref) { ref = r.image_ref; preview = _imRefToUrl(r.thumb_url || ref); }
+        } catch (_) {}
+        if (m.pendingImages && m.pendingImages[idx] != null) {
+          m.pendingImages[idx] = preview;
+          if (Array.isArray(m.pendingImageRefs)) m.pendingImageRefs[idx] = ref;
+          if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
+          renderImmersiveOverlay();
+        }
+      },
+    } : null);
   };
   root.querySelectorAll('[data-im-preview]').forEach(el => {
-    el.onclick = () => openImgPreviewModal(m.pendingImages[Number(el.dataset.imPreview)]);
+    const i = Number(el.dataset.imPreview);
+    el.onclick = () => openImgPreviewModal(m.pendingImages[i], i);
+  });
+  root.querySelectorAll('[data-im-edit]').forEach(el => {
+    const i = Number(el.dataset.imEdit);
+    el.onclick = () => openImgPreviewModal(m.pendingImages[i], i);
+  });
+  root.querySelectorAll('[data-im-move]').forEach(el => {
+    el.onclick = () => {
+      if (locked) return;
+      const idx = Number(el.dataset.imIdx);
+      const dir = Number(el.dataset.imMove);
+      const to = idx + dir;
+      if (to < 0 || to >= m.pendingImages.length) return;
+      const tmp = m.pendingImages[idx]; m.pendingImages[idx] = m.pendingImages[to]; m.pendingImages[to] = tmp;
+      if (Array.isArray(m.pendingImageRefs)) {
+        const rt = m.pendingImageRefs[idx]; m.pendingImageRefs[idx] = m.pendingImageRefs[to]; m.pendingImageRefs[to] = rt;
+      }
+      if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
+      renderImmersiveOverlay();
+    };
   });
   root.querySelectorAll('[data-im-remove]').forEach(el => {
     el.onclick = () => {
       if (locked) return;
-      m.pendingImages.splice(Number(el.dataset.imRemove), 1);
+      const idx = Number(el.dataset.imRemove);
+      m.pendingImages.splice(idx, 1);
+      if (Array.isArray(m.pendingImageRefs)) m.pendingImageRefs.splice(idx, 1);
+      if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
       renderImmersiveOverlay();
     };
   });
+  root.querySelectorAll('[data-im-thumb]').forEach(el => {
+    el.onkeydown = (e) => {
+      const idx = Number(el.dataset.imThumb);
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        m.pendingImages.splice(idx, 1);
+        if (Array.isArray(m.pendingImageRefs)) m.pendingImageRefs.splice(idx, 1);
+        if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
+        renderImmersiveOverlay();
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        e.preventDefault();
+        const t = m.pendingImages[idx]; m.pendingImages[idx] = m.pendingImages[idx - 1]; m.pendingImages[idx - 1] = t;
+        if (Array.isArray(m.pendingImageRefs)) { const rt = m.pendingImageRefs[idx]; m.pendingImageRefs[idx] = m.pendingImageRefs[idx - 1]; m.pendingImageRefs[idx - 1] = rt; }
+        renderImmersiveOverlay();
+      } else if (e.key === 'ArrowRight' && idx < m.pendingImages.length - 1) {
+        e.preventDefault();
+        const t = m.pendingImages[idx]; m.pendingImages[idx] = m.pendingImages[idx + 1]; m.pendingImages[idx + 1] = t;
+        if (Array.isArray(m.pendingImageRefs)) { const rt = m.pendingImageRefs[idx]; m.pendingImageRefs[idx] = m.pendingImageRefs[idx + 1]; m.pendingImageRefs[idx + 1] = rt; }
+        renderImmersiveOverlay();
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        openImgPreviewModal(m.pendingImages[idx], idx);
+      }
+    };
+  });
+  const chkBurst = document.getElementById('chkImBurst');
+  if (chkBurst) chkBurst.onchange = () => { m.burstMode = !!chkBurst.checked; renderImmersiveOverlay(); };
   const loadCameraDevices = async () => {
     try {
       const r = await postAction({ type: 'camera_devices' });
@@ -692,19 +1095,42 @@ function renderImmersiveOverlay() {
   if (btnCamRefresh) btnCamRefresh.onclick = () => loadCameraDevices();
   const btnCamClose = document.getElementById('btnImCamClose');
   if (btnCamClose) btnCamClose.onclick = () => { m.cameraOpen = false; renderImmersiveOverlay(); };
+  const btnCamCancel = document.getElementById('btnImCamCancel');
+  if (btnCamCancel) btnCamCancel.onclick = () => {
+    _imCameraSeq++;
+    m.cameraBusy = false;
+    m.error = '已取消等待手机回传';
+    renderImmersiveOverlay();
+  };
   const doCameraShot = async () => {
     if (locked || m.busy || m.advancing) return;
+    const seq = ++_imCameraSeq;
     m.cameraBusy = true; m.error = ''; renderImmersiveOverlay();
     try {
-      const r = await postAction({ type: 'camera_capture', camera: m.selectedCamera || '' });
-      if (r && r.ok && r.image) {
-        m.cameraPreview = r.image;
+      const r = await postAction({ type: 'camera_capture', camera: m.selectedCamera || '', store_media: true });
+      if (seq !== _imCameraSeq || immersiveMode !== m) return;
+      if (r && r.ok && (r.image_ref || r.image)) {
+        if (m.burstMode) {
+          if (r.image_ref) {
+            (m.pendingImages ||= []).push(_imRefToUrl(r.thumb_url || r.image_ref));
+            (m.pendingImageRefs ||= []).push(r.image_ref);
+            if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
+          } else if (r.image) {
+            await appendUploadedImage(r.image, { source: 'camera-burst' });
+          }
+          m.cameraPreview = '';
+        } else {
+          m.cameraPreview = r.image || _imRefToUrl(r.orig_url || r.thumb_url || r.image_ref);
+          m.cameraPreviewRef = r.image_ref || null;
+        }
       } else {
         m.error = (r && r.error) || '拍照失败，请检查摄像头权限或切换设备。';
       }
     } catch (e) {
+      if (seq !== _imCameraSeq) return;
       m.error = '拍照请求异常：' + String((e && e.message) || e);
     }
+    if (seq !== _imCameraSeq) return;
     m.cameraBusy = false;
     renderImmersiveOverlay();
   };
@@ -718,11 +1144,18 @@ function renderImmersiveOverlay() {
   if (btnCamPreview) btnCamPreview.onclick = () => openImgPreviewModal(m.cameraPreview);
   const btnCamUse = document.getElementById('btnImCamUse');
   if (btnCamUse) {
-    btnCamUse.onclick = () => {
+    btnCamUse.onclick = async () => {
       if (locked || m.busy || !m.cameraPreview || m.advancing) return;
-      if (!appendImage(m.cameraPreview)) { renderImmersiveOverlay(); return; }
+      if (m.cameraPreviewRef) {
+        (m.pendingImages ||= []).push(_imRefToUrl(m.cameraPreviewRef.thumb_url || m.cameraPreviewRef));
+        (m.pendingImageRefs ||= []).push(m.cameraPreviewRef);
+        if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
+      } else {
+        await appendUploadedImage(m.cameraPreview, { source: 'camera' });
+      }
       m.cameraPreview = '';
-      m.cameraOpen = false;
+      m.cameraPreviewRef = null;
+      if (!m.burstMode) m.cameraOpen = false;
       renderImmersiveOverlay();
     };
   }

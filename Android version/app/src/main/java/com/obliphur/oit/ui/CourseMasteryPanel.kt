@@ -4,15 +4,25 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,19 +34,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
+import com.obliphur.oit.ai.enhanceDocument
+import com.obliphur.oit.ai.rotate90
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseMastery as Check
+import com.obliphur.oit.core.CourseMediaStore
 import com.obliphur.oit.core.CourseProgressStore
 import com.obliphur.oit.core.CourseTopic
 import com.obliphur.oit.core.GaokaoLesson
@@ -51,7 +65,25 @@ import java.util.Base64
 
 private const val MASTERY_IMAGE_MAX_BYTES = 4 * 1024 * 1024
 
-internal class AnswerImage(val bytes: ByteArray, val preview: androidx.compose.ui.graphics.ImageBitmap)
+internal class AnswerImage(
+    val bytes: ByteArray,
+    val preview: androidx.compose.ui.graphics.ImageBitmap,
+    val baseBytes: ByteArray = bytes,
+    val enhanceMode: String = "orig",
+    val rotation: Int = 0,
+    val sha256: String = "",
+)
+
+/** 将一组作答图片落盘至 CourseMediaStore，返回轻量引用 JSONObject 列表（不含 base64）。 */
+internal fun persistAnswerImages(
+    store: CourseMediaStore,
+    images: List<AnswerImage>,
+): List<JSONObject> = images.mapNotNull { img ->
+    runCatching {
+        val rec = store.putBytes(img.bytes, mime = Ai.imageMime(img.bytes), makeThumb = true, enqueuePush = true)
+        store.makeLightRef(rec, enhanceMode = img.enhanceMode, rotation = img.rotation)
+    }.getOrNull()
+}
 
 internal fun <T> withAnswerImages(images: List<ByteArray>, request: () -> T): T {
     if (images.isEmpty()) return request()
@@ -64,11 +96,19 @@ internal fun <T> withAnswerImages(images: List<ByteArray>, request: () -> T): T 
     return try { request() } finally { Ai.imageLocal.remove() }
 }
 
+/** 传图为主的作答附件区：大号「拍第 N 页」主按钮 + 多图横向缩略图带（页码角标/排序/旋转/去阴影/删除）。 */
 @Composable
-internal fun AnswerImages(images: MutableList<AnswerImage>, busy: Boolean, setBusy: (Boolean) -> Unit, report: (String) -> Unit) {
+internal fun AnswerImages(
+    images: MutableList<AnswerImage>,
+    busy: Boolean,
+    setBusy: (Boolean) -> Unit,
+    report: (String) -> Unit,
+) {
+    val o = LocalOit.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var camera by remember { mutableStateOf<File?>(null) }
+
     fun append(uris: List<Uri>, photo: File? = null) {
         if (busy || uris.isEmpty()) { photo?.delete(); return }
         setBusy(true)
@@ -79,7 +119,12 @@ internal fun AnswerImages(images: MutableList<AnswerImage>, busy: Boolean, setBu
                     images.add(withContext(Dispatchers.IO) {
                         val bytes = loadModelImage(context, uri, MASTERY_IMAGE_MAX_BYTES)
                         require(bytes.size <= MASTERY_IMAGE_MAX_BYTES) { "作答图片过大，请压缩后上传" }
-                        AnswerImage(bytes, requireNotNull(decodePreviewImage(bytes)) { "打不开这张图片" })
+                        AnswerImage(
+                            bytes = bytes,
+                            preview = requireNotNull(decodePreviewImage(bytes)) { "打不开这张图片" },
+                            baseBytes = bytes,
+                            sha256 = CourseMediaStore.sha256Hex(bytes),
+                        )
                     })
                 }
             } catch (cancelled: CancellationException) {
@@ -89,30 +134,194 @@ internal fun AnswerImages(images: MutableList<AnswerImage>, busy: Boolean, setBu
             } finally { setBusy(false) }
         }.invokeOnCompletion { photo?.delete() }
     }
+
+    fun transform(index: Int, nextEnhance: String, nextRotation: Int) {
+        val target = images.getOrNull(index) ?: return
+        if (busy) return
+        setBusy(true)
+        report("")
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    val rotated = if (nextRotation % 4 != 0) rotate90(target.baseBytes, nextRotation) else target.baseBytes
+                    val processed = if (nextEnhance != "orig") enhanceDocument(rotated, nextEnhance) else rotated
+                    val preview = requireNotNull(decodePreviewImage(processed)) { "图片处理失败" }
+                    AnswerImage(
+                        bytes = processed,
+                        preview = preview,
+                        baseBytes = target.baseBytes,
+                        enhanceMode = nextEnhance,
+                        rotation = ((nextRotation % 4) + 4) % 4,
+                        sha256 = CourseMediaStore.sha256Hex(processed),
+                    )
+                }
+                if (index in images.indices && images[index] === target) {
+                    images[index] = updated
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                report(failure.message ?: "图片处理失败")
+            } finally { setBusy(false) }
+        }
+    }
+
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { append(it) }
     val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = camera
         camera = null
         if (ok && file != null) append(listOf(Uri.fromFile(file)), file) else file?.delete()
     }
-    PlainButton("附作答图片", !busy) { pick.launch("image/*") }
-    PlainButton("拍照", !busy) {
-        try {
-            val dir = File(context.cacheDir, "comm_camera").apply { mkdirs() }
-            val file = File.createTempFile("answer-", ".jpg", dir)
-            camera = file
-            take.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file))
-        } catch (_: Exception) {
-            camera?.delete()
-            camera = null
-            report("无法打开相机")
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val pageLabel = "拍第 ${images.size + 1} 页"
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    try {
+                        val dir = File(context.cacheDir, "comm_camera").apply { mkdirs() }
+                        val file = File.createTempFile("answer-", ".jpg", dir)
+                        camera = file
+                        take.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+                    } catch (_: Exception) {
+                        camera?.delete()
+                        camera = null
+                        report("无法打开相机")
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = o.accent,
+                    contentColor = Color.White,
+                    disabledContainerColor = o.accent.copy(alpha = 0.45f),
+                ),
+            ) {
+                Text(pageLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            PlainButton("相册", !busy) { pick.launch("image/*") }
+        }
+        if (images.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                images.forEachIndexed { index, image ->
+                    val enhLabel = when (image.enhanceMode) {
+                        "deshadow" -> "去阴影"
+                        "bw_high_contrast" -> "黑白"
+                        else -> "原图"
+                    }
+                    Column(
+                        Modifier
+                            .width(126.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(o.card)
+                            .border(1.dp, o.border, RoundedCornerShape(8.dp))
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(6.dp))) {
+                            Image(
+                                image.preview,
+                                "第 ${index + 1} 页作答图片",
+                                Modifier.fillMaxWidth().height(92.dp),
+                                contentScale = ContentScale.Crop,
+                            )
+                            Surface(
+                                color = Color(0xCC111827),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                            ) {
+                                Text(
+                                    "${index + 1}",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            if (image.enhanceMode != "orig") {
+                                Surface(
+                                    color = o.accent.copy(alpha = 0.9f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
+                                ) {
+                                    Text(
+                                        enhLabel,
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MiniChip("←", !busy && index > 0) {
+                                if (index > 0) {
+                                    val moved = images.removeAt(index)
+                                    images.add(index - 1, moved)
+                                }
+                            }
+                            MiniChip("→", !busy && index < images.lastIndex) {
+                                if (index < images.lastIndex) {
+                                    val moved = images.removeAt(index)
+                                    images.add(index + 1, moved)
+                                }
+                            }
+                            MiniChip("旋转", !busy) { transform(index, image.enhanceMode, image.rotation + 1) }
+                            MiniChip("×", !busy, color = o.danger) { images.removeAt(index) }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val nextEnh = if (image.enhanceMode == "deshadow") "orig" else "deshadow"
+                            MiniChip(
+                                if (image.enhanceMode == "deshadow") "还原" else "去阴影",
+                                !busy,
+                                Modifier.weight(1f),
+                                color = if (image.enhanceMode == "deshadow") o.accent else o.text,
+                            ) { transform(index, nextEnh, image.rotation) }
+                            val bwNext = if (image.enhanceMode == "bw_high_contrast") "orig" else "bw_high_contrast"
+                            MiniChip(
+                                if (image.enhanceMode == "bw_high_contrast") "彩色" else "黑白",
+                                !busy,
+                                color = if (image.enhanceMode == "bw_high_contrast") o.accent else o.text,
+                            ) { transform(index, bwNext, image.rotation) }
+                        }
+                    }
+                }
+            }
         }
     }
-    images.forEachIndexed { index, image ->
-        Column {
-            Image(image.preview, "作答图片", Modifier.heightIn(max = 100.dp))
-            PlainButton("移除 ${index + 1}", !busy) { images.remove(image) }
-        }
+}
+
+@Composable
+private fun MiniChip(
+    text: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color? = null,
+    onClick: () -> Unit,
+) {
+    val o = LocalOit.current
+    val fg = (color ?: o.text).let { if (enabled) it else it.copy(alpha = 0.35f) }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(o.bg)
+            .border(1.dp, o.border, RoundedCornerShape(5.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -236,7 +445,12 @@ internal fun MasteryPanel(
                 val saved = withContext(Dispatchers.IO) {
                     val next = when (action) {
                         "discard" -> JSONObject(m.toString()).apply { remove("active") }
-                        "hint", "grade" -> finishLegacyRequest(action, course, topic, lesson, store, response, images)
+                        "hint", "grade" -> {
+                            if (action == "grade" && attachments.isNotEmpty()) {
+                                persistAnswerImages(CourseMediaStore(OitApp.instance.core.dir), attachments.toList())
+                            }
+                            finishLegacyRequest(action, course, topic, lesson, store, response, images)
+                        }
                         else -> error("旧版课时检验已停用")
                     }
                     // 收尾结果仅保存至旧版课时字段，绝不写入 comp.evidence
@@ -277,10 +491,10 @@ internal fun MasteryPanel(
         }
         Dim("旧版课时检验已停用，仅用于完成或放弃本题。新训练请前往「沉浸练习」。", size = 12)
         repeat(count) { i -> Dim("L" + (i + 1) + " · " + shown?.optString(i)) }
-        CourseAnswerField(answer, !busy) { answer = it }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AnswerImages(attachments, busy, { running = it; setBusy(it) }, { error = it })
-        }
+        AnswerImages(attachments, busy, { running = it; setBusy(it) }, { error = it })
+        var showTextField by remember(active.optString("stem")) { mutableStateOf(answer.isNotBlank()) }
+        PlainButton(if (showTextField) "收起文字补充" else "文字补充", !busy) { showTextField = !showTextField }
+        if (showTextField) CourseAnswerField(answer, !busy) { answer = it }
         AccentButton("提交收尾", !busy && (answer.isNotBlank() || attachments.isNotEmpty()), Modifier.fillMaxWidth()) { submit("grade") }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (mode == "practice" && count < Check.hints.size) {
