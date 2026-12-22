@@ -1,5 +1,6 @@
 package com.obliphur.oit.core
 
+import com.obliphur.oit.ai.ToolProtocol
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -452,6 +453,72 @@ class CourseTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun stageZeroTrialKeepsOfficialProgressLockedAndTrialEvidenceSeparate() {
+        if (!CourseCatalog.stage0TrialOnly) return
+        val dir = tmpDir()
+        try {
+            assertTrue(CourseCatalog.unitIsOpen("music", "0.4"))
+            assertFalse(CourseCatalog.unitIsOpen("music", "1.1"))
+            assertFalse(CourseCatalog.unitIsOpen("music", "1.exam"))
+            assertFalse(CourseCatalog.unitIsOpen("music", "1.bad"))
+            assertTrue(CourseCatalog.unitIsOpen("oep", "M01"))
+
+            val oldTrack = JSONObject().put("unlocked_units", JSONArray().put("0.1").put("1.1"))
+                .put("unit_best_scores", JSONObject().put("1.1", JSONObject().put("score", 90).put("grade", "excellent")))
+            val oldCourse = JSONObject().put("stage", 1).put("tracks", JSONObject().put("theory", oldTrack))
+            assertTrue(Store.write(File(dir, "course/course_state.json"), JSONObject()
+                .put("courses", JSONObject().put("music", oldCourse))))
+            val store = CourseProgressStore(dir)
+            assertEquals(0, store.stage("music"))
+            assertFalse(store.isUnlocked("music", "theory", "1.1"))
+            val sync = store.syncDoc()["prog:music"] as JSONObject
+            assertEquals(1, sync.optInt("stage"))
+
+            val pack = JSONObject(ToolProtocol.resource("course_stage0.json")).getJSONObject("music")
+            val units = pack.getJSONObject("units")
+            assertFalse(store.stage0TrialExamReady("music"))
+            units.keys().forEach { unitId ->
+                val tasks = units.getJSONObject(unitId).getJSONArray("independent_tasks")
+                for (index in 0 until tasks.length()) {
+                    val id = tasks.getJSONObject(index).getString("id")
+                    assertTrue(store.saveStage0Attempt("music", id, "初稿", unitId, "independent"))
+                }
+            }
+            assertTrue(store.stage0TrialExamReady("music"))
+            val firstTasks = units.getJSONObject("0.1").getJSONArray("independent_tasks")
+            val task1 = firstTasks.getJSONObject(0).getString("id")
+            val task2 = firstTasks.getJSONObject(1).getString("id")
+            val retestId = units.getJSONObject("0.1").getJSONArray("delayed_retests").getJSONObject(0).getString("id")
+            assertTrue(store.saveStage0Attempt("music", task1, "修订稿", "0.1", "independent"))
+            assertEquals(1, store.stage0Attempts("music").getJSONObject(task1).getJSONArray("history").length())
+            assertTrue(store.stage0Attempts("music").getJSONObject(task1).getString("updated_at").endsWith("Z"))
+            assertEquals("retest_requires_independent", store.saveStage0AttemptResult("music", retestId, "缺独立题复测", "0.1", "retest", 99))
+            assertEquals("retest_not_due", store.saveStage0AttemptResult("music", retestId, "过早复测", "0.1", "retest", 2))
+            assertFalse(store.saveStage0Attempt("music", retestId, "过早复测", "0.1", "retest", 2))
+            val stateFile = File(dir, "course/course_state.json")
+            val state = Store.readObj(stateFile)!!
+            val trials = state.getJSONObject("stage0_trials").getJSONObject("music")
+            trials.getJSONObject(task1).put("updated_at", "2020-01-01T00:00:00")
+            trials.getJSONObject(task2).put("updated_at", "2020-01-01T00:00:00Z")
+            Store.write(stateFile, state)
+            assertTrue(store.saveStage0Attempt("music", retestId, "隔日复测", "0.1", "retest", 2))
+            val incoming = mapOf("stage0_trials" to JSONObject().put("music", JSONObject().put(
+                task1, JSONObject().put("task_id", task1).put("unit_id", "0.1").put("task_kind", "independent")
+                    .put("answer", "远端修订").put("updated_at", "2026-12-20T00:00:00Z")
+                    .put("history", JSONArray().put(JSONObject().put("answer", "远端旧稿").put("updated_at", "2025-01-01T00:00:00Z"))),
+            )))
+            assertTrue(store.applySyncDoc(incoming))
+            val merged = store.stage0Attempts("music").getJSONObject(task1)
+            assertEquals("远端修订", merged.getString("answer"))
+            assertTrue(merged.getJSONArray("history").length() >= 2)
+            assertTrue(store.syncDoc().containsKey("stage0_trials"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
 
     @Test
     fun catalogIncludesAllDesktopCurricula() {

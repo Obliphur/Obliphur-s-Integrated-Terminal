@@ -4,8 +4,12 @@ import com.obliphur.oit.ai.ToolProtocol
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 data class CourseDefinition(
@@ -108,6 +112,12 @@ fun JSONObject.questionText(text: String): String {
 
 object CourseCatalog {
     private val document by lazy { JSONObject(ToolProtocol.resource("course_catalog.json")) }
+    val stage0TrialOnly: Boolean get() = com.obliphur.oit.BuildConfig.STAGE0_TRIAL_ONLY
+    fun stageIsOpen(courseId: String, stage: Int) = courseId !in setOf("music", "literature", "english") || !stage0TrialOnly || stage <= 0
+    fun unitIsOpen(courseId: String, unitId: String): Boolean {
+        val match = Regex("^(\\d+)\\.(?:\\d+|exam)$").matchEntire(unitId) ?: return !Regex("^\\d+\\.").containsMatchIn(unitId)
+        return stageIsOpen(courseId, match.groupValues[1].toIntOrNull() ?: 99)
+    }
 
     fun courses(): List<CourseDefinition> = document.optJSONArray("courses")?.objects()?.map { item ->
         CourseDefinition(
@@ -241,24 +251,28 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
-    fun stage(courseId: String): Int = Store.readObj(desktopStateFile)
-        ?.optJSONObject("courses")?.optJSONObject(courseId)?.optInt("stage", 0)?.coerceIn(0, 4) ?: 0
+    fun stage(courseId: String): Int {
+        val saved = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)?.optInt("stage", 0)?.coerceIn(0, 4) ?: 0
+        return if (CourseCatalog.stage0TrialOnly && courseId in setOf("music", "literature", "english")) 0 else saved
+    }
 
     @Synchronized
     fun unlockedUnits(courseId: String, track: String): Set<String> {
         val state = Store.readObj(desktopStateFile)?.optJSONObject("courses")
             ?.optJSONObject(courseId)?.optJSONObject("tracks")?.optJSONObject(track)
-        return state?.optJSONArray("unlocked_units")?.strings()?.toSet().orEmpty().ifEmpty { setOf("0.1") }
+        return state?.optJSONArray("unlocked_units")?.strings()?.filter { CourseCatalog.unitIsOpen(courseId, it) }?.toSet().orEmpty().ifEmpty { setOf("0.1") }
     }
 
     @Synchronized
     fun isUnlocked(courseId: String, track: String, unitId: String): Boolean {
+        if (!CourseCatalog.unitIsOpen(courseId, unitId)) return false
         if (track.isBlank() || track == "study") return true
         return unitId in unlockedUnits(courseId, track)
     }
 
     @Synchronized
     fun setActiveTopic(courseId: String, track: String, topicId: String) {
+        if (!CourseCatalog.unitIsOpen(courseId, topicId)) return
         val root = progressRoot()
         val course = courseProgress(root, courseId)
         val activeTopics = course.optJSONObject("active_topics") ?: JSONObject().also { course.put("active_topics", it) }
@@ -302,6 +316,103 @@ class CourseProgressStore(private val dataDir: File) {
         course.put("active_topics", (course.optJSONObject("active_topics") ?: JSONObject()).put(trackKey, topic.id))
         return Store.write(androidProgressFile, root)
     }
+
+    @Synchronized
+    fun stage0Attempts(courseId: String): JSONObject = Store.readObj(desktopStateFile)
+        ?.optJSONObject("stage0_trials")?.optJSONObject(courseId) ?: JSONObject()
+
+    @Synchronized
+    fun stage0TrialExamReady(courseId: String): Boolean {
+        val pack = runCatching { JSONObject(ToolProtocol.resource("course_stage0.json")).optJSONObject(courseId) }.getOrNull() ?: return false
+        val units = pack.optJSONObject("units") ?: return false
+        val required = buildSet {
+            units.keys().forEach { unitId ->
+                units.optJSONObject(unitId)?.optJSONArray("independent_tasks")?.objects()?.forEach { add(it.optString("id")) }
+            }
+        }.filter { it.isNotBlank() }.toSet()
+        val attempts = stage0Attempts(courseId)
+        return required.isNotEmpty() && required.all { taskId ->
+            val row = attempts.optJSONObject(taskId)
+            row != null && row.optString("task_kind", "independent") == "independent" &&
+                (row.has("submitted_at") || row.has("updated_at"))
+        }
+    }
+
+    private fun stage0NowIso(): String = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+
+    private fun parseStage0Instant(raw: String): Instant? {
+        val text = raw.trim()
+        if (text.isBlank()) return null
+        return runCatching { Instant.parse(text) }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(text).toInstant() }.getOrNull()
+            ?: runCatching { LocalDateTime.parse(text).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
+    }
+
+    @Synchronized
+    fun markStage0Reference(courseId: String, taskId: String): Boolean {
+        val root = Store.readObj(desktopStateFile) ?: return false
+        val row = root.optJSONObject("stage0_trials")?.optJSONObject(courseId)?.optJSONObject(taskId) ?: return false
+        if (!row.has("submitted_at") && !row.has("updated_at")) return false
+        row.put("reference_opened", true).put("feedback_state", "reference_opened")
+            .put("reference_opened_at", stage0NowIso())
+        return Store.write(desktopStateFile, root)
+    }
+
+    @Synchronized
+    fun saveStage0AttemptResult(
+        courseId: String, taskId: String, answer: String, unitId: String = "", taskKind: String = "independent",
+        requiredIndependentCount: Int = 0, materialFamily: String = "", prompt: String = "",
+        criteria: List<String> = emptyList(), skillIds: List<String> = emptyList(),
+        contentVersion: String = "stage0-2026.1",
+    ): String? {
+        if (courseId !in setOf("music", "literature", "english") || taskId.isBlank() || answer.isBlank()) {
+            return "invalid_trial_attempt"
+        }
+        val kind = taskKind.trim().lowercase().ifBlank { "independent" }
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        val trials = root.optJSONObject("stage0_trials") ?: JSONObject().also { root.put("stage0_trials", it) }
+        val course = trials.optJSONObject(courseId) ?: JSONObject().also { trials.put(courseId, it) }
+        val old = course.optJSONObject(taskId)
+        val nowInstant = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+        if (kind == "retest") {
+            val independent = course.keys().asSequence().mapNotNull { course.optJSONObject(it) }
+                .filter { it.optString("unit_id") == unitId && it.optString("task_kind", "independent") == "independent" }
+                .toList()
+            val independentIds = independent.map { it.optString("task_id") }.filter { it.isNotBlank() }.toSet()
+            val completedCount = if (independentIds.isNotEmpty()) independentIds.size else independent.size
+            if (independent.isEmpty() || (requiredIndependentCount > 0 && completedCount < requiredIndependentCount)) {
+                return "retest_requires_independent"
+            }
+            val parsedTimes = independent.map { parseStage0Instant(it.optString("updated_at")) }
+            if (parsedTimes.isEmpty() || parsedTimes.any { it == null }) return "retest_not_due"
+            val latest = parsedTimes.filterNotNull().maxOrNull() ?: return "retest_not_due"
+            if (nowInstant.isBefore(latest.plus(24, ChronoUnit.HOURS))) return "retest_not_due"
+        }
+        val history = old?.optJSONArray("history")?.let { JSONArray(it.toString()) } ?: JSONArray()
+        if (old != null && old.optString("answer") != answer) {
+            history.put(JSONObject().put("answer", old.optString("answer")).put("updated_at", old.optString("updated_at"))
+                .put("reference_opened", old.optBoolean("reference_opened", false)))
+            while (history.length() > 12) history.remove(0)
+        }
+        val now = nowInstant.toString()
+        val version = contentVersion.trim().ifBlank { "stage0-2026.1" }
+        course.put(taskId.take(100), JSONObject().put("task_id", taskId.take(100)).put("unit_id", unitId.take(20))
+            .put("task_kind", kind).put("material_family", materialFamily.take(120)).put("prompt", prompt.take(1000))
+            .put("criteria", JSONArray(criteria.take(12))).put("skill_ids", JSONArray(skillIds.take(12)))
+            .put("answer", answer.take(8000)).put("updated_at", now)
+            .put("submitted_at", old?.optString("submitted_at").orEmpty().ifBlank { now })
+            .put("content_version", version).put("history", history))
+        return if (Store.write(desktopStateFile, root)) null else "save_failed"
+    }
+
+    @Synchronized
+    fun saveStage0Attempt(courseId: String, taskId: String, answer: String, unitId: String = "", taskKind: String = "independent",
+                          requiredIndependentCount: Int = 0, materialFamily: String = "", prompt: String = "",
+                          criteria: List<String> = emptyList(), skillIds: List<String> = emptyList()): Boolean =
+        saveStage0AttemptResult(
+            courseId, taskId, answer, unitId, taskKind, requiredIndependentCount,
+            materialFamily, prompt, criteria, skillIds,
+        ) == null
 
     @Synchronized
     fun sessions(courseId: String, date: String? = null): List<JSONObject> {
@@ -867,6 +978,7 @@ class CourseProgressStore(private val dataDir: File) {
             .put("active_course", activeCourse())
             .put("enabled_courses", JSONArray(CourseCatalog.courses().map { it.id }.filter { it in enabledCourses() }))
         val courses = root?.optJSONObject("courses") ?: JSONObject()
+        root?.optJSONObject("stage0_trials")?.let { trials -> out["stage0_trials"] = JSONObject(trials.toString()) }
         for (cid in listOf("music", "literature", "english")) {
             val cobj = courses.optJSONObject(cid) ?: continue
             val tracksOut = JSONObject()
@@ -881,6 +993,7 @@ class CourseProgressStore(private val dataDir: File) {
                     .put("last_practiced_at", ts.optString("last_practiced_at")))
             }
             val prog = JSONObject()
+                // 同步文档保留真实阶段；试用期只限制界面与入口，结束试用后可恢复历史进度。
                 .put("stage", cobj.optInt("stage", 0).coerceIn(0, 4))
                 .put("tracks", tracksOut)
             if (cid == "literature") prog.put("preferred_genre", cobj.optString("preferred_genre", "free"))
@@ -994,6 +1107,55 @@ class CourseProgressStore(private val dataDir: File) {
         for ((key, rawVal) in changes) {
             val value = rawVal as? JSONObject ?: continue
             when {
+                key == "stage0_trials" -> {
+                    val localTrials = root.optJSONObject("stage0_trials") ?: JSONObject().also { root.put("stage0_trials", it) }
+                    value.keys().forEach { cid ->
+                        if (cid !in setOf("music", "literature", "english")) return@forEach
+                        val incoming = value.optJSONObject(cid) ?: return@forEach
+                        val local = localTrials.optJSONObject(cid) ?: JSONObject().also { localTrials.put(cid, it) }
+                        incoming.keys().forEach { taskId ->
+                            val row = incoming.optJSONObject(taskId) ?: return@forEach
+                            val old = local.optJSONObject(taskId)
+                            if (old == null) {
+                                local.put(taskId, JSONObject(row.toString()))
+                                changed = true
+                                return@forEach
+                            }
+                            val seen = mutableSetOf<Pair<String, String>>()
+                            val revisions = mutableListOf<JSONObject>()
+                            fun collect(obj: JSONObject?) {
+                                if (obj == null) return
+                                val ans = obj.optString("answer")
+                                if (ans.isBlank()) return
+                                val marker = obj.optString("updated_at") to ans
+                                if (seen.add(marker)) revisions.add(JSONObject(obj.toString()))
+                            }
+                            old.optJSONArray("history")?.objects()?.forEach(::collect)
+                            row.optJSONArray("history")?.objects()?.forEach(::collect)
+                            collect(old)
+                            collect(row)
+                            val rowInstant = parseStage0Instant(row.optString("updated_at"))
+                            val oldInstant = parseStage0Instant(old.optString("updated_at"))
+                            val winner = when {
+                                rowInstant != null && oldInstant != null -> if (rowInstant.isAfter(oldInstant)) row else old
+                                rowInstant != null -> row
+                                oldInstant != null -> old
+                                else -> if (row.optString("updated_at") > old.optString("updated_at")) row else old
+                            }
+                            val merged = JSONObject(winner.toString())
+                            val winnerAnswer = merged.optString("answer")
+                            val mergedHistory = revisions
+                                .filter { it.optString("answer") != winnerAnswer }
+                                .sortedBy { parseStage0Instant(it.optString("updated_at")) ?: Instant.EPOCH }
+                                .takeLast(12)
+                            merged.put("history", JSONArray().apply { mergedHistory.forEach { put(it) } })
+                            if (merged.toString() != old.toString()) {
+                                local.put(taskId, merged)
+                                changed = true
+                            }
+                        }
+                    }
+                }
                 key == "meta" -> {
                     val en = value.optJSONArray("enabled_courses")?.strings()?.filter { CourseCatalog.course(it) != null }.orEmpty()
                     if (en.isNotEmpty()) {

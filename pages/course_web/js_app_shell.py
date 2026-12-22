@@ -473,8 +473,9 @@ function renderSidebarNav() {
       if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
       workspace = null;
       currentView = 'course';
-      currentTab = 'today';
-      document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
+      const nextTab = (Boolean(state.stage0_trial_only) && ['music', 'literature', 'english'].includes(item.id)) ? 'stage0' : 'today';
+      currentTab = nextTab;
+      document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === nextTab));
       if (item.id !== ac) {
         await postAction({type: 'set_active_course', course: item.id});
       }
@@ -512,10 +513,16 @@ function renderTopMidi() {
     $('activeCourseTitle').textContent = activeDesc.name;
   }
   const GAOKAO_SUBJS = ['oep', 'physics', 'chinese', 'chemistry', 'biology', 'gaokao_english'];
+  const stage0TrialCourse = currentView === 'course' && Boolean(state.stage0_trial_only) && ['music', 'literature', 'english'].includes(ac);
+  if (stage0TrialCourse && ['today', 'outline'].includes(currentTab)) currentTab = 'stage0';
   if ($('stageBadge')) $('stageBadge').hidden = currentView !== 'course';
   if (GAOKAO_SUBJS.includes(ac)) $('courseTopbar').style.display = 'none';
   if ($('navTabs')) {
-    $('navTabs').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === currentTab));
+    $('navTabs').querySelectorAll('.tab').forEach(b => {
+      const tabId = b.dataset.tab;
+      b.hidden = stage0TrialCourse && ['today', 'outline'].includes(tabId);
+      b.classList.toggle('active', tabId === currentTab);
+    });
     $('navTabs').style.display = GAOKAO_SUBJS.includes(ac) ? 'none' : 'flex';
   }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
@@ -661,13 +668,15 @@ function _renderMainBody(area) {
   if (ac === 'biology') { renderBiologyModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'gaokao_english') { renderGaokaoEnglishModuleView(area); _bindBasicModeToggles(area); return; }
   if (ac === 'literature') {
-    if (currentTab === 'today') renderLitToday(area);
+    if (currentTab === 'stage0') renderStage0Trial(area, 'literature');
+    else if (currentTab === 'today') renderLitToday(area);
     else if (currentTab === 'outline') renderLitOutline(area);
     else renderLitArchive(area);
     return;
   }
   if (ac === 'english') {
-    if (currentTab === 'today') renderEngToday(area);
+    if (currentTab === 'stage0') renderStage0Trial(area, 'english');
+    else if (currentTab === 'today') renderEngToday(area);
     else if (currentTab === 'outline') renderEngOutline(area);
     else renderEngArchive(area);
     return;
@@ -676,7 +685,8 @@ function _renderMainBody(area) {
     renderCustomCourseView(area, ac);
     return;
   }
-  if (currentTab === 'today') renderToday(area);
+  if (currentTab === 'stage0') renderStage0Trial(area, 'music');
+  else if (currentTab === 'today') renderToday(area);
   else if (currentTab === 'outline') renderOutline(area);
   else renderArchive(area);
 }

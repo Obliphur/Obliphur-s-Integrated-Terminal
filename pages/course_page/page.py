@@ -167,24 +167,43 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     @staticmethod
     def _build_static_meta() -> dict:
         """返回只读静态课程目录（阶段/单元/曲库/评分维度），由前端通过 /api/meta 一次性拉取缓存。"""
+        from course.stage0_content import STAGE0_CONTENT
+        from course.trial_access import trial_only
+
+        trial = trial_only()
+        stage0_catalog = {}
+        for cid, content in STAGE0_CONTENT.items():
+            units = [
+                {"unit_id": uid, "title": row.get("title", ""), "objective": row.get("objective", ""),
+                 "estimated_minutes": row.get("estimated_minutes", 20)}
+                for uid, row in (content.get("units") or {}).items()
+            ]
+            exam = content.get("exam") or {}
+            stage0_catalog[cid] = {
+                "default_unit": "0.1", "course": cid, "version": content.get("version", ""),
+                "units": units,
+                "exam": {"unit_id": "0.exam", "title": exam.get("title", ""), "objective": exam.get("objective", "")},
+            }
         return {
-            "stages": MUSIC_STAGES,
-            "units": ALL_UNITS,
-            "exams": STAGE_EXAMS,
-            "exam": STAGE_EXAMS[0],
-            "repertoire": list_stage_repertoire(),
+            "stage0_trial_only": trial,
+            "stage0_catalog": stage0_catalog,
+            "stages": [s for s in MUSIC_STAGES if not trial or int(s.get("stage", 0)) == 0],
+            "units": [u for u in ALL_UNITS if not trial or int(u.get("stage", 0)) == 0],
+            "exams": [e for _, e in sorted(STAGE_EXAMS.items()) if not trial or int(e.get("stage", 0)) == 0],
+            "exam": next((e for _, e in sorted(STAGE_EXAMS.items()) if not trial or int(e.get("stage", 0)) == 0), next(iter(STAGE_EXAMS.values()))),
+            "repertoire": [r for r in list_stage_repertoire() if not trial or int(r.get("stage", 0)) == 0],
             "lit_meta": {
                 "genres": LIT_GENRES,
-                "stages": LIT_STAGES,
-                "units": LIT_UNITS,
-                "exams": LIT_EXAMS,
+                "stages": [s for s in LIT_STAGES if not trial or int(s.get("stage", 0)) == 0],
+                "units": [u for u in LIT_UNITS if not trial or int(u.get("stage", 0)) == 0],
+                "exams": [e for e in LIT_EXAMS if not trial or int(e.get("stage", 0)) == 0],
                 "dims": LIT_RUBRIC_DIMS,
                 "dim_labels": DIM_LABELS,
             },
             "eng_meta": {
-                "stages": ENG_STAGES,
-                "units": ENG_UNITS,
-                "exams": ENG_EXAMS,
+                "stages": [s for s in ENG_STAGES if not trial or int(s.get("stage", 0)) == 0],
+                "units": [u for u in ENG_UNITS if not trial or int(u.get("stage", 0)) == 0],
+                "exams": [e for e in ENG_EXAMS if not trial or int(e.get("stage", 0)) == 0],
                 "dims": ENG_RUBRIC_DIMS,
                 "dim_labels": ENG_DIM_LABELS,
             },
@@ -749,6 +768,10 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "snapshot": snap,
             "lit_snapshot": lit_snap,
             "eng_snapshot": eng_snap,
+            "stage0_trial_ready": {
+                cid: self.store.stage0_trial_exam_ready(cid)
+                for cid in ("music", "literature", "english")
+            },
             "has_ai": self._ai_profile() is not None,
             "coread_ready": self._coread_service() is not None,
             "piano_samples": music_piano_samples.piano_samples_status(),
@@ -984,6 +1007,32 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _handle_web_action(self, body: dict) -> dict:
         atype = str((body or {}).get("type") or "")
+        if atype in {"start_theory", "reroll_theory_phase", "finish_theory_session", "start_performance",
+                     "new_sight_reading", "start_fun_piece", "finish_performance_session", "lit_start_session",
+                     "lit_submit_session", "eng_start_placement", "eng_submit_placement", "eng_start_drill",
+                     "eng_submit_drill", "eng_start_writing", "eng_submit_writing"}:
+            from course.trial_access import trial_only, unit_is_open
+
+            course_id = "music" if atype in {"start_theory", "reroll_theory_phase", "finish_theory_session",
+                                             "start_performance", "new_sight_reading", "start_fun_piece",
+                                             "finish_performance_session"} else ("literature" if atype.startswith("lit_") else "english")
+            unit_id = str((body or {}).get("unit_id") or (body or {}).get("unit") or "")
+            payload = (body or {}).get("payload") or {}
+            if isinstance(payload, dict):
+                unit_id = unit_id or str(payload.get("unit_id") or payload.get("unit") or "")
+            session = (body or {}).get("session") or {}
+            if isinstance(session, dict):
+                unit_id = unit_id or str(session.get("unit_id") or session.get("unit") or "")
+            if atype in {"eng_start_placement", "eng_submit_placement"} and trial_only():
+                return {"ok": False, "error": "英语试用期暂不开放跨阶段摸底，请从 Stage 0 开始。"}
+            if trial_only() and atype in {
+                "start_theory", "reroll_theory_phase", "finish_theory_session", "start_performance",
+                "new_sight_reading", "finish_performance_session", "lit_start_session", "lit_submit_session",
+                "eng_start_drill", "eng_submit_drill", "eng_start_writing", "eng_submit_writing",
+            }:
+                return {"ok": False, "error": "试用期间请在 Stage 0 试学页学习和保存作答，不计正式成绩。"}
+            if unit_id and not unit_is_open(course_id, unit_id):
+                return {"ok": False, "error": "试用期仅开放 Stage 0。"}
         for handler in (self._handle_builtin_action, self._handle_gaokao_action, self._handle_ai_action, self._handle_report_action):
             res = handler(atype, body)
             if res is not None:

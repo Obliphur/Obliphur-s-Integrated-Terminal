@@ -44,6 +44,7 @@ COURSE_BODY_HTML = r"""<body>
           </div>
           <div class="tabs" id="navTabs">
             <button class="tab active" data-tab="today">今日</button>
+            <button class="tab" data-tab="stage0">Stage 0 试学</button>
             <button class="tab" data-tab="teacher">教师对话</button>
             <button class="tab" data-tab="outline">大纲</button>
             <button class="tab" data-tab="archive">档案</button>

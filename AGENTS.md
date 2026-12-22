@@ -19,7 +19,7 @@ OIT (Obliphur's Integrated Terminal)：Windows 10/11 + Python 3.10+ (`tkinter`�
 
 运行 `python checks/_xxx_check.py`（退出码 0 且输出 `… OK` 通过）；新增检查脚本须登记于此，提交前跑相关检查：
 
-- `_ai_dialog_check.py` (AI弹窗), `_behavior_check.py` (行为模式/外出), `_comm_delivery_check.py` (分条送达/插话), `_comm_memory_check.py` (记忆系统/归档), `_comm_mode_check.py` (沟通模式/帮助), `_comm_partner_check.py` (主人设/伴侣状态/伴侣弧线), `_comm_realism_check.py` (拟真生活线/回访), `_comm_tools_check.py` (原生工具协议/双端), `_competency_report_check.py` (能力评估/学习报告), `_contract_board_check.py` (合约词条板)
+- `_ai_dialog_check.py` (AI弹窗), `_behavior_check.py` (行为模式/外出), `_comm_delivery_check.py` (分条送达/插话), `_comm_memory_check.py` (记忆系统/归档), `_comm_mode_check.py` (沟通模式/帮助), `_comm_partner_check.py` (主人设/伴侣状态/伴侣弧线), `_comm_realism_check.py` (拟真生活线/回访), `_comm_tools_check.py` (原生工具协议/双端), `_competency_report_check.py` (能力评估/学习报告), `_contract_board_check.py` (合约词条板), `_stage0_trial_check.py` (三科 Stage 0 试学门禁)
 - `_coread_check.py` (共读桥接), `_course_check.py` (长期课程), `_model_compare_check.py` (模型对照，默认离线，--live 使用当前配置), `_daily_ui_check.py` (日常设置页), `_external_software_check.py` (外部软件/Process Lasso), `_floating_check.py` (悬浮窗工具箱), `_focus_check.py` (焦点设备/确认窗), `_hold_check.py` (合约前置拦截), `_joint_invite_check.py` (联合行动邀请)
 - `_joint_valence_check.py` (联合行动效价), `_midi_input_check.py` (实时MIDI录制/评判), `_music_humanize_check.py` (演奏MIDI拟人化), `_music_library_check.py` (内置曲库/门禁), `_music_tools_check.py` (音乐工具/渲染), `_pause_check.py` (专注暂停/倒退)
 - `_prestart_check.py` (提前启动), `_room_check.py` (情景房间/衣柜/包裹), `_routine_reward_check.py` (日程奖励), `_sound_check.py` (音效设置), `_stats_ui_check.py` (统计页), `_temp_check.py` (临时目录清理), `_ui_check.py` (合约底栏), `_voice_check.py` (AI语音/音色)

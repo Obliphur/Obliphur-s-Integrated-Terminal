@@ -78,12 +78,15 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val course = courses.firstOrNull { it.id == activeCourseId } ?: courses.first()
     val curriculum = remember(course.id) { CourseCatalog.curriculum(course.id) }
     val tracks = course.tracks.ifEmpty { listOf("study") }
+    val trialCourse = CourseCatalog.stage0TrialOnly && course.id in setOf("music", "literature", "english")
     var activeTrack by rememberSaveable(course.id) {
         mutableStateOf(store.activeTrack(course.id).takeIf { it in tracks } ?: tracks.first())
     }
     var activeTopicId by rememberSaveable(course.id, activeTrack) { mutableStateOf("") }
     var selectedStage by rememberSaveable(course.id) { mutableIntStateOf(store.stage(course.id)) }
-    val topics = curriculum?.topics.orEmpty()
+    val topics = remember(course.id, curriculum, refresh) {
+        curriculum?.topics.orEmpty().filter { it.stage == null || CourseCatalog.stageIsOpen(course.id, it.stage) }
+    }
     val selectedTopic = topics.firstOrNull { it.id == activeTopicId }
     var today by remember { mutableStateOf(LocalDate.now().toString()) }
     var lastMtime by remember(store) { mutableStateOf(store.stateLastModified()) }
@@ -129,7 +132,22 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
             statusIsError = true
             return
         }
+        if (CourseCatalog.stage0TrialOnly && targetId in setOf("music", "literature", "english")) {
+            activeCourseId = targetId
+            activeTrack = "study"
+            resumeLesson = ""
+            resumedPractice = null
+            section = "stage0"
+            activeTopicId = ""
+            pendingLaunch = null
+            practiceMode = ""
+            status = ""
+            statusIsError = false
+            refresh++
+            return
+        }
         val targetTopics = CourseCatalog.curriculum(targetId)?.topics.orEmpty()
+            .filter { it.stage == null || CourseCatalog.stageIsOpen(targetId, it.stage) }
         val chosenTopic = when {
             config.scope in listOf("chapter", "chapters") && config.scopeIds.isNotEmpty() ->
                 targetTopics.firstOrNull { it.id in config.scopeIds }
@@ -167,7 +185,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     fun openCourse(id: String) {
         if (store.selectCourse(id)) {
             activeCourseId = id
-            navigate("today")
+            navigate(if (CourseCatalog.stage0TrialOnly && id in setOf("music", "literature", "english")) "stage0" else "today")
             refresh++
         } else {
             status = tr("课程设置保存失败")
@@ -175,8 +193,13 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         }
     }
     fun resumeCourse(item: CourseDefinition) {
+        if (CourseCatalog.stage0TrialOnly && item.id in setOf("music", "literature", "english")) {
+            openCourse(item.id)
+            return
+        }
         val saved = store.resume(item.id) ?: return
-        val target = CourseCatalog.curriculum(item.id)?.topics?.find { it.id == saved.module } ?: return
+        val target = CourseCatalog.curriculum(item.id)?.topics
+            ?.firstOrNull { (it.stage == null || CourseCatalog.stageIsOpen(item.id, it.stage)) && it.id == saved.module } ?: return
         val session = if (saved.kind == "practice") runCatching {
             CoursePractice(core.dir, item, "study", target, "practice").also { it.resume(saved) }
         }.getOrElse {
@@ -198,7 +221,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         navigate(if (selectedTopic != null) section else "overview")
     }
     LaunchedEffect(section, course.id, activeTrack, activeTopicId, practiceMode) { scroll.scrollTo(0) }
-    if (selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null) && selectedTopic.id in unlocked) {
+    if (!trialCourse && selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null) && selectedTopic.id in unlocked) {
         val practice = resumedPractice ?: remember(course.id, activeTrack, selectedTopic.id, practiceMode) {
             CoursePractice(core.dir, course, activeTrack, selectedTopic, practiceMode)
         }
@@ -234,6 +257,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         if (selectedTopic == null && section in listOf("overview", "today", "outline")) {
             val pending = remember(enabled, section, course.id, refresh) {
                 (if (section == "overview") enabled else listOf(course)).mapNotNull { item ->
+                    if (CourseCatalog.stage0TrialOnly && item.id in setOf("music", "literature", "english")) return@mapNotNull null
                     store.resume(item.id)?.takeIf { it.kind != "check" }?.let { item to it }
                 }.sortedByDescending { it.second.ts }
             }
@@ -279,13 +303,20 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 selectedStage = stage
             }
         }
+        val navSection = if (trialCourse && section in listOf("today", "outline")) "stage0" else section
         CourseNav(buildList {
-            add("today" to tr("今日"))
+            if (!trialCourse) add("today" to tr("今日"))
+            if (course.id in setOf("music", "literature", "english")) add("stage0" to tr("Stage 0 试学"))
             if (course.id == "chinese") add("classical" to "文言文")
             add("teacher" to tr("教师对话"))
-            add("outline" to tr("大纲"))
+            if (!trialCourse) add("outline" to tr("大纲"))
             add("archive" to tr("档案"))
-        }, section, ::navigate)
+        }, navSection, ::navigate)
+
+        if (course.id in setOf("music", "literature", "english") && (section == "stage0" || (trialCourse && section in listOf("today", "outline")))) {
+            CourseStage0Trial(course.id, refresh) { refresh++ }
+            return@CourseWorkspace
+        }
 
         if (course.id == "chinese" && section == "classical") {
             CourseClassicalPanel(store, refresh, { refresh++ }) { work ->
@@ -378,7 +409,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 }
                 CourseOutline(
                     topics = topics,
-                    stages = curriculum?.stages.orEmpty(),
+                    stages = curriculum?.stages.orEmpty().filter { CourseCatalog.stageIsOpen(course.id, it.id) },
                     stage = stage,
                     selectedStage = selectedStage,
                     unlocked = unlocked,

@@ -54,6 +54,10 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     init {
         require(track in course.tracks.ifEmpty { listOf("study") })
         require(mode in listOf("practice", "lesson", "exam"))
+        require(!CourseCatalog.stage0TrialOnly || course.id !in setOf("music", "literature", "english")) {
+            "请从 Stage 0 试学页继续；试学内容不进入正式评分。"
+        }
+        require(CourseCatalog.unitIsOpen(course.id, topic.id)) { "试用期仅开放 Stage 0" }
         require(mode == "practice" || topic.stage != null)
         require(mode != "exam" || topic.id.endsWith(".4"))
     }
@@ -368,7 +372,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
                         arr != null && (0 until arr.length()).any { arr.optInt(it) == stage }
                     }
                 }
-                if (canPromote && stage < 4) {
+                if (canPromote && stage < 4 && CourseCatalog.stageIsOpen(course.id, stage + 1)) {
                     data.put("stage", maxOf(data.optInt("stage", 0), stage + 1))
                     course.tracks.forEach {
                         val units = tracks.getJSONObject(it).getJSONArray("unlocked_units")
@@ -387,7 +391,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             }
             val number = unit.substringAfter('.').toInt()
             val next = "$stage.${number + 1}"
-            if (mark.grade != "fail" && number < 4 && next !in unlocked.strings()) unlocked.put(next)
+            if (mark.grade != "fail" && number < 4 && CourseCatalog.unitIsOpen(course.id, next) && next !in unlocked.strings()) unlocked.put(next)
         }
         val meta = JSONObject().put("feedback", mark.feedback.take(2000))
         if (course.id == "english" && track == "writing") {

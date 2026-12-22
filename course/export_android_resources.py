@@ -24,6 +24,7 @@ from .gaokao_english import GAOKAO_ENGLISH_MODULES
 from .gaokao_physics import GAOKAO_PHYSICS_MODULES
 from .literature_stages import LIT_STAGES, LIT_UNITS
 from .music_stages import ALL_UNITS, MUSIC_STAGES
+from .stage0_content import STAGE0_CONTENT
 from .oep_math import GAOKAO_MATH_MODULES
 
 _GAOKAO_MODULES_BY_ID: dict[str, tuple[dict[str, Any], ...]] = {
@@ -159,6 +160,17 @@ def verify_android_resources(repo_root: str | Path | None = None) -> list[str]:
     errors: list[str] = []
     expected_cat = build_course_catalog()
 
+    stage0_path = res_dir / "course_stage0.json"
+    if not stage0_path.is_file():
+        errors.append("缺少 Android course_stage0.json")
+    else:
+        try:
+            stage0 = json.loads(stage0_path.read_text(encoding="utf-8"))
+            if stage0 != STAGE0_CONTENT:
+                errors.append("course_stage0.json 与桌面 Stage 0 试学内容漂移")
+        except Exception as exc:
+            errors.append(f"course_stage0.json 解析失败: {exc}")
+
     cat_path = res_dir / "course_catalog.json"
     if not cat_path.is_file():
         errors.append("缺少 Android course_catalog.json")
@@ -232,6 +244,7 @@ def write_android_resources(repo_root: str | Path | None = None) -> list[str]:
     for fname, payload in (
         ("course_catalog.json", build_course_catalog()),
         ("course_outlines.json", build_course_outlines()),
+        ("course_stage0.json", STAGE0_CONTENT),
     ):
         target = res_dir / fname
         target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

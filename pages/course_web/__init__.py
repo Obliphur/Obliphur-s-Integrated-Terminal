@@ -20,6 +20,7 @@ from .js_music_perf import JS_MUSIC_PERF
 from .js_music_theory import JS_MUSIC_THEORY
 from .js_report import JS_REPORT
 from .js_teacher import JS_TEACHER
+from .js_stage0 import JS_STAGE0
 from .shell_html import COURSE_BODY_HTML
 from .styles import COURSE_HEAD_CSS
 
@@ -37,6 +38,7 @@ def build_course_html() -> str:
             JS_MUSIC_PERF,
             JS_LITERATURE,
             JS_ENGLISH,
+            JS_STAGE0,
             JS_TEACHER,
             JS_RESUME,
             JS_IMMERSIVE,

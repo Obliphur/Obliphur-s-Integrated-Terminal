@@ -11,12 +11,33 @@ import re
 import threading
 from typing import Any, Callable
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+def _stage0_now_iso() -> str:
+    """统一使用 UTC Z 秒级时间戳，避免桌面与 Android 跨时区比较偏差。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _parse_stage0_time(raw: Any) -> datetime | None:
+    """解析 UTC Z、带偏移 ISO 或旧版无时区本地时间字符串，返回 UTC datetime。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone(timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 from .english_grader import ENG_RUBRIC_DIMS, build_english_ephemeral_context
 from .grading import classify_grade
 from .literature_grader import LIT_RUBRIC_DIMS, build_literature_ephemeral_context
 from .storage import atomic_write_json, read_json
+from .trial_access import filter_track_state, stage_is_open, trial_only, unit_is_open
 from .course_sync import (
     forget,
     learning_doc,
@@ -321,6 +342,7 @@ def _default_state() -> dict:
     return {
         "version": 1,
         "active_course": "music",
+        "stage0_trials": {},
         "courses": {
             "music": _default_music_course(),
             "literature": _default_literature_course(),
@@ -414,6 +436,8 @@ class CourseStore:
         if isinstance(raw.get("triggers"), list):
             state["triggers"] = copy.deepcopy(raw["triggers"][:120])
         state["competency"] = normalize_competency_state(raw.get("competency"))
+        if isinstance(raw.get("stage0_trials"), dict):
+            state["stage0_trials"] = copy.deepcopy(raw["stage0_trials"])
         ac = _norm_course(raw.get("active_course"))
         en_list = state.get("enabled_courses")
         if isinstance(en_list, list) and en_list and ac not in en_list:
@@ -607,6 +631,8 @@ class CourseStore:
         stage_scores: dict | None = None,
         day: str | None = None,
     ) -> dict:
+        if trial_only():
+            raise ValueError("英语试用期仅开放 Stage 0 试学，不接受摸底定级。")
         st = max(0, min(4, int(recommended_stage)))
         date_str = _today_str(day)
         with self._lock:
@@ -973,6 +999,108 @@ class CourseStore:
             self._save()
             return copy.deepcopy(lc["recommendations"])
 
+    def stage0_trial_snapshot(self, course: str) -> dict:
+        """返回某科 Stage 0 试学提交记录；每个任务保留当前稿与修订历史。"""
+        cid = _norm_course(course)
+        with self._lock:
+            rows = (self._state.get("stage0_trials") or {}).get(cid) or {}
+            return copy.deepcopy(rows if isinstance(rows, dict) else {})
+
+    def stage0_trial_task_state(self, course: str, task_id: str) -> dict:
+        cid = _norm_course(course)
+        with self._lock:
+            row = ((self._state.get("stage0_trials") or {}).get(cid) or {}).get(str(task_id or ""))
+            return copy.deepcopy(row) if isinstance(row, dict) else {}
+
+    def stage0_trial_exam_ready(self, course: str) -> bool:
+        """Stage 0 综合检验须先完成四个单元的全部独立任务。"""
+        cid = _norm_course(course)
+        if cid not in ("music", "literature", "english"):
+            return False
+        from .stage0_content import STAGE0_CONTENT
+
+        required = {
+            str(task.get("id") or "")
+            for lesson in (STAGE0_CONTENT.get(cid, {}).get("units") or {}).values()
+            for task in (lesson.get("independent_tasks") or [])
+            if task.get("id")
+        }
+        with self._lock:
+            rows = (self._state.get("stage0_trials") or {}).get(cid) or {}
+            return bool(required) and all(
+                isinstance(rows.get(task_id), dict)
+                and (rows[task_id].get("submitted_at") or rows[task_id].get("updated_at"))
+                and str(rows[task_id].get("task_kind") or "independent") == "independent"
+                for task_id in required
+            )
+
+    def mark_stage0_reference(self, course: str, task_id: str) -> dict | None:
+        cid = _norm_course(course)
+        tid = str(task_id or "").strip()[:100]
+        with self._lock:
+            row = ((self._state.get("stage0_trials") or {}).get(cid) or {}).get(tid)
+            if not isinstance(row, dict) or not row.get("submitted_at"):
+                return None
+            row["reference_opened"] = True
+            row["feedback_state"] = "reference_opened"
+            row["reference_opened_at"] = _stage0_now_iso()
+            self._save()
+            return copy.deepcopy(row)
+
+    def record_stage0_trial(
+        self, course: str, task_id: str, answer: str, *, unit_id: str = "", task_kind: str = "independent",
+        material_family: str = "", prompt: str = "", criteria: list[str] | None = None,
+        skill_ids: list[str] | None = None, reference_opened: bool = False,
+        required_independent_count: int = 0,
+    ) -> dict:
+        """保存 Stage 0 试学稿；复测须在独立任务提交至少 24 小时后，且保留修订历史。"""
+        cid = _norm_course(course)
+        tid = str(task_id or "").strip()[:100]
+        uid = str(unit_id or "").strip()[:20]
+        kind = str(task_kind or "independent").strip().lower()
+        response = str(answer or "").strip()[:8000]
+        if cid not in ("music", "literature", "english") or not tid or not response:
+            raise ValueError("试学答案和任务编号不能为空")
+        now = _stage0_now_iso()
+        with self._lock:
+            rows = self._state.setdefault("stage0_trials", {}).setdefault(cid, {})
+            previous = rows.get(tid) if isinstance(rows.get(tid), dict) else None
+            if kind == "retest":
+                independent = [
+                    row for row in rows.values() if isinstance(row, dict)
+                    and str(row.get("unit_id") or "") == uid and str(row.get("task_kind") or "independent") == "independent"
+                ]
+                independent_ids = {str(row.get("task_id") or "") for row in independent}
+                if not independent or (required_independent_count > 0 and len(independent_ids) < required_independent_count):
+                    raise ValueError("retest_requires_independent")
+                parsed_times = [_parse_stage0_time(row.get("updated_at")) for row in independent]
+                if not parsed_times or any(dt is None for dt in parsed_times):
+                    raise ValueError("retest_not_due")
+                latest_dt = max(dt for dt in parsed_times if dt is not None)
+                current = _parse_stage0_time(now)
+                if current is None or current < latest_dt + timedelta(hours=24):
+                    raise ValueError("retest_not_due")
+            history = list(previous.get("history") or []) if previous else []
+            if previous and previous.get("answer") != response:
+                history.append({
+                    "answer": previous.get("answer", ""), "updated_at": previous.get("updated_at", ""),
+                    "reference_opened": bool(previous.get("reference_opened", False)),
+                })
+                history = history[-12:]
+            row = {
+                "task_id": tid, "unit_id": uid, "task_kind": kind, "material_family": str(material_family or "")[:120],
+                "prompt": str(prompt or "")[:1000], "criteria": [str(x)[:200] for x in (criteria or [])[:12]],
+                "skill_ids": [str(x)[:120] for x in (skill_ids or [])[:12]], "answer": response, "updated_at": now,
+                "submitted_at": previous.get("submitted_at", now) if previous else now,
+                "content_version": "stage0-2026.1", "reference_opened": bool(reference_opened or (previous or {}).get("reference_opened")),
+                "reference_opened_at": (previous or {}).get("reference_opened_at", "") if not reference_opened else now,
+                "feedback_state": "reference_opened" if (reference_opened or (previous or {}).get("reference_opened")) else "submitted",
+                "history": history,
+            }
+            rows[tid] = row
+            self._save()
+            return copy.deepcopy(row)
+
     def record_session(
         self,
         track: str,
@@ -991,6 +1119,10 @@ class CourseStore:
         meta: dict | None = None,
     ) -> dict:
         cid = _norm_course(course)
+        if trial_only() and cid in ("music", "literature", "english") and str(mode or "lesson") != "fun":
+            raise ValueError("试用期作答请保存在 Stage 0 试学记录，不计正式成绩。")
+        if not unit_is_open(cid, unit):
+            raise ValueError("试用期仅开放 Stage 0")
         spec = get_course_session_spec(cid)
         track = _resolve_track(cid, track, spec)
         if grade not in GRADE_RANK:
@@ -1042,7 +1174,9 @@ class CourseStore:
                         passed.append(exam_stage)
                     tstate["exams_passed"] = sorted(set(passed))
                     # 英语双轨独立考核（drill + writing）须两轨均过关才晋级；音乐合并大考挂在 performance 轨上
-                    if cid == "music":
+                    if trial_only() and cid in ("music", "literature", "english"):
+                        can_promote = False
+                    elif cid == "music":
                         can_promote = (track == "performance") or all(
                             exam_stage in (tracks_map[tn].get("exams_passed") or [])
                             for tn in tracks_map
@@ -1198,8 +1332,12 @@ class CourseStore:
 
     def can_take_stage_exam(self, stage: int = 0, course: str = "music") -> bool:
         st = max(0, min(4, int(stage)))
-        req_unit = f"{st}.4"
         cid = _norm_course(course)
+        if trial_only() and cid in ("music", "literature", "english"):
+            return False
+        if not stage_is_open(cid, st):
+            return False
+        req_unit = f"{st}.4"
         with self._lock:
             tracks = self._course(cid)["tracks"]
             for tname in tracks:
@@ -1383,11 +1521,12 @@ class CourseStore:
                 vals = [float((s.get("breakdown") or {}).get(d, 0)) for s in recent if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]]
                 rubric_avg[d] = round(sum(vals) / len(vals), 1) if vals else 0.0
             return {
-                "stage": lc["stage"],
+                "stage": min(int(lc["stage"]), 0) if trial_only() else lc["stage"],
+                "stage0_trial_only": trial_only(),
                 "preferred_genre": lc.get("preferred_genre") or "free",
                 "bookshelf": copy.deepcopy(lc.get("bookshelf") or []),
                 "active_book_id": lc.get("active_book_id") or "",
-                "tracks": copy.deepcopy(lc["tracks"]),
+                "tracks": {name: filter_track_state("literature", value) for name, value in lc["tracks"].items()},
                 "can_exam": self.can_take_stage_exam(lc["stage"], course="literature"),
                 "can_exam_by_stage": {str(s): self.can_take_stage_exam(s, course="literature") for s in range(5)},
                 "today_sessions": copy.deepcopy(today_ses),
@@ -1419,9 +1558,10 @@ class CourseStore:
                 vals = [float((s.get("breakdown") or {}).get(d, 0)) for s in recent_w if isinstance(s.get("breakdown"), dict) and d in s["breakdown"]]
                 rubric_avg[d] = round(sum(vals) / len(vals), 1) if vals else 0.0
             return {
-                "stage": ec["stage"],
-                "placement": copy.deepcopy(ec.get("placement") or {}),
-                "tracks": copy.deepcopy(ec["tracks"]),
+                "stage": min(int(ec["stage"]), 0) if trial_only() else ec["stage"],
+                "stage0_trial_only": trial_only(),
+                "placement": ({**copy.deepcopy(ec.get("placement") or {}), "stage": 0} if trial_only() else copy.deepcopy(ec.get("placement") or {})),
+                "tracks": {name: filter_track_state("english", value) for name, value in ec["tracks"].items()},
                 "can_exam": self.can_take_stage_exam(ec["stage"], course="english"),
                 "can_exam_by_stage": {str(s): self.can_take_stage_exam(s, course="english") for s in range(5)},
                 "today_sessions": copy.deepcopy(today_ses),
@@ -1556,8 +1696,9 @@ class CourseStore:
                     break
             return {
                 "active_course": self._state["active_course"],
-                "stage": mc["stage"],
-                "tracks": copy.deepcopy(mc["tracks"]),
+                "stage": min(int(mc["stage"]), 0) if trial_only() else mc["stage"],
+                "stage0_trial_only": trial_only(),
+                "tracks": {name: filter_track_state("music", value) for name, value in mc["tracks"].items()},
                 "can_exam": self.can_take_stage_exam(mc["stage"]),
                 "can_exam_by_stage": {str(s): self.can_take_stage_exam(s) for s in range(5)},
                 "today_sessions": copy.deepcopy(today_ses),
@@ -1760,6 +1901,8 @@ class CourseStore:
             learning = learning_doc(self._state)
             if learning:
                 out["prog:learning"] = learning
+            if self._state.get("stage0_trials"):
+                out["stage0_trials"] = copy.deepcopy(self._state["stage0_trials"])
             courses = self._state.get("courses") or {}
             for cid in ("music", "literature", "english"):
                 cobj = courses.get(cid)
@@ -1770,6 +1913,7 @@ class CourseStore:
                     if not isinstance(tstate, dict):
                         continue
                     tracks_out[tname] = {
+                        # 同步文档保留完整历史；试用期只在 snapshot / 访问层隐藏高阶段。
                         "unlocked_units": list(tstate.get("unlocked_units") or ["0.1"]),
                         "exams_passed": sorted(set(int(x) for x in (tstate.get("exams_passed") or []) if str(x).isdigit())),
                         "exam_passed": bool(tstate.get("exam_passed", False)),
@@ -1777,6 +1921,7 @@ class CourseStore:
                         "last_practiced_at": str(tstate.get("last_practiced_at") or ""),
                     }
                 prog: dict[str, Any] = {
+                    # 不因展示锁定而覆盖持久化阶段；结束试用后应恢复原进度。
                     "stage": max(0, min(4, int(cobj.get("stage") or 0))),
                     "tracks": tracks_out,
                 }
@@ -1949,6 +2094,51 @@ class CourseStore:
                         changed = True
                 elif key == "prog:learning":
                     changed |= merge_learning(self._state, val)
+                elif key == "stage0_trials":
+                    if isinstance(val, dict):
+                        local = self._state.setdefault("stage0_trials", {})
+                        for cid, tasks in val.items():
+                            if cid not in ("music", "literature", "english") or not isinstance(tasks, dict):
+                                continue
+                            course_rows = local.setdefault(cid, {})
+                            for task_id, row in tasks.items():
+                                if not isinstance(row, dict):
+                                    continue
+                                old = course_rows.get(task_id)
+                                if not isinstance(old, dict):
+                                    course_rows[str(task_id)] = copy.deepcopy(row)
+                                    changed = True
+                                    continue
+                                merged_history = []
+                                seen_revisions = set()
+                                revisions = [*(old.get("history") or []), *(row.get("history") or [])]
+                                revisions.extend((old, row))
+                                for revision in revisions:
+                                    if not isinstance(revision, dict) or not revision.get("answer"):
+                                        continue
+                                    marker = (str(revision.get("updated_at") or ""), str(revision.get("answer") or ""))
+                                    if marker in seen_revisions:
+                                        continue
+                                    seen_revisions.add(marker)
+                                    merged_history.append(copy.deepcopy(revision))
+                                row_dt = _parse_stage0_time(row.get("updated_at"))
+                                old_dt = _parse_stage0_time(old.get("updated_at"))
+                                if row_dt is not None and old_dt is not None:
+                                    winner = row if row_dt > old_dt else old
+                                elif row_dt is not None:
+                                    winner = row
+                                elif old_dt is not None:
+                                    winner = old
+                                else:
+                                    winner = row if str(row.get("updated_at") or "") > str(old.get("updated_at") or "") else old
+                                merged = copy.deepcopy(winner)
+                                merged["history"] = sorted(
+                                    [revision for revision in merged_history if revision.get("answer") != merged.get("answer")],
+                                    key=lambda item: (_parse_stage0_time(item.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)),
+                                )[-12:]
+                                if merged != old:
+                                    course_rows[str(task_id)] = merged
+                                    changed = True
                 elif key.startswith("prog:"):
                     cid = key.split(":", 1)[1]
                     if cid not in ("music", "literature", "english"):

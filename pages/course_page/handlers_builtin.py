@@ -69,6 +69,109 @@ class _BuiltinHandlersMixin:
     """音乐、文学、英语内置课程及公共课程切换/弱项动作。"""
 
     def _handle_builtin_action(self, atype: str, body: dict) -> dict | None:
+        if atype not in {"stage0_get_lesson", "stage0_save_attempt", "stage0_mark_reference", "set_active_course", "set_course_enabled", "reconnect_midi", "piano_samples_status", "install_piano_samples", "clear_weak_item"}:
+            from course.trial_access import trial_only, unit_is_open
+            if trial_only():
+                if atype in {
+                    "start_theory", "reroll_theory_phase", "finish_theory_session", "start_performance",
+                    "new_sight_reading", "finish_performance_session", "lit_start_session", "lit_submit_session",
+                    "eng_start_drill", "eng_submit_drill", "eng_start_writing", "eng_submit_writing",
+                }:
+                    return {"ok": False, "error": "试用期间请在 Stage 0 试学页学习和保存作答，不计正式成绩。"}
+                action_course = "music"
+                if atype.startswith("lit_"):
+                    action_course = "literature"
+                elif atype.startswith("eng_"):
+                    action_course = "english"
+                unit_id = str(body.get("unit_id") or body.get("unit") or "")
+                payload = body.get("payload")
+                if isinstance(payload, dict):
+                    unit_id = unit_id or str(payload.get("unit_id") or payload.get("unit") or "")
+                if atype in {"eng_start_placement", "eng_submit_placement"}:
+                    return {"ok": False, "error": "英语试用期暂不开放跨阶段摸底，请从 Stage 0 开始。"}
+                if atype == "start_fun_piece":
+                    from course.music_repertoire import list_stage_repertoire
+                    piece_id = str(body.get("piece_id") or "")
+                    piece = next((row for row in list_stage_repertoire() if str(row.get("id") or "") == piece_id), None)
+                    if piece is not None and int(piece.get("stage", 0)) > 0:
+                        return {"ok": False, "error": "试用期仅开放 Stage 0 曲目。"}
+                if unit_id and not unit_is_open(action_course, unit_id):
+                    return {"ok": False, "error": "试用期仅开放 Stage 0。"}
+        if atype == "stage0_get_lesson":
+            from course.stage0_content import CONTENT_VERSION, get_stage0_lesson
+            from course.trial_access import unit_is_open
+
+            cid = str(body.get("course") or "").strip()
+            uid = str(body.get("unit_id") or "").strip()
+            if cid not in ("music", "literature", "english") or not unit_is_open(cid, uid):
+                return {"ok": False, "error": "stage_locked"}
+            lesson = get_stage0_lesson(cid, uid)
+            if lesson is None:
+                return {"ok": False, "error": "lesson_not_found"}
+            if uid == "0.exam" and not self.store.stage0_trial_exam_ready(cid):
+                return {"ok": False, "error": "stage0_exam_requires_independent"}
+            lesson["version"] = CONTENT_VERSION
+            attempts = self.store.stage0_trial_snapshot(cid)
+            # 独立题与复测题的参考要点只在该任务已有提交后返回，静态目录和首次取课均不泄漏答案。
+            for row in (lesson.get("independent_tasks") or []) + (lesson.get("delayed_retests") or []):
+                if not isinstance(row, dict):
+                    continue
+                saved = attempts.get(str(row.get("id") or "")) or {}
+                if not saved.get("submitted_at"):
+                    row.pop("answer_guidance", None)
+            for row in lesson.get("guided_practice") or []:
+                if not isinstance(row, dict):
+                    continue
+                saved = attempts.get(str(row.get("id") or "")) or {}
+                if not saved.get("submitted_at"):
+                    row.pop("guidance", None)
+            return {"ok": True, "lesson": lesson, "attempts": attempts}
+
+        if atype == "stage0_mark_reference":
+            cid = str(body.get("course") or "").strip()
+            task_id = str(body.get("task_id") or "").strip()
+            if cid not in ("music", "literature", "english") or not task_id:
+                return {"ok": False, "error": "invalid_trial_attempt"}
+            marked = self.store.mark_stage0_reference(cid, task_id)
+            return {"ok": bool(marked), "attempt": marked} if marked else {"ok": False, "error": "reference_requires_submission"}
+
+        if atype == "stage0_save_attempt":
+            from course.stage0_content import get_stage0_lesson
+            from course.trial_access import unit_is_open
+
+            cid = str(body.get("course") or "").strip()
+            uid = str(body.get("unit_id") or "").strip()
+            task_id = str(body.get("task_id") or "").strip()
+            answer = str(body.get("answer") or "").strip()
+            lesson = get_stage0_lesson(cid, uid) if unit_is_open(cid, uid) else None
+            independent = (lesson or {}).get("independent_tasks") or []
+            retests = (lesson or {}).get("delayed_retests") or []
+            guided = (lesson or {}).get("guided_practice") or []
+            task_kind = "independent"
+            task = next((row for row in independent if str(row.get("id") or "") == task_id), None)
+            if task is None:
+                task_kind = "retest"
+                task = next((row for row in retests if str(row.get("id") or "") == task_id), None)
+            if task is None:
+                task_kind = "guided"
+                task = next((row for row in guided if str(row.get("id") or "") == task_id), None)
+            if task is None or not answer:
+                return {"ok": False, "error": "invalid_trial_attempt"}
+            try:
+                saved = self.store.record_stage0_trial(
+                    cid, task_id, answer, unit_id=uid, task_kind=task_kind,
+                    material_family=str(task.get("material_family") or ""), prompt=str(task.get("prompt") or ""),
+                    criteria=task.get("criteria") or [], skill_ids=(lesson or {}).get("skill_ids") or [],
+                    reference_opened=bool(body.get("reference_opened", False)),
+                    required_independent_count=len(independent) if task_kind == "retest" else 0,
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "attempt": saved, "feedback": {
+                "task_id": task_id, "task_kind": task_kind, "criteria": task.get("criteria") or [],
+                "reference_available": True, "message": "已保存试学稿；请先自查，再按需查看反馈。",
+            }, "answer_guidance": str(task.get("answer_guidance") or task.get("guidance") or "")}
+
         if atype == "set_active_course":
             cid = self.store.set_active_course(str(body.get("course") or "music"))
             if cid == "music":
