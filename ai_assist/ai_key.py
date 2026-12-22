@@ -20,6 +20,13 @@ _DPAPI_ENTROPY = b"OIT ai_config api_key"
 
 _ENC_PREFIX = "dpapi:"
 
+last_decrypt_error = ""
+
+
+def get_last_decrypt_error() -> str:
+    """返回最近一次 API Key 解密失败的简短原因；成功解密后会清空。"""
+    return last_decrypt_error
+
 
 def _dpapi(data: bytes, protect: bool) -> bytes:
     import ctypes
@@ -61,10 +68,18 @@ def encrypt_key(key: str) -> str:
 
 def decrypt_key(text: str) -> str:
     """'dpapi:...' → 明文 Key. 解不开 (换了电脑 / 换了账户) 时返回 ''."""
+    global last_decrypt_error
     if not text or not text.startswith(_ENC_PREFIX):
         return ""
     try:
         raw = base64.b64decode(text[len(_ENC_PREFIX):])
-        return _dpapi(raw, False).decode("utf-8")
-    except Exception:
+        plain = _dpapi(raw, False).decode("utf-8")
+        last_decrypt_error = ""
+        return plain
+    except Exception as exc:
+        last_decrypt_error = f"{type(exc).__name__}: {exc}"
+        try:
+            print(f"[OIT] API Key 解密失败 ({last_decrypt_error})", file=sys.stderr)
+        except Exception:
+            pass
         return ""

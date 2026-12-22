@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from i18n import tr
 
 
@@ -18,6 +20,20 @@ class _GaokaoHandlersMixin:
         for key in ("image_data_url", "image_meta", "image_refs", "confirmed_transcription", "prev_image_data_url"):
             if key in body and body.get(key) not in (None, ""):
                 out[key] = body.get(key)
+        if "enhance" in body and body.get("enhance") is not None:
+            out["enhance"] = bool(body.get("enhance"))
+        if "prefer" in body and body.get("prefer") is not None:
+            prefer = str(body.get("prefer") or "").strip().lower()
+            if prefer in ("image", "text", ""):
+                out["prefer"] = prefer
+        raw_urls = body.get("image_data_urls")
+        if isinstance(raw_urls, list):
+            urls = [str(u) for u in raw_urls if isinstance(u, str) and u.strip()]
+            if urls:
+                out["image_data_urls"] = urls
+        prev_ref = body.get("prev_image_ref")
+        if isinstance(prev_ref, (dict, str)) and prev_ref not in ("", {}):
+            out["prev_image_ref"] = prev_ref
         if "is_retry" in body:
             out["is_retry"] = bool(body.get("is_retry"))
         if body.get("upload_ms") is not None:
@@ -73,6 +89,26 @@ class _GaokaoHandlersMixin:
             except Exception:
                 pass
         return {}
+
+    def _vision_reader_profiles_for_transcribe(self, vp: dict | None = None, prof: dict | None = None) -> list[dict]:
+        """构造传给 transcribe_exercise 的视觉读图候选配置列表（兼容无 _ai_profiles_for_role 的场景）。"""
+        if hasattr(self, "_ai_profiles_for_role"):
+            try:
+                res = self._ai_profiles_for_role("vision_reader")
+                if isinstance(res, list) and res:
+                    return [p for p in res if isinstance(p, dict)]
+            except Exception:
+                pass
+        if hasattr(self, "_resolve_role_profiles"):
+            try:
+                res = self._resolve_role_profiles("vision_reader")
+                if isinstance(res, list) and res:
+                    return [p for p in res if isinstance(p, dict)]
+            except Exception:
+                pass
+        if isinstance(vp, dict) and isinstance(vp.get("vision_reader"), dict):
+            return [vp["vision_reader"]]
+        return [prof] if isinstance(prof, dict) else []
 
     def _outline_signature(self, store, mid: str) -> tuple:
         """提取章节当前大纲签名（用于判断重新生成索引是否发生实质变更）。"""
@@ -484,12 +520,14 @@ class _GaokaoHandlersMixin:
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
                 prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     store.transcribe_exercise,
                     mid,
                     exercise_id=ex_id,
                     profile=prof,
                     evaluator_profile=prof,
+                    reader_profiles=reader_profiles,
                     **self._extract_media_submission_kwargs(body),
                 )
                 return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), subj: store.snapshot()}
@@ -638,12 +676,14 @@ class _GaokaoHandlersMixin:
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
                 prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     self.oep_math.transcribe_exercise,
                     mid,
                     exercise_id=str(body.get("exercise_id") or ""),
                     profile=prof,
                     evaluator_profile=prof,
+                    reader_profiles=reader_profiles,
                     **self._extract_media_submission_kwargs(body),
                 )
                 return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), "oep": self.oep_math.snapshot("oep")}
@@ -731,12 +771,14 @@ class _GaokaoHandlersMixin:
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
                 prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     self.gaokao_physics.transcribe_exercise,
                     mid,
                     exercise_id=str(body.get("exercise_id") or ""),
                     profile=prof,
                     evaluator_profile=prof,
+                    reader_profiles=reader_profiles,
                     **self._extract_media_submission_kwargs(body),
                 )
                 return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), "physics": self.gaokao_physics.snapshot()}
@@ -834,12 +876,14 @@ class _GaokaoHandlersMixin:
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
                 prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     self.gaokao_chinese.transcribe_exercise,
                     mid,
                     exercise_id=str(body.get("exercise_id") or ""),
                     profile=prof,
                     evaluator_profile=prof,
+                    reader_profiles=reader_profiles,
                     **self._extract_media_submission_kwargs(body),
                 )
                 return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), "chinese": self.gaokao_chinese.snapshot()}
@@ -884,12 +928,14 @@ class _GaokaoHandlersMixin:
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
                 prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     store.transcribe_exercise,
                     mid,
                     exercise_id=ex_id,
                     profile=prof,
                     evaluator_profile=prof,
+                    reader_profiles=reader_profiles,
                     **self._extract_media_submission_kwargs(body),
                 )
                 return {"ok": True, **(res if isinstance(res, dict) else {"transcription": res}), subj: store.snapshot()}

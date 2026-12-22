@@ -278,7 +278,7 @@ class MainActivity : ComponentActivity() {
         remotePhotoFile = null
         remotePhotoReqId = ""
         val cb = takePendingRemotePhotoCb(reqId)
-        cancelRemotePhotoNotification(this)
+        cancelRemotePhotoNotification(this, reqId)
         if (ok && file != null && file.isFile) {
             Thread {
                 try {
@@ -380,11 +380,22 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        private fun cancelRemotePhotoNotification(ctx: android.content.Context) {
+        private fun cancelRemotePhotoNotification(ctx: android.content.Context, reqId: String = "") {
+            if (reqId.isNotEmpty() && synchronized(remotePhotoLock) {
+                    pendingRemotePhotoReqId.isNotEmpty() && pendingRemotePhotoReqId != reqId
+                }
+            ) return
             runCatching {
                 val nm = ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                 nm.cancel(REMOTE_PHOTO_NOTIFY_ID)
             }
+        }
+
+        /** 取消待拍请求及对应通知（仅当 reqId 为空或与当前待拍 reqId 一致时生效）。 */
+        fun cancelRemotePhotoRequest(ctx: android.content.Context, reqId: String = "") {
+            val cb = takePendingRemotePhotoCb(reqId)
+            cancelRemotePhotoNotification(ctx, reqId)
+            cb?.invoke(null, "拍照请求已取消")
         }
 
         /**
@@ -472,7 +483,7 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra("remote_photo")
             intent.removeExtra(KEY_REMOTE_PHOTO_REQ_ID)
             if (reqId.isNotEmpty() && reqId == pendingRemotePhotoReqId && pendingRemotePhotoCb != null) {
-                cancelRemotePhotoNotification(this)
+                cancelRemotePhotoNotification(this, reqId)
                 window.decorView.post { launchRemoteCamera(reqId) }
             }
         }
@@ -486,7 +497,7 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra("remote_photo")
             intent.removeExtra(KEY_REMOTE_PHOTO_REQ_ID)
             if (reqId.isNotEmpty() && reqId == pendingRemotePhotoReqId && pendingRemotePhotoCb != null) {
-                cancelRemotePhotoNotification(this)
+                cancelRemotePhotoNotification(this, reqId)
                 launchRemoteCamera(reqId)
             }
         }

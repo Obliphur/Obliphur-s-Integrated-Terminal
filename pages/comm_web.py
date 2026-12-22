@@ -95,6 +95,9 @@ class CommWebServer:
                     limit = max(20, min(2000, limit))
                     try:
                         data = srv_ref._get_state(limit)
+                        if isinstance(data, dict) and data.get("ok") is False:
+                            self._send_json(503, {"ok": False, "error": data.get("error") or "timeout"})
+                            return
                         self._send_json(200, {"ok": True, "state": data})
                     except Exception as exc:
                         self._send_json(500, {"ok": False, "error": str(exc)})
@@ -106,7 +109,7 @@ class CommWebServer:
                         fpath = srv_ref._resolve_media(kind, name)
                     except Exception:
                         fpath = ""
-                    if not fpath or not os.path.isfile(fpath):
+                    if not isinstance(fpath, str) or not fpath or not os.path.isfile(fpath):
                         self._send_json(404, {"ok": False, "error": "not_found"})
                         return
                     try:
@@ -637,6 +640,9 @@ let renderedMessages = [];
 let unreadIds = [];
 let voiceState = "idle";
 let voiceMsgId = null;
+let lastOcrSeq = 0;
+let cameraPending = false;
+let cameraPendingTimer = null;
 let sending = false;
 const chatWrap = document.getElementById("chatWrap");
 const newMessages = document.getElementById("newMessages");
@@ -871,7 +877,15 @@ function renderMessages(st) {
   }
   const pKey = `${key}|${st.show_avatar}|${st.me_avatar_url}|${st.ai_avatar_url}|${st.voice_enabled}`;
   const ids = msgs.map(m => m.id);
-  const sig = pKey + "|" + st.has_more + "|" + ids.join(",") + "|" + (msgs.at(-1)?.text || "");
+  const msgSig = msgs.map(m => {
+    const t = String(m.text || "");
+    const head = t.slice(0, 8);
+    const tail = t.length > 8 ? t.slice(-8) : "";
+    let h = 0;
+    for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+    return `${m.id}:${m.role || ""}:${m.time || ""}:${t.length}:${h}:${head}:${tail}:${m.img_url || ""}:${m.voice_enabled ? 1 : 0}`;
+  }).join("|");
+  const sig = pKey + "|" + st.has_more + "|" + msgs.length + "|" + msgSig;
   if (sig === lastMsgKey) return;
 
   const previousTail = sameChat && renderedIds.length ? ids.indexOf(renderedIds.at(-1)) : -1;
@@ -1054,6 +1068,37 @@ function applyState(st) {
   entry.disabled = !!st.blocked;
   document.getElementById("btnSend").disabled = !!st.blocked;
 
+  const btnCamera = document.getElementById("btnCamera");
+  if (st.camera_busy) {
+    cameraPending = false;
+    if (cameraPendingTimer) {
+      clearTimeout(cameraPendingTimer);
+      cameraPendingTimer = null;
+    }
+    btnCamera.disabled = true;
+  } else if (!cameraPending) {
+    btnCamera.disabled = false;
+  }
+
+  const ocrSeq = Number(st.ocr_seq || 0);
+  if (ocrSeq > lastOcrSeq) {
+    lastOcrSeq = ocrSeq;
+    const ocrText = String(st.ocr_text || "");
+    if (ocrText) {
+      const start = typeof entry.selectionStart === "number" ? entry.selectionStart : entry.value.length;
+      const end = typeof entry.selectionEnd === "number" ? entry.selectionEnd : entry.value.length;
+      const before = entry.value.slice(0, start);
+      const after = entry.value.slice(end);
+      const prefix = before && !/\s$/.test(before) ? "\n" : "";
+      const insert = prefix + ocrText;
+      entry.value = before + insert + after;
+      const pos = before.length + insert.length;
+      entry.focus();
+      if (typeof entry.setSelectionRange === "function") entry.setSelectionRange(pos, pos);
+      if (typeof entry.scrollTop === "number") entry.scrollTop = entry.scrollHeight;
+    }
+  }
+
   const lock = document.getElementById("readingLock");
   lock.classList.toggle("open", !!st.reading_mode);
 
@@ -1080,7 +1125,27 @@ document.getElementById("btnShift").addEventListener("click", () => doAction({ t
 document.getElementById("btnShare").addEventListener("click", () => doAction({ type: "toggle_share" }));
 document.getElementById("btnOcr").addEventListener("click", () => doAction({ type: "ocr" }));
 document.getElementById("btnImage").addEventListener("click", () => doAction({ type: "pick_image" }));
-document.getElementById("btnCamera").addEventListener("click", () => doAction({ type: "take_photo" }));
+document.getElementById("btnCamera").addEventListener("click", async () => {
+  const btn = document.getElementById("btnCamera");
+  if (btn.disabled || (STATE && STATE.camera_busy) || cameraPending) return;
+  cameraPending = true;
+  btn.disabled = true;
+  if (cameraPendingTimer) clearTimeout(cameraPendingTimer);
+  cameraPendingTimer = setTimeout(() => {
+    cameraPending = false;
+    cameraPendingTimer = null;
+    if (!STATE || !STATE.camera_busy) btn.disabled = false;
+  }, 5000);
+  const r = await doAction({ type: "take_photo" });
+  if (!r || !r.ok) {
+    cameraPending = false;
+    if (cameraPendingTimer) {
+      clearTimeout(cameraPendingTimer);
+      cameraPendingTimer = null;
+    }
+    if (!STATE || !STATE.camera_busy) btn.disabled = false;
+  }
+});
 document.getElementById("btnReview").addEventListener("click", () => doAction({ type: "review_performance" }));
 document.getElementById("btnCoread").addEventListener("click", () => doAction({ type: "reading" }));
 document.getElementById("btnConsent").addEventListener("click", () => doAction({ type: "open_consent" }));

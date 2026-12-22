@@ -133,9 +133,23 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
     override fun recStop(cid: String) = app.recordManager.recStop(cid)
 
     private val courseMediaReceiving = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** waiting_user_tap 远程拍照的 request_id -> peerId 映射，防止 HTTP 返回后照片蒸发。 */
+    private val remotePhotoPeers = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     override fun courseMediaInventory(): JSONObject =
         runCatching { com.obliphur.oit.core.CourseMediaStore(core.dir).inventory() }.getOrDefault(JSONObject())
+
+    override fun courseMediaPendingPush(): List<JSONObject> =
+        runCatching { com.obliphur.oit.core.CourseMediaStore(core.dir).pendingPush() }.getOrDefault(emptyList())
+
+    override fun courseMediaAckPendingPush(sha256: String, kind: String) {
+        runCatching { com.obliphur.oit.core.CourseMediaStore(core.dir).ackPendingPush(sha256, kind) }
+    }
+
+    override fun courseMediaRead(sha256: String, kind: String): Pair<ByteArray, String>? =
+        runCatching {
+            com.obliphur.oit.core.CourseMediaStore(core.dir).readWithMime(sha256, kind, verifyHash = false)
+        }.getOrNull()
 
     /** 静默自动接收 course_media（校验 SHA-256 后存入 CourseMediaStore，不弹“收到文件”提示）。 */
     override fun courseMediaOffered(peerId: String, who: String, o: JSONObject): String {
@@ -144,6 +158,9 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
         val sha = com.obliphur.oit.core.CourseMediaStore.normalizeHash(cm.optString("sha256")) ?: return "bad-request"
         val kind = if (cm.optString("kind") == "thumb") "thumb" else "orig"
         val mime = cm.optString("mime")
+        val maxBytes = 20_000_000L
+        val declaredSize = o.optLong("size", 0L)
+        if (declaredSize <= 0L || declaredSize > maxBytes) return "too-large"
         val mediaStore = com.obliphur.oit.core.CourseMediaStore(core.dir)
         if (mediaStore.hasBlob(sha, kind)) return "already"
         val rxKey = "$sha:$kind"
@@ -152,6 +169,10 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
             val tmp = java.io.File(java.io.File(app.cacheDir, "incoming").apply { mkdirs() }, "cm_${o.optString("token")}")
             try {
                 s.fetchFile(peerId, o, tmp)
+                if (tmp.length() > maxBytes) {
+                    core.logSync("course_media drop oversized: $sha/$kind size=${tmp.length()}")
+                    return@Thread
+                }
                 val raw = tmp.readBytes()
                 if (kind == "orig") {
                     if (com.obliphur.oit.core.CourseMediaStore.sha256Hex(raw) != sha) return@Thread
@@ -160,8 +181,8 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
                     if (com.obliphur.oit.core.CourseMediaStore.sha256Hex(raw) != o.optString("sha256").lowercase()) return@Thread
                     mediaStore.putThumbBytes(sha, raw, mime.ifBlank { "image/jpeg" })
                 }
-            } catch (_: Exception) {
-                // 静默失败：下轮清单仍缺失，会自动重试补传
+            } catch (e: Exception) {
+                core.logSync("course_media rx failed: $sha/$kind ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 tmp.delete()
                 courseMediaReceiving.remove(rxKey)
@@ -181,39 +202,112 @@ class AndroidLocal(private val app: OitApp) : SyncLocal {
     }
 
     override fun takeRemotePhotoEx(who: String, requestId: String): JSONObject {
+        return takeRemotePhotoFromPeer("", who, requestId, multi = false)
+    }
+
+    override fun takeRemotePhotoFromPeer(peerId: String, who: String, requestId: String, multi: Boolean): JSONObject {
         val reqId = requestId.ifBlank { java.util.UUID.randomUUID().toString() }
+        val returned = java.util.concurrent.atomic.AtomicBoolean(false)
+        val callbackFired = java.util.concurrent.atomic.AtomicBoolean(false)
+        if (peerId.isNotEmpty()) remotePhotoPeers[reqId] = peerId
         val latch = java.util.concurrent.CountDownLatch(1)
         var result: Pair<ByteArray?, String> = null to "等待手机拍照超时（请确保手机屏幕已点亮并打开 OIT）"
         val cb: (ByteArray?, String) -> Unit = { bytes, err ->
-            result = bytes to err
-            latch.countDown()
+            callbackFired.set(true)
+            if (returned.get()) {
+                val targetPeer = remotePhotoPeers.remove(reqId).orEmpty().ifEmpty { peerId }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    pushDelayedRemotePhoto(targetPeer, reqId, bytes)
+                }
+            } else {
+                remotePhotoPeers.remove(reqId)
+                result = bytes to err
+                latch.countDown()
+            }
         }
         val state = com.obliphur.oit.ui.MainActivity.requestRemotePhoto(app, who, reqId, cb)
         if (state == "waiting_user_tap") {
+            returned.set(true)
             return JSONObject()
                 .put("waiting_user_tap", true)
                 .put("status", "waiting_user_tap")
                 .put("request_id", reqId)
+                .apply { if (multi) put("multi", true) }
         }
         if (state != "launched") {
+            remotePhotoPeers.remove(reqId)
             return JSONObject()
                 .put("request_id", reqId)
                 .put("error", "无法唤起手机相机界面（请先打开 OIT 或授予悬浮窗权限）")
         }
         try {
-            latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
+            val got = latch.await(110, java.util.concurrent.TimeUnit.SECONDS)
+            if (!got) {
+                returned.set(true)
+                // 如果恰好在 set(true) 之前回调刚完成，仍保留直接返回；否则保留 peer 映射等晚到照片静默推送
+                if (!callbackFired.get()) {
+                    return JSONObject().put("request_id", reqId).put("error", "等待手机拍照超时（请确保手机屏幕已点亮并打开 OIT）")
+                }
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
+            returned.set(true)
+            remotePhotoPeers.remove(reqId)
             return JSONObject().put("request_id", reqId).put("error", "等待手机拍照被中断")
         }
+        remotePhotoPeers.remove(reqId)
         val (bytes, err) = result
         return JSONObject().put("request_id", reqId).apply {
+            if (multi) put("multi", true)
             if (bytes != null && bytes.isNotEmpty()) {
                 put("image_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
             } else {
                 put("error", err.ifEmpty { "拍照已取消或失败" })
             }
         }
+    }
+
+    override fun cancelRemotePhoto(peerId: String, requestId: String) {
+        if (requestId.isNotEmpty()) {
+            remotePhotoPeers.remove(requestId)
+        } else if (peerId.isNotEmpty()) {
+            remotePhotoPeers.entries.removeAll { it.value == peerId }
+        }
+        com.obliphur.oit.ui.MainActivity.cancelRemotePhotoRequest(app, requestId)
+    }
+
+    /** HTTP 已返回 waiting_user_tap 后用户拍完照：落盘 CAS 并主动推送缩略图/原图给请求端。 */
+    private fun pushDelayedRemotePhoto(peerId: String, reqId: String, bytes: ByteArray) {
+        Thread {
+            try {
+                val mediaStore = com.obliphur.oit.core.CourseMediaStore(core.dir)
+                val rec = mediaStore.putBytes(bytes, mime = "image/jpeg", makeThumb = true, enqueuePush = true)
+                val sha = rec.optString("sha256")
+                if (sha.isEmpty() || peerId.isEmpty()) return@Thread
+                val sync = app.sync ?: return@Thread
+                mediaStore.readWithMime(sha, "thumb", verifyHash = false)?.let { (tBytes, tMime) ->
+                    val cm = JSONObject().put("sha256", sha).put("kind", "thumb").put("mime", tMime)
+                    runCatching {
+                        sync.sendFile(peerId, "${sha}_thumb.jpg", tBytes.size.toLong(), courseMedia = cm) {
+                            java.io.ByteArrayInputStream(tBytes)
+                        }
+                    }
+                }
+                val origMime = rec.optString("mime").ifBlank { "image/jpeg" }
+                val cmOrig = JSONObject().put("sha256", sha).put("kind", "orig").put("mime", origMime)
+                val sent = runCatching {
+                    sync.sendFile(peerId, "${sha}_orig.jpg", bytes.size.toLong(), courseMedia = cmOrig) {
+                        java.io.ByteArrayInputStream(bytes)
+                    }
+                }.getOrNull()
+                if (sent == "sent") {
+                    mediaStore.ackPendingPush(sha, "orig")
+                }
+                core.logSync("delayed remote photo pushed: req=$reqId peer=$peerId sha=${sha.take(8)} res=$sent")
+            } catch (e: Exception) {
+                core.logSync("delayed remote photo failed: req=$reqId ${e.message ?: e.javaClass.simpleName}")
+            }
+        }.apply { isDaemon = true; name = "oit-photo-push" }.start()
     }
 
     // ---- 账 ----

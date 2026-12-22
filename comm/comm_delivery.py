@@ -5,11 +5,11 @@ import re
 
 from .comm_interaction import tension_clean
 from .comm_persona import uses_prefix
-from .comm_reply import strip_irony, to_halfwidth
+from .comm_reply import clean_reply, strip_irony, to_halfwidth
 from .comm_util import is_claudia
 
 MESSAGE_BREAK = "<oit_message>"
-_MESSAGE_BREAK_RE = re.compile(r"(?:<\s*oit[_-]message\s*>|&lt;\s*oit[_-]message\s*&gt;)", re.IGNORECASE)
+_MESSAGE_BREAK_RE = re.compile(r"^[ \t]*(?:<\s*oit[_-]message\s*>|&lt;\s*oit[_-]message\s*&gt;)[ \t]*$", re.IGNORECASE)
 
 
 class ReplyParts:
@@ -38,15 +38,13 @@ class ReplyParts:
             if self.fence:
                 self.lines.append(clean_line)
                 continue
-            start = 0
-            for match in _MESSAGE_BREAK_RE.finditer(clean_line):
-                self.lines.append(clean_line[start:match.start()])
+            if _MESSAGE_BREAK_RE.match(clean_line):
                 text, _ = strip_irony("\n".join(self.lines).strip())
                 if text:
                     out.append(text)
                 self.lines = []
-                start = match.end()
-            self.lines.append(clean_line[start:])
+                continue
+            self.lines.append(clean_line)
         if final:
             text, _ = strip_irony("\n".join(self.lines).strip())
             if text:
@@ -121,6 +119,8 @@ class DeliveryMixin:
                 continue
             for part in batch.parser.feed(text):
                 part = tension_clean(part).strip()
+                part, _ = clean_reply(part)
+                part = part.strip()
                 if is_claudia(self.persona_name()):
                     part = to_halfwidth(part)
                 if part:

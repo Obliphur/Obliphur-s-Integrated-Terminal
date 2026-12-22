@@ -33,6 +33,7 @@ function renderPhysicsModuleView(area) {
     html = _renderGaokaoArchiveHtml({ subjectKey: 'physics', sub: phy, curMod });
   } else if (tab === 'practice') {
     html = (physStatusMsg ? '<div class="ok-banner">' + esc(physStatusMsg) + '</div>' : '') +
+      _acWrongRetryBannerHtml('physics', ex) +
       '<div class="card">' +
         '<div class="card-hdr">' +
           '<div><div class="card-title">双轴自适应练习 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
@@ -50,13 +51,14 @@ function renderPhysicsModuleView(area) {
     if (!ex) {
       html += '<div class="gk-empty">本模块还没有题目，点击右上角「AI 出题」开始单题精练，或点「进入沉浸刷题」。</div>';
     } else {
+      const exView = _acMergePendingExercise('physics', ex);
       if (ex.diagram_svg) {
         html += '<div style="margin:4px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
       }
       html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
-          subjKey: 'physics', ex,
+          subjKey: 'physics', ex: exView,
           noteInputId: 'physAnsInput', procInputId: 'physProcInput',
           submitBtnId: 'btnPhysSubmitEx', askBtnId: 'btnPhysAskEx', disputeBtnId: 'btnPhysDispute',
           notePlaceholder: '补充说明或终答，选填',
@@ -151,9 +153,33 @@ function renderPhysicsModuleView(area) {
         }, media, extra));
         if (r && r.ok) {
           ok = true;
-          if (!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm))) _acClearPages('physics', ex.id);
-          physStatusMsg = (r.exercise && r.exercise.needs_rescan) ? '图片需重拍' : ((r.exercise && r.exercise.needs_user_confirm) ? '请核对识别转写' : '');
-          await fetchState();
+          const isPending = !!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || r.exercise.grading_verdict || '').toUpperCase())));
+          if (isPending) {
+            acPendingExerciseMap.set(_acDraftKey('physics', ex.id), {
+              needs_rescan: !!r.exercise.needs_rescan,
+              rescan_reason: r.exercise.rescan_reason || '',
+              needs_user_confirm: !!r.exercise.needs_user_confirm,
+              verdict: r.exercise.verdict || r.exercise.grading_verdict || '',
+              transcription: r.exercise.transcription || '',
+              transcription_diff: r.exercise.transcription_diff || '',
+              conflict_detail: r.exercise.conflict_detail || '',
+              invalid_reason: r.exercise.invalid_reason || '',
+              process_feedback: r.exercise.process_feedback || '',
+              user_image_refs: r.exercise.user_image_refs || r.exercise.first_image_refs || r.exercise.image_refs || [],
+            });
+            if (r.physics) state.physics = r.physics;
+            physStatusMsg = r.exercise.needs_rescan ? '图片需重拍' : (r.exercise.needs_user_confirm ? '请核对识别转写' : (r.exercise.process_feedback || '请根据提示处理后再提交'));
+            renderMain();
+          } else {
+            _acClearPages('physics', ex.id);
+            physStatusMsg = '';
+            if (r.physics) {
+              state.physics = r.physics;
+              renderMain();
+            } else {
+              await fetchState();
+            }
+          }
         } else {
           physStatusMsg = (r && r.error) || '提交失败';
         }

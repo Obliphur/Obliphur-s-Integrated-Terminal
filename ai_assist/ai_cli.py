@@ -6,8 +6,10 @@ CLI 会话只保存会话 id；OIT 的可见聊天仍由 comm 自己存档。每
 
 import base64
 import errno
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -425,10 +427,20 @@ def list_models(profile: dict, timeout: float = 15.0) -> list[str]:
     return models
 
 
+_AUTH_ERROR_RE = re.compile(
+    r"\b(?:not\s+logged\s+in|log\s*in|login|sign\s*in|authenticate(?:d|ion)?|unauthenticated|unauthorized|auth\s+(?:error|failed|required)|expired\s+session|invalid\s+(?:token|credentials?)|subscription\s+(?:required|expired|inactive|not\s+active))\b",
+    re.I,
+)
+
+_BAD_STDOUT_RE = re.compile(
+    r"(?:^\s*traceback\s*\(most\s+recent\s+call\s+last\)|^\s*<!doctype\s+html\b|^\s*<html\b)",
+    re.I,
+)
+
+
 def _error(profile: dict, text: str) -> AIError:
     msg = (text or "").strip().replace("\x00", "")
-    low = msg.lower()
-    if any(x in low for x in ("login", "authenticate", "auth", "subscription")):
+    if _AUTH_ERROR_RE.search(msg):
         command = str(profile.get("command") or "claude")
         name = _label(profile)
         return AIError("auth", f"{name} 尚未登录，请先在终端运行 {command} 完成登录.")
@@ -448,8 +460,10 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         raise AIError("format", "没有要发送的消息")
     store = session_store if isinstance(session_store, dict) else {}
     key = str(session_key or profile.get("config_id") or "default")
+    model_name = str(profile.get("model") or "").strip()
+    sig = hashlib.sha256(f"{model_name}\n{system or ''}".encode("utf-8")).hexdigest()[:16]
     state = store.get(key) if isinstance(store.get(key), dict) else {}
-    sid = str(state.get("id") or "")
+    sid = str(state.get("id") or "") if state.get("sig") == sig else ""
     # 首次建立会话时用 OIT 的干净历史重建；之后历史留在 Claude Code 会话里。
     is_antigravity = (_label(profile) == "Antigravity")
     is_codex = _is_codex(profile)
@@ -569,7 +583,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                     if text:
                         texts.append(str(text))
             if texts:
-                store[key] = {"id": thread_id, "updated": int(time.time())}
+                store[key] = {"id": thread_id, "sig": sig, "updated": int(time.time())}
                 return "\n".join(texts).strip()
         else:
             for line in reversed(raw.splitlines()):
@@ -583,6 +597,8 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                     except (TypeError, ValueError):
                         continue
         if data is None and raw:
+            if _BAD_STDOUT_RE.search(raw):
+                raise AIError("format", f"{_label(profile)} 返回了异常输出: {raw[:200]}")
             return raw
     if not isinstance(data, dict):
         raise AIError("format", f"{_label(profile)} 返回了无法识别的内容.")
@@ -597,6 +613,5 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     new_id = str(data.get("session_id") or data.get("sessionId") or data.get("conversation_id")
                  or data.get("thread_id") or data.get("threadId") or sid or "")
     if new_id:
-        store[key] = {"id": new_id, "updated": int(time.time())}
+        store[key] = {"id": new_id, "sig": sig, "updated": int(time.time())}
     return result
-

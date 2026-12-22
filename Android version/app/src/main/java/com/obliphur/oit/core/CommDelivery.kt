@@ -1,9 +1,9 @@
 package com.obliphur.oit.core
 
-/** 完整气泡的流式边界；普通换行和代码围栏中的分隔符不分条。 */
+/** 完整气泡的流式边界；仅将代码围栏外独占一行的分隔符当作消息边界。 */
 internal class ReplyParts {
     companion object {
-        private val messageBreak = Regex("<\\s*oit[_-]message\\s*>|&lt;\\s*oit[_-]message\\s*&gt;", RegexOption.IGNORE_CASE)
+        private val messageBreak = Regex("^[ \\t]*(?:<\\s*oit[_-]message\\s*>|&lt;\\s*oit[_-]message\\s*&gt;)[ \\t]*$", RegexOption.IGNORE_CASE)
         fun split(text: String): List<String> = ReplyParts().feed(text, final = true)
     }
 
@@ -33,13 +33,11 @@ internal class ReplyParts {
                 lines.add(cleanLine)
                 continue
             }
-            var start = 0
-            for (match in messageBreak.findAll(cleanLine)) {
-                lines.add(cleanLine.substring(start, match.range.first))
+            if (messageBreak.matches(cleanLine)) {
                 emit()
-                start = match.range.last + 1
+                continue
             }
-            lines.add(cleanLine.substring(start))
+            lines.add(cleanLine)
         }
         if (final) emit()
         return out

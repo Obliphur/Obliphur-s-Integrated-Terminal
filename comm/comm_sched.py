@@ -120,9 +120,9 @@ class SchedMixin:
 
                 def ask_bg(convo):
                     extra_kw = ({
-                        "room_action": same_room,
-                        "reading_tools": bool(getattr(self, "reading_mode", False)),
-                        "answer_image": bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False,
+                        "room_action": False,
+                        "reading_tools": False,
+                        "answer_image": False,
                     } if self.chat_fn is ai_assist.chat_messages else {})
                     level = "high" if think_kw else "medium" if same_room else "low"
                     selected = dict(profile, _task="后台沟通", _task_effort=level if self.think_auto() else "")

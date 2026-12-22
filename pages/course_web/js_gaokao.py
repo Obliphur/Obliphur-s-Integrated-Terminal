@@ -49,6 +49,10 @@ const acShowAnnotationMap = new Map();
 const acRetryModeSet = new Set();
 const acConfirmDrafts = new Map();
 const acWrongRetrySet = new Set();
+const acLastCamModeMap = new Map();
+const acCamBusySet = new Set();
+const acWrongTargetMap = new Map();
+const acPendingExerciseMap = new Map();
 
 function _mediaUrlWithToken(url, variant) {
   let u = String(url || '').trim();
@@ -74,12 +78,38 @@ function _normalizeImageRef(r) {
   return {
     sha256: sha,
     id: sha,
-    thumb_url: String(r.thumb_url || ('/api/course_media/' + sha + '?variant=thumb')),
-    orig_url: String(r.orig_url || ('/api/course_media/' + sha + '?variant=orig')),
+    mime: String(r.mime || ''),
     width: r.width || null,
     height: r.height || null,
     name: String(r.name || ''),
+    role: String(r.role || ''),
+    thumb_url: String(r.thumb_url || ('/api/course_media/' + sha + '?variant=thumb')),
+    orig_url: String(r.orig_url || ('/api/course_media/' + sha + '?variant=orig')),
   };
+}
+
+function _acExtractImageRefs(obj) {
+  if (!obj || typeof obj !== 'object') return [];
+  const candidates = [obj.user_image_refs, obj.first_image_refs, obj.image_refs];
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length) {
+      const normed = list.map(_normalizeImageRef).filter(Boolean);
+      if (normed.length) return normed;
+    }
+  }
+  return [];
+}
+
+function _acMergePendingExercise(subjKey, ex) {
+  if (!ex || !ex.id) return ex;
+  const dk = _acDraftKey(subjKey, ex.id);
+  const pend = acPendingExerciseMap.get(dk);
+  if (!pend) return ex;
+  if (ex.submitted || ex.evaluated_at) {
+    acPendingExerciseMap.delete(dk);
+    return ex;
+  }
+  return Object.assign({}, ex, pend);
 }
 
 function _acDraftKey(subjKey, exId) {
@@ -93,9 +123,11 @@ function _acGetPages(subjKey, exId) {
 }
 
 function _acClearPages(subjKey, exId) {
-  practiceImageDrafts.delete(_acDraftKey(subjKey, exId));
-  acConfirmDrafts.delete(_acDraftKey(subjKey, exId));
-  acRetryModeSet.delete(_acDraftKey(subjKey, exId));
+  const dk = _acDraftKey(subjKey, exId);
+  practiceImageDrafts.delete(dk);
+  acConfirmDrafts.delete(dk);
+  acRetryModeSet.delete(dk);
+  acPendingExerciseMap.delete(dk);
 }
 
 async function _uploadMediaFile(file) {
@@ -166,11 +198,17 @@ function _acVerificationBadgeHtml(ex) {
   const v = ex && ex.verification;
   if (!v || typeof v !== 'object') return '';
   const st = String(v.status || '').toLowerCase();
-  if (st === 'verified' || (v.ok === true && !v.corrected)) {
+  if (st === 'verified' || (v.ok === true && !v.corrected && st !== 'rejected' && st !== 'failed_unverified')) {
     return '<span class="pill ac-badge-ok">已校验</span>';
   }
   if (st === 'corrected' || (v.ok === true && v.corrected)) {
     return '<span class="pill ac-badge-warn" title="' + esc(v.summary || '核验已自动修正题干/答案') + '">已修正</span>';
+  }
+  if (st === 'rejected') {
+    return '<span class="pill ac-badge-err" title="' + esc(v.error || v.summary || '核验已驳回') + '">核验驳回' + (v.error ? ' · ' + esc(String(v.error).slice(0, 28)) : '') + '</span>';
+  }
+  if (st === 'failed_unverified') {
+    return '<span class="pill ac-badge-warn" title="' + esc(v.error || v.summary || '核验失败，未完成校验') + '">核验未完成</span>';
   }
   if (st === 'error' || st === 'failed' || v.ok === false) {
     return '<span class="pill ac-badge-err" title="' + esc(v.error || v.summary || '核验未通过') + '">未通过核验' + (v.error ? ' · ' + esc(String(v.error).slice(0, 28)) : '') + '</span>';
@@ -180,10 +218,12 @@ function _acVerificationBadgeHtml(ex) {
 
 function _acConsensusBadgeHtml(ex) {
   if (!ex || typeof ex !== 'object') return '';
-  const c = String(ex.grading_consensus || ex.consensus || '').toLowerCase();
+  const c = String(ex.consensus_state || ex.grading_consensus || ex.consensus || '').toLowerCase();
+  if (c === 'failed') return '<span class="pill ac-badge-err">阅卷失败</span>';
+  if (c === 'disagreed_unverified') return '<span class="pill ac-badge-err">分歧待核</span>';
   if (ex.arbitrated || c === 'arbitrated') return '<span class="pill ac-badge-warn">已仲裁</span>';
-  if (c === 'dual_agree' || c === 'agree' || ex.dual_agreed) return '<span class="pill ac-badge-ok">双路一致</span>';
-  if (c === 'single' || ex.evaluated_at || ex.submitted) return '<span class="pill">单模型</span>';
+  if (c === 'agreed' || c === 'dual_agree' || c === 'agree' || ex.dual_agreed) return '<span class="pill ac-badge-ok">双路一致</span>';
+  if (c === 'single_model' || c === 'single' || ex.evaluated_at || ex.submitted) return '<span class="pill">单模型</span>';
   return '';
 }
 
@@ -191,12 +231,13 @@ function _acRenderStatusAlertsHtml(subjKey, ex) {
   if (!ex || typeof ex !== 'object') return '';
   const dk = _acDraftKey(subjKey, ex.id);
   const verdict = String(ex.verdict || ex.grading_verdict || '').toUpperCase();
+  const camBusy = acCamBusySet.has(dk);
   let html = '';
   if (ex.needs_rescan || verdict === 'UNREADABLE') {
     html += '<div class="ac-alert is-err">' +
       '<strong>图片暂不可读' + (ex.rescan_reason ? '：' + esc(ex.rescan_reason) : '（模糊 / 反光 / 过暗）') + '</strong>' +
       '<div class="row" style="gap:6px">' +
-        '<button type="button" class="btn btn-sm btn-primary" data-ac-action="rescan" data-ac-key="' + esc(dk) + '">重新拍照</button>' +
+        '<button type="button" class="btn btn-sm btn-primary" data-ac-action="rescan" data-ac-key="' + esc(dk) + '"' + (camBusy ? ' disabled' : '') + '>' + (camBusy ? '拍照中…' : '重新拍照') + '</button>' +
         '<button type="button" class="btn btn-sm" data-ac-action="enhance-resubmit" data-ac-key="' + esc(dk) + '">增强后重提</button>' +
       '</div></div>';
   }
@@ -228,11 +269,10 @@ function _acRenderStatusAlertsHtml(subjKey, ex) {
 function _acRenderResultMediaHtml(subjKey, ex) {
   if (!ex || typeof ex !== 'object') return '';
   const dk = _acDraftKey(subjKey, ex.id);
-  const refs = Array.isArray(ex.image_refs) ? ex.image_refs : [];
+  const refs = _acExtractImageRefs(ex);
   const origUrls = [];
   refs.forEach(r => {
-    const n = _normalizeImageRef(r);
-    if (n) origUrls.push(_mediaUrlWithToken(n.orig_url || n.thumb_url));
+    origUrls.push(_mediaUrlWithToken(r.orig_url || r.thumb_url));
   });
   if (!origUrls.length && ex.image_data_url) origUrls.push(ex.image_data_url);
   const prevUrl = ex.prev_image_data_url || '';
@@ -330,17 +370,35 @@ function _acBuildSubmitPayload(subjKey, ex, ans, proc) {
   const refs = pages.map(p => p.ref).filter(Boolean);
   const payload = {};
   if (refs.length) payload.image_refs = refs;
-  const first = pages[0];
-  if (first && first.dataUrl && !first.ref) payload.image_data_url = first.dataUrl;
+  const fallbackUrls = pages
+    .filter(p => !p.ref && p.dataUrl && String(p.dataUrl).startsWith('data:image/'))
+    .map(p => p.dataUrl);
+  if (fallbackUrls.length) {
+    payload.image_data_urls = fallbackUrls;
+    if (fallbackUrls.length === 1) payload.image_data_url = fallbackUrls[0];
+  }
   if (pages.length) {
-    payload.image_meta = { page_count: pages.length, names: pages.map(p => p.name || '').filter(Boolean) };
+    payload.image_meta = pages.map((p, i) => ({
+      page: i + 1,
+      name: String(p.name || (p.ref && p.ref.name) || ''),
+      role: String((p.ref && p.ref.role) || (acRetryModeSet.has(dk) ? 'correction' : 'answer')),
+      mime: String((p.ref && p.ref.mime) || (p.dataUrl && String(p.dataUrl).match(/^data:([^;,]+)/)?.[1]) || ''),
+      width: (p.ref && p.ref.width) || null,
+      height: (p.ref && p.ref.height) || null,
+    }));
     payload.upload_ms = pages.reduce((n, p) => n + Number(p.uploadMs || 0), 0);
   }
   if (acRetryModeSet.has(dk) && ex) {
     payload.is_retry = true;
-    const prevRef = Array.isArray(ex.image_refs) && ex.image_refs[0] ? _normalizeImageRef(ex.image_refs[0]) : null;
-    if (prevRef) payload.prev_image_data_url = prevRef.orig_url || prevRef.thumb_url;
-    else if (ex.image_data_url) payload.prev_image_data_url = ex.image_data_url;
+    const prevRef = _acExtractImageRefs(ex)[0] || null;
+    if (prevRef) {
+      payload.prev_image_ref = {
+        sha256: prevRef.sha256,
+        url: prevRef.orig_url || prevRef.thumb_url,
+      };
+    } else if (ex.image_data_url && String(ex.image_data_url).startsWith('data:image/')) {
+      payload.prev_image_data_url = ex.image_data_url;
+    }
   }
   if (acConfirmDrafts.has(dk)) {
     payload.confirmed_transcription = acConfirmDrafts.get(dk);
@@ -391,28 +449,40 @@ function bindAnswerComposer(area, opts) {
     renderMain();
   };
   const doCam = async (mode) => {
+    if (acCamBusySet.has(dk)) return;
+    const chosenMode = (mode === 'phone' || mode === 'pc') ? mode : (acLastCamModeMap.get(dk) || acLastCamModeMap.get(subjKey) || 'pc');
+    acLastCamModeMap.set(dk, chosenMode);
+    acLastCamModeMap.set(subjKey, chosenMode);
+    acCamBusySet.add(dk);
     let cam = '';
-    if (mode === 'phone') {
-      const dr = await postAction({ type: 'camera_devices' });
-      const phoneDev = (dr && Array.isArray(dr.devices)) ? dr.devices.find(d => String(d.id || '').startsWith('phone|')) : null;
-      if (!phoneDev) { if (onStatus) onStatus('未检测到在线手机相机'); renderMain(); return; }
-      cam = phoneDev.id;
-    }
-    if (onStatus) onStatus(mode === 'phone' ? '正在等待手机拍照回传…' : '正在调用桌面摄像头拍照…');
-    const r = await postAction({ type: 'camera_capture', camera: cam, store_media: true });
-    if (r && r.ok) {
-      const pages = _acGetPages(subjKey, ex.id);
-      if (r.image_ref) {
-        const ref = _normalizeImageRef(r.image_ref);
-        pages.push({ ref, thumbUrl: _mediaUrlWithToken(r.thumb_url || ref.thumb_url), origUrl: _mediaUrlWithToken(r.orig_url || ref.orig_url), dataUrl: r.image || '', uploadMs: 0 });
-      } else if (r.image) {
-        pages.push(await _uploadMediaDataUrl(r.image, { source: 'camera' }));
+    try {
+      if (chosenMode === 'phone') {
+        const dr = await postAction({ type: 'camera_devices' });
+        const phoneDev = (dr && Array.isArray(dr.devices)) ? dr.devices.find(d => String(d.id || '').startsWith('phone|')) : null;
+        if (!phoneDev) { if (onStatus) onStatus('未检测到在线手机相机'); return; }
+        cam = phoneDev.id;
       }
-      if (onStatus) onStatus('');
-    } else {
-      if (onStatus) onStatus((r && r.error) || '拍照失败');
+      if (onStatus) onStatus(chosenMode === 'phone' ? '正在等待手机拍照回传…' : '正在调用桌面摄像头拍照…');
+      renderMain();
+      const r = await postAction({ type: 'camera_capture', camera: cam, store_media: true });
+      if (r && (r.waiting_user_tap || r.status === 'waiting_user_tap')) {
+        if (onStatus) onStatus('请在手机上点击通知拍照');
+      } else if (r && r.ok) {
+        const pages = _acGetPages(subjKey, ex.id);
+        if (r.image_ref) {
+          const ref = _normalizeImageRef(r.image_ref);
+          pages.push({ ref, thumbUrl: _mediaUrlWithToken(r.thumb_url || ref.thumb_url), origUrl: _mediaUrlWithToken(r.orig_url || ref.orig_url), dataUrl: r.image || '', uploadMs: 0 });
+        } else if (r.image) {
+          pages.push(await _uploadMediaDataUrl(r.image, { source: 'camera' }));
+        }
+        if (onStatus) onStatus('');
+      } else {
+        if (onStatus) onStatus((r && r.error) || '拍照失败');
+      }
+    } finally {
+      acCamBusySet.delete(dk);
+      renderMain();
     }
-    renderMain();
   };
   root.querySelectorAll('[data-ac-pick]').forEach(btn => {
     btn.onclick = (e) => { e.stopPropagation(); if (fileInp) fileInp.click(); };
@@ -505,7 +575,7 @@ function bindAnswerComposer(area, opts) {
   root.querySelectorAll('[data-ac-action]').forEach(btn => {
     btn.onclick = () => {
       const act = btn.getAttribute('data-ac-action');
-      if (act === 'rescan') { doCam('pc'); return; }
+      if (act === 'rescan') { doCam(acLastCamModeMap.get(dk) || acLastCamModeMap.get(subjKey) || 'pc'); return; }
       if (act === 'enhance-resubmit' && typeof onSubmit === 'function') { onSubmit({ enhance: true }); return; }
       if (act === 'prefer-image' && typeof onSubmit === 'function') { onSubmit({ prefer: 'image' }); return; }
       if (act === 'prefer-text' && typeof onSubmit === 'function') { onSubmit({ prefer: 'text' }); return; }
@@ -668,7 +738,7 @@ function _gaokaoWrongBookHtml(subjKey, sub, opts) {
             const due = String((w && w.next_review_day) || '') <= today;
             const stem = String((w && w.stem) || '');
             const shortStem = stem.length > 90 ? (stem.slice(0, 90) + '…') : stem;
-            const wbRefs = Array.isArray(w && w.image_refs) ? w.image_refs.map(_normalizeImageRef).filter(Boolean) : [];
+            const wbRefs = _acExtractImageRefs(w);
             const wbFirstErr = String((w && (w.first_error_summary || w.error_summary || w.cause)) || '');
             const wbRetryKey = _acDraftKey(subjKey, 'wb:' + eid);
             const isBlindRetry = acWrongRetrySet.has(wbRetryKey);
@@ -747,6 +817,7 @@ function _bindGaokaoWrongBook(area, subjKey, sub) {
   area.querySelectorAll('[data-wb-upload]').forEach(btn => {
     btn.addEventListener('click', () => {
       const eid = btn.getAttribute('data-wb-upload') || '';
+      const targetItem = wb.find(item => String((item && (item.id || item.exercise_id)) || '') === eid) || null;
       const inp = document.createElement('input');
       inp.type = 'file';
       inp.accept = 'image/*,.heic,.heif,.bmp,.tif,.tiff';
@@ -757,11 +828,42 @@ function _bindGaokaoWrongBook(area, subjKey, sub) {
         const pages = _acGetPages(subjKey, eid);
         pages.push(item);
         acRetryModeSet.add(_acDraftKey(subjKey, eid));
+        const targetMid = String((targetItem && targetItem.module_id) || '');
+        acWrongTargetMap.set(subjKey, {
+          wrong_item_id: eid,
+          module_id: targetMid,
+          stem: String((targetItem && targetItem.stem) || ''),
+        });
+        const curModId = String((sub && (sub.selected_module || sub.active_module_id)) || '');
+        const modActionMap = {
+          oep: { type: 'oep_select_module', subject: 'oep' },
+          physics: { type: 'phys_select_module' },
+          chinese: { type: 'chn_select_module' },
+          chemistry: { type: 'chem_select_module' },
+          biology: { type: 'bio_select_module' },
+          gaokao_english: { type: 'gke_select_module' },
+        };
+        if (targetMid && targetMid !== curModId && modActionMap[subjKey]) {
+          const r = await postAction(Object.assign({ module_id: targetMid }, modActionMap[subjKey]));
+          if (r && r[subjKey]) state[subjKey] = r[subjKey];
+        }
         _gaokaoGoTab('practice');
       };
       inp.click();
     });
   });
+}
+
+function _acWrongRetryBannerHtml(subjKey, ex) {
+  const tgt = acWrongTargetMap.get(subjKey);
+  if (!tgt || !tgt.wrong_item_id) return '';
+  const curId = ex && ex.id ? String(ex.id) : '';
+  if (curId && curId === tgt.wrong_item_id) {
+    return '<div class="ac-alert"><strong>已定位目标错题（' + esc(tgt.module_id || '') + '）</strong><div class="dim">盲重做图片已暂存到下方作答框，可直接提交批改。</div></div>';
+  }
+  const preview = tgt.stem ? (tgt.stem.length > 60 ? tgt.stem.slice(0, 60) + '…' : tgt.stem) : tgt.wrong_item_id;
+  return '<div class="ac-alert"><strong>待盲重做错题：' + esc(tgt.module_id ? (tgt.module_id + ' · ') : '') + esc(preview) + '</strong>' +
+    '<div class="dim">当前练习题并非该错题，已保留你的上传稿。' + (tgt.module_id ? '请切换至模块 ' + esc(tgt.module_id) + ' 或前往错题档案核对。' : '请前往错题档案核对目标题。') + '</div></div>';
 }
 
 function _renderGaokaoTodayHtml(opts) {
@@ -955,6 +1057,7 @@ function renderScienceModuleView(area, subjectKey) {
     html = _renderGaokaoArchiveHtml({ subjectKey, sub, curMod });
   } else if (tab === 'practice') {
     html = (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
+      _acWrongRetryBannerHtml(subjectKey, ex) +
       '<div class="card">' +
         '<div class="card-hdr">' +
           '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + ' · 沉浸刷题</div>' +
@@ -966,8 +1069,16 @@ function renderScienceModuleView(area, subjectKey) {
           '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button></div>' +
         '</div>' +
         (ex
-          ? '<div class="exchange-prompt"><strong>当前待练题目</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>'
-          : '<div class="gk-empty">当前还没有进行中的题目。调整上方难度与提示词后，点击「进入沉浸刷题」自动出题开练。</div>') +
+          ? '<div class="exchange-prompt"><strong>当前待练题目</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+            '<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">' +
+              '<button type="button" class="btn btn-primary" id="btnEnterPracticeQuick">在沉浸工作台继续作答</button>' +
+              '<button type="button" class="btn" data-gk-tab="archive">查看错题档案</button>' +
+            '</div>'
+          : '<div class="gk-empty">当前还没有进行中的题目。调整上方难度与提示词后，点击「进入沉浸刷题」自动出题开练；也可以先去章节大纲继续微课学习。</div>' +
+            '<div class="row" style="gap:8px;margin-top:8px;justify-content:center;flex-wrap:wrap">' +
+              '<button type="button" class="btn btn-primary" id="btnEnterPracticeQuick">进入沉浸刷题并出题</button>' +
+              '<button type="button" class="btn" data-gk-tab="outline">前往章节大纲</button>' +
+            '</div>') +
       '</div>';
   } else {
     html = _renderGaokaoTodayHtml({
@@ -990,6 +1101,7 @@ function renderScienceModuleView(area, subjectKey) {
     };
   });
   if ($('btnEnterPractice')) $('btnEnterPractice').onclick = () => openImmersivePractice(subjectKey, sel, curMod, true);
+  if ($('btnEnterPracticeQuick')) $('btnEnterPracticeQuick').onclick = () => openImmersivePractice(subjectKey, sel, curMod, true);
   if (tab === 'outline') {
     _bindGaokaoCourseTrack(area, subjectKey, sub, curMod, {
       genBtnId: 'btnOepGenIdxAI',
@@ -1142,6 +1254,7 @@ function renderGaokaoEnglishModuleView(area) {
     html = _renderGaokaoArchiveHtml({ subjectKey: 'gaokao_english', sub: gke, curMod });
   } else if (tab === 'practice') {
     html = (gkeStatusMsg ? '<div class="ok-banner">' + esc(gkeStatusMsg) + '</div>' : '') +
+      _acWrongRetryBannerHtml('gaokao_english', ex) +
       '<div class="card"><div class="card-hdr">' +
         '<div><div class="card-title">新高考英语专项训练 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
         '<div class="dim">覆盖阅读七选五、完形、语法填空、应用文（15分）、读后续写（25分）与概要写作，按新高考标准阅卷润色。</div></div>' +
@@ -1155,12 +1268,13 @@ function renderGaokaoEnglishModuleView(area) {
       '</div>';
 
     if (ex) {
+      const exView = _acMergePendingExercise('gaokao_english', ex);
       const gkeSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const gkeSubmitting = gaokaoSubmitBusy.has('gke:' + ex.id);
       html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
-          subjKey: 'gaokao_english', ex,
+          subjKey: 'gaokao_english', ex: exView,
           noteInputId: 'gkeAnswerInput', submitBtnId: 'btnGkeSubmit',
           askBtnId: 'btnGkeAskEx', disputeBtnId: 'btnGkeDispute',
           notePlaceholder: '补充说明或终答，选填（如英文作文终稿）',
@@ -1238,7 +1352,11 @@ function renderGaokaoEnglishModuleView(area) {
       const media = _acBuildSubmitPayload('gaokao_english', ex, ans, '');
       const r = await sendAction('gke_submit_attempt', Object.assign({ module_id: sel, exercise_id: ex.id, user_answer: ans }, media, extra));
       if (r && r.ok) {
-        if (!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm))) _acClearPages('gaokao_english', ex.id);
+        if (r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || r.exercise.grading_verdict || '').toUpperCase()))) {
+          acPendingExerciseMap.set(_acDraftKey('gaokao_english', ex.id), r.exercise);
+        } else {
+          _acClearPages('gaokao_english', ex.id);
+        }
         gkeStatusMsg = (r.exercise && r.exercise.needs_rescan) ? '图片需重拍' : ((r.exercise && r.exercise.needs_user_confirm) ? '请核对识别转写' : '阅卷完成');
       } else {
         gkeStatusMsg = (r && r.error) || '提交失败';
@@ -1293,6 +1411,7 @@ function renderBiologyModuleView(area) {
     html = _renderGaokaoArchiveHtml({ subjectKey: 'biology', sub: bio, curMod });
   } else if (tab === 'practice') {
     html = (bioStatusMsg ? '<div class="ok-banner">' + esc(bioStatusMsg) + '</div>' : '') +
+      _acWrongRetryBannerHtml('biology', ex) +
       '<div class="card"><div class="card-hdr">' +
         '<div><div class="card-title">高考生物情境大题训练 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
         '<div class="dim">配图统一走结构化高保真图表，聚焦实验探究与长句因果链阅卷。</div></div>' +
@@ -1306,6 +1425,7 @@ function renderBiologyModuleView(area) {
       '</div>';
 
     if (ex) {
+      const exView = _acMergePendingExercise('biology', ex);
       const bioSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const bioSubmitting = gaokaoSubmitBusy.has('bio:' + ex.id);
       if (ex.diagram_svg) {
@@ -1314,7 +1434,7 @@ function renderBiologyModuleView(area) {
       html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
-          subjKey: 'biology', ex,
+          subjKey: 'biology', ex: exView,
           noteInputId: 'bioAnswerInput', submitBtnId: 'btnBioSubmit',
           askBtnId: 'btnBioAskEx', disputeBtnId: 'btnBioDispute',
           notePlaceholder: '补充说明或终答，选填',
@@ -1392,7 +1512,11 @@ function renderBiologyModuleView(area) {
       const media = _acBuildSubmitPayload('biology', ex, ans, '');
       const r = await sendAction('bio_submit_attempt', Object.assign({ module_id: sel, exercise_id: ex.id, user_answer: ans }, media, extra));
       if (r && r.ok) {
-        if (!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm))) _acClearPages('biology', ex.id);
+        if (r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || r.exercise.grading_verdict || '').toUpperCase()))) {
+          acPendingExerciseMap.set(_acDraftKey('biology', ex.id), r.exercise);
+        } else {
+          _acClearPages('biology', ex.id);
+        }
         bioStatusMsg = (r.exercise && r.exercise.needs_rescan) ? '图片需重拍' : ((r.exercise && r.exercise.needs_user_confirm) ? '请核对识别转写' : '阅卷完成');
       } else {
         bioStatusMsg = (r && r.error) || '提交失败';
@@ -1447,6 +1571,7 @@ function renderChemistryModuleView(area) {
     html = _renderGaokaoArchiveHtml({ subjectKey: 'chemistry', sub: chem, curMod });
   } else if (tab === 'practice') {
     html = (chemStatusMsg ? '<div class="ok-banner">' + esc(chemStatusMsg) + '</div>' : '') +
+      _acWrongRetryBannerHtml('chemistry', ex) +
       '<div class="card"><div class="card-hdr">' +
         '<div><div class="card-title">高考化学综合大题训练 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
         '<div class="dim">支持按 2026 新高考标准命制平衡综合大题、有机推断/逆合成大题并逐问阅卷。</div></div>' +
@@ -1460,6 +1585,7 @@ function renderChemistryModuleView(area) {
       '</div>';
 
     if (ex) {
+      const exView = _acMergePendingExercise('chemistry', ex);
       const chemSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const chemSubmitting = gaokaoSubmitBusy.has('chem:' + ex.id);
       if (ex.diagram_svg) {
@@ -1468,7 +1594,7 @@ function renderChemistryModuleView(area) {
       html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
-          subjKey: 'chemistry', ex,
+          subjKey: 'chemistry', ex: exView,
           noteInputId: 'chemAnswerInput', submitBtnId: 'btnChemSubmit',
           askBtnId: 'btnChemAskEx', disputeBtnId: 'btnChemDispute',
           notePlaceholder: '补充说明或终答，选填',
@@ -1548,7 +1674,11 @@ function renderChemistryModuleView(area) {
       const media = _acBuildSubmitPayload('chemistry', ex, ans, '');
       const r = await sendAction('chem_submit_attempt', Object.assign({ module_id: sel, exercise_id: ex.id, user_answer: ans }, media, extra));
       if (r && r.ok) {
-        if (!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm))) _acClearPages('chemistry', ex.id);
+        if (r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || r.exercise.grading_verdict || '').toUpperCase()))) {
+          acPendingExerciseMap.set(_acDraftKey('chemistry', ex.id), r.exercise);
+        } else {
+          _acClearPages('chemistry', ex.id);
+        }
         chemStatusMsg = (r.exercise && r.exercise.needs_rescan) ? '图片需重拍' : ((r.exercise && r.exercise.needs_user_confirm) ? '请核对识别转写' : '阅卷完成');
       } else {
         chemStatusMsg = (r && r.error) || '提交失败';
@@ -1763,6 +1893,7 @@ function renderChineseModuleView(area) {
     html = _renderGaokaoArchiveHtml({ subjectKey: 'chinese', sub: chn, curMod });
   } else if (tab === 'practice') {
     html = (chnStatusMsg ? '<div class="ok-banner">' + esc(chnStatusMsg) + '</div>' : '') +
+      _acWrongRetryBannerHtml('chinese', ex) +
       '<div class="card"><div class="card-hdr">' +
         '<div><div class="card-title">双轴情境练题 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
         '<div class="dim">围绕真实语境分析与文本依据作答，支持过程评估与教师复盘。</div></div>' +
@@ -1777,11 +1908,12 @@ function renderChineseModuleView(area) {
     if (!ex) {
       html += '<div class="gk-empty">本模块还没有题目，点击右上角「AI 出情境题」开始训练，或点「进入沉浸刷题」。</div>';
     } else {
+      const exView = _acMergePendingExercise('chinese', ex);
       const chnSubmitting = gaokaoSubmitBusy.has('chn:' + ex.id);
       html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
-          subjKey: 'chinese', ex,
+          subjKey: 'chinese', ex: exView,
           noteInputId: 'chnAnsInput', procInputId: 'chnProcInput',
           submitBtnId: 'btnChnSubmitEx', askBtnId: 'btnChnAskEx', disputeBtnId: 'btnChnDispute',
           notePlaceholder: '补充说明或终答，选填',
@@ -1846,7 +1978,11 @@ function renderChineseModuleView(area) {
         answer: ans, process: proc,
       }, media, extra));
       if (r && r.ok) {
-        if (!(r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm))) _acClearPages('chinese', ex.id);
+        if (r.exercise && (r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || r.exercise.grading_verdict || '').toUpperCase()))) {
+          acPendingExerciseMap.set(_acDraftKey('chinese', ex.id), r.exercise);
+        } else {
+          _acClearPages('chinese', ex.id);
+        }
         chnStatusMsg = (r.exercise && r.exercise.needs_rescan) ? '图片需重拍' : ((r.exercise && r.exercise.needs_user_confirm) ? '请核对识别转写' : '');
       } else {
         chnStatusMsg = (r && r.error) || '提交失败';

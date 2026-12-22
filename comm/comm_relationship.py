@@ -6,7 +6,7 @@ from datetime import datetime
 import ai_assist
 
 from .comm_const import CHAT_TIMEOUT, PROACTIVE_LATE
-from .comm_persona import read_persona_rules, relationship_part_norm, relationship_result_norm
+from .comm_persona import read_persona, relationship_part_norm, relationship_result_norm
 from .comm_util import oit_text
 
 DAY = 86_400_000
@@ -121,7 +121,7 @@ class RelationshipMixin:
             return False
         owner, epoch = self.pid, self._epoch
         now = self.now()
-        rules = read_persona_rules(self.personas, self.persona_name())
+        rules = read_persona(self.personas, self.persona_name())
         history = [{"at": message.get("at"), "role": message["role"], "text": message["text"][:350]}
                    for message in self.messages if message.get("role") in ("me", "ai") and not message.get("hold") and "pending_reply" not in message][-80:]
         def relevant_rules(text):

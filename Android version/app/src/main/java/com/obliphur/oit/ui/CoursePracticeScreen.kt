@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
+import com.obliphur.oit.ai.AiError
 import com.obliphur.oit.core.*
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -605,6 +606,17 @@ internal fun CoursePracticeScreen(
         LaunchedEffect(input, busy) { delay(300); flush() }
         DisposableEffect(practice) { onDispose { flush() } }
     }
+    fun formatPracticeError(e: Exception): String {
+        val msg = e.message ?: tr("操作失败")
+        val isSafety = (e is AiError && e.kind == "safety") ||
+            msg.contains("安全策略拦截") ||
+            msg.contains("IMAGE_SAFETY", ignoreCase = true) ||
+            msg.contains("content_filter", ignoreCase = true) ||
+            msg.contains("refusal", ignoreCase = true)
+        return if (isSafety) {
+            "$msg（请尝试换一张更清晰的图片或去阴影后重试）"
+        } else msg
+    }
     fun runTask(block: () -> JSONObject) {
         if (busy) return
         busy = true
@@ -613,19 +625,23 @@ internal fun CoursePracticeScreen(
             try {
                 batch = withContext(Dispatchers.IO) { block() }
                 if (batch?.optBoolean("archive_error") == true) error = tr("错题保存失败")
+                else batch?.optString("notice")?.takeIf { it.isNotBlank() }?.let { error = it }
                 if (current == null || complete) note = ""
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: Exception) {
                 if (gaokao) batch = practice.load()
-                error = e.message ?: tr("操作失败")
+                error = formatPracticeError(e)
             } finally {
                 busy = false
             }
         }
     }
     fun leave() {
-        if (busy) return
+        if (busy) {
+            OitApp.instance.core.toast(tr("正在批改中，请稍候"), "warn")
+            return
+        }
         flushSpan()
         if (current != null && !ready && input != row?.optString("draft")) {
             try {
@@ -651,6 +667,8 @@ internal fun CoursePracticeScreen(
             PlainButton(tr("返回"), !busy) { leave() }
         }
         Dim(practice.course.name + "  /  " + label + "  /  " + practice.unit)
+        if (busy) Dim(tr("正在处理中，请稍候…"), color = o.accent)
+        if (error.isNotEmpty()) Dim(error, color = o.danger)
         if (current == null || complete) {
             if (current != null) {
                 OitCard(border = o.accent) {
@@ -784,12 +802,12 @@ internal fun CoursePracticeScreen(
                         val attached = attachments.toList()
                         val images = attached.map { it.bytes }
                         runTask {
-                            val refs = if (attached.isNotEmpty()) {
-                                persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)
-                            } else emptyList()
                             val mark = withAnswerImages(images) {
                                 practice.reviewLanguage(store, row, answer)
                             }
+                            val refs = if (attached.isNotEmpty()) {
+                                persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)
+                            } else emptyList()
                             val saved = if (refs.isNotEmpty()) {
                                 val withRefs = practice.update(current) { _, item ->
                                     val arr = JSONArray()
@@ -833,15 +851,15 @@ internal fun CoursePracticeScreen(
                     val diffVal = if (reportTraining) configuredDifficulty else targets?.level ?: practiceDifficultyNum(current.getString("difficulty"))
                     val novVal = if (reportTraining) configuredNovelty else targets?.creativity ?: 50
                     runTask {
-                        val refs = if (attached.isNotEmpty()) {
-                            persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)
-                        } else emptyList()
                         val pending = if (gaokao && original != row.optString("draft")) practice.saveDraft(current, original) else current
                         val savedFw = store.competency().optJSONObject("frameworks")?.optJSONObject(practice.course.id)
                         val plan = row.optJSONArray("assessment_plan")
                         val mark = withAnswerImages(images) {
                             practice.review(store, stem, answer, label, current.getString("difficulty"), assessmentPlan = plan, savedFw = savedFw)
                         }
+                        val refs = if (attached.isNotEmpty()) {
+                            persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)
+                        } else emptyList()
                         val prepared = if (refs.isNotEmpty()) {
                             practice.update(pending) { _, item ->
                                 val arr = JSONArray()
@@ -869,6 +887,7 @@ internal fun CoursePracticeScreen(
         }
         if (busy) Dim(tr("处理中…"), color = o.accent)
         if (error.isNotEmpty()) Dim(error, color = o.danger)
+        // 顶部已同步展示 error / busy 状态，便于长页面提交后立即看见
     }
     if (restart) Confirm(tr(if (practice.formal) "结束本轮" else "重开练习"),
         tr(if (practice.formal) "结束本轮将放弃尚未提交的题目。" else "重新出题将替换本轮练习。"), onDismiss = { restart = false }) {

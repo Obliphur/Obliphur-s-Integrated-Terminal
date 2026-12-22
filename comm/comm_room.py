@@ -4888,8 +4888,11 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
             results.append("已从内部反锁房门" if lock_val else "已解除房门反锁")
 
     room = store.rooms.get(cur_rid) or {}
-    return {
-        "ok": True,
+    failed = [r for r in results if ("失败" in r or "未执行" in r)]
+    succeeded = [r for r in results if ("失败" not in r and "未执行" not in r)]
+    ok = False if (failed and not succeeded) else True
+    out = {
+        "ok": ok,
         "results": results or ["未执行变更"],
         "current_room": room.get("name", cur_rid),
         "current_room_id": cur_rid,
@@ -4899,6 +4902,9 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
         "visible_outfit": store.visible_outfit(actor_id),
         "locked_inside": bool(room.get("locked_inside", False)),
     }
+    if failed and succeeded:
+        out["partial"] = True
+    return out
 
 
 def _ensure_bed_token(lines: list[str]) -> list[str]:

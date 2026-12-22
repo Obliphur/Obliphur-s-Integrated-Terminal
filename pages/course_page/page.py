@@ -767,7 +767,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             if hasattr(self.ai_store, "resolve_role_profile"):
                 try:
                     rp = self.ai_store.resolve_role_profile(role)
-                    if isinstance(rp, dict):
+                    if isinstance(rp, dict) and rp.get("supports_vision") is not False:
                         return rp
                 except Exception:
                     pass
@@ -803,27 +803,41 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _resolve_role_profiles(self, role: str) -> list[dict]:
         """解析某角色可用的模型列表（优先使用 ai_store.resolve_role_profiles）。"""
+        vision_strict = role in ("grader_secondary", "arbiter", "vision_reader")
+
+        def _filter_profiles(items: list) -> list[dict]:
+            out = [p for p in items if isinstance(p, dict)]
+            if vision_strict:
+                out = [p for p in out if p.get("supports_vision") is not False]
+            return out
+
         if hasattr(self.ai_store, "resolve_role_profiles"):
             try:
                 res = self.ai_store.resolve_role_profiles(role)
                 if isinstance(res, list) and res:
-                    return [p for p in res if isinstance(p, dict)]
+                    filtered = _filter_profiles(res)
+                    if filtered:
+                        return filtered
             except Exception:
                 pass
         prof = self._ai_profile(role)
-        return [prof] if isinstance(prof, dict) else []
+        return _filter_profiles([prof]) if isinstance(prof, dict) else []
 
     def _vision_grading_profiles(self) -> dict:
         """聚合主判卷、副判卷、仲裁与读图角色档案，未配置独立副/仲裁模型时为 None/空。"""
         primary = self._ai_profile("grader_primary") or self._ai_profile("evaluator")
         vision_reader = self._ai_profile("vision_reader") or primary
+        if isinstance(vision_reader, dict) and vision_reader.get("supports_vision") is False:
+            vision_reader = None
         sec_raw = self._resolve_role_profiles("grader_secondary")
-        sec_list = [p for p in sec_raw if isinstance(p, dict)]
+        sec_list = [p for p in sec_raw if isinstance(p, dict) and p.get("supports_vision") is not False]
         if not sec_list:
             sp = self._ai_profile("grader_secondary")
-            if isinstance(sp, dict):
+            if isinstance(sp, dict) and sp.get("supports_vision") is not False:
                 sec_list = [sp]
         arbiter = self._ai_profile("arbiter")
+        if isinstance(arbiter, dict) and arbiter.get("supports_vision") is False:
+            arbiter = None
         return {
             "vision_reader": vision_reader,
             "grader_primary": primary,

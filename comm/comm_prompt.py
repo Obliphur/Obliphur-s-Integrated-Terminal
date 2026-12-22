@@ -127,6 +127,9 @@ SUBJECT_RULE = (
     "沟通模块不再承担学科解题任务：遇到数学/物理/化学/生物/语文/英语等具体学科题目或解题求助时，"
     "请按人设自然拒绝直接解题，并引导用户前往「长期课程」页面的授课教师处提问。"
 )
+SUBJECT_RULE_WITH_IMAGE = (
+    SUBJECT_RULE + "若当前已开启解答图片模式且用户确实在问题目，按下方解答图片规则处理；否则引导前往「长期课程」页面。"
+)
 ANSWER_IMAGE_RULE = (
     "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。"
 )
@@ -155,15 +158,17 @@ COREAD_RULE = (
 )
 
 _SLEEP_WORDS = ("睡", "晚安", "熬夜", "延后", "推迟", "几点睡", "困", "休息")
+_TIRED_WORDS = ("累", "疲惫", "疲劳", "困", "休息", "歇会", "歇一会", "歇会儿", "暂停", "撑不住", "没精力")
 _SERMON_WORDS = ("说教", "管管我", "监督", "改掉", "拖延", "习惯", "自律", "戒掉", "坚持不下来", "摆烂", "计划")
 _SUBJECT_WORDS = (
-    "题", "解", "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
+    "数学题", "物理题", "化学题", "生物题", "语文题", "英语题", "解题", "答案", "试卷",
+    "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
     "生物", "数学", "英语", "语法", "翻译", "错题", "公式", "定理",
 )
 _OFFENSE_WORDS = ("道歉", "对不起", "抱歉", "原谅", "冒犯", "生气", "错怪", "赔礼", "赔罪", "和好")
 _MUSIC_WORDS = ("音乐", "弹琴", "钢琴", "演奏", "曲", "乐谱", "midi", "music", "练习", "复盘", "原曲", "小节", "练琴", "伴奏")
 _NET_WORDS = ("搜", "查一下", "百度", "联网", "网上", "官网", "新闻", "最新", "乐谱", "谱子", "search")
-_REL_WORDS = ("喜欢你", "爱你", "表白", "告白", "在一起", "交往", "女朋友", "男朋友", "亲密", "关系", "恋爱", "结婚", "嫁给")
+_REL_WORDS = ("喜欢你", "爱你", "表白", "告白", "在一起", "交往", "女朋友", "男朋友", "亲密", "我们关系", "确认关系", "恋爱关系", "恋爱", "结婚", "嫁给")
 _COREAD_WORDS = ("共读", "一起读", "读书", "书库", "书单", "章节", "批注", "gutenberg", "standardebooks", "小说", "文学")
 
 
@@ -207,7 +212,10 @@ def conditional_protocol_note(
     ):
         notes.append(SLEEP_DELAY_RULE)
 
-    if has_schedule:
+    if has_schedule and (
+        near_sleep or tension >= 50 or burst_active
+        or any(w in low for w in _TIRED_WORDS)
+    ):
         notes.append(TIRED_BREAK_RULE)
 
     if has_sermon_rules and (
@@ -217,7 +225,7 @@ def conditional_protocol_note(
         notes.append(SERMON_RULE)
 
     if has_image or any(w in low for w in _SUBJECT_WORDS):
-        notes.append(SUBJECT_RULE + (ANSWER_IMAGE_RULE if answer_images_on else ""))
+        notes.append((SUBJECT_RULE_WITH_IMAGE + ANSWER_IMAGE_RULE) if answer_images_on else SUBJECT_RULE)
 
     if (
         active_offenses > 0 or valence < 0
@@ -234,7 +242,7 @@ def conditional_protocol_note(
 
     if allow_relationship and not related and (
         relationship_pending
-        or (kind == "proactive" and any(w in low for w in ("告白", "关系", "喜欢")))
+        or (kind == "proactive" and any(w in low for w in ("告白", "我们关系", "确认关系", "恋爱关系", "喜欢你", "喜欢")))
         or any(w in low for w in _REL_WORDS)
     ):
         notes.append(RELATIONSHIP_RULE)

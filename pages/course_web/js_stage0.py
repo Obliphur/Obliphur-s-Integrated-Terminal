@@ -82,11 +82,24 @@ function _s0RetestCountdown(saved, indepIds) {
   return {ready: false, text: `冷却中 · 约剩 ${hrs} 小时 ${mins} 分钟`};
 }
 
+let _s0AudioCtx = null;
+function _s0GetAudioCtx() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!_s0AudioCtx || _s0AudioCtx.state === 'closed') {
+    _s0AudioCtx = new AudioCtx();
+  }
+  if (_s0AudioCtx.state === 'suspended' && typeof _s0AudioCtx.resume === 'function') {
+    _s0AudioCtx.resume().catch(() => {});
+  }
+  return _s0AudioCtx;
+}
+
 function _s0PlayNotes(notes, bpm = 72) {
   if (!Array.isArray(notes) || !notes.length) return;
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AudioCtx();
+    const ctx = _s0GetAudioCtx();
+    if (!ctx) return;
     const beatSec = 60 / Math.max(30, Number(bpm) || 72);
     const t0 = ctx.currentTime + 0.05;
     notes.forEach(n => {

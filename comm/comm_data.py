@@ -217,7 +217,10 @@ def interval_lines(intervals, now: datetime = None, live_word: str = "现在") -
         if not name or b <= a:
             continue
         live = b >= now
-        end_text = (live_word or f"{now:%H:%M}") if live else f"{b:%H:%M}"
+        if live:
+            end_text = live_word or (f"{now:%H:%M}" if now.date() == a.date() else f"次日 {now:%H:%M}")
+        else:
+            end_text = f"{b:%H:%M}" if b.date() == a.date() else f"{'次日 ' if (b.date() - a.date()).days == 1 else f'{b:%m-%d} '}{b:%H:%M}"
         out.append(f"{a:%H:%M}-{end_text} {name} ({_hm(((now if live else b) - a).total_seconds() / 60)})")
     return out
 
@@ -251,7 +254,8 @@ CONTRACT_RULES = (
 def joint_label(terms, start: datetime, end: datetime, today=None) -> str:
     """聊天里 / 聊天框上方显示的一行: 联合行动的开始和结束时间 (不在今天 (today, 默认真实的今天) 的带上日期)."""
     day = "" if start.date() == (today or datetime.now().date()) else f"{start:%m-%d} "
-    return f"🤝 联合行动 {day}{start:%H:%M} - {end:%H:%M}" + (f" · {len(terms)} 个词条" if terms else "")
+    end_prefix = "" if end.date() == start.date() else ("次日 " if (end.date() - start.date()).days == 1 else f"{end:%m-%d} ")
+    return f"🤝 联合行动 {day}{start:%H:%M} - {end_prefix}{end:%H:%M}" + (f" · {len(terms)} 个词条" if terms else "")
 
 
 def joint_text(terms, start: datetime, end: datetime) -> str:

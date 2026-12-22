@@ -310,7 +310,7 @@ def _merge_image_refs(local_refs, remote_refs):
     """按 sha256 保序合并图片引用数组，防止旧版本覆盖丢图。"""
     out = []
     seen = set()
-    for src in (remote_refs or [], local_refs or []):
+    for src in (local_refs or [], remote_refs or []):
         if not isinstance(src, list):
             continue
         for ref in src:
@@ -397,7 +397,8 @@ def merge_wrong_book(local_list, remote_list, limit=240):
                 if comb and comb != (loc.get(rk) or []):
                     loc[rk] = comb
                     row_changed = True
-            for k in ('origin_img_ref', 'corrected_img_ref', 'annotation_overlay', 'first_error_summary', 'recognized_answer'):
+            for k in ('origin_img_ref', 'corrected_img_ref', 'submission_mode', 'sub_tags',
+                      'image_hashes', 'annotation_overlay', 'first_error_summary', 'recognized_answer'):
                 if not loc.get(k) and rem.get(k):
                     loc[k] = copy.deepcopy(rem[k])
                     row_changed = True

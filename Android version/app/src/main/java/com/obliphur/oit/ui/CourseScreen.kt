@@ -1034,9 +1034,16 @@ private fun TeacherSettings(store: CourseProgressStore, styleOnly: Boolean) {
             }
         }
         AccentButton(tr("保存"), modifier = Modifier.padding(top = 12.dp)) {
-            if (styleOnly) settings.put("style", style.trim())
-            else roles.forEachIndexed { index, (role, _) -> settings.put(role, selected[index]) }
-            message = tr(if (store.saveTeacher(settings)) "已保存" else "课程设置保存失败")
+            val next = JSONObject(settings.toString())
+            if (styleOnly) next.put("style", style.trim())
+            else roles.forEachIndexed { index, (role, _) -> next.put(role, selected[index]) }
+            if (store.saveTeacher(next)) {
+                if (styleOnly) settings.put("style", next.optString("style"))
+                else roles.forEach { (role, _) -> settings.put(role, next.optString(role)) }
+                message = tr("已保存")
+            } else {
+                message = tr("课程设置保存失败")
+            }
         }
         Dim(message)
     }

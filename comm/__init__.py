@@ -1943,7 +1943,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             self._again = False
             self.save_chat()
             self._changed()
-            if self.leader() and not self._ai_problem():
+            if self.leader() and not self._ai_problem() and not self.blocked() and not self.hard_block() and self.unanswered():
                 self._ask_user()
             return
         warns = warnings_of(reply) if not err else ([err] if err_kind == "format" and err else [])

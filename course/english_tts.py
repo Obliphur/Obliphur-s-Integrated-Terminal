@@ -222,7 +222,7 @@ def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) ->
         if _has_audio(path):
             with open(path, "rb") as fh:
                 return fh.read()
-        tmp = f"{path}.{os.getpid()}.part"
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
         try:
             data = None
             if time.monotonic() >= _SAPI_RETRY_AT:

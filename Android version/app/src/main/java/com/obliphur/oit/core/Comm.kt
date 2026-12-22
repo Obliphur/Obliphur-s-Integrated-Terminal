@@ -15,7 +15,17 @@ import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /** 沟通 (MECHANICS 24) 的一条聊天记录. role: me / ai / sys (sys 是系统触发的请求, 不显示). */
-class ChatMsg(val id: Int, val role: String, val text: String, var at: String, val api: String = "", val uid: String = "", var ts: Long = 0L) {
+class ChatMsg(
+    val id: Int,
+    val role: String,
+    val text: String,
+    var at: String,
+    val api: String = "",
+    val uid: String = "",
+    var ts: Long = 0L,
+    val img: String = "",
+    val answerImage: String = "",
+) {
     /** 不能用沟通的时候 (专注 / 睡眠 / 外出 / 无言为真) 收到的对方的消息先藏起来, 回到休息 / 空闲再显示 (MECHANICS 24.4). */
     var hold = false
     /** 未发送的本机回复及完整响应校验标记，不进入设备同步或 API 历史。 */
@@ -2190,8 +2200,9 @@ object CommText {
             notes.add("说教用于用户想改的现实问题：可长回复不受常规字数限，按论点用<oit_message>分条，结合事实给可执行方案；遵循人设决定是否需先同意（V-且BURST=YES可直接发起）。按模板如实报告sermon_resistance/sermon_willingness；提交时用oit_memory_edit以add/correct简记主题、目标与未完成状态，仅确实完成才remove（道歉/表态/跨天不算完成）。")
         }
         if (hasImage || SUBJECT_WORDS.any { it in low }) {
+            val canLocalAnswerImage = answerImagesOn && !com.obliphur.oit.OitApp.isInitialized()
             notes.add("学科解题交由oit_subject（宿主路由用oit-subject），传不依赖历史的完整题目，追问沿用同session。" +
-                if (answerImagesOn) "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。" else "")
+                if (canLocalAnswerImage) "解答图片模式开启时，风格化后调oit_answer_image再调oit_reply（可用独占一行<oit_answer_image>指定位置，文字气泡不写Markdown/LaTeX源码）。" else "")
         }
         if (activeOffenses > 0 || valence < 0.0 || (kind in listOf("user", "retry") && tension >= 50.0) || OFFENSE_WORDS.any { it in low }) {
             notes.add("独立维护冒犯记录：在oit_reply.offenses填index/action(add|forgive)/target/reason；仅确实原谅时forgive，target逐字填【系统记录】冒犯id（道歉/时间流逝不等于原谅）。每条未原谅冒犯使正向Valence倍率-0.2（下限0）。" +
@@ -3257,6 +3268,9 @@ class Comm(
     var pcOnline: () -> Boolean = { false }
     private var pcHandoverAt: Long = 0L
     private val PC_HANDOVER_TIMEOUT_MS = 25_000L
+
+    /** 当前用户消息是否正在等待桌面端接管回复（供 UI 展示等待提示）。 */
+    fun pcHandoverPending(): Boolean = pcHandoverAt > 0L && !busy && unanswered()
     private val memResults = ConcurrentLinkedQueue<MemResult>()
     @Volatile private var memBusy = false
     private var memNext = 0L
@@ -3381,7 +3395,11 @@ class Comm(
             val at = m.optString("at")
             val ts = m.optLong("ts", 0L).takeIf { it != 0L }
                 ?: parseIso(at)?.atZone(java.time.ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: 0L     // 旧版本的记录没有 uid / ts
-            st.messages.add(ChatMsg(id, role, m.optString("text"), at, m.optString("api"), m.optString("uid").ifEmpty { "L$id" }, ts)
+            st.messages.add(ChatMsg(
+                id, role, m.optString("text"), at, m.optString("api"), m.optString("uid").ifEmpty { "L$id" }, ts,
+                img = m.optString("img"),
+                answerImage = m.optString("answer_image"),
+            )
                 .also { it.hold = m.optBoolean("hold"); it.due = m.optLong("due"); it.replyAfter = m.optLong("reply_after"); it.noReply = role == "me" && m.optBoolean("no_reply"); it.late = m.optBoolean("late"); it.wait = m.optDouble("wait", 0.0); it.chased = m.optBoolean("chased"); it.shown = m.optLong("shown"); it.shareInvite = m.optBoolean("share_invite"); it.scenarioInvite = m.optBoolean("scenario_invite"); it.pinged = m.optBoolean("pinged"); it.pendingReply = if (m.has("pending_reply")) m.optLong("pending_reply") else null; it.replyReady = m.optBoolean("reply_ready"); it.sendAt = m.optLong("send_at") })
         }
         st.messages.sortWith(compareBy({ it.ts }, { it.uid }))
@@ -3419,6 +3437,8 @@ class Comm(
             .put("uid", m.uid).put("ts", m.ts).apply {
                 if (m.api.isNotEmpty()) put("api", m.api); if (m.hold) put("hold", true); if (m.due != 0L) put("due", m.due); if (m.replyAfter != 0L) put("reply_after", m.replyAfter); if (m.late) put("late", true)
                 if (m.wait > 0) put("wait", m.wait); if (m.chased) put("chased", true); if (m.shown != 0L) put("shown", m.shown)
+                if (m.img.isNotEmpty()) put("img", m.img)
+                if (m.answerImage.isNotEmpty()) put("answer_image", m.answerImage)
                 if (m.shareInvite) put("share_invite", true)
                 if (m.scenarioInvite) put("scenario_invite", true)
                 if (m.pinged) put("pinged", true)
@@ -3923,6 +3943,8 @@ class Comm(
                         if (m.hold) put("hold", true); if (m.late) put("late", true); if (m.due != 0L) put("due", m.due); if (m.replyAfter != 0L) put("reply_after", m.replyAfter)
                         if (m.pinged) put("pinged", true)
                         if (m.role == "me" && m.noReply) put("no_reply", true)
+                        if (m.img.isNotEmpty()) put("img", m.img)
+                        if (m.answerImage.isNotEmpty()) put("answer_image", m.answerImage)
                     }
             }
             if (st.proKey.isNotEmpty()) doc["pro:$p"] = st.proKey
@@ -4127,7 +4149,11 @@ class Comm(
                     }
                     val msgId = maxOf(nextId, (tc.st.messages.maxOfOrNull { it.id } ?: 0) + 1)
                     nextId = msgId + 1
-                    val msg = ChatMsg(msgId, role, v.optString("text"), v.optString("at"), v.optString("api"), uid, ts)
+                    val msg = ChatMsg(
+                        msgId, role, v.optString("text"), v.optString("at"), v.optString("api"), uid, ts,
+                        img = v.optString("img"),
+                        answerImage = v.optString("answer_image"),
+                    )
                     msg.shown = v.optLong("shown", 0L)
                     msg.noReply = role == "me" && v.optBoolean("no_reply")
                     v.optDouble("wait", 0.0).let { if (it > 0 && it <= CommText.WAIT_MAX_MIN) msg.wait = it }

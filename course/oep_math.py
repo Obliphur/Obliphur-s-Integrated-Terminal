@@ -380,13 +380,17 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         evaluator_profile: dict | None = None,
         grading_competency_prompt: str = "",
         image_data_url: str | list[str] | None = None,
-        image_meta: list[dict[str, Any]] | None = None,
+        image_data_urls: list[str] | tuple[str, ...] | None = None,
+        image_meta: list[dict[str, Any]] | dict[str, Any] | None = None,
         image_refs: list[dict[str, Any]] | None = None,
         confirmed_transcription: str = "",
         secondary_profiles: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
         arbiter_profile: dict[str, Any] | None = None,
         is_retry: bool = False,
         prev_image_data_url: str | list[str] | None = None,
+        prev_image_ref: dict[str, Any] | str | None = None,
+        enhance: bool = False,
+        prefer: str = "",
         upload_ms: int = 0,
     ) -> dict[str, Any]:
         mid = module_id if module_id in MODULE_MAP else "M01"
@@ -399,9 +403,13 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             ex = copy.deepcopy(ex)
 
         ans_clean = str(answer or "").strip()
+        g_proto = str((evaluator_profile or {}).get("protocol") or "openai").strip().lower() or "openai"
+        g_model = str((evaluator_profile or {}).get("model") or "")
         img_pack = self._prepare_submission_inputs(
-            image_data_url=image_data_url, image_meta=image_meta,
+            image_data_url=image_data_url, image_data_urls=image_data_urls, image_meta=image_meta,
             image_refs=image_refs, prev_image_data_url=prev_image_data_url,
+            prev_image_ref=prev_image_ref, enhance=enhance, prefer=prefer,
+            protocol=g_proto, model=g_model,
         )
         has_images = bool(img_pack["urls"] or img_pack["hashes"])
         if not ans_clean and not has_images:
@@ -412,6 +420,10 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         if has_images:
             from .vision_pipeline import grade_multimodal
             g_prof = practice_profile(evaluator_profile, question=ex, has_images=True, image_count=len(img_pack["urls"])) if evaluator_profile else None
+            prefer_note = self._prefer_note(img_pack.get("prefer", ""))
+            comp_prompt_eff = str(grading_competency_prompt or "").strip()
+            if prefer_note:
+                comp_prompt_eff = f"{comp_prompt_eff}\n{prefer_note}".strip()
             res = grade_multimodal(
                 subject_id=self.course_id,
                 question_text=question_text(ex),
@@ -425,23 +437,19 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 primary_profile=g_prof,
                 secondary_profiles=secondary_profiles,
                 arbiter_profile=arbiter_profile,
-                competency_prompt=str(grading_competency_prompt or "").strip(),
+                competency_prompt=comp_prompt_eff,
                 confirmed_transcription=confirmed_transcription,
                 prev_images=img_pack["prev_urls"] or None,
             )
             if res["verdict"] in ("UNREADABLE", "CONFLICT", "QUESTION_INVALID") or res["passed"] is None:
-                pending = copy.deepcopy(ex)
-                self._apply_vision_fields(pending, res, submission_mode=submission_mode, img_pack=img_pack, upload_ms=upload_ms, is_retry=is_retry)
-                pending.update(
-                    verdict=res["verdict"],
-                    submitted=False,
-                    is_correct=None,
-                    process_feedback=res.get("feedback") or "",
-                    unreadable_regions=res.get("unreadable_regions") or [],
-                    needs_rescan=(res["verdict"] == "UNREADABLE"),
-                    needs_user_confirm=(res["verdict"] == "CONFLICT" or res.get("transcription_confidence") == "low"),
-                )
-                return pending
+                with self._lock:
+                    current = self._state["exercises"].get(mid)
+                    if not current or current.get("id") != ex["id"]:
+                        raise ValueError(tr("当前题目已切换，请重新作答。"))
+                    return self._persist_pending_vision_unlocked(
+                        current, res, submission_mode=submission_mode,
+                        img_pack=img_pack, upload_ms=upload_ms, is_retry=is_retry,
+                    )
             is_ok = bool(res["passed"])
             feedback = str(res.get("feedback") or "")
             comp_evidence = extract_competency_evidence(res.get("raw") or "") if grading_competency_prompt else []

@@ -22,6 +22,7 @@ class ToolsMixin:
         from comm.comm_const import OP_KINDS
         op, slots, last = None, None, []
         music_ids = set()
+        mem_preview = None
         for round_index in range(config.COMM_TOOL_ROUNDS + 1):
             data = unpack(reply)
             if data is None or data["name"] in ("", "oit_reply"):
@@ -32,14 +33,23 @@ class ToolsMixin:
                 raise AIError("format", "工具请求已失效")
             name, args = data["name"], data["arguments"]
             result = {"ok": False, "error": "当前不允许此工具"}
-            if name == "oit_memory_edit" and op is None:
+            if name == "oit_memory_edit" and (op is None or (isinstance(op, dict) and op.get("type") == "memory_event")):
                 from comm.comm_memory import apply_live_edit
+                if mem_preview is None:
+                    mem_preview = str(self.cfg.get("mem_live") or "")
                 action, target, content = args["action"], args["target"].strip(), args["text"].strip()
-                ok_edit, _preview, _disp, err_msg = apply_live_edit(
-                    str(self.cfg.get("mem_live") or ""), action, target, content, max_chars=MEM_MAX
+                ok_edit, preview, _disp, err_msg = apply_live_edit(
+                    mem_preview, action, target, content, max_chars=MEM_MAX
                 )
                 if ok_edit:
-                    op = {"type": "memory_event", "action": action, "target": target, "text": content}
+                    mem_preview = preview
+                    edit_item = {"action": action, "target": target, "text": content}
+                    if op is None:
+                        op = {"type": "memory_event", **edit_item}
+                    else:
+                        if "ops" not in op:
+                            op["ops"] = [{"action": op["action"], "target": op["target"], "text": op["text"]}]
+                        op["ops"].append(edit_item)
                     result = {"ok": True, "status": "queued_until_message_visible",
                               "next": "正式回复显示时保存这条实时记忆事件"}
                 else:
@@ -299,14 +309,23 @@ class ToolsMixin:
 
     def _memory_event_apply(self, op):
         from comm.comm_memory import apply_live_edit
-        action, target, content = op.get("action"), op.get("target", ""), op.get("text", "")
-        ok_edit, new_text, _disp, _err = apply_live_edit(
-            str(self.cfg.get("mem_live") or ""), action, target, content, max_chars=MEM_MAX
-        )
-        if not ok_edit:
+        edits = op.get("ops") if isinstance(op, dict) and isinstance(op.get("ops"), list) else [op]
+        cur_text = str(self.cfg.get("mem_live") or "")
+        applied = False
+        for item in edits:
+            if not isinstance(item, dict):
+                continue
+            action, target, content = item.get("action"), item.get("target", ""), item.get("text", "")
+            ok_edit, new_text, _disp, _err = apply_live_edit(
+                cur_text, action, target, content, max_chars=MEM_MAX
+            )
+            if ok_edit:
+                cur_text = new_text
+                applied = True
+        if not applied:
             return False
         now_ms = self._ms()
-        self.cfg["mem_live"] = new_text
+        self.cfg["mem_live"] = cur_text
         self.cfg["mem_live_ts"] = max(now_ms, int(self.cfg.get("mem_live_ts") or 0) + 1)
         self.cfg["mem_ts"] = max(now_ms, int(self.cfg.get("mem_ts") or 0) + 1, self.cfg["mem_live_ts"])
         return True
@@ -358,7 +377,7 @@ class ToolsMixin:
         styled = str(pending.get("styled_answer") or message.get("text") or "")[:8000]
         if not original or not styled:
             return
-        message["_img_wait_until"] = self._ms() + 30000
+        message["_img_wait_until"] = self._ms() + 90000
         msg_uid = message["uid"]
         session = pending.get("session") or self.persona_name()
         domain = pending.get("domain") or "学科"
@@ -413,12 +432,14 @@ class ToolsMixin:
             self._push()
         if not attached and message.get("text") == "[图片]" and not message.get("img"):
             was_released = not message.get("hold")
-            try:
-                self.messages.remove(message)
-            except ValueError:
-                pass
-            else:
-                if was_released:
+            if was_released:
+                if message in self.messages:
+                    message["text"] = "[解答图片生成失败]"
                     self.save_chat()
                     self._push()
+            else:
+                try:
+                    self.messages.remove(message)
+                except ValueError:
+                    pass
         self._changed()

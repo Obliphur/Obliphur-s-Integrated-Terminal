@@ -463,7 +463,10 @@ def grade_multimodal(
         raw, err = _invoke_with_circuit(prof, system, user_prompt, send_images, send_metas, call_fn, temperature=0.0)
         if raw is None:
             return None, err, prof
-        parsed = parse_grading_result(raw, confirmed_transcription=bool(confirmed_transcription))
+        try:
+            parsed = parse_grading_result(raw, confirmed_transcription=bool(confirmed_transcription))
+        except Exception as exc:
+            return None, f"解析失败: {exc}", prof
         return parsed, "", prof
 
     # 若候选池多于 2 个，且 p1 熔断/失败，允许后续替补
@@ -508,12 +511,13 @@ def grade_multimodal(
     models_used = [str(p.get("model") or p.get("label") or "") for _r, p in good]
     consensus_state = "single_model"
     arbitrated = False
+    self_arbitrated = False
     arb_reason = ""
     final_res = dict(r1)
     error_attribution = ""
 
     if len(good) >= 2:
-        r2, _prof2 = good[1]
+        r2, prof2 = good[1]
         need_arb, arb_reason = _needs_arbitration(r1, r2)
         if not need_arb:
             consensus_state = "agreed"
@@ -526,10 +530,14 @@ def grade_multimodal(
             if r2.get("sub_tags"):
                 final_res["sub_tags"] = list(dict.fromkeys([*(r1.get("sub_tags") or []), *r2["sub_tags"]]))[:4]
         else:
+            grader_keys = {_profile_key(prof1), _profile_key(prof2)}
             arb = arbiter_profile or next(
-                (p for p in candidates if _profile_key(p) not in {_profile_key(prof1)}),
-                prof1,
+                (p for p in candidates if _profile_key(p) not in grader_keys),
+                None,
             )
+            if arb is None:
+                arb = prof1
+                self_arbitrated = True
             # 随机打乱 A/B 顺序去位置偏置
             pair = [("评阅意见", r1), ("评阅意见", r2)]
             random.shuffle(pair)
@@ -558,8 +566,13 @@ def grade_multimodal(
             )
             arb_user = user_prompt + "\n\n【匿名双路评阅报告】\n" + json.dumps(anon_reports, ensure_ascii=False)
             raw_arb, err_arb = _invoke_with_circuit(arb, arb_sys, arb_user, send_images, send_metas, call_fn, temperature=0.0)
+            arb_parsed = None
             if raw_arb is not None:
-                arb_parsed = parse_grading_result(raw_arb, confirmed_transcription=bool(confirmed_transcription))
+                try:
+                    arb_parsed = parse_grading_result(raw_arb, confirmed_transcription=bool(confirmed_transcription))
+                except Exception as exc:
+                    err_arb = f"解析失败: {exc}"
+            if arb_parsed is not None:
                 final_res = arb_parsed
                 arbitrated = True
                 consensus_state = "arbitrated"
@@ -594,6 +607,7 @@ def grade_multimodal(
         "verdict": final_res.get("verdict"),
         "consensus_state": consensus_state,
         "arbitrated": arbitrated,
+        "self_arbitrated": self_arbitrated,
         "arbitration_reason": arb_reason,
         "error_attribution": error_attribution,
         "latency_ms": latency_ms,
@@ -604,6 +618,7 @@ def grade_multimodal(
         "trace_id": trace_id,
         "consensus_state": consensus_state,
         "arbitrated": arbitrated,
+        "self_arbitrated": self_arbitrated,
         "error_attribution": error_attribution,
         "models_used": models_used,
         "latency_ms": latency_ms,

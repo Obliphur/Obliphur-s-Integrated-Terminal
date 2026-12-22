@@ -180,16 +180,43 @@ def merge(st, incoming, now, today):
     capture(st, now)
     rows = dict(_rows(st))
     changed = False
+    stale_terms = []
     for key, r in remote.items():
         if not _valid(key, r):
             continue
         if key in rows and _rank(rows[key]) >= _rank(r):
             continue
+        prev = rows.get(key)
         rows[key] = dict(r, ts=_int(r.get('ts')))
         if r['status'] not in ACTIVE or r.get('muted'):
-            st['dream_notes'] = {}
+            # 仅在远端新标记的失效/静音条目与本机既有活跃条目冲突时按需清理预热，避免无关历史墓碑清空整份 dream_notes。
+            if prev and prev['status'] in ACTIVE and not prev.get('muted'):
+                stale_terms.append(str(prev.get('text') or ''))
+            elif r.get('text'):
+                stale_terms.append(str(r.get('text') or ''))
         changed = True
     if changed:
+        if stale_terms and isinstance(st.get('dream_notes'), dict) and st['dream_notes']:
+            notes = dict(st['dream_notes'])
+            kws = set()
+            for txt in stale_terms:
+                kws.update(_terms(txt))
+            if kws:
+                for field in ('today_brief', 'yesterday_recap', 'study_warmup', 'focus_guard', 'tomorrow_hook', 'observation'):
+                    val = str(notes.get(field) or '')
+                    if val and any(k in val.lower() for k in kws):
+                        notes[field] = ''
+                if isinstance(notes.get('proactive_pool'), list):
+                    notes['proactive_pool'] = [
+                        item for item in notes['proactive_pool']
+                        if not any(k in json.dumps(item, ensure_ascii=False).lower() for k in kws)
+                    ]
+                if isinstance(notes.get('life_plan'), list):
+                    notes['life_plan'] = [
+                        item for item in notes['life_plan']
+                        if not any(k in json.dumps(item, ensure_ascii=False).lower() for k in kws)
+                    ]
+                st['dream_notes'] = notes
         _save(st, rows)
         project(st, today)
     return changed

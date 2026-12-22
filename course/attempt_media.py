@@ -42,26 +42,50 @@ class MediaCorruptError(ValueError):
     """单张图片校验失败、截断或损坏；严禁触发全局数据重置。"""
 
 
+class MediaKeyUnavailableError(RuntimeError):
+    """securefile 已启用但主密钥暂不可用；严禁按明文或空索引静默降级。"""
+
+
 def _derive_media_keys() -> tuple[bytes, bytes] | None:
     """当 securefile 已启用且主密钥可用时，派生图片专用的加密与 MAC 子密钥。"""
-    try:
-        if not securefile.enabled():
-            return None
-        master = getattr(securefile, "_key", None)
-        if not master or not isinstance(master, (bytes, bytearray)):
-            return None
-        media_root = hmac.new(bytes(master), _MEDIA_KEY_LABEL, hashlib.sha256).digest()
-        ke = hmac.new(media_root, b"enc", hashlib.sha256).digest()
-        km = hmac.new(media_root, b"mac", hashlib.sha256).digest()
-        return ke, km
-    except Exception:
+    if not securefile.enabled():
         return None
+    sf_lock = getattr(securefile, "_lock", None)
+    if sf_lock is not None:
+        with sf_lock:
+            master = getattr(securefile, "_key", None)
+    else:
+        master = getattr(securefile, "_key", None)
+    if not master or not isinstance(master, (bytes, bytearray)):
+        raise MediaKeyUnavailableError("加密模式已启用，但主密钥暂不可用")
+    media_root = hmac.new(bytes(master), _MEDIA_KEY_LABEL, hashlib.sha256).digest()
+    ke = hmac.new(media_root, b"enc", hashlib.sha256).digest()
+    km = hmac.new(media_root, b"mac", hashlib.sha256).digest()
+    return ke, km
+
+
+def _safe_is_encrypted() -> bool:
+    try:
+        return _derive_media_keys() is not None
+    except MediaKeyUnavailableError:
+        return bool(securefile.enabled())
 
 
 def _xor_bytes(data: bytes, keystream: bytes) -> bytes:
     if not data:
         return b""
-    return (int.from_bytes(data, "big") ^ int.from_bytes(keystream, "big")).to_bytes(len(data), "big")
+    # 按 64KB 分块异或，避免整图转为超大 Python int 造成 4–5x 内存峰值
+    chunk = 65536
+    n = len(data)
+    out = bytearray(n)
+    for off in range(0, n, chunk):
+        end = min(off + chunk, n)
+        db = data[off:end]
+        kb = keystream[off:end]
+        out[off:end] = (
+            int.from_bytes(db, "big") ^ int.from_bytes(kb, "big")
+        ).to_bytes(end - off, "big")
+    return bytes(out)
 
 
 def seal_media(plain: bytes) -> bytes:
@@ -162,41 +186,73 @@ class AttemptMediaStore:
         self.thumb_dir = os.path.join(self.root, "thumb")
         self.cache_dir = os.path.join(self.root, "cache")
         self.index_path = os.path.join(self.root, "index.json")
+        self.index_bak_path = self.index_path + ".bak"
         self._lock = threading.RLock()
         self._index: dict | None = None
+        self._index_degraded: bool = False
 
     def _ensure_dirs(self):
         os.makedirs(self.orig_dir, exist_ok=True)
         os.makedirs(self.thumb_dir, exist_ok=True)
         os.makedirs(self.cache_dir, exist_ok=True)
 
+    @staticmethod
+    def _parse_index_bytes(raw: bytes) -> dict | None:
+        if raw.startswith(MAGIC):
+            plain = unseal_media(raw)
+        else:
+            if _derive_media_keys() is not None:
+                raise MediaCorruptError("加密模式下发现未封装索引")
+            plain = raw
+        parsed = json.loads(plain.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return None
+        data = {"version": int(parsed.get("version") or 1), "items": {}, "annotations": {}}
+        if isinstance(parsed.get("items"), dict):
+            data["items"] = parsed["items"]
+        if isinstance(parsed.get("annotations"), dict):
+            data["annotations"] = parsed["annotations"]
+        return data
+
     def _load_index(self) -> dict:
         if self._index is not None:
             return self._index
         self._ensure_dirs()
         data = {"version": 1, "items": {}, "annotations": {}}
+        primary_nonempty = False
+        primary_failed = False
         if os.path.isfile(self.index_path):
             try:
                 with open(self.index_path, "rb") as f:
                     raw = f.read()
                 if raw:
-                    # 尝试兼容 OITM1 / 明文 JSON
+                    primary_nonempty = True
                     try:
-                        if raw.startswith(MAGIC):
-                            plain = unseal_media(raw)
-                        else:
-                            plain = raw
-                        parsed = json.loads(plain.decode("utf-8"))
-                        if isinstance(parsed, dict):
-                            data["version"] = int(parsed.get("version") or 1)
-                            if isinstance(parsed.get("items"), dict):
-                                data["items"] = parsed["items"]
-                            if isinstance(parsed.get("annotations"), dict):
-                                data["annotations"] = parsed["annotations"]
+                        parsed = self._parse_index_bytes(raw)
+                        if parsed is not None:
+                            self._index_degraded = False
+                            self._index = parsed
+                            return self._index
+                        primary_failed = True
                     except (MediaCorruptError, ValueError, UnicodeDecodeError):
-                        pass
+                        primary_failed = True
             except OSError:
+                primary_failed = True
+        if primary_failed and os.path.isfile(self.index_bak_path):
+            try:
+                with open(self.index_bak_path, "rb") as f:
+                    bak_raw = f.read()
+                if bak_raw:
+                    parsed_bak = self._parse_index_bytes(bak_raw)
+                    if parsed_bak is not None:
+                        self._index_degraded = False
+                        self._index = parsed_bak
+                        return self._index
+            except (MediaCorruptError, ValueError, UnicodeDecodeError, OSError):
                 pass
+        if primary_failed and primary_nonempty:
+            # 主索引与 .bak 均不可读且原文件非空：标记降级，禁止静默覆盖原文件
+            self._index_degraded = True
         self._index = data
         return self._index
 
@@ -207,7 +263,19 @@ class AttemptMediaStore:
         plain = json.dumps(self._index, ensure_ascii=False, indent=1).encode("utf-8")
         # 索引文件独立于 securefile.json 托管路径，使用 OITM1 或明文原子写入
         payload = seal_media(plain)
+        if self._index_degraded and os.path.isfile(self.index_path):
+            corrupt_dst = f"{self.index_path}.corrupt.{int(time.time())}"
+            try:
+                shutil.copy2(self.index_path, corrupt_dst)
+            except OSError:
+                pass
+        elif os.path.isfile(self.index_path):
+            try:
+                shutil.copy2(self.index_path, self.index_bak_path)
+            except OSError:
+                pass
         _atomic_write_bytes(self.index_path, payload)
+        self._index_degraded = False
 
     def _blob_path(self, kind: str, sha256_hex: str, ext: str, tier: str = "") -> str:
         prefix = sha256_hex[:2]
@@ -550,7 +618,7 @@ class AttemptMediaStore:
                 "total_bytes": orig_bytes + thumb_bytes + cache_bytes,
                 "index_count": len(idx["items"]),
                 "corrupt_count": corrupt_count,
-                "encrypted": _derive_media_keys() is not None,
+                "encrypted": _safe_is_encrypted(),
             }
 
     def clear_cache(self, tier: str = "") -> int:

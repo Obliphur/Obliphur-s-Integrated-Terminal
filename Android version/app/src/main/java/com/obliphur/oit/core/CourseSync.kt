@@ -153,7 +153,7 @@ internal object CourseSync {
     private fun mergeImageRefs(localRefs: JSONArray?, remoteRefs: JSONArray?): JSONArray {
         val out = JSONArray()
         val seen = linkedSetOf<String>()
-        for (src in listOf(remoteRefs, localRefs)) {
+        for (src in listOf(localRefs, remoteRefs)) {
             if (src == null) continue
             for (i in 0 until src.length()) {
                 val ref = src.optJSONObject(i) ?: continue

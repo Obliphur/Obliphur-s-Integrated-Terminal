@@ -282,19 +282,19 @@ object Ai {
                 if (reason == "max_tokens" || reason == "model_context_window_exceeded") {
                     throw AiError("format", "模型回复超出长度上限被截断 ($reason)", truncated = true)
                 }
-                if (reason == "refusal") throw AiError("format", "模型回复被内容安全策略拦截 ($reason)")
+                if (reason == "refusal") throw AiError("safety", "模型回复被内容安全策略拦截 ($reason)")
             }
             "gemini" -> {
                 if (reason in setOf("STOP", "TOOL_CALLS", "FUNCTION_CALL")) return
                 if (reason == "MAX_TOKENS") throw AiError("format", "模型回复超出长度上限被截断 ($reason)", truncated = true)
                 if (reason in setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY")) {
-                    throw AiError("format", "模型回复被内容安全策略拦截 ($reason)")
+                    throw AiError("safety", "模型回复被内容安全策略拦截 ($reason)")
                 }
                 throw AiError("format", "模型回复异常结束 ($reason)")
             }
             else -> {
                 if (reason == "length") throw AiError("format", "模型回复超出长度上限被截断 ($reason)", truncated = true)
-                if (reason == "content_filter") throw AiError("format", "模型回复被内容安全策略拦截 ($reason)")
+                if (reason == "content_filter") throw AiError("safety", "模型回复被内容安全策略拦截 ($reason)")
             }
         }
     }
@@ -345,6 +345,7 @@ object Ai {
     }
     /** 这个线程里的下一次请求, 最后一条用户消息带上这张图片 (请求线程开头设置, 用完清掉; chatFn 的签名不变). */
     val imageLocal = ThreadLocal<ImagePart?>()
+    private val preparedImageCache = ThreadLocal<MutableMap<String, ImagePart>?>()
     const val OCR_MAX_BYTES = 4_500_000                 // 图片文件最大多大 (Anthropic 接口按 base64 ≤ 5 MB 兜底至 3.6 MiB)
     const val OCR_TOKENS = 4096
     const val OCR_USER = "请提取这张图片上的文字."
@@ -382,7 +383,14 @@ object Ai {
     }
 
     internal fun imageContent(p: Profile, img: ImagePart, text: String): JSONArray {
-        val parts = imageContent(p.protocol, img.prepared(p.quality, p.protocol), text)
+        val cache = preparedImageCache.get()
+        val cacheKey = "${p.quality}|${p.protocol}|${System.identityHashCode(img)}"
+        val preparedImg = if (cache != null) {
+            cache.getOrPut(cacheKey) { img.prepared(p.quality, p.protocol) }
+        } else {
+            img.prepared(p.quality, p.protocol)
+        }
+        val parts = imageContent(p.protocol, preparedImg, text)
         if (familyOf(p) == "chatgpt" || isOpenAiReasoning(p.model)) {
             val detail = when (p.quality) {
                 "high", "original" -> "high"
@@ -889,7 +897,9 @@ object Ai {
         var truncationRetries = 0
         var upstreamErr: AiError? = null
         var d: JSONObject
-        while (true) {
+        val prevPreparedCache = preparedImageCache.get()
+        preparedImageCache.set(HashMap())
+        try { while (true) {
             var emitted = false
             val deltaHook: ((String) -> Unit)? = if (useStream && onDelta != null) {
                 { text ->
@@ -927,9 +937,13 @@ object Ai {
                 else if (reqMaxTokens > maxTokens) { reqMaxTokens = maxTokens; lastDropped = "max_tokens" }
                 else throw e
             }
+        } } finally {
+            preparedImageCache.set(prevPreparedCache)
         }
         if (d.has("error") && !d.isNull("error")) throw AiError("upstream", streamErrorDetail(d, p.apiKey))
-        val out = if (p.protocol == "gemini") geminiText(d) else try {
+        val allowPlainGemini = imageLocal.get() != null || p.course ||
+            system.contains("JSON", ignoreCase = true)
+        val out = if (p.protocol == "gemini") geminiText(d, fallbackPlain = allowPlainGemini) else try {
             if (p.protocol == "anthropic") {
                 val arr = d.optJSONArray("content") ?: JSONArray()
                 (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
@@ -1093,7 +1107,7 @@ object Ai {
                 val d = RequestPolicy.dispatch(p, body) { send(p, it, timeoutMs) }
                 used(d)
                 sourceUrls?.addAll(geminiSourceUrls(d))
-                text = geminiText(d)
+                text = geminiText(d, fallbackPlain = true)
             }
             "anthropic" -> {
                 val body = buildBody(p, system, messages, maxTokens, temperature, cache, false, p.requestEffort !in listOf("", "default"))

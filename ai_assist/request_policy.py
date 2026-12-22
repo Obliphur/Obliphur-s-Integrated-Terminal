@@ -140,9 +140,11 @@ def wire(body):
 
 def lower(profile, body, level):
     new = dict(body)
-    for key in ("generationConfig", "thinking"):
-        if key in new:
+    for key in ("generationConfig", "thinking", "output_config"):
+        if isinstance(new.get(key), dict):
             new[key] = dict(new[key])
+    if "generationConfig" in new and isinstance(new["generationConfig"].get("thinkingConfig"), dict):
+        new["generationConfig"]["thinkingConfig"] = dict(new["generationConfig"]["thinkingConfig"])
     if level == "default":
         for key in ("reasoning", "reasoning_effort", "thinking", "output_config"):
             new.pop(key, None)
@@ -150,7 +152,10 @@ def lower(profile, body, level):
     elif "max_output_tokens" in new:
         new["reasoning"] = {"effort": level}
     else:
-        apply_effort(dict(profile, effort=level), new)
+        prof = dict(profile, effort=level)
+        if "protocol" not in prof:
+            prof["protocol"] = profile.get("protocol")
+        apply_effort(prof, new)
     return new
 
 
@@ -177,6 +182,9 @@ def dispatch(profile, body, send):
            level, wire(body)[0], tuple(k for k in ("reasoning", "reasoning_effort", "thinking", "output_config",
                                                   "generationConfig", "max_output_tokens") if k in body))
     with _lock:
+        expired = [k for k, (exp, _) in _routes.items() if exp <= started]
+        for k in expired:
+            _routes.pop(k, None)
         expires, cached = _routes.get(key, (0, None))
     if not strict and expires > started:
         route.append(str(wire(body)[0]))
@@ -206,6 +214,9 @@ def dispatch(profile, body, send):
             continue
         if changed and not result.get("error"):
             with _lock:
+                expired = [k for k, (exp, _) in _routes.items() if exp <= started]
+                for k in expired:
+                    _routes.pop(k, None)
                 if len(_routes) >= 128:
                     _routes.pop(next(iter(_routes)))
                 _routes[key] = (started + 600, level)

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -34,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,8 +46,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.ai.Ai
+import com.obliphur.oit.ai.enforceProtocolBytes
 import com.obliphur.oit.ai.enhanceDocument
 import com.obliphur.oit.ai.rotate90
 import com.obliphur.oit.core.CourseDefinition
@@ -107,7 +111,9 @@ internal fun AnswerImages(
     val o = LocalOit.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var camera by remember { mutableStateOf<File?>(null) }
+    var cameraPath by rememberSaveable { mutableStateOf("") }
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
+    var removedPage by remember { mutableStateOf<Pair<Int, AnswerImage>?>(null) }
 
     fun append(uris: List<Uri>, photo: File? = null) {
         if (busy || uris.isEmpty()) { photo?.delete(); return }
@@ -145,14 +151,18 @@ internal fun AnswerImages(
                 val updated = withContext(Dispatchers.IO) {
                     val rotated = if (nextRotation % 4 != 0) rotate90(target.baseBytes, nextRotation) else target.baseBytes
                     val processed = if (nextEnhance != "orig") enhanceDocument(rotated, nextEnhance) else rotated
-                    val preview = requireNotNull(decodePreviewImage(processed)) { "图片处理失败" }
+                    val fitted = if (processed.size > MASTERY_IMAGE_MAX_BYTES) {
+                        runCatching { enforceProtocolBytes(processed, MASTERY_IMAGE_MAX_BYTES) }
+                            .getOrElse { throw IllegalStateException("第 ${index + 1} 页处理后仍超过 4MB，请裁剪或还原原图") }
+                    } else processed
+                    val preview = requireNotNull(decodePreviewImage(fitted)) { "图片处理失败" }
                     AnswerImage(
-                        bytes = processed,
+                        bytes = fitted,
                         preview = preview,
                         baseBytes = target.baseBytes,
                         enhanceMode = nextEnhance,
                         rotation = ((nextRotation % 4) + 4) % 4,
-                        sha256 = CourseMediaStore.sha256Hex(processed),
+                        sha256 = CourseMediaStore.sha256Hex(fitted),
                     )
                 }
                 if (index in images.indices && images[index] === target) {
@@ -168,9 +178,40 @@ internal fun AnswerImages(
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { append(it) }
     val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val file = camera
-        camera = null
+        val file = cameraPath.takeIf { it.isNotEmpty() }?.let { File(it) }
+        cameraPath = ""
         if (ok && file != null) append(listOf(Uri.fromFile(file)), file) else file?.delete()
+    }
+
+    previewIndex?.let { idx ->
+        val img = images.getOrNull(idx)
+        if (img == null) {
+            previewIndex = null
+        } else {
+            Dialog(onDismissRequest = { previewIndex = null }) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(o.bg)
+                        .border(1.dp, o.border, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("第 ${idx + 1} 页预览", color = o.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Image(
+                        img.preview,
+                        "第 ${idx + 1} 页放大预览",
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 520.dp)
+                            .aspectRatio(img.preview.width.toFloat() / img.preview.height.coerceAtLeast(1)),
+                        contentScale = ContentScale.Fit,
+                    )
+                    PlainButton("关闭", true, Modifier.align(Alignment.End)) { previewIndex = null }
+                }
+            }
+        }
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,11 +222,11 @@ internal fun AnswerImages(
                     try {
                         val dir = File(context.cacheDir, "comm_camera").apply { mkdirs() }
                         val file = File.createTempFile("answer-", ".jpg", dir)
-                        camera = file
+                        cameraPath = file.absolutePath
                         take.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file))
                     } catch (_: Exception) {
-                        camera?.delete()
-                        camera = null
+                        cameraPath.takeIf { it.isNotEmpty() }?.let { File(it).delete() }
+                        cameraPath = ""
                         report("无法打开相机")
                     }
                 },
@@ -222,12 +263,19 @@ internal fun AnswerImages(
                             .padding(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(6.dp))) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(92.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(o.bg)
+                                .clickable { previewIndex = index },
+                        ) {
                             Image(
                                 image.preview,
                                 "第 ${index + 1} 页作答图片",
                                 Modifier.fillMaxWidth().height(92.dp),
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.Fit,
                             )
                             Surface(
                                 color = Color(0xCC111827),
@@ -275,7 +323,11 @@ internal fun AnswerImages(
                                 }
                             }
                             MiniChip("旋转", !busy) { transform(index, image.enhanceMode, image.rotation + 1) }
-                            MiniChip("×", !busy, color = o.danger) { images.removeAt(index) }
+                            MiniChip("×", !busy, color = o.danger) {
+                                if (index in images.indices) {
+                                    removedPage = index to images.removeAt(index)
+                                }
+                            }
                         }
                         Row(
                             Modifier.fillMaxWidth(),
@@ -296,6 +348,20 @@ internal fun AnswerImages(
                             ) { transform(index, bwNext, image.rotation) }
                         }
                     }
+                }
+            }
+        }
+        removedPage?.let { (idx, removed) ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Dim("已移除第 ${idx + 1} 页", size = 12)
+                MiniChip("撤销", !busy, color = o.accent) {
+                    val targetIdx = idx.coerceIn(0, images.size)
+                    images.add(targetIdx, removed)
+                    removedPage = null
                 }
             }
         }
@@ -446,10 +512,11 @@ internal fun MasteryPanel(
                     val next = when (action) {
                         "discard" -> JSONObject(m.toString()).apply { remove("active") }
                         "hint", "grade" -> {
+                            val res = finishLegacyRequest(action, course, topic, lesson, store, response, images)
                             if (action == "grade" && attachments.isNotEmpty()) {
                                 persistAnswerImages(CourseMediaStore(OitApp.instance.core.dir), attachments.toList())
                             }
-                            finishLegacyRequest(action, course, topic, lesson, store, response, images)
+                            res
                         }
                         else -> error("旧版课时检验已停用")
                     }

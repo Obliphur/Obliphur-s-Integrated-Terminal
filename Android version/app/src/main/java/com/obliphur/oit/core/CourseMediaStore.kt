@@ -3,10 +3,12 @@ package com.obliphur.oit.core
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import com.obliphur.oit.ai.Ai
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -134,7 +136,21 @@ class CourseMediaStore(private val baseDir: File) {
     private fun imageSize(raw: ByteArray): Pair<Int, Int> {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds) }
-        return maxOf(0, bounds.outWidth) to maxOf(0, bounds.outHeight)
+        val w = maxOf(0, bounds.outWidth)
+        val h = maxOf(0, bounds.outHeight)
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(raw)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        return when (orientation) {
+            ExifInterface.ORIENTATION_TRANSPOSE,
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ExifInterface.ORIENTATION_TRANSVERSE,
+            ExifInterface.ORIENTATION_ROTATE_270 -> h to w
+            else -> w to h
+        }
     }
 
     /** 写入原图字节并去重，同时可选生成缩略图；返回引用元数据 JSONObject。 */
@@ -240,7 +256,7 @@ class CourseMediaStore(private val baseDir: File) {
     }
 
     /** 读取指定槽位（orig/thumb）的原始字节；不存在返回 null，orig 校验失败标记 corrupt 并返回 null。 */
-    fun readBytes(sha256: String, kind: String = "orig"): ByteArray? {
+    fun readBytes(sha256: String, kind: String = "orig", verifyHash: Boolean = true): ByteArray? {
         val sha = normalizeHash(sha256) ?: return null
         val slot = if (kind == "thumb") "thumb" else "orig"
         val file = lock.withLock {
@@ -251,7 +267,7 @@ class CourseMediaStore(private val baseDir: File) {
             candidate ?: findExisting(slot, sha)
         } ?: return null
         val raw = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (slot == "orig") {
+        if (verifyHash && slot == "orig") {
             val actual = sha256Hex(raw)
             if (actual != sha) {
                 markCorrupt(sha, "sha256 不匹配")
@@ -262,10 +278,10 @@ class CourseMediaStore(private val baseDir: File) {
     }
 
     /** 读取指定哈希的图片字节与 MIME。 */
-    fun readWithMime(sha256: String, kind: String = "orig"): Pair<ByteArray, String>? {
+    fun readWithMime(sha256: String, kind: String = "orig", verifyHash: Boolean = true): Pair<ByteArray, String>? {
         val sha = normalizeHash(sha256) ?: return null
         val slot = if (kind == "thumb") "thumb" else "orig"
-        val bytes = readBytes(sha, slot) ?: return null
+        val bytes = readBytes(sha, slot, verifyHash = verifyHash) ?: return null
         val mime = lock.withLock {
             val rec = loadIndex().getJSONObject("items").optJSONObject(sha)
             val mKey = if (slot == "thumb") "thumb_mime" else "mime"
@@ -279,11 +295,92 @@ class CourseMediaStore(private val baseDir: File) {
     /** 获取缩略图字节；若缩略图缺失但原图存在，则懒生成并落盘。 */
     fun getThumb(sha256: String, maxSide: Int = 640): ByteArray? {
         val sha = normalizeHash(sha256) ?: return null
-        readBytes(sha, "thumb")?.let { return it }
+        readBytes(sha, "thumb", verifyHash = false)?.let { return it }
         val orig = readBytes(sha, "orig") ?: return null
         val tBytes = makeThumbnail(orig, maxSide) ?: return null
         putThumbBytes(sha, tBytes, "image/jpeg")
         return tBytes
+    }
+
+    /** 删除单个哈希对应的原图、缩略图、索引记录和待推送队列项。 */
+    fun removeBlob(sha256: String): Boolean {
+        val sha = normalizeHash(sha256) ?: return false
+        return lock.withLock {
+            var removed = false
+            val idx = loadIndex()
+            val items = idx.getJSONObject("items")
+            val rec = items.optJSONObject(sha)
+            for ((slot, relKey) in listOf("orig" to "orig_rel", "thumb" to "thumb_rel")) {
+                val rel = rec?.optString(relKey).orEmpty()
+                if (rel.isNotBlank()) {
+                    val f = File(root, rel)
+                    if (f.isFile && f.delete()) removed = true
+                }
+                findExisting(slot, sha)?.let { f ->
+                    if (f.isFile && f.delete()) removed = true
+                }
+            }
+            if (items.has(sha)) {
+                items.remove(sha)
+                runCatching { saveIndex(idx) }
+                removed = true
+            }
+            val arr = readPendingArray()
+            val nextPending = JSONArray()
+            var pendingChanged = false
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("sha256") == sha) {
+                    pendingChanged = true
+                } else {
+                    nextPending.put(obj)
+                }
+            }
+            if (pendingChanged) {
+                runCatching { atomicWrite(pendingPushFile, nextPending.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            removed
+        }
+    }
+
+    /** 清理未被引用且超过宽限期的孤立媒体文件，返回删除的哈希数量。 */
+    fun gcOrphans(keepHashes: Set<String>, graceMs: Long = 24L * 3600_000L): Int {
+        val keep = keepHashes.mapNotNull { normalizeHash(it) }.toSet()
+        val nowMs = System.currentTimeMillis()
+        val candidates = mutableSetOf<String>()
+        lock.withLock {
+            val items = loadIndex().getJSONObject("items")
+            items.keys().forEach { raw ->
+                val sha = normalizeHash(raw) ?: return@forEach
+                if (sha in keep) return@forEach
+                val rec = items.optJSONObject(sha)
+                val updatedMs = (rec?.optLong("updated_at", 0L) ?: 0L) * 1000L
+                val createdMs = (rec?.optLong("created_at", 0L) ?: 0L) * 1000L
+                val lastMs = maxOf(updatedMs, createdMs)
+                if (graceMs <= 0L || lastMs <= 0L || nowMs - lastMs >= graceMs) {
+                    candidates.add(sha)
+                }
+            }
+            for (dir in listOf(origDir, thumbDir)) {
+                if (!dir.isDirectory) continue
+                dir.listFiles()?.forEach { sub ->
+                    if (!sub.isDirectory) return@forEach
+                    sub.listFiles()?.forEach { file ->
+                        if (!file.isFile) return@forEach
+                        val sha = normalizeHash(file.name.substringBeforeLast('.')) ?: return@forEach
+                        if (sha in keep) return@forEach
+                        if (graceMs <= 0L || nowMs - file.lastModified() >= graceMs) {
+                            candidates.add(sha)
+                        }
+                    }
+                }
+            }
+        }
+        var removed = 0
+        for (sha in candidates) {
+            if (removeBlob(sha)) removed++
+        }
+        return removed
     }
 
     /** 返回给定哈希列表中本地缺失、非法或已标记损坏的哈希。 */
@@ -383,19 +480,21 @@ class CourseMediaStore(private val baseDir: File) {
         return out
     }
 
-    /** 返回本机清单（供设备同步 course_media 清单交换使用）。 */
+    /** 返回本机清单：{sha256: {"thumb": bool, "orig": bool}}，对齐桌面 devsync 标准 schema。 */
     fun inventory(): JSONObject = lock.withLock {
-        val orig = JSONArray()
-        val thumb = JSONArray()
+        val out = JSONObject()
         val items = loadIndex().getJSONObject("items")
         items.keys().forEach { sha ->
             if (!SHA256_REGEX.matches(sha)) return@forEach
             val rec = items.optJSONObject(sha) ?: return@forEach
             if (rec.optBoolean("corrupt")) return@forEach
-            if (hasBlob(sha, "orig")) orig.put(sha)
-            if (hasBlob(sha, "thumb")) thumb.put(sha)
+            val hasOrig = hasBlob(sha, "orig")
+            val hasThumb = hasBlob(sha, "thumb")
+            if (hasOrig || hasThumb) {
+                out.put(sha, JSONObject().put("thumb", hasThumb).put("orig", hasOrig))
+            }
         }
-        JSONObject().put("orig", orig).put("thumb", thumb)
+        out
     }
 
     private fun readPendingArray(): JSONArray = runCatching {

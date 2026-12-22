@@ -33,7 +33,7 @@ def _load_one_json(path: str) -> tuple[dict[str, Any] | None, bool]:
     except (ValueError, UnicodeDecodeError):
         return None, True
     except Exception:
-        pass
+        return None, False
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)

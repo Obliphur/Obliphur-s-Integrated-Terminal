@@ -143,11 +143,19 @@ class _AIHandlersMixin:
                 return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
             # 若前端只传 image_refs 而未传 base64，按需从 AttemptMediaStore 解码回填给多模态教师
             resolved_images = image_data
+            image_warnings: list[str] = []
+            max_teacher_images = 6
+            if image_refs and len(image_refs) > max_teacher_images:
+                dropped_cnt = len(image_refs) - max_teacher_images
+                image_refs = image_refs[:max_teacher_images]
+                image_warnings.append(f"提问附带图片超过 {max_teacher_images} 张，已保留前 {max_teacher_images} 张（忽略 {dropped_cnt} 张）。")
             if not resolved_images and image_refs and getattr(self, "attempt_media", None) is not None:
                 tmp_urls = []
-                for ref in image_refs[:12]:
+                failed_cnt = 0
+                for ref in image_refs:
                     sha = str(ref.get("sha256") or ref.get("id") or "").strip().lower() if isinstance(ref, dict) else str(ref or "").strip().lower()
                     if not sha:
+                        failed_cnt += 1
                         continue
                     try:
                         res = self.attempt_media.read_bytes(sha, kind="orig")
@@ -163,8 +171,24 @@ class _AIHandlersMixin:
                         if not mime:
                             mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else ("image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg")
                         tmp_urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
+                    else:
+                        failed_cnt += 1
                 if tmp_urls:
                     resolved_images = tmp_urls
+                    if failed_cnt > 0:
+                        image_warnings.append(f"有 {failed_cnt} 张图片读取失败，已仅携带成功读取的 {len(tmp_urls)} 张。")
+                elif failed_cnt > 0:
+                    if not prompt:
+                        return {"ok": False, "error": f"所选 {failed_cnt} 张图片均读取失败，请重新上传或拍摄后再提问。"}
+                    image_warnings.append(f"所选 {failed_cnt} 张图片均读取失败，本次提问未附带图片。")
+            elif not resolved_images and image_refs and getattr(self, "attempt_media", None) is None:
+                if not prompt:
+                    return {"ok": False, "error": "媒体存储未就绪，无法读取所选图片，请重新上传或粘贴图片。"}
+                image_warnings.append("媒体存储未就绪，本次提问未附带已引用的图片。")
+            effective_prompt = prompt
+            if image_warnings:
+                warn_line = "；".join(image_warnings)
+                effective_prompt = f"{prompt}\n\n[图片提示：{warn_line}]".strip() if prompt else f"[图片提示：{warn_line}]"
             fallback = self._ai_profile("teacher")
             job_id = f"tjob_{uuid.uuid4().hex[:10]}"
             with self._teacher_jobs_lock:
@@ -178,7 +202,7 @@ class _AIHandlersMixin:
                     ask_kw = dict(
                         course=course,
                         course_label=course_label,
-                        prompt=prompt,
+                        prompt=effective_prompt,
                         unit=unit,
                         unit_info=unit_info,
                         learner_summary=learner_summary,
@@ -252,6 +276,9 @@ class _AIHandlersMixin:
                         "lesson_note": lesson_note,
                         "next_lesson": next_lesson,
                     }
+                    if image_warnings:
+                        payload["image_warnings"] = image_warnings
+                        payload["warning"] = "；".join(image_warnings)
                     with self._teacher_jobs_lock:
                         self._teacher_jobs[job_id] = payload
                         self._prune_jobs(self._teacher_jobs)
@@ -397,6 +424,31 @@ class _AIHandlersMixin:
                             if sha:
                                 out.setdefault("thumb_url", f"/api/course_media/{sha}?variant=thumb")
                                 out.setdefault("orig_url", f"/api/course_media/{sha}?variant=orig")
+                        irefs = photo_res.get("image_refs")
+                        if isinstance(irefs, list):
+                            norm_refs = []
+                            for item in irefs:
+                                if isinstance(item, dict):
+                                    sha = str(item.get("sha256") or item.get("id") or "").strip().lower()
+                                    if sha:
+                                        nr = {
+                                            **item,
+                                            "sha256": sha,
+                                            "id": str(item.get("id") or sha),
+                                            "thumb_url": item.get("thumb_url") or f"/api/course_media/{sha}?variant=thumb",
+                                            "orig_url": item.get("orig_url") or f"/api/course_media/{sha}?variant=orig",
+                                        }
+                                        norm_refs.append(nr)
+                                    else:
+                                        norm_refs.append(item)
+                                else:
+                                    norm_refs.append(item)
+                            out["image_refs"] = norm_refs
+                            if norm_refs and isinstance(norm_refs[0], dict):
+                                if norm_refs[0].get("thumb_url"):
+                                    out.setdefault("thumb_url", norm_refs[0]["thumb_url"])
+                                if norm_refs[0].get("orig_url"):
+                                    out.setdefault("orig_url", norm_refs[0]["orig_url"])
                         return out
                     raw = photo_res
                     mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else "image/png"

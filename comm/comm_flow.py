@@ -193,7 +193,7 @@ class FlowMixin:
         """上次整理之后的新消息 (对方拒绝 / 系统消息不算)."""
         upto = int(self.cfg.get("mem_upto") or 0)
         return [m for m in self.messages
-                if m.get("role") in ("me", "ai") and int(m.get("ts") or 0) > upto]
+                if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m and int(m.get("ts") or 0) > upto]
 
     def _mem_due(self) -> bool:
         if self._mem_busy or self._dream_busy or self.busy or self._bg_busy:
@@ -263,6 +263,7 @@ class FlowMixin:
             self._mem_next = self._ms() + MEM_GAP * 1000
             return
         if snapshot and snapshot != (self.cfg.get('clear_ts', 0), self.cfg.get('mem_ts', 0)):
+            self._mem_next = self._ms() + 60_000
             return
         data = comm_book.unpack(reply)
         text = comm_book.safe_summary(self.cfg, data.get('mem_auto'), evidence)
@@ -378,6 +379,7 @@ class FlowMixin:
             return
         now_ms = self._ms()
         if revision is not None and revision != self.cfg.get('mem_ts', 0):
+            self._dream_next = now_ms + 60_000
             return
         valid = {m.get('uid') for m in evidence}
         for card in parsed.get('topic_cards', []):
@@ -411,7 +413,13 @@ class FlowMixin:
         # 零 Token 夜间本地整理：顺手归档超出 KEEP 的旧消息并清理过期临时文件
         self._dream_local_housekeeping()
         self.cfg["dream_day"] = today
-        if upto > int(self.cfg.get("mem_upto") or 0):
+        old_upto = int(self.cfg.get("mem_upto") or 0)
+        has_older_unprocessed = any(
+            m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m
+            and old_upto < int(m.get("ts") or 0) < upto
+            for m in self.messages
+        )
+        if upto > old_upto and not has_older_unprocessed:
             self.cfg["mem_upto"] = upto
         if changed:
             self.cfg["mem_ts"] = max(now_ms, int(self.cfg.get("mem_ts") or 0) + 1,
@@ -426,21 +434,20 @@ class FlowMixin:
         """汇总今日专注/作息与课程简况，作为 Dreaming 夜间预热的轻量输入。"""
         parts = []
         try:
-            inter = self.cfg.get("interaction") or {}
-            cond = inter.get("cond_days") or {}
+            cond = self.cfg.get("cond_days") or {}
             row = cond.get(today)
             if isinstance(row, (list, tuple)) and len(row) == 2:
                 parts.append(f"- 今日专注 {row[0] / 3600.0:.1f}h，空闲 {row[1] / 3600.0:.1f}h")
-        except Exception:
-            pass
+        except Exception as e:      # noqa: BLE001
+            self.log(f"DREAM daily cond_days FAIL {type(e).__name__}: {e}")
         try:
             st_txt = self.state_text() if hasattr(self, "state_text") else ""
             if st_txt:
                 first_line = str(st_txt).strip().splitlines()[0][:120]
                 if first_line:
                     parts.append(f"- 当前状态：{first_line}")
-        except Exception:
-            pass
+        except Exception as e:      # noqa: BLE001
+            self.log(f"DREAM daily state FAIL {type(e).__name__}: {e}")
         return "\n".join(parts)
 
     def _dream_local_housekeeping(self):
@@ -448,19 +455,20 @@ class FlowMixin:
         try:
             if len(self.messages) > KEEP:
                 from comm.comm_memory import archive_append
-                cut = len(self.messages) - KEEP
+                cut = -(-(len(self.messages) - KEEP) // HISTORY_STEP) * HISTORY_STEP
                 archived = archive_append(self.dir, self.pid, self.messages[:cut])
                 if archived >= 0:
+                    self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + sum(
+                        1 for m in self.messages[:cut] if m.get("role") in ("me", "ai") and not m.get("hold"))
                     self.messages = self.messages[cut:]
-                    self.cfg["msg_gone"] = int(self.cfg.get("msg_gone") or 0) + cut
-        except Exception:
-            pass
+        except Exception as e:      # noqa: BLE001
+            self.log(f"DREAM housekeeping archive FAIL {type(e).__name__}: {e}")
         try:
             import tempstore
             if hasattr(tempstore, "cleanup_stale"):
                 tempstore.cleanup_stale()
-        except Exception:
-            pass
+        except Exception as e:      # noqa: BLE001
+            self.log(f"DREAM housekeeping tempstore FAIL {type(e).__name__}: {e}")
 
     def _apply_dream_extras(self, parsed: dict, today: str):
         """将 Dreaming 夜间批处理产出的次日热记忆、主动开口池、生活线、家教捎话与书桌留物落盘。"""
@@ -496,8 +504,8 @@ class FlowMixin:
                 added_cards = append_archive_index(self.dir, self.pid, topic_cards, default_day=today)
                 if added_cards:
                     self.log(f"DREAM indexed {added_cards} topic card(s)")
-            except Exception:
-                pass
+            except Exception as e:      # noqa: BLE001
+                self.log(f"DREAM topic cards FAIL {type(e).__name__}: {e}")
         # 2. 发给课程模块家族家教的简短嘱托（仅在课程模块选中接收来信的预设时生效）
         notes = parsed.get("teacher_notes") or []
         if notes:
@@ -507,8 +515,8 @@ class FlowMixin:
                 added = ai_store.add_teacher_notes(notes, sender=sender)
                 if added:
                     self.log(f"DREAM delivered {added} teacher note(s) from {sender}")
-            except Exception:
-                pass
+            except Exception as e:      # noqa: BLE001
+                self.log(f"DREAM teacher notes FAIL {type(e).__name__}: {e}")
         # 3. 书桌留物（在用户房间的书桌上放一件小便签/信件/物件，可收入三层储物柜）
         desk_item = parsed.get("desk_item")
         if isinstance(desk_item, dict) and desk_item.get("title") and desk_item.get("content"):
@@ -527,11 +535,11 @@ class FlowMixin:
                 if callable(getattr(self, "on_room_changed", None)):
                     try:
                         self.on_room_changed()
-                    except Exception:
-                        pass
+                    except Exception as e:      # noqa: BLE001
+                        self.log(f"DREAM on_room_changed FAIL {type(e).__name__}: {e}")
                 self.log(f"DREAM placed desk item '{desk_item['title']}' from {sender}")
-            except Exception:
-                pass
+            except Exception as e:      # noqa: BLE001
+                self.log(f"DREAM desk item FAIL {type(e).__name__}: {e}")
 
     def conditional_protocol_note(self, kind: str = "user", status=None, pid: str = "",
                                   reading_context: str = "", has_image: bool = False,
@@ -719,8 +727,12 @@ class FlowMixin:
         self.busy = True
         self.busy_since = time.monotonic()
         started = time.monotonic()
+        def _content_chars(c):
+            if isinstance(c, list):
+                return sum(len(str(p.get("text") or "")) for p in c if isinstance(p, dict) and "text" in p)
+            return len(str(c or ""))
         self.log(f"REQ {kind} start model={profile.get('model')} host={urlsplit_host(profile.get('base_url'))} "
-                 f"msgs={len(msgs)} chars={sum(len(m['content']) for m in msgs) + len(system)}")
+                 f"msgs={len(msgs)} chars={sum(_content_chars(m['content']) for m in msgs) + len(system)}")
         self._changed()
 
         def used(tokens, cached):
@@ -807,6 +819,11 @@ class FlowMixin:
                             self.log(f"MENTAL subagent ok reason={mental_reason} chars={len(analysis)}")
                     except Exception as e:  # noqa: BLE001
                         self.log(f"MENTAL subagent FAIL {type(e).__name__}")
+                    if batch.cancelled or self._epoch != epoch:
+                        self._active_image = None
+                        with self._lock:
+                            self._results.append((kind, extra, "", "", epoch, None, batch, ""))
+                        return
                 reply = ask(convo)
                 op = None
                 from ai_assist.ai_tools import unpack

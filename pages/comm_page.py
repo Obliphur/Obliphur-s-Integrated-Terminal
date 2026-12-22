@@ -107,6 +107,10 @@ class CommPage(CommVoiceMixin, tk.Frame):
         self._burst_consent_open = False
         self._pending_image = ""
         self._pending_image_photo = None
+        self._pending_temp_files = set()
+        self._camera_busy = False
+        self._ocr_text = ""
+        self._ocr_seq = 0
 
         self.bind("<Destroy>", self._on_comm_destroy)
         if self._use_webview:
@@ -538,6 +542,9 @@ class CommPage(CommVoiceMixin, tk.Frame):
             "draft_is_pending": bool(pending),
             "pending_image_url": pending_img_url,
             "pending_image_label": pending_img_label,
+            "camera_busy": bool(self._camera_busy),
+            "ocr_text": self._ocr_text,
+            "ocr_seq": self._ocr_seq,
             "show_avatar": show_avatar,
             "me_avatar_url": me_av_url,
             "ai_avatar_url": ai_av_url,
@@ -588,9 +595,19 @@ class CommPage(CommVoiceMixin, tk.Frame):
             import tempstore
             fd, tmp_path = tempstore.mkstemp("misc", prefix="comm-paste-", suffix=ext)
             os.close(fd)
-            with open(tmp_path, "wb") as f:
-                f.write(raw)
-            self._set_pending_image(tmp_path)
+            try:
+                with open(tmp_path, "wb") as f:
+                    f.write(raw)
+            except OSError:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                return {"ok": False, "toast": tr("剪贴板图片保存失败"), "warn": True}
+            self._pending_temp_files.add(tmp_path)
+            if not self._set_pending_image(tmp_path):
+                self._remove_temp_image(tmp_path)
+                return {"ok": False, "state": self._build_web_state()}
             return {"ok": True, "state": self._build_web_state()}
         if atype == "clear_pending_image":
             self._clear_pending_image()
@@ -687,8 +704,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         if why:
             self._report(why)
             return {"ok": False, "toast": tr(why), "warn": True, "state": self._build_web_state()}
-        self._pending_image = ""
-        self._pending_image_photo = None
+        self._clear_pending_image_state()
         self.refresh(force=True)
         return {"ok": True, "state": self._build_web_state()}
 
@@ -1341,8 +1357,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
             self._report(why)
             return
         self.entry.delete("1.0", "end")
-        self._pending_image = ""
-        self._pending_image_photo = None
+        self._clear_pending_image_state()
         self.refresh(force=True)
 
     def _pending_image_label(self) -> str:
@@ -1353,9 +1368,28 @@ class CommPage(CommVoiceMixin, tk.Frame):
             return tr("📎 剪贴板图片")
         return f"📎 {name}"
 
-    def _clear_pending_image(self):
+    def _is_owned_temp_image(self, path: str) -> bool:
+        if not path:
+            return False
+        return path in self._pending_temp_files
+
+    def _remove_temp_image(self, path: str):
+        if not path or not self._is_owned_temp_image(path):
+            return
+        self._pending_temp_files.discard(path)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+    def _clear_pending_image_state(self):
+        old = self._pending_image
         self._pending_image = ""
         self._pending_image_photo = None
+        self._remove_temp_image(old)
+
+    def _clear_pending_image(self):
+        self._clear_pending_image_state()
         self.refresh(force=True)
 
     def _set_pending_image(self, path: str) -> bool:
@@ -1374,6 +1408,9 @@ class CommPage(CommVoiceMixin, tk.Frame):
         except OSError:
             toast.warn(tr("打不开这张图片."))
             return False
+        old = self._pending_image
+        if old and old != path:
+            self._remove_temp_image(old)
         self._pending_image = path
         if self._tk_built and not getattr(self, "_destroyed", False):
             if hasattr(self, "btn_image") and self.btn_image.winfo_exists():
@@ -1395,11 +1432,16 @@ class CommPage(CommVoiceMixin, tk.Frame):
         """使用本机摄像头拍照并放入待发送附件。"""
         if getattr(self, "_destroyed", False):
             return
+        if self._camera_busy:
+            return
         if self._pending_image:
             toast.info(tr("已有待发送图片."))
             return
+        self._camera_busy = True
         if self._tk_built and hasattr(self, "btn_camera") and self.btn_camera.winfo_exists():
             self.btn_camera.state(["disabled"])
+        if self._wv_active and self._web_server is not None:
+            self._web_server.notify("update")
         def work():
             try:
                 data = _take_camera_photo()
@@ -1427,6 +1469,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
         threading.Thread(target=work, daemon=True).start()
 
     def _camera_done(self, path):
+        self._camera_busy = False
         if getattr(self, "_destroyed", False):
             try:
                 os.remove(path)
@@ -1435,20 +1478,23 @@ class CommPage(CommVoiceMixin, tk.Frame):
             return
         if self._tk_built and hasattr(self, "btn_camera") and self.btn_camera.winfo_exists():
             self.btn_camera.state(["!disabled"])
+        self._pending_temp_files.add(path)
         if not self._set_pending_image(path):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            self._remove_temp_image(path)
             self.refresh(force=True)
+        elif self._wv_active and self._web_server is not None:
+            self._web_server.notify("update")
 
     def _camera_failed(self, message):
+        self._camera_busy = False
         if getattr(self, "_destroyed", False):
             return
         if self._tk_built and hasattr(self, "btn_camera") and self.btn_camera.winfo_exists():
             self.btn_camera.state(["!disabled"])
         toast.warn(tr(message))
         self.refresh(force=True)
+        if self._wv_active and self._web_server is not None:
+            self._web_server.notify("update")
 
     def _paste_image(self, _event=None):
         try:
@@ -1463,11 +1509,9 @@ class CommPage(CommVoiceMixin, tk.Frame):
             os.close(fd)
             os.unlink(target)
             if avatar_mod.clipboard_image(target):
+                self._pending_temp_files.add(target)
                 if not self._set_pending_image(target):
-                    try:
-                        os.unlink(target)
-                    except OSError:
-                        pass
+                    self._remove_temp_image(target)
                 return "break"
         except Exception:
             return None
@@ -1682,8 +1726,7 @@ class CommPage(CommVoiceMixin, tk.Frame):
     def _clear_package_drafts(self):
         self.comm.clear_joint_draft()
         self.comm.clear_request_draft()
-        self._pending_image = ""
-        self._pending_image_photo = None
+        self._clear_pending_image_state()
         self.refresh(force=True)
 
     # ---- 起点平移 ----
@@ -1814,6 +1857,10 @@ class CommPage(CommVoiceMixin, tk.Frame):
                     self.clipboard_append(res[1])
                 except Exception:
                     pass
+                self._ocr_text = res[1]
+                self._ocr_seq += 1
+                if self._wv_active and self._web_server is not None:
+                    self._web_server.notify("update")
                 toast.success(tr("文字已识别并复制到剪贴板."))
         import threading
         threading.Thread(target=work, daemon=True).start()
@@ -1932,4 +1979,3 @@ class CommPage(CommVoiceMixin, tk.Frame):
         ent.focus_set()
         ent.select_range(0, "end")
         dlg.wait()
-

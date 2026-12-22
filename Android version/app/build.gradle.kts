@@ -15,13 +15,13 @@ android {
         targetSdk = 35
         // 发布单体 APK 只带手机常用的 ARM ABI；模拟器可通过 Android Studio 部署对应构建。
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-        versionCode = 1150
+        versionCode = 1151
         // 开发者模式只在本地构建里有; 公开发布版 (release.py 用 -PpublicRelease=true 编译) 没有 (MECHANICS 3.5)
         buildConfigField("boolean", "DEV_BUILD", (project.findProperty("publicRelease") != "true").toString())
         // 用户试学结束后可用 -PcourseStage0TrialOnly=false 开放后续素养课程阶段。
         buildConfigField("boolean", "STAGE0_TRIAL_ONLY", (project.findProperty("courseStage0TrialOnly") != "false").toString())
         // 和 GitHub 上发布的版本号比较 (见 service/Updater.kt); 桌面版是 config.APP_VERSION
-        versionName = "1.0.1150"
+        versionName = "1.0.1151"
     }
 
     buildTypes {

@@ -7,6 +7,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -40,6 +41,7 @@ _OPENER = _Fresh()
 
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)       # 不走系统代理
 
+_STATE_LOCK = threading.Lock()
 STREAM_REJECT = set()          # (服务商, API 地址): 不支持流式响应时退回完整 JSON
 MAX_TOKENS_REJECT = set()      # (服务商, API 地址): 不接受自动提升后的 max_tokens 时退回调用方原值
 
@@ -188,14 +190,21 @@ def _gemini_parts(content) -> list:
 
 def effective_max_tokens(profile: dict, max_tokens: int, think_on: bool = False) -> int:
     """思考与推理模型会把思考 token 计入输出上限，过小会导致频繁触顶截断。"""
+    requested = int(max_tokens)
     if profile.get("_task") or profile.get("_course"):
-        return max(max_tokens, policy.budget(profile, max_tokens))
+        return max(requested, policy.budget(profile, requested))
+    cap = profile.get("max_output_tokens") or profile.get("max_tokens_cap")
+    cap_val = int(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) and cap > 0 else 0
     model = str(profile.get("model") or "")
     if _REASONING_MODEL_RE.search(model):
-        return max(int(max_tokens), 32768)
+        target = 32768 if requested >= 4096 else max(requested * 4, 8192)
+        result = max(requested, target)
+        return min(result, cap_val) if cap_val else result
     if think_on:
-        return max(int(max_tokens), 16384)
-    return int(max_tokens)
+        target = 16384 if requested >= 4096 else max(requested * 4, 8192)
+        result = max(requested, target)
+        return min(result, cap_val) if cap_val else result
+    return requested
 
 
 def _check_finish_reason(protocol: str, finish: str):
@@ -403,13 +412,17 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
     Anthropic (cache_control) 和 ChatGPT (prompt_cache_key); Gemini 靠相同的 systemInstruction 自动命中, 别家不假设有缓存.
     on_usage(输入 token 数, 命中缓存的 token 数): 响应里有用量时调用."""
     ep = policy.scope(profile, endpoint(profile))
-    if cache and ep in CACHE_REJECT:          # 这个地址以前就不认 cache_control: 这次直接不标
+    with _STATE_LOCK:
+        cache_rejected = ep in CACHE_REJECT
+        max_tokens_rejected = ep in MAX_TOKENS_REJECT
+        stream_rejected = ep in STREAM_REJECT
+    if cache and cache_rejected:              # 这个地址以前就不认 cache_control: 这次直接不标
         cache = False
-    req_max_tokens = max_tokens if ep in MAX_TOKENS_REJECT else effective_max_tokens(profile, max_tokens, think_on)
+    req_max_tokens = max_tokens if max_tokens_rejected else effective_max_tokens(profile, max_tokens, think_on)
     if think_on and req_max_tokens <= THINK_BUDGET and not adaptive_thinking(profile):
         think_on = False
     body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
-    stream = bool(on_delta and ep not in STREAM_REJECT)
+    stream = bool(on_delta and not stream_rejected)
     last_dropped = ""
     upstream_retried = False
     truncation_retries = 0
@@ -428,18 +441,19 @@ def _chat_once(profile: dict, system: str, messages: list, timeout: float, opene
             if not stream:
                 _check_response_finish(data, profile["protocol"])
             if last_dropped == "stream":
-                STREAM_REJECT.add(ep)
+                with _STATE_LOCK:
+                    STREAM_REJECT.add(ep)
             elif last_dropped == "cache":
-                CACHE_REJECT.add(ep)
+                with _STATE_LOCK:
+                    CACHE_REJECT.add(ep)
             elif last_dropped == "max_tokens":
-                MAX_TOKENS_REJECT.add(ep)
+                with _STATE_LOCK:
+                    MAX_TOKENS_REJECT.add(ep)
             break
         except AIError as e:
-            if e.truncated and truncation_retries < 1 and req_max_tokens < 65536:
+            if e.truncated and truncation_retries < 1 and req_max_tokens < 65536 and not emitted[0]:
                 truncation_retries += 1
                 req_max_tokens = min(65536, max(req_max_tokens * 2, 16384))
-                if emitted[0]:
-                    stream = False
                 body = _build_body(profile, system, messages, req_max_tokens, temperature, cache, think_off, think_on)
                 continue
             if stream and e.kind == "upstream" and not emitted[0] and not upstream_retried:
@@ -618,6 +632,7 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             except Exception:
                 pass
     plain_raw, plain_sent = "", ""
+    _think_tag_prefixes = ("<think", "</think", "<thought", "</thought")
     def emit_plain(text):
         """普通文本先过滤思考及未收全的标签；Gemini 只预览正式回复块。"""
         nonlocal plain_raw, plain_sent
@@ -629,8 +644,11 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
             visible = visible.split("<oit_final>", 1)[1].split("</oit_final>", 1)[0]
         tail = visible.rfind("<")
         if tail >= 0 and ">" not in visible[tail:]:
-            visible = visible[:tail]
-        visible = strip_think(visible)
+            pending = visible[tail:].lower()
+            if any(p.startswith(pending) or pending.startswith(p) for p in _think_tag_prefixes):
+                visible = visible[:tail]
+        if "<" in visible:
+            visible = strip_think(visible)
         if visible.startswith(plain_sent):
             emit(visible[len(plain_sent):])
             plain_sent = visible
@@ -639,7 +657,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
         with _open_url(req, timeout, opener) as resp:
             content_type = str(getattr(resp, "headers", {}).get("Content-Type", "")).split(";", 1)[0].strip().lower()
             if content_type == "application/json" or content_type.endswith("+json"):
-                STREAM_REJECT.add(policy.scope(profile, endpoint(profile)))
+                with _STATE_LOCK:
+                    STREAM_REJECT.add(policy.scope(profile, endpoint(profile)))
                 try:
                     data = json.loads(resp.read(2_000_000).decode("utf-8"))
                     if not isinstance(data, dict):
@@ -1097,15 +1116,21 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 )
             chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
             payload = b"".join(chunks)
+            api_key = (profile.get("api_key") or "").strip()
             headers = {
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Authorization": f"Bearer {profile['api_key']}",
             }
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             try:
                 with _open_url(req, timeout, opener) as resp:
                     raw_resp = resp.read(20_000_000)
-                data = json.loads(raw_resp.decode("utf-8"))
+                data = json.loads(raw_resp.decode("utf-8", errors="replace"))
+                if not isinstance(data, dict):
+                    raise AIError("format", "生图接口返回了无效的数据格式")
+            except AIError:
+                raise
             except urllib.error.HTTPError as e:
                 raw_err = e.read(4000) if getattr(e, "fp", None) is not None else b""
                 detail = _error_text(raw_err)
@@ -1159,7 +1184,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
         if items[0].get("url"):
             req = urllib.request.Request(items[0]["url"], method="GET")
             with _open_url(req, timeout, opener) as resp:
-                raw = resp.read()
+                raw = resp.read(20_000_000)
             return raw, image_mime(raw) or "image/png"
     raise AIError("format", "生图接口未返回图像数据")
 
@@ -1277,7 +1302,8 @@ def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
     if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
         from .ai_cli import list_models as cli_list_models
         ids = cli_list_models(profile, timeout=timeout)
-        MODEL_CACHE[(profile.get("provider") or "", "cli")] = ids
+        with _STATE_LOCK:
+            MODEL_CACHE[(profile.get("provider") or "", "cli")] = ids
         return ids
     check_profile(dict(profile, model=profile.get("model") or "-"))
     key = (profile.get("api_key") or "").strip()
@@ -1318,7 +1344,8 @@ def list_models(profile: dict, timeout: float = 20.0, opener=None) -> list:
     ids = sorted(dict.fromkeys(ids))
     if not ids:
         raise AIError("format", "服务商没有给出模型列表")
-    MODEL_CACHE[(profile.get("provider") or "", profile["base_url"].strip())] = ids
+    with _STATE_LOCK:
+        MODEL_CACHE[(profile.get("provider") or "", profile["base_url"].strip())] = ids
     return ids
 
 
@@ -1326,7 +1353,8 @@ def models_for(profile: dict) -> list:
     """下拉框里的模型: 取到过的 > 预设的; 当前用着的一定在里面."""
     prov = profile.get("provider") or ""
     if str(profile.get("kind") or "") == "cli" or str(profile.get("protocol") or "") == "cli":
-        cached = MODEL_CACHE.get((prov, "cli"))
+        with _STATE_LOCK:
+            cached = MODEL_CACHE.get((prov, "cli"))
         if cached:
             ids = list(cached)
         else:
@@ -1337,7 +1365,9 @@ def models_for(profile: dict) -> list:
             ids.insert(0, cur)
         return ids
     preset = PROVIDERS.get(prov, {}).get("models") or PROVIDERS.get(family_of(profile), {}).get("models") or []
-    ids = list(MODEL_CACHE.get((prov, (profile.get("base_url") or "").strip())) or preset or [])
+    with _STATE_LOCK:
+        cached = MODEL_CACHE.get((prov, (profile.get("base_url") or "").strip()))
+    ids = list(cached or preset or [])
     cur = (profile.get("model") or "").strip()
     if cur and cur not in ids:
         ids.insert(0, cur)

@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import socket
+import sys
 import threading
 import time
 import tempstore
@@ -162,13 +163,36 @@ class TransferMixin:
             remote = snap.get("course_media")
             if not isinstance(remote, dict):
                 return 0  # 旧版本对端没有 course_media 字段，静默跳过
+            # 兼容旧版数组清单 {"orig": [...], "thumb": [...]} 与标准清单 {sha: {"thumb": bool, "orig": bool}}
+            norm_remote: dict[str, dict[str, bool]] = {}
+            if any(k in remote for k in ("orig", "thumb")) and (
+                isinstance(remote.get("orig"), list) or isinstance(remote.get("thumb"), list)
+            ):
+                for kind_key in ("orig", "thumb"):
+                    arr = remote.get(kind_key)
+                    if not isinstance(arr, list):
+                        continue
+                    for item in arr:
+                        h = str(item or "").strip().lower()
+                        if not re.fullmatch(r"[0-9a-f]{64}", h):
+                            continue
+                        norm_remote.setdefault(h, {"thumb": False, "orig": False})[kind_key] = True
+            else:
+                for h_raw, meta_raw in remote.items():
+                    h = str(h_raw or "").strip().lower()
+                    if not re.fullmatch(r"[0-9a-f]{64}", h) or not isinstance(meta_raw, dict):
+                        continue
+                    norm_remote[h] = {
+                        "thumb": meta_raw.get("thumb") is True,
+                        "orig": meta_raw.get("orig") is True,
+                    }
             local_inv = self._course_media_inventory()
             for sha, meta in local_inv.items():
                 if not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
                     continue
                 if not (isinstance(meta, dict) and meta.get("thumb")):
                     continue
-                r_meta = remote.get(sha)
+                r_meta = norm_remote.get(sha)
                 if isinstance(r_meta, dict) and r_meta.get("thumb") is True:
                     continue
                 if (sha, "thumb") not in seen and store.has_blob(sha, kind="thumb"):
@@ -211,15 +235,21 @@ class TransferMixin:
                     tmp_path = os.path.join(folder, f"{sha}_{kind}{ext}")
                     with open(tmp_path, "wb") as f:
                         f.write(raw)
-                    self.send_file(
+                    res = self.send_file(
                         peer_id,
                         tmp_path,
                         course_media={"sha256": sha, "kind": kind, "mime": mime or ""},
                     )
+                    if res not in ("sent", "already"):
+                        with self.lock:
+                            self._course_media_tx_fail = int(getattr(self, "_course_media_tx_fail", 0)) + 1
+                        sys.stderr.write(f"[devsync] course_media push {sha[:12]}:{kind} -> {res}\n")
                 finally:
                     sem.release()
-            except Exception:
-                pass
+            except Exception as exc:
+                with self.lock:
+                    self._course_media_tx_fail = int(getattr(self, "_course_media_tx_fail", 0)) + 1
+                sys.stderr.write(f"[devsync] course_media push {sha[:12]}:{kind} failed: {exc}\n")
             finally:
                 if folder:
                     shutil.rmtree(folder, ignore_errors=True)
@@ -288,8 +318,10 @@ class TransferMixin:
                             item["thumb_mime"] = mime
                         item["updated_at"] = int(time.time())
                         store._save_index()
-            except Exception:
-                pass
+            except Exception as exc:
+                with self.lock:
+                    self._course_media_rx_fail = int(getattr(self, "_course_media_rx_fail", 0)) + 1
+                sys.stderr.write(f"[devsync] course_media recv {sha[:12]}:{kind} failed: {exc}\n")
             finally:
                 if folder:
                     shutil.rmtree(folder, ignore_errors=True)
@@ -390,7 +422,7 @@ class TransferMixin:
                 self.offers.pop(token, None)
             return "sent"
         if (voice or cid or course_media) and reply.get("ok"):
-            wait_sec = 90 if cid else 35
+            wait_sec = 90 if cid else (10 if course_media else 35)
             end = time.monotonic() + wait_sec
             got = False
             while time.monotonic() < end:
@@ -402,6 +434,8 @@ class TransferMixin:
                     break
                 time.sleep(.1)
             if cid and not got:
+                return "timeout"
+            if course_media and not got:
                 return "timeout"
         return "sent" if reply.get("ok") else str(reply.get("why") or "declined")
 

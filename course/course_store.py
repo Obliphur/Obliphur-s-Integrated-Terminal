@@ -2082,14 +2082,15 @@ class CourseStore:
 
     @staticmethod
     def _normalize_draft_images(raw_imgs: Any) -> list[dict]:
-        """清洗断点中的草稿图片引用：最多 10 项，严格剔除 base64 / data URL 与冗余字段。"""
+        """清洗断点中的草稿图片引用：最多 24 项，严格剔除 base64 / data URL 与冗余字段。"""
         if not isinstance(raw_imgs, list):
             return []
         sha_re = re.compile(r"^[0-9a-f]{64}$")
+        allowed_enhance = ("", "orig", "deshadow", "bw_high_contrast")
         out: list[dict] = []
         seen: set[str] = set()
         for it in raw_imgs:
-            if len(out) >= 10:
+            if len(out) >= 24:
                 break
             if isinstance(it, str):
                 cand = it.strip().lower()
@@ -2134,6 +2135,18 @@ class CourseStore:
             mime = it.get("mime")
             if isinstance(mime, str) and mime.strip() and mime.strip().lower().startswith("image/") and "base64" not in mime.lower():
                 row["mime"] = mime.strip().lower()[:64]
+            enhance = it.get("enhance")
+            if isinstance(enhance, str):
+                enh = enhance.strip()
+                if enh in allowed_enhance:
+                    row["enhance"] = enh
+            rot = it.get("rotation")
+            if isinstance(rot, int) and not isinstance(rot, bool):
+                # 与安卓 CourseResume.kt 对齐为 0..3（90° 步进）；兼容传入 90/180/270 等角度值
+                if abs(rot) >= 90 and rot % 90 == 0:
+                    row["rotation"] = (rot // 90) % 4
+                else:
+                    row["rotation"] = rot % 4
             out.append(row)
         return out
 
@@ -2157,11 +2170,23 @@ class CourseStore:
                 for wb in (gobj.get("wrong_book") or [])[-120:]:
                     if not isinstance(wb, dict):
                         continue
-                    for field_key in ("image_refs", "draft_images", "media_refs"):
+                    for field_key in (
+                        "user_image_refs",
+                        "first_image_refs",
+                        "question_image_refs",
+                        "image_refs",
+                        "draft_images",
+                        "media_refs",
+                    ):
                         for it in wb.get(field_key) or []:
                             h = str((it.get("sha256") or it.get("id")) if isinstance(it, dict) else it or "").strip().lower()
                             if sha_re.match(h):
                                 refs.add(h)
+                    for ref_key in ("corrected_img_ref", "origin_img_ref"):
+                        rv = wb.get(ref_key)
+                        h = str((rv.get("sha256") or rv.get("id")) if isinstance(rv, dict) else rv or "").strip().lower()
+                        if sha_re.match(h):
+                            refs.add(h)
         try:
             store = AttemptMediaStore(self.data_dir)
             idx = store._load_index()

@@ -9,6 +9,14 @@ function _imRefToUrl(ref) {
   if (!u) return '';
   return u + (u.includes('token=') ? '' : ((u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN)));
 }
+function _imExtractImageRefs(obj) {
+  if (!obj || typeof obj !== 'object') return [];
+  const candidates = [obj.user_image_refs, obj.first_image_refs, obj.image_refs];
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length) return list.filter(Boolean);
+  }
+  return [];
+}
 function _imAnalyzeImageQuality(src) {
   return new Promise(resolve => {
     const img = new Image();
@@ -606,7 +614,7 @@ function renderImmersiveOverlay() {
 
   const msgHtml = (m.messages || []).map(msg =>
     '<div class="im-bubble ' + (msg.role === 'user' ? 'user' : 'ai') + '">' +
-    (msg.images || (msg.image ? [msg.image] : [])).map(src =>
+    (msg.images || (msg.image ? [msg.image] : _imExtractImageRefs(msg).map(_imRefToUrl).filter(Boolean))).map(src =>
       '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
     renderSimpleMd(msg.text) +
     '</div>'
@@ -913,7 +921,17 @@ function renderImmersiveOverlay() {
           process: '',
         };
         if (refs.length) payload.image_refs = refs;
-        else if (m.pendingImages && m.pendingImages[0] && String(m.pendingImages[0]).startsWith('data:')) payload.image_data_url = m.pendingImages[0];
+        const fallbackDataUrls = (m.pendingImages || []).filter(u => typeof u === 'string' && u.startsWith('data:'));
+        if (!refs.length && fallbackDataUrls.length) {
+          payload.image_data_urls = fallbackDataUrls;
+          if (fallbackDataUrls.length === 1) payload.image_data_url = fallbackDataUrls[0];
+        } else if (refs.length && Array.isArray(m.pendingImageRefs)) {
+          const unstored = (m.pendingImages || []).filter((u, idx) => !m.pendingImageRefs[idx] && typeof u === 'string' && u.startsWith('data:'));
+          if (unstored.length) {
+            payload.image_data_urls = unstored;
+            if (unstored.length === 1) payload.image_data_url = unstored[0];
+          }
+        }
         const r = await postAction(payload);
         if (immersiveMode !== m) return;
         if (r && r.ok && r.exercise) {
@@ -1109,7 +1127,9 @@ function renderImmersiveOverlay() {
     try {
       const r = await postAction({ type: 'camera_capture', camera: m.selectedCamera || '', store_media: true });
       if (seq !== _imCameraSeq || immersiveMode !== m) return;
-      if (r && r.ok && (r.image_ref || r.image)) {
+      if (r && (r.waiting_user_tap || r.status === 'waiting_user_tap')) {
+        m.error = '已通知手机，请在手机端点击通知完成拍照';
+      } else if (r && r.ok && (r.image_ref || r.image)) {
         if (m.burstMode) {
           if (r.image_ref) {
             (m.pendingImages ||= []).push(_imRefToUrl(r.thumb_url || r.image_ref));

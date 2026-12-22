@@ -331,6 +331,36 @@ def _gdiplus_transform_and_save(
     except Exception:
         return False
 
+    # 兼容 avatar.py / camera_capture.py 共享的 gdiplus 句柄：仅补齐尚未声明签名的函数，不覆盖已有签名
+    c_ulong = ctypes.c_ulong
+    c_int = ctypes.c_int
+    c_uint = ctypes.c_uint
+    c_void_p = ctypes.c_void_p
+    _sigs = [
+        ("GdipLoadImageFromFile", [ctypes.c_wchar_p, ctypes.POINTER(c_void_p)], c_ulong),
+        ("GdipImageRotateFlip", [c_void_p, c_int], c_ulong),
+        ("GdipGetImageWidth", [c_void_p, ctypes.POINTER(c_uint)], c_ulong),
+        ("GdipGetImageHeight", [c_void_p, ctypes.POINTER(c_uint)], c_ulong),
+        ("GdipCreateBitmapFromScan0", [c_int, c_int, c_int, c_int, c_void_p, ctypes.POINTER(c_void_p)], c_ulong),
+        ("GdipGetImageGraphicsContext", [c_void_p, ctypes.POINTER(c_void_p)], c_ulong),
+        ("GdipSetInterpolationMode", [c_void_p, c_int], c_ulong),
+        ("GdipSetSmoothingMode", [c_void_p, c_int], c_ulong),
+        ("GdipGraphicsClear", [c_void_p, ctypes.c_uint32], c_ulong),
+        ("GdipDrawImageRectI", [c_void_p, c_void_p, c_int, c_int, c_int, c_int], c_ulong),
+        ("GdipDeleteGraphics", [c_void_p], c_ulong),
+        ("GdipDisposeImage", [c_void_p], c_ulong),
+    ]
+    for fn_name, argtypes, restype in _sigs:
+        fn = getattr(g, fn_name, None)
+        if fn is not None and fn.argtypes is None:
+            fn.argtypes = argtypes
+            fn.restype = restype
+    # GdipSaveImageToFile 兼容 avatar._Guid 签名，若已声明则保持原样
+    save_fn = getattr(g, "GdipSaveImageToFile", None)
+    if save_fn is not None and save_fn.argtypes is None:
+        save_fn.argtypes = [c_void_p, ctypes.c_wchar_p, ctypes.POINTER(avatar._Guid), c_void_p]
+        save_fn.restype = c_ulong
+
     img = ctypes.c_void_p()
     canvas_bmp = ctypes.c_void_p()
     gfx = ctypes.c_void_p()
@@ -358,7 +388,7 @@ def _gdiplus_transform_and_save(
         else:
             ow, oh = iw, ih
 
-        # 2498570 = PixelFormat32bppARGB; 2181038087 = PixelFormat24bppRGB
+        # 2498570 = PixelFormat32bppARGB; 137224 (0x00021808) = PixelFormat24bppRGB
         pix_fmt = 0x0026200A if fmt == "png" and not white_bg else 0x00021808
         if g.GdipCreateBitmapFromScan0(ow, oh, 0, pix_fmt, None, ctypes.byref(canvas_bmp)) != 0 or not canvas_bmp:
             return False

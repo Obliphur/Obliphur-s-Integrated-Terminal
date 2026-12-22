@@ -242,6 +242,7 @@ internal fun CoursePractice.startLanguageWithAi(
 
         val aiChoices = mutableListOf<JSONObject>()
         val aiDicts = mutableListOf<JSONObject>()
+        var aiFallbackNotice = ""
         runCatching {
             val raw = askModel(store, "generate", system, prompt, "英语素养", unit)
             val obj = parseJsonObjectLenient(raw) ?: return@runCatching
@@ -283,13 +284,19 @@ internal fun CoursePractice.startLanguageWithAi(
                 d.optJSONObject("expression")?.let { if (it.optString("phrase").isNotBlank()) item.put("expression", it) }
                 aiDicts.add(JSONObject().put("stem", tr("听写句子")).put("english", item))
             }
+        }.onFailure { err ->
+            val detail = err.message?.take(80).orEmpty()
+            aiFallbackNotice = if (detail.isNotEmpty()) "AI 出题失败（$detail），已回退练习题" else "AI 出题失败，已回退练习题"
+            runCatching { android.util.Log.w("CourseLanguageRoom", aiFallbackNotice, err) }
         }
         val remC = (plan.needChoices - aiChoices.size).coerceAtLeast(0)
         val remD = (plan.needDictations - aiDicts.size).coerceAtLeast(0)
         val fallbackC = plan.seenFallbackRows.filter { it.optJSONObject("english")?.has("options") == true }.take(remC)
         val fallbackD = plan.seenFallbackRows.filter { it.optJSONObject("english")?.has("sentence") == true }.take(remD)
         val combined = plan.unseenRows + aiChoices + fallbackC + aiDicts + fallbackD
-        return startLanguageBatch(combined.ifEmpty { plan.unseenRows + plan.seenFallbackRows }, "课程标准")
+        val batch = startLanguageBatch(combined.ifEmpty { plan.unseenRows + plan.seenFallbackRows }, "课程标准")
+        if (aiFallbackNotice.isNotEmpty()) batch.put("notice", aiFallbackNotice)
+        return batch
     }
 
     if (track == "writing") {
@@ -322,6 +329,7 @@ internal fun CoursePractice.startLanguageWithAi(
             只输出严格 JSON：
             {"task":{"title":"中文标题","scenario_zh":"中文场景","source_excerpt":"英文背景","prompt_en":"英文指令","required_points":["要点1","要点2","要点3"],"target_expressions":["expr1","expr2","expr3"],"natural_exemplar":"自然日常版范文","advanced_exemplar":"进阶凝练版范文","keywords":["kw1","kw2","kw3","kw4","kw5"]}}
         """.trimIndent()
+        var aiFallbackNotice = ""
         val aiRow = runCatching {
             val raw = askModel(store, "generate", system, prompt, "英语素养", unit)
             val obj = parseJsonObjectLenient(raw) ?: return@runCatching null
@@ -347,8 +355,14 @@ internal fun CoursePractice.startLanguageWithAi(
                 .put("keywords", JSONArray(t.optJSONArray("keywords")?.strings().orEmpty().filter { it.isNotBlank() }.take(8)))
                 .put("min_words", minWords)
             CourseLanguage.writingRowFromTask(cleanTask, source = "ai", alreadyDone = false)
+        }.onFailure { err ->
+            val detail = err.message?.take(80).orEmpty()
+            aiFallbackNotice = if (detail.isNotEmpty()) "AI 出题失败（$detail），已回退练习题" else "AI 出题失败，已回退练习题"
+            runCatching { android.util.Log.w("CourseLanguageRoom", aiFallbackNotice, err) }
         }.getOrNull()
-        return startLanguageBatch(listOf(aiRow ?: CourseLanguage.writingRow(unit, alreadyDone = true)), "课程标准")
+        val batch = startLanguageBatch(listOf(aiRow ?: CourseLanguage.writingRow(unit, alreadyDone = true)), "课程标准")
+        if (aiFallbackNotice.isNotEmpty()) batch.put("notice", aiFallbackNotice)
+        return batch
     }
 
     return startLanguage(genre, excerpt)

@@ -1,6 +1,9 @@
 package com.obliphur.oit.ui
 
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.provider.OpenableColumns
+import java.io.ByteArrayInputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +46,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -100,36 +107,39 @@ fun CommScreen(go: (String) -> Unit) {
     val core = OitApp.instance.core
     val comm = core.comm
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var readingSession by remember { mutableStateOf(false) }
     var readingSessionId by remember { mutableStateOf("") }
-    LaunchedEffect(comm.coreadUrl, comm.coreadAccessKey) {
-        while (isActive) {
-            val bridgeState = if (comm.coreadUrl.isNotEmpty() && comm.coreadAccessKey.isNotEmpty()) withContext(Dispatchers.IO) {
-                runCatching {
-                    val priorSession = readingSessionId
-                    if (priorSession.isNotEmpty()) {
-                        val heartbeat = java.net.URL("${comm.coreadUrl.trimEnd('/')}/v1/oit-chat/heartbeat").openConnection() as java.net.HttpURLConnection
-                        heartbeat.connectTimeout = 1800; heartbeat.readTimeout = 1800
-                        heartbeat.requestMethod = "POST"; heartbeat.doOutput = true
-                        heartbeat.setRequestProperty("Content-Type", "application/json")
-                        heartbeat.setRequestProperty("x-coread-key", comm.coreadAccessKey)
-                        heartbeat.outputStream.use { it.write(org.json.JSONObject().put("session_id", priorSession).toString().toByteArray()) }
-                        heartbeat.inputStream.close(); heartbeat.disconnect()
-                    }
-                    val connection = java.net.URL("${comm.coreadUrl.trimEnd('/')}/v1/oit-chat/state").openConnection() as java.net.HttpURLConnection
-                    connection.connectTimeout = 1800; connection.readTimeout = 1800
-                    connection.setRequestProperty("x-coread-key", comm.coreadAccessKey)
-                    try { org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() }) }
-                    finally { connection.disconnect() }
-                }.getOrNull()
-            } else null
-            readingSessionId = bridgeState?.optString("session_id").orEmpty()
-            val active = (bridgeState?.optBoolean("active") ?: false) &&
-                bridgeState?.optString("persona_pid") == comm.pid
-            readingSession = active
-            comm.readingMode = active
-            comm.coreadSessionId = if (active) readingSessionId else ""
-            delay(1600)
+    LaunchedEffect(lifecycleOwner, comm.coreadUrl, comm.coreadAccessKey) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val bridgeState = if (comm.coreadUrl.isNotEmpty() && comm.coreadAccessKey.isNotEmpty()) withContext(Dispatchers.IO) {
+                    runCatching {
+                        val priorSession = readingSessionId
+                        if (priorSession.isNotEmpty()) {
+                            val heartbeat = java.net.URL("${comm.coreadUrl.trimEnd('/')}/v1/oit-chat/heartbeat").openConnection() as java.net.HttpURLConnection
+                            heartbeat.connectTimeout = 1800; heartbeat.readTimeout = 1800
+                            heartbeat.requestMethod = "POST"; heartbeat.doOutput = true
+                            heartbeat.setRequestProperty("Content-Type", "application/json")
+                            heartbeat.setRequestProperty("x-coread-key", comm.coreadAccessKey)
+                            heartbeat.outputStream.use { it.write(org.json.JSONObject().put("session_id", priorSession).toString().toByteArray()) }
+                            heartbeat.inputStream.close(); heartbeat.disconnect()
+                        }
+                        val connection = java.net.URL("${comm.coreadUrl.trimEnd('/')}/v1/oit-chat/state").openConnection() as java.net.HttpURLConnection
+                        connection.connectTimeout = 1800; connection.readTimeout = 1800
+                        connection.setRequestProperty("x-coread-key", comm.coreadAccessKey)
+                        try { org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() }) }
+                        finally { connection.disconnect() }
+                    }.getOrNull()
+                } else null
+                readingSessionId = bridgeState?.optString("session_id").orEmpty()
+                val active = (bridgeState?.optBoolean("active") ?: false) &&
+                    bridgeState?.optString("persona_pid") == comm.pid
+                readingSession = active
+                comm.readingMode = active
+                comm.coreadSessionId = if (active) readingSessionId else ""
+                delay(1600)
+            }
         }
     }
     DisposableEffect(comm) {
@@ -454,6 +464,8 @@ fun CommScreen(go: (String) -> Unit) {
         val blocked = comm.blocked()
         if (blocked.isNotEmpty() || comm.error.isNotEmpty()) Text(blocked.ifEmpty { tr(comm.error) }, color = o.danger, fontSize = 12.sp,
             modifier = Modifier.padding(top = 4.dp))
+        if (comm.pcHandoverPending()) Text(tr("正在转交电脑回复…"), color = o.dim, fontSize = 12.sp,
+            modifier = Modifier.padding(top = 4.dp))
         val tight = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             // ❓ 帮助 (最左边): 解释每个按钮的作用
@@ -729,8 +741,31 @@ internal fun decodePreviewImage(data: ByteArray): androidx.compose.ui.graphics.I
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 480) sample *= 2
-    return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size,
-        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+    val decoded = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size,
+        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(data)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix().apply {
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { postRotate(90f); preScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { postRotate(270f); preScale(-1f, 1f) }
+            else -> return decoded.asImageBitmap()
+        }
+    }
+    val rotated = runCatching {
+        android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+    }.getOrElse { return decoded.asImageBitmap() }
+    if (rotated !== decoded) decoded.recycle()
+    return rotated.asImageBitmap()
 }
 
 @Composable
@@ -857,9 +892,11 @@ private fun Bubble(m: ChatMsg, at: String, ts: Long, shown: Long, avatar: Avatar
                 modifier = Modifier
                     .background(if (mine) o.accent else o.card, RoundedCornerShape(12.dp))
                     .then(if (mine) Modifier else Modifier.border(1.dp, o.border, RoundedCornerShape(12.dp)))) {
-                VisualReply(m.text, enabled = !mine) {
-                    Text(it, color = if (mine) o.onAccent else o.text, fontSize = 15.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                SelectionContainer {
+                    VisualReply(m.text, enabled = !mine) {
+                        Text(it, color = if (mine) o.onAccent else o.text, fontSize = 15.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
                 }
                 if (play != null) Text("▶", color = o.dim, fontSize = 14.sp,
                     modifier = Modifier.align(Alignment.Start)

@@ -289,13 +289,17 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
         profile: dict | None = None,
         grading_competency_prompt: str = "",
         image_data_url: str | list[str] | None = None,
-        image_meta: list[dict[str, Any]] | None = None,
+        image_data_urls: list[str] | tuple[str, ...] | None = None,
+        image_meta: list[dict[str, Any]] | dict[str, Any] | None = None,
         image_refs: list[dict[str, Any]] | None = None,
         confirmed_transcription: str = "",
         secondary_profiles: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
         arbiter_profile: dict[str, Any] | None = None,
         is_retry: bool = False,
         prev_image_data_url: str | list[str] | None = None,
+        prev_image_ref: dict[str, Any] | str | None = None,
+        enhance: bool = False,
+        prefer: str = "",
         upload_ms: int = 0,
     ) -> dict[str, Any]:
         mid = self.get_module(module_id)["id"]
@@ -305,20 +309,28 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
             if not target:
                 raise ValueError(f"未找到英语题目：{exercise_id}")
         ans = (user_answer or "").strip()
+        prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
+        g_proto = str((prof or {}).get("protocol") or "openai").strip().lower() or "openai"
+        g_model = str((prof or {}).get("model") or "")
         img_pack = self._prepare_submission_inputs(
-            image_data_url=image_data_url, image_meta=image_meta,
+            image_data_url=image_data_url, image_data_urls=image_data_urls, image_meta=image_meta,
             image_refs=image_refs, prev_image_data_url=prev_image_data_url,
+            prev_image_ref=prev_image_ref, enhance=enhance, prefer=prefer,
+            protocol=g_proto, model=g_model,
         )
         has_images = bool(img_pack["urls"] or img_pack["hashes"])
         if not ans and not has_images:
             raise ValueError("请上传作答图片或填写作答内容")
-        prof = profile or (ai_store.resolve_role_profile("evaluator") if hasattr(ai_store, "resolve_role_profile") else None)
         if has_images and not prof and not secondary_profiles:
             raise ValueError("图片作答需要配置支持视觉的阅卷模型，本次作答未计入结果。")
         submission_mode = ("image_with_text" if ans else "image_only") if has_images else "text_only"
         if has_images:
             from .vision_pipeline import grade_multimodal
             g_prof = practice_profile(prof, question=target, has_images=True, image_count=len(img_pack["urls"])) if prof else None
+            prefer_note = self._prefer_note(img_pack.get("prefer", ""))
+            comp_prompt_eff = str(grading_competency_prompt or "").strip()
+            if prefer_note:
+                comp_prompt_eff = f"{comp_prompt_eff}\n{prefer_note}".strip()
             res = grade_multimodal(
                 subject_id=self.course_id,
                 question_text=question_text(target),
@@ -332,23 +344,20 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                 primary_profile=g_prof,
                 secondary_profiles=secondary_profiles,
                 arbiter_profile=arbiter_profile,
-                competency_prompt=str(grading_competency_prompt or "").strip(),
+                competency_prompt=comp_prompt_eff,
                 confirmed_transcription=confirmed_transcription,
                 prev_images=img_pack["prev_urls"] or None,
             )
             if res["verdict"] in ("UNREADABLE", "CONFLICT", "QUESTION_INVALID") or res["passed"] is None:
-                pending = copy.deepcopy(target)
-                self._apply_vision_fields(pending, res, submission_mode=submission_mode, img_pack=img_pack, upload_ms=upload_ms, is_retry=is_retry)
-                pending.update(
-                    verdict=res["verdict"],
-                    submitted=False,
-                    is_correct=None,
-                    process_feedback=res.get("feedback") or "",
-                    unreadable_regions=res.get("unreadable_regions") or [],
-                    needs_rescan=(res["verdict"] == "UNREADABLE"),
-                    needs_user_confirm=(res["verdict"] == "CONFLICT" or res.get("transcription_confidence") == "low"),
-                )
-                return pending
+                with self._lock:
+                    for e in self._state.get("exercises", {}).get(mid, []):
+                        if e.get("id") == exercise_id:
+                            return self._persist_pending_vision_unlocked(
+                                e, res, submission_mode=submission_mode,
+                                img_pack=img_pack, upload_ms=upload_ms,
+                                is_retry=is_retry, is_list_style=True,
+                            )
+                raise ValueError(f"题目状态更新失败：{exercise_id}")
             passed = bool(res["passed"])
             feedback = str(res.get("feedback") or "")
             comp_evidence = extract_competency_evidence(res.get("raw") or "") if grading_competency_prompt else []

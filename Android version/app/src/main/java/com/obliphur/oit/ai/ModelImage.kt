@@ -7,7 +7,10 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.media.ExifInterface
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.Base64
 
@@ -114,13 +117,16 @@ internal fun compressJpeg(raw: ByteArray, maxEdge: Int = 2560, quality: Int = 88
 internal fun rotate90(raw: ByteArray, quarters: Int = 1): ByteArray {
     val steps = ((quarters % 4) + 4) % 4
     if (steps == 0) return raw
-    val src = decodeSoftwareBitmap(raw, 4096)
+    val decoded = decodeSoftwareBitmap(raw, 4096)
+    val src = if (decoded.hasAlpha()) {
+        flattenWhite(decoded).also { decoded.recycle() }
+    } else decoded
     val matrix = Matrix().apply { postRotate((steps * 90).toFloat()) }
     val dst = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
     try {
         val out = ByteArrayOutputStream()
         check(dst.compress(Bitmap.CompressFormat.JPEG, 92, out)) { "旋转保存失败" }
-        return out.toByteArray()
+        return clearJpegExifOrientation(out.toByteArray())
     } finally {
         if (dst !== src) dst.recycle()
         src.recycle()
@@ -129,7 +135,10 @@ internal fun rotate90(raw: ByteArray, quarters: Int = 1): ByteArray {
 
 /** 纯原生矩形裁剪（归一化或像素坐标均可，传入像素 Rect；自动钳制到图像边界）。 */
 internal fun cropRect(raw: ByteArray, rect: Rect): ByteArray {
-    val src = decodeSoftwareBitmap(raw, 4096)
+    val decoded = decodeSoftwareBitmap(raw, 4096)
+    val src = if (decoded.hasAlpha()) {
+        flattenWhite(decoded).also { decoded.recycle() }
+    } else decoded
     try {
         val left = rect.left.coerceIn(0, (src.width - 1).coerceAtLeast(0))
         val top = rect.top.coerceIn(0, (src.height - 1).coerceAtLeast(0))
@@ -141,7 +150,7 @@ internal fun cropRect(raw: ByteArray, rect: Rect): ByteArray {
         try {
             val out = ByteArrayOutputStream()
             check(dst.compress(Bitmap.CompressFormat.JPEG, 92, out)) { "裁剪保存失败" }
-            return out.toByteArray()
+            return clearJpegExifOrientation(out.toByteArray())
         } finally {
             if (dst !== src) dst.recycle()
         }
@@ -157,7 +166,7 @@ internal fun cropRect(raw: ByteArray, rect: Rect): ByteArray {
  * - `bw_high_contrast`：灰度自适应阈值/高对比度增强，突出黑字白底
  */
 internal fun enhanceDocument(raw: ByteArray, mode: String): ByteArray {
-    if (mode == "orig" || mode.isBlank()) return raw
+    if (mode != "deshadow" && mode != "bw_high_contrast") return raw
     val src = decodeSoftwareBitmap(raw, 3072)
     val mut = if (src.config == Bitmap.Config.ARGB_8888 && src.isMutable) src
     else src.copy(Bitmap.Config.ARGB_8888, true).also { src.recycle() }
@@ -169,12 +178,11 @@ internal fun enhanceDocument(raw: ByteArray, mode: String): ByteArray {
         when (mode) {
             "deshadow" -> applyDeshadow(pixels, w, h)
             "bw_high_contrast" -> applyBwHighContrast(pixels, w, h)
-            else -> return raw
         }
         mut.setPixels(pixels, 0, w, 0, 0, w, h)
         val out = ByteArrayOutputStream()
         check(mut.compress(Bitmap.CompressFormat.JPEG, 90, out)) { "增强保存失败" }
-        return out.toByteArray()
+        return clearJpegExifOrientation(out.toByteArray())
     } finally {
         mut.recycle()
     }
@@ -322,6 +330,29 @@ private fun flattenWhite(bitmap: Bitmap): Bitmap {
     canvas.drawBitmap(bitmap, 0f, 0f, null)
     return flat
 }
+
+/** 显式将 JPEG EXIF 方向重置为 NORMAL，避免旋转/裁剪结果被下游二次旋转。 */
+private fun clearJpegExifOrientation(jpeg: ByteArray): ByteArray = runCatching {
+    val hasOrientation = runCatching {
+        ExifInterface(ByteArrayInputStream(jpeg)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_UNDEFINED,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
+    if (hasOrientation == ExifInterface.ORIENTATION_UNDEFINED || hasOrientation == ExifInterface.ORIENTATION_NORMAL) {
+        return@runCatching jpeg
+    }
+    val tmp = File.createTempFile("oit-exif-", ".jpg")
+    try {
+        tmp.writeBytes(jpeg)
+        val exif = ExifInterface(tmp.absolutePath)
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+        exif.saveAttributes()
+        tmp.readBytes()
+    } finally {
+        tmp.delete()
+    }
+}.getOrDefault(jpeg)
 
 private fun jpeg(bitmap: Bitmap, out: ByteArrayOutputStream, limit: Int): ByteArray {
     for (q in listOf(96, 92, 88, 84, 80)) {

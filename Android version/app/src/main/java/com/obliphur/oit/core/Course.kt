@@ -618,10 +618,27 @@ class CourseProgressStore(private val dataDir: File) {
             it.optString("track") == track && it.optString("unit") == unit && it.optString("stem") == title
         }
         if (old >= 0) items.remove(old)
-        items.put(JSONObject().put("id", UUID.randomUUID().toString()).put("unit", unit).put("track", track)
+        val entry = JSONObject().put("id", UUID.randomUUID().toString()).put("unit", unit).put("track", track)
             .put("date", LocalDate.now().toString()).put("stem", title).put("answer", row.optString("answer").take(4000))
             .put("feedback", row.optString("feedback")).put("score", row.getDouble("score"))
-            .put("gates", row.getJSONArray("gates")))
+            .put("gates", row.getJSONArray("gates"))
+        val copyKeys = listOf(
+            "user_image_refs", "first_image_refs", "question_image_refs",
+            "submission_mode", "image_hashes", "annotation_overlay", "sub_tags",
+            "origin_img_ref", "corrected_img_ref", "recognized_answer",
+            "first_error_summary", "image_count", "transcription",
+        )
+        for (key in copyKeys) {
+            if (!row.has(key) || row.isNull(key)) continue
+            val v = row.opt(key) ?: continue
+            val copied = when (v) {
+                is JSONArray -> JSONArray(v.toString())
+                is JSONObject -> JSONObject(v.toString())
+                else -> v
+            }
+            entry.put(key, copied)
+        }
+        items.put(entry)
         while (items.length() > 120) items.remove(0)
         return Store.write(file, root.put("items", items))
     }
@@ -687,13 +704,18 @@ class CourseProgressStore(private val dataDir: File) {
         return saved.takeIf { gaokaoTrack(id, topic).lessons.any(saved::matches) }
     }
 
-    internal fun saveCheckDraft(id: String, lesson: GaokaoLesson, text: String): Boolean = synchronized(lessonLock) {
+    internal fun saveCheckDraft(
+        id: String,
+        lesson: GaokaoLesson,
+        text: String,
+        draftImages: List<JSONObject> = emptyList(),
+    ): Boolean = synchronized(lessonLock) {
         if (!isGaokao(id) || !lesson.mastery.has("active")) return false
         val saved = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(id)
             ?.optJSONObject("lesson_progress")?.optJSONObject(lesson.moduleId)?.optJSONObject("lessons")
             ?.optJSONObject(lesson.id)?.optJSONObject("mastery") ?: return false
         if (saved.optLong("rev") != lesson.mastery.optLong("rev")) return false
-        CourseResumeStore(dataDir, id).check(lesson, text)
+        CourseResumeStore(dataDir, id).check(lesson, text, draftImages.takeIf { it.isNotEmpty() })
     }
 
     private fun gaokaoObj(root: JSONObject, courseId: String): JSONObject {

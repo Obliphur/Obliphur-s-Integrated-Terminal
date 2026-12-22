@@ -252,8 +252,15 @@ class DocSyncMixin:
                 return False
             self._record_clock_offset(peer_id, reply.get("ts"))
             self.runner.call(lambda: self.merge(body.get("snap"), init=init))
-            self._send_voices(peer_id, body.get("snap") or {})
-            self._send_course_media(peer_id, snap=body.get("snap") or {})
+            rem_snap = body.get("snap") or {}
+            try:
+                self._send_voices(peer_id, rem_snap)
+            except Exception:
+                pass
+            try:
+                self._send_course_media(peer_id, snap=rem_snap)
+            except Exception:
+                pass
             with self.lock:
                 q = self.state["peers"].get(peer_id)
                 if q:
@@ -320,8 +327,15 @@ class DocSyncMixin:
                 q.pop("refused_last", None)
                 if (snap.get("device") or {}).get("version"):
                     q["version"] = str(snap["device"]["version"])
-        self._send_voices(str(env.get("from")), snap)
-        self._send_course_media(str(env.get("from")), snap=snap)
+        from_id = str(env.get("from"))
+        try:
+            self._send_voices(from_id, snap)
+        except Exception:
+            pass
+        try:
+            self._send_course_media(from_id, snap=snap)
+        except Exception:
+            pass
         return 200, seal(k, self.my_id, {"snap": mine})
 
 

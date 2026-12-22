@@ -388,8 +388,11 @@ class AIConfig:
                     try:
                         out["api_key_enc"] = encrypt_key(key)
                         out["api_key"] = ""          # 文件里不留明文
-                    except OSError:
-                        pass                          # 加密失败: 退回明文, 至少不丢 Key
+                    except OSError as exc:
+                        try:
+                            print(f"[OIT] API Key 加密失败，回退明文保存 ({type(exc).__name__}: {exc})", file=sys.stderr)
+                        except Exception:
+                            pass                          # 加密失败: 退回明文, 至少不丢 Key
                 profiles[k] = out
             with securefile.open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"provider": self.provider, "order": list(self.order), "names": dict(self.names),

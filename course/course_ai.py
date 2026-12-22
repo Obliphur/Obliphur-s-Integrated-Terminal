@@ -8,6 +8,7 @@ import copy
 import json
 import os
 import re
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -29,6 +30,63 @@ _TEACHER_REFERENCE_SECTION_RE = re.compile(
     r"\n【参考(?:答案|解析)[^】]*】.*?(?=\n【参考(?:答案|解析)[^】]*】|\n\n【学生提问/作答】|$)",
     re.S,
 )
+_HTTP_MAX_RESPONSE_BYTES = 20_000_000
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随 HTTP 重定向，避免鉴权头被转发至第三方域名。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "redirect blocked to protect the API key", headers, fp
+        )
+
+
+def _redact_secret(text: str, api_key: str) -> str:
+    key = str(api_key or "").strip()
+    if key and len(key) >= 6 and text:
+        return text.replace(key, "***")
+    return text
+
+
+def _extract_header_secret(headers: dict[str, str]) -> str:
+    for k, v in (headers or {}).items():
+        lk = str(k).lower()
+        if lk in ("x-api-key", "x-goog-api-key"):
+            return str(v or "").strip()
+        if lk == "authorization":
+            s = str(v or "").strip()
+            return s[7:].strip() if s.lower().startswith("bearer ") else s
+    return ""
+
+
+def _validate_http_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https":
+        return
+    if scheme == "http" and host in _LOOPBACK_HOSTS:
+        return
+    raise ValueError(f"不安全的模型服务地址（非本地回环禁止明文 HTTP）：{scheme or 'unknown'}://{host or '?'}")
+
+
+def _format_image_refs_note(image_refs: Any) -> str:
+    if not isinstance(image_refs, list) or not image_refs:
+        return ""
+    shas: list[str] = []
+    for ref in image_refs:
+        if isinstance(ref, dict):
+            h = str(ref.get("sha256") or ref.get("hash") or "").strip().lower()
+        else:
+            h = str(ref or "").strip().lower()
+        if h:
+            shas.append(h[:8])
+    if shas:
+        preview = "、".join(shas[:4]) + ("…" if len(shas) > 4 else "")
+        return f"[附作答图片 {len(image_refs)} 张: {preview}]"
+    return f"[附作答图片 {len(image_refs)} 张]"
 AI_ROLE_LABELS = {
     "teacher": "授课教师（仅讲授与答疑，不负责出题）",
     "generator": "出题模型（独立负责出题与知识索引）",
@@ -152,21 +210,29 @@ def _request_headers(protocol: str, api_key: str) -> dict[str, str]:
 
 
 def _http_json(url: str, headers: dict[str, str], payload: dict | None = None, timeout: float = 60.0) -> dict:
+    _validate_http_url(url)
+    secret = _extract_header_secret(headers)
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        with opener.open(req, timeout=timeout) as resp:
+            raw_bytes = resp.read(_HTTP_MAX_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > _HTTP_MAX_RESPONSE_BYTES:
+                raise RuntimeError(f"模型响应体超过上限（{_HTTP_MAX_RESPONSE_BYTES} 字节）。")
+            raw = raw_bytes.decode("utf-8", errors="replace")
             return json.loads(raw)
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:200]
+            detail = exc.read(4096).decode("utf-8", errors="replace")[:200]
         except Exception:
             pass
+        detail = _redact_secret(detail, secret)
         raise RuntimeError(f"模型服务返回 HTTP {exc.code}{('：' + detail) if detail else ''}") from None
     except Exception as exc:
-        raise RuntimeError(f"模型请求失败：{exc}") from None
+        msg = _redact_secret(str(exc), secret)
+        raise RuntimeError(f"模型请求失败：{msg}") from None
 
 
 def list_provider_models(base_url: str, api_key: str, protocol: str = "openai") -> list[str]:
@@ -233,7 +299,7 @@ def _content_for_protocol(content: Any, proto: str) -> Any:
         out = []
         for p in parts:
             if p["kind"] == "image" and p.get("data"):
-                out.append({"inline_data": {"mime_type": p["mime"], "data": p["data"]}})
+                out.append({"inlineData": {"mimeType": p["mime"], "data": p["data"]}})
             else:
                 out.append({"text": p.get("text") or ""})
         return out
@@ -275,6 +341,7 @@ def _build_image_user_content(
 ) -> Any:
     """将 data:image/... 解码并封装为多模态用户消息块（多图交错插入页码/角色标签）。"""
     import ai_assist
+    from . import image_pipeline
 
     if isinstance(img_data_url, list):
         cleaned = [u for u in img_data_url if isinstance(u, str) and u.strip()]
@@ -295,7 +362,7 @@ def _build_image_user_content(
         img_prof = dict(prof, _course=True, _has_images=True, _force_high_detail=True, _image_count=max(1, total))
         for idx, url in enumerate(cleaned):
             parts = _build_image_user_content(
-                img_prof, url, "", max_bytes=max_bytes, label_pages=False
+                dict(img_prof, _image_index=idx + 1), url, "", max_bytes=max_bytes, label_pages=False
             )
             img_blocks = [b for b in parts if isinstance(b, dict) and ("image" in b.get("type", "") or "inlineData" in b)]
             if label_pages and total >= 1:
@@ -313,17 +380,43 @@ def _build_image_user_content(
     header, _, encoded = img_data_url.partition(",")
     if not header.startswith("data:image/") or not header.endswith(";base64") or not encoded:
         raise ValueError("作答图片无效，请重新上传。")
-    if max_bytes and len(encoded) > ((max_bytes + 2) // 3) * 4 + 16:
-        raise ValueError("作答图片过大，请压缩后上传。")
+    idx_no = int(prof.get("_image_index") or 1)
+    raw_hard_limit = max(int(max_bytes or 0), 20 * 1024 * 1024)
+    if len(encoded) > ((raw_hard_limit + 2) // 3) * 4 + 16:
+        raise ValueError(
+            f"第 {idx_no} 张作答图片过大（base64 约 {len(encoded) / (1024 * 1024):.2f} MB，原始上限 {raw_hard_limit / (1024 * 1024):.2f} MB），请压缩后上传。"
+        )
     try:
         image_bytes = base64.b64decode(encoded, validate=True)
     except (ValueError, TypeError):
         raise ValueError("作答图片无效，请重新上传。") from None
-    if max_bytes and len(image_bytes) > max_bytes:
-        raise ValueError("作答图片过大，请压缩后上传。")
+    if len(image_bytes) > raw_hard_limit:
+        raise ValueError(
+            f"第 {idx_no} 张作答图片过大（{len(image_bytes) / (1024 * 1024):.2f} MB，上限 {raw_hard_limit / (1024 * 1024):.2f} MB），请压缩后上传。"
+        )
     mime = ai_assist.image_mime(image_bytes)
     if not mime:
         raise ValueError("仅支持 PNG / JPG / WEBP / GIF 图片。")
+    proto = str(prof.get("protocol") or "openai").strip().lower()
+    image_count = max(1, int(prof.get("_image_count") or 1))
+    image_bytes, mime, _meta = image_pipeline.prepare_grade_image(
+        image_bytes,
+        mime=mime,
+        protocol=proto,
+        model=str(prof.get("model") or ""),
+        image_count=image_count,
+        max_bytes=max_bytes,
+    )
+    eff_max, _max_side, b64_limit = image_pipeline._effective_budget(proto, image_count, max_bytes)
+    if eff_max and len(image_bytes) > eff_max:
+        raise ValueError(
+            f"第 {idx_no} 张作答图片压缩后仍超上限（{len(image_bytes) / (1024 * 1024):.2f} MB，上限 {eff_max / (1024 * 1024):.2f} MB），请裁剪或降低分辨率后上传。"
+        )
+    if b64_limit and image_pipeline.b64_size_for(len(image_bytes)) > b64_limit:
+        b64_sz = image_pipeline.b64_size_for(len(image_bytes))
+        raise ValueError(
+            f"第 {idx_no} 张作答图片 base64 体积超协议上限（{b64_sz / 1_000_000:.2f} MB，上限 {b64_limit / 1_000_000:.2f} MB），请裁剪后上传。"
+        )
     img_prof = dict(prof, _course=True, _has_images=True, _force_high_detail=True)
     parts = [*ai_assist.image_content(img_prof, image_bytes, mime, prompt_text)]
     if label_pages and prompt_text:
@@ -403,7 +496,14 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
         from ai_assist.ai_config import think_on_field
         payload.update(max_tokens=limit, thinking=think_on_field(profile))
         apply_effort(profile, payload)
+        if profile.get("_temperature_override") is not None and "thinking" not in payload:
+            payload["temperature"] = float(profile["_temperature_override"])
         data = request(f"{root}/messages", payload)
+        stop_reason = str(data.get("stop_reason") or "").strip().lower()
+        if stop_reason == "refusal":
+            raise RuntimeError("Anthropic 模型拒绝回答本次请求（stop_reason=refusal）。")
+        if stop_reason == "max_tokens":
+            raise RuntimeError("Anthropic 输出达到 max_tokens 上限被截断，请重试或精简上下文。")
         parts = [
             str(block.get("text") or "")
             for block in (data.get("content") or [])
@@ -429,15 +529,24 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
         if json_output:
             payload["generationConfig"] = {"responseMimeType": "application/json"}
         payload.setdefault("generationConfig", {})["maxOutputTokens"] = limit
+        if profile.get("_temperature_override") is not None:
+            payload["generationConfig"]["temperature"] = float(profile["_temperature_override"])
         apply_effort(profile, payload)
         url = f"{root}/models/{urllib.parse.quote(model_name, safe='')}:generateContent"
         data = request(url, payload)
+        prompt_fb = data.get("promptFeedback") or {}
+        block_reason = str(prompt_fb.get("blockReason") or "").strip() if isinstance(prompt_fb, dict) else ""
+        if block_reason:
+            raise RuntimeError(f"Gemini 请求被拦截（blockReason={block_reason}）。")
         cands = data.get("candidates") or []
         parts = []
         if cands and isinstance(cands[0], dict):
+            finish_reason = str(cands[0].get("finishReason") or "").strip().upper()
+            if finish_reason and finish_reason not in ("STOP", ""):
+                raise RuntimeError(f"Gemini 输出异常结束（finishReason={finish_reason}）。")
             content = cands[0].get("content") or {}
             for p in content.get("parts") or []:
-                if isinstance(p, dict) and p.get("text"):
+                if isinstance(p, dict) and not p.get("thought") and p.get("text"):
                     parts.append(str(p["text"]))
         text = "\n".join(parts).strip()
         if not text:
@@ -461,6 +570,10 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
                     if "image_url" in part and "detail" not in part["image_url"]:
                         part["image_url"]["detail"] = "low" if (quality(profile) == "economy" and not force_high) else "high"
     payload = apply_effort(profile, {"model": model_name, "messages": oai_msgs, "max_tokens": limit})
+    if is_openai_reasoning(profile):
+        if "max_tokens" in payload:
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+        payload.pop("temperature", None)
     if profile.get("_temperature_override") is not None and not is_openai_reasoning(profile):
         payload["temperature"] = float(profile["_temperature_override"])
     if json_output:
@@ -469,6 +582,11 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
     choices = data.get("choices") or []
     if not choices or not isinstance(choices[0], dict):
         raise RuntimeError("模型未返回有效回复。")
+    finish_reason = str(choices[0].get("finish_reason") or "").strip().lower()
+    if finish_reason == "length":
+        raise RuntimeError("模型输出达到长度上限被截断（finish_reason=length）。")
+    if finish_reason == "content_filter":
+        raise RuntimeError("模型输出被安全策略过滤（finish_reason=content_filter）。")
     msg = choices[0].get("message") or {}
     text = str(msg.get("content") or "").strip()
     if not text:
@@ -499,7 +617,7 @@ def _default_ai_state() -> dict[str, Any]:
         "models": {
             "profiles": [],
             "main": None,
-            "roles": {r: None for r in AI_ROLES},
+            "roles": {r: None for r in ALL_AI_ROLES},
         },
         "teacher_style": {
             "preset": DEFAULT_TEACHER_PRESET,
@@ -718,7 +836,7 @@ class CourseAIStore:
             # 复用 OIT 全局配置 ID 时，main_id 可能不在本地 profiles 列表中，保留原值不强制覆盖
             st["models"]["main"] = main_id or (profiles[0]["id"] if profiles else None)
             roles_raw = models.get("roles") or {}
-            for r in AI_ROLES:
+            for r in ALL_AI_ROLES:
                 rid = str(roles_raw.get(r) or "").strip() or None
                 # 课程模块现在复用 OIT 全局配置 ID（不一定在本地 profiles 列表中），
                 # 因此仅在 rid 为空时置 None，不再因为本地 profiles 为空而清空角色分配。
@@ -825,6 +943,7 @@ class CourseAIStore:
                         "reply": str(e.get("reply") or ""),
                         "model": str(e.get("model") or ""),
                         "created_at": str(e.get("created_at") or _now_iso()),
+                        **({"image_refs": list(e["image_refs"])} if isinstance(e.get("image_refs"), list) and e.get("image_refs") else {}),
                     })
             st["context"]["exchanges"] = exs[-400:]
             st["context"]["next_exchange_id"] = max(int(ctx.get("next_exchange_id") or 1), max_eid + 1)
@@ -850,26 +969,49 @@ class CourseAIStore:
 
     def _offload_ext_image(self, pid: str, data_url: str) -> str:
         """将外部题目 base64 图片落盘到 course/ext_images/<id>.<ext>，返回相对文件名。"""
+        from . import attempt_media, image_pipeline
         if not data_url or not data_url.startswith("data:image/") or "," not in data_url:
             return ""
-        head, encoded = data_url.split(",", 1)
+        _head, encoded = data_url.split(",", 1)
         try:
             raw = base64.b64decode(encoded, validate=True)
         except Exception:
             return ""
         if not raw or len(raw) > 8 * 1024 * 1024:
             return ""
-        mime = head[5:].split(";", 1)[0].lower()
-        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}.get(mime, "png")
+        fmt = image_pipeline.sniff_image_format(raw)
+        if fmt not in ("png", "jpeg", "webp", "gif"):
+            return ""
+        if fmt == "jpeg":
+            stripped = image_pipeline.strip_jpeg_metadata(raw)
+            if stripped:
+                raw = stripped
+        ext = {"png": "png", "jpeg": "jpg", "webp": "webp", "gif": "gif"}[fmt]
         img_dir = self._ext_img_dir()
         os.makedirs(img_dir, exist_ok=True)
         fname = f"{pid}.{ext}"
         fpath = os.path.join(img_dir, fname)
-        with open(fpath, "wb") as fh:
-            fh.write(raw)
+        payload = attempt_media.seal_media(raw)
+        tmp = f"{fpath}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            os.replace(tmp, fpath)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
         return fname
 
     def _load_ext_image(self, image_path: str) -> str:
+        from . import attempt_media, image_pipeline
         if not image_path:
             return ""
         safe_name = os.path.basename(str(image_path))
@@ -879,8 +1021,13 @@ class CourseAIStore:
         try:
             with open(fpath, "rb") as fh:
                 raw = fh.read()
+            if raw.startswith(attempt_media.MAGIC):
+                raw = attempt_media.unseal_media(raw)
+            fmt = image_pipeline.sniff_image_format(raw)
+            if not fmt:
+                return ""
             ext = os.path.splitext(safe_name)[1].lower().lstrip(".")
-            mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/png")
+            mime = image_pipeline.mime_for_format(fmt) or {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/png")
             return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
         except Exception:
             return ""
@@ -913,17 +1060,24 @@ class CourseAIStore:
                     p["api_key"] = ""
                 except Exception:
                     pass
+        mem_by_id = {
+            str(item.get("id")): item
+            for item in (self._state.get("external_problems") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
         for idx, ep in enumerate(disk.get("external_problems") or []):
             inline_img = str(ep.get("image") or "")
             if inline_img.startswith("data:image/"):
-                fname = self._offload_ext_image(str(ep.get("id") or f"ext_{idx}"), inline_img)
+                ep_id = str(ep.get("id") or f"ext_{idx}")
+                fname = self._offload_ext_image(ep_id, inline_img)
                 if fname:
                     ep["image_path"] = fname
                     ep["image"] = ""
-                    # 同步内存条目，避免后续重复写入
-                    if idx < len(self._state.get("external_problems") or []):
-                        self._state["external_problems"][idx]["image_path"] = fname
-                        self._state["external_problems"][idx]["image"] = ""
+                    # 按题目 id 回写内存条目，避免并发增删造成下标错位
+                    mem_ep = mem_by_id.get(ep_id)
+                    if mem_ep is not None:
+                        mem_ep["image_path"] = fname
+                        mem_ep["image"] = ""
         atomic_write_json(self.path, disk)
 
     # ---- 模型配置（脱敏导出，密钥不泄露给前端） ----
@@ -1074,6 +1228,14 @@ class CourseAIStore:
                 or profile.get("kind") == "cli"
                 or profile.get("protocol") == "cli"
             )
+        require_vision = role in VISION_ROLES
+
+        def role_usable(profile: dict[str, Any]) -> bool:
+            if not usable(profile):
+                return False
+            if require_vision and profile.get("supports_vision") is False:
+                return False
+            return True
 
         ordered_ids: list[str] = []
         with self._lock:
@@ -1097,14 +1259,14 @@ class CourseAIStore:
             by_id = {p["id"]: p for p in models["profiles"] if isinstance(p, dict) and p.get("id")}
             for pid in ordered_ids:
                 prof = by_id.get(pid)
-                if prof and usable(prof):
+                if prof and role_usable(prof):
                     out.append(copy.deepcopy(prof))
                     seen.add(pid)
             for p in models["profiles"]:
-                if p.get("id") not in seen and usable(p):
+                if p.get("id") not in seen and role_usable(p):
                     out.append(copy.deepcopy(p))
                     seen.add(p["id"])
-        if isinstance(fallback, dict) and usable(fallback):
+        if isinstance(fallback, dict) and role_usable(fallback):
             fid = str(fallback.get("id") or fallback.get("config_id") or "")
             if not fid or fid not in seen:
                 out.append(copy.deepcopy(fallback))
@@ -1475,7 +1637,16 @@ class CourseAIStore:
             self._save()
             return copy.deepcopy(ctx["live_memories"])
 
-    def build_teacher_messages(self, *, course: str, course_label: str, unit_info: str = "", learner_summary: str = "") -> tuple[str, list[dict[str, str]]]:
+    def build_teacher_messages(
+        self,
+        *,
+        course: str,
+        course_label: str,
+        unit_info: str = "",
+        learner_summary: str = "",
+        media_store: Any = None,
+        attach_recent_images: int = 2,
+    ) -> tuple[str, list[dict[str, Any]]]:
         with self._lock:
             style_info = self.get_teacher_style(course)
             style = style_info["effective"]
@@ -1526,9 +1697,40 @@ class CourseAIStore:
         if summary:
             sys_parts.append(f"本学科历史教学摘要：\n{summary}")
 
-        messages: list[dict[str, str]] = []
-        for ex in recent:
-            messages.append({"role": "user", "content": _strip_teacher_reference_sections(ex.get("prompt") or "")})
+        messages: list[dict[str, Any]] = []
+        # 仅在传入 media_store 时回填最近 1-2 条含图历史消息的真实图片
+        backfill_indices: set[int] = set()
+        if media_store is not None and attach_recent_images > 0:
+            with_img = [i for i, ex in enumerate(recent) if ex.get("image_refs")]
+            backfill_indices = set(with_img[-min(2, int(attach_recent_images)):])
+        for i_ex, ex in enumerate(recent):
+            prompt_txt = _strip_teacher_reference_sections(ex.get("prompt") or "")
+            refs = ex.get("image_refs")
+            if isinstance(refs, list) and refs:
+                note = _format_image_refs_note(refs)
+                prompt_txt = f"{prompt_txt}\n{note}".strip() if prompt_txt else note
+                if i_ex in backfill_indices:
+                    blocks: list[dict[str, Any]] = []
+                    for ref in refs[:4]:
+                        sha = str(ref.get("sha256") or ref.get("hash") or "").strip() if isinstance(ref, dict) else str(ref or "").strip()
+                        if not sha:
+                            continue
+                        try:
+                            img_bytes, img_mime = media_store.read_bytes(sha, kind="orig")
+                            if img_bytes:
+                                b64 = base64.b64encode(img_bytes).decode("ascii")
+                                blocks.append({
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:{img_mime or 'image/jpeg'};base64,{b64}"},
+                                })
+                        except Exception:
+                            continue
+                    if blocks:
+                        blocks.append({"type": "text", "text": prompt_txt})
+                        messages.append({"role": "user", "content": blocks})
+                        messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
+                        continue
+            messages.append({"role": "user", "content": prompt_txt})
             messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
         return "\n\n".join(sys_parts), messages
 
@@ -1624,8 +1826,8 @@ class CourseAIStore:
         def _worker():
             try:
                 self.compress_context(course=course, fallback_profile=fallback_profile)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[course_ai] 后台上下文压缩失败 ({key}): {exc}", file=sys.stderr)
             finally:
                 with self._lock:
                     self._compress_inflight.discard(key)

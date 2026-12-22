@@ -43,8 +43,13 @@ def _submission_image_hashes(kwargs: dict[str, Any]) -> list[str]:
             if sha:
                 hashes.append(sha[:16])
     raw_imgs = kwargs.get("image_data_url")
-    if raw_imgs and not hashes:
-        seq = [raw_imgs] if isinstance(raw_imgs, str) else list(raw_imgs)
+    raw_imgs_multi = kwargs.get("image_data_urls")
+    if (raw_imgs or raw_imgs_multi) and not hashes:
+        seq: list[Any] = []
+        if raw_imgs:
+            seq.extend([raw_imgs] if isinstance(raw_imgs, str) else list(raw_imgs))
+        if raw_imgs_multi:
+            seq.extend([raw_imgs_multi] if isinstance(raw_imgs_multi, str) else list(raw_imgs_multi))
         for url in seq:
             s = str(url or "").strip()
             if not s:
@@ -204,46 +209,261 @@ class GaokaoSubjectStore(CourseSubjectStore):
         self,
         *,
         image_data_url: str | list[str] | None = None,
-        image_meta: list[dict[str, Any]] | None = None,
+        image_data_urls: list[str] | tuple[str, ...] | None = None,
+        image_meta: list[dict[str, Any]] | dict[str, Any] | None = None,
         image_refs: list[dict[str, Any]] | None = None,
         prev_image_data_url: str | list[str] | None = None,
+        prev_image_ref: dict[str, Any] | str | None = None,
+        enhance: bool = False,
+        prefer: str = "",
+        protocol: str = "openai",
+        model: str = "",
     ) -> dict[str, Any]:
         """统一归一化六科作答图片（兼容 data URL 与 CAS image_refs），绝不把 base64 写进 JSON。"""
-        from .grading_prompts import normalize_submission_images, resolve_image_refs
+        import base64
+        import re
+        from . import image_pipeline
+        from .grading_prompts import _norm_meta, normalize_submission_images
+
         media_store = getattr(self, "_media_store", None)
+        proto = str(protocol or "openai").strip().lower() or "openai"
+        warnings: list[str] = []
         urls: list[str] = []
         metas: list[dict[str, Any]] = []
         hashes: list[str] = []
         persisted_refs: list[dict[str, Any]] = []
+        seen_hashes: set[str] = set()
+        media_url_re = re.compile(r"/api/course_media/([0-9a-fA-F]{64})")
+
+        def _sha_from_ref_or_url(raw: Any) -> str:
+            if isinstance(raw, dict):
+                cand = str(raw.get("sha256") or raw.get("id") or "").strip().lower()
+                if re.fullmatch(r"[0-9a-f]{64}", cand):
+                    return cand
+                for k in ("orig_url", "url", "thumb_url"):
+                    m = media_url_re.search(str(raw.get(k) or ""))
+                    if m:
+                        return m.group(1).lower()
+                return ""
+            s = str(raw or "").strip()
+            if not s:
+                return ""
+            if re.fullmatch(r"[0-9a-fA-F]{64}", s):
+                return s.lower()
+            m = media_url_re.search(s)
+            return m.group(1).lower() if m else ""
+
+        def _enhance_bytes(data: bytes, mime: str) -> tuple[bytes, str]:
+            """对送检图做轻量文档增强；无专用增强函数时走规范压缩/EXIF旋正。"""
+            if not enhance or not data:
+                return data, mime
+            fn = getattr(image_pipeline, "enhance_document_image", None) or getattr(image_pipeline, "enhance_image", None)
+            if callable(fn):
+                try:
+                    out = fn(data, mime)
+                    if isinstance(out, tuple) and len(out) >= 2 and out[0]:
+                        return out[0], str(out[1] or mime)
+                    if isinstance(out, (bytes, bytearray)) and out:
+                        return bytes(out), mime
+                except Exception:
+                    pass
+            # 兜底：经 prepare_grade_image 执行 EXIF 旋正、去 GPS 与高质压缩
+            try:
+                out_b, out_m, _ = image_pipeline.prepare_grade_image(
+                    data, mime, protocol=proto, model=model, image_count=1,
+                )
+                if out_b:
+                    return out_b, out_m or mime
+            except Exception:
+                pass
+            return data, mime
+
+        def _bytes_to_data_url(raw_bytes: bytes, mime: str) -> str:
+            m = str(mime or "").strip().lower() or "image/jpeg"
+            return f"data:{m};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+
+        def _load_cas_data_url(sha: str, image_count: int = 1) -> str:
+            if media_store is None or not sha:
+                return ""
+            raw_bytes = b""
+            mime = ""
+            if hasattr(media_store, "get_grade_bytes"):
+                try:
+                    raw_bytes, mime, _ = media_store.get_grade_bytes(
+                        sha, protocol=proto, model=model, image_count=max(1, image_count),
+                    )
+                except Exception:
+                    raw_bytes = b""
+                    mime = ""
+            if not raw_bytes and hasattr(media_store, "read_bytes"):
+                try:
+                    orig_bytes, orig_mime = media_store.read_bytes(sha, kind="orig")
+                    raw_bytes, mime, _ = image_pipeline.prepare_grade_image(
+                        orig_bytes, orig_mime, protocol=proto, model=model, image_count=max(1, image_count),
+                    )
+                except Exception:
+                    raw_bytes = b""
+                    mime = ""
+            if raw_bytes:
+                raw_bytes, mime = _enhance_bytes(raw_bytes, mime)
+                return _bytes_to_data_url(raw_bytes, mime)
+            if hasattr(media_store, "to_data_url"):
+                try:
+                    return media_store.to_data_url(sha, kind="orig")
+                except TypeError:
+                    return media_store.to_data_url(sha, variant="orig")
+            return ""
+
+        def _maybe_prepare_data_url(url: str, image_count: int = 1) -> str:
+            if not enhance and proto == "openai":
+                return url
+            if not url.startswith("data:image/") or "," not in url:
+                return url
+            header, _, encoded = url.partition(",")
+            if not header.endswith(";base64") or not encoded:
+                return url
+            try:
+                raw_bytes = base64.b64decode(encoded, validate=True)
+                mime = header[5:].split(";", 1)[0] or "image/jpeg"
+                if enhance:
+                    raw_bytes, mime = _enhance_bytes(raw_bytes, mime)
+                return _bytes_to_data_url(raw_bytes, mime)
+            except Exception:
+                return url
+
+        # 1) 先解析 CAS image_refs（优先走 get_grade_bytes 实现 EXIF 旋正/去 GPS/预算控制）
         if image_refs:
-            persisted_refs = [dict(r) for r in image_refs if isinstance(r, dict) and r.get("sha256")]
+            valid_refs = [dict(r) for r in image_refs if isinstance(r, dict) and r.get("sha256")]
             if media_store is not None:
-                urls, metas, hashes = resolve_image_refs(persisted_refs, media_store, variant="orig")
-            else:
-                hashes = [str(r["sha256"])[:16] for r in persisted_refs]
-        if image_data_url:
-            u2, m2, h2 = normalize_submission_images(image_data_url, image_meta=image_meta)
-            urls.extend(u2)
-            metas.extend(m2)
-            hashes.extend(h2)
-            if media_store is not None:
-                for idx, u in enumerate(u2):
+                for idx, ref in enumerate(valid_refs):
+                    sha = str(ref.get("sha256") or "").strip().lower()
+                    if not sha:
+                        continue
+                    short_h = sha[:16]
+                    if short_h in seen_hashes:
+                        continue
                     try:
-                        role = m2[idx].get("role") if idx < len(m2) else "answer"
+                        u = _load_cas_data_url(sha, image_count=len(valid_refs))
+                    except Exception:
+                        u = ""
+                    if not u:
+                        raise ValueError(f"第 {idx + 1} 张作答图片本地缺失，请等待同步完成后重试。")
+                    urls.append(u)
+                    metas.append(_norm_meta(ref, len(metas)))
+                    hashes.append(short_h)
+                    persisted_refs.append(ref)
+                    seen_hashes.add(short_h)
+            else:
+                for ref in valid_refs:
+                    sha = str(ref.get("sha256") or "").strip().lower()
+                    short_h = sha[:16]
+                    if short_h in seen_hashes:
+                        continue
+                    hashes.append(short_h)
+                    persisted_refs.append(ref)
+                    seen_hashes.add(short_h)
+
+        # 2) 合并 image_data_url 与 image_data_urls（保序去重）
+        raw_data_urls: list[str] = []
+        if image_data_url:
+            if isinstance(image_data_url, str):
+                raw_data_urls.append(image_data_url)
+            else:
+                raw_data_urls.extend(image_data_url)
+        if image_data_urls:
+            if isinstance(image_data_urls, str):
+                raw_data_urls.append(image_data_urls)
+            else:
+                raw_data_urls.extend(image_data_urls)
+
+        if raw_data_urls:
+            u2, m2, h2 = normalize_submission_images(raw_data_urls, image_meta=image_meta)
+            for idx, (u, m, h) in enumerate(zip(u2, m2, h2)):
+                if h in seen_hashes:
+                    continue
+                send_u = _maybe_prepare_data_url(u, image_count=len(u2))
+                urls.append(send_u)
+                metas.append(m)
+                hashes.append(h)
+                seen_hashes.add(h)
+                if media_store is not None:
+                    try:
+                        role = m.get("role") if isinstance(m, dict) else "answer"
                         ref = media_store.put_data_url(u, meta={"role": role})
                         if ref:
                             persisted_refs.append(ref)
                     except Exception:
                         pass
+
+        # 3) 解析上次原图（兼容 data URL、/api/course_media/<sha> 与 prev_image_ref）
         prev_urls: list[str] = []
+        prev_seen: set[str] = set()
+
+        def _append_prev_sha(sha: str) -> None:
+            if not sha or sha[:16] in prev_seen:
+                return
+            if media_store is None:
+                warnings.append("未挂载媒体存储，已跳过上次原图对比。")
+                return
+            try:
+                u = _load_cas_data_url(sha, image_count=1)
+                if u:
+                    prev_urls.append(u)
+                    prev_seen.add(sha[:16])
+                else:
+                    warnings.append(f"上次原图缺失（{sha[:12]}），已跳过双图对比。")
+            except Exception as exc:
+                warnings.append(f"上次原图读取失败（{str(exc)[:60]}），已跳过双图对比。")
+
+        if prev_image_ref:
+            sha = _sha_from_ref_or_url(prev_image_ref)
+            if sha:
+                _append_prev_sha(sha)
+            elif isinstance(prev_image_ref, str) and prev_image_ref.strip().startswith("data:image/"):
+                try:
+                    pu, _, ph = normalize_submission_images(prev_image_ref.strip())
+                    for u, h in zip(pu, ph):
+                        if h not in prev_seen:
+                            prev_urls.append(_maybe_prepare_data_url(u))
+                            prev_seen.add(h)
+                except Exception as exc:
+                    warnings.append(f"上次原图解析失败（{str(exc)[:60]}），已跳过双图对比。")
+
         if prev_image_data_url:
-            prev_urls, _, _ = normalize_submission_images(prev_image_data_url)
+            prev_items = [prev_image_data_url] if isinstance(prev_image_data_url, str) else list(prev_image_data_url)
+            for item in prev_items:
+                s = str(item or "").strip()
+                if not s:
+                    continue
+                if s.startswith("data:image/"):
+                    try:
+                        pu, _, ph = normalize_submission_images(s)
+                        for u, h in zip(pu, ph):
+                            if h not in prev_seen:
+                                prev_urls.append(_maybe_prepare_data_url(u))
+                                prev_seen.add(h)
+                    except Exception as exc:
+                        warnings.append(f"上次原图解析失败（{str(exc)[:60]}），已跳过双图对比。")
+                else:
+                    sha = _sha_from_ref_or_url(s)
+                    if sha:
+                        _append_prev_sha(sha)
+                    else:
+                        warnings.append("上次原图地址无法识别，已跳过双图对比。")
+
+        prefer_norm = str(prefer or "").strip().lower()
+        if prefer_norm not in ("image", "text"):
+            prefer_norm = ""
+
         return {
             "urls": urls,
             "metas": metas,
             "hashes": hashes,
             "refs": persisted_refs,
             "prev_urls": prev_urls,
+            "prefer": prefer_norm,
+            "enhanced": bool(enhance),
+            "warnings": warnings,
         }
 
     def _apply_vision_fields(
@@ -274,6 +494,8 @@ class GaokaoSubjectStore(CourseSubjectStore):
                         media_store.save_annotation(first_sha, {"svg": overlay, "first_error": result.get("first_error")})
                 except Exception:
                     pass
+        if img_pack.get("prefer"):
+            target["prefer"] = img_pack["prefer"]
         for key in ("recognized_answer", "transcription", "transcription_confidence", "first_error",
                     "annotations", "sub_tags", "consensus_state", "trace_id", "error_attribution",
                     "models_used", "arbitrated", "single_model_fallback"):
@@ -285,6 +507,54 @@ class GaokaoSubjectStore(CourseSubjectStore):
             target["upload_ms"] = max(0, int(upload_ms))
         if is_retry:
             target["is_retry"] = True
+
+    @staticmethod
+    def _prefer_note(prefer: str) -> str:
+        p = str(prefer or "").strip().lower()
+        if p == "image":
+            return "【图字优先级】学生已指定以图片作答为准；若图片与文字存在微小差异，优先采信图片内容。"
+        if p == "text":
+            return "【图字优先级】学生已指定以文字作答为准；若图片与文字存在微小差异，优先采信文字内容。"
+        return ""
+
+    def _persist_pending_vision_unlocked(
+        self,
+        target: dict[str, Any],
+        res: dict[str, Any],
+        *,
+        submission_mode: str,
+        img_pack: dict[str, Any],
+        upload_ms: int = 0,
+        is_retry: bool = False,
+        is_list_style: bool = False,
+    ) -> dict[str, Any]:
+        """将 UNREADABLE/CONFLICT/QUESTION_INVALID 等待核状态落盘（不锁定、不写错题本、不计成绩）。"""
+        self._apply_vision_fields(
+            target, res, submission_mode=submission_mode,
+            img_pack=img_pack, upload_ms=upload_ms, is_retry=is_retry,
+        )
+        verdict = str(res.get("verdict") or "UNREADABLE")
+        feedback = str(res.get("feedback") or "")
+        if img_pack.get("warnings"):
+            warn_text = "；".join(str(w) for w in img_pack["warnings"][:3])
+            feedback = f"{feedback}\n（提示：{warn_text}）" if feedback else f"（提示：{warn_text}）"
+        updates: dict[str, Any] = {
+            "verdict": verdict,
+            "submitted": False,
+            "is_correct": None,
+            "process_feedback": feedback,
+            "feedback": feedback,
+            "unreadable_regions": res.get("unreadable_regions") or [],
+            "needs_rescan": (verdict == "UNREADABLE"),
+            "needs_user_confirm": (verdict == "CONFLICT" or res.get("transcription_confidence") == "low"),
+        }
+        if is_list_style:
+            updates["evaluated_at"] = ""
+            if target.get("status") in ("passed", "evaluated"):
+                updates["status"] = "open"
+        target.update(updates)
+        self._save()
+        return copy.deepcopy(target)
 
     def referenced_image_hashes(self) -> set[str]:
         """导出本学科当前所有活跃引用的 SHA-256 哈希集合（供 CAS 垃圾回收使用）。"""
@@ -318,20 +588,32 @@ class GaokaoSubjectStore(CourseSubjectStore):
         self,
         module_id: str,
         *,
+        exercise_id: str = "",
         image_data_url: str | list[str] | None = None,
-        image_meta: list[dict[str, Any]] | None = None,
+        image_data_urls: list[str] | tuple[str, ...] | None = None,
+        image_meta: list[dict[str, Any]] | dict[str, Any] | None = None,
         image_refs: list[dict[str, Any]] | None = None,
         reader_profiles: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+        profile: dict[str, Any] | None = None,
+        evaluator_profile: dict[str, Any] | None = None,
+        enhance: bool = False,
     ) -> dict[str, Any]:
         """两阶段 Stage 1：双路视觉转录并返回可编辑摘要供学生确认。"""
-        del module_id
+        del module_id, exercise_id
         from .vision_pipeline import transcribe_dual
         pack = self._prepare_submission_inputs(
-            image_data_url=image_data_url, image_meta=image_meta, image_refs=image_refs,
+            image_data_url=image_data_url,
+            image_data_urls=image_data_urls,
+            image_meta=image_meta,
+            image_refs=image_refs,
+            enhance=enhance,
         )
         if not pack["urls"]:
             raise ValueError("请先上传作答图片。")
-        res = transcribe_dual(pack["urls"], self.course_id, list(reader_profiles or ()), metas=pack["metas"])
+        readers = list(reader_profiles or ())
+        if not readers:
+            readers = [p for p in (profile, evaluator_profile) if p]
+        res = transcribe_dual(pack["urls"], self.course_id, readers, metas=pack["metas"])
         res["image_hashes"] = pack["hashes"]
         if pack["refs"]:
             res["user_image_refs"] = pack["refs"]
@@ -1153,6 +1435,124 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 lines.append(f"到期错题待复刷：{len(due_wrong)} 道（如：{stems}）")
             return "\n".join(lines)
 
+    def _run_dispute_arbitration(
+        self,
+        ex_copy: dict[str, Any],
+        *,
+        reason: str = "",
+        arbiter_profile: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str, str]:
+        """执行异议仲裁并返回 (arb_res, arbiter_status, arbiter_error)。"""
+        if not arbiter_profile:
+            return None, "skipped", ""
+        try:
+            from .vision_pipeline import arbitrate_dispute
+            imgs: list[str] = []
+            media_store = getattr(self, "_media_store", None)
+            if media_store is not None and ex_copy.get("user_image_refs"):
+                proto = str(arbiter_profile.get("protocol") or "openai").strip().lower() or "openai"
+                ref_list = [r for r in ex_copy["user_image_refs"] if isinstance(r, dict) and r.get("sha256")]
+                for r in ref_list:
+                    sha = str(r["sha256"]).strip().lower()
+                    u = ""
+                    if hasattr(media_store, "get_grade_bytes"):
+                        try:
+                            import base64
+                            raw_b, mime, _ = media_store.get_grade_bytes(
+                                sha, protocol=proto, image_count=max(1, len(ref_list)),
+                            )
+                            if raw_b:
+                                u = f"data:{mime or 'image/jpeg'};base64,{base64.b64encode(raw_b).decode('ascii')}"
+                        except Exception:
+                            u = ""
+                    if not u:
+                        u = media_store.to_data_url(sha, kind="orig")
+                    if u:
+                        imgs.append(u)
+            arb_res = arbitrate_dispute(
+                subject_id=self.course_id,
+                exercise=ex_copy,
+                arbiter_profile=arbiter_profile,
+                dispute_reason=reason,
+                images=imgs,
+            )
+        except Exception as exc:
+            return None, "failed", str(exc).strip()[:300] or "仲裁调用异常"
+        if isinstance(arb_res, dict) and arb_res.get("ok"):
+            return arb_res, "ok", ""
+        err = str((arb_res or {}).get("error") or "仲裁返回无效结果").strip()[:300]
+        return (arb_res if isinstance(arb_res, dict) else None), "failed", err
+
+    def _apply_dispute_outcome_unlocked(
+        self,
+        mid: str,
+        ex: dict[str, Any],
+        *,
+        reason: str,
+        arb_res: dict[str, Any] | None,
+        arbiter_status: str,
+        arbiter_error: str,
+    ) -> dict[str, Any]:
+        """按仲裁结论决定是否标记异议并移出错题本（拒绝时保留原错题，失败时不吞错）。"""
+        ex["arbiter_status"] = arbiter_status
+        if arbiter_error:
+            ex["arbiter_error"] = arbiter_error
+        else:
+            ex.pop("arbiter_error", None)
+
+        verdict = str((arb_res or {}).get("verdict") or "").strip().upper()
+        attr = str((arb_res or {}).get("error_attribution") or "").strip().lower()
+
+        should_accept_dispute = False
+        if arbiter_status == "skipped":
+            should_accept_dispute = True
+        elif arbiter_status == "ok":
+            ex["error_attribution"] = attr
+            ex["arbitration_feedback"] = str((arb_res or {}).get("feedback") or "")[:1500]
+            ex["arbitrated"] = True
+            # 明确判定学生自身错误或维持 NEEDS_WORK 时，不撤销错题与原判
+            if verdict == "NEEDS_WORK" or attr == "student_error":
+                should_accept_dispute = False
+            elif verdict in ("PASS", "QUESTION_INVALID") or attr in ("ocr_mistake", "question_invalid", "question_defect"):
+                should_accept_dispute = True
+            else:
+                should_accept_dispute = False
+
+        if reason:
+            ex["dispute_reason"] = str(reason)[:500]
+
+        self._state.setdefault("disputes", []).append({
+            "module_id": mid,
+            "exercise_id": ex.get("id", ""),
+            "reason": str(reason)[:300],
+            "error_attribution": str((arb_res or {}).get("error_attribution") or ""),
+            "arbiter_status": arbiter_status,
+            "arbiter_error": arbiter_error,
+            "accepted": should_accept_dispute,
+            "ts": _now_iso(),
+        })
+        self._state["disputes"] = self._state["disputes"][-100:]
+
+        if should_accept_dispute:
+            ex["disputed"] = True
+            for h in self._state.get("history") or []:
+                if h.get("id") == ex.get("id"):
+                    h["disputed"] = True
+            ex_id = str(ex.get("id") or "")
+            if ex_id:
+                self._state["wrong_book"] = [
+                    w for w in (self._state.get("wrong_book") or [])
+                    if str((w or {}).get("id") or (w or {}).get("exercise_id") or "") != ex_id
+                ]
+        else:
+            ex["disputed"] = bool(ex.get("disputed"))
+        self._save()
+        out = copy.deepcopy(ex)
+        out["arbiter_status"] = arbiter_status
+        out["arbiter_error"] = arbiter_error
+        out["dispute_accepted"] = should_accept_dispute
+        return out
+
 
 class GaokaoListSubjectStore(GaokaoSubjectStore):
     """列表式练习的高考学科基类（化学 / 生物 / 高考英语）。"""
@@ -1360,58 +1760,17 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
             if ex is None:
                 raise ValueError("当前题目已切换，请重新进入刷题。")
             ex_copy = copy.deepcopy(ex)
-        arb_res = None
-        if arbiter_profile:
-            try:
-                from .vision_pipeline import arbitrate_dispute
-                imgs: list[str] = []
-                media_store = getattr(self, "_media_store", None)
-                if media_store is not None and ex_copy.get("user_image_refs"):
-                    for r in ex_copy["user_image_refs"]:
-                        if isinstance(r, dict) and r.get("sha256"):
-                            u = media_store.to_data_url(r["sha256"], kind="orig")
-                            if u:
-                                imgs.append(u)
-                arb_res = arbitrate_dispute(
-                    subject_id=self.course_id,
-                    exercise=ex_copy,
-                    arbiter_profile=arbiter_profile,
-                    dispute_reason=reason,
-                    images=imgs,
-                )
-            except Exception:
-                arb_res = None
+        arb_res, arb_status, arb_error = self._run_dispute_arbitration(
+            ex_copy, reason=reason, arbiter_profile=arbiter_profile,
+        )
         with self._lock:
             exs = (self._state.get("exercises") or {}).get(mid) or []
             ex = next((row for row in exs if row.get("id") == ex_copy.get("id")), None)
             if ex is None:
                 raise ValueError("当前题目已切换，请重新进入刷题。")
-            ex["disputed"] = True
-            if reason:
-                ex["dispute_reason"] = str(reason)[:500]
-            if isinstance(arb_res, dict) and arb_res.get("ok"):
-                ex["error_attribution"] = str(arb_res.get("error_attribution") or "")
-                ex["arbitration_feedback"] = str(arb_res.get("feedback") or "")[:1500]
-                ex["arbitrated"] = True
-            self._state.setdefault("disputes", []).append({
-                "module_id": mid,
-                "exercise_id": ex.get("id", ""),
-                "reason": str(reason)[:300],
-                "error_attribution": str((arb_res or {}).get("error_attribution") or ""),
-                "ts": _now_iso(),
-            })
-            self._state["disputes"] = self._state["disputes"][-100:]
-            for h in self._state.get("history") or []:
-                if h.get("id") == ex.get("id"):
-                    h["disputed"] = True
-            ex_id = str(ex.get("id") or "")
-            if ex_id:
-                self._state["wrong_book"] = [
-                    w for w in (self._state.get("wrong_book") or [])
-                    if str((w or {}).get("id") or (w or {}).get("exercise_id") or "") != ex_id
-                ]
-            self._save()
-            return copy.deepcopy(ex)
+            return self._apply_dispute_outcome_unlocked(
+                mid, ex, reason=reason, arb_res=arb_res, arbiter_status=arb_status, arbiter_error=arb_error,
+            )
 
 
 class GaokaoSingleSubjectStore(GaokaoSubjectStore):
@@ -1466,54 +1825,13 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             if exercise_id and ex.get("id") != exercise_id:
                 raise ValueError("当前题目已切换，请重新进入刷题。")
             ex_copy = copy.deepcopy(ex)
-        arb_res = None
-        if arbiter_profile:
-            try:
-                from .vision_pipeline import arbitrate_dispute
-                imgs: list[str] = []
-                media_store = getattr(self, "_media_store", None)
-                if media_store is not None and ex_copy.get("user_image_refs"):
-                    for r in ex_copy["user_image_refs"]:
-                        if isinstance(r, dict) and r.get("sha256"):
-                            u = media_store.to_data_url(r["sha256"], kind="orig")
-                            if u:
-                                imgs.append(u)
-                arb_res = arbitrate_dispute(
-                    subject_id=self.course_id,
-                    exercise=ex_copy,
-                    arbiter_profile=arbiter_profile,
-                    dispute_reason=reason,
-                    images=imgs,
-                )
-            except Exception:
-                arb_res = None
+        arb_res, arb_status, arb_error = self._run_dispute_arbitration(
+            ex_copy, reason=reason, arbiter_profile=arbiter_profile,
+        )
         with self._lock:
             ex = self._state["exercises"].get(mid)
             if not ex:
                 raise ValueError("没有可标记异议的题目。")
-            ex["disputed"] = True
-            if reason:
-                ex["dispute_reason"] = str(reason)[:500]
-            if isinstance(arb_res, dict) and arb_res.get("ok"):
-                ex["error_attribution"] = str(arb_res.get("error_attribution") or "")
-                ex["arbitration_feedback"] = str(arb_res.get("feedback") or "")[:1500]
-                ex["arbitrated"] = True
-            self._state.setdefault("disputes", []).append({
-                "module_id": mid,
-                "exercise_id": ex.get("id", ""),
-                "reason": str(reason)[:300],
-                "error_attribution": str((arb_res or {}).get("error_attribution") or ""),
-                "ts": _now_iso(),
-            })
-            self._state["disputes"] = self._state["disputes"][-100:]
-            for h in self._state.get("history") or []:
-                if h.get("id") == ex.get("id"):
-                    h["disputed"] = True
-            ex_id = str(ex.get("id") or "")
-            if ex_id:
-                self._state["wrong_book"] = [
-                    w for w in (self._state.get("wrong_book") or [])
-                    if str((w or {}).get("id") or (w or {}).get("exercise_id") or "") != ex_id
-                ]
-            self._save()
-            return copy.deepcopy(ex)
+            return self._apply_dispute_outcome_unlocked(
+                mid, ex, reason=reason, arb_res=arb_res, arbiter_status=arb_status, arbiter_error=arb_error,
+            )

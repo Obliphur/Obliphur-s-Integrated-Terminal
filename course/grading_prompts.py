@@ -104,7 +104,7 @@ def _norm_meta(raw: Any, index: int) -> dict[str, Any]:
 def normalize_submission_images(
     image_data_url: str | list[str] | None,
     *,
-    image_meta: list[dict[str, Any]] | None = None,
+    image_meta: list[dict[str, Any]] | dict[str, Any] | None = None,
     max_images: int = DEFAULT_MAX_IMAGES,
     max_bytes_per_image: int = DEFAULT_MAX_BYTES_PER_IMAGE,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
@@ -118,6 +118,12 @@ def normalize_submission_images(
         return [], [], []
     if len(cleaned) > max_images:
         raise ValueError(f"单次作答最多上传 {max_images} 张图片，请分批或合并后重试。")
+
+    legacy_names: list[Any] = []
+    if isinstance(image_meta, dict):
+        raw_names = image_meta.get("names")
+        if isinstance(raw_names, list):
+            legacy_names = raw_names
 
     urls: list[str] = []
     metas: list[dict[str, Any]] = []
@@ -147,7 +153,17 @@ def normalize_submission_images(
         if not mime:
             raise ValueError(f"第 {idx + 1} 张作答图片不是有效的 PNG / JPG / WEBP / GIF 图片。")
         urls.append(url)
-        raw_m = image_meta[idx] if (isinstance(image_meta, list) and idx < len(image_meta)) else None
+        if isinstance(image_meta, list) and idx < len(image_meta):
+            raw_m = image_meta[idx]
+        elif isinstance(image_meta, dict):
+            note = str(legacy_names[idx] or "").strip() if idx < len(legacy_names) else str(image_meta.get("note") or "").strip()
+            raw_m = {
+                "role": image_meta.get("role") or "answer",
+                "page": idx + 1,
+                "note": note,
+            }
+        else:
+            raw_m = None
         metas.append(_norm_meta(raw_m, idx))
         hashes.append(hashlib.sha256(raw_bytes).hexdigest()[:16])
     return urls, metas, hashes

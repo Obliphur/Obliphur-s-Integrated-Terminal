@@ -92,6 +92,17 @@ interface SyncLocal {
     fun courseMediaInventory(): JSONObject = JSONObject()
     /** 课程媒体静默接收回调，返回 "" 表示接受拉取，"already" 表示本地已有，其他为拒绝原因。 */
     fun courseMediaOffered(peerId: String, who: String, o: JSONObject): String = "unsupported"
+    /** 读取待推送的课程媒体队列项（[{sha256, kind, mime}]）。 */
+    fun courseMediaPendingPush(): List<JSONObject> = emptyList()
+    /** 推送成功后确认移除待推送队列项。 */
+    fun courseMediaAckPendingPush(sha256: String, kind: String) {}
+    /** 按哈希和槽位读取课程媒体原始字节及 MIME（用于按需拉取和清单补推）。 */
+    fun courseMediaRead(sha256: String, kind: String): Pair<ByteArray, String>? = null
+    /** 收到远程拍照请求时的扩展入口，带 peerId 与 multi 参数。 */
+    fun takeRemotePhotoFromPeer(peerId: String, who: String, requestId: String, multi: Boolean = false): JSONObject =
+        takeRemotePhotoEx(who, requestId).apply { if (multi && !has("multi")) put("multi", true) }
+    /** 收到对端取消远程拍照请求时的回调。 */
+    fun cancelRemotePhoto(peerId: String, requestId: String) {}
 }
 
 /** 在界面线程里执行, 等它做完 (同 devsync.MainRunner). post=null 时直接在当前线程执行 (测试用). */
@@ -295,6 +306,10 @@ class SyncService(
     @Volatile private var woken = false
     /** 正在和哪些设备同步 (同一台设备不同时跑两轮). */
     private val busy = HashSet<String>()
+    /** 对端相对本机的时钟偏移（peer_ts - local_now_ms，限 TS_SKEW_MS），仅驻留内存。 */
+    private val clockOffsets = HashMap<String, Double>()
+    private val courseMediaSending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val courseMediaSem = java.util.concurrent.Semaphore(2)
     /** 每台设备离线的时间段 {id: [[开始毫秒, 结束毫秒 (-1 = 还在离线)], …]}, 只在内存里 (MECHANICS 8.4). */
     private val offline = HashMap<String, MutableList<LongArray>>()
     /** 这次打开程序 (开始同步) 的时刻. */
@@ -310,6 +325,22 @@ class SyncService(
     }
 
     // ---- 存档 ----
+
+    private fun recordClockOffset(peerId: String, peerTs: Long) {
+        if (peerId.isEmpty() || peerTs <= 0L) return
+        val limit = SyncCrypto.TS_SKEW_MS.toDouble()
+        val raw = (peerTs - System.currentTimeMillis()).toDouble().coerceIn(-limit, limit)
+        lock.withLock {
+            val prev = clockOffsets[peerId]
+            clockOffsets[peerId] = if (prev == null) raw else prev * 0.7 + raw * 0.3
+        }
+    }
+
+    private fun peerOffset(peerId: String): Double =
+        if (peerId.isEmpty()) 0.0 else lock.withLock { clockOffsets[peerId] ?: 0.0 }
+
+    private fun adjPeerTs(peerId: String, ts: Long): Long =
+        if (ts <= 0L) ts else (ts - peerOffset(peerId)).toLong()
 
     private fun load(): JSONObject {
         val d = try { JSONObject(file.readText()) } catch (e: Exception) { JSONObject() }
@@ -546,6 +577,7 @@ class SyncService(
                     method == "POST" && path == "/oit/v1/recdel" -> onRecDel(body)
                     method == "POST" && path == "/oit/v1/recstop" -> onRecStop(body)
                     method == "POST" && path == "/oit/v1/photo" -> onPhoto(body)
+                    method == "POST" && path == "/oit/v1/media_want" -> onMediaWant(body)
                     else -> 404 to JSONObject().put("error", "not found")
                 }
                 val data = out.toString().toByteArray(Charsets.UTF_8)
@@ -588,7 +620,8 @@ class SyncService(
     // ---- 文件通道 (MECHANICS 15.6): 把文件 / 图片发给一台绑定的设备 ----
 
     private class FileOffer(val name: String, val size: Long, val open: () -> java.io.InputStream,
-                            val fk: ByteArray, val nonce: ByteArray, val expires: Long, val voice: Boolean = false)
+                            val fk: ByteArray, val nonce: ByteArray, val expires: Long,
+                            val quiet: Boolean = false)
 
     private val fileOffers = java.util.concurrent.ConcurrentHashMap<String, FileOffer>()
 
@@ -615,10 +648,12 @@ class SyncService(
     /** 先发签名的说明 (文件名, 大小, SHA-256, 取件码, nonce), 对方同意后来取 (内容加密传).
      *  open: 每次调用打开一次文件. 返回 "sent", 或对方不要的原因 ("old" = 对方的 OIT 太旧). 在后台线程里调用. */
     /** 合约录像 (MECHANICS 18.8): 发给别的设备. cid = 合约 id, kind = camera / screen, final = 是不是合并好的最终录像. */
-    fun sendFile(peerId: String, file: File, cid: String = "", kind: String = "", final: Boolean = false, voice: String = ""): String =
-        sendFile(peerId, file.name, file.length(), cid, kind, final, voice) { file.inputStream() }
+    fun sendFile(peerId: String, file: File, cid: String = "", kind: String = "", final: Boolean = false,
+                 voice: String = "", courseMedia: JSONObject? = null): String =
+        sendFile(peerId, file.name, file.length(), cid, kind, final, voice, courseMedia) { file.inputStream() }
 
-    fun sendFile(peerId: String, name: String, size: Long, cid: String = "", kind: String = "", final: Boolean = false, voice: String = "",
+    fun sendFile(peerId: String, name: String, size: Long, cid: String = "", kind: String = "", final: Boolean = false,
+                 voice: String = "", courseMedia: JSONObject? = null,
                  open: () -> java.io.InputStream): String {
         val p = peers()[peerId] ?: return "unpaired"
         // 真正的大小以读到的字节数为准 (内容提供者报的 size 常常缺失 / 不准, 不能据此判"文件过大")
@@ -642,8 +677,10 @@ class SyncService(
         val token = SyncCrypto.hex(ByteArray(16).also { SecureRandom().nextBytes(it) })
         val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val now = System.currentTimeMillis()
+        val isCourseMedia = courseMedia != null && courseMedia.optString("sha256").isNotBlank()
+        val isQuiet = voice.isNotEmpty() || cid.isNotEmpty() || isCourseMedia
         fileOffers.entries.removeAll { it.value.expires < now }
-        fileOffers[token] = FileOffer(name, n, open, SyncCrypto.fileKey(k), nonce, now + OFFER_TTL_MS, voice.isNotEmpty() || cid.isNotEmpty())
+        fileOffers[token] = FileOffer(name, n, open, SyncCrypto.fileKey(k), nonce, now + OFFER_TTL_MS, isQuiet)
         val send = JSONObject().put("name", name).put("size", n)
             .put("sha256", SyncCrypto.hex(md.digest())).put("token", token).put("nonce", SyncCrypto.hex(nonce))
         if (cid.isNotEmpty()) {
@@ -651,6 +688,12 @@ class SyncService(
             if (final) send.put("final", true)
         }
         if (voice.isNotEmpty()) send.put("voice", voice)
+        if (isCourseMedia && courseMedia != null) {
+            val sha = courseMedia.optString("sha256").trim().lowercase()
+            val slot = if (courseMedia.optString("kind").trim().lowercase() == "thumb") "thumb" else "orig"
+            val mime = courseMedia.optString("mime").trim().lowercase().take(64)
+            send.put("course_media", JSONObject().put("sha256", sha).put("kind", slot).put("mime", mime))
+        }
         val env = SyncCrypto.seal(k, myId, JSONObject().put("send", send))
         val (st, reply) = http(p.getString("addr"), p.getInt("port"), "POST", "/oit/v1/send", env, 10_000)
         if (st == 404) return "old"
@@ -660,7 +703,7 @@ class SyncService(
             fileOffers.remove(token)
             return "sent"
         }
-        if ((voice.isNotEmpty() || cid.isNotEmpty()) && reply.optBoolean("ok")) {
+        if (isQuiet && reply.optBoolean("ok")) {
             val waitSec = if (cid.isNotEmpty()) 90L else 35L
             val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(waitSec)
             var got = false
@@ -714,13 +757,56 @@ class SyncService(
         }
         val who = p.optString("name", id)
         val reqId = req.optString("request_id").ifBlank { req.optString("session_id") }.trim().take(64)
+        val multi = req.optBoolean("multi", false)
+        if (req.optBoolean("cancel", false)) {
+            runCatching { local.cancelRemotePhoto(id, reqId) }
+            val cancelledPayload = JSONObject().put("ok", true).put("cancelled", true)
+            if (reqId.isNotEmpty()) {
+                cancelledPayload.put("request_id", reqId)
+                if (req.has("session_id")) cancelledPayload.put("session_id", reqId)
+            }
+            return 200 to SyncCrypto.seal(k, myId, cancelledPayload)
+        }
         val payload = try {
-            local.takeRemotePhotoEx(who, reqId)
+            local.takeRemotePhotoFromPeer(id, who, reqId, multi)
         } catch (e: Exception) {
             JSONObject().put("error", e.message ?: "拍照失败")
         }
         if (reqId.isNotEmpty() && !payload.has("request_id")) payload.put("request_id", reqId)
+        if (req.has("session_id") && reqId.isNotEmpty() && !payload.has("session_id")) payload.put("session_id", reqId)
+        if (multi && !payload.has("multi")) payload.put("multi", true)
         return 200 to SyncCrypto.seal(k, myId, payload)
+    }
+
+    /** 对端按需拉取课程媒体（带鉴权，单次上限 20 条，触发后台静默推送）。 */
+    private fun onMediaWant(env: JSONObject): Pair<Int, JSONObject> {
+        val pid = env.optString("from")
+        val p = peers()[pid] ?: return 401 to JSONObject().put("error", "unpaired")
+        val body = try { SyncCrypto.unseal(SyncCrypto.unhex(p.getString("key")), env) } catch (e: SealError) {
+            return 403 to JSONObject().put("error", e.message)
+        } catch (_: Exception) {
+            return 400 to JSONObject().put("error", "bad-request")
+        }
+        val wantArr = body.optJSONArray("want") ?: body.optJSONArray("media_want")
+            ?: return 400 to JSONObject().put("error", "bad-request")
+        val items = mutableListOf<Pair<String, String>>()
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        val maxItems = minOf(wantArr.length(), 20)
+        for (i in 0 until maxItems) {
+            when (val raw = wantArr.opt(i)) {
+                is String -> {
+                    val sha = raw.trim().lowercase()
+                    if (hex64.matches(sha)) items.add(sha to "orig")
+                }
+                is JSONObject -> {
+                    val sha = raw.optString("sha256").ifBlank { raw.optString("hash") }.trim().lowercase()
+                    val kind = if (raw.optString("kind").trim().lowercase() == "thumb") "thumb" else "orig"
+                    if (hex64.matches(sha)) items.add(sha to kind)
+                }
+            }
+        }
+        val queued = pushCourseMediaTasks(pid, items, ackPending = false)
+        return 200 to JSONObject().put("ok", true).put("queued", queued)
     }
 
     private fun onRecDel(env: JSONObject): Pair<Int, JSONObject> {
@@ -842,7 +928,7 @@ class SyncService(
         }
         val token = body.optJSONObject("got")?.optString("token") ?: return 400 to JSONObject().put("error", "bad-request")
         fileOffers.remove(token)?.let { fo ->
-            if (!fo.voice) runCatching { runner.call { local.fileDelivered(p.optString("name", "?"), fo.name) } }
+            if (!fo.quiet) runCatching { runner.call { local.fileDelivered(p.optString("name", "?"), fo.name) } }
         }
         return 200 to JSONObject().put("ok", true)
     }
@@ -1565,6 +1651,92 @@ class SyncService(
         }.apply { isDaemon = true; name = "oit-voice-sync" }.start()
     }
 
+    /** 复用加密文件通道异步推送课程媒体（并发上限 2），支持待推队列与按清单补推缩略图。 */
+    private fun pushCourseMediaTasks(
+        peerId: String,
+        rawTasks: List<Pair<String, String>>,
+        ackPending: Boolean,
+    ): Int {
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        val queued = mutableListOf<Pair<String, String>>()
+        val seen = linkedSetOf<Pair<String, String>>()
+        for ((shaRaw, kindRaw) in rawTasks) {
+            val sha = shaRaw.trim().lowercase()
+            val kind = if (kindRaw.trim().lowercase() == "thumb") "thumb" else "orig"
+            if (!hex64.matches(sha) || !seen.add(sha to kind)) continue
+            val txKey = "$peerId:$sha:$kind"
+            if (!courseMediaSending.add(txKey)) continue
+            queued.add(sha to kind)
+        }
+        if (queued.isEmpty()) return 0
+        for ((sha, kind) in queued) {
+            val txKey = "$peerId:$sha:$kind"
+            Thread {
+                try {
+                    if (dead || !peers().containsKey(peerId)) return@Thread
+                    courseMediaSem.acquire()
+                    try {
+                        if (dead || !peers().containsKey(peerId)) return@Thread
+                        val dataPair = runCatching { local.courseMediaRead(sha, kind) }.getOrNull() ?: return@Thread
+                        val (bytes, mime) = dataPair
+                        if (bytes.isEmpty()) return@Thread
+                        val ext = when {
+                            "jpeg" in mime || "jpg" in mime -> ".jpg"
+                            "png" in mime -> ".png"
+                            "webp" in mime -> ".webp"
+                            else -> ".bin"
+                        }
+                        val cm = JSONObject().put("sha256", sha).put("kind", kind).put("mime", mime)
+                        val res = runCatching {
+                            sendFile(peerId, "${sha}_$kind$ext", bytes.size.toLong(), courseMedia = cm) {
+                                java.io.ByteArrayInputStream(bytes)
+                            }
+                        }.getOrNull()
+                        if (ackPending && res == "sent") {
+                            runCatching { local.courseMediaAckPendingPush(sha, kind) }
+                        }
+                    } finally {
+                        courseMediaSem.release()
+                    }
+                } finally {
+                    courseMediaSending.remove(txKey)
+                }
+            }.apply { isDaemon = true; name = "oit-cmedia-tx-$kind" }.start()
+        }
+        return queued.size
+    }
+
+    /** 同步完成后消费 pendingPush 队列并对照对端 course_media 清单补推缺失缩略图（并发限 2）。 */
+    private fun sendCourseMedia(peerId: String, snap: JSONObject) {
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        val pending = runCatching { local.courseMediaPendingPush() }.getOrDefault(emptyList())
+        val pendingTasks = pending.mapNotNull { item ->
+            val sha = item.optString("sha256").trim().lowercase()
+            val kind = if (item.optString("kind").trim().lowercase() == "thumb") "thumb" else "orig"
+            if (hex64.matches(sha)) sha to kind else null
+        }
+        if (pendingTasks.isNotEmpty()) {
+            pushCourseMediaTasks(peerId, pendingTasks, ackPending = true)
+        }
+        val remote = snap.optJSONObject("course_media") ?: return
+        // 兼容旧版本数组格式清单：仅在标准对象 schema {sha256: {thumb, orig}} 下做缩略图补推
+        if (remote.has("orig") && remote.opt("orig") is JSONArray &&
+            remote.has("thumb") && remote.opt("thumb") is JSONArray) return
+        val localInv = runCatching { local.courseMediaInventory() }.getOrDefault(JSONObject())
+        val thumbTasks = mutableListOf<Pair<String, String>>()
+        localInv.keys().forEach { sha ->
+            if (!hex64.matches(sha)) return@forEach
+            val lMeta = localInv.optJSONObject(sha) ?: return@forEach
+            if (!lMeta.optBoolean("thumb", false)) return@forEach
+            val rMeta = remote.optJSONObject(sha)
+            if (rMeta != null && rMeta.optBoolean("thumb", false)) return@forEach
+            thumbTasks.add(sha to "thumb")
+        }
+        if (thumbTasks.isNotEmpty()) {
+            pushCourseMediaTasks(peerId, thumbTasks, ackPending = false)
+        }
+    }
+
     private fun receiveVoice(peerId: String, key: String, offer: JSONObject): String {
         val file = runner.call { local.voiceFiles()[key] } ?: return "unneeded"
         if (file.isFile) return "unneeded"
@@ -1638,8 +1810,11 @@ class SyncService(
                     if (did == myId) continue
                     val l = r.optJSONObject(did) ?: continue
                     // 重置 / 卸载之前的旧账不再收
-                    if (gone.has(did) && !paired.has(did) && l.optLong("rev") <= gone.optLong(did)) continue
-                    if (l.optLong("rev") > (led.optJSONObject(did)?.optLong("rev", -1) ?: -1)) led.put(did, l)
+                    val lRev = adjPeerTs(did, l.optLong("rev"))
+                    val oldRawRev = led.optJSONObject(did)?.optLong("rev", -1L) ?: -1L
+                    val oldRev = if (oldRawRev > 0L) adjPeerTs(did, oldRawRev) else -1L
+                    if (gone.has(did) && !paired.has(did) && lRev <= gone.optLong(did)) continue
+                    if (lRev > oldRev) led.put(did, l)
                 }
             }
             val sts = state.getJSONObject("status")
@@ -1650,9 +1825,12 @@ class SyncService(
                     if (did == myId) continue
                     val s = r.optJSONObject(did) ?: continue
                     // 已经解除 / 重置 / 卸载的设备留下的旧状态
-                    if (goneNow.has(did) && !peersNow.has(did) && s.optLong("ts") <= goneNow.optLong(did)) continue
+                    val sTs = adjPeerTs(did, s.optLong("ts"))
+                    if (goneNow.has(did) && !peersNow.has(did) && sTs <= goneNow.optLong(did)) continue
                     val old = sts.optJSONObject(did)
-                    if (s.optLong("ts") > (old?.optLong("ts", -1) ?: -1)) {
+                    val oldRawTs = old?.optLong("ts", -1L) ?: -1L
+                    val oldTs = if (oldRawTs > 0L) adjPeerTs(did, oldRawTs) else -1L
+                    if (sTs > oldTs) {
                         // 它从 Adapter 断网回来了: 断网期间的记录要处理重叠 (MECHANICS 15.5)
                         val was = old?.optLong("adapter", 0L) ?: 0L
                         if (was > 0 && s.optLong("adapter", 0L) <= 0) {
@@ -1685,7 +1863,7 @@ class SyncService(
                 val t = track(doc)
                 for (key in entries.keys()) {
                     val e = entries.optJSONArray(key) ?: continue
-                    val mt = e.optLong(0)
+                    val mt = if (e.optLong(0) > 0L) adjPeerTs(sender, e.optLong(0)) else 0L
                     val v = unwire(e.opt(1))
                     val cur = mine[key]
                     val monotonicCourse = doc == "course" && (key.startsWith("prog:") || key.startsWith("gaokao:") || key.startsWith("comp:"))
@@ -1747,10 +1925,13 @@ class SyncService(
             if (st == 409 && reply.optString("error") in setOf("initializing", "wipe-pending")) return null
             if (st != 200) throw IllegalStateException(reply.optString("error", "HTTP $st"))
             val body = SyncCrypto.unseal(k, reply)
+            recordClockOffset(peerId, reply.optLong("ts", 0L))
             // 等回复的时候解除了绑定: 回复里的东西不要了 (否则对方的状态又被并回来, 成了解除不掉的"离线"设备)
             if (!peers().containsKey(peerId)) return false
-            runner.call { merge(body.optJSONObject("snap"), init) }
-            sendVoices(peerId, body.optJSONObject("snap") ?: JSONObject())
+            val remoteSnap = body.optJSONObject("snap") ?: JSONObject()
+            runner.call { merge(remoteSnap, init) }
+            sendVoices(peerId, remoteSnap)
+            sendCourseMedia(peerId, remoteSnap)
             lock.withLock {
                 state.getJSONObject("peers").optJSONObject(peerId)?.let { q ->
                     q.put("last_ok", System.currentTimeMillis()).put("last_err", "")
@@ -1792,6 +1973,7 @@ class SyncService(
         val body = try { SyncCrypto.unseal(k, env) } catch (e: SealError) {
             return 403 to JSONObject().put("error", e.message)
         }
+        recordClockOffset(from, env.optLong("ts", 0L))
         val snap = body.optJSONObject("snap") ?: JSONObject()
         val dev = snap.optJSONObject("device")
         // 换成 Adapter 之前的最后一次 (MECHANICS 15.5): 对方自己的状态写着"断网", 照收
@@ -1808,6 +1990,7 @@ class SyncService(
                 ?.let { q -> snap.optJSONObject("device")?.optString("version")?.takeIf { it.isNotEmpty() }?.let { q.put("version", it) } }
         }
         sendVoices(from, snap)
+        sendCourseMedia(from, snap)
         return 200 to SyncCrypto.seal(k, myId, JSONObject().put("snap", mine))
     }
 
@@ -1888,13 +2071,17 @@ class SyncService(
     fun isLatestActive(): Boolean {
         val mine = try { local.status().optLong("last_op") } catch (e: Exception) { return true }
         val now = System.currentTimeMillis()
-        return peerStatus().none { now - it.third.optLong("ts") < FRESH_MS && it.third.optLong("last_op") > mine }
+        return peerStatus().none { (id, _, st) ->
+            val stTs = adjPeerTs(id, st.optLong("ts"))
+            val lastOp = adjPeerTs(id, st.optLong("last_op"))
+            now - stTs < FRESH_MS && lastOp > mine
+        }
     }
 
     /** 这台设备最近 2 分钟内同步过吗. */
     fun isFresh(id: String): Boolean {
         val now = System.currentTimeMillis()
-        return peerStatus().any { it.first == id && now - it.third.optLong("ts") < FRESH_MS }
+        return peerStatus().any { it.first == id && now - adjPeerTs(id, it.third.optLong("ts")) < FRESH_MS }
     }
 
     /** 其他设备此刻的状态: (设备 id, 名字, 状态). outdated: 标记版本比本机低, 不影响在线与专注计入. */
@@ -2047,7 +2234,10 @@ class SyncService(
     /** 其他设备里有没有哪台最近一次的状态里 flag 是真的 (例如 "prescript": 停在指令页上); 太久没消息的不算. */
     fun peerFlag(flag: String, freshMs: Long = FRESH_MS): Boolean {
         val now = System.currentTimeMillis()
-        return peerStatus().any { now - it.third.optLong("ts") <= freshMs && it.third.optBoolean(flag, false) }
+        return peerStatus().any { (id, _, st) ->
+            val rawTs = st.optLong("ts")
+            rawTs > 0L && now - adjPeerTs(id, rawTs) <= freshMs && st.optBoolean(flag, false)
+        }
     }
 
     fun peerStatus(): List<Triple<String, String, JSONObject>> = lock.withLock {
