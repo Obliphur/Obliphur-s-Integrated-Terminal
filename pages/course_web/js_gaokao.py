@@ -86,40 +86,122 @@ function bindPracticeDrafts(ex, ...fields) {
   });
 }
 
-function _gaokaoWrongBookHtml(subjKey, sub) {
-  const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book : [];
-  if (!wb.length) return '';
+let gaokaoWrongFilter = 'all';
+
+function _gaokaoTodayStr() {
   const now = new Date();
-  const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
-  const dueCnt = wb.filter(w => String((w && w.next_review_day) || '') <= today).length;
-  return '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">错题本复习（' + wb.length + ' 题' + (dueCnt ? ' · ' + dueCnt + ' 题已到期' : '') + '）</div>' +
-    '<div class="dim">按间隔重复提醒复习；彻底弄懂后点击「已掌握」移出错题本。</div></div>' +
-  '</div><div style="display:flex;flex-direction:column;gap:8px">' +
-    wb.slice().reverse().map((w, idx) => {
-      const eid = String((w && (w.id || w.exercise_id)) || '');
-      const due = String((w && w.next_review_day) || '') <= today;
-      const stem = String((w && w.stem) || '');
-      const shortStem = stem.length > 90 ? (stem.slice(0, 90) + '…') : stem;
-      return '<div style="padding:8px 10px;background:var(--bg-sub);border:1px solid ' + (due ? 'var(--accent)' : 'var(--border)') + ';border-radius:6px">' +
-        '<div class="row" style="margin-bottom:4px">' +
-          '<span class="pill">' + esc((w && w.module_id) || '') + '</span>' +
-          (due ? '<span class="pill pill-accent">已到期复习</span>' : '<span class="dim">下次复习 ' + esc((w && w.next_review_day) || '') + '</span>') +
-          '<span class="dim">错 ' + Number((w && w.wrong_count) || 1) + ' 次</span>' +
-          '<div class="spacer"></div>' +
-          '<button class="btn" data-wb-ask="' + idx + '">带题问教师</button>' +
-          '<button class="btn btn-primary" data-wb-resolve="' + esc(eid) + '">已掌握</button>' +
-        '</div>' +
-        '<details class="lit-details" style="margin:0"><summary>' + esc(shortStem || '查看原题') + '</summary>' +
-          '<div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(stem) + '</div>' +
-          (w && w.expected_answer ? '<div class="dim" style="margin-top:4px"><strong>参考答案：</strong>' + renderSimpleMd(w.expected_answer) + '</div>' : '') +
-          (w && w.solution ? '<div style="margin-top:6px;line-height:1.7"><strong>参考解析：</strong>\n' + renderSimpleMd(w.solution) + '</div>' : '') +
-        '</details></div>';
-    }).join('') +
-  '</div></div>';
+  return now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
 }
+
+function _gaokaoEffectiveTab(subjectKey) {
+  const t = (typeof currentTab === 'string' && currentTab) ? currentTab : 'today';
+  const valid = subjectKey === 'chinese'
+    ? ['today', 'classical', 'practice', 'outline', 'archive']
+    : ['today', 'practice', 'outline', 'archive'];
+  return valid.includes(t) ? t : 'today';
+}
+
+function _gaokaoGoTab(tabId) {
+  if (typeof goCourseTab === 'function') { goCourseTab(tabId); return; }
+  currentTab = tabId;
+  if (typeof renderTopMidi === 'function') renderTopMidi();
+  renderMain();
+}
+
+function _gaokaoTargetValues(obj, modId) {
+  const on = !!(obj && obj.basic_mode);
+  const mid = modId || (obj && (obj.selected_module || obj.active_module_id)) || '';
+  const mt = (obj && obj.module_targets && mid && obj.module_targets[mid]) ? obj.module_targets[mid] : null;
+  const baseD = (mt && mt.difficulty_target != null) ? mt.difficulty_target : ((obj && obj.difficulty_target) ?? 25);
+  const baseN = (mt && mt.novelty_target != null) ? mt.novelty_target : ((obj && obj.novelty_target) ?? 20);
+  return { on, d: on ? Math.min(35, baseD) : baseD, n: on ? Math.min(25, baseN) : baseN };
+}
+
+function _gaokaoModGridHtml(modules, sel, track, attrName) {
+  const mpMap = (track && track.modules_progress) || {};
+  return '<div class="gk-mod-grid">' +
+    (modules || []).map(m => {
+      const mp = mpMap[m.id];
+      const total = mp ? Number(mp.total || 0) : 0;
+      const done = mp ? Number(mp.done || 0) : 0;
+      const pct = total > 0 ? Math.min(100, Math.round(done * 100 / total)) : 0;
+      const tag = total > 0 ? (done >= total ? '✓' : (done + '/' + total)) : '';
+      return '<button type="button" class="gk-mod-card' + (m.id === sel ? ' active' : '') + '" ' + attrName + '="' + esc(m.id) + '">' +
+        '<div class="gk-mod-card-top">' +
+          '<span class="gk-mod-code">' + esc(m.id) + '</span>' +
+          (tag ? '<span style="font-size:11px;font-weight:700;opacity:.9">' + esc(tag) + '</span>' : '') +
+        '</div>' +
+        '<div class="gk-mod-name">' + esc(m.name) + '</div>' +
+        (total > 0 ? '<div class="gk-mod-prog"><span style="width:' + pct + '%"></span></div>' : '') +
+      '</button>';
+    }).join('') +
+  '</div>';
+}
+
+function _gaokaoWrongStats(sub) {
+  const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book : [];
+  const today = _gaokaoTodayStr();
+  const dueCnt = wb.filter(w => String((w && w.next_review_day) || '') <= today).length;
+  return { wb, total: wb.length, dueCnt, today };
+}
+
+function _gaokaoWrongBookHtml(subjKey, sub, opts) {
+  const { wb, total, dueCnt, today } = _gaokaoWrongStats(sub);
+  const showEmpty = !!(opts && opts.showEmpty);
+  if (!total && !showEmpty) return '';
+  const filtered = wb.slice().reverse().filter(w =>
+    gaokaoWrongFilter !== 'due' || String((w && w.next_review_day) || '') <= today
+  );
+  return '<div class="card"><div class="card-hdr">' +
+    '<div><div class="card-title">错题本复习' + (total ? '（' + total + ' 题' + (dueCnt ? ' · ' + dueCnt + ' 题已到期' : '') + '）' : '') + '</div>' +
+    '<div class="dim">按间隔重复提醒复习；彻底弄懂后点击「已掌握」移出错题本。</div></div>' +
+    (total ? '<div class="gk-filter-row">' +
+      '<button type="button" class="gk-filter-btn' + (gaokaoWrongFilter !== 'due' ? ' active' : '') + '" data-gk-wb-filter="all">全部 (' + total + ')</button>' +
+      '<button type="button" class="gk-filter-btn' + (gaokaoWrongFilter === 'due' ? ' active' : '') + '" data-gk-wb-filter="due">已到期 (' + dueCnt + ')</button>' +
+    '</div>' : '') +
+  '</div>' +
+  (!total
+    ? '<div class="gk-empty">目前没有错题记录。练习中答错的题目会自动按复习间隔收录到这里。</div>'
+    : (!filtered.length
+        ? '<div class="gk-empty">当前没有已到期的错题，可以切回「全部」回顾历史题目。</div>'
+        : '<div style="display:flex;flex-direction:column;gap:8px">' +
+          filtered.map((w, idx) => {
+            const eid = String((w && (w.id || w.exercise_id)) || '');
+            const due = String((w && w.next_review_day) || '') <= today;
+            const stem = String((w && w.stem) || '');
+            const shortStem = stem.length > 90 ? (stem.slice(0, 90) + '…') : stem;
+            return '<div class="gk-wb-item' + (due ? ' is-due' : '') + '">' +
+              '<div class="row">' +
+                '<span class="pill">' + esc((w && w.module_id) || '') + '</span>' +
+                (due ? '<span class="pill pill-accent">已到期复习</span>' : '<span class="dim">下次复习 ' + esc((w && w.next_review_day) || '') + '</span>') +
+                '<span class="dim">错 ' + Number((w && w.wrong_count) || 1) + ' 次</span>' +
+                '<div class="spacer"></div>' +
+                '<button class="btn btn-sm" data-wb-ask="' + idx + '">带题问教师</button>' +
+                '<button class="btn btn-sm btn-primary" data-wb-resolve="' + esc(eid) + '">已掌握</button>' +
+              '</div>' +
+              '<details class="gk-details-inline" style="margin:0"><summary>' + esc(shortStem || '查看原题') + '</summary>' +
+                '<div class="gk-details-body">' +
+                  '<div>' + renderSimpleMd(stem) + '</div>' +
+                  (w && w.expected_answer ? '<div class="dim"><strong>参考答案：</strong>' + renderSimpleMd(w.expected_answer) + '</div>' : '') +
+                  (w && w.solution ? '<div><strong>参考解析：</strong>\n' + renderSimpleMd(w.solution) + '</div>' : '') +
+                '</div>' +
+              '</details></div>';
+          }).join('') +
+        '</div>')) +
+  '</div>';
+}
+
 function _bindGaokaoWrongBook(area, subjKey, sub) {
-  const wb = (sub && Array.isArray(sub.wrong_book)) ? sub.wrong_book.slice().reverse() : [];
+  const { wb: raw, today } = _gaokaoWrongStats(sub);
+  const wb = raw.slice().reverse().filter(w =>
+    gaokaoWrongFilter !== 'due' || String((w && w.next_review_day) || '') <= today
+  );
+  area.querySelectorAll('[data-gk-wb-filter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      gaokaoWrongFilter = btn.getAttribute('data-gk-wb-filter') || 'all';
+      renderMain();
+    });
+  });
   area.querySelectorAll('[data-wb-resolve]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const eid = btn.getAttribute('data-wb-resolve') || '';
@@ -140,70 +222,238 @@ function _bindGaokaoWrongBook(area, subjKey, sub) {
   });
 }
 
+function _renderGaokaoTodayHtml(opts) {
+  const { subjectKey, sub, curMod, statusMsg, enterPracticeId, practiceDesc, askTeacherId, extraPracticeBtn } = opts;
+  const track = (sub && sub.course_track) || {};
+  const lessons = Array.isArray(track.lessons) ? track.lessons : [];
+  const total = Number(track.total || lessons.length || 0);
+  const completed = Number(track.completed || 0);
+  const pct = total > 0 ? Math.round(completed * 100 / total) : 0;
+  const nextId = track.next_lesson_id || track.current_lesson_id || (lessons[0] && lessons[0].id) || '';
+  const nextLesson = lessons.find(x => x.id === nextId) || lessons[0] || null;
+  const stats = (sub && sub.stats) || {};
+  const tgt = _gaokaoTargetValues(sub, curMod.id);
+  const { total: wbTotal, dueCnt } = _gaokaoWrongStats(sub);
+  const needFwUpdate = !!(track.suggest_framework_update || (sub && sub.suggest_framework_update));
+
+  let html = '';
+  if (statusMsg) html += '<div class="ok-banner">' + esc(statusMsg) + '</div>';
+  if (needFwUpdate) {
+    html += '<div class="gk-notice-strip is-due">' +
+      '<span class="dim">课程内容已更新，建议前往「学习报告 → 素养画像」更新本学科素养体系。</span>' +
+      '<button type="button" class="btn btn-sm" data-track-open-profile="' + esc(subjectKey) + '">前往更新</button>' +
+    '</div>';
+  }
+  html += '<div class="gk-hero">' +
+    '<div class="gk-hero-info">' +
+      '<div class="row" style="gap:8px">' +
+        '<span class="pill pill-accent">' + esc(curMod.id) + '</span>' +
+        '<span class="gk-hero-title">' + esc(curMod.name || '当前章节') + '</span>' +
+      '</div>' +
+      (curMod.scope ? '<div class="dim">' + esc(curMod.scope) + '</div>' : '') +
+    '</div>' +
+    '<div class="gk-hero-actions">' +
+      (askTeacherId ? '<button class="btn" id="' + esc(askTeacherId) + '">问教师</button>' : '') +
+      '<button class="btn" type="button" data-gk-tab="outline">切换章节</button>' +
+      '<button class="btn btn-primary" id="' + esc(enterPracticeId) + '">进入沉浸刷题</button>' +
+    '</div>' +
+  '</div>';
+
+  const lessonTitle = !total
+    ? '尚未生成本章微课表'
+    : (track.all_done
+        ? '本章全部 ' + total + ' 节微课已完成'
+        : ('第 ' + nextLesson.index + '/' + total + ' 节《' + nextLesson.title + '》'));
+  const lessonSub = !total
+    ? '前往大纲一键按章节编排前置概念、核心模型与必背坑点。'
+    : (track.all_done
+        ? '可进入沉浸刷题巩固，或在「大纲」中复习任意课时笔记。'
+        : (nextLesson.goal || '承接上一节要点，分段精讲并完成当堂微检验。'));
+  const lessonBtnLabel = !total ? '生成课表并开课' : (track.all_done ? '查看全部课时' : ((completed > 0 || nextLesson.status === 'in_progress') ? '继续上课' : '开始上课'));
+
+  html += '<div class="grid-2">' +
+    '<div class="card gk-action-card">' +
+      '<div class="card-hdr">' +
+        '<div class="card-title">连续微课</div>' +
+        '<span class="pill">' + (total ? (completed + '/' + total + ' 节 · ' + pct + '%') : '待生成') + '</span>' +
+      '</div>' +
+      '<div style="font-weight:650;color:var(--text-strong)">' + esc(lessonTitle) + '</div>' +
+      '<div class="dim">' + esc(lessonSub) + '</div>' +
+      (total ? '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%"></div></div>' : '') +
+      '<div class="gk-card-foot">' +
+        (track.all_done
+          ? '<button type="button" class="btn btn-ok" data-gk-tab="outline">' + lessonBtnLabel + '</button>'
+          : '<button type="button" class="btn btn-primary" data-gk-open-next="1">' + lessonBtnLabel + '</button>') +
+        '<button type="button" class="btn" data-gk-tab="outline">章节大纲</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card gk-action-card">' +
+      '<div class="card-hdr">' +
+        '<div class="card-title">专项练题</div>' +
+        '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+      '</div>' +
+      '<div class="dim">' + esc(practiceDesc || '按当前难度与创新度自适应出题，支持过程评估与阅卷解析。') + '</div>' +
+      '<div class="row" style="gap:6px">' +
+        '<span class="pill">难度 ' + tgt.d + ' · 创新度 ' + tgt.n + '</span>' +
+        (tgt.on ? '<span class="pill pill-accent">基础模式</span>' : '') +
+      '</div>' +
+      '<div class="gk-card-foot">' +
+        '<button type="button" class="btn btn-primary" data-gk-tab="practice">进入专项练题</button>' +
+        (extraPracticeBtn || '') +
+      '</div>' +
+    '</div>' +
+  '</div>';
+
+  if (wbTotal > 0) {
+    html += '<div class="gk-notice-strip' + (dueCnt ? ' is-due' : '') + '">' +
+      '<div class="row" style="gap:8px">' +
+        '<strong>错题本提醒</strong>' +
+        '<span class="dim">共 ' + wbTotal + ' 道错题' + (dueCnt ? '，其中 ' + dueCnt + ' 道已到期需要复习' : '，当前无到期复习任务') + '。</span>' +
+      '</div>' +
+      '<button type="button" class="btn btn-sm' + (dueCnt ? ' btn-primary' : '') + '" data-gk-tab="archive">查看错题档案</button>' +
+    '</div>';
+  }
+  return html;
+}
+
+function _renderGaokaoOutlineHtml(opts) {
+  const { subjectKey, sub, curMod, modules, modAttr, statusMsg, trackOpts } = opts;
+  let html = '';
+  if (statusMsg) html += '<div class="ok-banner">' + esc(statusMsg) + '</div>';
+  html += '<div class="card">' +
+    '<div class="card-hdr">' +
+      '<div><div class="card-title">章节目录（共 ' + (modules || []).length + ' 章）</div>' +
+      '<div class="dim">选择任意章节查看对应连续微课与当前进度。</div></div>' +
+      '<span class="pill pill-accent">' + esc(curMod.id + ' · ' + curMod.name) + '</span>' +
+    '</div>' +
+    _gaokaoModGridHtml(modules, curMod.id, sub && sub.course_track, modAttr) +
+  '</div>';
+  html += _renderGaokaoCourseTrackCard(subjectKey, sub, curMod, trackOpts);
+  return html;
+}
+
+function _renderGaokaoArchiveHtml(opts) {
+  const { subjectKey, sub, curMod } = opts;
+  const track = (sub && sub.course_track) || {};
+  const stats = (sub && sub.stats) || {};
+  const totalLessons = Number(track.total || (Array.isArray(track.lessons) ? track.lessons.length : 0));
+  const doneLessons = Number(track.completed || 0);
+  const { total: wbTotal, dueCnt } = _gaokaoWrongStats(sub);
+  let html = '<div class="gk-stat-grid">' +
+    '<div class="gk-stat-card"><div class="gk-stat-label">本模块正确 / 作答</div><div class="gk-stat-val">' + (stats.module_correct || 0) + ' / ' + (stats.module_attempts || 0) + '</div></div>' +
+    '<div class="gk-stat-card"><div class="gk-stat-label">当前章微课</div><div class="gk-stat-val">' + doneLessons + ' / ' + totalLessons + '</div></div>' +
+    '<div class="gk-stat-card"><div class="gk-stat-label">错题总数</div><div class="gk-stat-val">' + wbTotal + '</div></div>' +
+    '<div class="gk-stat-card"><div class="gk-stat-label">已到期复习</div><div class="gk-stat-val' + (dueCnt ? ' is-accent' : '') + '">' + dueCnt + '</div></div>' +
+  '</div>';
+  html += _gaokaoWrongBookHtml(subjectKey, sub, { showEmpty: true });
+  return html;
+}
+
+function _bindGaokaoTabActions(area, subjectKey, curMod, onGenerate) {
+  area.querySelectorAll('[data-gk-tab]').forEach(btn => {
+    btn.addEventListener('click', () => _gaokaoGoTab(btn.getAttribute('data-gk-tab') || 'today'));
+  });
+  area.querySelectorAll('[data-gk-open-next]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sub = (state && state[subjectKey]) || {};
+      const track = sub.course_track || {};
+      const lessons = Array.isArray(track.lessons) ? track.lessons : [];
+      const nextId = track.next_lesson_id || track.current_lesson_id || (lessons[0] && lessons[0].id) || '';
+      if (nextId) openImmersiveLesson(subjectKey, curMod.id, nextId, { curMod, autoStart: true });
+      else if (typeof onGenerate === 'function') onGenerate(true);
+    });
+  });
+  area.querySelectorAll('[data-track-open-profile]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (typeof reportState === 'object' && reportState) {
+        reportState.courseId = btn.getAttribute('data-track-open-profile') || subjectKey;
+        reportState.tab = 'profile';
+        reportState.chapterId = '';
+        reportState.selectedDimId = '';
+        reportState.profileData = null;
+      }
+      currentView = 'report';
+      if (typeof renderTopMidi === 'function') renderTopMidi();
+      renderMain();
+    });
+  });
+}
+
 function renderScienceModuleView(area, subjectKey) {
   const sub = (state && state[subjectKey]) || {};
   const modules = sub.modules || [];
   const defaultMod = subjectKey === 'physics' ? 'P01' : 'M01';
   const sel = sub.selected_module || defaultMod;
   const curMod = modules.find(m => m.id === sel) || modules[0] || { id: sel, name: '模块', scope: '' };
-  const idx = sub.current_index;
-  const ex = sub.current_exercise;
   const stats = sub.stats || {};
-  const subjLabel = sub.label || (subjectKey === 'physics' ? '高考物理' : '高考数学');
-
-  let html = '<div class="card">' +
-    '<div class="card-hdr">' +
-      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
-      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
-      '<div class="row">' +
-        '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
-        _basicModeCtrlHtml(subjectKey, sub) +
-        promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
-      '</div>' +
-    '</div>' +
-    '<div class="row" style="gap:4px">' +
-      modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-oep-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, sub.course_track) + '</button>'
-      ).join('') +
-    '</div>' +
-    (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
-  '</div>';
-
-  // 按章连续微课流
-  html += _renderGaokaoCourseTrackCard(subjectKey, sub, curMod, {
+  const ex = sub.current_exercise;
+  const tab = _gaokaoEffectiveTab(subjectKey);
+  const runGen = async (autoOpen) => {
+    oepStatusMsg = '正在按模块大纲编排本章连续课表…'; renderMain();
+    const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
+    oepStatusMsg = (r && r.ok) ? '本章连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+    await fetchState();
+    if (autoOpen && r && r.ok) {
+      const fresh = (state && state[subjectKey]) || {};
+      const firstId = fresh.course_track && fresh.course_track.next_lesson_id;
+      if (firstId) openImmersiveLesson(subjectKey, sel, firstId, { curMod, autoStart: true });
+    }
+  };
+  const trackOpts = {
     genBtnId: 'btnOepGenIdxAI',
     subtitle: subjectKey === 'oep'
       ? '沿用新高考数学模块大纲，按「前置概念 → 核心方法与思维触发点 → 易错边界」连续推进。'
       : '按章节大纲由浅入深连续推进：承接上节 → 分段精讲 → 当堂微检验 → 沉淀笔记。',
-  });
-  html += _gaokaoWrongBookHtml(subjectKey, sub);
+  };
+
+  let html = '';
+  if (tab === 'outline') {
+    html = _renderGaokaoOutlineHtml({ subjectKey, sub, curMod, modules, modAttr: 'data-oep-mod', statusMsg: oepStatusMsg, trackOpts });
+  } else if (tab === 'archive') {
+    html = _renderGaokaoArchiveHtml({ subjectKey, sub, curMod });
+  } else if (tab === 'practice') {
+    html = (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '') +
+      '<div class="card">' +
+        '<div class="card-hdr">' +
+          '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + ' · 沉浸刷题</div>' +
+          '<div class="dim">' + esc(curMod.scope || '通过双轴自适应难度与创新度，在独立沉浸工作台中完成解题与即时点评。') + '</div></div>' +
+          '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+        '</div>' +
+        '<div class="gk-ctrl-bar">' +
+          '<div class="gk-ctrl-group">' + _basicModeCtrlHtml(subjectKey, sub) + targetGuideButton + '</div>' +
+          '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button></div>' +
+        '</div>' +
+        (ex
+          ? '<div class="exchange-prompt"><strong>当前待练题目</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>'
+          : '<div class="gk-empty">当前还没有进行中的题目。调整上方难度与提示词后，点击「进入沉浸刷题」自动出题开练。</div>') +
+      '</div>';
+  } else {
+    html = _renderGaokaoTodayHtml({
+      subjectKey, sub, curMod,
+      statusMsg: oepStatusMsg,
+      enterPracticeId: 'btnEnterPractice',
+      practiceDesc: '沿用新高考数学双轴难度与创新度，在沉浸工作台中完成作答与逐步辅导。',
+    });
+  }
+
   area.innerHTML = html;
+  _bindGaokaoTabActions(area, subjectKey, curMod, runGen);
   _bindGaokaoWrongBook(area, subjectKey, sub);
 
-  const openPractice = (autoGen) => openImmersivePractice(subjectKey, sel, curMod, autoGen);
-
-  document.querySelectorAll('[data-oep-mod]').forEach(btn => {
+  area.querySelectorAll('[data-oep-mod]').forEach(btn => {
     btn.onclick = async () => {
       oepStatusMsg = '';
       await postAction({ type: 'oep_select_module', subject: subjectKey, module_id: btn.getAttribute('data-oep-mod') });
       await fetchState();
     };
   });
-  $('btnEnterPractice').onclick = () => openPractice(true);
-  _bindGaokaoCourseTrack(area, subjectKey, sub, curMod, {
-    genBtnId: 'btnOepGenIdxAI',
-    onGenerate: async (autoOpen) => {
-      oepStatusMsg = '正在按模块大纲编排本章连续课表…'; renderMain();
-      const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
-      oepStatusMsg = (r && r.ok) ? '本章连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
-      await fetchState();
-      if (autoOpen && r && r.ok) {
-        const fresh = (state && state[subjectKey]) || {};
-        const firstId = fresh.course_track && fresh.course_track.next_lesson_id;
-        if (firstId) openImmersiveLesson(subjectKey, sel, firstId, { curMod, autoStart: true });
-      }
-    },
-  });
+  if ($('btnEnterPractice')) $('btnEnterPractice').onclick = () => openImmersivePractice(subjectKey, sel, curMod, true);
+  if (tab === 'outline') {
+    _bindGaokaoCourseTrack(area, subjectKey, sub, curMod, {
+      genBtnId: 'btnOepGenIdxAI',
+      onGenerate: runGen,
+    });
+  }
 }
 
 const STAGED_SUBJECTS = {
@@ -238,31 +488,26 @@ async function renderStagedQuestions(area) {
 }
 
 function _basicModeCtrlHtml(subjKey, obj, modId) {
-  const on = !!(obj && obj.basic_mode);
+  const { on, d, n } = _gaokaoTargetValues(obj, modId);
   const mid = modId || (obj && (obj.selected_module || obj.active_module_id)) || '';
-  const mt = (obj && obj.module_targets && mid && obj.module_targets[mid]) ? obj.module_targets[mid] : null;
-  const baseD = (mt && mt.difficulty_target != null) ? mt.difficulty_target : ((obj && obj.difficulty_target) ?? 25);
-  const baseN = (mt && mt.novelty_target != null) ? mt.novelty_target : ((obj && obj.novelty_target) ?? 20);
-  const d = on ? Math.min(35, baseD) : baseD;
-  const n = on ? Math.min(25, baseN) : baseN;
   const maxD = on ? 35 : 100;
   const maxN = on ? 25 : 100;
-  return '<label class="row" style="gap:4px;cursor:pointer;font-size:12.5px" title="开启后难度上限 35、创新度上限 25，着重巩固必背基础清单；关闭后恢复原有进度">' +
+  return '<label class="row" style="gap:5px;cursor:pointer;font-size:12.5px" title="开启后难度上限 35、创新度上限 25，着重巩固必背基础清单；关闭后恢复原有进度">' +
     '<input type="checkbox" data-basic-mode-subj="' + esc(subjKey) + '" ' + (on ? 'checked' : '') + ' />' +
     '<span>基础模式</span></label>' +
-    '<span class="pill" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">' +
-      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:' + (on ? 'not-allowed' : 'pointer') + '">难度' +
-        '<input type="range" min="0" max="' + maxD + '" step="1" value="' + d + '" style="width:72px" ' + (on ? 'disabled ' : '') +
+    '<span class="gk-slider-pill">' +
+      '<label style="cursor:' + (on ? 'not-allowed' : 'pointer') + '">难度' +
+        '<input type="range" min="0" max="' + maxD + '" step="1" value="' + d + '" ' + (on ? 'disabled ' : '') +
           'data-target-axis="difficulty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
-        '<span data-target-val="difficulty" style="min-width:22px;text-align:right">' + d + '</span>' +
+        '<span data-target-val="difficulty" style="min-width:22px;text-align:right;font-variant-numeric:tabular-nums">' + d + '</span>' +
       '</label>' +
-      '<span style="opacity:.45">·</span>' +
-      '<label style="display:inline-flex;align-items:center;gap:4px;cursor:' + (on ? 'not-allowed' : 'pointer') + '">创新度' +
-        '<input type="range" min="0" max="' + maxN + '" step="1" value="' + n + '" style="width:72px" ' + (on ? 'disabled ' : '') +
+      '<span style="opacity:.35">|</span>' +
+      '<label style="cursor:' + (on ? 'not-allowed' : 'pointer') + '">创新度' +
+        '<input type="range" min="0" max="' + maxN + '" step="1" value="' + n + '" ' + (on ? 'disabled ' : '') +
           'data-target-axis="novelty" data-target-subj="' + esc(subjKey) + '" data-target-mod="' + esc(mid) + '" />' +
-        '<span data-target-val="novelty" style="min-width:22px;text-align:right">' + n + '</span>' +
+        '<span data-target-val="novelty" style="min-width:22px;text-align:right;font-variant-numeric:tabular-nums">' + n + '</span>' +
       '</label>' +
-      (on ? '<span style="font-size:11px;opacity:.75">（基础上限已锁）</span>' : '') +
+      (on ? '<span style="font-size:11px;opacity:.75">（已锁）</span>' : '') +
     '</span>';
 }
 function _bindBasicModeToggles(rootEl) {
@@ -325,69 +570,82 @@ function renderGaokaoEnglishModuleView(area) {
   const modules = gke.modules || [];
   const sel = gke.active_module_id || 'E03';
   const curMod = gke.active_module || modules.find(m => m.id === sel) || { id: sel, name: '语法填空', scope: '' };
-  const items = gke.index_items || [];
-  const memEntries = items.filter(e => e.kind === 'memory');
-  const ktEntries = items.filter(e => e.kind !== 'memory');
-  const memSet = new Set(gke.memorized_ids || []);
   const exercises = gke.exercises || [];
   const ex = exercises[0] || null;
-  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
-
-  let html = '<div class="card">' +
-    '<div class="card-hdr">' +
-      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
-      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
-      '<div class="row">' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
-        '<button class="btn" id="btnGkeAskTeacher">进入授课教师对话</button>' +
-      '</div>' +
-    '</div>' +
-    '<div class="row" style="gap:4px">' +
-      modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-gke-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, gke.course_track) + '</button>'
-      ).join('') +
-    '</div>' +
-    (gkeStatusMsg ? '<div class="ok-banner">' + esc(gkeStatusMsg) + '</div>' : '') +
-  '</div>';
-
-  html += _renderGaokaoCourseTrackCard('gaokao_english', gke, curMod, {
+  const tab = _gaokaoEffectiveTab('gaokao_english');
+  const runGen = async (autoOpen) => {
+    gkeStatusMsg = '正在编排本题型连续微课课表...'; renderMain();
+    const r = await sendAction('gke_generate_index', { module_id: sel });
+    if (r && r.ok && r.index && r.index.ai_error) {
+      gkeStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
+    } else {
+      gkeStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
+    }
+    if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
+    renderMain();
+    if (autoOpen && r && r.ok) {
+      const firstId = state.gaokao_english && state.gaokao_english.course_track && state.gaokao_english.course_track.next_lesson_id;
+      if (firstId) openImmersiveLesson('gaokao_english', sel, firstId, { curMod, autoStart: true });
+    }
+  };
+  const trackOpts = {
     genBtnId: 'btnGkeGenIdx',
     subtitle: '高频考点、语篇技巧与必背避坑铁律自动编排为连续微课，学完自动同步必背勾选。',
-  });
+  };
 
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">新高考英语专项训练</div>' +
-    '<div class="dim">覆盖阅读七选五、完形、语法填空、应用文（15分）、读后续写（25分）与概要写作，按新高考标准阅卷润色。</div></div>' +
-    '<div class="row">' +
-      _basicModeCtrlHtml('gaokao_english', gke) +
-      '<button class="btn btn-primary" id="btnGkeGenStd">生成自适应题目</button>' +
-    '</div></div>';
-
-  if (ex) {
-    const gkeSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
-    const gkeSubmitting = gaokaoSubmitBusy.has('gke:' + ex.id);
-    html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
-      _gaokaoChoiceOptionsHtml(ex) +
-      '<textarea id="gkeAnswerInput" class="lit-input" rows="5" placeholder="在此写下你的答案或英文作文...">' + esc(ex.user_answer || '') + '</textarea>' +
-      '<div class="row" style="margin-top:8px">' +
-        '<button class="btn btn-primary" id="btnGkeSubmit"' + ((gkeSubmitted || gkeSubmitting) ? ' disabled' : '') + '>' + (gkeSubmitted ? '已完成阅卷' : (gkeSubmitting ? '正在阅卷…' : '提交五档阅卷')) + '</button>' +
-        '<button class="btn" id="btnGkeAskEx">带本题去问授课教师</button>' +
-        (!ex.disputed ? '<button class="btn btn-err" id="btnGkeDispute">标记异议</button>' : '') +
+  let html = '';
+  if (tab === 'outline') {
+    html = _renderGaokaoOutlineHtml({ subjectKey: 'gaokao_english', sub: gke, curMod, modules, modAttr: 'data-gke-mod', statusMsg: gkeStatusMsg, trackOpts });
+  } else if (tab === 'archive') {
+    html = _renderGaokaoArchiveHtml({ subjectKey: 'gaokao_english', sub: gke, curMod });
+  } else if (tab === 'practice') {
+    html = (gkeStatusMsg ? '<div class="ok-banner">' + esc(gkeStatusMsg) + '</div>' : '') +
+      '<div class="card"><div class="card-hdr">' +
+        '<div><div class="card-title">新高考英语专项训练 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
+        '<div class="dim">覆盖阅读七选五、完形、语法填空、应用文（15分）、读后续写（25分）与概要写作，按新高考标准阅卷润色。</div></div>' +
+        '<div class="row">' +
+          '<button class="btn" id="btnGkeAskTeacher">问教师</button>' +
+          '<button class="btn btn-primary" id="btnGkeEnterPractice">进入沉浸刷题</button>' +
+        '</div></div>' +
+      '<div class="gk-ctrl-bar">' +
+        '<div class="gk-ctrl-group">' + _basicModeCtrlHtml('gaokao_english', gke) + targetGuideButton + '</div>' +
+        '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnGkeGenStd">生成自适应题目</button></div>' +
       '</div>';
-    if (ex.process_feedback) {
-      html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷与润色反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+
+    if (ex) {
+      const gkeSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
+      const gkeSubmitting = gaokaoSubmitBusy.has('gke:' + ex.id);
+      html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+        _gaokaoChoiceOptionsHtml(ex) +
+        '<textarea id="gkeAnswerInput" class="textarea" rows="5" placeholder="在此写下你的答案或英文作文...">' + esc(ex.user_answer || '') + '</textarea>' +
+        '<div class="row">' +
+          '<button class="btn btn-primary" id="btnGkeSubmit"' + ((gkeSubmitted || gkeSubmitting) ? ' disabled' : '') + '>' + (gkeSubmitted ? '已完成阅卷' : (gkeSubmitting ? '正在阅卷…' : '提交五档阅卷')) + '</button>' +
+          '<button class="btn" id="btnGkeAskEx">带本题去问授课教师</button>' +
+          (!ex.disputed ? '<button class="btn btn-err" id="btnGkeDispute">标记异议</button>' : '') +
+        '</div>';
+      if (ex.process_feedback) {
+        html += '<div class="exchange-reply"><strong>阅卷与润色反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+      }
+      if (ex.solution) {
+        html += '<details class="gk-details-inline"><summary>查看参考解析 / 高分范文</summary><div class="gk-details-body">' + renderSimpleMd(ex.solution) + '</div></details>';
+      }
+    } else {
+      html += '<div class="gk-empty">本题型还没有题目，点击右上角「生成自适应题目」开始练习，或点「进入沉浸刷题」。</div>';
     }
-    if (ex.solution) {
-      html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析 / 高分范文</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
-    }
+    html += '</div>';
   } else {
-    html += '<div class="dim" style="padding:10px 0">本题型还没有题目，点击右上角「生成自适应题目」开始练习。</div>';
+    html = _renderGaokaoTodayHtml({
+      subjectKey: 'gaokao_english', sub: gke, curMod,
+      statusMsg: gkeStatusMsg,
+      enterPracticeId: 'btnGkeEnterPractice',
+      askTeacherId: 'btnGkeAskTeacher',
+      practiceDesc: '覆盖七选五、完形、语法填空、应用文与读后续写，按新高考五档标准阅卷润色。',
+    });
   }
-  html += '</div>';
-  html += _gaokaoWrongBookHtml('gaokao_english', gke);
 
   area.innerHTML = html;
-  bindPracticeDrafts(ex, 'gkeAnswerInput');
+  _bindGaokaoTabActions(area, 'gaokao_english', curMod, runGen);
+  if (tab === 'practice') bindPracticeDrafts(ex, 'gkeAnswerInput');
   _bindGaokaoWrongBook(area, 'gaokao_english', gke);
 
   area.querySelectorAll('[data-gke-mod]').forEach(btn => {
@@ -400,26 +658,14 @@ function renderGaokaoEnglishModuleView(area) {
   });
   if ($('btnGkeEnterPractice')) $('btnGkeEnterPractice').addEventListener('click', () => openImmersivePractice('gaokao_english', sel, curMod, true));
   if ($('btnGkeAskTeacher')) $('btnGkeAskTeacher').addEventListener('click', () => askTeacherWithContext('gaokao_english', '当前学习高考英语题型：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
-  _bindGaokaoCourseTrack(area, 'gaokao_english', gke, curMod, {
-    genBtnId: 'btnGkeGenIdx',
-    memToggleAction: 'gke_toggle_memorized',
-    memToggleField: 'item_id',
-    onGenerate: async (autoOpen) => {
-      gkeStatusMsg = '正在编排本题型连续微课课表...'; renderMain();
-      const r = await sendAction('gke_generate_index', { module_id: sel });
-      if (r && r.ok && r.index && r.index.ai_error) {
-        gkeStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
-      } else {
-        gkeStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
-      }
-      if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
-      renderMain();
-      if (autoOpen && r && r.ok) {
-        const firstId = state.gaokao_english && state.gaokao_english.course_track && state.gaokao_english.course_track.next_lesson_id;
-        if (firstId) openImmersiveLesson('gaokao_english', sel, firstId, { curMod, autoStart: true });
-      }
-    },
-  });
+  if (tab === 'outline') {
+    _bindGaokaoCourseTrack(area, 'gaokao_english', gke, curMod, {
+      genBtnId: 'btnGkeGenIdx',
+      memToggleAction: 'gke_toggle_memorized',
+      memToggleField: 'item_id',
+      onGenerate: runGen,
+    });
+  }
   const genEx = (difficulty) => {
     gkeStatusMsg = '正在命制新高考英语专项题...'; renderMain();
     sendAction('gke_generate_exercise', { module_id: sel, difficulty }).then(r => {
@@ -457,72 +703,85 @@ function renderBiologyModuleView(area) {
   const modules = bio.modules || [];
   const sel = bio.active_module_id || 'B04';
   const curMod = bio.active_module || modules.find(m => m.id === sel) || { id: sel, name: '遗传规律与分子电泳定位', scope: '' };
-  const items = bio.index_items || [];
-  const memEntries = items.filter(e => e.kind === 'memory');
-  const ktEntries = items.filter(e => e.kind !== 'memory');
-  const memSet = new Set(bio.memorized_ids || []);
   const exercises = bio.exercises || [];
   const ex = exercises[0] || null;
-  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
-
-  let html = '<div class="card">' +
-    '<div class="card-hdr">' +
-      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
-      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
-      '<div class="row">' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
-        '<button class="btn" id="btnBioAskTeacher">进入授课教师对话</button>' +
-      '</div>' +
-    '</div>' +
-    '<div class="row" style="gap:4px">' +
-      modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-bio-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, bio.course_track) + '</button>'
-      ).join('') +
-    '</div>' +
-    (bioStatusMsg ? '<div class="ok-banner">' + esc(bioStatusMsg) + '</div>' : '') +
-  '</div>';
-
-  html += _renderGaokaoCourseTrackCard('biology', bio, curMod, {
+  const tab = _gaokaoEffectiveTab('biology');
+  const runGen = async (autoOpen) => {
+    bioStatusMsg = '正在编排本章生物连续微课课表...'; renderMain();
+    const r = await sendAction('bio_generate_index', { module_id: sel });
+    if (r && r.ok && r.index && r.index.ai_error) {
+      bioStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
+    } else {
+      bioStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
+    }
+    if (r && r.biology) state.biology = r.biology;
+    renderMain();
+    if (autoOpen && r && r.ok) {
+      const firstId = state.biology && state.biology.course_track && state.biology.course_track.next_lesson_id;
+      if (firstId) openImmersiveLesson('biology', sel, firstId, { curMod, autoStart: true });
+    }
+  };
+  const trackOpts = {
     genBtnId: 'btnBioGenIdx',
     subtitle: '概念边界、实验探究与必背长句因果链编排为连续微课，学完自动勾选必背条目。',
-  });
+  };
 
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">高考生物情境大题训练（电泳 / 系谱 / 对照柱状 / 光合曲线）</div>' +
-    '<div class="dim">配图统一走结构化高保真图表，聚焦实验探究与长句因果链阅卷。</div></div>' +
-    '<div class="row">' +
-      _basicModeCtrlHtml('biology', bio) +
-      '<button class="btn btn-primary" id="btnBioGenStd">生成自适应大题</button>' +
-    '</div></div>';
-
-  if (ex) {
-    const bioSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
-    const bioSubmitting = gaokaoSubmitBusy.has('bio:' + ex.id);
-    if (ex.diagram_svg) {
-      html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
-    }
-    html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
-      _gaokaoChoiceOptionsHtml(ex) +
-      '<textarea id="bioAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的答案与长句因果推理...">' + esc(ex.user_answer || '') + '</textarea>' +
-      '<div class="row" style="margin-top:8px">' +
-        '<button class="btn btn-primary" id="btnBioSubmit"' + ((bioSubmitted || bioSubmitting) ? ' disabled' : '') + '>' + (bioSubmitted ? '已完成阅卷' : (bioSubmitting ? '正在阅卷…' : '提交因果链阅卷')) + '</button>' +
-        '<button class="btn" id="btnBioAskEx">带本题去问授课教师</button>' +
-        (!ex.disputed ? '<button class="btn btn-err" id="btnBioDispute">标记异议</button>' : '') +
+  let html = '';
+  if (tab === 'outline') {
+    html = _renderGaokaoOutlineHtml({ subjectKey: 'biology', sub: bio, curMod, modules, modAttr: 'data-bio-mod', statusMsg: bioStatusMsg, trackOpts });
+  } else if (tab === 'archive') {
+    html = _renderGaokaoArchiveHtml({ subjectKey: 'biology', sub: bio, curMod });
+  } else if (tab === 'practice') {
+    html = (bioStatusMsg ? '<div class="ok-banner">' + esc(bioStatusMsg) + '</div>' : '') +
+      '<div class="card"><div class="card-hdr">' +
+        '<div><div class="card-title">高考生物情境大题训练 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
+        '<div class="dim">配图统一走结构化高保真图表，聚焦实验探究与长句因果链阅卷。</div></div>' +
+        '<div class="row">' +
+          '<button class="btn" id="btnBioAskTeacher">问教师</button>' +
+          '<button class="btn btn-primary" id="btnBioEnterPractice">进入沉浸刷题</button>' +
+        '</div></div>' +
+      '<div class="gk-ctrl-bar">' +
+        '<div class="gk-ctrl-group">' + _basicModeCtrlHtml('biology', bio) + targetGuideButton + '</div>' +
+        '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnBioGenStd">生成自适应大题</button></div>' +
       '</div>';
-    if (ex.process_feedback) {
-      html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+
+    if (ex) {
+      const bioSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
+      const bioSubmitting = gaokaoSubmitBusy.has('bio:' + ex.id);
+      if (ex.diagram_svg) {
+        html += '<div style="margin:4px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+      }
+      html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+        _gaokaoChoiceOptionsHtml(ex) +
+        '<textarea id="bioAnswerInput" class="textarea" rows="4" placeholder="在此分小问写下你的答案与长句因果推理...">' + esc(ex.user_answer || '') + '</textarea>' +
+        '<div class="row">' +
+          '<button class="btn btn-primary" id="btnBioSubmit"' + ((bioSubmitted || bioSubmitting) ? ' disabled' : '') + '>' + (bioSubmitted ? '已完成阅卷' : (bioSubmitting ? '正在阅卷…' : '提交因果链阅卷')) + '</button>' +
+          '<button class="btn" id="btnBioAskEx">带本题去问授课教师</button>' +
+          (!ex.disputed ? '<button class="btn btn-err" id="btnBioDispute">标记异议</button>' : '') +
+        '</div>';
+      if (ex.process_feedback) {
+        html += '<div class="exchange-reply"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+      }
+      if (ex.solution) {
+        html += '<details class="gk-details-inline"><summary>查看参考解析与采分关键词</summary><div class="gk-details-body">' + renderSimpleMd(ex.solution) + '</div></details>';
+      }
+    } else {
+      html += '<div class="gk-empty">本模块还没有题目，点击右上角「生成自适应大题」开始练题，或点「进入沉浸刷题」。</div>';
     }
-    if (ex.solution) {
-      html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析与采分关键词</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
-    }
+    html += '</div>';
   } else {
-    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成自适应大题」开始练题。</div>';
+    html = _renderGaokaoTodayHtml({
+      subjectKey: 'biology', sub: bio, curMod,
+      statusMsg: bioStatusMsg,
+      enterPracticeId: 'btnBioEnterPractice',
+      askTeacherId: 'btnBioAskTeacher',
+      practiceDesc: '覆盖电泳、系谱、对照柱状与光合曲线情境大题，聚焦实验探究与长句因果链阅卷。',
+    });
   }
-  html += '</div>';
-  html += _gaokaoWrongBookHtml('biology', bio);
 
   area.innerHTML = html;
-  bindPracticeDrafts(ex, 'bioAnswerInput');
+  _bindGaokaoTabActions(area, 'biology', curMod, runGen);
+  if (tab === 'practice') bindPracticeDrafts(ex, 'bioAnswerInput');
   _bindGaokaoWrongBook(area, 'biology', bio);
 
   area.querySelectorAll('[data-bio-mod]').forEach(btn => {
@@ -535,26 +794,14 @@ function renderBiologyModuleView(area) {
   });
   if ($('btnBioEnterPractice')) $('btnBioEnterPractice').addEventListener('click', () => openImmersivePractice('biology', sel, curMod, true));
   if ($('btnBioAskTeacher')) $('btnBioAskTeacher').addEventListener('click', () => askTeacherWithContext('biology', '当前学习高考生物模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
-  _bindGaokaoCourseTrack(area, 'biology', bio, curMod, {
-    genBtnId: 'btnBioGenIdx',
-    memToggleAction: 'bio_toggle_memorized',
-    memToggleField: 'item_id',
-    onGenerate: async (autoOpen) => {
-      bioStatusMsg = '正在编排本章生物连续微课课表...'; renderMain();
-      const r = await sendAction('bio_generate_index', { module_id: sel });
-      if (r && r.ok && r.index && r.index.ai_error) {
-        bioStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
-      } else {
-        bioStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
-      }
-      if (r && r.biology) state.biology = r.biology;
-      renderMain();
-      if (autoOpen && r && r.ok) {
-        const firstId = state.biology && state.biology.course_track && state.biology.course_track.next_lesson_id;
-        if (firstId) openImmersiveLesson('biology', sel, firstId, { curMod, autoStart: true });
-      }
-    },
-  });
+  if (tab === 'outline') {
+    _bindGaokaoCourseTrack(area, 'biology', bio, curMod, {
+      genBtnId: 'btnBioGenIdx',
+      memToggleAction: 'bio_toggle_memorized',
+      memToggleField: 'item_id',
+      onGenerate: runGen,
+    });
+  }
   const genEx = (difficulty) => {
     bioStatusMsg = '正在命制高考生物大题...'; renderMain();
     sendAction('bio_generate_exercise', { module_id: sel, difficulty }).then(r => {
@@ -592,72 +839,85 @@ function renderChemistryModuleView(area) {
   const modules = chem.modules || [];
   const sel = chem.active_module_id || 'H06';
   const curMod = chem.active_module || modules.find(m => m.id === sel) || { id: sel, name: '化学反应速率与化学平衡', scope: '' };
-  const items = chem.index_items || [];
-  const memEntries = items.filter(e => e.kind === 'memory');
-  const ktEntries = items.filter(e => e.kind !== 'memory');
-  const memSet = new Set(chem.memorized_ids || []);
   const exercises = chem.exercises || [];
   const ex = exercises[0] || null;
-  const masteredCnt = memEntries.filter(e => memSet.has(e.id)).length;
-
-  let html = '<div class="card">' +
-    '<div class="card-hdr">' +
-      '<div><div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>' +
-      '<div class="dim">' + esc(curMod.scope || '') + '</div></div>' +
-      '<div class="row">' +
-        promptField(sel) + '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' + targetGuideButton +
-        '<button class="btn" id="btnChemAskTeacher">进入授课教师对话</button>' +
-      '</div>' +
-    '</div>' +
-    '<div class="row" style="gap:4px">' +
-      modules.map(m =>
-        '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chem-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, chem.course_track) + '</button>'
-      ).join('') +
-    '</div>' +
-    (chemStatusMsg ? '<div class="ok-banner">' + esc(chemStatusMsg) + '</div>' : '') +
-  '</div>';
-
-  html += _renderGaokaoCourseTrackCard('chemistry', chem, curMod, {
+  const tab = _gaokaoEffectiveTab('chemistry');
+  const runGen = async (autoOpen) => {
+    chemStatusMsg = '正在编排本章化学连续微课课表...'; renderMain();
+    const r = await sendAction('chem_generate_index', { module_id: sel });
+    if (r && r.ok && r.index && r.index.ai_error) {
+      chemStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
+    } else {
+      chemStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
+    }
+    if (r && r.chemistry) state.chemistry = r.chemistry;
+    renderMain();
+    if (autoOpen && r && r.ok) {
+      const firstId = state.chemistry && state.chemistry.course_track && state.chemistry.course_track.next_lesson_id;
+      if (firstId) openImmersiveLesson('chemistry', sel, firstId, { curMod, autoStart: true });
+    }
+  };
+  const trackOpts = {
     genBtnId: 'btnChemGenIdx',
     subtitle: '核心原理、大题解题模型与必背规律坑点编排为连续微课，学完自动同步必背勾选。',
-  });
+  };
 
-  html += '<div class="card"><div class="card-hdr">' +
-    '<div><div class="card-title">高考化学综合大题训练</div>' +
-    '<div class="dim">支持按 2026 新高考标准命制平衡综合大题、有机推断/逆合成大题并逐问阅卷。</div></div>' +
-    '<div class="row">' +
-      _basicModeCtrlHtml('chemistry', chem) +
-      '<button class="btn btn-primary" id="btnChemGenStd">生成自适应大题</button>' +
-    '</div></div>';
-
-  if (ex) {
-    const chemSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
-    const chemSubmitting = gaokaoSubmitBusy.has('chem:' + ex.id);
-    if (ex.diagram_svg) {
-      html += '<div style="margin:8px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
-    }
-    html += promptBadge(ex) + '<div class="exchange-prompt" style="margin-top:6px">' + renderSimpleMd(ex.stem || '') + '</div>' +
-      _gaokaoChoiceOptionsHtml(ex) +
-      '<textarea id="chemAnswerInput" class="lit-input" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
-      '<div class="row" style="margin-top:8px">' +
-        '<button class="btn btn-primary" id="btnChemSubmit"' + ((chemSubmitted || chemSubmitting) ? ' disabled' : '') + '>' + (chemSubmitted ? '已完成阅卷' : (chemSubmitting ? '正在阅卷…' : '提交逐问阅卷')) + '</button>' +
-        '<button class="btn" id="btnChemAskEx">带本题去问授课教师</button>' +
-        (!ex.disputed ? '<button class="btn btn-err" id="btnChemDispute">标记异议</button>' : '') +
+  let html = '';
+  if (tab === 'outline') {
+    html = _renderGaokaoOutlineHtml({ subjectKey: 'chemistry', sub: chem, curMod, modules, modAttr: 'data-chem-mod', statusMsg: chemStatusMsg, trackOpts });
+  } else if (tab === 'archive') {
+    html = _renderGaokaoArchiveHtml({ subjectKey: 'chemistry', sub: chem, curMod });
+  } else if (tab === 'practice') {
+    html = (chemStatusMsg ? '<div class="ok-banner">' + esc(chemStatusMsg) + '</div>' : '') +
+      '<div class="card"><div class="card-hdr">' +
+        '<div><div class="card-title">高考化学综合大题训练 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
+        '<div class="dim">支持按 2026 新高考标准命制平衡综合大题、有机推断/逆合成大题并逐问阅卷。</div></div>' +
+        '<div class="row">' +
+          '<button class="btn" id="btnChemAskTeacher">问教师</button>' +
+          '<button class="btn btn-primary" id="btnChemEnterPractice">进入沉浸刷题</button>' +
+        '</div></div>' +
+      '<div class="gk-ctrl-bar">' +
+        '<div class="gk-ctrl-group">' + _basicModeCtrlHtml('chemistry', chem) + targetGuideButton + '</div>' +
+        '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnChemGenStd">生成自适应大题</button></div>' +
       '</div>';
-    if (ex.process_feedback) {
-      html += '<div class="exchange-reply" style="margin-top:8px"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+
+    if (ex) {
+      const chemSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
+      const chemSubmitting = gaokaoSubmitBusy.has('chem:' + ex.id);
+      if (ex.diagram_svg) {
+        html += '<div style="margin:4px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+      }
+      html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+        _gaokaoChoiceOptionsHtml(ex) +
+        '<textarea id="chemAnswerInput" class="textarea" rows="4" placeholder="在此分小问写下你的解答过程与结果...">' + esc(ex.user_answer || '') + '</textarea>' +
+        '<div class="row">' +
+          '<button class="btn btn-primary" id="btnChemSubmit"' + ((chemSubmitted || chemSubmitting) ? ' disabled' : '') + '>' + (chemSubmitted ? '已完成阅卷' : (chemSubmitting ? '正在阅卷…' : '提交逐问阅卷')) + '</button>' +
+          '<button class="btn" id="btnChemAskEx">带本题去问授课教师</button>' +
+          (!ex.disputed ? '<button class="btn btn-err" id="btnChemDispute">标记异议</button>' : '') +
+        '</div>';
+      if (ex.process_feedback) {
+        html += '<div class="exchange-reply"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+      }
+      if (ex.solution) {
+        html += '<details class="gk-details-inline"><summary>查看参考解析与采分点</summary><div class="gk-details-body">' + renderSimpleMd(ex.solution) + '</div></details>';
+      }
+    } else {
+      html += '<div class="gk-empty">本模块还没有题目，点击右上角「生成自适应大题」开始练题，或点「进入沉浸刷题」。</div>';
     }
-    if (ex.solution) {
-      html += '<details class="lit-details" style="margin-top:8px"><summary>查看参考解析与采分点</summary><div style="margin-top:6px;line-height:1.7">' + renderSimpleMd(ex.solution) + '</div></details>';
-    }
+    html += '</div>';
   } else {
-    html += '<div class="dim" style="padding:10px 0">本模块还没有题目，点击右上角「生成自适应大题」开始练题。</div>';
+    html = _renderGaokaoTodayHtml({
+      subjectKey: 'chemistry', sub: chem, curMod,
+      statusMsg: chemStatusMsg,
+      enterPracticeId: 'btnChemEnterPractice',
+      askTeacherId: 'btnChemAskTeacher',
+      practiceDesc: '覆盖平衡综合、工业流程与有机推断大题，支持逐问阅卷与沉浸刷题。',
+    });
   }
-  html += '</div>';
-  html += _gaokaoWrongBookHtml('chemistry', chem);
 
   area.innerHTML = html;
-  bindPracticeDrafts(ex, 'chemAnswerInput');
+  _bindGaokaoTabActions(area, 'chemistry', curMod, runGen);
+  if (tab === 'practice') bindPracticeDrafts(ex, 'chemAnswerInput');
   _bindGaokaoWrongBook(area, 'chemistry', chem);
 
   area.querySelectorAll('[data-chem-mod]').forEach(btn => {
@@ -672,26 +932,14 @@ function renderChemistryModuleView(area) {
   if (btnChemPrac) btnChemPrac.addEventListener('click', () => openImmersivePractice('chemistry', sel, curMod, true));
   const btnAsk = $('btnChemAskTeacher');
   if (btnAsk) btnAsk.addEventListener('click', () => askTeacherWithContext('chemistry', '当前学习高考化学模块：' + curMod.id + ' ' + curMod.name + '（' + (curMod.scope || '') + '）'));
-  _bindGaokaoCourseTrack(area, 'chemistry', chem, curMod, {
-    genBtnId: 'btnChemGenIdx',
-    memToggleAction: 'chem_toggle_memorized',
-    memToggleField: 'item_id',
-    onGenerate: async (autoOpen) => {
-      chemStatusMsg = '正在编排本章化学连续微课课表...'; renderMain();
-      const r = await sendAction('chem_generate_index', { module_id: sel });
-      if (r && r.ok && r.index && r.index.ai_error) {
-        chemStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
-      } else {
-        chemStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
-      }
-      if (r && r.chemistry) state.chemistry = r.chemistry;
-      renderMain();
-      if (autoOpen && r && r.ok) {
-        const firstId = state.chemistry && state.chemistry.course_track && state.chemistry.course_track.next_lesson_id;
-        if (firstId) openImmersiveLesson('chemistry', sel, firstId, { curMod, autoStart: true });
-      }
-    },
-  });
+  if (tab === 'outline') {
+    _bindGaokaoCourseTrack(area, 'chemistry', chem, curMod, {
+      genBtnId: 'btnChemGenIdx',
+      memToggleAction: 'chem_toggle_memorized',
+      memToggleField: 'item_id',
+      onGenerate: runGen,
+    });
+  }
   const genEx = (difficulty) => {
     chemStatusMsg = '正在命制高考化学大题...'; renderMain();
     sendAction('chem_generate_exercise', { module_id: sel, difficulty }).then(r => {
@@ -786,20 +1034,28 @@ function renderChineseModuleView(area) {
   const curMod = modules.find(m => m.id === sel) || { id: sel, name: '文言文阅读与教考衔接', scope: '' };
   const clsList = chn.classical_list || [];
   const curCls = chn.current_classical;
-  const reading = chnMode === 'classical';
-  let html = '<div class="card-hdr chn-modes"><div class="tabs">' +
-    '<button class="tab' + (reading ? ' active' : '') + '" id="btnChnModeClassical">文言文精读</button>' +
-    '<button class="tab' + (!reading ? ' active' : '') + '" id="btnChnModeModule">高考板块与练题</button></div>' +
-    '<div class="row">' + promptField(sel) + '<button class="btn" id="btnChnEnterPractice">进入沉浸刷题</button>' + targetGuideButton + '</div></div>' +
-    (chnStatusMsg ? '<div class="ok-banner">' + esc(chnStatusMsg) + '</div>' : '');
+  const tab = _gaokaoEffectiveTab('chinese');
+  const reading = (tab === 'classical');
+  if (reading) chnMode = 'classical';
+  else if (tab === 'practice') chnMode = 'module';
 
-  function bindModes() {
-    $('btnChnEnterPractice').onclick = () => openImmersivePractice('chinese', sel, curMod, true);
-    $('btnChnModeClassical').onclick = () => { chnMode = 'classical'; renderMain(); };
-    $('btnChnModeModule').onclick = () => { chnMode = 'module'; renderMain(); };
-  }
+  const runGen = async (autoOpen) => {
+    chnStatusMsg = '正在编排本章语文连续课表…'; renderMain();
+    const r = await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true });
+    chnStatusMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : '';
+    await fetchState();
+    if (autoOpen && r && r.ok) {
+      const firstId = state.chinese && state.chinese.course_track && state.chinese.course_track.next_lesson_id;
+      if (firstId) openImmersiveLesson('chinese', sel, firstId, { curMod, autoStart: true });
+    }
+  };
+  const trackOpts = {
+    genBtnId: 'btnChnGenIdxAI',
+    subtitle: '围绕真实语境分析与思维路径，将本章素养要点编排为连续微课。',
+  };
 
   if (reading) {
+    let html = (chnStatusMsg ? '<div class="ok-banner">' + esc(chnStatusMsg) + '</div>' : '');
     const disabled = (chnLookup || chnChatBusy) ? ' disabled' : '';
     const hasList = clsList.length > 0;
     const showList = !curCls || chnListOpen;
@@ -835,7 +1091,6 @@ function renderChineseModuleView(area) {
         '<button class="btn btn-primary" id="btnChnClassicSend"' + disabled + '>' + (chnChatBusy ? '教师思考中…' : '发送提问') + '</button></aside></div>';
     }
     area.innerHTML = html;
-    bindModes();
     $('clsGenerate').onclick = () => requestClassical(null);
     if ($('clsToggle')) $('clsToggle').onclick = () => { chnListOpen = !showList; renderMain(); };
     area.querySelectorAll('[data-cls-pick]').forEach(btn => {
@@ -903,69 +1158,72 @@ function renderChineseModuleView(area) {
     return;
   }
 
-  // 高考板块与练题模式（C01–C06）
-  html += '<div class="card-title">' + esc(curMod.id + ' · ' + curMod.name) + '</div>';
-  const idx = chn.current_index;
   const ex = chn.current_exercise;
   const stats = chn.stats || {};
-  html += '<div class="card"><div class="row" style="gap:4px">' +
-    modules.map(m =>
-      '<button class="btn ' + (m.id === sel ? 'btn-primary' : '') + '" style="padding:3px 8px;font-size:12px" data-chn-mod="' + esc(m.id) + '">' + _moduleBtnInner(m, chn.course_track) + '</button>'
-    ).join('') +
-    '<div class="spacer"></div><span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
-  '</div></div>';
-
-  html += _renderGaokaoCourseTrackCard('chinese', chn, curMod, {
-    genBtnId: 'btnChnGenIdxAI',
-    subtitle: '围绕真实语境分析与思维路径，将本章素养要点编排为连续微课。',
-  });
-
-  html += '<div class="card"><div class="card-hdr"><div class="card-title">双轴情境练题</div>' +
-    '<div class="row">' + _basicModeCtrlHtml('chinese', chn) +
-    '<button class="btn btn-primary" id="btnChnGenExAI">AI 出情境题</button></div></div>';
-  if (!ex) {
-    html += '<div class="dim">点击上方按钮开始本模块练习。</div>';
-  } else {
-    const chnSubmitting = gaokaoSubmitBusy.has('chn:' + ex.id);
-    html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
-      _gaokaoChoiceOptionsHtml(ex) +
-      '<div class="grid-2"><input class="input" id="chnAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的核心答案…" />' +
-      '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx"' + ((ex.submitted || chnSubmitting) ? ' disabled' : '') + '>' + (ex.submitted ? '已完成阅卷' : (chnSubmitting ? '正在阅卷…' : '提交答案')) + '</button>' +
-      '<button class="btn" id="btnChnAskEx">带题问教师</button>' +
-      (!ex.disputed ? '<button class="btn btn-err" id="btnChnDispute">标记异议</button>' : '') + '</div></div>' +
-      '<textarea class="textarea" id="chnProcInput" rows="3" placeholder="选填：写下你的审题与文本依据分析，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
-    if (ex.submitted) {
-      html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
-        (ex.is_correct ? '要点命中！' : ('参考答案：' + renderSimpleMd(ex.expected_answer || ''))) + '</div>';
-      if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
-      if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+  let html = '';
+  if (tab === 'outline') {
+    html = _renderGaokaoOutlineHtml({ subjectKey: 'chinese', sub: chn, curMod, modules, modAttr: 'data-chn-mod', statusMsg: chnStatusMsg, trackOpts });
+  } else if (tab === 'archive') {
+    html = _renderGaokaoArchiveHtml({ subjectKey: 'chinese', sub: chn, curMod });
+  } else if (tab === 'practice') {
+    html = (chnStatusMsg ? '<div class="ok-banner">' + esc(chnStatusMsg) + '</div>' : '') +
+      '<div class="card"><div class="card-hdr">' +
+        '<div><div class="card-title">双轴情境练题 · ' + esc(curMod.id + ' ' + curMod.name) + '</div>' +
+        '<div class="dim">围绕真实语境分析与文本依据作答，支持过程评估与教师复盘。</div></div>' +
+        '<div class="row">' +
+          '<span class="pill">本模块作答 ' + (stats.module_correct || 0) + '/' + (stats.module_attempts || 0) + '</span>' +
+          '<button class="btn btn-primary" id="btnChnEnterPractice">进入沉浸刷题</button>' +
+        '</div></div>' +
+      '<div class="gk-ctrl-bar">' +
+        '<div class="gk-ctrl-group">' + _basicModeCtrlHtml('chinese', chn) + targetGuideButton + '</div>' +
+        '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnChnGenExAI">AI 出情境题</button></div>' +
+      '</div>';
+    if (!ex) {
+      html += '<div class="gk-empty">本模块还没有题目，点击右上角「AI 出情境题」开始训练，或点「进入沉浸刷题」。</div>';
+    } else {
+      const chnSubmitting = gaokaoSubmitBusy.has('chn:' + ex.id);
+      html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+        _gaokaoChoiceOptionsHtml(ex) +
+        '<div class="grid-2"><input class="input" id="chnAnsInput" value="' + esc(ex.user_answer || '') + '" placeholder="输入你的核心答案…" />' +
+        '<div class="row"><button class="btn btn-primary" id="btnChnSubmitEx"' + ((ex.submitted || chnSubmitting) ? ' disabled' : '') + '>' + (ex.submitted ? '已完成阅卷' : (chnSubmitting ? '正在阅卷…' : '提交答案')) + '</button>' +
+        '<button class="btn" id="btnChnAskEx">带题问教师</button>' +
+        (!ex.disputed ? '<button class="btn btn-err" id="btnChnDispute">标记异议</button>' : '') + '</div></div>' +
+        '<textarea class="textarea" id="chnProcInput" rows="3" placeholder="选填：写下你的审题与文本依据分析，提交后可获得过程评估…">' + esc(ex.user_process || '') + '</textarea>';
+      if (ex.submitted) {
+        html += '<div class="' + (ex.is_correct ? 'ok-banner' : 'err-banner') + '">' +
+          (ex.is_correct ? '要点命中！' : ('参考答案：' + renderSimpleMd(ex.expected_answer || ''))) + '</div>';
+        if (ex.solution) html += '<div class="exchange-reply"><strong>参考解析</strong>\n' + renderSimpleMd(ex.solution) + '</div>';
+        if (ex.process_feedback) html += '<div class="exchange-reply"><strong>过程评估</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
+      }
     }
+    html += '</div>';
+  } else {
+    html = _renderGaokaoTodayHtml({
+      subjectKey: 'chinese', sub: chn, curMod,
+      statusMsg: chnStatusMsg,
+      enterPracticeId: 'btnChnEnterPractice',
+      practiceDesc: '覆盖现代文、文言文、古诗与作文审题情境训练，支持过程评估与逐点批改。',
+      extraPracticeBtn: '<button type="button" class="btn" data-gk-tab="classical">文言文精读</button>',
+    });
   }
-  html += '</div>';
-  html += _gaokaoWrongBookHtml('chinese', chn);
+
   area.innerHTML = html;
-  bindPracticeDrafts(ex, 'chnAnsInput', 'chnProcInput');
+  _bindGaokaoTabActions(area, 'chinese', curMod, runGen);
+  if (tab === 'practice') bindPracticeDrafts(ex, 'chnAnsInput', 'chnProcInput');
   _bindGaokaoWrongBook(area, 'chinese', chn);
 
-  bindModes();
-  document.querySelectorAll('[data-chn-mod]').forEach(btn => {
+  if ($('btnChnEnterPractice')) $('btnChnEnterPractice').onclick = () => openImmersivePractice('chinese', sel, curMod, true);
+  area.querySelectorAll('[data-chn-mod]').forEach(btn => {
     btn.onclick = async () => { chnStatusMsg = ''; await postAction({ type: 'chn_select_module', module_id: btn.getAttribute('data-chn-mod') }); await fetchState(); };
   });
-  _bindGaokaoCourseTrack(area, 'chinese', chn, curMod, {
-    genBtnId: 'btnChnGenIdxAI',
-    onGenerate: async (autoOpen) => {
-      chnStatusMsg = '正在编排本章语文连续课表…'; renderMain();
-      const r = await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true });
-      chnStatusMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : '';
-      await fetchState();
-      if (autoOpen && r && r.ok) {
-        const firstId = state.chinese && state.chinese.course_track && state.chinese.course_track.next_lesson_id;
-        if (firstId) openImmersiveLesson('chinese', sel, firstId, { curMod, autoStart: true });
-      }
-    },
-  });
-  $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); const r = await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('出题失败：' + (r.error || '未知错误')) : ''; await fetchState(); };
-  if ($('btnChnSubmitEx')) $('btnChnSubmitEx').onclick = async () => {
+  if (tab === 'outline') {
+    _bindGaokaoCourseTrack(area, 'chinese', chn, curMod, {
+      genBtnId: 'btnChnGenIdxAI',
+      onGenerate: runGen,
+    });
+  }
+  if ($('btnChnGenExAI')) $('btnChnGenExAI').onclick = async () => { chnStatusMsg = '正在出题…'; renderMain(); const r = await postAction({ type: 'chn_generate_exercise', module_id: sel, use_ai: true }); chnStatusMsg = (r && !r.ok) ? ('出题失败：' + (r.error || '未知错误')) : ''; await fetchState(); };
+  if ($('btnChnSubmitEx') && ex) $('btnChnSubmitEx').onclick = async () => {
     if (!_gaokaoBeginSubmit('chn:' + ex.id)) return;
     const ans = $('chnAnsInput').value || '';
     const proc = $('chnProcInput').value || '';
@@ -981,7 +1239,7 @@ function renderChineseModuleView(area) {
     } finally { _gaokaoEndSubmit('chn:' + ex.id); }
   };
   if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + questionContext(ex));
-  if ($('btnChnDispute')) $('btnChnDispute').onclick = async () => { const r = await postAction({ type: 'chn_dispute_exercise', module_id: sel, exercise_id: ex.id }); if (!r || !r.ok) chnStatusMsg = (r && r.error) || '异议标记失败'; await fetchState(); };
+  if ($('btnChnDispute') && ex) $('btnChnDispute').onclick = async () => { const r = await postAction({ type: 'chn_dispute_exercise', module_id: sel, exercise_id: ex.id }); if (!r || !r.ok) chnStatusMsg = (r && r.error) || '异议标记失败'; await fetchState(); };
 }
 
 """

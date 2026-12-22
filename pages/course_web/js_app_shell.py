@@ -494,7 +494,6 @@ function renderSidebarNav() {
       currentView = 'course';
       const nextTab = (Boolean(state.stage0_trial_only) && ['music', 'literature', 'english'].includes(item.id)) ? 'stage0' : 'today';
       currentTab = nextTab;
-      document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === nextTab));
       if (item.id !== ac) {
         await postAction({type: 'set_active_course', course: item.id});
       }
@@ -532,17 +531,29 @@ function renderTopMidi() {
     $('activeCourseTitle').textContent = activeDesc.name;
   }
   const GAOKAO_SUBJS = ['oep', 'physics', 'chinese', 'chemistry', 'biology', 'gaokao_english'];
+  const isGaokaoCourse = GAOKAO_SUBJS.includes(ac);
   const stage0TrialCourse = currentView === 'course' && Boolean(state.stage0_trial_only) && ['music', 'literature', 'english'].includes(ac);
   if (stage0TrialCourse && ['today', 'outline'].includes(currentTab)) currentTab = 'stage0';
+  if (isGaokaoCourse) {
+    const validGkTabs = ac === 'chinese'
+      ? ['today', 'classical', 'practice', 'teacher', 'outline', 'archive']
+      : ['today', 'practice', 'teacher', 'outline', 'archive'];
+    if (!validGkTabs.includes(currentTab)) currentTab = 'today';
+  } else {
+    if (currentTab === 'practice' || currentTab === 'classical') currentTab = stage0TrialCourse ? 'stage0' : 'today';
+  }
   if ($('stageBadge')) $('stageBadge').hidden = currentView !== 'course';
-  if (GAOKAO_SUBJS.includes(ac)) $('courseTopbar').style.display = 'none';
   if ($('navTabs')) {
+    $('navTabs').style.display = 'inline-flex';
     $('navTabs').querySelectorAll('.tab').forEach(b => {
       const tabId = b.dataset.tab;
-      b.hidden = stage0TrialCourse && ['today', 'outline'].includes(tabId);
+      if (isGaokaoCourse) {
+        b.hidden = (tabId === 'stage0') || (tabId === 'classical' && ac !== 'chinese');
+      } else {
+        b.hidden = (tabId === 'practice' || tabId === 'classical') || (stage0TrialCourse && ['today', 'outline'].includes(tabId));
+      }
       b.classList.toggle('active', tabId === currentTab);
     });
-    $('navTabs').style.display = GAOKAO_SUBJS.includes(ac) ? 'none' : 'flex';
   }
   document.querySelectorAll('#subjSwitch .subj-btn').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-course') === ac);
@@ -550,6 +561,7 @@ function renderTopMidi() {
   if ($('midiBar')) $('midiBar').style.display = (currentView === 'course' && ac === 'music') ? 'flex' : 'none';
   if ($('litBookBar')) $('litBookBar').style.display = (currentView === 'course' && ac === 'literature') ? 'flex' : 'none';
   if ($('engStatusBar')) $('engStatusBar').style.display = (currentView === 'course' && ac === 'english') ? 'flex' : 'none';
+  if ($('gaokaoStatusBar')) $('gaokaoStatusBar').style.display = (currentView === 'course' && isGaokaoCourse) ? 'flex' : 'none';
 
   const gaokaoMeta = {
     oep: ['高考数学', 'M01'],
@@ -562,7 +574,12 @@ function renderTopMidi() {
   if (gaokaoMeta[ac]) {
     const sub = state[ac] || {};
     const [lbl, defMod] = gaokaoMeta[ac];
-    if ($('stageBadge')) $('stageBadge').textContent = lbl + ' · ' + (sub.selected_module || defMod);
+    const modId = sub.selected_module || sub.active_module_id || defMod;
+    const modObj = (sub.modules || []).find(m => m.id === modId);
+    if ($('stageBadge')) $('stageBadge').textContent = lbl + ' · ' + modId;
+    if ($('gaokaoActiveModPill')) {
+      $('gaokaoActiveModPill').textContent = modObj ? (modObj.id + ' · ' + modObj.name) : modId;
+    }
     return;
   }
 
@@ -646,6 +663,20 @@ function scrollCourseToTop() {
   const main = $('mainArea');
   main.scrollTop = 0;
   main.parentElement.scrollTop = 0; // 窄屏与低窗口由外层内容列滚动
+}
+
+function goCourseTab(tabId) {
+  stopPerfTimers();
+  if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
+  workspace = null;
+  currentView = 'course';
+  currentTab = tabId || 'today';
+  if (state && state.active_course === 'chinese') {
+    if (currentTab === 'classical') chnMode = 'classical';
+    else if (currentTab === 'practice') chnMode = 'module';
+  }
+  renderTopMidi();
+  renderMain();
 }
 
 function renderMain() {

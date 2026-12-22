@@ -45,6 +45,8 @@ COURSE_BODY_HTML = r"""<body>
           <div class="tabs" id="navTabs">
             <button class="tab active" data-tab="today">今日</button>
             <button class="tab" data-tab="stage0">Stage 0 试学</button>
+            <button class="tab" data-tab="classical" hidden>文言文精读</button>
+            <button class="tab" data-tab="practice" hidden>专项练题</button>
             <button class="tab" data-tab="teacher">教师对话</button>
             <button class="tab" data-tab="outline">大纲</button>
             <button class="tab" data-tab="archive">档案</button>
@@ -64,6 +66,10 @@ COURSE_BODY_HTML = r"""<body>
         <div class="midi-bar" id="engStatusBar" style="display:none">
           <span class="pill pill-accent" id="engPlacementPill">尚未摸底</span>
           <button class="btn" id="btnEngRetake">重新摸底</button>
+        </div>
+        <div class="midi-bar" id="gaokaoStatusBar" style="display:none">
+          <span class="pill pill-accent" id="gaokaoActiveModPill">当前模块</span>
+          <button class="btn" id="btnGaokaoSwitchMod" type="button">切换章节</button>
         </div>
       </div>
 

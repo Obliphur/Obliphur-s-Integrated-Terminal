@@ -251,10 +251,23 @@ document.querySelectorAll('#navTabs .tab').forEach(btn => {
     if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
     workspace = null;
     currentTab = btn.getAttribute('data-tab');
+    if (state && state.active_course === 'chinese') {
+      if (currentTab === 'classical') chnMode = 'classical';
+      else if (currentTab === 'practice') chnMode = 'module';
+    }
     document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b === btn));
     renderMain();
   };
 });
+if ($('btnGaokaoSwitchMod')) {
+  $('btnGaokaoSwitchMod').onclick = () => {
+    stopPerfTimers();
+    workspace = null;
+    currentTab = 'outline';
+    renderTopMidi();
+    renderMain();
+  };
+}
 $('btnMidiReconnect').onclick = async () => {
   await postAction({type: 'reconnect_midi', device_key: $('midiSelect').value});
   await fetchState();

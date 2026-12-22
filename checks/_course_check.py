@@ -1770,7 +1770,9 @@ async function run() {
   assert(promptBadge(one).includes('&lt;test&gt;'));
   assert(questionContext(one).includes('<test>'));
   assert.equal(promptBadge(two), '');
+  currentTab = 'classical';
   renderChineseModuleView(area);
+  currentTab = 'practice';
   chnMode = 'module';
   state.chinese = {current_exercise:one};
   renderChineseModuleView(area);
@@ -1779,8 +1781,16 @@ async function run() {
   el.chnAnsInput.value = '';
   renderChineseModuleView(area);
   assert.equal(el.chnAnsInput.value, 'draft');
-  renderScienceModuleView(area, 'oep');
-  renderPhysicsModuleView(area);
+  for (const t of ['today', 'outline', 'archive', 'practice']) {
+    currentTab = t;
+    renderScienceModuleView(area, 'oep');
+    renderPhysicsModuleView(area);
+    renderChineseModuleView(area);
+    renderChemistryModuleView(area);
+    renderBiologyModuleView(area);
+    renderGaokaoEnglishModuleView(area);
+  }
+  currentTab = 'practice';
   // 校验物理提交按钮的 in-flight 锁在 renderMain() 重绘后仍阻止重复提交，并在失败时释放
   {
     const prevState = state.physics;
@@ -1817,6 +1827,7 @@ async function run() {
     if (prevRender === undefined) delete global.renderMain; else global.renderMain = prevRender;
     physStatusMsg = '';
   }
+  currentTab = 'today';
   renderChemistryModuleView(area);
   renderBiologyModuleView(area);
   renderGaokaoEnglishModuleView(area);

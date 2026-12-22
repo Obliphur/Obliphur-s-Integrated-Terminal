@@ -204,47 +204,67 @@ function _renderGaokaoCourseTrackCard(subjectKey, obj, curMod, opts) {
             : '<span class="badge">未开始</span>');
       const kindBadge = '<span class="badge">' + esc(_lessonKindLabel(ls.kind)) + '</span>';
       const actionLabel = isDone ? '复习重听' : (ls.status === 'in_progress' ? '继续上课' : '开始上课');
+      const hasDetail = (ls.kind !== 'memory' && ls.summary && ls.summary !== ls.title) || ls.pitfall;
 
       html += '<div class="' + cls + '">' +
         '<span class="lesson-node">' + nodeMark + '</span>' +
-        '<div class="row" style="gap:6px;align-items:center">' +
-          '<strong style="font-size:13px;color:var(--text-dim)">第 ' + ls.index + ' 节</strong>' +
-          kindBadge + statusBadge +
-          '<button class="btn" data-track-studio="' + esc(ls.id) + '">学习工坊</button>' +
-          '<strong style="font-size:13.5px;flex:1">' + esc(ls.title) + '</strong>' +
-          '<button class="btn ' + (isActive ? 'btn-primary' : '') + '" style="padding:3px 10px;font-size:12px" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
-          '<button class="btn" title="重置课时状态时保留已掌握条目与笔记" style="padding:3px 8px;font-size:11.5px;opacity:0.85" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
-            (isDone ? '标记未完成' : '标记完成') +
-          '</button>' +
+        '<div class="lesson-row-top">' +
+          '<div class="lesson-row-main">' +
+            '<span class="lesson-index-tag">第 ' + ls.index + ' 节</span>' +
+            kindBadge + statusBadge +
+            '<span class="lesson-title-text">' + esc(ls.title) + '</span>' +
+          '</div>' +
+          '<div class="lesson-row-actions">' +
+            '<button class="btn btn-sm ' + (isActive ? 'btn-primary' : '') + '" data-track-open="' + esc(ls.id) + '">' + actionLabel + '</button>' +
+            '<button class="btn btn-sm" data-track-studio="' + esc(ls.id) + '">工坊</button>' +
+            '<button class="btn btn-sm btn-ghost" title="重置课时状态时保留已掌握条目与笔记" data-track-toggle="' + esc(ls.id) + '" data-track-done="' + (isDone ? '1' : '0') + '">' +
+              (isDone ? '重置' : '标为完成') +
+            '</button>' +
+          '</div>' +
         '</div>' +
-        (ls.goal ? '<div class="dim" style="font-size:12.5px">' + esc(ls.goal) + '</div>' : '') +
-        (ls.kind !== 'memory' && ls.summary && ls.summary !== ls.title
-          ? '<div class="dim" style="font-size:12.5px">' + renderSimpleMd(ls.summary) + '</div>'
-          : '') +
-        (ls.pitfall
-          ? '<div class="dim" style="font-size:12px;color:var(--err)">易错边界：' + renderSimpleMd(ls.pitfall) + '</div>'
-          : '');
+        (ls.goal ? '<div class="dim" style="font-size:12.5px">' + esc(ls.goal) + '</div>' : '');
+
+      const drawers = [];
+      if (hasDetail) {
+        drawers.push(
+          '<details class="gk-details-inline">' +
+            '<summary>要点与易错边界</summary>' +
+            '<div class="gk-details-body">' +
+              (ls.kind !== 'memory' && ls.summary && ls.summary !== ls.title
+                ? '<div class="dim">' + renderSimpleMd(ls.summary) + '</div>' : '') +
+              (ls.pitfall
+                ? '<div class="dim" style="color:var(--err)">易错边界：' + renderSimpleMd(ls.pitfall) + '</div>' : '') +
+            '</div>' +
+          '</details>'
+        );
+      }
 
       if (ls.kind === 'memory' && Array.isArray(ls.items) && ls.items.length) {
         const memDoneCnt = ls.items.filter(x => x.memorized).length;
-        html += '<details class="lit-details" style="margin:2px 0 0;padding:6px 10px" ' + (isDone ? '' : 'open') + '>' +
-          '<summary style="font-size:12.5px">包含 ' + ls.items.length + ' 条核心必背（已勾 ' + memDoneCnt + '/' + ls.items.length + '）</summary>' +
-          '<div style="margin-top:6px">' +
-          ls.items.map(it =>
-            '<div class="row" style="padding:4px 0;border-top:1px solid var(--border);align-items:flex-start">' +
-              '<input type="checkbox" data-track-mem="' + esc(it.id) + '" ' + (it.memorized ? 'checked' : '') + ' style="cursor:pointer;margin-top:3px" />' +
-              '<div style="flex:1;font-size:12.5px;line-height:1.55;' + (it.memorized ? 'opacity:0.75' : '') + '">' + renderSimpleMd(it.summary || it.title || '') + '</div>' +
-            '</div>'
-          ).join('') +
-          '</div></details>';
+        drawers.push(
+          '<details class="gk-details-inline"' + (isActive ? ' open' : '') + '>' +
+            '<summary>核心必背（已勾 ' + memDoneCnt + '/' + ls.items.length + '）</summary>' +
+            '<div class="gk-details-body">' +
+            ls.items.map(it =>
+              '<div class="row" style="padding:4px 0;border-top:1px solid var(--border);align-items:flex-start">' +
+                '<input type="checkbox" data-track-mem="' + esc(it.id) + '" ' + (it.memorized ? 'checked' : '') + ' style="cursor:pointer;margin-top:3px" />' +
+                '<div style="flex:1;font-size:12.5px;line-height:1.55;' + (it.memorized ? 'opacity:0.7' : '') + '">' + renderSimpleMd(it.summary || it.title || '') + '</div>' +
+              '</div>'
+            ).join('') +
+            '</div></details>'
+        );
       }
 
       if (ls.note) {
-        html += '<details class="lit-details" style="margin:2px 0 0;padding:6px 10px">' +
-          '<summary style="font-size:12px">查看本节板书笔记</summary>' +
-          '<div class="dim" style="margin-top:6px;line-height:1.65">' + renderSimpleMd(ls.note) + '</div>' +
-        '</details>';
+        drawers.push(
+          '<details class="gk-details-inline">' +
+            '<summary>查看本节板书笔记</summary>' +
+            '<div class="gk-details-body dim">' + renderSimpleMd(ls.note) + '</div>' +
+          '</details>'
+        );
       }
+
+      if (drawers.length) html += '<div class="lesson-meta-toggles">' + drawers.join('') + '</div>';
       html += '</div>';
     });
     html += '</div>';
