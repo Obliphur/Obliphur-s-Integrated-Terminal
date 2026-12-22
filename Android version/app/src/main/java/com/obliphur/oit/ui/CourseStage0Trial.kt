@@ -208,12 +208,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         loopError = ""
         if (!forceAi) {
             val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
-            val picked = (plan.unseenRows + plan.seenFallbackRows).take(5)
-            picked.forEach { row ->
-                val id = row.optJSONObject("english")?.optString("id").orEmpty()
-                if (id.isNotBlank() && id !in seenEngIds) seenEngIds.add(id)
-            }
-            engDrillRows = picked
+            engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(5)
             return
         }
         loopLoading = true
@@ -739,7 +734,15 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 }
             },
             confirmButton = {
-                if (!engDrillGraded) AccentButton(tr("核对答案")) { engDrillGraded = true }
+                if (!engDrillGraded) AccentButton(tr("核对答案")) {
+                    engDrillRows.forEach { row ->
+                        val qid = row.optJSONObject("english")?.optString("id").orEmpty()
+                        if (qid.isNotBlank() && engDrillAnswers[qid]?.isNotBlank() == true && qid !in seenEngIds) {
+                            seenEngIds.add(qid)
+                        }
+                    }
+                    engDrillGraded = true
+                }
                 else AccentButton(tr("再练一轮")) { openEngLoop(false) }
             },
             dismissButton = {

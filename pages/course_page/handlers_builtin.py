@@ -921,7 +921,13 @@ class _BuiltinHandlersMixin:
             unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
             mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
             do_record = (not is_trial) and bool(body.get("record", True))
-            qids = [str(q.get("id") or "").strip() for q in (session_obj.get("questions") or []) if isinstance(q, dict)]
+            qids = [
+                qid
+                for q in (session_obj.get("questions") or [])
+                if isinstance(q, dict)
+                for qid in (str(q.get("id") or "").strip(),)
+                if qid and answers.get(qid) is not None and str(answers.get(qid)).strip() != ""
+            ]
             if do_record and qids:
                 self.store.mark_english_items_done("drill", qids)
             res = grade_english_drill_session(session_obj, answers)
@@ -1054,7 +1060,7 @@ class _BuiltinHandlersMixin:
                 prev_score = payload.get("prev_score")
                 score_delta = round(float(graded["score"]) - float(prev_score), 1) if prev_score is not None else 0.0
                 tid = str(task.get("task_id") or payload.get("task_id") or "").strip()
-                if tid:
+                if tid and str(payload.get("draft") or "").strip():
                     self.store.mark_english_items_done("writing", [tid])
                 return self.store.record_session(
                     track="writing",

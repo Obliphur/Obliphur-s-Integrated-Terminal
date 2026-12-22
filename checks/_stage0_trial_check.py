@@ -188,6 +188,31 @@ def main() -> None:
             assert not p2._handle_web_action({"type": "eng_start_placement"})["ok"]
             assert not (s2._state.get("sessions") or []), "trial loop practice must not record official sessions"
 
+        # 1.6 非试用模式下：未作答就提交的英语题不得标记为 done_ids
+        config.COURSE_STAGE0_TRIAL_ONLY = False
+        with tempfile.TemporaryDirectory() as tmp3:
+            s3 = CourseStore(tmp3)
+            p3 = object.__new__(CoursePage)
+            p3.store = s3
+            p3._ai_profile = lambda role="default": None
+            p3._lit_jobs = {}
+            p3._eng_jobs = {}
+            import threading
+            p3._lit_jobs_lock = threading.Lock()
+            p3._eng_jobs_lock = threading.Lock()
+            p3._web_server = None
+            p3._destroyed = False
+            sess = p3._handle_web_action({"type": "eng_start_drill", "unit_id": "0.1", "use_ai": False})["session"]
+            qs = sess.get("questions") or []
+            assert len(qs) >= 2
+            answered_id = str(qs[0]["id"])
+            unanswered_id = str(qs[1]["id"])
+            p3._handle_web_action({"type": "eng_submit_drill", "session": sess, "answers": {answered_id: 0}})
+            done_ids = set(s3.get_english_done_ids("drill"))
+            assert answered_id in done_ids, "answered item must be marked done"
+            assert unanswered_id not in done_ids, "unanswered item must NOT be marked done"
+        config.COURSE_STAGE0_TRIAL_ONLY = True
+
         # 2. 静态 meta 顺序正确且不泄漏 answer_guidance / guidance
         meta = CoursePage._build_static_meta()
         assert meta["stage0_trial_only"] is True

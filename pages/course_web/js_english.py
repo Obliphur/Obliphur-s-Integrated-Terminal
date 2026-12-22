@@ -129,7 +129,6 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi 
         workspace.loading = false;
         workspace.loadingText = '';
         workspace.session = out.session;
-        (out.session.questions || []).forEach(q => { if (q && q.id && !_engTrialSeenDrillIds.includes(q.id)) _engTrialSeenDrillIds.push(q.id); });
         renderMain();
       } else {
         workspace = null;
@@ -139,7 +138,6 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi 
     return;
   }
   if (!res.session) return;
-  (res.session.questions || []).forEach(q => { if (q && q.id && !_engTrialSeenDrillIds.includes(q.id)) _engTrialSeenDrillIds.push(q.id); });
   workspace = {
     mode: 'eng_drill',
     loading: false,
@@ -181,8 +179,6 @@ async function startEngWriting(unitId, mode = 'lesson', forceAi = false) {
         workspace.loading = false;
         workspace.loadingText = '';
         workspace.session = out.session;
-        const tid = (out.session.task || {}).task_id;
-        if (tid && !_engTrialSeenWriteIds.includes(tid)) _engTrialSeenWriteIds.push(tid);
         renderMain();
       } else {
         workspace = null;
@@ -192,8 +188,6 @@ async function startEngWriting(unitId, mode = 'lesson', forceAi = false) {
     return;
   }
   if (!res.session) return;
-  const tid = (res.session.task || {}).task_id;
-  if (tid && !_engTrialSeenWriteIds.includes(tid)) _engTrialSeenWriteIds.push(tid);
   workspace = {
     mode: 'eng_writing',
     loading: false,
@@ -576,6 +570,12 @@ function renderEngDrillWorkspace(area) {
       const recordNow = !s.trial_only && !(workspace.loopPractice && s.auto_generated);
       const out = await postAction({type: 'eng_submit_drill', session: s, answers: workspace.answers, record: recordNow});
       if (out && out.ok) {
+        (s.questions || []).forEach(q => {
+          const qid = q && q.id;
+          const ans = qid ? workspace.answers[qid] : undefined;
+          const answered = ans !== undefined && ans !== null && String(ans).trim() !== '';
+          if (qid && answered && !_engTrialSeenDrillIds.includes(qid)) _engTrialSeenDrillIds.push(qid);
+        });
         workspace.result = out.result;
         workspace.lastSubmission = (recordNow || s.trial_only) ? null : {session: s, answers: {...workspace.answers}};
         if (recordNow) await fetchState();
@@ -791,6 +791,10 @@ function renderEngWritingWorkspace(area) {
       workspace.submitting = false;
       workspace.isRevising = false;
       if (doneRes && doneRes.ok && doneRes.result) {
+        const tid = (t && t.task_id) || '';
+        if (tid && String(workspace.draft || '').trim() && !_engTrialSeenWriteIds.includes(tid)) {
+          _engTrialSeenWriteIds.push(tid);
+        }
         workspace.submitError = '';
         workspace.result = doneRes.result;
         if (workspace.initialScore === null) workspace.initialScore = doneRes.result.score;
