@@ -94,12 +94,12 @@ _CONCEPT_CARDS = {
     ],
     "0.4": [
         {
-            "title": "音程与大小三和弦",
-            "body": "从下方音数到上方音包含几个音名就是几度（如 C–G 是五度）。C 大三和弦为 C–E–G，G 大三和弦为 G–B–D，原位按奏时手指保持稳定弧度同时落键。",
+            "title": "二到五度音程与大小三和弦",
+            "body": "常见音程：小二度（1半音）、大二度（2）、小三度（3）、大三度（4）、纯四度（5）、纯五度（7）。大三和弦根音到三音是大三度（如 C–E–G、F–A–C、G–B–D）；小三和弦根音到三音是小三度（如 A–C–E、C–Eb–G），色彩更柔和内敛。",
         },
         {
             "title": "极简双手同时配合",
-            "body": "双手入门的关键是「左手稳住长音骨架，右手走旋律」。先把左手二分/全音符的落点对齐小节第一拍，再把右手旋律挂上去。",
+            "body": "双手入门的关键是「左手稳住长音骨架，右手走旋律」。先把左手二分/全音符的落点对齐小节第一拍，再把右手旋律挂上去，注意声部平衡。",
         },
     ],
 }
@@ -201,25 +201,33 @@ def _make_ear_rhythm(idx: int, beats: list[float], bpm: int = 66) -> dict:
 
 def _make_ear_interval(idx: int, a: int, b: int) -> dict:
     diff = abs(b - a)
-    if diff == 7:
-        ans = "P5"
-    elif diff == 4:
-        ans = "M3"
+    label_map = {
+        1: ("m2", "小二度（1半音，紧凑摩擦）"),
+        2: ("M2", "大二度（2半音，相邻全音）"),
+        3: ("m3", "小三度（3半音，柔和内敛）"),
+        4: ("M3", "大三度（4半音，明亮三和弦底）"),
+        5: ("P4", "纯四度（5半音，开阔挺拔）"),
+        7: ("P5", "纯五度（7半音，空旷稳定）"),
+    }
+    ans = label_map.get(diff, ("M2", ""))[0]
+    choices = [
+        {"value": k, "label": lbl}
+        for k, lbl in label_map.values()
+        if diff in (2, 4, 7) and k in ("M2", "M3", "P5") or diff in (1, 3, 5)
+    ]
+    if diff in (2, 4, 7):
+        choices = [{"value": k, "label": label_map[v][1]} for v, k in ((2, "M2"), (4, "M3"), (7, "P5"))]
     else:
-        ans = "M2"
+        choices = [{"value": k, "label": label_map[v][1]} for v, k in ((1, "m2"), (3, "m3"), (5, "P4"))]
     return {
         "id": f"d_int_{idx}_{a}_{b}",
         "kind": "ear_interval",
         "prompt": "听辨这两个音构成的音程性质",
-        "hint": "纯五度空旷稳定，大三度明亮饱满",
+        "hint": "结合半音跨度与协和度判断",
         "target": {
             "play": [a, b],
             "answer": ans,
-            "choices": [
-                {"value": "M2", "label": "大二度（相邻全音）"},
-                {"value": "M3", "label": "大三度（明亮三和弦底）"},
-                {"value": "P5", "label": "纯五度（空旷稳定）"},
-            ],
+            "choices": choices,
         },
         "is_core_staff": False,
     }
@@ -338,8 +346,9 @@ def generate_theory_session(unit_id: str, weak_items: list[dict] | None = None, 
         for i, m in enumerate(rng.sample(grand_pool, 4)):
             drills.append(_make_staff_drill(i, m, clef="bass" if m < 60 else "treble"))
         drills.append(_make_chord_drill(0, "C 大三和弦 (C-E-G)", [60, 64, 67]))
-        drills.append(_make_chord_drill(1, "G 大三和弦 (G-B-D)", [67, 71, 74]))
-        for i, (a, b) in enumerate([(60, 67), (60, 64), (60, 62)]):
+        drills.append(_make_chord_drill(1, "A 小三和弦 (A-C-E)", [57, 60, 64]))
+        drills.append(_make_chord_drill(2, "G 大三和弦 (G-B-D)", [67, 71, 74]))
+        for i, (a, b) in enumerate([(60, 67), (60, 64), (60, 63), (60, 65), (60, 62)]):
             drills.append(_make_ear_interval(i, a, b))
         drills.append(_make_ear_melody(0, [60, 62, 64, 67]))
         drills.append(_make_ear_melody(1, [67, 64, 62, 60]))
@@ -347,8 +356,9 @@ def generate_theory_session(unit_id: str, weak_items: list[dict] | None = None, 
             _make_staff_drill(10, 55, "bass"),
             _make_staff_drill(11, 74, "treble"),
             _make_chord_drill(10, "C 大三和弦 (C-E-G)", [60, 64, 67]),
-            _make_chord_drill(11, "G 大三和弦 (G-B-D)", [67, 71, 74]),
-            _make_ear_interval(10, 60, 67),
+            _make_chord_drill(11, "A 小三和弦 (A-C-E)", [57, 60, 64]),
+            _make_ear_interval(10, 60, 63),
+            _make_ear_interval(11, 60, 65),
             _make_ear_melody(10, [60, 64, 67, 64]),
         ]
 
@@ -490,7 +500,7 @@ def generate_performance_session(unit_id: str, seed: int | None = None) -> dict:
         exercises = [
             {
                 "id": "p03_warmup",
-                "title": "热身 · C 大调单手音阶（一八度）",
+                "title": "热身 · 右手 C 大调单手音阶（一八度）",
                 "kind": "warmup",
                 "clef": "treble",
                 "time_sig": "4/4",
@@ -503,6 +513,23 @@ def generate_performance_session(unit_id: str, seed: int | None = None) -> dict:
                     (67, 4, 1, "R", 2), (69, 5, 1, "R", 3), (71, 6, 1, "R", 4), (72, 7, 1, "R", 5),
                     (71, 8, 1, "R", 4), (69, 9, 1, "R", 3), (67, 10, 1, "R", 2), (65, 11, 1, "R", 1),
                     (64, 12, 1, "R", 3), (62, 13, 1, "R", 2), (60, 14, 2, "R", 1),
+                ]),
+            },
+            {
+                "id": "p03_lh_scale",
+                "title": "热身 · 左手 C 大调单手音阶（一八度）",
+                "kind": "warmup",
+                "clef": "bass",
+                "time_sig": "4/4",
+                "target_bpm": 60,
+                "prep_sec": 15,
+                "articulation": "normal",
+                "tips": "左手 5-4-3-2-1 跨指 3-2-1 上行再原路下行，手腕水平移动不塌指。",
+                "notes": _seq([
+                    (48, 0, 1, "L", 5), (50, 1, 1, "L", 4), (52, 2, 1, "L", 3), (53, 3, 1, "L", 2),
+                    (55, 4, 1, "L", 1), (57, 5, 1, "L", 3), (59, 6, 1, "L", 2), (60, 7, 1, "L", 1),
+                    (59, 8, 1, "L", 2), (57, 9, 1, "L", 3), (55, 10, 1, "L", 1), (53, 11, 1, "L", 2),
+                    (52, 12, 1, "L", 3), (50, 13, 1, "L", 4), (48, 14, 2, "L", 5),
                 ]),
             },
             {
@@ -560,19 +587,19 @@ def generate_performance_session(unit_id: str, seed: int | None = None) -> dict:
             },
             {
                 "id": "p04_sr",
-                "title": "视奏 · 极简双手同时配合",
+                "title": "视奏 · 4 小节双手同时配合",
                 "kind": "sight_reading",
                 "clef": "grand",
                 "time_sig": "4/4",
                 "target_bpm": 68,
                 "prep_sec": 30,
                 "articulation": "normal",
-                "tips": "眼睛同时扫上下两行第 1 拍对齐点，遇到错音继续往下走。",
+                "tips": "眼睛同时扫上下两行每小节第 1 拍对齐点，遇到错音继续稳拍往下走。",
                 "notes": _seq([
-                    (48, 0, 2, "L", 5), (64, 0, 1, "R", 3), (67, 1, 1, "R", 5),
-                    (55, 2, 2, "L", 1), (65, 2, 1, "R", 4), (64, 3, 1, "R", 3),
-                    (53, 4, 2, "L", 2), (62, 4, 1, "R", 2), (64, 5, 1, "R", 3),
-                    (48, 6, 2, "L", 5), (60, 6, 2, "R", 1),
+                    (48, 0, 4, "L", 5), (64, 0, 1, "R", 3), (67, 1, 1, "R", 5), (65, 2, 1, "R", 4), (64, 3, 1, "R", 3),
+                    (55, 4, 4, "L", 1), (62, 4, 1, "R", 2), (64, 5, 1, "R", 3), (65, 6, 2, "R", 4),
+                    (53, 8, 4, "L", 2), (69, 8, 1, "R", 5), (67, 9, 1, "R", 4), (65, 10, 1, "R", 3), (64, 11, 1, "R", 2),
+                    (48, 12, 4, "L", 5), (62, 12, 2, "R", 2), (60, 14, 2, "R", 1),
                 ]),
             },
             {
@@ -607,12 +634,20 @@ def generate_performance_session(unit_id: str, seed: int | None = None) -> dict:
 
 def generate_stage0_exam(seed: int | None = None) -> dict:
     rng = random.Random(seed if seed is not None else 2026)
-    grand_pool = [48, 50, 52, 53, 55, 57, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 74, 76, 79]
-    theory_drills: list[dict] = []
-    for i in range(20):
-        m = rng.choice(grand_pool)
-        clef = "bass" if m < 60 else "treble"
-        theory_drills.append(_make_staff_drill(i, m, clef=clef, is_core=True))
+    # 无放回分层抽样：高音白键 8 题 + 低音白键 7 题 + 升降号变化音 5 题，杜绝重复连抽同音
+    treble_pool = [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 79]
+    bass_pool = [48, 50, 52, 53, 55, 57, 59]
+    acc_pool = [61, 63, 66, 68, 70]
+    picked = (
+        [(m, "treble") for m in rng.sample(treble_pool, 8)]
+        + [(m, "bass") for m in rng.sample(bass_pool, 7)]
+        + [(m, "treble") for m in rng.sample(acc_pool, 5)]
+    )
+    rng.shuffle(picked)
+    theory_drills: list[dict] = [
+        _make_staff_drill(i, m, clef=clef, is_core=True)
+        for i, (m, clef) in enumerate(picked)
+    ]
     for i, beats in enumerate(([0.0, 1.0, 2.0, 3.0], [0.0, 1.0, 1.5, 2.0, 3.0], [0.0, 0.5, 1.0, 2.0, 3.0], [0.0, 1.5, 2.0, 3.0])):
         theory_drills.append(_make_ear_rhythm(100 + i, beats, bpm=68))
     for i, mel in enumerate(([60, 62, 64], [67, 65, 64], [60, 64, 67, 64], [64, 62, 60, 67])):

@@ -2,13 +2,32 @@
 """长期课程 SVG 五线谱、虚拟钢琴与乐理练耳工作台。"""
 
 JS_MUSIC_THEORY = r"""// ---------------- SVG 五线谱渲染 ----------------
-const DIATONIC_MAP = {0:0, 1:0, 2:1, 3:1, 4:2, 5:3, 6:3, 7:4, 8:4, 9:5, 10:5, 11:6};
+const DIATONIC_MAP = {0:0, 1:0, 2:1, 3:2, 4:2, 5:3, 6:3, 7:4, 8:5, 9:5, 10:6, 11:6};
 const SHARP_PCS = new Set([1, 6]); // C#, F#
 const FLAT_PCS = new Set([3, 8, 10]); // Eb, Ab, Bb
+const LETTER_STEP = {C:0, D:1, E:2, F:3, G:4, A:5, B:6};
+
+function parseNoteSpelling(n) {
+  if (n && n.spelling) {
+    const m = String(n.spelling).trim().match(/^([A-Ga-g])([#b♯♭♮]?)(-?\d)$/);
+    if (m) {
+      const oct = parseInt(m[3], 10);
+      const step = oct * 7 + LETTER_STEP[m[1].toUpperCase()];
+      const accRaw = m[2];
+      const acc = accRaw === '#' || accRaw === '♯' ? '#' : (accRaw === 'b' || accRaw === '♭' ? 'b' : (accRaw === '♮' ? 'nat' : ''));
+      return {step, acc};
+    }
+  }
+  const midi = Number(n.midi || 60);
+  const oct = Math.floor(midi / 12) - 1;
+  const pc = ((midi % 12) + 12) % 12;
+  const acc = SHARP_PCS.has(pc) ? '#' : (FLAT_PCS.has(pc) ? 'b' : '');
+  return {step: oct * 7 + DIATONIC_MAP[pc], acc};
+}
 
 function midiToStep(m) {
   const oct = Math.floor(m / 12) - 1;
-  return oct * 7 + DIATONIC_MAP[m % 12];
+  return oct * 7 + DIATONIC_MAP[((m % 12) + 12) % 12];
 }
 const STAFF_X_START = 76;
 const STAFF_NOTE_SPACING = 36;
@@ -21,20 +40,36 @@ function beatsPerMeasureFromSig(timeSig) {
   return num * (4 / den);
 }
 
-function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults) {
+function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults, timeSig = '4/4') {
   const yMid = 62; // B4 for treble, D3 for bass
   const refStep = clef === 'bass' ? midiToStep(50) : midiToStep(71); // D3=50, B4=71
   const stepH = 5;
+  const bpm = beatsPerMeasureFromSig(timeSig);
+  const sigParts = String(timeSig || '4/4').split('/');
+  const sigTop = sigParts[0] || '4';
+  const sigBot = sigParts[1] || '4';
   let svg = '';
   for (let i = -2; i <= 2; i++) {
     const y = yMid + i * 10;
     svg += `<line x1="18" y1="${y}" x2="${width-12}" y2="${y}" stroke="#334155" stroke-width="1.1"/>`;
   }
   svg += `<text x="22" y="${yMid + 8}" font-size="28" fill="#0f172a" font-family="serif">${clef==='bass'?'𝄢':'𝄞'}</text>`;
+  svg += `<text x="48" y="${yMid - 4}" font-size="14" font-weight="700" text-anchor="middle" fill="#0f172a" font-family="serif">${sigTop}</text>`;
+  svg += `<text x="48" y="${yMid + 14}" font-size="14" font-weight="700" text-anchor="middle" fill="#0f172a" font-family="serif">${sigBot}</text>`;
+  const barAcc = {};
   notes.forEach((n, idx) => {
     const beatVal = n.beat !== undefined ? n.beat : idx;
     const x = xStart + beatVal * noteSpacing;
-    const step = midiToStep(n.midi);
+    const dur = n.dur || 1;
+    if (n.rest) {
+      if (dur >= 4) svg += `<rect x="${x-5}" y="${yMid-10}" width="10" height="4.5" fill="#0f172a"/>`;
+      else if (dur >= 2) svg += `<rect x="${x-5}" y="${yMid-4.5}" width="10" height="4.5" fill="#0f172a"/>`;
+      else if (dur >= 1) svg += `<text x="${x}" y="${yMid+8}" font-size="22" text-anchor="middle" fill="#0f172a" font-family="serif">𝄽</text>`;
+      else svg += `<text x="${x}" y="${yMid+6}" font-size="18" text-anchor="middle" fill="#0f172a" font-family="serif">𝄾</text>`;
+      return;
+    }
+    const barIdx = Math.floor(beatVal / bpm);
+    const {step, acc} = parseNoteSpelling(n);
     const y = yMid - (step - refStep) * stepH;
     // 加线
     for (let ls = refStep + 6; ls <= step; ls += 2) {
@@ -45,15 +80,26 @@ function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults)
       const ly = yMid - (ls - refStep) * stepH;
       svg += `<line x1="${x-10}" y1="${ly}" x2="${x+10}" y2="${ly}" stroke="#334155" stroke-width="1.1"/>`;
     }
-    const pc = n.midi % 12;
-    if (SHARP_PCS.has(pc)) svg += `<text x="${x-16}" y="${y+4}" font-size="13" fill="#0f172a">#</text>`;
-    else if (FLAT_PCS.has(pc)) svg += `<text x="${x-16}" y="${y+4}" font-size="13" fill="#0f172a">b</text>`;
+    const stateKey = `${barIdx}:${step}`;
+    const prevAcc = barAcc[stateKey] || '';
+    if (acc === '#' && prevAcc !== '#') {
+      svg += `<text x="${x-16}" y="${y+4}" font-size="13" fill="#0f172a">♯</text>`;
+      barAcc[stateKey] = '#';
+    } else if (acc === 'b' && prevAcc !== 'b') {
+      svg += `<text x="${x-16}" y="${y+4}" font-size="13" fill="#0f172a">♭</text>`;
+      barAcc[stateKey] = 'b';
+    } else if ((acc === 'nat' || acc === '') && (prevAcc === '#' || prevAcc === 'b')) {
+      svg += `<text x="${x-16}" y="${y+4}" font-size="13" fill="#0f172a">♮</text>`;
+      barAcc[stateKey] = '';
+    }
 
     let fill = '#0f172a';
     if (noteResults && noteResults[idx]) fill = noteResults[idx].ok ? '#059669' : '#dc2626';
-    const dur = n.dur || 1;
     const hollow = dur >= 2;
     svg += `<ellipse class="notehead" data-beat="${beatVal}" cx="${x}" cy="${y}" rx="6.5" ry="4.5" fill="${hollow?'#ffffff':fill}" stroke="${fill}" stroke-width="1.8" transform="rotate(-15 ${x} ${y})"/>`;
+    if (Math.abs(dur - 1.5) < 0.01 || Math.abs(dur - 3.0) < 0.01 || Math.abs(dur - 0.75) < 0.01) {
+      svg += `<circle cx="${x+10}" cy="${y-1.5}" r="2" fill="${fill}"/>`;
+    }
     if (dur < 4) {
       const stemUp = step <= refStep;
       const sx = stemUp ? x + 5.5 : x - 5.5;
@@ -62,6 +108,12 @@ function renderSingleStaff(notes, clef, width, xStart, noteSpacing, noteResults)
       if (dur <= 0.5) {
         svg += `<path d="M${sx} ${sy2} Q${sx+8} ${sy2+8} ${sx+4} ${sy2+15}" stroke="${fill}" stroke-width="1.6" fill="none"/>`;
       }
+    }
+    if (n.staccato) {
+      svg += `<circle cx="${x}" cy="${step <= refStep ? y + 10 : y - 10}" r="1.8" fill="${fill}"/>`;
+    }
+    if (n.dyn) {
+      svg += `<text x="${x}" y="${yMid + 40}" font-size="11" font-style="italic" font-weight="700" text-anchor="middle" fill="#334155" font-family="serif">${n.dyn}</text>`;
     }
     if (n.finger) {
       svg += `<text x="${x-3}" y="${y-14}" font-size="10" fill="#475569">${n.finger}</text>`;
@@ -101,12 +153,12 @@ function renderStaffSVG(notes, clef, noteResults = null, activeBeat = null, time
     return `<svg width="${width}" height="216" viewBox="0 0 ${width} 216">
       <line x1="16" y1="42" x2="16" y2="176" stroke="#0f172a" stroke-width="2.5"/>
       ${barsSvg}
-      <g>${renderSingleStaff(rh, 'treble', width, xStart, noteSpacing, null)}</g>
-      <g transform="translate(0, 96)">${renderSingleStaff(lh, 'bass', width, xStart, noteSpacing, null)}</g>
+      <g>${renderSingleStaff(rh, 'treble', width, xStart, noteSpacing, null, timeSig)}</g>
+      <g transform="translate(0, 96)">${renderSingleStaff(lh, 'bass', width, xStart, noteSpacing, null, timeSig)}</g>
       ${playheadSvg}
     </svg>`;
   }
-  return `<svg width="${width}" height="122" viewBox="0 0 ${width} 122">${barsSvg}${renderSingleStaff(notes, clef || 'treble', width, xStart, noteSpacing, noteResults)}${playheadSvg}</svg>`;
+  return `<svg width="${width}" height="122" viewBox="0 0 ${width} 122">${barsSvg}${renderSingleStaff(notes, clef || 'treble', width, xStart, noteSpacing, noteResults, timeSig)}${playheadSvg}</svg>`;
 }
 
 function renderVirtualPiano() {

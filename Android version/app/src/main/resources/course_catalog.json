@@ -110,7 +110,7 @@
   ],
   "curricula": {
     "music": {
-      "kind": "stages",
+      "kind": "staged",
       "stages": [
         {
           "stage": 0,
@@ -188,7 +188,6 @@
           "stage": 0
         },
         {
-          "stage": 1,
           "id": "1.1",
           "title": "C/G 大调音阶与左手分解伴奏",
           "summary": "G 大调（1 个升号 F#）识谱与按奏、左手阿尔贝蒂分解伴奏托底、纯四/纯五/大小三度听辨。",
@@ -197,10 +196,10 @@
             "g_major",
             "alberti_bass",
             "interval_ear_1"
-          ]
+          ],
+          "stage": 1
         },
         {
-          "stage": 1,
           "id": "1.2",
           "title": "F/D 大调与关系小调",
           "summary": "F 大调（Bb）与 D 大调（F#/C#）、a 和声小调、大/小三和弦色彩辨识与 MIDI 按奏。",
@@ -209,10 +208,10 @@
             "f_d_major",
             "minor_triads",
             "chord_color_1"
-          ]
+          ],
+          "stage": 1
         },
         {
-          "stage": 1,
           "id": "1.3",
           "title": "柱式/半分解伴奏与 I–IV–V–I 进行",
           "summary": "正三和弦 I–IV–V–I 骨架连接、终止式初步听辨与 8 小节小步舞曲风格乐段。",
@@ -221,10 +220,10 @@
             "primary_triads",
             "chord_progression_1",
             "minuet_phrasing"
-          ]
+          ],
+          "stage": 1
         },
         {
-          "stage": 1,
           "id": "1.4",
           "title": "Stage 1 综合视奏与乐句收放",
           "summary": "8 小节双手不断拍视奏与 Stage 1 代表作打磨，冲刺 Stage 1 结业考核。",
@@ -232,10 +231,10 @@
           "skills": [
             "s1_sight_reading",
             "s1_repertoire"
-          ]
+          ],
+          "stage": 1
         },
         {
-          "stage": 2,
           "id": "2.1",
           "title": "附点、切分与三连音节奏",
           "summary": "附点四分音符与切分节奏模打、三连音均匀分配、强律动双手练习曲。",
@@ -244,10 +243,10 @@
             "dotted_syncopation",
             "triplets",
             "rhythmic_etude"
-          ]
+          ],
+          "stage": 2
         },
         {
-          "stage": 2,
           "id": "2.2",
           "title": "多升降号调性（A / Bb / Eb 大调）",
           "summary": "2–3 个升降号调性的快速读谱、临时升降号视奏与对应调性三和弦按奏。",
@@ -256,10 +255,10 @@
             "multi_accidentals",
             "a_bb_eb_major",
             "accidental_sight"
-          ]
+          ],
+          "stage": 2
         },
         {
-          "stage": 2,
           "id": "2.3",
           "title": "三和弦转位与终止式听辨",
           "summary": "三和弦第一/第二转位（6 / 64 和弦）指法按奏，正格/半/变格终止式听辨。",
@@ -268,10 +267,10 @@
             "triad_inversions",
             "cadence_ear",
             "voice_leading"
-          ]
+          ],
+          "stage": 2
         },
         {
-          "stage": 2,
           "id": "2.4",
           "title": "左右手独立性与强弱对比",
           "summary": "左手独立线条伴奏、双手强弱层次对比与 Stage 2 综合代表乐段。",
@@ -280,10 +279,10 @@
             "hand_independence",
             "dynamics_contrast",
             "s2_repertoire"
-          ]
+          ],
+          "stage": 2
         },
         {
-          "stage": 3,
           "id": "3.1",
           "title": "二声部复调独立控制",
           "summary": "巴赫风格二声部模仿织体，双手各自独立呼吸与声部清晰度控制。",
@@ -291,10 +290,10 @@
           "skills": [
             "two_voice_polyphony",
             "imitation_sight"
-          ]
+          ],
+          "stage": 3
         },
         {
-          "stage": 3,
           "id": "3.2",
           "title": "属七和弦（V7）与和弦色彩听辨",
           "summary": "四音属七和弦（G7/C7/D7）按奏、大小增减与属七四种和弦色彩盲听。",
@@ -302,10 +301,10 @@
           "skills": [
             "dominant_seventh",
             "seventh_chord_ear"
-          ]
+          ],
+          "stage": 3
         },
         {
-          "stage": 3,
           "id": "3.3",
           "title": "延音踏板概念与歌唱性乐句",
           "summary": "宽音域琶音伴奏配右手歌唱性长线条、12 小节双手视奏与音色平衡。",
@@ -313,10 +312,10 @@
           "skills": [
             "pedal_phrasing",
             "cantabile_balance"
-          ]
+          ],
+          "stage": 3
         },
         {
-          "stage": 3,
           "id": "3.4",
           "title": "曲式分析（二段体/三段体）与 Stage 3 综合打磨",
           "summary": "二段体/三段体（ABA）结构辨识与 Stage 3 完整代表乐段打磨。",
@@ -324,10 +323,10 @@
           "skills": [
             "musical_form",
             "s3_repertoire"
-          ]
+          ],
+          "stage": 3
         },
         {
-          "stage": 4,
           "id": "4.1",
           "title": "复合和声、二级/副属和弦与转调听辨",
           "summary": "ii7–V7–I 爵士/古典进行、向上方属调或关系小调转调的听觉辨识。",
@@ -335,10 +334,10 @@
           "skills": [
             "secondary_dominant",
             "modulation_ear"
-          ]
+          ],
+          "stage": 4
         },
         {
-          "stage": 4,
           "id": "4.2",
           "title": "即兴配伴奏骨架与五音旋律听弹",
           "summary": "I–vi–ii–V7–I 和声骨架即时配弹，以及 5 音调性旋律快速听弹。",
@@ -346,10 +345,10 @@
           "skills": [
             "harmonization",
             "five_note_ear"
-          ]
+          ],
+          "stage": 4
         },
         {
-          "stage": 4,
           "id": "4.3",
           "title": "巴洛克、古典、浪漫三风格对比打磨",
           "summary": "按断连触键、工整织体与浪漫弹性呼吸区分三大时期风格处理。",
@@ -357,10 +356,10 @@
           "skills": [
             "style_baroque_classical_romantic",
             "articulation_mastery"
-          ]
+          ],
+          "stage": 4
         },
         {
-          "stage": 4,
           "id": "4.4",
           "title": "中高级综合视奏与 Stage 4 终极结业打磨",
           "summary": "多升降号双手视奏与全阶段终极代表作，冲刺 Stage 4 结业考核。",
@@ -368,1011 +367,437 @@
           "skills": [
             "s4_sight_reading",
             "s4_repertoire"
-          ]
+          ],
+          "stage": 4
         }
       ]
     },
     "literature": {
-      "kind": "stages",
+      "kind": "staged",
       "stages": [
         {
           "stage": 0,
           "title": "Stage 0 · 自由入门与阅读肌肉",
-          "subtitle": "100% 题材自选 · 抓准原文、立据回答",
-          "freedom_policy": "100% 题材自选：从你最想读的纪实、非虚构或奇幻/小说任意起步。",
-          "goal": "建立「贴原文—摘关键句—抓脉络—写短评」的日常细读节奏，不把脑补当文本。",
-          "exam_id": "0.exam"
+          "summary": "100% 题材自选 · 抓准原文、立据回答"
         },
         {
           "stage": 1,
           "title": "Stage 1 · 细读与证据锚定",
-          "subtitle": "100% 题材自选 · 区分事实与推断",
-          "freedom_policy": "100% 题材自选：延续你喜欢的书目，强化段落功能与伏笔/前提辨识。",
-          "goal": "能把每个判断落回具体原话与细节，识别文本里的隐藏信息与情感转折。",
-          "exam_id": "1.exam"
+          "summary": "100% 题材自选 · 区分事实与推断"
         },
         {
           "stage": 2,
           "title": "Stage 2 · 技法观察镜头",
-          "subtitle": "主线自选 + 观察镜头 · 看见作者怎么写",
-          "freedom_policy": "主线自选 + 技法镜头：仍读自己的主线书目，每单元挂一个叙事/论证观察镜。",
-          "goal": "跳出「讲了什么」，系统观察视角站位、结构节奏与意象修辞如何制造效果。",
-          "exam_id": "2.exam"
+          "summary": "主线自选 + 观察镜头 · 看见作者怎么写"
         },
         {
           "stage": 3,
           "title": "Stage 3 · 深挖思辨与跨体裁对照",
-          "subtitle": "主线深挖 + 跨体裁对照 · 反照真实感与盲区",
-          "freedom_policy": "主线深挖 + 跨体裁对照：在主线之外引入对照读法，用另一类体裁反照本类技法。",
-          "goal": "辨识不可靠叙述、论证盲区与反讽潜台词，完成批判性短评与首次跨体裁比较。",
-          "exam_id": "3.exam"
+          "summary": "主线深挖 + 跨体裁对照 · 反照真实感与盲区"
         },
         {
           "stage": 4,
           "title": "Stage 4 · 独立审美与互文策展",
-          "subtitle": "自主阅读品格 · 跨文本互文与书单构建",
-          "freedom_policy": "完全自主策展：围绕母题、时代语境与跨体裁对照形成稳定独立的文学判断。",
-          "goal": "独立完成深度跨体裁比较与长篇书评，并能根据自身阅读光谱策划延伸书单。",
-          "exam_id": "4.exam"
+          "summary": "自主阅读品格 · 跨文本互文与书单构建"
         }
       ],
       "units": [
         {
           "id": "0.1",
-          "stage": 0,
           "title": "完整节选与核心脉络",
+          "summary": "用自己的话忠实概括这段节选写了什么，不漏主干、不自行脑补。",
           "lens": "文本抓准",
-          "objective": "用自己的话忠实概括这段节选写了什么，不漏主干、不自行脑补。",
           "skills": [
             "lit.comprehension",
             "lit.summary"
           ],
-          "min_review_chars": 80,
-          "review_prompt": "用 80–150 字写下你对这一段的第一感受，并说明这段在整本书或当前章节里推进了什么。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这一段的核心事件或核心意思是什么？请用 2–3 句话忠实概括。",
-                "hint": "只写原文明确呈现的内容。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "哪一处细节或原句最能代表这一段的重心？为什么？",
-                "hint": "请结合你摘录的原句作答。",
-                "dim": "evidence"
-              }
-            ],
-            "documentary": [
-              {
-                "id": "q1",
-                "prompt": "这段纪实描写里出现了哪些具体的人物、时间或地点事实？",
-                "hint": "分清作者亲见/转述的事实脉络。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "作者保留了哪个看似不起眼却最真实的生活细节？",
-                "hint": "尽量指明原文里的动作、物件或原话。",
-                "dim": "evidence"
-              }
-            ],
-            "nonfiction": [
-              {
-                "id": "q1",
-                "prompt": "这一段作者最想确立的核心判断或问题是什么？",
-                "hint": "先找主题句，再用自己的话转述。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "作者用什么例子、数据或现象来支撑这个判断？",
-                "hint": "指出原文中的具体论据。",
-                "dim": "evidence"
-              }
-            ],
-            "fantasy": [
-              {
-                "id": "q1",
-                "prompt": "这一段推进了什么剧情，或交代了哪条世界观/设定规则？",
-                "hint": "注意奇幻设定里的限制条件或代价。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "哪个描写细节最能让你感受到这个异世界/情境的质感？",
-                "hint": "结合摘录原句说明。",
-                "dim": "evidence"
-              }
-            ]
-          }
+          "stage": 0
         },
         {
           "id": "0.2",
-          "stage": 0,
           "title": "关键句摘录与立据",
+          "summary": "学会把每个阅读判断钉回原文的具体字句，拒绝空泛赞叹。",
           "lens": "原文立据",
-          "objective": "学会把每个阅读判断钉回原文的具体字句，拒绝空泛赞叹。",
           "skills": [
             "lit.evidence",
             "lit.quoting"
           ],
-          "min_review_chars": 80,
-          "review_prompt": "挑出你最想记住的一句原话，写一段 80 字以上的小札记，说明它为什么打动你或启发了你。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "你给出的核心判断，在原文中具体对应哪几句话？请点明依据。",
-                "hint": "避免只说「感觉很厉害」，写清句子落点。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "如果把你摘录的关键句删掉，这段文字会损失什么信息或氛围？",
-                "hint": "对比删前与删后的差别。",
-                "dim": "craft"
-              }
-            ],
-            "nonfiction": [
-              {
-                "id": "q1",
-                "prompt": "这一段里最关键的因果句或转折句是哪一句？它连接了哪两个概念？",
-                "hint": "引用原句中的关联词。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "作者在下结论时，语气是斩钉截铁还是留有余地？从哪些词能看出来？",
-                "hint": "留意「往往」「可能」「几乎」等限定词。",
-                "dim": "craft"
-              }
-            ]
-          }
+          "stage": 0
         },
         {
           "id": "0.3",
-          "stage": 0,
           "title": "人物或论点关系梳理",
+          "summary": "理清人物之间的利益/情感张力，或论点之间的支持/对立关系。",
           "lens": "关系与张力",
-          "objective": "理清人物之间的利益/情感张力，或论点之间的支持/对立关系。",
           "skills": [
             "lit.comprehension",
             "lit.structure"
           ],
-          "min_review_chars": 80,
-          "review_prompt": "站在其中一方（或反方观点）的角度，写 80 字以上的换位思考。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段文本里最主要的两股力量（人物冲突、或正反观点）分别是什么？",
-                "hint": "说清各自想要什么或主张什么。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "原文通过什么动作、对话或反例把这种张力写出来的？",
-                "hint": "用具体原句做支撑。",
-                "dim": "evidence"
-              }
-            ],
-            "fantasy": [
-              {
-                "id": "q1",
-                "prompt": "这一段里角色的目标和眼前的阻碍（规则、敌人或内心犹豫）是什么？",
-                "hint": "点出冲突的核心。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "角色做出的选择，暴露了他/她怎样的性格底色？",
-                "hint": "结合原文细节说明。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 0
         },
         {
           "id": "0.4",
-          "stage": 0,
           "title": "首篇微短评输出",
+          "summary": "把前面练过的概括、引证和个人判断合成为一篇完整的入门微短评。",
           "lens": "综合起步",
-          "objective": "把前面练过的概括、引证和个人判断合成为一篇完整的入门微短评。",
           "skills": [
             "lit.reflection",
             "lit.writing"
           ],
-          "min_review_chars": 100,
-          "review_prompt": "写一篇 100 字以上的完整微短评：包含「这段讲了什么 + 一处原文引证 + 你自己的一个判断或疑问」。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这一段里最值得被保留或追问的一个点是什么？",
-                "hint": "选一个具体切口，不要贪多。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "你的判断分别由原文的哪一处细节支撑？",
-                "hint": "至少落回一处原文词句。",
-                "dim": "evidence"
-              }
-            ]
-          }
+          "stage": 0
         },
         {
           "id": "1.1",
-          "stage": 1,
           "title": "事实与推断边界",
+          "summary": "严格区分「原文明确写出的事实」与「读者顺着读出的合理推断」。",
           "lens": "事实核验",
-          "objective": "严格区分「原文明确写出的事实」与「读者顺着读出的合理推断」。",
           "skills": [
             "lit.comprehension",
             "lit.evidence"
           ],
-          "min_review_chars": 110,
-          "review_prompt": "写一段 110 字以上的读后辨析：指出你在这段里最容易「过度脑补」的地方，以及原文实际边界在哪里。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "哪些信息是原文白纸黑字写明的？哪些是你结合语境推断出来的？",
-                "hint": "请分成两小点写清。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "支持你那条推断的原文线索是什么？有没有另一种解释的可能？",
-                "hint": "给出原文证据并尝试反问。",
-                "dim": "reflection"
-              }
-            ],
-            "documentary": [
-              {
-                "id": "q1",
-                "prompt": "在这段纪实记录中，哪些是受访者口述/客观记录，哪些带有作者的整理与倾向？",
-                "hint": "留意引语与旁白的切换。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "作者是否对未亲眼所见的部分做出了保留？原话怎么处理的？",
-                "hint": "锚定具体表述。",
-                "dim": "evidence"
-              }
-            ],
-            "nonfiction": [
-              {
-                "id": "q1",
-                "prompt": "作者在这里陈述了什么可核验事实，又由此跨出了哪一步推论？",
-                "hint": "区分「是什么」和「这意味着什么」。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "从事实到推论之间，有没有默认成立但没明说的前提？",
-                "hint": "尝试找出一处隐含前提。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 1
         },
         {
           "id": "1.2",
-          "stage": 1,
           "title": "细节伏笔与隐含信息",
+          "summary": "捕捉表面平淡却承担着伏笔、性格暗示或反证作用的细节。",
           "lens": "微细节追踪",
-          "objective": "捕捉表面平淡却承担着伏笔、性格暗示或反证作用的细节。",
           "skills": [
             "lit.evidence",
             "lit.craft"
           ],
-          "min_review_chars": 110,
-          "review_prompt": "挑出这段里最「意在言外」的一处细节，写 110 字以上分析它背后藏着什么。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "原文哪一个看似顺手一笔的细节，其实暗示了后面的变化或人物心理？",
-                "hint": "精确指出该细节所在位置。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "如果作者直接把这层意思说破，效果会有什么不同？",
-                "hint": "体会克制与暗示的差别。",
-                "dim": "craft"
-              }
-            ],
-            "fantasy": [
-              {
-                "id": "q1",
-                "prompt": "这一段里有没有埋下尚未完全解释的设定、器物或对话伏笔？",
-                "hint": "摘出相关细节。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "作者通过什么方式让读者感到「这里以后会出事」？",
-                "hint": "分析信息释放的节奏。",
-                "dim": "craft"
-              }
-            ]
-          }
+          "stage": 1
         },
         {
           "id": "1.3",
-          "stage": 1,
           "title": "段落功能与情绪转折",
+          "summary": "看清不同段落在整段节选里分别负责铺垫、加速、转折还是收束。",
           "lens": "段落结构",
-          "objective": "看清不同段落在整段节选里分别负责铺垫、加速、转折还是收束。",
           "skills": [
             "lit.craft",
             "lit.structure"
           ],
-          "min_review_chars": 110,
-          "review_prompt": "描述这一段阅读时你的情绪或认知节奏曲线（例如从平静到紧绷，或从疑惑到豁然），不少于 110 字。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段节选的气氛或重心是在哪一句话附近发生转折的？",
-                "hint": "找出转折点原句。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "转折前后，作者的句式长短或描写密度有什么变化？",
-                "hint": "对比前后的写法。",
-                "dim": "craft"
-              }
-            ]
-          }
+          "stage": 1
         },
         {
           "id": "1.4",
-          "stage": 1,
           "title": "带引证的 200 字评述",
+          "summary": "写出既有准确复述、又有至少两处原文锚定引证的紧凑短评。",
           "lens": "Stage 1 综合",
-          "objective": "写出既有准确复述、又有至少两处原文锚定引证的紧凑短评。",
           "skills": [
             "lit.evidence",
             "lit.reflection"
           ],
-          "min_review_chars": 140,
-          "review_prompt": "写一段 140–240 字的紧凑短评，至少自然嵌入两处原文词句作为依据，并亮出你自己的明确观点。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "你本篇短评打算围绕哪个核心命题展开？",
-                "hint": "一句话先立住靶心。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "你准备嵌入哪两处原文词句来撑住这个观点？",
-                "hint": "写清引句与论点的对应关系。",
-                "dim": "evidence"
-              }
-            ]
-          }
+          "stage": 1
         },
         {
           "id": "2.1",
-          "stage": 2,
           "title": "叙事视角与作者站位",
+          "summary": "识别这段是谁在看、站在多远看，以及这个视角刻意屏蔽了什么。",
           "lens": "视角镜头",
-          "objective": "识别这段是谁在看、站在多远看，以及这个视角刻意屏蔽了什么。",
           "skills": [
             "lit.craft",
             "lit.perspective"
           ],
-          "min_review_chars": 120,
-          "review_prompt": "如果把这段改用另一个人物（或完全冷静的第三方/反对者）的视角来写，会多出什么、又丢掉什么？写 120 字以上分析。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段文字采用了什么视角或论述站位（第一人称贴近、第三人称限知、全知旁白，还是学者/记者立场）？",
-                "hint": "从人称和心理描写权限判断。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "这个视角让你看见了什么，又刻意让你看不见什么？",
-                "hint": "结合原文盲区作答。",
-                "dim": "reflection"
-              }
-            ],
-            "documentary": [
-              {
-                "id": "q1",
-                "prompt": "记者/作者在这段里离现场有多近？是隐身旁观，还是亲自入镜？",
-                "hint": "找出现场感的文字线索。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "这种叙述距离给受访者带来了尊重、压迫感还是别的什么效果？",
-                "hint": "结合原句分析。",
-                "dim": "reflection"
-              }
-            ],
-            "nonfiction": [
-              {
-                "id": "q1",
-                "prompt": "作者在这段里站的是哪一方或哪种学科视角？他如何对待潜在的反对声音？",
-                "hint": "看作者是否先替反方说话。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "如果换一个利益相关方来看这段材料，结论会怎样动摇？",
-                "hint": "提出一个合理反问。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 2
         },
         {
           "id": "2.2",
-          "stage": 2,
           "title": "结构节奏与推进策略",
+          "summary": "分析作者如何控制信息密度、快慢切换与悬念延迟。",
           "lens": "节奏镜头",
-          "objective": "分析作者如何控制信息密度、快慢切换与悬念延迟。",
           "skills": [
             "lit.craft",
             "lit.structure"
           ],
-          "min_review_chars": 120,
-          "review_prompt": "拆解这一段的时间/逻辑推进方式（顺叙、插叙、并置、层层递进还是先果后因），写 120 字以上评价它为什么有效或略显拖沓。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段文字哪里写得极快（概括带过），哪里突然放慢（一帧一帧细写）？",
-                "hint": "找出快慢反差最明显的两处。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "作者为什么把篇幅花在放慢的那一处？它承担了什么功能？",
-                "hint": "结合上下文推进作答。",
-                "dim": "comprehension"
-              }
-            ]
-          }
+          "stage": 2
         },
         {
           "id": "2.3",
-          "stage": 2,
           "title": "意象母题与修辞张力",
+          "summary": "辨识反复出现的意象、隐喻或概念词，看语言质地如何放大主题。",
           "lens": "意象与语言",
-          "objective": "辨识反复出现的意象、隐喻或概念词，看语言质地如何放大主题。",
           "skills": [
             "lit.craft",
             "lit.style"
           ],
-          "min_review_chars": 120,
-          "review_prompt": "抓住这段里最核心的一个意象、比喻或关键词，写 120 字以上分析它如何把抽象的道理/情绪具象化。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这一段里有没有反复出现、或格外刺眼的物象、色彩、声音或核心术语？",
-                "hint": "摘出具体词句。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "这个意象/修辞除了字面意思，还额外携带了什么情绪或暗示？",
-                "hint": "分析字面之外的张力。",
-                "dim": "craft"
-              }
-            ]
-          }
+          "stage": 2
         },
         {
           "id": "2.4",
-          "stage": 2,
           "title": "技法专题拆解短评",
+          "summary": "不谈喜不喜欢，只用「视角—节奏—语言」三把尺子写一篇纯技法拆解。",
           "lens": "Stage 2 综合",
-          "objective": "不谈喜不喜欢，只用「视角—节奏—语言」三把尺子写一篇纯技法拆解。",
           "skills": [
             "lit.craft",
             "lit.reflection"
           ],
-          "min_review_chars": 150,
-          "review_prompt": "写一篇 150 字以上的技法拆解短评：明确指出作者用了哪 1–2 个具体写法，以及这些写法是否真的服务好了他想表达的内容。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "你决定重点解剖这段的哪一个写作/论证技法？",
-                "hint": "从视角、结构或语言里选一个。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "这个技法在原文哪一句体现得最明显？如果换一种写法会怎样？",
-                "hint": "有对比才有说服力。",
-                "dim": "evidence"
-              }
-            ]
-          }
+          "stage": 2
         },
         {
           "id": "3.1",
-          "stage": 3,
           "title": "不可靠叙述与论证盲区",
+          "summary": "不再全盘接受叙述者或作者的引导，主动排查偏见、省略与逻辑滑坡。",
           "lens": "批判性怀疑",
-          "objective": "不再全盘接受叙述者或作者的引导，主动排查偏见、省略与逻辑滑坡。",
           "skills": [
             "lit.reflection",
             "lit.critical"
           ],
-          "min_review_chars": 150,
-          "review_prompt": "写一篇 150 字以上的「逆向阅读笔记」：找出文本中一处可疑、偏颇或刻意回避的空白，并说明你的怀疑依据。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "叙述者/作者最想让你相信什么？他在哪一处最用力地说服你？",
-                "hint": "找出说服力最集中的句子。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "这段话里有没有自相矛盾、以偏概全、或叙述者自身局限导致的盲区？",
-                "hint": "用原文内部的裂隙做证据。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 3
         },
         {
           "id": "3.2",
-          "stage": 3,
           "title": "留白、反讽与潜台词",
+          "summary": "读懂正文「没写出来」的部分，辨识反讽、冷幽默与克制背后的重锤。",
           "lens": "弦外之音",
-          "objective": "读懂正文「没写出来」的部分，辨识反讽、冷幽默与克制背后的重锤。",
           "skills": [
             "lit.craft",
             "lit.reflection"
           ],
-          "min_review_chars": 150,
-          "review_prompt": "分析这一段最精彩的一处「没说出口的话」（留白或反讽），写 150 字以上说明读者是怎么补全它的。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "原文哪句话表面平静或客气，实际藏着反讽、悲凉或尖锐批评？",
-                "hint": "引用原句并指出反差。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "这种反差是由语境、语气词还是前后事实错位制造出来的？",
-                "hint": "拆解反讽机制。",
-                "dim": "craft"
-              }
-            ]
-          }
+          "stage": 3
         },
         {
           "id": "3.3",
-          "stage": 3,
           "title": "跨体裁对照初探",
+          "summary": "把当前体裁的文本与另一种体裁放在一起对照（如奇幻对照纪实、非虚构对照小说），看各自如何制造「真实感」。",
           "lens": "跨体裁对照",
-          "objective": "把当前体裁的文本与另一种体裁放在一起对照（如奇幻对照纪实、非虚构对照小说），看各自如何制造「真实感」。",
           "skills": [
             "lit.contrast",
             "lit.reflection"
           ],
-          "min_review_chars": 160,
-          "review_prompt": "结合你读过的另一类体裁（比如平时读奇幻就对照纪实，读非虚构就对照小说），写 160 字以上对比：两者在「让读者信服」这件事上分别靠什么？",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "如果把今天这段材料放进另一种完全不同的体裁里重写，最先需要改变的是什么？",
-                "hint": "例如从报告改为小说，或从奇幻改为编年史。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "你所选的当前体裁，在表现同一主题时有哪些独特优势与天然短板？",
-                "hint": "立足原文做跨界对比。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 3
         },
         {
           "id": "3.4",
-          "stage": 3,
           "title": "批判性短评写作",
+          "summary": "写出一篇既能共情理解作者意图、又能冷静指出局限的平衡短评。",
           "lens": "Stage 3 综合",
-          "objective": "写出一篇既能共情理解作者意图、又能冷静指出局限的平衡短评。",
           "skills": [
             "lit.critical",
             "lit.writing"
           ],
-          "min_review_chars": 180,
-          "review_prompt": "写一篇 180 字以上的批判性短评：先公允概括作者做到最好的一点，再有理有据地提出一处保留意见或延伸追问。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段文本最值得肯定的核心成就在哪里？（需有原文锚点）",
-                "hint": "先立公允基准。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "你对它最核心的保留意见、质疑或未竟之问是什么？",
-                "hint": "避免情绪化否定，写清逻辑。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 3
         },
         {
           "id": "4.1",
-          "stage": 4,
           "title": "跨文本互文与母题演变",
+          "summary": "把眼前文本放进更大的文学/思想谱系里，看见同类母题在不同作品里的回响与变奏。",
           "lens": "互文网络",
-          "objective": "把眼前文本放进更大的文学/思想谱系里，看见同类母题在不同作品里的回响与变奏。",
           "skills": [
             "lit.intertext",
             "lit.reflection"
           ],
-          "min_review_chars": 180,
-          "review_prompt": "将这段文本与你读过的另一部作品（可跨体裁）建立互文联系，写 180 字以上比较它们对同一母题的不同回答。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段节选触及了哪个反复出现在文学史/思想史中的核心母题或命题？",
-                "hint": "提炼母题名称与表现。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "与你记忆中的另一部相关作品相比，本书在这个母题上做了什么新推进或反写？",
-                "hint": "指明异同与各自得失。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 4
         },
         {
           "id": "4.2",
-          "stage": 4,
           "title": "时代语境与作者局限",
+          "summary": "理解文本背后的时代条件与作者位置，既不苛求古人，也不盲从光环。",
           "lens": "语境透视",
-          "objective": "理解文本背后的时代条件与作者位置，既不苛求古人，也不盲从光环。",
           "skills": [
             "lit.context",
             "lit.critical"
           ],
-          "min_review_chars": 180,
-          "review_prompt": "分析作者所处的时代、阶层或知识视野如何塑造了这段文字（180 字以上），指出其历史洞见与不可避免的局限。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "这段文本里哪些用词、假设或情绪明显带着特定时代或作者身份的烙印？",
-                "hint": "回到原文找印记。",
-                "dim": "evidence"
-              },
-              {
-                "id": "q2",
-                "prompt": "放到今天重读，哪些部分依然锋利有效，哪些部分已经需要被修正或补充？",
-                "hint": "做跨时代的审视。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 4
         },
         {
           "id": "4.3",
-          "stage": 4,
           "title": "深度跨体裁比较研究",
+          "summary": "对主线体裁与对照体裁做结构、修辞与伦理层面的深度比较。",
           "lens": "跨界深研",
-          "objective": "对主线体裁与对照体裁做结构、修辞与伦理层面的深度比较。",
           "skills": [
             "lit.contrast",
             "lit.craft"
           ],
-          "min_review_chars": 200,
-          "review_prompt": "写一篇 200 字以上的跨体裁比较微论文：比较本节选所属体裁与另一种体裁在「处理痛苦/冲突/复杂性」上的方法论差异。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "在这段材料里，作者选择了哪种体裁惯例来处理复杂或沉重的事物？",
-                "hint": "看作者是直面、隐喻还是抽离。",
-                "dim": "craft"
-              },
-              {
-                "id": "q2",
-                "prompt": "如果交给你选的对照体裁来处理同一个题材，结果在伦理分寸和阅读冲击上会有什么不同？",
-                "hint": "展开深层对照。",
-                "dim": "reflection"
-              }
-            ]
-          }
+          "stage": 4
         },
         {
           "id": "4.4",
-          "stage": 4,
           "title": "综合书评与书单策展",
+          "summary": "产出结构完整的综合评述，并能为自己或他人设计下一步延伸阅读路径。",
           "lens": "Stage 4 毕业",
-          "objective": "产出结构完整的综合评述，并能为自己或他人设计下一步延伸阅读路径。",
           "skills": [
             "lit.writing",
             "lit.curation"
           ],
-          "min_review_chars": 220,
-          "review_prompt": "以这段为切口，写一篇 220 字以上的综合短评，并在末尾给出一句「适合谁在什么状态下读、读完后建议接哪类书」的策展建议。",
-          "genre_questions": {
-            "default": [
-              {
-                "id": "q1",
-                "prompt": "如果只用一句话向还没读过这本书的人精准定位它的不可替代性，你会怎么说？",
-                "hint": "拒绝宣传语腔，说出真实质地。",
-                "dim": "comprehension"
-              },
-              {
-                "id": "q2",
-                "prompt": "支撑你这个定位的最硬两处文本依据是什么？",
-                "hint": "回到具体段落与技法。",
-                "dim": "evidence"
-              }
-            ]
-          }
+          "stage": 4
         }
       ]
     },
     "english": {
-      "kind": "stages",
+      "kind": "staged",
       "stages": [
         {
           "stage": 0,
-          "cefr": "A2 → B1",
           "title": "Stage 0 · 句型骨架与核心搭配",
-          "subtitle": "CEFR A2 → B1 · 高频动宾搭配与日常短句",
-          "goal": "打牢主谓宾基本骨架，摆脱逐字翻译动词的习惯，能听写并写出清楚准确的日常英文短段。",
-          "min_words": 35,
-          "exam_id": "0.exam"
+          "summary": "CEFR A2 → B1 · 高频动宾搭配与日常短句"
         },
         {
           "stage": 1,
-          "cefr": "B1 → B2",
           "title": "Stage 1 · 流畅转述与去中式腔",
-          "subtitle": "CEFR B1 → B2 · 修正 Chinglish 与复合句衔接",
-          "goal": "系统清理常见中式英语（如 there have / very like / big rain），能自然衔接原因、让步与转述。",
-          "min_words": 55,
-          "exam_id": "1.exam"
+          "summary": "CEFR B1 → B2 · 修正 Chinglish 与复合句衔接"
         },
         {
           "stage": 2,
-          "cefr": "B2",
           "title": "Stage 2 · 语域切换与地道表达",
-          "subtitle": "CEFR B2 · 职场 / 日常 / 评论语气自如切换",
-          "goal": "掌握正式与非正式语域边界，熟练运用高频短语动词与地道委婉表达，完成真实沟通回复。",
-          "min_words": 80,
-          "exam_id": "2.exam"
+          "summary": "CEFR B2 · 职场 / 日常 / 评论语气自如切换"
         },
         {
           "stage": 3,
-          "cefr": "B2+ → C1",
           "title": "Stage 3 · 精准思辨与细微词义",
-          "subtitle": "CEFR B2+ → C1 · 近义词辨析与信息压缩",
-          "goal": "精准区分态度词与程度词（如 claim / assert / imply），能凝练概括长材料并写出有层次的观点论证。",
-          "min_words": 110,
-          "exam_id": "3.exam"
+          "summary": "CEFR B2+ → C1 · 近义词辨析与信息压缩"
         },
         {
           "stage": 4,
-          "cefr": "C1 → C2",
           "title": "Stage 4 · 母语质感与风格改写",
-          "subtitle": "CEFR C1 → C2 · 修辞节奏、文体模仿与高阶润色",
-          "goal": "驾驭新闻特稿、学术摘要与叙事评论等不同文体，在句式节奏、留白与词锋上接近母语专业写作者。",
-          "min_words": 140,
-          "exam_id": "4.exam"
+          "summary": "CEFR C1 → C2 · 修辞节奏、文体模仿与高阶润色"
         }
       ],
       "units": [
         {
           "id": "0.1",
-          "stage": 0,
           "title": "0.1 高频动宾与介词搭配",
-          "focus": "区分 make / do / take / have 的地道分工与基础时间地点介词。",
-          "drill_focus": "高频动词搭配 + 短句听写",
-          "writing_focus": "日常计划与周末安排",
-          "min_words": 35
+          "summary": "",
+          "skills": [],
+          "stage": 0
         },
         {
           "id": "0.2",
-          "stage": 0,
           "title": "0.2 时态一致与主谓骨架",
-          "focus": "区分一般现在、过去与现在完成时，避免句子缺主语或双谓语。",
-          "drill_focus": "时态一致 + 冠词基础",
-          "writing_focus": "简短事件经过叙述",
-          "min_words": 35
+          "summary": "",
+          "skills": [],
+          "stage": 0
         },
         {
           "id": "0.3",
-          "stage": 0,
           "title": "0.3 日常请求与礼貌回应",
-          "focus": "用 Could you / Would you mind / I'd appreciate 替代生硬祈使句。",
-          "drill_focus": "礼貌请求句型 + 听写",
-          "writing_focus": "向同事或朋友发出请求",
-          "min_words": 40
+          "summary": "",
+          "skills": [],
+          "stage": 0
         },
         {
           "id": "0.4",
-          "stage": 0,
           "title": "0.4 因果与转折基础连接",
-          "focus": "避免 because 与 so 连用，用 naturally / however 理顺两句话关系。",
-          "drill_focus": "基础连词与句子合并",
-          "writing_focus": "说明原因的小短文",
-          "min_words": 40
+          "summary": "",
+          "skills": [],
+          "stage": 0
         },
         {
           "id": "1.1",
-          "stage": 1,
           "title": "1.1 清理高频中式表达",
-          "focus": "告别 very like / open the light / big rain / learn knowledge 等直译陷阱。",
-          "drill_focus": "Chinglish 纠偏 + 听写",
-          "writing_focus": "用自然英文分享学习体会",
-          "min_words": 55
+          "summary": "",
+          "skills": [],
+          "stage": 1
         },
         {
           "id": "1.2",
-          "stage": 1,
           "title": "1.2 存在句与形式主语",
-          "focus": "用 there is/are 与 It takes / It is worth 取代 there have 的直译。",
-          "drill_focus": "存在句与 It 句型",
-          "writing_focus": "介绍一个地方或习惯",
-          "min_words": 55
+          "summary": "",
+          "skills": [],
+          "stage": 1
         },
         {
           "id": "1.3",
-          "stage": 1,
           "title": "1.3 段落内转述与同义替换",
-          "focus": "不照抄原句词汇，用动词化或换视角的方式自然复述观点。",
-          "drill_focus": "同义转述 + 连读听写",
-          "writing_focus": "复述并回应一条建议",
-          "min_words": 60
+          "summary": "",
+          "skills": [],
+          "stage": 1
         },
         {
           "id": "1.4",
-          "stage": 1,
           "title": "1.4 让步与条件句的流畅衔接",
-          "focus": "区分 although / despite / unless，写出不啰嗦的条件与让步。",
-          "drill_focus": "让步与条件结构",
-          "writing_focus": "权衡利弊做决定",
-          "min_words": 60
+          "summary": "",
+          "skills": [],
+          "stage": 1
         },
         {
           "id": "2.1",
-          "stage": 2,
           "title": "2.1 语域边界：朋友 vs 职场",
-          "focus": "辨别口语随性表达与得体职场书面语的界线，避免一封邮件半文半白。",
-          "drill_focus": "语域识别 + 邮件改写",
-          "writing_focus": "职场改期或委婉拒绝",
-          "min_words": 80
+          "summary": "",
+          "skills": [],
+          "stage": 2
         },
         {
           "id": "2.2",
-          "stage": 2,
           "title": "2.2 高频短语动词实战",
-          "focus": "自然运用 put off / bring up / follow up / figure out 替代单调大词。",
-          "drill_focus": "短语动词辨析 + 听写",
-          "writing_focus": "项目跟进与问题排查",
-          "min_words": 80
+          "summary": "",
+          "skills": [],
+          "stage": 2
         },
         {
           "id": "2.3",
-          "stage": 2,
           "title": "2.3 委婉反对与建设性反馈",
-          "focus": "用 I see your point, though... / One concern is... 表达不同意见。",
-          "drill_focus": "礼貌异议与缓和语",
-          "writing_focus": "对方案提出保留意见",
-          "min_words": 85
+          "summary": "",
+          "skills": [],
+          "stage": 2
         },
         {
           "id": "2.4",
-          "stage": 2,
           "title": "2.4 非限定从句与信息聚焦",
-          "focus": "用分词短语和定语从句把零碎短句整合成主次分明的一段话。",
-          "drill_focus": "从句整合 + 长句听写",
-          "writing_focus": "写一段简明书评或影评",
-          "min_words": 85
+          "summary": "",
+          "skills": [],
+          "stage": 2
         },
         {
           "id": "3.1",
-          "stage": 3,
           "title": "3.1 动词精确度与态度梯度",
-          "focus": "区分 suggest / argue / contend / allege / imply 的立场强弱。",
-          "drill_focus": "近义动词梯度 + 听写",
-          "writing_focus": "客观评述争议观点",
-          "min_words": 110
+          "summary": "",
+          "skills": [],
+          "stage": 3
         },
         {
           "id": "3.2",
-          "stage": 3,
           "title": "3.2 长难句剥离与信息压缩",
-          "focus": "快速抓出长句主干并去掉修饰泡沫，用一半篇幅保留全部核心信息。",
-          "drill_focus": "主干提炼 + 凝练改写",
-          "writing_focus": "外刊短评核心摘要",
-          "min_words": 110
+          "summary": "",
+          "skills": [],
+          "stage": 3
         },
         {
           "id": "3.3",
-          "stage": 3,
           "title": "3.3 抽象名词与客观化表达",
-          "focus": "在评论与分析中适度使用名物化与被动视角，避免通篇 I think。",
-          "drill_focus": "客观视角转换 + 听写",
-          "writing_focus": "分析社会或技术现象",
-          "min_words": 115
+          "summary": "",
+          "skills": [],
+          "stage": 3
         },
         {
           "id": "3.4",
-          "stage": 3,
           "title": "3.4 反驳谬误与立论推进",
-          "focus": "拆解偷换概念或以偏概全，用递进和限定词构建严密反驳。",
-          "drill_focus": "逻辑连接与限定表达",
-          "writing_focus": "针对观点的严谨反驳",
-          "min_words": 115
+          "summary": "",
+          "skills": [],
+          "stage": 3
         },
         {
           "id": "4.1",
-          "stage": 4,
           "title": "4.1 句式节奏与长短交错",
-          "focus": "控制段落呼吸感：长句铺陈细节，短句定音收束。",
-          "drill_focus": "节奏与倒装强调 + 听写",
-          "writing_focus": "特稿式场景开篇",
-          "min_words": 140
+          "summary": "",
+          "skills": [],
+          "stage": 4
         },
         {
           "id": "4.2",
-          "stage": 4,
           "title": "4.2 隐喻克制与画面动词",
-          "focus": "用精准动词（anchor, erode, distill, unravel）代替堆砌形容词。",
-          "drill_focus": "动词张力与意象选择",
-          "writing_focus": "文化或艺术随笔段落",
-          "min_words": 140
+          "summary": "",
+          "skills": [],
+          "stage": 4
         },
         {
           "id": "4.3",
-          "stage": 4,
           "title": "4.3 文体仿写：社论 vs 学术",
-          "focus": "精准切换观点社论的锋芒与学术摘要的克制。",
-          "drill_focus": "文体微调 + 学术听写",
-          "writing_focus": "同主题双文体改写",
-          "min_words": 145
+          "summary": "",
+          "skills": [],
+          "stage": 4
         },
         {
           "id": "4.4",
-          "stage": 4,
           "title": "4.4 删繁就简与终稿润色",
-          "focus": "识别冗余副词与空洞套话，把一段平庸英文打磨得干净利落。",
-          "drill_focus": "高阶精简与语感微瑕",
-          "writing_focus": "深度长评与自我润色",
-          "min_words": 150
+          "summary": "",
+          "skills": [],
+          "stage": 4
         }
       ]
     },
     "oep": {
-      "kind": "modules",
+      "kind": "modular",
       "modules": [
         {
           "id": "M01",
@@ -1546,7 +971,7 @@
       ]
     },
     "physics": {
-      "kind": "modules",
+      "kind": "modular",
       "modules": [
         {
           "id": "P01",
@@ -1796,7 +1221,7 @@
       ]
     },
     "chinese": {
-      "kind": "modules",
+      "kind": "modular",
       "modules": [
         {
           "id": "C01",
@@ -1858,7 +1283,7 @@
       ]
     },
     "chemistry": {
-      "kind": "modules",
+      "kind": "modular",
       "modules": [
         {
           "id": "H01",
@@ -2031,7 +1456,7 @@
       ]
     },
     "biology": {
-      "kind": "modules",
+      "kind": "modular",
       "modules": [
         {
           "id": "B01",
@@ -2144,7 +1569,7 @@
       ]
     },
     "gaokao_english": {
-      "kind": "modules",
+      "kind": "modular",
       "modules": [
         {
           "id": "E01",

@@ -167,22 +167,41 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     @staticmethod
     def _build_static_meta() -> dict:
         """返回只读静态课程目录（阶段/单元/曲库/评分维度），由前端通过 /api/meta 一次性拉取缓存。"""
-        from course.stage0_content import STAGE0_CONTENT
+        from course.stage0_content import STAGE0_CONTENT, unit_sort_key
         from course.trial_access import trial_only
 
         trial = trial_only()
         stage0_catalog = {}
         for cid, content in STAGE0_CONTENT.items():
+            raw_units = content.get("units") or {}
+            ordered_ids = sorted(raw_units.keys(), key=unit_sort_key)
             units = [
-                {"unit_id": uid, "title": row.get("title", ""), "objective": row.get("objective", ""),
-                 "estimated_minutes": row.get("estimated_minutes", 20)}
-                for uid, row in (content.get("units") or {}).items()
+                {
+                    "unit_id": uid,
+                    "title": raw_units[uid].get("title", ""),
+                    "objective": raw_units[uid].get("objective", ""),
+                    "estimated_minutes": raw_units[uid].get("estimated_minutes", 30),
+                    "recommended_sessions": raw_units[uid].get("recommended_sessions", 2),
+                    "benchmark_ref": raw_units[uid].get("benchmark_ref", ""),
+                    "independent_ids": [
+                        str(t.get("id") or "") for t in (raw_units[uid].get("independent_tasks") or []) if isinstance(t, dict) and t.get("id")
+                    ],
+                }
+                for uid in ordered_ids
             ]
             exam = content.get("exam") or {}
             stage0_catalog[cid] = {
-                "default_unit": "0.1", "course": cid, "version": content.get("version", ""),
+                "default_unit": ordered_ids[0] if ordered_ids else "0.1",
+                "course": cid,
+                "version": content.get("version", ""),
+                "total_units": len(units),
                 "units": units,
-                "exam": {"unit_id": "0.exam", "title": exam.get("title", ""), "objective": exam.get("objective", "")},
+                "exam": {
+                    "unit_id": "0.exam",
+                    "title": exam.get("title", ""),
+                    "objective": exam.get("objective", ""),
+                    "benchmark_ref": exam.get("benchmark_ref", ""),
+                },
             }
         return {
             "stage0_trial_only": trial,
@@ -770,6 +789,10 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "eng_snapshot": eng_snap,
             "stage0_trial_ready": {
                 cid: self.store.stage0_trial_exam_ready(cid)
+                for cid in ("music", "literature", "english")
+            },
+            "stage0_trial_summary": {
+                cid: self.store.stage0_trial_completion_summary(cid)
                 for cid in ("music", "literature", "english")
             },
             "has_ai": self._ai_profile() is not None,

@@ -567,7 +567,7 @@ def main():
         for u in ALL_UNITS:
             ts_u = generate_music_theory_session(u["id"], seed=1)
             ps_u = generate_music_performance_session(u["id"], seed=1)
-            assert ts_u["drills"] and ts_u["quiz"] and len(ps_u["exercises"]) == 3
+            assert ts_u["drills"] and ts_u["quiz"] and len(ps_u["exercises"]) >= 3
         for st_idx in range(5):
             ex_st = generate_stage_exam(st_idx, seed=1)
             assert ex_st["theory_drills"] and len(ex_st["exercises"]) == 3

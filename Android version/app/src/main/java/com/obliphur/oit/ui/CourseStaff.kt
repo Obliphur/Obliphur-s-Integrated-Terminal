@@ -61,7 +61,8 @@ internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double
         c.drawColor(0xffffffff.toInt())
         c.translate(0f, (size.height - scale * height) / 2)
         c.scale(scale, scale)
-        val steps = intArrayOf(0,0,1,1,2,3,3,4,4,5,5,6)
+        val steps = intArrayOf(0,0,1,2,2,3,3,4,5,5,6,6)
+        val flatPcs = setOf(3, 8, 10) // Eb, Ab, Bb
         val staves = if (grand) listOf(false, true) else listOf(score.clef == "bass")
         for (bass in staves) {
             val top = if (grand && bass) 112f else 32f
@@ -86,15 +87,25 @@ internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double
                 }
                 val accidentals = mutableSetOf<Int>()
                 val notes = score.tones.filter { it.bass == bass && it.beat >= start && it.beat < start + score.meter }
-                // 当前课谱的整小节与半小节休止。
+                // 休止符绘制（全/二/四/八分）
                 var cursor = start.toDouble()
                 fun rest(until: Double) {
                     val length = until - cursor
-                    if (length < 2) return
+                    if (length < 0.5) return
                     val x = x0 + ((cursor - start + length / 2) * barWidth / score.meter).toFloat()
-                    val y = if (length >= score.meter) top + 8 else top + 12
                     p.color = ink
-                    c.drawRect(x - 5, y, x + 5, y + 4, p)
+                    when {
+                        length >= score.meter -> c.drawRect(x - 5, top + 8, x + 5, top + 12, p)
+                        length >= 2.0 -> c.drawRect(x - 5, top + 12, x + 5, top + 16, p)
+                        length >= 1.0 -> {
+                            p.textSize = 18f
+                            c.drawText("𝄽", x, top + 24, p)
+                        }
+                        else -> {
+                            p.textSize = 15f
+                            c.drawText("𝄾", x, top + 22, p)
+                        }
+                    }
                 }
                 for (n in notes) {
                     rest(n.beat)
@@ -112,7 +123,8 @@ internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double
                         c.drawLine(x-8, top+line*8, x+8, top+line*8, p)
                     p.textSize = 13f
                     if (score.black(n.pitch)) {
-                        if (accidentals.add(step)) c.drawText("♯", x-10, y+4, p)
+                        val isFlat = (n.pitch % 12) in flatPcs
+                        if (accidentals.add(step)) c.drawText(if (isFlat) "♭" else "♯", x-10, y+4, p)
                     } else if (accidentals.remove(step)) c.drawText("♮", x-10, y+4, p)
                     c.save()
                     c.rotate(-20f, x, y)
@@ -135,7 +147,7 @@ internal fun CourseStaff(score: CourseScore, first: Int, bars: Int, beat: Double
                             quadTo(sx+7, sy+dir*9, sx, sy+dir*5)
                         }, p)
                     }
-                    if (n.length == 1.5 || n.length == 3.0) c.drawCircle(x+8, y-2, 1.6f, p)
+                    if (n.length == 1.5 || n.length == 3.0 || n.length == 0.75) c.drawCircle(x+8, y-2, 1.6f, p)
                     p.textSize = 10f
                     if (n.finger > 0) c.drawText(n.finger.toString(), x, if (bass) top+60 else top-17, p)
                 }

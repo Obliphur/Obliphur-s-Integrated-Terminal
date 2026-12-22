@@ -121,7 +121,13 @@ def grade_theory_session(results: list[dict], unit_id: str = "0.1") -> dict:
     }
 
 
-def grade_rhythm_tap(expected_beats: list[float], tapped_ms: list[float], bpm: float = 66.0) -> dict:
+def grade_rhythm_tap(
+    expected_beats: list[float],
+    tapped_ms: list[float],
+    bpm: float = 66.0,
+    expected_durs: list[float] | None = None,
+    tapped_durs_ms: list[float] | None = None,
+) -> dict:
     if not expected_beats:
         return {"score": 100.0, "passed": True, "offset_ms_avg": 0.0}
     if not tapped_ms:
@@ -133,9 +139,11 @@ def grade_rhythm_tap(expected_beats: list[float], tapped_ms: list[float], bpm: f
 
     used = set()
     diffs: list[float] = []
+    dur_scores: list[float] = []
     matched = 0
     tol = beat_ms * 0.38
-    for em in exp_ms:
+    has_durs = bool(expected_durs and tapped_durs_ms and len(expected_durs) == len(expected_beats))
+    for e_idx, em in enumerate(exp_ms):
         best_i = None
         best_d = 1e9
         for i, rm in enumerate(rel):
@@ -149,18 +157,30 @@ def grade_rhythm_tap(expected_beats: list[float], tapped_ms: list[float], bpm: f
             used.add(best_i)
             matched += 1
             diffs.append(best_d)
+            if has_durs and best_i < len(tapped_durs_ms or ()):
+                exp_d = max(80.0, float((expected_durs or ())[e_idx]) * beat_ms)
+                act_d = max(0.0, float((tapped_durs_ms or ())[best_i]))
+                ratio = act_d / exp_d
+                dur_scores.append(1.0 if 0.55 <= ratio <= 1.45 else max(0.0, 1.0 - abs(ratio - 1.0)))
 
     count_penalty = abs(len(rel) - len(exp_ms)) * 8.0
     match_ratio = matched / len(exp_ms)
     avg_err = statistics.mean(diffs) if diffs else tol
     timing_bonus = max(0.0, 1.0 - avg_err / tol) * 25.0
-    score = round(max(0.0, min(100.0, match_ratio * 75.0 + timing_bonus - count_penalty)), 1)
+    base_score = match_ratio * 75.0 + timing_bonus
+    if dur_scores:
+        dur_avg = statistics.mean(dur_scores)
+        base_score = base_score * 0.8 + (dur_avg * 100.0) * 0.2
+    score = round(max(0.0, min(100.0, base_score - count_penalty)), 1)
     pass_line, _ = get_grade_thresholds("music")
-    return {
+    out = {
         "score": score,
         "passed": score >= pass_line,
         "offset_ms_avg": round(avg_err, 1),
     }
+    if dur_scores:
+        out["duration_accuracy"] = round(statistics.mean(dur_scores), 3)
+    return out
 
 
 def grade_melody_playback(expected_midis: list[int], played_midis: list[int]) -> dict:
@@ -350,6 +370,9 @@ def grade_performance_take(
     overlap_issues = 0
     dur_matches = 0
     dur_checked = 0
+    articulation_checks = 0
+    articulation_hits = 0
+    half_idx = max(1, len(matched_pairs) // 2)
     for idx in range(len(matched_pairs) - 1):
         ei, ri = matched_pairs[idx]
         nei, nri = matched_pairs[idx + 1]
@@ -364,14 +387,22 @@ def grade_performance_take(
             dur_checked += 1
             actual_dur = off_t - on_t
             exp_dur_ms = float(exp_sorted[ei]["dur"]) * est_beat_ms
+            if articulation == "legato_staccato":
+                articulation_checks += 1
+                ratio = actual_dur / max(1.0, exp_dur_ms)
+                if (idx < half_idx and ratio >= 0.80) or (idx >= half_idx and ratio <= 0.65):
+                    articulation_hits += 1
             # 另一声部提前起音时，谱面要求保留的长音不算粘连。
-            if off_t - max(next_on_t, on_t + exp_dur_ms) > 260.0 and articulation != "legato_staccato":
+            elif off_t - max(next_on_t, on_t + exp_dur_ms) > 260.0:
                 overlap_issues += 1
             if 0.35 * exp_dur_ms <= actual_dur <= 1.65 * exp_dur_ms:
                 dur_matches += 1
 
     if dur_checked > 0:
-        touch_ratio = (dur_matches / dur_checked) - (overlap_issues * 0.12)
+        if articulation == "legato_staccato" and articulation_checks > 0:
+            touch_ratio = (dur_matches / dur_checked) * 0.4 + (articulation_hits / articulation_checks) * 0.6
+        else:
+            touch_ratio = (dur_matches / dur_checked) - (overlap_issues * 0.12)
         touch_score = max(0.0, min(15.0, 15.0 * touch_ratio))
     else:
         touch_score = 12.0 if matched_count == total_exp else 8.0 * pitch_acc

@@ -479,6 +479,9 @@ class CourseTest {
             val pack = JSONObject(ToolProtocol.resource("course_stage0.json")).getJSONObject("music")
             val units = pack.getJSONObject("units")
             assertFalse(store.stage0TrialExamReady("music"))
+            // 未完成所有单元独立任务时，保存 0.exam 必须被拒绝
+            val examTaskId = pack.getJSONObject("exam").getJSONArray("independent_tasks").getJSONObject(0).getString("id")
+            assertEquals("stage0_exam_requires_independent", store.saveStage0AttemptResult("music", examTaskId, "提前偷交", "0.exam", "independent"))
             units.keys().forEach { unitId ->
                 val tasks = units.getJSONObject(unitId).getJSONArray("independent_tasks")
                 for (index in 0 until tasks.length()) {
@@ -491,7 +494,10 @@ class CourseTest {
             val task1 = firstTasks.getJSONObject(0).getString("id")
             val task2 = firstTasks.getJSONObject(1).getString("id")
             val retestId = units.getJSONObject("0.1").getJSONArray("delayed_retests").getJSONObject(0).getString("id")
+            // 打开参考要点后修订，reference_opened 必须保留
+            assertTrue(store.markStage0Reference("music", task1))
             assertTrue(store.saveStage0Attempt("music", task1, "修订稿", "0.1", "independent"))
+            assertTrue(store.stage0Attempts("music").getJSONObject(task1).optBoolean("reference_opened", false))
             assertEquals(1, store.stage0Attempts("music").getJSONObject(task1).getJSONArray("history").length())
             assertTrue(store.stage0Attempts("music").getJSONObject(task1).getString("updated_at").endsWith("Z"))
             assertEquals("retest_requires_independent", store.saveStage0AttemptResult("music", retestId, "缺独立题复测", "0.1", "retest", 99))
@@ -500,18 +506,23 @@ class CourseTest {
             val stateFile = File(dir, "course/course_state.json")
             val state = Store.readObj(stateFile)!!
             val trials = state.getJSONObject("stage0_trials").getJSONObject("music")
-            trials.getJSONObject(task1).put("updated_at", "2020-01-01T00:00:00")
-            trials.getJSONObject(task2).put("updated_at", "2020-01-01T00:00:00Z")
+            // 仅回退 submitted_at（updated_at 仍为当前），复测应放行
+            trials.getJSONObject(task1).put("submitted_at", "2020-01-01T00:00:00Z")
+            trials.getJSONObject(task2).put("submitted_at", "2020-01-01T00:00:00Z")
             Store.write(stateFile, state)
             assertTrue(store.saveStage0Attempt("music", retestId, "隔日复测", "0.1", "retest", 2))
             val incoming = mapOf("stage0_trials" to JSONObject().put("music", JSONObject().put(
                 task1, JSONObject().put("task_id", task1).put("unit_id", "0.1").put("task_kind", "independent")
-                    .put("answer", "远端修订").put("updated_at", "2026-12-20T00:00:00Z")
+                    .put("answer", "远端修订").put("updated_at", "2099-12-20T00:00:00Z")
+                    .put("reference_opened", false)
                     .put("history", JSONArray().put(JSONObject().put("answer", "远端旧稿").put("updated_at", "2025-01-01T00:00:00Z"))),
             )))
             assertTrue(store.applySyncDoc(incoming))
             val merged = store.stage0Attempts("music").getJSONObject(task1)
             assertEquals("远端修订", merged.getString("answer"))
+            // reference_opened 必须单调 OR 保留
+            assertTrue(merged.optBoolean("reference_opened", false))
+            assertEquals("reference_opened", merged.optString("feedback_state"))
             assertTrue(merged.getJSONArray("history").length() >= 2)
             assertTrue(store.syncDoc().containsKey("stage0_trials"))
         } finally {

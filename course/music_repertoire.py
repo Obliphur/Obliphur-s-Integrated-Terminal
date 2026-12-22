@@ -29,17 +29,22 @@ _SIMPLIFY_LABELS = {
 
 STAGE_REPERTOIRE: dict[int, list[dict]] = {
     0: [
-        {"id": "brahms-wiegenlied", "file": "brahms_wiegenlied.mscx", "title": "Wiegenlied", "title_zh": "摇篮曲", "composer": "Johannes Brahms", "stage": 0, "simplify": "melody_only", "bpm": 66, "tips": "放松手腕，跟着熟悉的摇篮曲旋律轻轻走。"},
-        {"id": "schumann-kinderszenen-01", "file": "schumann_kinderszenen_01.mscx", "title": "Von fremden Ländern und Menschen", "title_zh": "异国与异乡的人们", "composer": "Robert Schumann", "stage": 0, "simplify": "melody_only", "bpm": 68, "tips": "提取了主旋律单手版，先把歌唱感找出来。"},
-        {"id": "grieg-lyric-op12-no1", "file": "grieg_lyric_op12_no1_arietta.mscx", "title": "Arietta", "title_zh": "小咏叹调", "composer": "Edvard Grieg", "stage": 0, "simplify": "melody_only", "bpm": 68, "tips": "挪威抒情小品开篇曲，单手慢速感受呼吸。"},
+        {"id": "s0-beyer-no12", "file": "s0_beyer_no12.mscx", "title": "Five-Finger Study (Beyer Style)", "title_zh": "拜厄风格五指位练习", "composer": "Ferdinand Beyer 风格", "stage": 0, "simplify": "full", "bpm": 64, "tips": "C 大调五指位双手交替练习，保持手腕放松、左右手接力拍点均匀。"},
+        {"id": "s0-czerny-599-no1", "file": "s0_czerny_599_no1.mscx", "title": "First Steps in C (Czerny Op.599 Style)", "title_zh": "车尔尼 Op.599 风格入门曲", "composer": "Carl Czerny 风格", "stage": 0, "simplify": "full", "bpm": 66, "tips": "左手稳住全音符低音支点，右手在 C4–G4 五指位内平稳走位并衔接八分音符。"},
+        {"id": "s0-bartok-micro-mirror", "file": "s0_bartok_micro_mirror.mscx", "title": "Mirror Steps (Bartók Mikrokosmos Style)", "title_zh": "巴托克风格双手镜像级进", "composer": "Béla Bartók 风格", "stage": 0, "simplify": "full", "bpm": 62, "tips": "先体会前四小节双手反向镜像级进，再过渡到后四小节同向级进与八度收束。"},
+        {"id": "s0-bach-minuet-c-easy", "file": "s0_bach_minuet_c_easy.mscx", "title": "Easy Minuet in C (Anna Magdalena Style)", "title_zh": "巴赫风格 C 大调极简小步舞曲", "composer": "J. S. Bach 风格", "stage": 0, "simplify": "full", "bpm": 68, "tips": "3/4 拍三拍子律动，第 1 拍重心略沉、第 2–3 拍轻巧流动，左手稳稳托住低音。"},
+        {"id": "s0-ode-to-joy-hands", "file": "s0_ode_to_joy_hands.mscx", "title": "Ode to Joy (C Major Beginner Edition)", "title_zh": "欢乐颂（双手启蒙版）", "composer": "Ludwig van Beethoven", "stage": 0, "simplify": "full", "bpm": 72, "tips": "完整 16 小节双手 C 大调版，留意第 4、8、16 小节附点四分音符与八分音符的换拍。"},
     ],
     1: [
+        {"id": "brahms-wiegenlied", "file": "brahms_wiegenlied.mscx", "title": "Wiegenlied", "title_zh": "摇篮曲", "composer": "Johannes Brahms", "stage": 1, "simplify": "melody_only", "bpm": 66, "tips": "放松手腕，跟着熟悉的摇篮曲旋律轻轻走。"},
         {"id": "schumann-kinderszenen-01-s1", "file": "schumann_kinderszenen_01.mscx", "title": "Von fremden Ländern und Menschen", "title_zh": "异国与异乡的人们", "composer": "Robert Schumann", "stage": 1, "simplify": "melody_plus_bass", "bpm": 70, "tips": "旋律+低音双手简化版，左手稳住低音线条。"},
         {"id": "schumann-kinderszenen-04", "file": "schumann_kinderszenen_04.mscx", "title": "Bittendes Kind", "title_zh": "孩子的请求", "composer": "Robert Schumann", "stage": 1, "simplify": "melody_plus_bass", "bpm": 72, "tips": "短小精致的两手对话，感受温柔的发问感。"},
         {"id": "grieg-lyric-op12-no2", "file": "grieg_lyric_op12_no2_waltz.mscx", "title": "Vals", "title_zh": "圆舞曲", "composer": "Edvard Grieg", "stage": 1, "simplify": "melody_plus_bass", "bpm": 74, "tips": "3/4 拍轻快舞曲，左手第 1 拍轻巧点低音。"},
         {"id": "mozart-k545-1", "file": "mozart_k545_1.mscx", "title": "Allegro (Sonata K. 545)", "title_zh": "C大调奏鸣曲 K.545 第一乐章", "composer": "Wolfgang Amadeus Mozart", "stage": 1, "simplify": "melody_plus_bass", "bpm": 76, "tips": "莫扎特最经典的 C 大调主题，左手保留了低音骨架。"},
     ],
     2: [
+        {"id": "schumann-kinderszenen-01", "file": "schumann_kinderszenen_01.mscx", "title": "Von fremden Ländern und Menschen", "title_zh": "异国与异乡的人们", "composer": "Robert Schumann", "stage": 2, "simplify": "melody_only", "bpm": 68, "tips": "提取了主旋律单手版，先把歌唱感找出来。"},
+        {"id": "grieg-lyric-op12-no1", "file": "grieg_lyric_op12_no1_arietta.mscx", "title": "Arietta", "title_zh": "小咏叹调", "composer": "Edvard Grieg", "stage": 2, "simplify": "melody_only", "bpm": 68, "tips": "挪威抒情小品开篇曲，单手慢速感受呼吸。"},
         {"id": "schumann-kinderszenen-05", "file": "schumann_kinderszenen_05.mscx", "title": "Glückes genug", "title_zh": "心满意足", "composer": "Robert Schumann", "stage": 2, "simplify": "melody_plus_bass", "bpm": 76, "tips": "明朗欢快的附点节奏，体会双手节奏咬合。"},
         {"id": "schumann-kinderszenen-08", "file": "schumann_kinderszenen_08.mscx", "title": "Am Kamin", "title_zh": "炉边", "composer": "Robert Schumann", "stage": 2, "simplify": "melody_plus_bass", "bpm": 76, "tips": "暖色调小品，注意右手声部的柔和连贯。"},
         {"id": "tchaikovsky-seasons-january", "file": "tchaikovsky_seasons_january.mscx", "title": "By the Fireside", "title_zh": "四季·一月 炉边", "composer": "Pyotr Ilyich Tchaikovsky", "stage": 2, "simplify": "melody_plus_bass", "bpm": 76, "tips": "柴可夫斯基的冬夜炉火，慢速也能弹出浓郁氛围。"},

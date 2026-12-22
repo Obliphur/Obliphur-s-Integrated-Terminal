@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""三科 Stage 0 个人试学闭环与试用期门禁自检。"""
+"""三科 Stage 0 个人试学闭环、冷却/门禁/合并、即时自查与数值排序自检。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ if ROOT not in sys.path:
 
 import config
 from course import CourseStore
-from course.stage0_content import CONTENT_VERSION, STAGE0_CONTENT, validate_stage0_content
+from course.stage0_content import CONTENT_VERSION, STAGE0_CONTENT, unit_sort_key, validate_stage0_content
 from course.trial_access import unit_is_open
 from pages.course_page import CoursePage
 from pages.course_page.handlers_builtin import _BuiltinHandlersMixin
@@ -25,10 +25,11 @@ class _TrialHandler(_BuiltinHandlersMixin):
         self.store = store
 
 
-def _set_oldest_attempt(store: CourseStore, course: str, task_id: str) -> None:
-    """把测试稿的提交时间移到复测窗口之前，不依赖系统时钟。"""
+def _set_submitted_at(store: CourseStore, course: str, task_id: str, iso: str) -> None:
+    """把测试稿的首次提交时间移到指定时间，不依赖系统时钟。"""
     row = store._state["stage0_trials"][course][task_id]
-    row["updated_at"] = "2020-01-01T00:00:00"
+    row["submitted_at"] = iso
+    row["updated_at"] = iso
     store._save()
 
 
@@ -36,16 +37,21 @@ def main() -> None:
     old_flag = getattr(config, "COURSE_STAGE0_TRIAL_ONLY", True)
     config.COURSE_STAGE0_TRIAL_ONLY = True
     try:
-        assert validate_stage0_content() == []
-        assert all(len(pack["units"]) == 4 for pack in STAGE0_CONTENT.values())
-        assert unit_is_open("music", "0.4")
+        # 1. 强校验 + 单元规模 + 自然数值排序（0.2 < 0.9 < 0.10 < 0.exam）
+        errs = validate_stage0_content()
+        assert errs == [], f"validate_stage0_content failed: {errs}"
+        assert len(STAGE0_CONTENT["english"]["units"]) == 10
+        assert len(STAGE0_CONTENT["literature"]["units"]) == 8
+        assert len(STAGE0_CONTENT["music"]["units"]) == 10
+        assert sorted(["0.10", "0.2", "0.exam", "0.9", "0.1"], key=unit_sort_key) == ["0.1", "0.2", "0.9", "0.10", "0.exam"]
+        assert unit_is_open("music", "0.10")
         assert not unit_is_open("music", "1.1")
         assert not unit_is_open("music", "1.invalid")
 
         with tempfile.TemporaryDirectory() as tmp:
             store = CourseStore(tmp)
             handler = _TrialHandler(store)
-            first = handler._handle_builtin_action({"type": "noop"} if False else "stage0_get_lesson", {
+            first = handler._handle_builtin_action("stage0_get_lesson", {
                 "course": "music", "unit_id": "0.1",
             })
             assert first["ok"] and first["lesson"]["version"] == CONTENT_VERSION
@@ -53,60 +59,101 @@ def main() -> None:
             assert not store.stage0_trial_exam_ready("music")
             assert handler._handle_builtin_action("stage0_get_lesson", {"course": "music", "unit_id": "0.exam"})["error"] == "stage0_exam_requires_independent"
 
+            # 保存端也必须拦截未解锁的 0.exam
+            exam_i1 = STAGE0_CONTENT["music"]["exam"]["independent_tasks"][0]
+            exam_save_blocked = handler._handle_builtin_action("stage0_save_attempt", {
+                "course": "music", "unit_id": "0.exam", "task_id": exam_i1["id"], "answer": "提前偷交检验",
+            })
+            assert not exam_save_blocked["ok"] and exam_save_blocked["error"] == "stage0_exam_requires_independent"
+
             i1 = STAGE0_CONTENT["music"]["units"]["0.1"]["independent_tasks"][0]
             saved = handler._handle_builtin_action("stage0_save_attempt", {
-                "course": "music", "unit_id": "0.1", "task_id": i1["id"], "answer": "先数拍，再确认音名。",
+                "course": "music", "unit_id": "0.1", "task_id": i1["id"], "answer": "先确认黑键分组，再找中央 C。",
             })
             assert saved["ok"] and saved["attempt"]["task_kind"] == "independent"
+            assert saved["attempt"]["content_version"] == CONTENT_VERSION
             lesson_after = handler._handle_builtin_action("stage0_get_lesson", {"course": "music", "unit_id": "0.1"})
             assert lesson_after["lesson"]["independent_tasks"][0]["answer_guidance"]
             assert handler._handle_builtin_action("stage0_mark_reference", {"course": "music", "task_id": i1["id"]})["ok"]
             assert store.stage0_trial_task_state("music", i1["id"])["reference_opened_at"].endswith("Z")
 
-            revised = handler._handle_builtin_action("stage0_save_attempt", {
-                "course": "music", "unit_id": "0.1", "task_id": i1["id"], "answer": "修订：先口数四拍，再核对起音与时值。",
-            })
-            assert len(revised["attempt"]["history"]) == 1
-
+            # 修订答案后，reference_opened 仍应保留，且 24h 冷却按首次 submitted_at 计不被重置
             i2 = STAGE0_CONTENT["music"]["units"]["0.1"]["independent_tasks"][1]
+            r1 = STAGE0_CONTENT["music"]["units"]["0.1"]["delayed_retests"][0]
             too_early = handler._handle_builtin_action("stage0_save_attempt", {
-                "course": "music", "unit_id": "0.1", "task_id": "mu01-r1", "answer": "F、A、G，最后音持续两拍。",
+                "course": "music", "unit_id": "0.1", "task_id": r1["id"], "answer": "隔日复测尝试。",
             })
             assert not too_early["ok"] and too_early["error"] == "retest_requires_independent"
             handler._handle_builtin_action("stage0_save_attempt", {
-                "course": "music", "unit_id": "0.1", "task_id": i2["id"], "answer": "2-1-1，保持均匀脉冲。",
+                "course": "music", "unit_id": "0.1", "task_id": i2["id"], "answer": "保持掌心拱形，手腕放松。",
             })
-            _set_oldest_attempt(store, "music", i1["id"])
-            _set_oldest_attempt(store, "music", i2["id"])
+            _set_submitted_at(store, "music", i1["id"], "2020-01-01T00:00:00Z")
+            _set_submitted_at(store, "music", i2["id"], "2020-01-01T00:00:00Z")
+            # 现在修订 i1（updated_at 会变为今天），但 submitted_at 仍是 2020 年
+            revised = handler._handle_builtin_action("stage0_save_attempt", {
+                "course": "music", "unit_id": "0.1", "task_id": i1["id"], "answer": "修订：先找两黑键左侧 C，再核对手型。",
+            })
+            assert len(revised["attempt"]["history"]) == 1
+            assert revised["attempt"]["reference_opened"] is True
+            assert revised["attempt"]["submitted_at"] == "2020-01-01T00:00:00Z"
             retest = handler._handle_builtin_action("stage0_save_attempt", {
-                "course": "music", "unit_id": "0.1", "task_id": "mu01-r1", "answer": "F4、A4、G4，4拍完成。",
+                "course": "music", "unit_id": "0.1", "task_id": r1["id"], "answer": "独立定位 F 与 C4。",
             })
             assert retest["ok"] and retest["attempt"]["task_kind"] == "retest"
 
-            # 只有四个单元的全部独立任务完成后，Stage 0 综合检验才开放。
+            # 完成全部单元独立任务后 0.exam 开放，且 summary 统计准确
             for uid, lesson in STAGE0_CONTENT["music"]["units"].items():
                 for task in lesson["independent_tasks"]:
                     if task["id"] in store.stage0_trial_snapshot("music"):
                         continue
-                    store.record_stage0_trial("music", task["id"], "独立作答记录。", unit_id=uid,
-                                             task_kind="independent", material_family=task["material_family"])
+                    store.record_stage0_trial(
+                        "music", task["id"], "独立作答记录。", unit_id=uid,
+                        task_kind="independent", material_family=task["material_family"],
+                    )
             assert store.stage0_trial_exam_ready("music")
+            summary = store.stage0_trial_completion_summary("music")
+            assert summary["exam_ready"] is True and summary["retest_units_done"] == 1
             exam = handler._handle_builtin_action("stage0_get_lesson", {"course": "music", "unit_id": "0.exam"})
             assert exam["ok"] and exam["lesson"]["unit_id"] == "0.exam"
 
+            # stage0_auto_check 覆盖文学 quote_anchor 与英语 writing_check
+            lit_u4 = STAGE0_CONTENT["literature"]["units"]["0.4"]["independent_tasks"][0]
+            lit_chk = handler._handle_builtin_action("stage0_auto_check", {
+                "course": "literature", "unit_id": "0.4", "task_id": lit_u4["id"],
+                "answer": f"原文中「{lit_u4['material'][:20].strip()}」直接呈现了细节。",
+            })
+            assert lit_chk["ok"] and lit_chk["engine"] == "quote_anchor" and lit_chk["passed"]
+
+            eng_u1 = STAGE0_CONTENT["english"]["units"]["0.1"]["independent_tasks"][0]
+            eng_chk = handler._handle_builtin_action("stage0_auto_check", {
+                "course": "english", "unit_id": "0.1", "task_id": eng_u1["id"],
+                "answer": "Yesterday I had a big rain so I stay home and do a decision.",
+            })
+            assert eng_chk["ok"] and eng_chk["engine"] == "writing_check" and not eng_chk["passed"]
+
+            # 同步合并：reference_opened 必须单调 OR 保留，不被晚改的 False 覆盖
             doc = store.sync_doc()
             assert "stage0_trials" in doc and i1["id"] in doc["stage0_trials"]["music"]
             peer = CourseStore(os.path.join(tmp, "peer"))
             assert peer.apply_sync_doc(doc)
-            assert peer.stage0_trial_task_state("music", i1["id"])["answer"].startswith("修订")
-            with open(store.path, "r", encoding="utf-8") as fh:
-                persisted = json.load(fh)
-            assert persisted["stage0_trials"]["music"][i1["id"]]["content_version"] == CONTENT_VERSION
+            assert peer.stage0_trial_task_state("music", i1["id"])["reference_opened"] is True
+            late_doc = store.sync_doc()
+            late_doc["stage0_trials"]["music"][i1["id"]]["updated_at"] = "2099-01-01T00:00:00Z"
+            late_doc["stage0_trials"]["music"][i1["id"]]["reference_opened"] = False
+            late_doc["stage0_trials"]["music"][i1["id"]]["reference_opened_at"] = ""
+            late_doc["stage0_trials"]["music"][i1["id"]]["feedback_state"] = "submitted"
+            peer.apply_sync_doc(late_doc)
+            merged_i1 = peer.stage0_trial_task_state("music", i1["id"])
+            assert merged_i1["reference_opened"] is True
+            assert merged_i1["feedback_state"] == "reference_opened"
+            assert merged_i1["submitted_at"] == "2020-01-01T00:00:00Z"
 
+        # 2. 静态 meta 顺序正确且不泄漏 answer_guidance / guidance
         meta = CoursePage._build_static_meta()
         assert meta["stage0_trial_only"] is True
         assert [s["stage"] for s in meta["stages"]] == [0]
         assert all(int(u["stage"]) == 0 for u in meta["units"])
+        assert [u["unit_id"] for u in meta["stage0_catalog"]["english"]["units"]] == [f"0.{i}" for i in range(1, 11)]
         assert "answer_guidance" not in json.dumps(meta["stage0_catalog"], ensure_ascii=False)
         print("_stage0_trial_check OK")
     finally:

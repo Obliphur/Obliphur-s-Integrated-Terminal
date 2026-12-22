@@ -1,11 +1,10 @@
 package com.obliphur.oit.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -21,12 +20,61 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.obliphur.oit.core.CourseScore
 import com.obliphur.oit.core.strings
 import com.obliphur.oit.core.tr
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 三科 Stage 0 的本地演示、提示、独立任务与复测。 */
+private fun stage0UnitOrder(id: String): Pair<Int, Int> {
+    if (!id.contains(".")) return 999 to 999
+    val (head, tail) = id.split(".", limit = 2)
+    val stage = head.toIntOrNull() ?: 999
+    if (tail == "exam") return stage to 999
+    return stage to (tail.toIntOrNull() ?: 998)
+}
+
+private fun formatCitation(cit: JSONObject?): String {
+    if (cit == null) return ""
+    val parts = buildList {
+        cit.optString("author").takeIf { it.isNotBlank() }?.let(::add)
+        cit.optString("work").takeIf { it.isNotBlank() }?.let { add("《$it》") }
+        cit.optString("edition").takeIf { it.isNotBlank() }?.let(::add)
+    }
+    val note = cit.optString("note").takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+    return parts.joinToString(" · ") + note
+}
+
+private fun buildPreviewScore(media: JSONObject?): CourseScore? {
+    if (media == null) return null
+    val type = media.optString("type")
+    if (type != "staff" && type != "midi_score") return null
+    val payload = media.optJSONObject("payload") ?: return null
+    val notes = payload.optJSONArray("notes") ?: return null
+    if (notes.length() == 0) return null
+    val filtered = JSONArray()
+    repeat(notes.length()) { idx ->
+        val n = notes.optJSONObject(idx) ?: return@repeat
+        if (n.optBoolean("rest", false)) return@repeat
+        val midi = n.optInt("midi", 60)
+        val hand = n.optString("hand").ifBlank { if (midi < 60) "L" else "R" }
+        filtered.put(JSONObject().apply {
+            put("midi", midi)
+            put("beat", n.optDouble("beat", idx.toDouble()))
+            put("dur", n.optDouble("dur", 1.0))
+            put("hand", hand)
+            put("finger", n.optInt("finger", 0))
+        })
+    }
+    if (filtered.length() == 0) return null
+    val piece = JSONObject()
+        .put("time_sig", payload.optString("time_sig").ifBlank { "4/4" })
+        .put("clef", payload.optString("clef").ifBlank { "treble" })
+        .put("notes", filtered)
+    return runCatching { CourseScore(piece) }.getOrNull()
+}
+
+/** 三科 Stage 0 融合式本地演示、概念卡、对照例、提示、独立任务与复测。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> Unit) {
@@ -36,33 +84,74 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             .optJSONObject(courseId) ?: JSONObject()
     }
     val units = pack.optJSONObject("units") ?: JSONObject()
-    var selected by rememberSaveable(courseId) { mutableStateOf("0.1") }
+    val orderedUnitIds = remember(courseId, pack) {
+        units.keys().asSequence().toList()
+            .sortedWith(compareBy({ stage0UnitOrder(it).first }, { stage0UnitOrder(it).second }, { it }))
+    }
+    var selected by rememberSaveable(courseId) { mutableStateOf(orderedUnitIds.firstOrNull() ?: "0.1") }
     val lesson = if (selected == "0.exam") pack.optJSONObject("exam") ?: JSONObject()
         else units.optJSONObject(selected) ?: JSONObject()
+    val store = remember { com.obliphur.oit.core.CourseProgressStore(com.obliphur.oit.OitApp.instance.core.dir) }
+    val examReady = remember(courseId, refresh) { store.stage0TrialExamReady(courseId) }
+    val contentVersion = pack.optString("version").ifBlank { "stage0-2026.2" }
+
     OitCard(border = palette.accent) {
-        Text(tr("Stage 0 个人试学"), color = palette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Dim(tr("试用期间 Stage 1–4 锁定；作答记录仅用于本机试学，不计正式成绩。"), Modifier.padding(top = 4.dp))
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Text(tr("Stage 0 完整样板课程"), color = palette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Dim(tr("试用期间 Stage 1–4 锁定；共 {n} 个单元 + 综合检验，作答仅存本机试学记录。", "n" to orderedUnitIds.size),
+            Modifier.padding(top = 4.dp))
+        FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("0.1", "0.2", "0.3", "0.4", "0.exam").forEach { id ->
-                val examEnabled = id != "0.exam" || com.obliphur.oit.core.CourseProgressStore(
-                    com.obliphur.oit.OitApp.instance.core.dir).stage0TrialExamReady(courseId)
-                PlainButton(if (selected == id) "• $id" else id, enabled = examEnabled) { selected = id }
+            (orderedUnitIds + "0.exam").forEach { id ->
+                val enabled = id != "0.exam" || examReady
+                PlainButton(if (selected == id) "• $id" else id, enabled = enabled) { selected = id }
             }
         }
     }
     OitCard {
         Text(lesson.optString("title"), color = palette.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Dim(lesson.optString("objective"), Modifier.padding(top = 5.dp))
+        val bm = lesson.optString("benchmark_ref")
+        if (bm.isNotBlank()) Dim(tr("权威对标：{text}", "text" to bm), Modifier.padding(top = 4.dp), color = palette.accent, size = 12)
+        val entry = lesson.optJSONObject("entry_check")
+        if (entry != null && entry.optString("prompt").isNotBlank()) {
+            Heading(tr("前置快速自测"))
+            Dim(entry.optString("prompt"), Modifier.padding(top = 3.dp))
+            Dim(entry.optString("pass_hint"), Modifier.padding(top = 2.dp), color = palette.dim, size = 12)
+        }
         val demo = lesson.optJSONObject("demo")
         if (demo != null) {
             Heading(tr("看示范"))
+            val cit = formatCitation(demo.optJSONObject("source_citation"))
+            if (cit.isNotBlank()) Dim(tr("出处：{text}", "text" to cit), Modifier.padding(top = 3.dp), color = palette.dim, size = 12)
             SelectionText(demo.optString("material"))
+            buildPreviewScore(demo.optJSONObject("media"))?.let { score ->
+                CourseStaff(score, 0, 2, -1.0, lesson.optString("title"), Modifier.fillMaxWidth().height(120.dp).padding(top = 6.dp))
+            }
             Dim(demo.optString("steps"), Modifier.padding(top = 6.dp))
             Dim(tr("常见误区：{text}", "text" to demo.optString("pitfall")), Modifier.padding(top = 6.dp), color = palette.warn)
         }
     }
-    val contentVersion = pack.optString("version").ifBlank { "stage0-2026.1" }
+    val concepts = lesson.optJSONArray("concept_brief") ?: JSONArray()
+    if (concepts.length() > 0) OitCard {
+        Heading(tr("核心概念与规则卡"))
+        repeat(concepts.length()) { idx ->
+            val card = concepts.optJSONObject(idx) ?: JSONObject()
+            Text(card.optString("title"), color = palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = if (idx == 0) 4.dp else 10.dp))
+            Dim(card.optString("body"), Modifier.padding(top = 3.dp))
+            buildPreviewScore(card.optJSONObject("media"))?.let { score ->
+                CourseStaff(score, 0, 2, -1.0, card.optString("title"), Modifier.fillMaxWidth().height(110.dp).padding(top = 4.dp))
+            }
+        }
+    }
+    val ec = lesson.optJSONObject("exemplar_contrast")
+    if (ec != null && ec.optString("weak").isNotBlank() && ec.optString("strong").isNotBlank()) OitCard {
+        Heading(ec.optString("title").ifBlank { tr("弱例 vs 强例对照") })
+        Dim(tr("弱例：{text}", "text" to ec.optString("weak")), Modifier.padding(top = 4.dp), color = palette.warn)
+        Dim(tr("强例：{text}", "text" to ec.optString("strong")), Modifier.padding(top = 4.dp), color = palette.accent)
+        ec.optJSONArray("shifts")?.let { shifts ->
+            repeat(shifts.length()) { Dim("• ${shifts.optString(it)}", Modifier.padding(top = 2.dp), color = palette.dim, size = 12) }
+        }
+    }
     val guidedRows = lesson.optJSONArray("guided_practice") ?: JSONArray()
     val skillIds = lesson.optJSONArray("skill_ids")?.strings().orEmpty()
     guidedSection(courseId, selected, guidedRows, refresh, onRefresh, skillIds, contentVersion)
@@ -108,6 +197,10 @@ private fun guidedSection(
             var saveError by remember(courseId, unitId, taskId, refresh) { mutableStateOf("") }
             Text("${index + 1}. ${task.optString("prompt")}", color = palette.text, fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(top = 8.dp))
+            task.optString("material").takeIf { it.isNotBlank() }?.let { SelectionText(it) }
+            buildPreviewScore(task.optJSONObject("media"))?.let { score ->
+                CourseStaff(score, 0, 2, -1.0, task.optString("prompt"), Modifier.fillMaxWidth().height(110.dp).padding(top = 4.dp))
+            }
             Dim(tr("提示一：{hint}", "hint" to task.optString("hint_1")), Modifier.padding(top = 4.dp))
             Dim(tr("提示二：{hint}", "hint" to task.optString("hint_2")), Modifier.padding(top = 2.dp))
             OutlinedTextField(answer, { answer = it.take(8000) }, Modifier.fillMaxWidth(),
@@ -155,14 +248,23 @@ private fun taskSection(courseId: String, unitId: String, title: String, rows: J
             }
             val saved = attempts.optJSONObject(taskId)
             val submitted = saved?.has("submitted_at") == true || saved?.has("updated_at") == true
+            val refOpened = saved?.optBoolean("reference_opened", false) == true
             var show by remember(courseId, unitId, taskId, refresh) { mutableStateOf(false) }
             var saveError by remember(courseId, unitId, taskId, refresh) { mutableStateOf("") }
-            Text("${index + 1}. ${task.optString("material_family")}", color = accent,
+            Text("${index + 1}. ${task.optString("material_family")}" + if (refOpened) " · 已看参考" else "", color = accent,
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+            val cit = formatCitation(task.optJSONObject("source_citation"))
+            if (cit.isNotBlank()) Dim(tr("出处：{text}", "text" to cit), Modifier.padding(top = 2.dp), color = LocalOit.current.dim, size = 12)
             SelectionText(task.optString("material"))
+            buildPreviewScore(task.optJSONObject("media"))?.let { score ->
+                CourseStaff(score, 0, 2, -1.0, task.optString("prompt"), Modifier.fillMaxWidth().height(110.dp).padding(top = 4.dp))
+            }
             Text(task.optString("prompt"), color = LocalOit.current.text, fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(top = 5.dp))
             task.optJSONArray("criteria")?.let { criteria -> repeat(criteria.length()) { Dim("• ${criteria.optString(it)}") } }
+            task.optJSONObject("rubric_levels")?.let { rub ->
+                Dim(tr("合格线：{text}", "text" to rub.optString("pass")), Modifier.padding(top = 3.dp), color = LocalOit.current.dim, size = 12)
+            }
             OutlinedTextField(answer, { answer = it.take(8000) }, Modifier.fillMaxWidth(),
                 label = { Text(tr("试学作答（独立题不先看参考要点）")) }, minLines = 3, maxLines = 8,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text))
@@ -177,7 +279,9 @@ private fun taskSection(courseId: String, unitId: String, title: String, rows: J
                     else if (retest && err == "retest_requires_independent") {
                         saveError = tr("请先完成本单元全部独立题，再开始延后复测。")
                     } else if (retest && err == "retest_not_due") {
-                        saveError = tr("请等待最后一次独立题提交满 24 小时后再保存复测。")
+                        saveError = tr("请等待最后一次独立题首次提交满 24 小时后再保存复测。")
+                    } else if (err == "stage0_exam_requires_independent") {
+                        saveError = tr("请先完成所有单元的独立任务，再提交综合检验。")
                     } else {
                         saveError = tr("试学稿保存失败，请重试。")
                     }

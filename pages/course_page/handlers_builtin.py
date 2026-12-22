@@ -69,7 +69,7 @@ class _BuiltinHandlersMixin:
     """音乐、文学、英语内置课程及公共课程切换/弱项动作。"""
 
     def _handle_builtin_action(self, atype: str, body: dict) -> dict | None:
-        if atype not in {"stage0_get_lesson", "stage0_save_attempt", "stage0_mark_reference", "set_active_course", "set_course_enabled", "reconnect_midi", "piano_samples_status", "install_piano_samples", "clear_weak_item"}:
+        if atype not in {"stage0_get_lesson", "stage0_save_attempt", "stage0_mark_reference", "stage0_auto_check", "set_active_course", "set_course_enabled", "reconnect_midi", "piano_samples_status", "install_piano_samples", "clear_weak_item"}:
             from course.trial_access import trial_only, unit_is_open
             if trial_only():
                 if atype in {
@@ -144,6 +144,10 @@ class _BuiltinHandlersMixin:
             task_id = str(body.get("task_id") or "").strip()
             answer = str(body.get("answer") or "").strip()
             lesson = get_stage0_lesson(cid, uid) if unit_is_open(cid, uid) else None
+            if lesson is None:
+                return {"ok": False, "error": "lesson_not_found"}
+            if uid == "0.exam" and not self.store.stage0_trial_exam_ready(cid):
+                return {"ok": False, "error": "stage0_exam_requires_independent"}
             independent = (lesson or {}).get("independent_tasks") or []
             retests = (lesson or {}).get("delayed_retests") or []
             guided = (lesson or {}).get("guided_practice") or []
@@ -167,10 +171,120 @@ class _BuiltinHandlersMixin:
                 )
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-            return {"ok": True, "attempt": saved, "feedback": {
+            return {"ok": True, "attempt": saved, "summary": self.store.stage0_trial_completion_summary(cid), "feedback": {
                 "task_id": task_id, "task_kind": task_kind, "criteria": task.get("criteria") or [],
                 "reference_available": True, "message": "已保存试学稿；请先自查，再按需查看反馈。",
             }, "answer_guidance": str(task.get("answer_guidance") or task.get("guidance") or "")}
+
+        if atype == "stage0_auto_check":
+            from course.stage0_content import get_stage0_lesson
+            from course.trial_access import unit_is_open
+
+            cid = str(body.get("course") or "").strip()
+            uid = str(body.get("unit_id") or "").strip()
+            task_id = str(body.get("task_id") or "").strip()
+            answer = str(body.get("answer") or "").strip()
+            if cid not in ("music", "literature", "english") or not unit_is_open(cid, uid):
+                return {"ok": False, "error": "stage_locked"}
+            lesson = get_stage0_lesson(cid, uid)
+            if lesson is None:
+                return {"ok": False, "error": "lesson_not_found"}
+            all_tasks = (
+                list(lesson.get("guided_practice") or [])
+                + list(lesson.get("independent_tasks") or [])
+                + list(lesson.get("delayed_retests") or [])
+            )
+            task = next((row for row in all_tasks if isinstance(row, dict) and str(row.get("id") or "") == task_id), None)
+            if task is None:
+                return {"ok": False, "error": "task_not_found"}
+            chk = task.get("auto_check") or {}
+            engine = str(chk.get("engine") or "none").strip()
+            params = chk.get("params") if isinstance(chk.get("params"), dict) else {}
+
+            if engine == "choice":
+                expected = params.get("answer", task.get("answer"))
+                try:
+                    ok = str(answer) == str(expected) or int(answer) == int(expected)
+                except (TypeError, ValueError):
+                    ok = str(answer).strip().lower() == str(expected).strip().lower()
+                return {"ok": True, "engine": engine, "passed": ok, "message": "选择正确！" if ok else "再检查一下条件与提示，换个选项试试。"}
+
+            if engine == "quote_anchor":
+                from course.literature_grader import _analyze_quote_anchor
+                excerpt = str(params.get("excerpt") or task.get("material") or (lesson.get("demo") or {}).get("material") or "")
+                quotes = re.findall(r"[「“\"'『]([^」”\"'』]{4,})[」”\"'』]", answer)
+                if not quotes:
+                    return {"ok": True, "engine": engine, "passed": False, "quotes": [], "message": "尚未检测到引号内的原文摘录，请用「……」或 “……” 标出原句。"}
+                details = [_analyze_quote_anchor(q, excerpt) for q in quotes[:6]]
+                hit = sum(1 for d in details if d.get("anchored"))
+                return {
+                    "ok": True,
+                    "engine": engine,
+                    "passed": hit >= 1,
+                    "hit_count": hit,
+                    "total_quotes": len(details),
+                    "quotes": details,
+                    "message": f"检测到 {len(details)} 处引文，{hit} 处成功锚定原文。" if hit else "引号内文本与原文相似度偏低，请逐字核对摘录。",
+                }
+
+            if engine == "word_diff":
+                from course.english_grader import grade_dictation_sentence
+                target = str(params.get("target") or "")
+                if not target:
+                    return {"ok": False, "error": "missing_target"}
+                res = grade_dictation_sentence(target, answer)
+                return {"ok": True, "engine": engine, "result": res, "passed": bool(res.get("passed"))}
+
+            if engine == "writing_check":
+                from course.english_grader import _english_words, detect_chinglish
+                words = _english_words(answer)
+                min_w = int(params.get("min_words") or 20)
+                issues = detect_chinglish(answer)
+                req_kws = [str(k).lower() for k in (params.get("keywords") or []) if k]
+                low = answer.lower()
+                matched_kws = [k for k in req_kws if k in low]
+                passed = len(words) >= min_w and not issues
+                return {
+                    "ok": True,
+                    "engine": engine,
+                    "passed": passed,
+                    "word_count": len(words),
+                    "min_words": min_w,
+                    "chinglish_issues": issues,
+                    "matched_keywords": matched_kws,
+                    "required_keywords": req_kws,
+                    "message": f"词数 {len(words)}/{min_w} · 检出 {len(issues)} 处疑似中式表达。",
+                }
+
+            if engine == "rhythm_tap":
+                from course.music_grader import grade_rhythm_tap
+                res = grade_rhythm_tap(
+                    params.get("beats") or [],
+                    body.get("tapped_ms") or [],
+                    bpm=float(params.get("bpm") or 60),
+                    expected_durs=params.get("durs"),
+                    tapped_durs_ms=body.get("tapped_durs_ms"),
+                )
+                return {"ok": True, "engine": engine, "result": res, "passed": bool(res.get("passed"))}
+
+            if engine == "melody_playback":
+                from course.music_grader import grade_melody_playback
+                res = grade_melody_playback(params.get("midis") or [], body.get("played_midis") or [])
+                return {"ok": True, "engine": engine, "result": res, "passed": bool(res.get("passed"))}
+
+            if engine == "midi_take":
+                from course.music_grader import grade_performance_take
+                res = grade_performance_take(
+                    params.get("notes") or [],
+                    body.get("recorded_events") or [],
+                    target_bpm=float(params.get("bpm") or 60),
+                    kind=str(params.get("kind") or "repertoire"),
+                    articulation=str(params.get("articulation") or "normal"),
+                    time_sig=str(params.get("time_sig") or "4/4"),
+                )
+                return {"ok": True, "engine": engine, "result": res, "passed": res.get("grade") in ("pass", "excellent")}
+
+            return {"ok": True, "engine": "none", "passed": True, "message": "本题为开放自查题，请对照自查项与参考要点复盘。"}
 
         if atype == "set_active_course":
             cid = self.store.set_active_course(str(body.get("course") or "music"))

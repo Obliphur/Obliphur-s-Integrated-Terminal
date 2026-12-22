@@ -23,6 +23,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -203,13 +205,16 @@ internal fun MasteryPanel(
     var savedDraft by remember(m.optLong("rev"), initial) { mutableStateOf(initial) }
     var abandoning by remember(active) { mutableStateOf(false) }
 
+    val latestAnswer by rememberUpdatedState(answer)
+    val latestSavedDraft by rememberUpdatedState(savedDraft)
     fun flush(): Boolean {
-        if (answer == savedDraft) return true
-        if (!store.saveCheckDraft(course.id, lesson, answer)) {
+        val cur = latestAnswer
+        if (cur == latestSavedDraft) return true
+        if (!store.saveCheckDraft(course.id, lesson, cur)) {
             error = "草稿保存失败"
             return false
         }
-        savedDraft = answer
+        savedDraft = cur
         return true
     }
     LaunchedEffect(answer, m.optLong("rev")) { kotlinx.coroutines.delay(300); flush() }

@@ -1034,6 +1034,61 @@ class CourseStore:
                 for task_id in required
             )
 
+    def stage0_trial_completion_summary(self, course: str) -> dict:
+        """汇总某科 Stage 0 试学完成进度：独立任务、隔日复测与完整闭环状态。"""
+        cid = _norm_course(course)
+        if cid not in ("music", "literature", "english"):
+            return {"independent_done": 0, "independent_total": 0, "retest_units_done": 0, "units_total": 0, "exam_ready": False, "exam_done": False, "full_complete": False}
+        from .stage0_content import STAGE0_CONTENT
+
+        units = (STAGE0_CONTENT.get(cid, {}).get("units") or {})
+        required_indep = {
+            str(task.get("id") or "")
+            for lesson in units.values()
+            for task in (lesson.get("independent_tasks") or [])
+            if task.get("id")
+        }
+        retest_by_unit = {
+            uid: {str(t.get("id") or "") for t in (lesson.get("delayed_retests") or []) if t.get("id")}
+            for uid, lesson in units.items()
+        }
+        exam_tasks = {
+            str(t.get("id") or "")
+            for t in ((STAGE0_CONTENT.get(cid, {}).get("exam") or {}).get("independent_tasks") or [])
+            if t.get("id")
+        }
+        with self._lock:
+            rows = (self._state.get("stage0_trials") or {}).get(cid) or {}
+            indep_done = sum(
+                1 for tid in required_indep
+                if isinstance(rows.get(tid), dict)
+                and (rows[tid].get("submitted_at") or rows[tid].get("updated_at"))
+                and str(rows[tid].get("task_kind") or "independent") == "independent"
+            )
+            retest_units_done = sum(
+                1 for tids in retest_by_unit.values()
+                if any(
+                    isinstance(rows.get(tid), dict)
+                    and (rows[tid].get("submitted_at") or rows[tid].get("updated_at"))
+                    and str(rows[tid].get("task_kind") or "") == "retest"
+                    for tid in tids
+                )
+            )
+            exam_done = bool(exam_tasks) and all(
+                isinstance(rows.get(tid), dict) and (rows[tid].get("submitted_at") or rows[tid].get("updated_at"))
+                for tid in exam_tasks
+            )
+        exam_ready = bool(required_indep) and indep_done == len(required_indep)
+        return {
+            "independent_done": indep_done,
+            "independent_total": len(required_indep),
+            "retest_units_done": retest_units_done,
+            "units_total": len(units),
+            "exam_ready": exam_ready,
+            "exam_done": exam_done,
+            "full_complete": exam_ready and exam_done and retest_units_done == len(units),
+        }
+
     def mark_stage0_reference(self, course: str, task_id: str) -> dict | None:
         cid = _norm_course(course)
         tid = str(task_id or "").strip()[:100]
@@ -1073,7 +1128,11 @@ class CourseStore:
                 independent_ids = {str(row.get("task_id") or "") for row in independent}
                 if not independent or (required_independent_count > 0 and len(independent_ids) < required_independent_count):
                     raise ValueError("retest_requires_independent")
-                parsed_times = [_parse_stage0_time(row.get("updated_at")) for row in independent]
+                # 按首次提交时间 submitted_at 计算 24h 冷却，修订错别字不再重置倒计时
+                parsed_times = [
+                    _parse_stage0_time(row.get("submitted_at") or row.get("updated_at"))
+                    for row in independent
+                ]
                 if not parsed_times or any(dt is None for dt in parsed_times):
                     raise ValueError("retest_not_due")
                 latest_dt = max(dt for dt in parsed_times if dt is not None)
@@ -1087,12 +1146,13 @@ class CourseStore:
                     "reference_opened": bool(previous.get("reference_opened", False)),
                 })
                 history = history[-12:]
+            from .stage0_content import CONTENT_VERSION as _STAGE0_CONTENT_VERSION
             row = {
                 "task_id": tid, "unit_id": uid, "task_kind": kind, "material_family": str(material_family or "")[:120],
                 "prompt": str(prompt or "")[:1000], "criteria": [str(x)[:200] for x in (criteria or [])[:12]],
                 "skill_ids": [str(x)[:120] for x in (skill_ids or [])[:12]], "answer": response, "updated_at": now,
                 "submitted_at": previous.get("submitted_at", now) if previous else now,
-                "content_version": "stage0-2026.1", "reference_opened": bool(reference_opened or (previous or {}).get("reference_opened")),
+                "content_version": _STAGE0_CONTENT_VERSION, "reference_opened": bool(reference_opened or (previous or {}).get("reference_opened")),
                 "reference_opened_at": (previous or {}).get("reference_opened_at", "") if not reference_opened else now,
                 "feedback_state": "reference_opened" if (reference_opened or (previous or {}).get("reference_opened")) else "submitted",
                 "history": history,
@@ -2132,6 +2192,26 @@ class CourseStore:
                                 else:
                                     winner = row if str(row.get("updated_at") or "") > str(old.get("updated_at") or "") else old
                                 merged = copy.deepcopy(winner)
+                                # reference_opened 单调 OR 合并，保留最早的 reference_opened_at
+                                ref_opened = bool(old.get("reference_opened") or row.get("reference_opened"))
+                                ref_times = [
+                                    str(t) for t in (old.get("reference_opened_at"), row.get("reference_opened_at")) if t
+                                ]
+                                merged["reference_opened"] = ref_opened
+                                if ref_times:
+                                    merged["reference_opened_at"] = min(
+                                        ref_times,
+                                        key=lambda s: (_parse_stage0_time(s) or datetime.max.replace(tzinfo=timezone.utc)),
+                                    )
+                                if ref_opened:
+                                    merged["feedback_state"] = "reference_opened"
+                                # submitted_at 取较早者，确保修订/同步不重置 24h 冷却
+                                sub_times = [str(t) for t in (old.get("submitted_at"), row.get("submitted_at")) if t]
+                                if sub_times:
+                                    merged["submitted_at"] = min(
+                                        sub_times,
+                                        key=lambda s: (_parse_stage0_time(s) or datetime.max.replace(tzinfo=timezone.utc)),
+                                    )
                                 merged["history"] = sorted(
                                     [revision for revision in merged_history if revision.get("answer") != merged.get("answer")],
                                     key=lambda item: (_parse_stage0_time(item.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)),
@@ -2316,8 +2396,14 @@ class CourseStore:
                         mt = gobj.setdefault("module_targets", {})
                         for mk, mv in val["module_targets"].items():
                             if isinstance(mv, dict):
-                                mt[str(mk)] = copy.deepcopy(mv)
-                                changed = True
+                                sk = str(mk)
+                                norm_mv = copy.deepcopy(mv)
+                                for axis in ("difficulty", "novelty"):
+                                    if isinstance(norm_mv.get(axis), (int, float)):
+                                        norm_mv[axis] = max(0, min(100, int(norm_mv[axis])))
+                                if mt.get(sk) != norm_mv:
+                                    mt[sk] = norm_mv
+                                    changed = True
                     if isinstance(val.get("lesson_catalog"), dict):
                         # 新设备只在缺少本地大纲时使用同步目录，不替换完整索引。
                         fallback = gobj.setdefault("lesson_catalog", {})
@@ -2346,7 +2432,15 @@ class CourseStore:
                                 slid = str(lid)
                                 lrow = lmp["lessons"].get(slid)
                                 if not isinstance(lrow, dict):
-                                    lmp["lessons"][slid] = copy.deepcopy(rrow)
+                                    cloned_row = copy.deepcopy(rrow)
+                                    try:
+                                        if isinstance(cloned_row.get("studio"), dict):
+                                            cloned_row["studio"] = normalize_studio(cloned_row["studio"])
+                                        if isinstance(cloned_row.get("mastery"), dict):
+                                            cloned_row["mastery"] = normalize_mastery(cloned_row["mastery"])
+                                    except (ValueError, TypeError):
+                                        continue
+                                    lmp["lessons"][slid] = cloned_row
                                     compact_evidence(lmp["lessons"][slid].get("mastery"))
                                     if r_cur:
                                         lmp["current_lesson_id"] = r_cur
@@ -2354,12 +2448,18 @@ class CourseStore:
                                     continue
                                 remote = rrow.get("studio")
                                 if revision(remote) > revision(lrow.get("studio")):
-                                    lrow["studio"] = normalize_studio(remote)
-                                    changed = True
+                                    try:
+                                        lrow["studio"] = normalize_studio(remote)
+                                        changed = True
+                                    except (ValueError, TypeError):
+                                        pass
                                 remote = rrow.get("mastery")
                                 if revision(remote) > revision(lrow.get("mastery")):
-                                    lrow["mastery"] = normalize_mastery(remote)
-                                    changed = True
+                                    try:
+                                        lrow["mastery"] = normalize_mastery(remote)
+                                        changed = True
+                                    except (ValueError, TypeError):
+                                        pass
                                 updated, move = merge_lesson(lrow, rrow)
                                 changed |= updated
                                 if move and r_cur:
