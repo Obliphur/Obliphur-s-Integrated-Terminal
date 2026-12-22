@@ -1048,12 +1048,6 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 unit_id = unit_id or str(session.get("unit_id") or session.get("unit") or "")
             if atype in {"eng_start_placement", "eng_submit_placement"} and trial_only():
                 return {"ok": False, "error": "英语试用期暂不开放跨阶段摸底，请从 Stage 0 开始。"}
-            if trial_only() and atype in {
-                "start_theory", "reroll_theory_phase", "finish_theory_session", "start_performance",
-                "new_sight_reading", "finish_performance_session", "lit_start_session", "lit_submit_session",
-                "eng_start_drill", "eng_submit_drill", "eng_start_writing", "eng_submit_writing",
-            }:
-                return {"ok": False, "error": "试用期间请在 Stage 0 试学页学习和保存作答，不计正式成绩。"}
             if unit_id and not unit_is_open(course_id, unit_id):
                 return {"ok": False, "error": "试用期仅开放 Stage 0。"}
         for handler in (self._handle_builtin_action, self._handle_gaokao_action, self._handle_ai_action, self._handle_report_action):

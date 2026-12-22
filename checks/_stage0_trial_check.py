@@ -159,20 +159,33 @@ def main() -> None:
         assert music_midi_count >= 15, f"expected >=15 midi_take tasks, got {music_midi_count}"
         with tempfile.TemporaryDirectory() as tmp2:
             s2 = CourseStore(tmp2)
-            h2 = _TrialHandler(s2)
-            assert h2._handle_builtin_action("start_theory", {"unit_id": "0.10"})["ok"]
-            assert not h2._handle_builtin_action("start_theory", {"unit_id": "1.1"})["ok"]
-            assert h2._handle_builtin_action("new_sight_reading", {"unit_id": "0.10"})["ok"]
-            th_done = h2._handle_builtin_action("finish_theory_session", {"unit_id": "0.10", "results": []})
+            # 必须走 CoursePage._handle_web_action 外层入口，确保两层守卫一致
+            p2 = object.__new__(CoursePage)
+            p2.store = s2
+            p2._ai_profile = lambda role="default": None
+            p2._lit_jobs = {}
+            p2._eng_jobs = {}
+            import threading
+            p2._lit_jobs_lock = threading.Lock()
+            p2._eng_jobs_lock = threading.Lock()
+            p2._web_server = None
+            p2._destroyed = False
+            assert p2._handle_web_action({"type": "start_theory", "unit_id": "0.10"})["ok"]
+            assert not p2._handle_web_action({"type": "start_theory", "unit_id": "1.1"})["ok"]
+            assert p2._handle_web_action({"type": "start_performance", "unit_id": "0.10"})["ok"]
+            assert p2._handle_web_action({"type": "new_sight_reading", "unit_id": "0.10"})["ok"]
+            assert p2._handle_web_action({"type": "start_fun_piece", "piece_id": "s0-beyer-no12"})["ok"]
+            th_done = p2._handle_web_action({"type": "finish_theory_session", "unit_id": "0.10", "results": []})
             assert th_done["ok"] and th_done.get("trial_only") is True
-            assert h2._handle_builtin_action("eng_start_drill", {"unit_id": "0.8", "use_ai": False})["ok"]
-            assert not h2._handle_builtin_action("eng_start_drill", {"unit_id": "1.1", "use_ai": False})["ok"]
-            dr_sess = h2._handle_builtin_action("eng_start_drill", {"unit_id": "0.1", "use_ai": False})["session"]
-            dr_done = h2._handle_builtin_action("eng_submit_drill", {"session": dr_sess, "answers": {}})
+            assert p2._handle_web_action({"type": "eng_start_drill", "unit_id": "0.8", "use_ai": False})["ok"]
+            assert not p2._handle_web_action({"type": "eng_start_drill", "unit_id": "1.1", "use_ai": False})["ok"]
+            dr_sess = p2._handle_web_action({"type": "eng_start_drill", "unit_id": "0.1", "use_ai": False})["session"]
+            dr_done = p2._handle_web_action({"type": "eng_submit_drill", "session": dr_sess, "answers": {}})
             assert dr_done["ok"] and dr_done.get("trial_only") is True
-            assert h2._handle_builtin_action("eng_start_writing", {"unit_id": "0.10", "use_ai": False})["ok"]
-            assert h2._handle_builtin_action("lit_start_session", {"unit_id": "0.7"})["ok"]
-            assert not h2._handle_builtin_action("lit_start_session", {"unit_id": "1.1"})["ok"]
+            assert p2._handle_web_action({"type": "eng_start_writing", "unit_id": "0.10", "use_ai": False})["ok"]
+            assert p2._handle_web_action({"type": "lit_start_session", "unit_id": "0.7"})["ok"]
+            assert not p2._handle_web_action({"type": "lit_start_session", "unit_id": "1.1"})["ok"]
+            assert not p2._handle_web_action({"type": "eng_start_placement"})["ok"]
             assert not (s2._state.get("sessions") or []), "trial loop practice must not record official sessions"
 
         # 2. 静态 meta 顺序正确且不泄漏 answer_guidance / guidance

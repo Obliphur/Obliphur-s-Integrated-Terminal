@@ -773,7 +773,8 @@ function renderStage0Trial(area, courseId) {
     const taskId = btn.getAttribute('data-stage0-save');
     const unitId = btn.getAttribute('data-stage0-unit');
     const answer = document.getElementById('s0-answer-' + taskId)?.value || '';
-    if (!answer.trim() || stage0Busy) return;
+    if (!answer.trim()) { alert('请先写下你的作答内容再保存。'); return; }
+    if (stage0Busy) return;
     stage0Busy = true;
     btn.disabled = true;
     const out = await postAction({type:'stage0_save_attempt',course:courseId,unit_id:unitId,task_id:taskId,answer});
@@ -810,7 +811,7 @@ function renderStage0Trial(area, courseId) {
   area.querySelectorAll('[data-stage0-guide]').forEach(btn => btn.onclick = async () => {
     const taskId = btn.getAttribute('data-stage0-guide');
     const marked = await postAction({type:'stage0_mark_reference', course:courseId, task_id:taskId});
-    if (!marked?.ok) return;
+    if (!marked?.ok) { alert('请先保存本道题的作答，再查看参考要点。'); return; }
     if (marked.attempt) stage0Attempts[taskId] = marked.attempt;
     const badge = document.getElementById('s0-badge-' + taskId);
     if (badge) badge.textContent = '已看参考';

@@ -200,7 +200,7 @@ async function startFunPiece(pieceId, startMeasure = 1, keepPrefs = false) {
   const prevTurn = keepPrefs && workspace ? workspace.autoPageTurn : savedAutoPageTurn();
   const prevDelay = keepPrefs && workspace ? workspace.recDelayMode : savedRecDelayMode();
   const res = await postAction({type: 'start_fun_piece', piece_id: pieceId, start_measure: startMeasure, num_measures: 8});
-  if (!res.ok) return;
+  if (!res || !res.ok) { alert((res && res.error) || '暂时无法打开该曲目，请重试。'); return; }
   const sess = res.session;
   workspace = {
     mode: 'performance', unitId: pieceId, sessMode: 'fun',
@@ -232,7 +232,7 @@ async function startFunPiece(pieceId, startMeasure = 1, keepPrefs = false) {
 
 async function startPerf(unitId, mode) {
   const res = await postAction({type: 'start_performance', unit_id: unitId, mode});
-  if (!res.ok) return;
+  if (!res || !res.ok) { alert((res && res.error) || '暂时无法启动演奏练习，请重试。'); return; }
   const sess = res.session;
   workspace = {
     mode: 'performance', unitId, sessMode: mode,
