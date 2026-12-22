@@ -660,14 +660,27 @@ class CourseProgressStore(private val dataDir: File) {
         Store.readObj(lessonFile(id))?.optJSONArray("turns")?.objects().orEmpty()
 
     @Synchronized
-    fun addTurn(id: String, track: String, unit: String, action: String, input: String, reply: String, questionPrompt: String = ""): Boolean {
+    fun addTurn(
+        id: String,
+        track: String,
+        unit: String,
+        action: String,
+        input: String,
+        reply: String,
+        questionPrompt: String = "",
+        questionImageRefs: JSONArray? = null,
+    ): Boolean {
         if (reply.isBlank()) return false
         val file = lessonFile(id)
         val root = Store.readObj(file) ?: JSONObject()
         val rows = root.optJSONArray("turns") ?: JSONArray()
-        rows.put(JSONObject().put("unit", unit).put("track", track).put("action", action)
+        val row = JSONObject().put("unit", unit).put("track", track).put("action", action)
             .put("question_prompt", questionPrompt.trim().take(120))
-            .put("input", input).put("reply", reply).put("date", LocalDate.now().toString()))
+            .put("input", input).put("reply", reply).put("date", LocalDate.now().toString())
+        if (questionImageRefs != null && questionImageRefs.length() > 0) {
+            row.put("question_image_refs", questionImageRefs)
+        }
+        rows.put(row)
         while (rows.length() > 120) rows.remove(0)
         return Store.write(file, root.put("turns", rows))
     }

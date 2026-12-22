@@ -36,8 +36,19 @@ function renderTeacherView(area, scopedCourse) {
     html += '<div class="gk-notice-strip is-due"><span>已暂存刚才的练习与草稿</span>' +
       '<button class="btn btn-sm btn-primary" id="btnResumePausedWs">返回继续练习</button></div>';
   }
-  if (teacherAttachedContext) {
-    html += '<div class="gk-notice-strip is-due"><span>已关联当前题目上下文</span>' +
+  if (teacherAttachedContext || teacherAttachedQuestionRefs.length) {
+    const qThumbs = teacherAttachedQuestionRefs.map((ref, idx) => {
+      const sha = String((ref && (ref.sha256 || ref.id)) || '').trim();
+      const rawUrl = (ref && (ref.thumb_url || ref.orig_url)) || (sha ? ('/api/course_media/' + sha + '?variant=thumb') : '');
+      const fullUrl = (ref && (ref.orig_url || ref.thumb_url)) || rawUrl;
+      if (!rawUrl) return '';
+      const src = typeof _mediaUrlWithToken === 'function' ? _mediaUrlWithToken(rawUrl) : rawUrl;
+      const zoom = typeof _mediaUrlWithToken === 'function' ? _mediaUrlWithToken(fullUrl) : fullUrl;
+      return '<img src="' + esc(src) + '" data-ac-zoom="' + esc(zoom) + '" alt="题目配图 ' + (idx + 1) + '" style="height:40px;width:auto;border-radius:4px;border:1px solid var(--border);cursor:zoom-in;background:#fff" />';
+    }).filter(Boolean).join('');
+    html += '<div class="gk-notice-strip is-due" style="flex-wrap:wrap;gap:8px"><span>已关联当前题目上下文' +
+      (teacherAttachedQuestionRefs.length ? ('（含配图 ' + teacherAttachedQuestionRefs.length + ' 张）') : '') +
+      '</span>' + qThumbs +
       '<button class="btn btn-sm" id="btnClearAttachedCtx">清除关联</button></div>';
   }
   if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
@@ -105,11 +116,19 @@ function renderTeacherView(area, scopedCourse) {
       parent.insertAdjacentHTML('beforeend', renderSimpleMd(text)));
   });
 
+  area.querySelectorAll('[data-ac-zoom]').forEach(img => {
+    img.onclick = () => {
+      if (typeof _openQuickZoom === 'function') _openQuickZoom(img.getAttribute('data-ac-zoom'));
+    };
+  });
   if ($('btnExitTeacherToCourse')) {
     $('btnExitTeacherToCourse').onclick = () => {
       currentView = 'course';
       currentTab = 'today';
       teacherAttachedContext = '';
+      teacherAttachedExerciseId = '';
+      teacherAttachedModuleId = '';
+      teacherAttachedQuestionRefs = [];
       document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
       renderTopMidi();
       renderMain();
@@ -127,7 +146,13 @@ function renderTeacherView(area, scopedCourse) {
     };
   }
   if ($('btnClearAttachedCtx')) {
-    $('btnClearAttachedCtx').onclick = () => { teacherAttachedContext = ''; renderMain(); };
+    $('btnClearAttachedCtx').onclick = () => {
+      teacherAttachedContext = '';
+      teacherAttachedExerciseId = '';
+      teacherAttachedModuleId = '';
+      teacherAttachedQuestionRefs = [];
+      renderMain();
+    };
   }
   $('btnSaveCtxCfg').onclick = async () => {
     teacherError = ''; teacherStatus = '';
@@ -217,12 +242,29 @@ function renderTeacherView(area, scopedCourse) {
     if (!prompt || teacherBusy) return;
     teacherBusy = true; teacherError = ''; teacherStatus = '';
     const attached = teacherAttachedContext;
+    const attachedExId = teacherAttachedExerciseId;
+    const attachedModId = teacherAttachedModuleId;
+    const attachedQRefs = teacherAttachedQuestionRefs.slice();
     teacherAttachedContext = '';
+    teacherAttachedExerciseId = '';
+    teacherAttachedModuleId = '';
+    teacherAttachedQuestionRefs = [];
     renderMain();
-    const r = await postAction({ type: 'ai_teacher_ask', course: activeCourse, prompt, unit_info: attached });
+    const r = await postAction({
+      type: 'ai_teacher_ask',
+      course: activeCourse,
+      prompt,
+      unit_info: attached,
+      unit: attachedModId,
+      exercise_id: attachedExId,
+      question_image_refs: attachedQRefs,
+    });
     if (!r || !r.ok) {
       teacherBusy = false;
       teacherAttachedContext = attached;
+      teacherAttachedExerciseId = attachedExId;
+      teacherAttachedModuleId = attachedModId;
+      teacherAttachedQuestionRefs = attachedQRefs;
       teacherError = (r && r.error) || '提问失败';
       renderMain();
       const inp = $('teacherPromptInput');
@@ -374,6 +416,7 @@ function renderModelsView(area) {
     grader_primary: '主判卷模型（可选）',
     grader_secondary: '副判卷模型（可选双路复核）',
     arbiter: '仲裁复核模型（可选）',
+    image_generator: '生图模型（题目配图，可选）',
   };
   const roleLabels = Object.assign({}, defaultRoleLabels, cfg.role_labels || {});
   const optionalVisionRoles = new Set(['vision_reader', 'grader_primary', 'grader_secondary', 'arbiter']);
@@ -405,9 +448,11 @@ function renderModelsView(area) {
   Object.keys(roleLabels).forEach(rk => {
     const cur = (cfg.roles || {})[rk] || '';
     const isOpt = optionalVisionRoles.has(rk);
-    const emptyLabel = (rk === 'grader_secondary' || rk === 'arbiter')
-      ? '不启用（保持单模型 / 手动复核）'
-      : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认');
+    const emptyLabel = rk === 'image_generator'
+      ? '不启用（仅用内置图表与 SVG）'
+      : ((rk === 'grader_secondary' || rk === 'arbiter')
+          ? '不启用（保持单模型 / 手动复核）'
+          : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认'));
     html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
       '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
       '<option value="">' + emptyLabel + '</option>' +

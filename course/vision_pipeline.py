@@ -215,6 +215,7 @@ def _default_call_model(
             prompt_text,
             image_metas=image_metas,
             label_pages=True,
+            max_images=max(10, len(images)),
         )
     else:
         content = prompt_text
@@ -386,6 +387,7 @@ def _build_user_prompt(
     user_process: str,
     *,
     confirmed_transcription: str = "",
+    has_student_images: bool = True,
 ) -> str:
     blocks = [f"【题干】\n{question_text}"]
     if expected_answer:
@@ -399,7 +401,10 @@ def _build_user_prompt(
     if user_process:
         blocks.append(f"【学生文字过程】\n{user_process[:2000]}")
     if not user_answer and not user_process:
-        blocks.append("【学生文字作答】无（请直接从所附作答图片中读取并批改）。")
+        if has_student_images:
+            blocks.append("【学生文字作答】无（请直接从所附作答图片中读取并批改）。")
+        else:
+            blocks.append("【学生文字作答】无。")
     return "\n\n".join(blocks)
 
 
@@ -414,6 +419,8 @@ def grade_multimodal(
     images: list[str] | None = None,
     image_metas: list[dict[str, Any]] | None = None,
     image_hashes: list[str] | None = None,
+    question_images: list[str] | None = None,
+    question_image_metas: list[dict[str, Any]] | None = None,
     primary_profile: dict[str, Any] | None = None,
     secondary_profiles: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
     arbiter_profile: dict[str, Any] | None = None,
@@ -426,19 +433,35 @@ def grade_multimodal(
     t0 = time.monotonic()
     trace_id = f"tr_{uuid.uuid4().hex[:10]}"
     img_list = list(images or ())
+    q_list = list(question_images or ())
+    q_metas = [
+        {
+            "role": "question",
+            "page": i + 1,
+            "note": str((question_image_metas[i] if (question_image_metas and i < len(question_image_metas) and isinstance(question_image_metas[i], dict)) else {}).get("note") or "题目配图"),
+        }
+        for i in range(len(q_list))
+    ]
     if prev_images:
-        send_images = list(prev_images) + img_list
-        send_metas = [
+        send_images = q_list + list(prev_images) + img_list
+        send_metas = q_metas + [
             *[{"role": "answer", "page": i + 1, "note": "上次原图（对比用）"} for i in range(len(prev_images))],
             *(image_metas or [{"role": "correction", "page": i + 1, "note": "本次订正图"} for i in range(len(img_list))]),
         ]
     else:
-        send_images = img_list
-        send_metas = list(image_metas or ()) if image_metas else None
+        send_images = q_list + img_list
+        if q_metas:
+            student_metas = list(image_metas or ()) if image_metas else [
+                {"role": "answer", "page": i + 1, "note": ""} for i in range(len(img_list))
+            ]
+            send_metas = q_metas + student_metas
+        else:
+            send_metas = list(image_metas or ()) if image_metas else None
 
     system = build_grading_system_prompt(
         subject_id,
-        has_images=bool(send_images),
+        has_images=bool(img_list or prev_images),
+        has_question_images=bool(q_list),
         competency_prompt=competency_prompt,
         two_stage=bool(confirmed_transcription),
         is_retry_comparison=bool(prev_images),
@@ -446,6 +469,7 @@ def grade_multimodal(
     user_prompt = _build_user_prompt(
         question_text, expected_answer, solution, user_answer, user_process,
         confirmed_transcription=confirmed_transcription,
+        has_student_images=bool(img_list or prev_images),
     )
 
     candidates = _pick_working_candidates(primary_profile, secondary_profiles)
@@ -555,7 +579,8 @@ def grade_multimodal(
             ]
             arb_sys = build_grading_system_prompt(
                 subject_id,
-                has_images=bool(send_images),
+                has_images=bool(img_list or prev_images),
+                has_question_images=bool(q_list),
                 competency_prompt=competency_prompt,
                 two_stage=bool(confirmed_transcription),
                 is_retry_comparison=bool(prev_images),
@@ -634,14 +659,18 @@ def arbitrate_dispute(
     arbiter_profile: dict[str, Any] | None,
     dispute_reason: str = "",
     images: list[str] | None = None,
+    image_metas: list[dict[str, Any]] | None = None,
     call_fn: Callable[..., str] | None = None,
 ) -> dict[str, Any]:
     """供 dispute_exercise 升级为高阶仲裁自动复核，输出 error_attribution。"""
     if not isinstance(arbiter_profile, dict) or not arbiter_profile:
         return {"ok": False, "error": "未配置仲裁模型", "error_attribution": ""}
+    has_q_img = any(isinstance(m, dict) and str(m.get("role") or "") == "question" for m in (image_metas or ()))
+    q_note = "标注为「题目图」的图片是题干的一部分（并非学生作答）。" if has_q_img else ""
     system = (
         "你是高考课程终审仲裁官。学生对题目或上次判分提出了异议。"
         "请独立核对题干、标准答案、学生作答（含附图）与原评语，判断真正原因。"
+        f"{q_note}"
         "仅输出 JSON 对象："
         '{"verdict":"PASS|NEEDS_WORK|QUESTION_INVALID|UNREADABLE","passed":true或false或null,'
         '"error_attribution":"student_error|ocr_mistake|grader_disagreement|question_defect",'
@@ -657,7 +686,7 @@ def arbitrate_dispute(
         "previous_verdict": "PASS" if exercise.get("is_correct") else "NEEDS_WORK",
         "student_dispute_reason": str(dispute_reason or "")[:500],
     }, ensure_ascii=False)
-    raw, err = _invoke_with_circuit(arbiter_profile, system, user_prompt, list(images or ()), None, call_fn, temperature=0.0)
+    raw, err = _invoke_with_circuit(arbiter_profile, system, user_prompt, list(images or ()), image_metas, call_fn, temperature=0.0)
     if raw is None:
         return {"ok": False, "error": err or "仲裁调用失败", "error_attribution": ""}
     parsed = parse_grading_result(raw, confirmed_transcription=True)

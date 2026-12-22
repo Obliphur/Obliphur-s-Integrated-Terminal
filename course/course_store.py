@@ -2163,10 +2163,11 @@ class CourseStore:
                     continue
                 resume = gobj.get("resume")
                 if isinstance(resume, dict):
-                    for it in resume.get("draft_images") or []:
-                        h = str((it.get("sha256") or it.get("id")) if isinstance(it, dict) else it or "").strip().lower()
-                        if sha_re.match(h):
-                            refs.add(h)
+                    for rk in ("draft_images", "question_image_refs"):
+                        for it in resume.get(rk) or []:
+                            h = str((it.get("sha256") or it.get("id")) if isinstance(it, dict) else it or "").strip().lower()
+                            if sha_re.match(h):
+                                refs.add(h)
                 for wb in (gobj.get("wrong_book") or [])[-120:]:
                     if not isinstance(wb, dict):
                         continue

@@ -24,7 +24,8 @@ from .storage import atomic_write_json, read_json
 AI_PROTOCOLS = ("openai", "anthropic", "gemini")
 AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
 VISION_ROLES = ("vision_reader", "grader_primary", "grader_secondary", "arbiter")
-ALL_AI_ROLES = AI_ROLES + VISION_ROLES
+IMAGE_GEN_ROLES = ("image_generator",)
+ALL_AI_ROLES = AI_ROLES + VISION_ROLES + IMAGE_GEN_ROLES
 PERSONAL_USE_COPYRIGHT_NOTE = "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
 _TEACHER_REFERENCE_SECTION_RE = re.compile(
     r"\n【参考(?:答案|解析)[^】]*】.*?(?=\n【参考(?:答案|解析)[^】]*】|\n\n【学生提问/作答】|$)",
@@ -75,18 +76,34 @@ def _validate_http_url(url: str) -> None:
 def _format_image_refs_note(image_refs: Any) -> str:
     if not isinstance(image_refs, list) or not image_refs:
         return ""
-    shas: list[str] = []
+    q_cnt = 0
+    a_shas: list[str] = []
+    a_cnt = 0
     for ref in image_refs:
         if isinstance(ref, dict):
+            role = str(ref.get("role") or "").strip().lower()
             h = str(ref.get("sha256") or ref.get("hash") or "").strip().lower()
+            if role == "question":
+                q_cnt += 1
+                continue
+            a_cnt += 1
+            if h:
+                a_shas.append(h[:8])
         else:
             h = str(ref or "").strip().lower()
-        if h:
-            shas.append(h[:8])
-    if shas:
-        preview = "、".join(shas[:4]) + ("…" if len(shas) > 4 else "")
-        return f"[附作答图片 {len(image_refs)} 张: {preview}]"
-    return f"[附作答图片 {len(image_refs)} 张]"
+            a_cnt += 1
+            if h:
+                a_shas.append(h[:8])
+    parts: list[str] = []
+    if q_cnt:
+        parts.append(f"[附题目配图 {q_cnt} 张]")
+    if a_cnt:
+        if a_shas:
+            preview = "、".join(a_shas[:4]) + ("…" if len(a_shas) > 4 else "")
+            parts.append(f"[附作答图片 {a_cnt} 张: {preview}]")
+        else:
+            parts.append(f"[附作答图片 {a_cnt} 张]")
+    return " ".join(parts)
 AI_ROLE_LABELS = {
     "teacher": "授课教师（仅讲授与答疑，不负责出题）",
     "generator": "出题模型（独立负责出题与知识索引）",
@@ -97,6 +114,7 @@ AI_ROLE_LABELS = {
     "grader_primary": "主阅卷（多模态主路批改）",
     "grader_secondary": "副阅卷（异构双路交叉批改）",
     "arbiter": "终审仲裁（分歧与异议复核）",
+    "image_generator": "生图模型（题目配图，可选）",
 }
 
 DEFAULT_TEACHER_STYLE = (
@@ -662,6 +680,7 @@ def verify_and_correct_exercise(
     exercise: dict[str, Any],
     *,
     subject: str = "",
+    media_store: Any = None,
     fallback_profiles: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     max_retries: int = 2,
 ) -> dict[str, Any]:
@@ -669,6 +688,8 @@ def verify_and_correct_exercise(
     if not isinstance(exercise, dict):
         return exercise
     import time
+    from .question_images import load_question_images
+    from .vision_pipeline import _is_vision_error, check_vision_profile
     out = dict(exercise)
     candidates = [p for p in [profile, *(fallback_profiles or ())] if isinstance(p, dict) and p]
     if not candidates:
@@ -692,7 +713,7 @@ def verify_and_correct_exercise(
         "answer": str(exercise.get("expected_answer") or exercise.get("answer") or ""),
         "solution": str(exercise.get("solution") or ""),
     }
-    system = (
+    base_system = (
         "你是课程系统的独立验证模型。请核对给定题目的条件、设问、答案和解析是否一致、完整且无事实或计算错误。"
         f"{PERSONAL_USE_COPYRIGHT_NOTE}"
         "你有权直接修正题目中的错误。只输出 JSON 对象，字段为 valid、stem、answer、solution。"
@@ -716,13 +737,50 @@ def verify_and_correct_exercise(
     for prof in plan:
         attempts += 1
         last_model = str(prof.get("model") or prof.get("label") or "")
+        q_urls, q_metas = load_question_images(
+            exercise,
+            media_store,
+            protocol=str(prof.get("protocol") or "openai"),
+            model=str(prof.get("model") or ""),
+        )
+        can_send_imgs = bool(q_urls) and check_vision_profile(prof)[0]
+        sys_txt = base_system + (
+            "所附「题目图」是题干的一部分，请一并核对其图示信息、条件与文字题干、答案、解析是否一致。"
+            if can_send_imgs
+            else ""
+        )
+        if can_send_imgs:
+            try:
+                user_content: Any = _build_image_user_content(
+                    prof,
+                    q_urls,
+                    user,
+                    image_metas=q_metas,
+                    label_pages=True,
+                    max_images=max(6, len(q_urls)),
+                )
+            except Exception:
+                can_send_imgs = False
+                user_content = user
+                sys_txt = base_system
+        else:
+            user_content = user
         try:
-            raw = call_model_text(prof, system, [{"role": "user", "content": user}], json_output=True)
+            raw = call_model_text(prof, sys_txt, [{"role": "user", "content": user_content}], json_output=True)
             checked = extract_json_object(raw)
         except Exception as exc:
-            last_err_kind = "call_error"
-            last_err_msg = str(exc).strip()[:200]
-            continue
+            if can_send_imgs and _is_vision_error(exc):
+                try:
+                    raw = call_model_text(prof, base_system, [{"role": "user", "content": user}], json_output=True)
+                    checked = extract_json_object(raw)
+                except Exception as exc2:
+                    last_err_kind = "call_error"
+                    last_err_msg = str(exc2).strip()[:200]
+                    continue
+            else:
+                last_err_kind = "call_error"
+                last_err_msg = str(exc).strip()[:200]
+                continue
         if not isinstance(checked, dict) or not isinstance(checked.get("valid"), bool):
             last_err_kind = "invalid_json"
             last_err_msg = "验证模型未返回含 valid 布尔值的合法 JSON"
@@ -1208,6 +1266,15 @@ class CourseAIStore:
 
         with self._lock:
             models = self._state["models"]
+            if role == "image_generator":
+                pid = models["roles"].get("image_generator")
+                if pid:
+                    for p in models["profiles"]:
+                        if p["id"] == pid and usable(p):
+                            return copy.deepcopy(p)
+                if isinstance(fallback, dict) and usable(fallback):
+                    return copy.deepcopy(fallback)
+                return None
             pid = models["roles"].get(role) or models["main"]
             if not pid and role in VISION_ROLES:
                 pid = models["roles"].get("evaluator") or models["roles"].get("verifier") or models["main"]
@@ -1745,6 +1812,7 @@ class CourseAIStore:
         learner_summary: str = "",
         request_id: str = "",
         image_data: str | list[str] = "",
+        image_metas: list[dict[str, Any]] | None = None,
         image_refs: list[dict[str, Any] | str] | None = None,
         practice_axes=None,
         fallback_profile: dict[str, Any] | None = None,
@@ -1768,16 +1836,51 @@ class CourseAIStore:
         if practice_axes:
             from ai_assist.quality import practice_profile
             prof = practice_profile(prof, *practice_axes, explain=True, prompt=q)
-        if img:
-            user_content: Any = _build_image_user_content(
-                prof, img, q or "请看我附上的作答/草稿图片并点评。",
-                max_bytes=6 * 1024 * 1024,
-            )
+        only_question_imgs = bool(
+            img
+            and isinstance(image_metas, list)
+            and len(image_metas) > 0
+            and all(isinstance(m, dict) and str(m.get("role") or "") == "question" for m in image_metas)
+        )
+        sent_with_imgs = False
+        text_fallback_prompt = q or "请看我附上的作答/草稿图片并点评。"
+        if only_question_imgs and prof.get("supports_vision") is False:
+            user_content: Any = f"{text_fallback_prompt}\n[注：本题附有配图，但当前授课教师模型不支持查看图片]"
+        elif img:
+            max_imgs = max(10, len(img)) if isinstance(img, list) else 10
+            try:
+                user_content = _build_image_user_content(
+                    prof, img, text_fallback_prompt,
+                    max_bytes=6 * 1024 * 1024,
+                    max_images=max_imgs,
+                    image_metas=image_metas,
+                    label_pages=True,
+                )
+                sent_with_imgs = True
+            except ValueError:
+                if only_question_imgs:
+                    user_content = f"{text_fallback_prompt}\n[注：本题附有配图，但图片加载失败]"
+                else:
+                    raise
         else:
             user_content = q
         history_msgs.append({"role": "user", "content": user_content})
         from visual_widgets import GUIDE
-        raw_reply = call_model_text(prof, system + '\n' + GUIDE, history_msgs)
+        try:
+            raw_reply = call_model_text(prof, system + '\n' + GUIDE, history_msgs)
+        except Exception as exc:
+            if sent_with_imgs and only_question_imgs:
+                from .vision_pipeline import _is_vision_error
+                if _is_vision_error(exc):
+                    history_msgs[-1] = {
+                        "role": "user",
+                        "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前授课教师模型不支持查看图片]",
+                    }
+                    raw_reply = call_model_text(prof, system + '\n' + GUIDE, history_msgs)
+                else:
+                    raise
+            else:
+                raise
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
             reply = raw_reply

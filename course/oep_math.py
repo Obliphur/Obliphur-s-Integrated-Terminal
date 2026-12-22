@@ -271,7 +271,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             self._save()
         return self.snapshot()
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in MODULE_MAP else "M01"
         if not profile:
@@ -318,6 +318,10 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 + (f"\n【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】本题优先考查以下尚未练熟的基础知识/技巧：{basic_target_text}" if basic_target_text else "")
                 + dedup_hint
             )
+        from .question_images import materialize_question_image, question_image_prompt_instruction
+        img_note = question_image_prompt_instruction(bool(image_gen_profile), has_diagram_tools=True)
+        if img_note:
+            usr_p += "\n\n" + img_note
         if competency_prompt:
             usr_p += "\n\n" + str(competency_prompt).strip()
         usr_p += "\n\n" + EXERCISE_JSON_RULE
@@ -331,6 +335,13 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         if not (obj and str(obj.get("stem") or "").strip() and answer):
             raise RuntimeError("模型返回内容无法解析为合法题目 JSON，请重试。")
         diagram_svg = render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or ""))
+        q_refs, q_fallback = materialize_question_image(
+            obj,
+            diagram_svg=diagram_svg,
+            image_gen_profile=image_gen_profile,
+            media_store=getattr(self, "_media_store", None),
+            subject=self.course_id,
+        )
         ex = {
             "id": f"ex_{uuid.uuid4().hex[:10]}",
             "module_id": mid,
@@ -356,6 +367,10 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             "basic_target_id": basic_target_id,
             "question_prompt": question_prompt,
         }
+        if q_refs:
+            ex["question_image_refs"] = q_refs
+        elif q_fallback:
+            ex["question_images"] = q_fallback
         if isinstance(obj.get("assessment_plan"), list):
             ex["assessment_plan"] = copy.deepcopy(obj["assessment_plan"])
 
@@ -424,6 +439,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             comp_prompt_eff = str(grading_competency_prompt or "").strip()
             if prefer_note:
                 comp_prompt_eff = f"{comp_prompt_eff}\n{prefer_note}".strip()
+            q_urls, q_metas = self._load_exercise_question_images(ex, protocol=g_proto, model=g_model)
             res = grade_multimodal(
                 subject_id=self.course_id,
                 question_text=question_text(ex),
@@ -434,6 +450,8 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 images=img_pack["urls"],
                 image_metas=img_pack["metas"],
                 image_hashes=img_pack["hashes"],
+                question_images=q_urls or None,
+                question_image_metas=q_metas or None,
                 primary_profile=g_prof,
                 secondary_profiles=secondary_profiles,
                 arbiter_profile=arbiter_profile,
@@ -506,11 +524,13 @@ class OEPMathStore(GaokaoSingleSubjectStore):
                 if comp_prompt:
                     sys_p += comp_prompt
                 usr_p = f"题干：{question_text(ex)}\n标准答案：{ex['expected_answer']}\n学生答案：{ans_clean}\n学生过程：{process[:2000]}"
-                raw_fb = call_model_text(
+                raw_fb = self._call_evaluator_with_question_images(
                     practice_profile(evaluator_profile, question=ex),
                     sys_p,
-                    [{"role": "user", "content": usr_p}],
+                    usr_p,
+                    ex,
                     json_output=bool(comp_prompt),
+                    call_fn=call_model_text,
                 )
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:

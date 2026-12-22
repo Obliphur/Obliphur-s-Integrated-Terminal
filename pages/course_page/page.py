@@ -62,6 +62,7 @@ _ALL_AI_ROLES = (
     "grader_primary",
     "grader_secondary",
     "arbiter",
+    "image_generator",
 )
 _AI_ROLE_LABELS = {
     "teacher": "授课教师（仅讲授与答疑，不负责出题）",
@@ -73,6 +74,7 @@ _AI_ROLE_LABELS = {
     "grader_primary": "主判卷模型（可选）",
     "grader_secondary": "副判卷模型（可选双路复核）",
     "arbiter": "仲裁复核模型（可选）",
+    "image_generator": "生图模型（题目配图，可选）",
 }
 
 _MAX_GEN_LOG_BYTES = 512 * 1024
@@ -743,6 +745,21 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _ai_profile(self, role: str = "evaluator") -> dict | None:
         cfg = self._oit_ai_config()
+        if role == "image_generator":
+            assigned = (self.ai_store.public_model_config().get("roles") or {}).get("image_generator")
+            if not assigned:
+                return None
+            if cfg is not None and assigned in getattr(cfg, "profiles", {}):
+                try:
+                    prof = cfg.profile(assigned)
+                    if isinstance(prof, dict):
+                        if ai_assist.is_cli_profile(prof):
+                            return None
+                        ai_assist.check_profile(prof)
+                        return prof
+                except Exception:
+                    return None
+            return self.ai_store.resolve_role_profile("image_generator")
         if cfg is not None:
             try:
                 assigned = (self.ai_store.public_model_config().get("roles") or {}).get(role)
@@ -1212,7 +1229,12 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         verify_err = ""
         try:
             from course.course_ai import verify_and_correct_exercise
-            corrected = verify_and_correct_exercise(self._ai_profile("verifier"), exercise, subject=subject)
+            corrected = verify_and_correct_exercise(
+                self._ai_profile("verifier"),
+                exercise,
+                subject=subject,
+                media_store=getattr(self, "attempt_media", None),
+            )
         except Exception as exc:
             verify_err = str(exc)[:300]
             out = dict(exercise)

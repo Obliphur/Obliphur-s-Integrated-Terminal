@@ -1019,8 +1019,8 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
         raise AIError("format", "生图提示词为空")
     protocol = str(profile.get("protocol") or "").lower()
     if protocol in ("cli", "anthropic"):
-        raise AIError("config", "当前「生图模型（小屋记录）」未配置为生图模型（当前为 "
-                                f"{profile.get('model') or protocol}），请先在「设置 → 模型」中选择 Gemini 图像模型或 gpt-image 模型")
+        raise AIError("config", "当前「生图模型」未配置为生图模型（当前为 "
+                                f"{profile.get('model') or protocol}），请先在「设置 → 模型」或课程「模型配置」中选择 Gemini 图像模型或 gpt-image 模型")
 
     if protocol == "gemini":
         url = endpoint(profile)

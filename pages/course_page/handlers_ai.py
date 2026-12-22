@@ -43,6 +43,7 @@ class _AIHandlersMixin:
             if role not in (
                 "teacher", "generator", "verifier", "evaluator", "compressor",
                 "vision_reader", "grader_primary", "grader_secondary", "arbiter",
+                "image_generator",
             ):
                 return {"ok": False, "error": f"未知角色：{role}"}
             with self.ai_store._lock:
@@ -133,23 +134,70 @@ class _AIHandlersMixin:
             prompt = str(body.get("prompt") or "").strip()
             image_data = body.get("image") or ""
             image_refs = body.get("image_refs") if isinstance(body.get("image_refs"), list) else []
+            q_refs_raw = body.get("question_image_refs") if isinstance(body.get("question_image_refs"), list) else []
             unit = str(body.get("unit") or "")
             unit_info = str(body.get("unit_info") or "")
             exercise_id = str(body.get("exercise_id") or "")
             lesson_mode = bool(body.get("lesson_mode", False))
             lesson_id = str(body.get("lesson_id") or "").strip()
             req_id = str(body.get("request_id") or uuid.uuid4().hex)
-            if not prompt and not image_data and not image_refs:
+            if not prompt and not image_data and not image_refs and not q_refs_raw:
                 return {"ok": False, "error": "请输入提问内容或粘贴图片。"}
+            # 解析题目配图（优先使用请求携带的 question_image_refs，缺失时按 exercise_id 从当前学科仓库检索）
+            from course.question_images import load_question_images, sanitize_question_image_refs
+            q_refs = sanitize_question_image_refs(q_refs_raw)
+            matched_ex = None
+            if exercise_id and hasattr(self, "_practice_store"):
+                pstore = self._practice_store(course)
+                if pstore is not None and hasattr(pstore, "_state"):
+                    try:
+                        with pstore._lock:
+                            st_dict = pstore._state or {}
+                            for bk in ("exercises", "exercise_queue", "staged_questions"):
+                                bucket = st_dict.get(bk) or {}
+                                if isinstance(bucket, dict):
+                                    for v in bucket.values():
+                                        rows = v if isinstance(v, list) else [v]
+                                        for r in rows:
+                                            if isinstance(r, dict) and str(r.get("id") or "") == exercise_id:
+                                                matched_ex = dict(r)
+                                                break
+                                        if matched_ex:
+                                            break
+                                if matched_ex:
+                                    break
+                            if not matched_ex:
+                                for wb in (st_dict.get("wrong_book") or []):
+                                    if isinstance(wb, dict) and str(wb.get("id") or wb.get("exercise_id") or "") == exercise_id:
+                                        matched_ex = dict(wb)
+                                        break
+                    except Exception:
+                        matched_ex = None
+            if not q_refs and matched_ex:
+                q_refs = sanitize_question_image_refs(matched_ex.get("question_image_refs"))
+            fallback = self._ai_profile("teacher")
+            t_proto = str((fallback or {}).get("protocol") or "openai")
+            t_model = str((fallback or {}).get("model") or "")
+            q_urls, q_metas = load_question_images(
+                matched_ex,
+                getattr(self, "attempt_media", None),
+                refs=q_refs or None,
+                protocol=t_proto,
+                model=t_model,
+            )
             # 若前端只传 image_refs 而未传 base64，按需从 AttemptMediaStore 解码回填给多模态教师
-            resolved_images = image_data
+            resolved_student_urls: list[str] = []
+            if isinstance(image_data, list):
+                resolved_student_urls = [str(u) for u in image_data if isinstance(u, str) and u.strip()]
+            elif isinstance(image_data, str) and image_data.strip():
+                resolved_student_urls = [image_data.strip()]
             image_warnings: list[str] = []
             max_teacher_images = 6
             if image_refs and len(image_refs) > max_teacher_images:
                 dropped_cnt = len(image_refs) - max_teacher_images
                 image_refs = image_refs[:max_teacher_images]
                 image_warnings.append(f"提问附带图片超过 {max_teacher_images} 张，已保留前 {max_teacher_images} 张（忽略 {dropped_cnt} 张）。")
-            if not resolved_images and image_refs and getattr(self, "attempt_media", None) is not None:
+            if not resolved_student_urls and image_refs and getattr(self, "attempt_media", None) is not None:
                 tmp_urls = []
                 failed_cnt = 0
                 for ref in image_refs:
@@ -174,22 +222,35 @@ class _AIHandlersMixin:
                     else:
                         failed_cnt += 1
                 if tmp_urls:
-                    resolved_images = tmp_urls
+                    resolved_student_urls = tmp_urls
                     if failed_cnt > 0:
                         image_warnings.append(f"有 {failed_cnt} 张图片读取失败，已仅携带成功读取的 {len(tmp_urls)} 张。")
                 elif failed_cnt > 0:
-                    if not prompt:
+                    if not prompt and not q_urls:
                         return {"ok": False, "error": f"所选 {failed_cnt} 张图片均读取失败，请重新上传或拍摄后再提问。"}
                     image_warnings.append(f"所选 {failed_cnt} 张图片均读取失败，本次提问未附带图片。")
-            elif not resolved_images and image_refs and getattr(self, "attempt_media", None) is None:
-                if not prompt:
+            elif not resolved_student_urls and image_refs and getattr(self, "attempt_media", None) is None:
+                if not prompt and not q_urls:
                     return {"ok": False, "error": "媒体存储未就绪，无法读取所选图片，请重新上传或粘贴图片。"}
                 image_warnings.append("媒体存储未就绪，本次提问未附带已引用的图片。")
+            # 题目配图始终排在最前，且不占用学生的 6 张作答图片配额
+            student_metas = [
+                {"role": "answer", "page": i + 1, "note": ""}
+                for i in range(len(resolved_student_urls))
+            ]
+            resolved_images: Any = q_urls + resolved_student_urls
+            all_metas = q_metas + student_metas
+            combined_refs: list[dict] = list(q_refs)
+            for ref in image_refs:
+                if isinstance(ref, dict):
+                    combined_refs.append(ref)
+                elif ref:
+                    combined_refs.append({"sha256": str(ref)})
+            image_refs = combined_refs
             effective_prompt = prompt
             if image_warnings:
                 warn_line = "；".join(image_warnings)
                 effective_prompt = f"{prompt}\n\n[图片提示：{warn_line}]".strip() if prompt else f"[图片提示：{warn_line}]"
-            fallback = self._ai_profile("teacher")
             job_id = f"tjob_{uuid.uuid4().hex[:10]}"
             with self._teacher_jobs_lock:
                 self._teacher_jobs[job_id] = {"status": "running"}
@@ -208,6 +269,7 @@ class _AIHandlersMixin:
                         learner_summary=learner_summary,
                         request_id=req_id,
                         image_data=resolved_images,
+                        image_metas=all_metas or None,
                         practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
                         fallback_profile=fallback,
                     )
@@ -217,6 +279,7 @@ class _AIHandlersMixin:
                         res = self.ai_store.ask_teacher(**ask_kw)
                     except TypeError:
                         ask_kw.pop("image_refs", None)
+                        ask_kw.pop("image_metas", None)
                         res = self.ai_store.ask_teacher(**ask_kw)
                     if image_refs and isinstance(res, dict) and isinstance(res.get("exchange"), dict):
                         res["exchange"].setdefault("image_refs", image_refs)

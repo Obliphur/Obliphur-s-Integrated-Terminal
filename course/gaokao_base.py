@@ -574,15 +574,80 @@ class GaokaoSubjectStore(CourseSubjectStore):
                         _collect(w.get(k))
             for h in self._state.get("history") or []:
                 if isinstance(h, dict):
-                    _collect(h.get("user_image_refs"))
-            exs = self._state.get("exercises") or {}
-            if isinstance(exs, dict):
-                for v in exs.values():
-                    rows = v if isinstance(v, list) else [v]
-                    for r in rows:
-                        if isinstance(r, dict):
-                            _collect(r.get("user_image_refs"))
+                    for k in ("user_image_refs", "question_image_refs"):
+                        _collect(h.get(k))
+            for bucket_key in ("exercises", "exercise_queue", "staged_questions"):
+                bucket = self._state.get(bucket_key) or {}
+                if isinstance(bucket, dict):
+                    for v in bucket.values():
+                        rows = v if isinstance(v, list) else [v]
+                        for r in rows:
+                            if isinstance(r, dict):
+                                for k in ("user_image_refs", "question_image_refs"):
+                                    _collect(r.get(k))
         return out
+
+    def _load_exercise_question_images(
+        self,
+        ex: dict[str, Any] | None,
+        *,
+        protocol: str = "openai",
+        model: str = "",
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """读取题目附带的生图配图为 (data_urls, metas)，meta 均标注 role='question'。"""
+        from .question_images import load_question_images
+        return load_question_images(
+            ex,
+            getattr(self, "_media_store", None),
+            protocol=protocol,
+            model=model,
+        )
+
+    def _call_evaluator_with_question_images(
+        self,
+        prof: dict[str, Any],
+        sys_p: str,
+        usr_p: str,
+        ex: dict[str, Any] | None,
+        *,
+        json_output: bool = False,
+        call_fn: Any = None,
+    ) -> str:
+        """纯文字作答提交时，若题目本身附有配图，一并发送题目图给阅卷/评估模型；不支持看图时平滑退回纯文本。"""
+        from .course_ai import _build_image_user_content, call_model_text
+        from .vision_pipeline import _is_vision_error, check_vision_profile
+
+        invoke = call_fn or call_model_text
+        q_urls, q_metas = self._load_exercise_question_images(
+            ex,
+            protocol=str(prof.get("protocol") or "openai"),
+            model=str(prof.get("model") or ""),
+        )
+        can_send = bool(q_urls) and check_vision_profile(prof)[0]
+        if can_send:
+            sys_eff = sys_p + "\n【题目配图】所附「题目图」是题干的一部分（并非学生作答），请结合图示条件与文字题干进行评判。"
+            try:
+                content = _build_image_user_content(
+                    prof,
+                    q_urls,
+                    usr_p,
+                    image_metas=q_metas,
+                    label_pages=True,
+                    max_images=max(6, len(q_urls)),
+                )
+            except Exception:
+                can_send = False
+                sys_eff = sys_p
+                content = usr_p
+        else:
+            sys_eff = sys_p
+            content = usr_p
+        try:
+            return invoke(prof, sys_eff, [{"role": "user", "content": content}], json_output=json_output)
+        except Exception as exc:
+            if can_send and _is_vision_error(exc):
+                return invoke(prof, sys_p, [{"role": "user", "content": usr_p}], json_output=json_output)
+            raise
 
     def transcribe_exercise(
         self,
@@ -739,6 +804,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
         now_s = _now_iso()
         existing = next((item for item in book if item.get("id") == ex_id), None)
         refs_list = [dict(r) for r in (user_image_refs or ()) if isinstance(r, dict) and r.get("sha256")]
+        q_refs_list = [dict(r) for r in (ex.get("question_image_refs") or ()) if isinstance(r, dict) and r.get("sha256")]
         if not is_correct:
             if existing is not None:
                 existing["wrong_count"] = int(existing.get("wrong_count") or 1) + 1
@@ -755,6 +821,8 @@ class GaokaoSubjectStore(CourseSubjectStore):
                     if not existing.get("first_image_refs"):
                         existing["first_image_refs"] = list(refs_list)
                     existing["user_image_refs"] = list(refs_list)
+                if q_refs_list and not existing.get("question_image_refs"):
+                    existing["question_image_refs"] = list(q_refs_list)
                 if image_hashes:
                     existing["image_hashes"] = list(image_hashes)
                 if image_count:
@@ -795,6 +863,8 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 if refs_list:
                     entry["first_image_refs"] = list(refs_list)
                     entry["user_image_refs"] = list(refs_list)
+                if q_refs_list:
+                    entry["question_image_refs"] = list(q_refs_list)
                 if origin_img_ref and isinstance(origin_img_ref, dict):
                     entry["origin_img_ref"] = dict(origin_img_ref)
                 if image_hashes:
@@ -1447,12 +1517,13 @@ class GaokaoSubjectStore(CourseSubjectStore):
             return None, "skipped", ""
         try:
             from .vision_pipeline import arbitrate_dispute
-            imgs: list[str] = []
+            proto = str(arbiter_profile.get("protocol") or "openai").strip().lower() or "openai"
+            arb_model = str(arbiter_profile.get("model") or "")
+            imgs, img_metas = self._load_exercise_question_images(ex_copy, protocol=proto, model=arb_model)
             media_store = getattr(self, "_media_store", None)
             if media_store is not None and ex_copy.get("user_image_refs"):
-                proto = str(arbiter_profile.get("protocol") or "openai").strip().lower() or "openai"
                 ref_list = [r for r in ex_copy["user_image_refs"] if isinstance(r, dict) and r.get("sha256")]
-                for r in ref_list:
+                for idx, r in enumerate(ref_list):
                     sha = str(r["sha256"]).strip().lower()
                     u = ""
                     if hasattr(media_store, "get_grade_bytes"):
@@ -1469,12 +1540,18 @@ class GaokaoSubjectStore(CourseSubjectStore):
                         u = media_store.to_data_url(sha, kind="orig")
                     if u:
                         imgs.append(u)
+                        img_metas.append({
+                            "role": str(r.get("role") or "answer"),
+                            "page": idx + 1,
+                            "note": str(r.get("note") or ""),
+                        })
             arb_res = arbitrate_dispute(
                 subject_id=self.course_id,
                 exercise=ex_copy,
                 arbiter_profile=arbiter_profile,
                 dispute_reason=reason,
                 images=imgs,
+                image_metas=img_metas or None,
             )
         except Exception as exc:
             return None, "failed", str(exc).strip()[:300] or "仲裁调用异常"

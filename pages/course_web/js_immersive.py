@@ -331,6 +331,10 @@ function _sendImmersiveMessage(promptText, imageData) {
     return true;
   };
 
+  const curExForQImg = (jobKind === 'practice')
+    ? (immersiveMode.currentExercise || ((state && state[jobSubject]) && state[jobSubject].current_exercise) || null)
+    : null;
+  const qImageRefs = (curExForQImg && Array.isArray(curExForQImg.question_image_refs)) ? curExForQImg.question_image_refs : [];
   postAction({
     type: 'ai_teacher_ask', practice_axes: practiceAxes,
     course: jobSubject,
@@ -338,6 +342,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     prompt: ctxPrefix,
     image: imgRefs.length ? img.filter((_, i) => !imgRefsRaw[i]) : img,
     image_refs: imgRefs,
+    question_image_refs: qImageRefs,
     practice_mode: jobKind === 'practice',
     lesson_mode: jobKind === 'lesson',
     lesson_id: jobLessonId,
@@ -649,7 +654,7 @@ function renderImmersiveOverlay() {
             (ex && !ex.disputed && !m.detached ? '<button class="btn btn-err" id="btnImDispute">标记异议</button>' : '') +
           '</div>' +
         '</div>' +
-        (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '') +
+        (ex && typeof renderQuestionMediaHtml === 'function' ? renderQuestionMediaHtml(ex) : (ex && ex.diagram_svg ? '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>' : '')) +
         promptBadge(ex) + '<div style="line-height:1.75;user-select:text">' + renderSimpleMd(active ? active.stem : (ex && ex.stem) || m.refText || '暂无题目，点击右上角生成。') + '</div>' + choiceOptions +
       '</div>') +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
@@ -1479,6 +1484,9 @@ function renderImmersiveOverlay() {
       }
       renderImmersiveOverlay();
     };
+    root.querySelectorAll('[data-ac-zoom]').forEach(img => {
+      img.onclick = () => _imOpenImageLightbox(img.getAttribute('data-ac-zoom'));
+    });
     const btnDisp = document.getElementById('btnImDispute');
     if (btnDisp) {
       btnDisp.onclick = async () => {

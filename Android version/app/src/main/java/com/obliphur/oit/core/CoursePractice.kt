@@ -149,6 +149,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
         questionPrompt: String = "",
         questionType: String = "normal",
         assessmentPlans: List<JSONArray> = emptyList(),
+        questionImageRefs: List<JSONArray> = emptyList(),
     ): JSONObject {
         val drills = if (theory && stems.isEmpty()) CourseTheory.items(unit, formal).shuffled() else emptyList()
         val normType = questionType.takeIf { it in setOf("normal", "composite", "extended") } ?: "normal"
@@ -167,6 +168,10 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
                         val plan = assessmentPlans.getOrNull(idx)
                         if (plan != null && plan.length() > 0) {
                             put("assessment_plan", plan)
+                        }
+                        val qRefs = questionImageRefs.getOrNull(idx)
+                        if (qRefs != null && qRefs.length() > 0) {
+                            put("question_image_refs", qRefs)
                         }
                     }
             }

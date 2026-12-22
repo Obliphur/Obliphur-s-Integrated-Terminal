@@ -627,6 +627,44 @@ function _gaokaoChoiceOptionsHtml(ex) {
       '<div class="dim"><strong>' + esc((opt && opt.label) || '') + '.</strong> ' + renderSimpleMd((opt && opt.text) || '') + '</div>'
     ).join('') + '</div>';
 }
+function renderQuestionMediaHtml(ex) {
+  if (!ex || typeof ex !== 'object') return '';
+  let out = '';
+  if (ex.diagram_svg) {
+    out += '<div style="margin:6px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
+  }
+  const refs = Array.isArray(ex.question_image_refs) ? ex.question_image_refs : [];
+  const fallbacks = Array.isArray(ex.question_images) ? ex.question_images : [];
+  const items = [];
+  refs.forEach((r, idx) => {
+    const norm = _normalizeImageRef(r);
+    if (!norm) return;
+    const orig = _mediaUrlWithToken(norm.orig_url || norm.thumb_url);
+    const caption = (r && typeof r === 'object' && r.caption) ? String(r.caption) : '';
+    items.push({ src: orig, zoom: orig, caption, idx: idx + 1 });
+  });
+  if (!items.length && fallbacks.length) {
+    fallbacks.forEach((u, idx) => {
+      const us = String(u || '').trim();
+      if (us.startsWith('data:image/')) {
+        items.push({ src: us, zoom: us, caption: '', idx: idx + 1 });
+      }
+    });
+  }
+  if (items.length) {
+    out += '<div class="q-media-list" style="display:flex;flex-wrap:wrap;gap:10px;margin:8px 0">' +
+      items.map(it =>
+        '<figure style="margin:0;max-width:100%">' +
+          '<img src="' + esc(it.src) + '" data-ac-zoom="' + esc(it.zoom) + '" alt="' + esc(it.caption || ('题目配图 ' + it.idx)) + '" ' +
+            'style="max-width:100%;max-height:360px;border-radius:8px;border:1px solid var(--border);background:#fff;cursor:zoom-in;display:block" />' +
+          (it.caption ? '<figcaption class="dim" style="font-size:12px;margin-top:4px">' + esc(it.caption) + '</figcaption>' : '') +
+        '</figure>'
+      ).join('') +
+    '</div>';
+  }
+  return out;
+}
+
 function questionContext(ex) {
   return (ex.question_prompt ? '【原出题提示词】' + ex.question_prompt + '\n' : '') + (ex.stem || '');
 }
@@ -764,6 +802,7 @@ function _gaokaoWrongBookHtml(subjKey, sub, opts) {
               '</div>' : '') +
               '<details class="gk-details-inline" style="margin:0"><summary>' + esc(shortStem || '查看原题') + '</summary>' +
                 '<div class="gk-details-body">' +
+                  renderQuestionMediaHtml(w) +
                   '<div>' + renderSimpleMd(stem) + '</div>' +
                   (w && w.expected_answer ? '<div class="dim"><strong>参考答案：</strong>' + renderSimpleMd(w.expected_answer) + '</div>' : '') +
                   (w && w.solution ? '<div><strong>参考解析：</strong>\n' + renderSimpleMd(w.solution) + '</div>' : '') +
@@ -800,7 +839,11 @@ function _bindGaokaoWrongBook(area, subjKey, sub) {
       const idx = parseInt(btn.getAttribute('data-wb-ask'), 10);
       const w = wb[idx];
       if (!w) return;
-      askTeacherWithContext(subjKey, '请帮我复盘错题本中的这道题（模块 ' + (w.module_id || '') + '），找出我容易踩的坑：\n' + (w.stem || ''));
+      askTeacherWithContext(
+        subjKey,
+        '请帮我复盘错题本中的这道题（模块 ' + (w.module_id || '') + '），找出我容易踩的坑：\n' + (w.stem || ''),
+        { exerciseId: w.id || w.exercise_id || '', moduleId: w.module_id || '', questionImageRefs: w.question_image_refs || [] },
+      );
     });
   });
   area.querySelectorAll('[data-wb-retry]').forEach(btn => {
@@ -1069,7 +1112,7 @@ function renderScienceModuleView(area, subjectKey) {
           '<div class="gk-ctrl-group">' + promptField(sel) + '<button class="btn btn-primary" id="btnEnterPractice">进入沉浸刷题</button></div>' +
         '</div>' +
         (ex
-          ? '<div class="exchange-prompt"><strong>当前待练题目</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+          ? renderQuestionMediaHtml(ex) + '<div class="exchange-prompt"><strong>当前待练题目</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
             '<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">' +
               '<button type="button" class="btn btn-primary" id="btnEnterPracticeQuick">在沉浸工作台继续作答</button>' +
               '<button type="button" class="btn" data-gk-tab="archive">查看错题档案</button>' +
@@ -1090,6 +1133,9 @@ function renderScienceModuleView(area, subjectKey) {
   }
 
   area.innerHTML = html;
+  area.querySelectorAll('[data-ac-zoom]').forEach(img => {
+    img.addEventListener('click', () => _openQuickZoom(img.getAttribute('data-ac-zoom')));
+  });
   _bindGaokaoTabActions(area, subjectKey, curMod, runGen);
   _bindGaokaoWrongBook(area, subjectKey, sub);
 
@@ -1128,8 +1174,11 @@ async function renderStagedQuestions(area) {
     subjects.map(subject => {
       const rows = grouped.get(subject) || [];
       return '<details class="lit-details" open style="margin-top:10px"><summary><strong>' + esc(STAGED_SUBJECTS[subject]) + '（' + rows.length + '）</strong></summary>' +
-        (rows.length ? rows.map((ex, idx) => '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span><span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div><button class="btn btn-primary" data-unstage-subject="' + subject + '" data-unstage="' + idx + '">取消暂存并加入题目池</button></div><div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>').join('') : '<div class="dim" style="margin:8px 0">目前没有暂存题目。</div>') + '</details>';
+        (rows.length ? rows.map((ex, idx) => '<div class="card" style="margin-top:8px"><div class="row"><span class="pill">' + esc(ex.module_id || '') + '</span><span class="dim">难度 ' + Number(ex.difficulty || 0) + '</span><div class="spacer"></div><button class="btn btn-primary" data-unstage-subject="' + subject + '" data-unstage="' + idx + '">取消暂存并加入题目池</button></div>' + renderQuestionMediaHtml(ex) + '<div style="margin-top:8px;line-height:1.7">' + renderSimpleMd(ex.stem || '') + '</div></div>').join('') : '<div class="dim" style="margin:8px 0">目前没有暂存题目。</div>') + '</details>';
     }).join('') + '</div>';
+  area.querySelectorAll('[data-ac-zoom]').forEach(img => {
+    img.addEventListener('click', () => _openQuickZoom(img.getAttribute('data-ac-zoom')));
+  });
   area.querySelectorAll('[data-unstage]').forEach(btn => btn.onclick = async () => {
     const subject = btn.getAttribute('data-unstage-subject');
     const ex = (grouped.get(subject) || [])[Number(btn.getAttribute('data-unstage'))];
@@ -1271,7 +1320,7 @@ function renderGaokaoEnglishModuleView(area) {
       const exView = _acMergePendingExercise('gaokao_english', ex);
       const gkeSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const gkeSubmitting = gaokaoSubmitBusy.has('gke:' + ex.id);
-      html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
           subjKey: 'gaokao_english', ex: exView,
@@ -1365,7 +1414,7 @@ function renderGaokaoEnglishModuleView(area) {
     } finally { _gaokaoEndSubmit('gke:' + ex.id); renderMain(); }
   });
   if ($('btnGkeAskEx') && ex) $('btnGkeAskEx').addEventListener('click', () => {
-    askTeacherWithContext('gaokao_english', '正在讨论高考英语 ' + curMod.id + ' 题目：\n' + questionContext(ex));
+    askTeacherWithContext('gaokao_english', '正在讨论高考英语 ' + curMod.id + ' 题目：\n' + questionContext(ex), { exerciseId: ex.id, moduleId: sel, questionImageRefs: ex.question_image_refs || [] });
   });
   if ($('btnGkeDispute') && ex) $('btnGkeDispute').addEventListener('click', async () => {
     const r = await sendAction('gke_dispute_exercise', { module_id: sel, exercise_id: ex.id });
@@ -1428,10 +1477,7 @@ function renderBiologyModuleView(area) {
       const exView = _acMergePendingExercise('biology', ex);
       const bioSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const bioSubmitting = gaokaoSubmitBusy.has('bio:' + ex.id);
-      if (ex.diagram_svg) {
-        html += '<div style="margin:4px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
-      }
-      html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
           subjKey: 'biology', ex: exView,
@@ -1525,7 +1571,7 @@ function renderBiologyModuleView(area) {
     } finally { _gaokaoEndSubmit('bio:' + ex.id); renderMain(); }
   });
   if ($('btnBioAskEx') && ex) $('btnBioAskEx').addEventListener('click', () => {
-    askTeacherWithContext('biology', '正在讨论高考生物 ' + curMod.id + ' 题目：\n' + questionContext(ex));
+    askTeacherWithContext('biology', '正在讨论高考生物 ' + curMod.id + ' 题目：\n' + questionContext(ex), { exerciseId: ex.id, moduleId: sel, questionImageRefs: ex.question_image_refs || [] });
   });
   if ($('btnBioDispute') && ex) $('btnBioDispute').addEventListener('click', async () => {
     const r = await sendAction('bio_dispute_exercise', { module_id: sel, exercise_id: ex.id });
@@ -1588,10 +1634,7 @@ function renderChemistryModuleView(area) {
       const exView = _acMergePendingExercise('chemistry', ex);
       const chemSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const chemSubmitting = gaokaoSubmitBusy.has('chem:' + ex.id);
-      if (ex.diagram_svg) {
-        html += '<div style="margin:4px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
-      }
-      html += promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
+      html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
           subjKey: 'chemistry', ex: exView,
@@ -1687,7 +1730,7 @@ function renderChemistryModuleView(area) {
     } finally { _gaokaoEndSubmit('chem:' + ex.id); renderMain(); }
   });
   if ($('btnChemAskEx') && ex) $('btnChemAskEx').addEventListener('click', () => {
-    askTeacherWithContext('chemistry', '正在讨论高考化学 ' + curMod.id + ' 题目：\n' + questionContext(ex));
+    askTeacherWithContext('chemistry', '正在讨论高考化学 ' + curMod.id + ' 题目：\n' + questionContext(ex), { exerciseId: ex.id, moduleId: sel, questionImageRefs: ex.question_image_refs || [] });
   });
   if ($('btnChemDispute') && ex) $('btnChemDispute').addEventListener('click', async () => {
     const r = await sendAction('chem_dispute_exercise', { module_id: sel, exercise_id: ex.id });
@@ -1910,7 +1953,7 @@ function renderChineseModuleView(area) {
     } else {
       const exView = _acMergePendingExercise('chinese', ex);
       const chnSubmitting = gaokaoSubmitBusy.has('chn:' + ex.id);
-      html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+      html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>\n' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
           subjKey: 'chinese', ex: exView,
@@ -1990,7 +2033,7 @@ function renderChineseModuleView(area) {
       await fetchState();
     } finally { _gaokaoEndSubmit('chn:' + ex.id); }
   };
-  if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + questionContext(ex));
+  if ($('btnChnAskEx') && ex) $('btnChnAskEx').onclick = () => askTeacherWithContext('chinese', '高考语文 ' + curMod.id + ' 题目：' + questionContext(ex), { exerciseId: ex.id, moduleId: sel, questionImageRefs: ex.question_image_refs || [] });
   if ($('btnChnDispute') && ex) $('btnChnDispute').onclick = async () => { const r = await postAction({ type: 'chn_dispute_exercise', module_id: sel, exercise_id: ex.id }); if (!r || !r.ok) chnStatusMsg = (r && r.error) || '异议标记失败'; await fetchState(); };
 }
 

@@ -485,12 +485,14 @@ class _GaokaoHandlersMixin:
         if action == "generate_exercise":
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan(subj, mid, body)
-                ex = store.generate_exercise(
+                ex = self._call_compat(
+                    store.generate_exercise,
                     self.ai_store,
                     mid,
                     difficulty=str(body.get("difficulty") or "standard"),
                     focus=str(body.get("focus") or ""),
                     profile=self._ai_profile("generator"),
+                    image_gen_profile=self._ai_profile("image_generator"),
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
@@ -583,6 +585,9 @@ class _GaokaoHandlersMixin:
                         elif isinstance(it, str) and not it.startswith('data:') and len(it) <= 128:
                             clean_imgs.append({'sha256': it, 'id': it, 'thumb_url': f'/api/course_media/{it}?variant=thumb', 'orig_url': f'/api/course_media/{it}?variant=orig'})
                     row['draft_images'] = clean_imgs
+            if 'question_image_refs' in row:
+                from course.question_images import sanitize_question_image_refs
+                row['question_image_refs'] = sanitize_question_image_refs(row.get('question_image_refs'))
             return {'ok': self.store.save_resume(subject, row, clear_id=str(body.get('clear_id') or ''))}
         if atype == 'practice_resume_open':
             subject = str(body.get('subject') or '')
@@ -632,9 +637,11 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("oep", mid, body)
-                ex = self.oep_math.generate_exercise(
+                ex = self._call_compat(
+                    self.oep_math.generate_exercise,
                     mid,
                     profile=self._ai_profile("generator"),
+                    image_gen_profile=self._ai_profile("image_generator"),
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
@@ -727,9 +734,11 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("physics", mid, body)
-                ex = self.gaokao_physics.generate_exercise(
+                ex = self._call_compat(
+                    self.gaokao_physics.generate_exercise,
                     mid,
                     profile=self._ai_profile("generator"),
+                    image_gen_profile=self._ai_profile("image_generator"),
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),
@@ -832,9 +841,11 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("chinese", mid, body)
-                ex = self.gaokao_chinese.generate_exercise(
+                ex = self._call_compat(
+                    self.gaokao_chinese.generate_exercise,
                     mid,
                     profile=self._ai_profile("generator"),
+                    image_gen_profile=self._ai_profile("image_generator"),
                     difficulty=body.get("difficulty"),
                     novelty=body.get("novelty"),
                     keep_current=bool(body.get("keep_current")),

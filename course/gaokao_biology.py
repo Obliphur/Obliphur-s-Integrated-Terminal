@@ -220,7 +220,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                 res["ai_error"] = err_msg
             return res
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
@@ -242,14 +242,22 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                     f"【基础模式定向轮转（已覆盖 {cov_done}/{cov_total}）】"
                     f"本题必须优先考查以下尚未充分练习的基础条目，禁止复杂压轴情境：{target_text}"
                 )
+        from .question_images import materialize_question_image, question_image_prompt_instruction
+        img_prof = image_gen_profile or (ai_store.resolve_role_profile("image_generator") if hasattr(ai_store, "resolve_role_profile") else None)
+        img_note = question_image_prompt_instruction(bool(img_prof), has_diagram_tools=True)
+        bio_img_rule = (
+            "【配图规则（重要）】优先将题干中的实验证据抽象为以下 5 种高保真结构化图表之一放在 diagram_spec 字段（只要现有图表能表达，严禁使用生图模型）：\n"
+            if img_prof
+            else "【配图规则（重要）】生物题严禁强行画写实细胞/解剖图；请将题干中的实验证据抽象为以下 5 种高保真结构化图表之一放在 diagram_spec 字段：\n"
+        )
         prompt = (
             f"请为高考生物模块 {mid}《{mod['name']}》命制 1 道「{diff_label}」。\n"
             f"【课标范围】{mod['scope']}\n"
             f"【2026新高考教研重点】{mod.get('teaching_focus', '')}\n"
             f"{format_axis_rubric(eff_diff, eff_nov, basic_mode=basic_mode)}\n"
             + (f"【指定聚焦】{focus}\n" if focus else "")
-            + "【配图规则（重要）】生物题严禁强行画写实细胞/解剖图；请将题干中的实验证据抽象为以下 5 种高保真结构化图表之一放在 diagram_spec 字段：\n"
-            "1) `xy_plot`（光合/呼吸/种群/电位曲线）；\n"
+            + bio_img_rule
+            + "1) `xy_plot`（光合/呼吸/种群/电位曲线）；\n"
             "2) `bar_chart`（多组对照实验柱状图：`{type:'bar_chart',title,y_label,bars:[{label,value}]}`）；\n"
             "3) `gel_electrophoresis`（PCR 电泳条带图：`{type:'gel_electrophoresis',title,band_labels:[...],lanes:[{name,bands:[0,1]}]}`）；\n"
             "4) `pedigree`（遗传系谱图：`{type:'pedigree',title,generations:[[{id,sex:'M'|'F',affected:true|false,carrier?:true|false,parents?:[p1,p2]}]],couples?:[[p1,p2]]}`）；\n"
@@ -265,7 +273,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         raw_text = call_model_text(
             practice_profile(prof, eff_diff, eff_nov),
             "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。",
-            [{"role": "user", "content": prompt + dedup_hint + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
+            [{"role": "user", "content": prompt + dedup_hint + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")
@@ -277,9 +285,17 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
         if not (ans_text and str(parsed.get("stem") or "").strip() and str(parsed.get("solution") or "").strip()):
             raise RuntimeError("模型返回内容无法解析为合法的生物题目 JSON，请重试。")
+        diagram_svg = render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or ""))
+        q_refs, q_fallback = materialize_question_image(
+            parsed,
+            diagram_svg=diagram_svg,
+            image_gen_profile=img_prof,
+            media_store=getattr(self, "_media_store", None),
+            subject=self.course_id,
+        )
         ex_data = {
             "stem": str(parsed.get("stem")).strip(),
-            "diagram_svg": render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or "")),
+            "diagram_svg": diagram_svg,
             "solution": str(parsed.get("solution")).strip(),
             "answer": ans_text,
             "expected_answer": ans_text,
@@ -292,6 +308,10 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             "disputed": False,
             "teacher_confirmed": False,
         }
+        if q_refs:
+            ex_data["question_image_refs"] = q_refs
+        elif q_fallback:
+            ex_data["question_images"] = q_fallback
         item = {
             "id": f"bio_ex_{uuid.uuid4().hex[:10]}",
             "module_id": mid,
@@ -372,6 +392,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             comp_prompt_eff = str(grading_competency_prompt or "").strip()
             if prefer_note:
                 comp_prompt_eff = f"{comp_prompt_eff}\n{prefer_note}".strip()
+            q_urls, q_metas = self._load_exercise_question_images(target, protocol=g_proto, model=g_model)
             res = grade_multimodal(
                 subject_id=self.course_id,
                 question_text=question_text(target),
@@ -382,6 +403,8 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                 images=img_pack["urls"],
                 image_metas=img_pack["metas"],
                 image_hashes=img_pack["hashes"],
+                question_images=q_urls or None,
+                question_image_metas=q_metas or None,
                 primary_profile=g_prof,
                 secondary_profiles=secondary_profiles,
                 arbiter_profile=arbiter_profile,
@@ -453,19 +476,18 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                 )
                 if comp_prompt:
                     sys_p += comp_prompt
-                raw_fb = call_model_text(
+                raw_fb = self._call_evaluator_with_question_images(
                     practice_profile(prof, question=target),
                     sys_p,
-                    [{
-                        "role": "user",
-                        "content": (
-                            f"题目：{question_text(target)}\n\n"
-                            f"参考答案：{target.get('answer')}\n"
-                            f"参考解析：{target.get('solution')}\n\n"
-                            f"学生作答：{ans}"
-                        ),
-                    }],
+                    (
+                        f"题目：{question_text(target)}\n\n"
+                        f"参考答案：{target.get('answer')}\n"
+                        f"参考解析：{target.get('solution')}\n\n"
+                        f"学生作答：{ans}"
+                    ),
+                    target,
                     json_output=bool(comp_prompt),
+                    call_fn=call_model_text,
                 ).strip()
                 verdict, feedback = parse_eval_verdict(raw_fb)
                 if verdict is not None:

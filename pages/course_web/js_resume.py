@@ -13,8 +13,12 @@ function resumeRecord(m) {
   const q = m.currentExercise;
   if (m.kind === 'practice' && q?.id && q.stem && !m.teacherConfirmed) {
     const options = Array.isArray(q.options) ? q.options.map(o => (o.label || '') + '. ' + (o.text || '')) : [];
-    return {kind:'practice', module_id:m.moduleId, id:String(q.id),
+    const rec = {kind:'practice', module_id:m.moduleId, id:String(q.id),
       stem:[q.stem, ...options].join('\n'), number:m.questionNumber || 1};
+    if (Array.isArray(q.question_image_refs) && q.question_image_refs.length) {
+      rec.question_image_refs = q.question_image_refs;
+    }
+    return rec;
   }
   return null;
 }
@@ -145,7 +149,7 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
   const resume = candidate?.kind === 'practice' && candidate.module_id === moduleId &&
     (explicitResume || candidate.id === curEx?.id) ? candidate : null;
   const detached = !!(resume && resume.id !== curEx?.id);
-  if (detached) curEx = {id:resume.id, stem:resume.stem};
+  if (detached) curEx = {id:resume.id, stem:resume.stem, question_image_refs: Array.isArray(resume.question_image_refs) ? resume.question_image_refs : []};
   if (resume) resumeClock = Math.max(resumeClock, resume.ts);
   let genErr = '';
   if (!curEx && autoGen) {

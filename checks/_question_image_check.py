@@ -1,0 +1,307 @@
+# -*- coding: utf-8 -*-
+"""课程生图模型配置、现成工具优先提示与全观察者配图透传离线自检。"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from course import course_ai
+from course.attempt_media import AttemptMediaStore
+from course.course_ai import (
+    ALL_AI_ROLES,
+    AI_ROLE_LABELS,
+    CourseAIStore,
+    verify_and_correct_exercise,
+)
+from course.gaokao_biology import GaokaoBiologyStore
+from course.oep_math import OEPMathStore
+from course.question_images import (
+    exercise_has_question_images,
+    load_question_images,
+    materialize_question_image,
+    question_image_prompt_instruction,
+)
+from course.vision_pipeline import arbitrate_dispute, grade_multimodal
+from pages.course_page.page import _ALL_AI_ROLES, _AI_ROLE_LABELS
+
+# 1x1 合法 PNG 测试图
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+_TINY_PNG_URL = "data:image/png;base64," + base64.b64encode(_TINY_PNG).decode("ascii")
+
+
+def main() -> None:
+    # 1. 角色定义与不回退到 main 的语义
+    assert "image_generator" in ALL_AI_ROLES
+    assert "image_generator" in AI_ROLE_LABELS
+    assert "image_generator" in _ALL_AI_ROLES
+    assert "image_generator" in _AI_ROLE_LABELS
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ai_store = CourseAIStore(tmp)
+        ai_store.save_profile(
+            label="TextMain",
+            protocol="openai",
+            base_url="https://api.example.com/v1",
+            model="gpt-4o",
+            api_key="sk-test-main-123456",
+        )
+        # 未分配生图模型时必须返回 None，绝不能回退到文本主模型
+        assert ai_store.resolve_role_profile("image_generator") is None
+
+        cfg = ai_store.save_profile(
+            label="ImgGen",
+            protocol="gemini",
+            base_url="https://generativelanguage.googleapis.com",
+            model="gemini-2.5-flash-image",
+            api_key="sk-test-img-123456",
+        )
+        img_pid = [p["id"] for p in cfg["profiles"] if p["label"] == "ImgGen"][0]
+        ai_store.assign_role("image_generator", img_pid)
+        resolved = ai_store.resolve_role_profile("image_generator")
+        assert resolved is not None and resolved["model"] == "gemini-2.5-flash-image"
+
+        # 2. 提示词规约：启用时必须提示「现成工具优先，不要使用生图模型」
+        assert question_image_prompt_instruction(False) == ""
+        note_sci = question_image_prompt_instruction(True, has_diagram_tools=True)
+        assert "不要使用生图模型" in note_sci
+        assert "image_prompt" in note_sci
+        assert "diagram_spec" in note_sci
+        note_hum = question_image_prompt_instruction(True, has_diagram_tools=False)
+        assert "不要使用生图模型" in note_hum
+        assert "image_prompt" in note_hum
+
+        # 3. materialize_question_image：代码层强执行现成工具优先
+        media = AttemptMediaStore(tmp)
+        called = {"n": 0}
+
+        def _fake_gen(profile, prompt, *, aspect_ratio="4:3", image_size="1K"):
+            called["n"] += 1
+            assert profile["model"] == "gemini-2.5-flash-image"
+            assert prompt
+            return _TINY_PNG, "image/png"
+
+        # 有 diagram_svg 时绝不调用生图模型
+        r_skip, fb_skip = materialize_question_image(
+            {"image_prompt": "画一个斜面物块"},
+            diagram_svg='<svg viewBox="0 0 100 100"></svg>',
+            image_gen_profile=resolved,
+            media_store=media,
+            subject="physics",
+            generate_fn=_fake_gen,
+        )
+        assert r_skip == [] and fb_skip == [] and called["n"] == 0
+
+        # 无 diagram_svg 时调用生图模型并写入 CAS
+        r_ok, fb_ok = materialize_question_image(
+            {"image_prompt": "白底教科书风格蒸馏实验装置图", "image_caption": "图1 蒸馏装置", "image_aspect_ratio": "16:9"},
+            diagram_svg="",
+            image_gen_profile=resolved,
+            media_store=media,
+            subject="chemistry",
+            generate_fn=_fake_gen,
+        )
+        assert called["n"] == 1 and fb_ok == [] and len(r_ok) == 1
+        assert r_ok[0]["role"] == "question"
+        assert r_ok[0]["caption"] == "图1 蒸馏装置"
+        assert exercise_has_question_images({"question_image_refs": r_ok})
+
+        loaded_urls, loaded_metas = load_question_images({"question_image_refs": r_ok}, media)
+        assert len(loaded_urls) == 1 and loaded_urls[0].startswith("data:image/png;base64,")
+        assert loaded_metas[0]["role"] == "question"
+
+        # 4. OEPMathStore.generate_exercise 端到端：提示词包含规则、落盘 question_image_refs、GC 引用保留
+        math_store = OEPMathStore(tmp)
+        math_store.attach_media_store(media)
+        captured_prompts = []
+
+        def _mock_math_gen(prof, sys_p, msgs, **kw):
+            captured_prompts.append(msgs[0]["content"])
+            return json.dumps({
+                "question_type": "open_ended",
+                "stem": "如图所示，观察该三维立体装置并求体积。",
+                "answer": "42",
+                "solution": "由图可得体积为 42。",
+                "image_prompt": "白底教科书风格不规则透明玻璃容器剖面示意图",
+                "image_caption": "图1 容器示意图",
+            }, ensure_ascii=False)
+
+        with patch("course.oep_math.call_model_text", side_effect=_mock_math_gen), \
+             patch("ai_assist.generate_image", side_effect=_fake_gen):
+            ex = math_store.generate_exercise(
+                "M01",
+                profile={"protocol": "openai", "base_url": "https://api.example.com/v1", "model": "gpt-4o", "api_key": "sk-test-123456"},
+                image_gen_profile=resolved,
+            )
+        assert len(captured_prompts) == 1 and "不要使用生图模型" in captured_prompts[0]
+        assert called["n"] == 2
+        assert ex.get("question_image_refs") and ex["question_image_refs"][0]["role"] == "question"
+        q_sha = ex["question_image_refs"][0]["sha256"]
+        assert q_sha in math_store.referenced_image_hashes()
+
+        # 5. GaokaoBiologyStore.generate_exercise：生物同时有 diagram_spec 时不触发生图
+        bio_store = GaokaoBiologyStore(tmp)
+        bio_store.attach_media_store(media)
+        bio_prompts = []
+
+        def _mock_bio_gen(prof, sys_p, msgs, **kw):
+            bio_prompts.append(msgs[0]["content"])
+            return json.dumps({
+                "question_type": "open_ended",
+                "stem": "根据柱状图分析实验结果。",
+                "diagram_spec": {"type": "bar_chart", "title": "对照", "y_label": "值", "bars": [{"label": "A", "value": 3}]},
+                "image_prompt": "不应该被调用的图",
+                "answer": "A组更高",
+                "solution": "由柱状图可知。",
+            }, ensure_ascii=False)
+
+        with patch("course.gaokao_biology.call_model_text", side_effect=_mock_bio_gen), \
+             patch("ai_assist.generate_image", side_effect=_fake_gen):
+            bio_ex = bio_store.generate_exercise(ai_store, "B01")
+        assert len(bio_prompts) == 1 and "不要使用生图模型" in bio_prompts[0]
+        assert called["n"] == 2  # diagram_svg 已存在，必须跳过生图
+        assert not bio_ex.get("question_image_refs")
+
+        # 6. verify_and_correct_exercise 必须把题目配图发给独立验证模型
+        verifier_seen = {}
+
+        def _mock_verify(prof, sys_p, msgs, **kw):
+            verifier_seen["sys"] = sys_p
+            verifier_seen["content"] = msgs[0]["content"]
+            return json.dumps({
+                "valid": True,
+                "stem": ex["stem"],
+                "answer": ex["expected_answer"],
+                "solution": ex["solution"],
+            }, ensure_ascii=False)
+
+        with patch("course.course_ai.call_model_text", side_effect=_mock_verify):
+            v_res = verify_and_correct_exercise(
+                {"protocol": "openai", "base_url": "https://api.example.com/v1", "model": "gpt-4o", "api_key": "sk-test-123456"},
+                ex,
+                subject="oep",
+                media_store=media,
+            )
+        assert v_res["verified"] is True
+        assert isinstance(verifier_seen["content"], list)
+        assert any(b.get("type") == "image_url" for b in verifier_seen["content"])
+        assert "题目图" in verifier_seen["sys"]
+
+        # 7. ask_teacher 必须把题目配图发给授课教师
+        teacher_seen = {}
+
+        def _mock_teacher(prof, sys_p, msgs, **kw):
+            teacher_seen["content"] = msgs[-1]["content"]
+            return "我看到题目图里的容器结构啦，先提示第一步！"
+
+        with patch("course.course_ai.call_model_text", side_effect=_mock_teacher):
+            t_res = ai_store.ask_teacher(
+                course="oep",
+                course_label="高考数学",
+                prompt="这题怎么看图？",
+                image_data=loaded_urls,
+                image_metas=loaded_metas,
+                image_refs=ex["question_image_refs"],
+            )
+        assert isinstance(teacher_seen["content"], list)
+        assert any(b.get("type") == "image_url" for b in teacher_seen["content"])
+        assert "附题目配图 1 张" in course_ai._format_image_refs_note(t_res["exchange"]["image_refs"])
+
+        # 8. grade_multimodal：题目配图排在学生作答图之前，且系统提示词明确区分
+        grader_seen = {}
+
+        def _mock_grader(prof, sys_p, prompt_text, images, image_metas, *, temperature=0.0, json_output=True):
+            grader_seen["sys"] = sys_p
+            grader_seen["prompt"] = prompt_text
+            grader_seen["images"] = list(images)
+            grader_seen["metas"] = list(image_metas or [])
+            return json.dumps({
+                "verdict": "PASS",
+                "passed": True,
+                "score": 100,
+                "max_score": 100,
+                "feedback": "ok",
+            }, ensure_ascii=False)
+
+        g_res = grade_multimodal(
+            subject_id="oep",
+            question_text=ex["stem"],
+            expected_answer="42",
+            images=[_TINY_PNG_URL],
+            image_metas=[{"role": "answer", "page": 1, "note": ""}],
+            question_images=loaded_urls,
+            question_image_metas=loaded_metas,
+            primary_profile={"id": "p1", "protocol": "openai", "model": "gpt-4o"},
+            call_fn=_mock_grader,
+        )
+        assert g_res["passed"] is True
+        assert len(grader_seen["images"]) == 2
+        assert grader_seen["metas"][0]["role"] == "question"
+        assert grader_seen["metas"][1]["role"] == "answer"
+        assert "题目配图说明" in grader_seen["sys"]
+
+        # 9. 纯文字作答提交（OEPMathStore.submit_exercise）也把题目配图发给 evaluator，且错题保留 question_image_refs
+        eval_seen = {}
+
+        def _mock_eval(prof, sys_p, msgs, **kw):
+            eval_seen["sys"] = sys_p
+            eval_seen["content"] = msgs[0]["content"]
+            return "NEEDS_WORK\n再核对一次图中高度。"
+
+        with patch("course.oep_math.call_model_text", side_effect=_mock_eval):
+            sub_res = math_store.submit_exercise(
+                "M01",
+                answer="10",
+                process="瞎猜的",
+                exercise_id=ex["id"],
+                evaluator_profile={"protocol": "openai", "base_url": "https://api.example.com/v1", "model": "gpt-4o", "api_key": "sk-test-123456"},
+            )
+        assert sub_res["is_correct"] is False
+        assert isinstance(eval_seen["content"], list)
+        assert any(b.get("type") == "image_url" for b in eval_seen["content"])
+        assert "题目图" in eval_seen["sys"]
+        wb = math_store.snapshot("oep")["wrong_book"]
+        assert wb and wb[-1].get("question_image_refs") and wb[-1]["question_image_refs"][0]["sha256"] == q_sha
+
+        # 10. dispute_exercise / _run_dispute_arbitration / arbitrate_dispute 必须把题目配图发给仲裁模型
+        arb_seen = {}
+
+        def _mock_arb(prof, sys_p, prompt_text, images, image_metas, *, temperature=0.0, json_output=True):
+            arb_seen["sys"] = sys_p
+            arb_seen["images"] = list(images)
+            arb_seen["metas"] = list(image_metas or [])
+            return json.dumps({
+                "verdict": "NEEDS_WORK",
+                "passed": False,
+                "error_attribution": "student_error",
+                "feedback": "看图确认原判无误。",
+            }, ensure_ascii=False)
+
+        with patch("course.vision_pipeline._invoke_with_circuit", side_effect=lambda p, s, u, imgs, metas, fn, temperature=0.0: (_mock_arb(p, s, u, imgs, metas), "")):
+            arb_out = arbitrate_dispute(
+                subject_id="oep",
+                exercise=sub_res,
+                arbiter_profile={"id": "arb", "protocol": "openai", "model": "gpt-4o"},
+                dispute_reason="我觉得图上标的是 10",
+                images=loaded_urls,
+                image_metas=loaded_metas,
+            )
+        assert arb_out["ok"] is True
+        assert "题目图" in arb_seen["sys"]
+        assert len(arb_seen["images"]) == 1 and arb_seen["metas"][0]["role"] == "question"
+
+    print("question_image_check OK")
+
+
+if __name__ == "__main__":
+    main()

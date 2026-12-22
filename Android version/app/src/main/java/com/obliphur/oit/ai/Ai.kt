@@ -517,6 +517,104 @@ object Ai {
         return body
     }
 
+    /** 调用生图模型返回 (imageBytes, mime)。支持原生 Gemini generateContent 与 OpenAI 兼容 /images/generations。 */
+    fun generateImage(
+        p: Profile,
+        prompt: String,
+        aspectRatio: String = "4:3",
+        imageSize: String = "1K",
+        timeoutMs: Int = 180_000,
+    ): Pair<ByteArray, String> {
+        checkProfile(p)
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) throw AiError("format", "生图提示词为空")
+        val protocol = p.protocol.lowercase()
+        if (protocol == "anthropic" || protocol == "cli") {
+            throw AiError("config", "当前「生图模型」未配置为生图模型（当前为 ${p.model.ifBlank { protocol }}），请选择 Gemini 图像模型或 gpt-image 模型")
+        }
+        val ratio = aspectRatio.trim().takeIf { it in setOf("1:1", "4:3", "3:4", "16:9", "9:16") } ?: "4:3"
+        if (protocol == "gemini") {
+            val imgCfg = JSONObject().put("aspectRatio", ratio)
+            if (imageSize.isNotBlank()) imgCfg.put("imageSize", imageSize)
+            val genCfg = JSONObject()
+                .put("responseModalities", JSONArray().put("IMAGE"))
+                .put("imageConfig", imgCfg)
+            val body = JSONObject()
+                .put("contents", JSONArray().put(
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", cleanPrompt)))
+                ))
+                .put("generationConfig", genCfg)
+            val data = send(p, body, timeoutMs)
+            val cands = data.optJSONArray("candidates") ?: JSONArray()
+            for (i in 0 until cands.length()) {
+                val parts = cands.optJSONObject(i)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                for (j in 0 until parts.length()) {
+                    val part = parts.optJSONObject(j) ?: continue
+                    val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data") ?: continue
+                    val b64 = inline.optString("data")
+                    if (b64.isNotBlank()) {
+                        val raw = java.util.Base64.getDecoder().decode(b64)
+                        val mime = inline.optString("mimeType").ifBlank { inline.optString("mime_type") }
+                            .ifBlank { imageMime(raw) }.ifBlank { "image/png" }
+                        return raw to mime
+                    }
+                }
+            }
+            throw AiError("format", "模型未返回图像数据，请确认所选 Gemini 模型支持生图（如 gemini-2.5-flash-image）")
+        }
+        val base = p.baseUrl.trim().trimEnd('/')
+        if (base.isEmpty()) throw AiError("config", "请先配置生图模型的 Base URL")
+        val modelName = p.model.trim().ifBlank { "gpt-image-1" }
+        val isGptImage = modelName.lowercase().contains("gpt-image")
+        val url = when {
+            base.endsWith("/images/generations") -> base
+            base.endsWith("/v1") -> "$base/images/generations"
+            else -> "$base/v1/images/generations"
+        }
+        val body = JSONObject().put("model", modelName).put("prompt", cleanPrompt).put("n", 1)
+        if (isGptImage) {
+            val size = when (ratio) {
+                "16:9", "4:3" -> "1536x1024"
+                "3:4", "9:16" -> "1024x1536"
+                else -> "1024x1024"
+            }
+            body.put("size", size).put("quality", if (imageSize.uppercase() == "2K") "high" else "medium")
+        } else {
+            val size = when (ratio) {
+                "16:9" -> "1536x1024"
+                "4:3" -> "1344x1024"
+                "3:4" -> "1024x1344"
+                "9:16" -> "1024x1536"
+                else -> "1024x1024"
+            }
+            body.put("size", size).put("response_format", "b64_json")
+        }
+        val data = send(p, body, timeoutMs, url = url)
+        val first = data.optJSONArray("data")?.optJSONObject(0)
+            ?: throw AiError("format", "生图接口未返回图像数据")
+        val b64 = first.optString("b64_json")
+        if (b64.isNotBlank()) {
+            val raw = java.util.Base64.getDecoder().decode(b64)
+            return raw to imageMime(raw).ifBlank { "image/png" }
+        }
+        val remoteUrl = first.optString("url")
+        if (remoteUrl.isNotBlank()) {
+            val conn = URL(remoteUrl).openConnection() as HttpURLConnection
+            conn.connectTimeout = 30_000
+            conn.readTimeout = timeoutMs
+            conn.requestMethod = "GET"
+            try {
+                val raw = conn.inputStream.use { it.readBytes() }
+                return raw to imageMime(raw).ifBlank { "image/png" }
+            } catch (e: Exception) {
+                throw AiError("network", "下载生成图片失败: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw AiError("format", "生图接口未返回图像数据")
+    }
+
     /** 把请求体 POST 给服务商 (url 默认是聊天接口), 返回解析好的 JSON. 失败抛 AiError (同 ai_assist._send). */
     internal fun send(p: Profile, body: JSONObject, timeoutMs: Int, url: String? = null): JSONObject {
         checkProfile(p)

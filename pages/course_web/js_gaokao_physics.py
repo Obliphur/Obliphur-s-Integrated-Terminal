@@ -52,10 +52,7 @@ function renderPhysicsModuleView(area) {
       html += '<div class="gk-empty">本模块还没有题目，点击右上角「AI 出题」开始单题精练，或点「进入沉浸刷题」。</div>';
     } else {
       const exView = _acMergePendingExercise('physics', ex);
-      if (ex.diagram_svg) {
-        html += '<div style="margin:4px 0;overflow-x:auto">' + ex.diagram_svg + '</div>';
-      }
-      html += promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>' +
+      html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt"><strong>题干</strong>（难度 ' + ex.difficulty + ' · 创新度 ' + ex.novelty + (ex.disputed ? ' · 已标记异议' : '') + '）\n' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
         renderAnswerComposerHtml({
           subjKey: 'physics', ex: exView,
@@ -193,7 +190,11 @@ function renderPhysicsModuleView(area) {
   }
   if ($('btnPhysAskEx') && ex) {
     $('btnPhysAskEx').onclick = () => {
-      askTeacherWithContext('physics', '我在做高考物理 ' + curMod.id + ' 这道题，请先帮我做模型识别并给轻提示：\n题干：' + questionContext(ex) + '\n我的思路：' + ($('physProcInput').value || '（暂无）'));
+      askTeacherWithContext(
+        'physics',
+        '我在做高考物理 ' + curMod.id + ' 这道题，请先帮我做模型识别并给轻提示：\n题干：' + questionContext(ex) + '\n我的思路：' + ($('physProcInput').value || '（暂无）'),
+        { exerciseId: ex.id, moduleId: sel, questionImageRefs: ex.question_image_refs || [] },
+      );
     };
   }
   if ($('btnPhysDispute')) {

@@ -69,6 +69,9 @@ function esc(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 let teacherAttachedContext = ''; // 隐式随提问传给教师的当前题面/知识点背景，不自动填充输入框
+let teacherAttachedExerciseId = '';
+let teacherAttachedModuleId = '';
+let teacherAttachedQuestionRefs = [];
 let pausedWorkspace = null; // 切去问教师时暂存当前练习/草稿，不丢进度
 let immersiveMode = null; // null | { kind: 'teach'|'practice', subject: 'oep'|'physics', moduleId, title, refText, messages: [], busy: false, error: '' }
 
@@ -682,7 +685,7 @@ function renderSimpleMd(text) {
   s = s.replace(/\u0000INLINE(\d+)\u0000/g, (_, idx) => inlines[Number(idx)] || '');
   return s;
 }
-function askTeacherWithContext(courseId, contextNote) {
+function askTeacherWithContext(courseId, contextNote, opts) {
   stopPerfTimers();
   if (typeof stopEnglishAudio === 'function') stopEnglishAudio();
   if (workspace) pausedWorkspace = workspace;
@@ -690,6 +693,10 @@ function askTeacherWithContext(courseId, contextNote) {
   currentView = 'course';
   currentTab = 'teacher';
   teacherAttachedContext = String(contextNote || '').trim();
+  const extra = (opts && typeof opts === 'object') ? opts : {};
+  teacherAttachedExerciseId = String(extra.exerciseId || '').trim();
+  teacherAttachedModuleId = String(extra.moduleId || '').trim();
+  teacherAttachedQuestionRefs = Array.isArray(extra.questionImageRefs) ? extra.questionImageRefs.slice(0, 2) : [];
   document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'teacher'));
   renderTopMidi();
   renderMain();
