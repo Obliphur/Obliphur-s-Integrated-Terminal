@@ -675,6 +675,25 @@ def _strip_teacher_reference_sections(text: str) -> str:
     return _TEACHER_REFERENCE_SECTION_RE.sub("", str(text or "")).strip()
 
 
+def format_ai_learner_memory_context(snapshot: dict[str, Any] | None) -> str:
+    """将 CourseAIStore.learner_memory_snapshot() 格式化为供出题模型只读参考的精简画像段落。"""
+    if not isinstance(snapshot, dict):
+        return ""
+    lines: list[str] = []
+    summary = " ".join(str(snapshot.get("summary") or "").split())
+    if summary:
+        lines.append("- 本学科教学观察摘要：" + (summary if len(summary) <= 320 else summary[:319] + "…"))
+    live = [str(x).strip() for x in (snapshot.get("live_memories") or []) if str(x or "").strip()][:4]
+    if live:
+        lines.append("- 近期学习动态：" + "；".join(x[:80] for x in live))
+    shared = [str(x).strip() for x in (snapshot.get("shared_notes") or []) if str(x or "").strip()][:5]
+    if shared:
+        lines.append("- 跨科学习习惯与易错倾向：" + "；".join(x[:80] for x in shared))
+    if not lines:
+        return ""
+    return "【私教长期观察摘要（仅供选题、难度与设问纠偏参考，严禁泄露内部记忆原话）】\n" + "\n".join(lines)
+
+
 def verify_and_correct_exercise(
     profile: dict[str, Any] | None,
     exercise: dict[str, Any],
@@ -1643,6 +1662,27 @@ class CourseAIStore:
                 "live_memories": copy.deepcopy(ctx["live_memories"]),
                 "exchanges": copy.deepcopy(filtered[-80:]),
                 "total_exchanges": len(filtered if course else all_ex),
+            }
+
+    def learner_memory_snapshot(self, course: str) -> dict[str, Any]:
+        """返回供出题环节只读参考的学科摘要、实时记忆与跨科公共记忆（不含对话记录与保密来信）。"""
+        cid = _normalize_course_id(course)
+        with self._lock:
+            ctx = self._state["context"]
+            slot = self._course_ctx(cid)
+            return {
+                "course": cid,
+                "summary": str(slot.get("summary") or "").strip(),
+                "live_memories": [
+                    str(m.get("body") or "").strip()
+                    for m in (ctx.get("live_memories") or [])[-8:]
+                    if isinstance(m, dict) and str(m.get("body") or "").strip()
+                ],
+                "shared_notes": [
+                    str(n.get("body") or "").strip()
+                    for n in (ctx.get("shared_notes") or [])[-8:]
+                    if isinstance(n, dict) and str(n.get("body") or "").strip()
+                ],
             }
 
     def save_context_settings(

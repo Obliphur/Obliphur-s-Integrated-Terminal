@@ -191,17 +191,31 @@ class _GaokaoHandlersMixin:
             "target_ability_id": str(body.get("target_ability_id") or "").strip(),
             "target_level": str(body.get("target_level") or "").strip().upper(),
         }
+        user_ability_notes: dict = {}
+        today_day = ""
+        ev_list: list = []
+        try:
+            from course.competency_evidence import compute_ability_profile, local_day_from_ms
+            import time as _time
+            today_day = local_day_from_ms(int(_time.time() * 1000))
+            comp = self.store.get_competency_state() if hasattr(self, "store") and hasattr(self.store, "get_competency_state") else {}
+            ev_list = [
+                v for v in (comp.get("evidence") or {}).values()
+                if isinstance(v, dict) and str(v.get("course_id") or "") == course_id
+            ]
+            if ev_list:
+                prof = compute_ability_profile(ev_list, fw, today_day=today_day)
+                user_ability_notes = prof.get("abilities") or {}
+        except Exception:
+            comp = {}
+            ev_list = []
+            user_ability_notes = {}
         if not decision["target_ability_id"] and session_id:
             try:
-                comp = self.store.get_competency_state()
                 ses = (comp.get("sessions") or {}).get(session_id)
                 if isinstance(ses, dict):
                     from course.adaptive_selector import decide_next_item
 
-                    ev_list = [
-                        v for v in (comp.get("evidence") or {}).values()
-                        if isinstance(v, dict) and str(v.get("course_id") or "") == course_id
-                    ]
                     auto_dec = decide_next_item(fw, ev_list, ses)
                     if isinstance(auto_dec, dict) and not auto_dec.get("stop"):
                         decision["target_ability_id"] = str(auto_dec.get("target_ability_id") or "").strip()
@@ -214,8 +228,89 @@ class _GaokaoHandlersMixin:
             except Exception:
                 pass
         targets = build_assessment_plan_targets(fw, decision, chapter_id=module_id, part_count=part_count)
-        comp_prompt = format_generation_competency_prompt(targets) if targets else ""
+        comp_prompt = (
+            format_generation_competency_prompt(
+                targets,
+                user_ability_notes=user_ability_notes,
+                today_day=today_day,
+            )
+            if targets
+            else ""
+        )
         return comp_prompt, targets, part_count, session_id, eff_mode, fw
+
+    def _build_generation_learner_context(
+        self,
+        course_id: str,
+        module_id: str,
+        *,
+        fw: dict | None = None,
+    ) -> str:
+        """汇总本学科私教记忆摘要与素养证据库中的个人近期错因，供出题模型个性化定向出题。"""
+        parts: list[str] = []
+        ai_st = getattr(self, "ai_store", None)
+        if ai_st is not None and hasattr(ai_st, "learner_memory_snapshot"):
+            try:
+                from course.course_ai import format_ai_learner_memory_context
+                mem_ctx = format_ai_learner_memory_context(ai_st.learner_memory_snapshot(course_id))
+                if mem_ctx:
+                    parts.append(mem_ctx)
+            except Exception:
+                pass
+        if isinstance(fw, dict) and fw.get("dimensions"):
+            try:
+                import time as _time
+                from course.competency_evidence import compute_ability_profile, local_day_from_ms
+                from course.competency_framework import candidate_abilities_for_chapter
+
+                comp = self.store.get_competency_state() if hasattr(self, "store") and hasattr(self.store, "get_competency_state") else {}
+                ev_list = [
+                    v for v in (comp.get("evidence") or {}).values()
+                    if isinstance(v, dict) and str(v.get("course_id") or "") == course_id
+                ]
+                if ev_list:
+                    today_day = local_day_from_ms(int(_time.time() * 1000))
+                    prof = compute_ability_profile(ev_list, fw, today_day=today_day)
+                    ab_map = prof.get("abilities") or {}
+                    ch_aids = {
+                        str(c.get("id") or "")
+                        for c in candidate_abilities_for_chapter(fw, module_id, limit=24, strict=True)
+                        if c.get("id")
+                    }
+                    flagged: list[tuple[tuple[int, int, int, str], str]] = []
+                    for aid, info in ab_map.items():
+                        if not isinstance(info, dict):
+                            continue
+                        status = str(info.get("status") or "").strip()
+                        cause = str(info.get("recent_cause") or "").strip()
+                        due = str(info.get("due_day") or "").strip()
+                        fail_cnt = int(info.get("independent_fail_count") or 0)
+                        is_due = bool(due and due <= today_day)
+                        if not (status == "有失误记录" or is_due or cause or fail_cnt > 0):
+                            continue
+                        in_ch = 0 if aid in ch_aids else 1
+                        prio_due = 0 if is_due else 1
+                        prio_fail = -fail_cnt
+                        segs: list[str] = [f"{info.get('name') or aid}"]
+                        if status:
+                            segs.append(status)
+                        if fail_cnt > 0:
+                            segs.append(f"失误{fail_cnt}次")
+                        if is_due:
+                            segs.append("到期复验")
+                        if cause:
+                            segs.append(f"近期错因：{cause[:80]}")
+                        flagged.append(((in_ch, prio_due, prio_fail, aid), "  * " + "，".join(segs)))
+                    if flagged:
+                        flagged.sort(key=lambda x: x[0])
+                        lines = [row for _, row in flagged[:4]]
+                        parts.append(
+                            "【素养证据薄弱点与个人错因（请优先设计针对性变式或复验题，严禁照抄旧题）】\n"
+                            + "\n".join(lines)
+                        )
+            except Exception:
+                pass
+        return "\n\n".join(parts)
 
     def _finalize_exercise_competency_plan(
         self,
@@ -485,6 +580,7 @@ class _GaokaoHandlersMixin:
         if action == "generate_exercise":
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan(subj, mid, body)
+                learner_ctx = self._build_generation_learner_context(subj, mid, fw=fw)
                 ex = self._call_compat(
                     store.generate_exercise,
                     self.ai_store,
@@ -496,6 +592,7 @@ class _GaokaoHandlersMixin:
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
+                    learner_context=learner_ctx,
                 )
                 ex = self._finalize_exercise_competency_plan(store, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, subj)
@@ -637,6 +734,7 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.oep_math.snapshot("oep").get("selected_module") or "M01")
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("oep", mid, body)
+                learner_ctx = self._build_generation_learner_context("oep", mid, fw=fw)
                 ex = self._call_compat(
                     self.oep_math.generate_exercise,
                     mid,
@@ -647,6 +745,7 @@ class _GaokaoHandlersMixin:
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
+                    learner_context=learner_ctx,
                 )
                 ex = self._finalize_exercise_competency_plan(self.oep_math, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "oep")
@@ -734,6 +833,7 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.gaokao_physics.snapshot().get("selected_module") or "P03")
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("physics", mid, body)
+                learner_ctx = self._build_generation_learner_context("physics", mid, fw=fw)
                 ex = self._call_compat(
                     self.gaokao_physics.generate_exercise,
                     mid,
@@ -744,6 +844,7 @@ class _GaokaoHandlersMixin:
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
+                    learner_context=learner_ctx,
                 )
                 ex = self._finalize_exercise_competency_plan(self.gaokao_physics, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "physics")
@@ -841,6 +942,7 @@ class _GaokaoHandlersMixin:
             mid = str(body.get("module_id") or self.gaokao_chinese.snapshot().get("selected_module") or "C03")
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("chinese", mid, body)
+                learner_ctx = self._build_generation_learner_context("chinese", mid, fw=fw)
                 ex = self._call_compat(
                     self.gaokao_chinese.generate_exercise,
                     mid,
@@ -851,6 +953,7 @@ class _GaokaoHandlersMixin:
                     keep_current=bool(body.get("keep_current")),
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
+                    learner_context=learner_ctx,
                 )
                 ex = self._finalize_exercise_competency_plan(self.gaokao_chinese, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "chinese")

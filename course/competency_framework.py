@@ -1140,10 +1140,16 @@ def build_assessment_plan_targets(
     return out
 
 
-def format_generation_competency_prompt(targets: list[dict[str, Any]]) -> str:
-    """生成出题前注入提示词，要求命题模型按预设小问目标输出 assessment_plan。"""
+def format_generation_competency_prompt(
+    targets: list[dict[str, Any]],
+    *,
+    user_ability_notes: dict[str, dict[str, Any]] | None = None,
+    today_day: str = "",
+) -> str:
+    """生成出题前注入提示词，要求命题模型按预设小问目标与学生个人近期记录输出 assessment_plan。"""
     if not targets:
         return ""
+    notes = user_ability_notes if isinstance(user_ability_notes, dict) else {}
     lines = ["【素养考核规划（必须严格对齐）】"]
     for t in targets:
         tm = "；".join((t.get("typical_mistakes") or [])[:2])
@@ -1155,6 +1161,23 @@ def format_generation_competency_prompt(targets: list[dict[str, Any]]) -> str:
             line += f"，判据：{t['criteria_text']}"
         if tm:
             line += f"，典型失误参考：{tm}"
+        st = notes.get(str(t.get("ability_id") or ""))
+        if isinstance(st, dict):
+            u_parts: list[str] = []
+            u_status = str(st.get("status") or "").strip()
+            u_cause = str(st.get("recent_cause") or "").strip()
+            u_due = str(st.get("due_day") or "").strip()
+            fail_cnt = int(st.get("independent_fail_count") or 0)
+            if u_status in ("有失误记录", "待复验"):
+                u_parts.append(f"状态={u_status}")
+            if fail_cnt > 0:
+                u_parts.append(f"独立失误{fail_cnt}次")
+            if u_due and today_day and u_due <= today_day:
+                u_parts.append("已到延迟复验日")
+            if u_cause:
+                u_parts.append(f"本人近期错因={u_cause[:80]}")
+            if u_parts:
+                line += f"；学生个人证据：{'，'.join(u_parts)}（请优先针对该个人薄弱点换情境设计纠偏变式）"
         lines.append(line)
     lines.append(
         f"请确保题目结构恰为 {len(targets)} 个可独立判定的作答点/小问，并在返回 JSON 中附加 assessment_plan 数组："

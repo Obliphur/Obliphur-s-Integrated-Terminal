@@ -2784,6 +2784,66 @@ def _check_vision_first_six_subjects():
                                  {"text": "", "image_data_url": img2, "image_refs": [ref_item]}, prof)
         assert st_r["repair"]["passed"] is True and st_r["repair"]["image_refs"][0]["sha256"] == fake_sha
 
+    # 12) 出题个性化数据闭环（错题本/战绩/未背必背项/私教记忆/个人素养错因注入 + 保密隔离）
+    from course.competency_framework import format_generation_competency_prompt as _fmt_gen_comp
+    from course.course_ai import CourseAIStore as _AIStoreGen, format_ai_learner_memory_context as _fmt_ai_mem
+    with tempfile.TemporaryDirectory() as _gen_tmp:
+        _cs_g = CourseStore(_gen_tmp)
+        _ai_g = _AIStoreGen(_gen_tmp)
+        with _ai_g._lock:
+            _slot_bio = _ai_g._course_ctx("biology")
+            _slot_bio["summary"] = "学生常漏写气孔限制因果链的中间环节"
+            _ai_g._state["context"]["live_memories"] = [{"id": "lm1", "body": "近期晚上刷题容易粗心"}]
+            _ai_g._state["context"]["shared_notes"] = [{"id": "sn1", "body": "做题喜欢跳步写结论"}]
+            _ai_g._state["context"]["exchanges"] = [{"id": 1, "course": "biology", "prompt": "不应泄露的原始对话密文", "reply": "回复"}]
+        _ai_g.add_teacher_notes([{"course": "biology", "message": "保密家主指令绝不可进出题", "visibility": "confidential"}])
+
+        _snap_bio = _ai_g.learner_memory_snapshot("biology")
+        _mem_txt = _fmt_ai_mem(_snap_bio)
+        assert "气孔限制因果链" in _mem_txt and "晚上刷题容易粗心" in _mem_txt and "跳步写结论" in _mem_txt
+        assert "不应泄露的原始对话密文" not in _mem_txt and "保密家主指令绝不可进出题" not in _mem_txt
+
+        _om_g = OEPMathStore(_gen_tmp, course_store=_cs_g)
+        _om_g._state["history"] = [
+            {"id": "mh1", "module_id": "M09", "is_correct": True, "difficulty": 40, "novelty": 30},
+            {"id": "mh2", "module_id": "M09", "is_correct": False, "difficulty": 45, "novelty": 35},
+        ]
+        _om_g._state["wrong_book"] = [{
+            "id": "mw1", "exercise_id": "mw1", "module_id": "M09",
+            "stem": "求含参函数单调区间", "feedback": "未检验定义域 x>0",
+            "first_error_summary": "参变分离漏讨论除数符号", "sub_tags": ["定义域", "分类讨论"],
+            "wrong_count": 2, "srs_level": 0, "next_review_day": "2000-01-01", "mastered": False,
+        }]
+        _captured_prompts: list[str] = []
+        def _cap_gen(prof_arg, sys_arg, msgs_arg, json_output=False):
+            _captured_prompts.append(str(msgs_arg[0]["content"]))
+            return json.dumps({
+                "question_type": "open_ended", "stem": "新导数变式题",
+                "answer": "a>0", "solution": "先查定义域再分类讨论",
+            }, ensure_ascii=False)
+        with patch("course.oep_math.call_model_text", side_effect=_cap_gen):
+            _om_g.generate_exercise("M09", profile={"model": "mock"}, learner_context="【私教观察】导数易漏端点极限")
+        _mp = _captured_prompts[-1]
+        assert "已练 2 题" in _mp and "参变分离漏讨论除数符号" in _mp and "定义域/分类讨论" in _mp
+        assert "导数易漏端点极限" in _mp
+
+        _bio_g = GaokaoBiologyStore(_gen_tmp, course_store=_cs_g)
+        _bio_mem_ids = [e["id"] for e in _bio_g._module_raw_entries("B04") if e.get("kind") == "memory"]
+        assert len(_bio_mem_ids) >= 2
+        _bio_g._state["memorized_ids"] = [_bio_mem_ids[0]]
+        with patch("course.gaokao_biology.call_model_text", side_effect=_cap_gen):
+            _bio_g.generate_exercise(_ai_g, "B04", profile={"model": "mock"})
+        _bp = _captured_prompts[-1]
+        assert "气孔限制因果链" in _bp and "跳步写结论" in _bp and "保密家主指令绝不可进出题" not in _bp
+        assert f"1/{len(_bio_mem_ids)}" in _bp and "尚未标记掌握" in _bp
+
+        _comp_txt = _fmt_gen_comp(
+            [{"part_index": 1, "ability_id": "ab_x", "dimension_id": "d1", "ability_name": "分类讨论", "target_level": "III", "criteria_text": "完备", "typical_mistakes": ["通用易错"]}],
+            user_ability_notes={"ab_x": {"status": "有失误记录", "recent_cause": "漏掉 a=0 退化分支", "due_day": "2000-01-01", "independent_fail_count": 2}},
+            today_day="2026-12-22",
+        )
+        assert "漏掉 a=0 退化分支" in _comp_txt and "有失误记录" in _comp_txt and "已到延迟复验日" in _comp_txt
+
 
 if __name__ == "__main__":
     main()

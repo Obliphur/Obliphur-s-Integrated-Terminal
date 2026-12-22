@@ -187,7 +187,7 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                 res["ai_error"] = err_msg
             return res
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
@@ -227,10 +227,11 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
             raise RuntimeError("未检测到可用的出题模型配置，请先在「模型与上下文」中配置出题模型。")
         with self._lock:
             dedup_hint = practice_hint(self._state, mid, question_prompt)
+        user_data_ctx = self._compose_generation_learner_context(mid, learner_context, ai_store=ai_store)
         raw_text = call_model_text(
             practice_profile(prof, eff_diff, eff_nov),
             "你是中国新高考英语命题专家，英文语料地道自然、设问严谨。仅输出合法 JSON 对象。",
-            [{"role": "user", "content": prompt + dedup_hint + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
+            [{"role": "user", "content": prompt + dedup_hint + user_data_ctx + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
             json_output=True,
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")

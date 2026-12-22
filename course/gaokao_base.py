@@ -191,6 +191,13 @@ def _add_days(days: int) -> str:
     return (datetime.now() + timedelta(days=max(0, int(days)))).strftime("%Y-%m-%d")
 
 
+def _clean_prompt_snippet(text: Any, limit: int = 80) -> str:
+    s = " ".join(str(text or "").split())
+    if not s:
+        return ""
+    return s if len(s) <= limit else s[: max(1, limit - 1)] + "…"
+
+
 class GaokaoSubjectStore(CourseSubjectStore):
     """高考六科共享基类：统一错题本 SRS、模块目标、基础模式与伴侣/教师学习画像。"""
 
@@ -1504,6 +1511,98 @@ class GaokaoSubjectStore(CourseSubjectStore):
                 stems = "；".join(question_text(w)[:40] for w in due_wrong[:2])
                 lines.append(f"到期错题待复刷：{len(due_wrong)} 道（如：{stems}）")
             return "\n".join(lines)
+
+    def learner_generation_context(
+        self,
+        module_id: str,
+        *,
+        max_wrong: int = 3,
+        max_unmemorized: int = 3,
+    ) -> str:
+        """汇总本模块历史表现、待复刷错题真实错因与未掌握必背项，供出题模型个性化定向出题。"""
+        mid = self.get_module(module_id)["id"]
+        today = _today_str()
+        with self._lock:
+            basic_mode = bool(self._state.get("basic_mode", False))
+            hist = [
+                h for h in (self._state.get("history") or [])
+                if isinstance(h, dict) and not h.get("disputed") and h.get("module_id") == mid
+            ]
+            wrong_items = [
+                w for w in (self._state.get("wrong_book") or [])
+                if isinstance(w, dict) and not w.get("mastered") and w.get("module_id") == mid
+            ]
+            wrong_items.sort(
+                key=lambda x: (
+                    0 if str(x.get("next_review_day") or "") <= today else 1,
+                    -int(x.get("wrong_count") or 1),
+                    str(x.get("next_review_day") or ""),
+                )
+            )
+            mem_set = set(str(x) for x in (self._state.get("memorized_ids") or []) if x)
+            mem_entries = [e for e in self._module_raw_entries(mid) if e.get("kind") == "memory"]
+
+        lines: list[str] = []
+        if hist:
+            ok_cnt = sum(1 for h in hist if h.get("is_correct"))
+            recent_marks = "".join("✓" if h.get("is_correct") else "✗" for h in hist[-6:])
+            lines.append(f"- 本模块近期战绩：已练 {len(hist)} 题，正确 {ok_cnt}（{round(ok_cnt * 100 / len(hist))}%），近 {min(6, len(hist))} 题：{recent_marks}")
+        if wrong_items:
+            lines.append("- 本模块待复刷/高频错题（请优先围绕下列真实错因变换情境出新题，严禁照抄原题干）：")
+            for w in wrong_items[: max(1, int(max_wrong))]:
+                cnt = max(1, int(w.get("wrong_count") or 1))
+                due_tag = "到期" if str(w.get("next_review_day") or "") <= today else "未掌握"
+                err_txt = _clean_prompt_snippet(w.get("first_error_summary") or w.get("feedback") or "", 90)
+                tags = [str(t).strip() for t in (w.get("sub_tags") or []) if str(t or "").strip()][:3]
+                stem_snip = _clean_prompt_snippet(w.get("stem") or "", 42)
+                detail_parts = [f"{due_tag}·错{cnt}次"]
+                if tags:
+                    detail_parts.append("标签：" + "/".join(tags))
+                if err_txt:
+                    detail_parts.append(f"错因：{err_txt}")
+                if stem_snip:
+                    detail_parts.append(f"原题简述：{stem_snip}")
+                lines.append("  * " + "；".join(detail_parts))
+        if not basic_mode and mem_entries:
+            done_cnt = sum(1 for e in mem_entries if e.get("id") in mem_set)
+            todo_mem = [e for e in mem_entries if e.get("id") not in mem_set]
+            if todo_mem:
+                sample = "；".join(
+                    _clean_prompt_snippet(e.get("summary") or e.get("title") or "", 64)
+                    for e in todo_mem[: max(1, int(max_unmemorized))]
+                )
+                lines.append(
+                    f"- 本模块必背/核心结论掌握：{done_cnt}/{len(mem_entries)} 条；"
+                    f"尚未标记掌握（契合当前难度时优先融入考查）：{sample}"
+                )
+            elif done_cnt:
+                lines.append(f"- 本模块必背/核心结论掌握：{done_cnt}/{len(mem_entries)} 条（已全部标记掌握，避免重复出纯记忆送分题）")
+        if not lines:
+            return ""
+        return "【学习者本模块真实数据（仅供选题与变式避坑，严禁将原话或原题照抄入题干）】\n" + "\n".join(lines)
+
+    def _compose_generation_learner_context(
+        self,
+        module_id: str,
+        external_context: str = "",
+        *,
+        ai_store: Any = None,
+    ) -> str:
+        """合并本地做题/错题/必背数据与外部注入的私教记忆及素养证据，返回可直接拼接的提示词段。"""
+        parts: list[str] = []
+        local_ctx = self.learner_generation_context(module_id)
+        if local_ctx:
+            parts.append(local_ctx)
+        ext = str(external_context or "").strip()
+        if not ext and ai_store is not None and hasattr(ai_store, "learner_memory_snapshot"):
+            try:
+                from .course_ai import format_ai_learner_memory_context
+                ext = format_ai_learner_memory_context(ai_store.learner_memory_snapshot(self.course_id))
+            except Exception:
+                ext = ""
+        if ext:
+            parts.append(ext)
+        return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
     def _run_dispute_arbitration(
         self,

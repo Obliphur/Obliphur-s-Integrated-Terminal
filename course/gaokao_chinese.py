@@ -262,7 +262,7 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
             self._save()
         return copy.deepcopy(idx_obj)
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "") -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "") -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in CHINESE_MODULE_MAP else "C03"
         if not profile:
@@ -300,6 +300,9 @@ class GaokaoChineseStore(GaokaoSingleSubjectStore):
         img_note = question_image_prompt_instruction(bool(image_gen_profile), has_diagram_tools=False)
         if img_note:
             usr_p += "\n\n" + img_note
+        user_data_ctx = self._compose_generation_learner_context(mid, learner_context)
+        if user_data_ctx:
+            usr_p += user_data_ctx
         if competency_prompt:
             usr_p += "\n\n" + str(competency_prompt).strip()
         usr_p += "\n\n" + EXERCISE_JSON_RULE
