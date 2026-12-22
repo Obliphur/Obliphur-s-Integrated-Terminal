@@ -231,25 +231,9 @@ internal object Stage0Practice {
         return table[unitId] ?: (((studyMinutes * (if (courseId == "music") 3.2 else 2.0)) / 15.0).roundToInt() * 15).coerceAtLeast(30)
     }
 
-    /** 格式化单元首学时长与练熟建议时长（例：首学 35m · 练熟约 2.5h）。 */
+    /** 不再向界面标注首学/练熟用时，保留函数签名兼容旧调用。 */
     fun formatUnitDuration(unitObj: JSONObject, specObj: JSONObject? = null): String {
-        val study = (specObj?.optInt("study_minutes", 0)?.takeIf { it > 0 }
-            ?: unitObj.optInt("study_minutes", 0).takeIf { it > 0 }
-            ?: unitObj.optInt("estimated_minutes", 0)).coerceAtLeast(0)
-        val prac = (specObj?.optInt("practice_minutes", 0)?.takeIf { it > 0 }
-            ?: unitObj.optInt("practice_minutes", 0)).coerceAtLeast(0)
-        if (study <= 0 && prac <= 0) return ""
-        fun fmtMin(m: Int): String {
-            if (m < 60) return "${m}m"
-            val h = m / 60.0
-            val text = if (abs(h - h.roundToInt()) < 0.05) "${h.roundToInt()}h" else String.format("%.1fh", h)
-            return text
-        }
-        return when {
-            study > 0 && prac > 0 -> "首学 ${study}m · 练熟约 ${fmtMin(prac)}"
-            study > 0 -> "首学 ${study}m"
-            else -> "练熟约 ${fmtMin(prac)}"
-        }
+        return ""
     }
 
     fun defaultRangeSpec(courseId: String, unitId: String): RangeSpec = when (courseId) {

@@ -1072,7 +1072,7 @@ class CourseTest {
             assertTrue(mt08.all { it.playSequence.isNotEmpty() && it.options.size >= 2 })
 
             val durText = Stage0Practice.formatUnitDuration(JSONObject().put("estimated_minutes", 35), Stage0Practice.unitPracticeSpec(null, "music", "0.4", JSONObject().put("estimated_minutes", 35)))
-            assertEquals("首学 35m · 练熟约 2.5h", durText)
+            assertEquals("", durText)
         } finally {
             dir.deleteRecursively()
         }

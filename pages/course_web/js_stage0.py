@@ -489,9 +489,7 @@ function renderStage0Trial(area, courseId) {
             : (isExam
                 ? 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-prompt);border-color:var(--accent)'
                 : 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-card)'));
-      const metaText = u.estimated_minutes
-        ? (u.practice_minutes ? `首学 ${u.study_minutes || u.estimated_minutes}m · 练熟约 ${Math.round(u.practice_minutes / 6) / 10}h` : `约 ${u.estimated_minutes} 分钟`)
-        : (isExam ? (locked ? '完成全部独立题后开放' : '综合检验已就绪') : '');
+      const metaText = isExam ? (locked ? '完成全部独立题后开放' : '综合检验已就绪') : '';
       return `<button type="button" class="gk-mod-card" data-s0-enter="${escHtml(u.unit_id)}" ${locked ? 'disabled' : ''} style="${cardStyle}">
         <div class="gk-mod-card-top">
           <span class="gk-mod-code" style="color:${isExam && !locked ? 'var(--accent)' : 'var(--nav-code-fg)'}">${escHtml(u.unit_id)}</span>

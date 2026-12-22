@@ -674,7 +674,6 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 done > 0 -> "$done/${arr.length()}"
                 else -> tr("未开始")
             }
-            val durLabel = Stage0Practice.formatUnitDuration(uObj, specObj)
             OitCard(border = if (arr.length() > 0 && done == arr.length()) palette.accent else palette.border) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -682,7 +681,6 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                             color = palette.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Dim(
                             if (locked) tr("完成全部独立题后开放")
-                            else if (durLabel.isNotBlank()) "$durLabel · $statusLabel"
                             else statusLabel,
                             size = 12,
                         )
