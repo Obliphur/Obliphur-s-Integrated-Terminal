@@ -25,44 +25,157 @@ _SHELL_HTML = r"""<!doctype html>
 <title>OIT</title>
 <style>
   :root {
+    /* 与课程页统一的暖纸深森绿外壳变量（支持暗色主题与都市之意主题自动切换） */
     --bg: #f5f4ed;
     --bg-card: #fffef9;
+    --bg-sub: #f7f7f1;
+    --bg-hover: #e3eadc;
+    --bg-active: #e3eadc;
     --border: #d8ded0;
+    --border-strong: #829384;
     --text: #1f302b;
     --text-dim: #526459;
-    --accent: #243d33;
+    --text-strong: #1f302b;
+    --accent: #365344;
+    --accent-fill: #243d33;
     --on-accent: #fffdf3;
+    --nav-active-fg: #243d33;
+    --brand-sub: #6b7d70;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161817;
+      --bg-card: #1d201e;
+      --bg-sub: #222624;
+      --bg-hover: rgba(255, 255, 255, 0.08);
+      --bg-active: rgba(104, 182, 132, 0.16);
+      --border: #2e3430;
+      --border-strong: #556159;
+      --text: #e6ebe7;
+      --text-dim: #9ba89f;
+      --text-strong: #ffffff;
+      --accent: #68b684;
+      --accent-fill: #243d33;
+      --on-accent: #f3f7f4;
+      --nav-active-fg: #d7efe0;
+      --brand-sub: #7f8f84;
+    }
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #161817;
+    --bg-card: #1d201e;
+    --bg-sub: #222624;
+    --bg-hover: rgba(255, 255, 255, 0.08);
+    --bg-active: rgba(104, 182, 132, 0.16);
+    --border: #2e3430;
+    --border-strong: #556159;
+    --text: #e6ebe7;
+    --text-dim: #9ba89f;
+    --text-strong: #ffffff;
+    --accent: #68b684;
+    --accent-fill: #243d33;
+    --on-accent: #f3f7f4;
+    --nav-active-fg: #d7efe0;
+    --brand-sub: #7f8f84;
+  }
+  html[data-theme="dark"][data-theme-name="urban_will"] {
+    --bg: #020809;
+    --bg-card: #061113;
+    --bg-sub: #0a191c;
+    --bg-hover: #0e282c;
+    --bg-active: #0d2c31;
+    --border: #193b40;
+    --border-strong: #2d6870;
+    --text: #e8f7f6;
+    --text-dim: #86aba7;
+    --text-strong: #ffffff;
+    --accent: #a5f3ff;
+    --accent-fill: #062226;
+    --on-accent: #a5f3ff;
+    --nav-active-fg: #a5f3ff;
+    --brand-sub: #5b8783;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: "Inter", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
   .app-shell { display: flex; width: 100%; height: 100%; }
   .sidebar {
-    width: 176px; flex: 0 0 176px; background: var(--bg-card);
-    border-right: 1px solid var(--border); display: flex; flex-direction: column;
-    padding: 12px 10px; gap: 4px; overflow-y: auto; user-select: none;
+    width: 204px; flex: 0 0 204px; background: var(--bg-card);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    padding: 16px 12px 14px; gap: 4px;
+    overflow-y: auto; user-select: none;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
   }
-  .brand { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent); padding: 6px 10px 10px; }
+  .sidebar::-webkit-scrollbar { width: 6px; }
+  .sidebar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+  .brand {
+    display: flex; flex-direction: column; gap: 3px;
+    padding: 4px 10px 14px; margin-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand-mark {
+    font-size: 15px; font-weight: 800; letter-spacing: 0.14em;
+    color: var(--accent-fill); line-height: 1.2;
+  }
+  html[data-theme="dark"] .brand-mark { color: var(--accent); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .brand-mark { color: var(--accent); }
+  }
+  .brand-sub {
+    font-size: 10.5px; font-weight: 600; letter-spacing: 0.16em;
+    color: var(--brand-sub); text-transform: uppercase;
+  }
+  #navList { display: flex; flex-direction: column; gap: 3px; }
   .nav-btn {
-    border: 0; background: transparent; color: var(--text); text-align: left;
-    padding: 9px 12px; border-radius: 8px; cursor: pointer; font-size: 13.5px;
-    transition: background 120ms ease, color 120ms ease;
+    position: relative;
+    width: 100%; border: 1px solid transparent; background: transparent;
+    color: var(--text); text-align: left; font-family: inherit;
+    padding: 8.5px 12px 8.5px 14px; border-radius: 8px;
+    cursor: pointer; font-size: 13.5px; font-weight: 500; line-height: 1.35;
+    letter-spacing: 0.01em;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
   }
-  .nav-btn:hover { background: rgba(36, 61, 51, 0.08); }
-  .nav-btn.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-  .divider { height: 1px; background: var(--border); margin: 6px 6px; }
+  .nav-btn::before {
+    content: ""; position: absolute; left: 4px; top: 50%;
+    width: 3px; height: 0; border-radius: 999px;
+    background: var(--accent);
+    transform: translateY(-50%);
+    transition: height 150ms ease, opacity 150ms ease;
+    opacity: 0;
+  }
+  .nav-btn:hover { background: var(--bg-hover); color: var(--text-strong); }
+  .nav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .nav-btn.active {
+    background: var(--bg-active); color: var(--nav-active-fg);
+    border-color: var(--border); font-weight: 650;
+  }
+  .nav-btn.active::before { height: 16px; opacity: 1; }
+  .divider { height: 1px; background: var(--border); margin: 8px 10px; opacity: 0.85; }
   .stage { flex: 1 1 auto; position: relative; background: var(--bg); overflow: hidden; }
   .page-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: none; background: var(--bg); }
   .page-frame.active { display: block; }
   .empty-state {
     position: absolute; inset: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: 10px; color: var(--text-dim); font-size: 14px;
+    align-items: center; justify-content: center; gap: 10px;
+    color: var(--text-dim); font-size: 13.5px; letter-spacing: 0.02em;
   }
 </style>
 </head>
 <body>
 <div class="app-shell">
   <aside class="sidebar">
-    <div class="brand">OIT · NATIVE SHELL</div>
+    <div class="brand">
+      <span class="brand-mark">OIT</span>
+      <span class="brand-sub">Native Shell</span>
+    </div>
     <div id="navList"></div>
   </aside>
   <main class="stage" id="stage">

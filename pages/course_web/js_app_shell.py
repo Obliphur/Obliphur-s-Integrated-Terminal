@@ -769,88 +769,99 @@ function renderToday(area) {
     }).join('');
     return `<optgroup label="${st.title}">${opts}</optgroup>`;
   }).join('');
+  const stageReps = (state.repertoire || []).filter(r => r.stage === curStage);
+  const warmupFocus = latestInsp
+    ? (latestInsp.top_weakness || '')
+    : (weakItems.length ? (weakItems[0].prompt || '') : '按当前单元节奏稳步推进');
 
   area.innerHTML = `
+    <div class="gk-hero">
+      <div class="gk-hero-info">
+        <div class="row" style="gap:8px">
+          <span class="pill pill-accent">Stage ${curStage}</span>
+          <span class="gk-hero-title">音乐课 · 今日练琴</span>
+        </div>
+        <div class="row" style="gap:8px">
+          <span class="dim">乐理 Unit ${esc(tCur)} · 演奏 Unit ${esc(pCur)}</span>
+          ${todaySes.length ? `<span class="pill">${todaySes.length} 课已完成</span>` : ''}
+        </div>
+      </div>
+      <div class="gk-hero-actions">
+        <button class="btn" id="btnStartExam" ${canExamCur ? '' : 'disabled'}>${canExamCur ? `Stage ${curStage} 结业大考` : `大考（需通过 ${curStage}.1–${curStage}.4）`}</button>
+        <button class="btn btn-primary" id="btnOpenHandin" ${todaySes.length ? '' : 'disabled'}>今日交卷${todaySes.length ? ` (${todaySes.length})` : ''}</button>
+      </div>
+    </div>
+
     <div class="grid-2">
-      <div class="card">
+      <div class="card gk-action-card">
         <div class="card-hdr">
           <div class="card-title">🎼 乐理与练耳</div>
-          <span class="pill">约 30 min · 题卡 + 琴键联动</span>
+          <span class="pill">Unit ${esc(tCur)}</span>
         </div>
-        <div class="dim">概念卡片 → 交互按音/听辨 → 限时小测。合格线 75 分，优秀线 90 分。</div>
-        ${tDays >= 4 ? `<div class="hint-gray">已有 ${tDays} 天未练习乐理与练耳，建议先做一次热身巩固。</div>` : ''}
-        <div class="row">
-          <select class="select" id="selTheoryUnit">${unitOpts(tState.unlocked_units, tCur)}</select>
-          <div class="spacer"></div>
+        <div class="dim">概念卡片 → 按音听辨 → 限时小测</div>
+        ${tDays >= 4 ? `<div class="hint-gray">已 ${tDays} 天未练乐理</div>` : ''}
+        <div class="gk-card-foot">
+          <select class="select" id="selTheoryUnit" style="flex:1;min-width:140px">${unitOpts(tState.unlocked_units, tCur)}</select>
           <button class="btn btn-primary" id="btnStartTheory">开始练习</button>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card gk-action-card">
         <div class="card-hdr">
           <div class="card-title">🎹 演奏与视奏</div>
-          <span class="pill">约 30 min · 沉浸练琴台</span>
+          <span class="pill">Unit ${esc(pCur)}</span>
         </div>
-        <div class="dim">热身 → 30秒读谱视奏 → 自由控速乐段打磨。实时 MIDI 判分（音准/稳度/时值）。</div>
-        ${pDays >= 4 ? `<div class="hint-gray">已有 ${pDays} 天未上手演奏，回来先慢速热身即可。</div>` : ''}
-        <div class="row">
-          <select class="select" id="selPerfUnit">${unitOpts(pState.unlocked_units, pCur)}</select>
-          <div class="spacer"></div>
+        <div class="dim">热身 → 读谱视奏 → 控速乐段打磨</div>
+        ${pDays >= 4 ? `<div class="hint-gray">已 ${pDays} 天未练演奏</div>` : ''}
+        <div class="gk-card-foot">
+          <select class="select" id="selPerfUnit" style="flex:1;min-width:140px">${unitOpts(pState.unlocked_units, pCur)}</select>
           <button class="btn btn-primary" id="btnStartPerf">开始练琴</button>
         </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-hdr">
-        <div class="card-title">📬 今日练习与交卷检验</div>
-        <div class="row">
-          <button class="btn" id="btnStartExam" ${canExamCur ? '' : 'disabled'}>${canExamCur ? `开启 Stage ${curStage} 结业大考` : `Stage ${curStage} 大考（需先通过 ${curStage}.1–${curStage}.4）`}</button>
-          <button class="btn btn-primary" id="btnOpenHandin" ${todaySes.length ? '' : 'disabled'}>今日交卷（提交检验）</button>
-        </div>
+    <div class="gk-notice-strip${todaySes.length ? ' is-due' : ''}">
+      <div class="row" style="gap:8px;flex:1;min-width:220px">
+        <strong>今日状态</strong>
+        ${todaySes.length
+          ? todaySes.map(s => `<span class="pill">${s.track==='theory'?'乐理':'演奏'} ${esc(s.unit)} · ${esc(s.score)}分 ${gradeBadge(s.grade)}</span>`).join('')
+          : '<span class="dim">今日尚无已完成课次</span>'}
       </div>
-      ${todaySes.length ? todaySes.map(s => `
-        <div class="row" style="padding:6px 10px;background:var(--bg-sub);border-radius:7px;border:1px solid var(--border)">
-          <strong>${s.track==='theory'?'乐理与练耳':'演奏与视奏'} · Unit ${s.unit}</strong>
-          ${gradeBadge(s.grade)}
-          <span>${s.score} 分</span>
-          <span class="dim">${(s.highlights||[]).concat(s.weaknesses||[]).slice(0,2).join('；')}</span>
-        </div>
-      `).join('') : '<div class="dim">今天还没有已完成的课次。自选上方任意一条轨道开练，完成后即可合并交卷。</div>'}
+      <span class="pill pill-accent">重点：${esc(warmupFocus)}</span>
     </div>
 
-    <div class="card">
-      <div class="card-hdr">
-        <div class="card-title">🎵 阶段娱乐名曲 · 边玩边练</div>
-        <span class="pill">Stage ${curStage} 真实古典名曲 · 轻松弹奏不计挂科</span>
-      </div>
-      <div class="grid-2">
-        ${(state.repertoire || []).filter(r => r.stage === curStage).map(r => `
-          <div style="padding:10px 12px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:6px">
-            <div class="row">
-              <strong>${r.title_zh}</strong>
-              <span class="pill">${r.simplify_label || r.simplify}</span>
+    ${(stageReps.length || latestInsp) ? `
+      <details class="gk-details-inline">
+        <summary>娱乐名曲（${stageReps.length}）与最近检验批注${latestInsp ? ` · ${esc(latestInsp.date || '')}` : ''}</summary>
+        <div class="gk-details-body" style="gap:12px;padding-top:6px">
+          ${latestInsp ? `
+            <div class="gk-wb-item">
+              <div class="row" style="gap:8px">
+                <strong>最近检验批注</strong>
+                <span class="dim">${esc(latestInsp.persona || '检验官')} · ${esc(latestInsp.date || '')}</span>
+              </div>
+              <div class="dim">${esc(latestInsp.inspection_reply || '')}</div>
             </div>
-            <div class="dim">${r.composer} · ${r.tips}</div>
-            <div class="row">
-              <div class="spacer"></div>
-              <button class="btn btn-primary" onclick="startFunPiece('${r.id}', 1)">弹着玩</button>
+          ` : ''}
+          ${stageReps.length ? `
+            <div class="gk-mod-grid" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr))">
+              ${stageReps.map(r => `
+                <div class="gk-wb-item" style="justify-content:space-between">
+                  <div class="row" style="justify-content:space-between;gap:6px">
+                    <strong>${r.title_zh}</strong>
+                    <span class="pill">${r.simplify_label || r.simplify}</span>
+                  </div>
+                  <div class="dim">${r.composer} · ${r.tips}</div>
+                  <div class="row" style="justify-content:flex-end">
+                    <button class="btn btn-sm btn-primary" onclick="startFunPiece('${r.id}', 1)">弹着玩</button>
+                  </div>
+                </div>
+              `).join('')}
             </div>
-          </div>
-        `).join('')}
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-hdr">
-        <div class="card-title">📝 最近检验批注与今日热身重点</div>
-        <span class="dim">${latestInsp ? esc(latestInsp.persona || '检验官') + ' · ' + esc(latestInsp.date || '') : '暂无检验记录'}</span>
-      </div>
-      <div class="dim">${latestInsp ? esc(latestInsp.inspection_reply || '') : '交卷后，当前人设对成绩单的点评会持久保存在这里（不随聊天记录清空而丢失）。'}</div>
-      <div class="row">
-        <span class="pill pill-accent">今日热身重点：${esc(latestInsp ? (latestInsp.top_weakness || '') : (weakItems.length ? (weakItems[0].prompt || '') : '按当前单元节奏稳步推进'))}</span>
-      </div>
-    </div>
+          ` : ''}
+        </div>
+      </details>
+    ` : ''}
   `;
 
   $('btnStartTheory').onclick = () => startTheory($('selTheoryUnit').value, 'lesson');
@@ -873,11 +884,11 @@ function renderOutline(area) {
   const examPassed = (pState.exams_passed || []).includes(outlineStage);
 
   const stageTabs = `
-    <div class="row">
-      <div class="phase-bar">
+    <div class="gk-ctrl-bar">
+      <div class="tabs">
         ${stages.map(s => `
-          <button class="phase-step ${s.stage===outlineStage?'active':''} ${(pState.exams_passed||[]).includes(s.stage)?'done':''}" onclick="selectOutlineStage(${s.stage})">
-            Stage ${s.stage}
+          <button type="button" class="tab ${s.stage===outlineStage?'active':''}" onclick="selectOutlineStage(${s.stage})">
+            Stage ${s.stage}${(pState.exams_passed||[]).includes(s.stage)?' ✓':''}
           </button>
         `).join('')}
       </div>
@@ -885,59 +896,57 @@ function renderOutline(area) {
     </div>
   `;
 
-  const unitCards = units.map(u => {
+  const unitCards = `<div class="grid-2">${units.map(u => {
     const tOk = tState.unlocked_units.includes(u.id);
     const pOk = pState.unlocked_units.includes(u.id);
     const tb = tState.unit_best_scores[u.id];
     const pb = pState.unit_best_scores[u.id];
     return `
-      <div class="card">
+      <div class="card gk-action-card">
         <div class="card-hdr">
           <div class="card-title">Unit ${u.id} · ${u.title}</div>
-          <span class="pill">目标速度 ${u.target_bpm} BPM</span>
+          <span class="pill">${u.target_bpm} BPM</span>
         </div>
         <div class="dim">${u.summary}</div>
-        <div class="row">
-          <span>乐理最高：${tb ? tb.score + '分 ' + gradeBadge(tb.grade) : '未完成'}</span>
-          <button class="btn" ${tOk?'':'disabled'} onclick="startTheory('${u.id}','lesson')">进入乐理</button>
-          <span style="margin-left:12px">演奏最高：${pb ? pb.score + '分 ' + gradeBadge(pb.grade) : '未完成'}</span>
-          <button class="btn" ${pOk?'':'disabled'} onclick="startPerf('${u.id}','lesson')">进入演奏</button>
+        <div class="gk-card-foot" style="justify-content:space-between">
+          <div class="row" style="gap:6px">
+            <span class="pill">乐理 ${tb ? tb.score + '分' : '—'}</span>
+            <span class="pill">演奏 ${pb ? pb.score + '分' : '—'}</span>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="btn btn-sm" ${tOk?'':'disabled'} onclick="startTheory('${u.id}','lesson')">乐理</button>
+            <button class="btn btn-sm btn-primary" ${pOk?'':'disabled'} onclick="startPerf('${u.id}','lesson')">演奏</button>
+          </div>
         </div>
       </div>
     `;
-  }).join('');
+  }).join('')}</div>`;
 
   const examCard = examMeta ? `
-    <div class="card">
-      <div class="card-hdr">
-        <div class="card-title">🏆 ${examMeta.title}</div>
-        ${examPassed ? '<span class="badge badge-excellent">已通过</span>' : `<span class="pill">${canExam ? '已解锁' : `需先通过 ${outlineStage}.1–${outlineStage}.4`}</span>`}
+    <div class="gk-notice-strip${canExam && !examPassed ? ' is-due' : ''}">
+      <div class="row" style="gap:8px;flex:1;min-width:220px">
+        <strong>🏆 ${examMeta.title}</strong>
+        ${examPassed ? '<span class="badge badge-excellent">已通过</span>' : `<span class="pill">${canExam ? '已解锁' : `需通过 ${outlineStage}.1–${outlineStage}.4`}</span>`}
+        <span class="dim">${examMeta.summary}</span>
       </div>
-      <div class="dim">${examMeta.summary}</div>
-      <div class="row">
-        <div class="spacer"></div>
-        <button class="btn btn-primary" ${canExam?'':'disabled'} onclick="startPerf('${examMeta.id}','exam')">进入 Stage ${outlineStage} 结业大考</button>
-      </div>
+      <button class="btn btn-sm btn-primary" ${canExam?'':'disabled'} onclick="startPerf('${examMeta.id}','exam')">进入大考</button>
     </div>
   ` : '';
 
   const funCards = (state.repertoire || []).filter(r => r.stage === outlineStage);
   const funSection = funCards.length ? `
-    <div class="card">
-      <div class="card-hdr">
-        <div class="card-title">🎵 Stage ${outlineStage} 娱乐名曲库</div>
-        <span class="pill">内置公有领域经典乐谱</span>
-      </div>
-      <div class="grid-2">
+    <details class="gk-details-inline" open>
+      <summary>Stage ${outlineStage} 娱乐名曲库（${funCards.length}）</summary>
+      <div class="gk-mod-grid" style="margin-top:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr))">
         ${funCards.map(r => `
-          <div style="padding:10px 12px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:6px">
-            <div class="row"><strong>${r.title_zh}</strong><span class="pill">${r.simplify_label || r.simplify}</span></div>
+          <div class="gk-wb-item" style="justify-content:space-between">
+            <div class="row" style="justify-content:space-between;gap:6px"><strong>${r.title_zh}</strong><span class="pill">${r.simplify_label || r.simplify}</span></div>
             <div class="dim">${r.composer} · ${r.tips}</div>
-            <div class="row"><div class="spacer"></div><button class="btn" onclick="startFunPiece('${r.id}', 1)">弹着玩</button></div>
+            <div class="row" style="justify-content:flex-end"><button class="btn btn-sm" onclick="startFunPiece('${r.id}', 1)">弹着玩</button></div>
           </div>
         `).join('')}
       </div>
-    </div>
+    </details>
   ` : '';
 
   area.innerHTML = stageTabs + unitCards + examCard + funSection;
@@ -952,11 +961,20 @@ function renderArchive(area) {
   const snap = state.snapshot || {};
   const reports = snap.reports || [];
   const weakItems = snap.weak_items || [];
+  const latestReport = reports.length ? reports[0] : null;
   area.innerHTML = `
+    <div class="gk-stat-grid">
+      <div class="gk-stat-card"><div class="gk-stat-label">历史交卷数</div><div class="gk-stat-val">${reports.length}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">最近成绩</div><div class="gk-stat-val${latestReport ? ' is-accent' : ''}">${latestReport ? esc(latestReport.overall_score) + ' 分' : '—'}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">待巩固短板</div><div class="gk-stat-val${weakItems.length ? ' is-accent' : ''}">${weakItems.length}</div></div>
+    </div>
     <div class="card">
-      <div class="card-hdr"><div class="card-title">📚 历史交卷与检验档案</div></div>
+      <div class="card-hdr">
+        <div class="card-title">📚 交卷与检验档案</div>
+        <span class="pill">${reports.length} 份</span>
+      </div>
       ${reports.length ? reports.map(r => `
-        <div style="padding:10px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:4px">
+        <div class="gk-wb-item">
           <div class="row">
             <strong>${esc(r.date || '')}</strong>
             ${gradeBadge(r.overall_grade)}
@@ -966,18 +984,22 @@ function renderArchive(area) {
           <div class="dim">短板：${esc(r.top_weakness || '')}</div>
           ${r.inspection_reply ? `<div style="color:var(--accent);font-size:12.5px">批注（${esc(r.persona || '检验')}）：${esc(r.inspection_reply)}</div>` : '<div class="hint-gray">等待检验回复同步…</div>'}
         </div>
-      `).join('') : '<div class="dim">还没有提交过交卷日报。</div>'}
+      `).join('') : '<div class="gk-empty">暂无交卷日报</div>'}
     </div>
     <div class="card">
-      <div class="card-hdr"><div class="card-title">🎯 错题短板库 (${weakItems.length})</div></div>
+      <div class="card-hdr">
+        <div class="card-title">🎯 错题短板库</div>
+        <span class="pill">${weakItems.length} 项</span>
+      </div>
       ${weakItems.length ? weakItems.map(w => `
-        <div class="row" style="padding:6px 8px;background:var(--bg-sub);border:1px solid var(--border);border-radius:6px">
+        <div class="gk-notice-strip">
           <span>${esc(w.prompt || '')}</span>
-          <span class="pill">错 ${Number(w.wrong_count || 0)} 次</span>
-          <div class="spacer"></div>
-          <button class="btn" onclick="clearWeak('${esc(w.id || '')}')">已掌握移除</button>
+          <div class="row" style="gap:8px">
+            <span class="pill">错 ${Number(w.wrong_count || 0)} 次</span>
+            <button class="btn btn-sm" onclick="clearWeak('${esc(w.id || '')}')">已掌握移除</button>
+          </div>
         </div>
-      `).join('') : '<div class="dim">暂无错题短板，保持得很好。</div>'}
+      `).join('') : '<div class="gk-empty">暂无错题短板</div>'}
     </div>
   `;
 }

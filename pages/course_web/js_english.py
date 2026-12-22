@@ -226,91 +226,91 @@ function renderEngToday(area) {
   const latestInsp = es.latest_inspected;
 
   area.innerHTML = `
-    <div class="grid-2">
-      ${!pl.done ? `
-        <div class="card" style="grid-column:1 / -1;border-color:var(--accent)">
-          <div class="card-hdr">
-            <div class="card-title">🧭 先花 2 分钟做个摸底定级？</div>
-            <span class="pill pill-accent">10 题 · 覆盖 Stage 0–4</span>
-          </div>
-          <div class="dim">英语基础因人而异，做完 10 题摸底会自动定位最适合你的起始 Stage（并解锁前置单元），也可以直接从 Stage 0 起步。</div>
-          <div class="row" style="margin-top:4px">
-            <button class="btn btn-primary" id="btnEngStartPlacement">开始 2 分钟摸底测试</button>
-          </div>
+    ${!pl.done ? `
+      <div class="gk-notice-strip is-due">
+        <div class="row" style="gap:8px;flex:1;min-width:220px">
+          <strong>先花 2 分钟做个摸底定级？</strong>
+          <span class="dim">10 题覆盖 Stage 0–4，自动定位起始阶段并解锁前置单元。</span>
         </div>
-      ` : ''}
-
-      <div class="card" style="grid-column:1 / -1">
-        <div class="card-hdr">
-          <div class="card-title">${escHtml(stMeta.title || ('Stage ' + curStage))}</div>
-          <span class="pill pill-accent">${escHtml(stMeta.cefr || '')}</span>
-        </div>
-        <div class="dim">${escHtml(stMeta.goal || '')}</div>
+        <button class="btn btn-sm btn-primary" id="btnEngStartPlacement">开始 2 分钟摸底测试</button>
       </div>
+    ` : ''}
 
-      <div class="card">
+    <div class="gk-hero">
+      <div class="gk-hero-info">
+        <div class="row" style="gap:8px">
+          <span class="pill pill-accent">Stage ${curStage}${stMeta.cefr ? ' · ' + escHtml(stMeta.cefr) : ''}</span>
+          <span class="gk-hero-title">${escHtml(stMeta.title || ('Stage ' + curStage))}</span>
+        </div>
+        ${stMeta.goal ? `<div class="dim">${escHtml(stMeta.goal)}</div>` : ''}
+      </div>
+      <div class="gk-hero-actions">
+        <button class="btn btn-ghost btn-sm" id="btnEngGoArchive">查看档案</button>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card gk-action-card">
         <div class="card-hdr">
-          <div class="card-title">🎧 轨 A · 语感与听写特训</div>
+          <div class="card-title">轨 A · 语感与听写特训</div>
           <span class="pill">${escHtml(dCur)}</span>
         </div>
-        <div class="dim">${escHtml(dMeta.title || '')} — ${escHtml(dMeta.drill_focus || dMeta.focus || '')}</div>
-        <div class="row">
+        <div class="dim">${escHtml(dMeta.title || '')}${dMeta.drill_focus || dMeta.focus ? ' — ' + escHtml(dMeta.drill_focus || dMeta.focus) : ''}</div>
+        <div class="hint-gray">含搭配 / Chinglish / 语域 + 逐词听写</div>
+        <div class="gk-card-foot">
           <button class="btn btn-primary" id="btnEngStartDrill">开始本单元特训</button>
-          <span class="dim">含搭配/Chinglish/语域 + 逐词听写</span>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card gk-action-card">
         <div class="card-hdr">
-          <div class="card-title">✍️ 轨 B · 真实语境写作 + 修正</div>
+          <div class="card-title">轨 B · 真实语境写作 + 修正</div>
           <span class="pill">${escHtml(wCur)}</span>
         </div>
-        <div class="dim">${escHtml(wMeta.title || '')} — ${escHtml(wMeta.writing_focus || wMeta.focus || '')}</div>
-        <div class="row">
+        <div class="dim">${escHtml(wMeta.title || '')}${wMeta.writing_focus || wMeta.focus ? ' — ' + escHtml(wMeta.writing_focus || wMeta.focus) : ''}</div>
+        <div class="hint-gray">四维评分 + 翻译腔对照 + 双档范例</div>
+        <div class="gk-card-foot">
           <button class="btn btn-primary" id="btnEngStartWriting">开始本单元写作</button>
-          <span class="dim">四维评分 + 翻译腔对照 + 双档范例</span>
         </div>
       </div>
-
-      <div class="card">
-        <div class="card-hdr">
-          <div class="card-title">🏅 Stage ${curStage} 阶段考核与交卷</div>
-          ${canExam ? '<span class="pill pill-accent">已具备考核资格</span>' : '<span class="pill">需先通过 ' + curStage + '.4 双轨</span>'}
-        </div>
-        <div class="row">
-          <button class="btn ${canExam ? 'btn-primary' : ''}" id="btnEngExamDrill" ${canExam ? '' : 'disabled'}>阶段考 · 语感听写</button>
-          <button class="btn ${canExam ? 'btn-primary' : ''}" id="btnEngExamWrite" ${canExam ? '' : 'disabled'}>阶段考 · 写作验收</button>
-        </div>
-        <div class="row" style="margin-top:4px;padding-top:8px;border-top:1px solid var(--border)">
-          <span class="dim">今日已完成 ${todaySess.length} 次练习</span>
-          <div class="spacer"></div>
-          <button class="btn btn-primary" id="btnEngHandin" ${todaySess.length ? '' : 'disabled'}>提交今日英语日报给当前人设</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hdr">
-          <div class="card-title">🗂️ 表达库预览 (${exprBank.length})</div>
-          <button class="btn" id="btnEngGoArchive">查看全部</button>
-        </div>
-        ${exprBank.length ? exprBank.slice(0, 3).map(e => `
-          <div style="background:var(--bg-sub);padding:7px 9px;border-radius:7px;border:1px solid var(--border)">
-            <div style="font-weight:600;color:var(--accent)">${escHtml(e.phrase)}</div>
-            <div class="dim">${e.before ? escHtml(e.before) + ' → ' : ''}${escHtml(e.after || e.note || '')}</div>
-          </div>
-        `).join('') : '<div class="dim">做题或改错时可把地道搭配一键存入表达库。</div>'}
-      </div>
-
-      ${latestInsp ? `
-        <div class="card" style="grid-column:1 / -1">
-          <div class="card-hdr">
-            <div class="card-title">💬 最近一次人设英语点评（${escHtml(latestInsp.date)} · ${escHtml(latestInsp.persona || '人设')}）</div>
-            ${gradeBadge(latestInsp.overall_grade)}
-          </div>
-          <div style="white-space:pre-wrap;line-height:1.55">${escHtml(latestInsp.inspection_reply)}</div>
-        </div>
-      ` : ''}
     </div>
+
+    <div class="gk-notice-strip ${canExam ? 'is-due' : ''}">
+      <div class="row" style="gap:8px;flex:1;min-width:220px">
+        <strong>Stage ${curStage} 阶段考核与交卷</strong>
+        <span class="dim">${canExam ? '已具备考核资格' : '需先通过 ' + curStage + '.4 双轨'} · 今日已完成 ${todaySess.length} 次</span>
+      </div>
+      <div class="row" style="gap:6px">
+        <button class="btn btn-sm ${canExam ? 'btn-primary' : ''}" id="btnEngExamDrill" ${canExam ? '' : 'disabled'}>阶段考 · 语感听写</button>
+        <button class="btn btn-sm ${canExam ? 'btn-primary' : ''}" id="btnEngExamWrite" ${canExam ? '' : 'disabled'}>阶段考 · 写作验收</button>
+        <button class="btn btn-sm btn-primary" id="btnEngHandin" ${todaySess.length ? '' : 'disabled'}>提交今日英语日报给当前人设</button>
+      </div>
+    </div>
+
+    <details class="gk-details-inline" style="padding:12px 14px;border-radius:0.8rem;background:var(--bg-card)">
+      <summary>表达库预览（${exprBank.length} 条）${latestInsp ? ' 与最近一次人设点评' : ''}</summary>
+      <div class="gk-details-body" style="gap:12px;margin-top:10px">
+        <div class="grid-2">
+          <div style="background:var(--bg-sub);padding:11px 13px;border-radius:0.65rem;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+            <strong>表达库预览（${exprBank.length}）</strong>
+            ${exprBank.length ? exprBank.slice(0, 3).map(e => `
+              <div style="background:var(--bg-card);padding:7px 9px;border-radius:7px;border:1px solid var(--border)">
+                <div style="font-weight:600;color:var(--accent)">${escHtml(e.phrase)}</div>
+                <div class="dim">${e.before ? escHtml(e.before) + ' → ' : ''}${escHtml(e.after || e.note || '')}</div>
+              </div>`).join('') : '<div class="dim">做题或改错时可把地道搭配一键存入表达库。</div>'}
+          </div>
+          <div style="background:var(--bg-sub);padding:11px 13px;border-radius:0.65rem;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+            <div class="row" style="justify-content:space-between">
+              <strong>最近一次人设英语点评</strong>
+              ${latestInsp ? `${gradeBadge(latestInsp.overall_grade)} <span class="hint-gray">${escHtml(latestInsp.date)} · ${escHtml(latestInsp.persona || '人设')}</span>` : ''}
+            </div>
+            ${latestInsp
+              ? `<div style="white-space:pre-wrap;line-height:1.6">${escHtml(latestInsp.inspection_reply)}</div>`
+              : '<div class="dim">提交今日英语日报后，人设点评会显示在这里。</div>'}
+          </div>
+        </div>
+      </div>
+    </details>
   `;
 
   if ($('btnEngStartPlacement')) $('btnEngStartPlacement').onclick = () => startEngPlacement();
@@ -875,33 +875,39 @@ function renderEngOutline(area) {
   area.innerHTML = `
     <div class="card">
       <div class="card-hdr">
-        <div class="card-title">🗺️ 英语素养 Stage 0–4 全阶段大纲</div>
+        <div class="tabs">
+          ${stages.map(s => `<button type="button" class="tab ${s.stage === engOutlineStage ? 'active' : ''}" data-eng-stage="${s.stage}">Stage ${s.stage} (${escHtml(s.cefr)})</button>`).join('')}
+        </div>
+        <span class="pill pill-accent">Stage ${engOutlineStage}${stMeta.cefr ? ' · ' + escHtml(stMeta.cefr) : ''}</span>
       </div>
-      <div class="row">
-        ${stages.map(s => `<button class="btn ${s.stage === engOutlineStage ? 'btn-primary' : ''}" data-eng-stage="${s.stage}">Stage ${s.stage} (${escHtml(s.cefr)})</button>`).join('')}
+      <div>
+        <div class="card-title">${escHtml(stMeta.title || ('Stage ' + engOutlineStage))}</div>
+        <div class="dim">${escHtml(stMeta.goal || '')}</div>
       </div>
-      <div class="dim" style="margin-top:6px">${escHtml(stMeta.title || '')} — ${escHtml(stMeta.goal || '')}</div>
-      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:4px">
         ${stUnits.map(u => {
           const db = (dTrack.unit_best_scores || {})[u.id];
           const wb = (wTrack.unit_best_scores || {})[u.id];
           return `
-            <div class="unit-row" style="padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--bg-sub)">
-              <div class="row">
+            <div class="gk-wb-item">
+              <div class="row" style="gap:8px">
                 <strong>${escHtml(u.title)}</strong>
                 <div class="spacer"></div>
                 <span class="pill">语感听写：${db ? (db.score + '分') : '未完成'}</span>
-                <button class="btn" data-eng-drill="${escHtml(u.id)}" ${dUnlocked.has(u.id) ? '' : 'disabled'}>练听写</button>
+                <button class="btn btn-sm ${dUnlocked.has(u.id) ? 'btn-primary' : ''}" data-eng-drill="${escHtml(u.id)}" ${dUnlocked.has(u.id) ? '' : 'disabled'}>练听写</button>
                 <span class="pill">写作：${wb ? (wb.score + '分') : '未完成'}</span>
-                <button class="btn" data-eng-write="${escHtml(u.id)}" ${wUnlocked.has(u.id) ? '' : 'disabled'}>练写作</button>
+                <button class="btn btn-sm ${wUnlocked.has(u.id) ? 'btn-primary' : ''}" data-eng-write="${escHtml(u.id)}" ${wUnlocked.has(u.id) ? '' : 'disabled'}>练写作</button>
               </div>
-              <div class="dim" style="margin-top:4px">${escHtml(u.focus || '')}</div>
+              <div class="dim">${escHtml(u.focus || '')}</div>
             </div>`;
         }).join('')}
       </div>
-      <div class="row" style="margin-top:8px">
-        <button class="btn ${canEx ? 'btn-primary' : ''}" id="btnEngOutExD" ${canEx ? '' : 'disabled'}>Stage ${engOutlineStage} 阶段考 · 语感听写</button>
-        <button class="btn ${canEx ? 'btn-primary' : ''}" id="btnEngOutExW" ${canEx ? '' : 'disabled'}>Stage ${engOutlineStage} 阶段考 · 写作</button>
+    </div>
+    <div class="gk-notice-strip ${canEx ? 'is-due' : ''}">
+      <strong>Stage ${engOutlineStage} 阶段考核</strong>
+      <div class="row" style="gap:8px">
+        <button class="btn btn-sm ${canEx ? 'btn-primary' : ''}" id="btnEngOutExD" ${canEx ? '' : 'disabled'}>Stage ${engOutlineStage} 阶段考 · 语感听写</button>
+        <button class="btn btn-sm ${canEx ? 'btn-primary' : ''}" id="btnEngOutExW" ${canEx ? '' : 'disabled'}>Stage ${engOutlineStage} 阶段考 · 写作</button>
       </div>
     </div>
   `;
@@ -927,11 +933,17 @@ function renderEngArchive(area) {
   const reps = es.reports || [];
 
   area.innerHTML = `
+    <div class="gk-stat-grid">
+      <div class="gk-stat-card"><div class="gk-stat-label">表达库</div><div class="gk-stat-val">${exprs.length}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">待巩固短板</div><div class="gk-stat-val ${weaks.length ? 'is-accent' : ''}">${weaks.length}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">练习记录</div><div class="gk-stat-val">${sess.length}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">交卷报告</div><div class="gk-stat-val">${reps.length}</div></div>
+    </div>
     <div class="grid-2">
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">🗂️ 地道表达库 (${exprs.length})</div>
-          <button class="btn" id="btnEngToggleAddExpr">${engAddExprOpen ? '收起' : '+ 手动添加'}</button>
+          <div class="card-title">地道表达库</div>
+          <button class="btn btn-sm" id="btnEngToggleAddExpr">${engAddExprOpen ? '收起' : '+ 手动添加'}</button>
         </div>
         ${engAddExprOpen ? `
           <div style="display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg-sub);border-radius:8px;border:1px solid var(--border)">
@@ -941,32 +953,38 @@ function renderEngArchive(area) {
           </div>` : ''}
         <div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto">
           ${exprs.length ? exprs.map(e => `
-            <div class="row" style="padding:7px 9px;background:var(--bg-sub);border:1px solid var(--border);border-radius:7px">
+            <div class="gk-wb-item" style="flex-direction:row;align-items:center">
               <div style="flex:1">
                 <strong style="color:var(--accent)">${escHtml(e.phrase)}</strong>
                 <div class="dim">${e.before ? escHtml(e.before) + ' → ' : ''}${escHtml(e.after || e.note || '')}</div>
               </div>
-              <button class="btn" data-del-expr="${escHtml(e.id)}">移除</button>
-            </div>`).join('') : '<div class="dim">暂无收藏表达。</div>'}
+              <button class="btn btn-sm" data-del-expr="${escHtml(e.id)}">移除</button>
+            </div>`).join('') : '<div class="gk-empty">暂无收藏表达。</div>'}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-hdr"><div class="card-title">🎯 错题短板池 (${weaks.length})</div></div>
+        <div class="card-hdr">
+          <div class="card-title">错题短板池</div>
+          <span class="pill">${weaks.length} 项</span>
+        </div>
         <div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto">
           ${weaks.length ? weaks.map(w => `
-            <div class="row" style="padding:7px 9px;background:var(--bg-sub);border:1px solid var(--border);border-radius:7px">
+            <div class="gk-wb-item" style="flex-direction:row;align-items:center">
               <div style="flex:1">
                 <div>${escHtml(w.prompt)}</div>
                 <div class="dim">参考：${escHtml(w.target)} · 错 ${w.wrong_count} 次</div>
               </div>
-              <button class="btn" data-clear-eng-wk="${escHtml(w.id)}">已掌握</button>
-            </div>`).join('') : '<div class="dim">暂无英语错题短板。</div>'}
+              <button class="btn btn-sm" data-clear-eng-wk="${escHtml(w.id)}">已掌握</button>
+            </div>`).join('') : '<div class="gk-empty">暂无英语错题短板。</div>'}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-hdr"><div class="card-title">📝 最近练习记录 (${sess.length})</div></div>
+        <div class="card-hdr">
+          <div class="card-title">最近练习记录</div>
+          <span class="pill">${sess.length} 条</span>
+        </div>
         <div style="display:flex;flex-direction:column;gap:8px;max-height:420px;overflow-y:auto">
           ${sess.length ? sess.map(s => {
             const m = s.meta || {};
@@ -977,7 +995,7 @@ function renderEngArchive(area) {
             const notes = Array.isArray(m.chinglish_notes) ? m.chinglish_notes : [];
             const hasDetail = isWriting && (m.draft || notes.length || bdEntries.length || (s.highlights || []).length || (s.weaknesses || []).length);
             return `
-              <div style="padding:9px 11px;background:var(--bg-sub);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:5px">
+              <div class="gk-wb-item">
                 <div class="row" style="gap:6px;flex-wrap:wrap">
                   <strong>${escHtml(s.track === 'drill' ? '语感听写' : (m.task_title || '写作'))} · ${escHtml(s.unit)}</strong>
                   ${rc > 0 ? `<span class="pill pill-accent">修正 ${rc} 次</span>` : ''}
@@ -988,7 +1006,7 @@ function renderEngArchive(area) {
                 <div class="hint-gray">${escHtml(s.date)}${evalTag ? ` · ${evalTag}` : ''}</div>
                 ${m.feedback ? `<div class="dim" style="line-height:1.5">${escHtml(m.feedback)}</div>` : ''}
                 ${hasDetail ? `
-                  <details class="lit-details" style="margin-top:2px">
+                  <details class="gk-details-inline" style="margin-top:2px">
                     <summary>展开作答与批改详情</summary>
                     <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;font-size:12.5px">
                       ${bdEntries.length ? `<div class="row" style="flex-wrap:wrap;gap:5px">${bdEntries.map(([k, v]) => {
@@ -1003,22 +1021,25 @@ function renderEngArchive(area) {
                     </div>
                   </details>` : ''}
               </div>`;
-          }).join('') : '<div class="dim">还没有英语练习记录。</div>'}
+          }).join('') : '<div class="gk-empty">还没有英语练习记录。</div>'}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-hdr"><div class="card-title">💬 日报与人设点评 (${reps.length})</div></div>
+        <div class="card-hdr">
+          <div class="card-title">日报与人设点评</div>
+          <span class="pill">${reps.length} 份</span>
+        </div>
         <div style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto">
           ${reps.length ? reps.map(r => `
-            <div style="background:var(--bg-sub);padding:9px 11px;border-radius:8px;border:1px solid var(--border)">
+            <div class="gk-wb-item">
               <div class="row" style="justify-content:space-between">
                 <strong>${escHtml(r.date)} · ${r.overall_score} 分</strong>
                 ${gradeBadge(r.overall_grade)}
               </div>
-              <div class="dim" style="margin-top:4px">${escHtml(r.summary_text || '')}</div>
-              ${r.inspection_reply ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border)"><strong>${escHtml(r.persona || '人设')}：</strong>${escHtml(r.inspection_reply)}</div>` : '<div class="hint-gray" style="margin-top:4px">等待人设点评</div>'}
-            </div>`).join('') : '<div class="dim">还没有英语交卷日报。</div>'}
+              <div class="dim">${escHtml(r.summary_text || '')}</div>
+              ${r.inspection_reply ? `<div style="padding-top:6px;border-top:1px dashed var(--border)"><strong>${escHtml(r.persona || '人设')}：</strong>${escHtml(r.inspection_reply)}</div>` : '<div class="hint-gray">等待人设点评</div>'}
+            </div>`).join('') : '<div class="gk-empty">还没有英语交卷日报。</div>'}
         </div>
       </div>
     </div>

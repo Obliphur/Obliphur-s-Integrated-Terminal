@@ -147,22 +147,31 @@ class NetModel:
 
 
 CSS = r"""
-.net-head,.net-actions{display:flex;align-items:center;gap:.65em;flex-wrap:wrap}
-.net-head{justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:.7em}
-.net-head h1{font-size:1.45em;margin:0}
-.net-panel{background:var(--bg-card);border:1px solid var(--border);border-radius:10px;margin:1.2em 0;padding:1.3em;line-height:1.65;font-variant-numeric:tabular-nums}
-.net-status,.net-sub{color:var(--text-dim)}
-.net-status::before{content:'';display:inline-block;background:var(--text-dim);width:.7em;height:.7em;border-radius:50%;margin-right:.6em}
-.net-status[data-mode=pending]::before{background:var(--warn)}
-.net-status[data-mode=online]::before{background:var(--success)}
-.net-clock{font-size:2.5em;font-weight:700;line-height:1.35;margin:.15em 0}
-.net-panel progress{display:block;width:100%;height:.65em;margin:1em 0 .6em;accent-color:var(--accent-fill)}
-.net-quota{white-space:pre-wrap;color:var(--accent);font-weight:600}
-.net-debt{white-space:pre-line;color:var(--warn);font-size:.93em}
-.net-form label{display:grid;align-items:center;grid-template-columns:5em minmax(0,22em);margin-bottom:.75em}
-.net-form input{min-width:0;width:100%}
-.net-form input[type=number]{max-width:8em}
-.net-actions[hidden]{display:none}
+.net-head,.net-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.net-head{max-width:720px;margin:0 auto;justify-content:space-between;border-bottom:1px solid var(--border);padding:2px 0 14px}
+.net-head h1{font-size:22px;font-weight:750;letter-spacing:-.015em;margin:0}
+.net-head button{border-radius:999px;padding:6px 14px;font-size:13px}
+.net-panel{max-width:720px;margin:20px auto;padding:28px 30px;background:var(--bg-card);border:1px solid var(--border);border-radius:16px;line-height:1.65;font-variant-numeric:tabular-nums;box-shadow:0 1px 3px rgba(0,0,0,.035)}
+.net-status{display:inline-flex;align-items:center;gap:9px;padding:5px 13px;border-radius:999px;border:1px solid var(--border);background:var(--bg);color:var(--text-dim);font-size:13px;font-weight:500}
+.net-status::before{content:'';display:inline-block;background:var(--text-dim);width:8px;height:8px;border-radius:50%;flex:none}
+.net-status[data-mode=pending]::before{background:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 22%,transparent)}
+.net-status[data-mode=online]::before{background:var(--success);box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 22%,transparent)}
+.net-clock{font-size:clamp(34px,5.2vw,48px);font-weight:750;letter-spacing:.02em;line-height:1.25;margin:16px 0 4px;font-family:ui-monospace,"Cascadia Mono","JetBrains Mono","Consolas",monospace;font-variant-numeric:tabular-nums}
+.net-sub{color:var(--text-dim);font-size:13.5px;min-height:1.4em}
+.net-panel progress{appearance:none;-webkit-appearance:none;display:block;width:100%;height:10px;margin:20px 0 12px;border:0;border-radius:999px;background:color-mix(in srgb,var(--border) 68%,var(--bg));overflow:hidden}
+.net-panel progress::-webkit-progress-bar{background:color-mix(in srgb,var(--border) 68%,var(--bg));border-radius:999px}
+.net-panel progress::-webkit-progress-value{background:var(--accent-fill);border-radius:999px;transition:width .25s ease}
+.net-quota{white-space:pre-wrap;color:var(--accent);font-weight:600;font-size:13.5px;line-height:1.6}
+.net-debt{white-space:pre-line;color:var(--warn);font-size:13px;line-height:1.65}
+.net-debt:not(:empty){margin-top:12px;padding:10px 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--border));background:color-mix(in srgb,var(--warn) 8%,var(--bg))}
+.net-form{max-width:720px;margin:0 auto;padding:22px 26px;background:var(--bg-card);border:1px solid var(--border);border-radius:16px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.net-form label{display:grid;align-items:center;grid-template-columns:4.5em minmax(0,1fr);gap:12px;margin-bottom:14px;font-size:14px;color:var(--text-dim);font-weight:500}
+.net-form input{min-width:0;width:100%;max-width:440px;color:var(--text)}
+.net-form input[type=number]{max-width:130px;font-variant-numeric:tabular-nums}
+.net-form .net-actions{margin-top:18px;padding-top:16px;border-top:1px solid color-mix(in srgb,var(--border) 75%,transparent)}
+.net-actions{max-width:720px;margin:0 auto}
+.net-actions button{padding:8px 16px;border-radius:9px}
+.net-actions[hidden],.net-form[hidden]{display:none}
 """
 
 JS = r"""

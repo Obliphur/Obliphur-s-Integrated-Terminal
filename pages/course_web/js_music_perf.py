@@ -301,23 +301,33 @@ function renderPerfWorkspace(area) {
 
     <div class="card">
       <div class="card-hdr">
-        <div class="card-title">${ex.title} (${ex.time_sig} · 目标 ${ex.target_bpm} BPM)</div>
-        <div class="row">
-          ${w.sessMode === 'fun' ? '<span class="pill pill-accent">娱乐模式（轻松打卡，不影响晋级）</span>' : ''}
-          ${ex.kind === 'sight_reading' ? '<button class="btn" id="btnNewSR">🎲 换一首新视奏</button>' : ''}
+        <div class="row" style="gap:8px;align-items:center">
+          <div class="card-title">${ex.title}</div>
+          <span class="pill">${ex.time_sig} · 目标 ${ex.target_bpm} BPM</span>
+          ${w.sessMode === 'fun' ? '<span class="pill pill-accent">娱乐模式</span>' : ''}
+        </div>
+        <div class="gk-ctrl-group">
+          ${ex.kind === 'sight_reading' ? '<button class="btn btn-sm" id="btnNewSR">🎲 换一首新视奏</button>' : ''}
           ${w.sessMode === 'fun' ? `
-            <button class="btn" id="btnPrevSeg" ${(w.startMeasure || 1) <= 1 ? 'disabled' : ''}>⬅ 上一段</button>
-            <button class="btn" id="btnNextSeg" ${(w.startMeasure || 1) + 8 > (w.totalMeasures || 8) ? 'disabled' : ''}>下一段 ➡</button>
+            <button class="btn btn-sm" id="btnPrevSeg" ${(w.startMeasure || 1) <= 1 ? 'disabled' : ''}>⬅ 上一段</button>
+            <button class="btn btn-sm" id="btnNextSeg" ${(w.startMeasure || 1) + 8 > (w.totalMeasures || 8) ? 'disabled' : ''}>下一段 ➡</button>
           ` : ''}
-          <label class="dim">速度 ${Math.round(w.bpmRatio*100)}% (${curBpm} BPM)</label>
-          <input type="range" min="${w.sessMode==='fun'?50:60}" max="100" step="5" value="${Math.round(w.bpmRatio*100)}" id="bpmSlider"/>
-          <button class="btn" data-slow-step="0.6" title="慢练拆解 60%">60%</button>
-          <button class="btn" data-slow-step="0.8" title="提速巩固 80%">80%</button>
-          <button class="btn" data-slow-step="1.0" title="原速检验 100%">100%</button>
-          <button class="btn" id="btnToggleMetro">${w.metronomeOn?'节拍器: 开':'节拍器: 关'}</button>
-          <button class="btn ${w.autoPageTurn?'btn-ok':''}" id="btnAutoTurn">${w.autoPageTurn?'📖 自动翻页: 开':'📖 自动翻页: 关'}</button>
-          <button class="btn" id="btnResetFollow">↺ 回到开头</button>
-          <button class="btn" id="btnDemoPlay">▶ 示范试听</button>
+          <button class="btn btn-sm" id="btnResetFollow">↺ 回到开头</button>
+          <button class="btn btn-sm btn-primary" id="btnDemoPlay">▶ 示范试听</button>
+        </div>
+      </div>
+      <div class="gk-ctrl-bar">
+        <div class="gk-ctrl-group">
+          <label class="dim" style="display:inline-flex;align-items:center;gap:6px">速度 ${Math.round(w.bpmRatio*100)}% (${curBpm} BPM)
+            <input type="range" min="${w.sessMode==='fun'?50:60}" max="100" step="5" value="${Math.round(w.bpmRatio*100)}" id="bpmSlider" style="width:110px;accent-color:var(--accent)"/>
+          </label>
+          <button class="btn btn-sm ${Math.round(w.bpmRatio*100)===60?'btn-primary':''}" data-slow-step="0.6" title="慢练拆解 60%">60%</button>
+          <button class="btn btn-sm ${Math.round(w.bpmRatio*100)===80?'btn-primary':''}" data-slow-step="0.8" title="提速巩固 80%">80%</button>
+          <button class="btn btn-sm ${Math.round(w.bpmRatio*100)===100?'btn-primary':''}" data-slow-step="1.0" title="原速检验 100%">100%</button>
+        </div>
+        <div class="gk-ctrl-group">
+          <button class="btn btn-sm ${w.metronomeOn?'btn-ok':''}" id="btnToggleMetro">${w.metronomeOn?'节拍器: 开':'节拍器: 关'}</button>
+          <button class="btn btn-sm ${w.autoPageTurn?'btn-ok':''}" id="btnAutoTurn">${w.autoPageTurn?'📖 自动翻页: 开':'📖 自动翻页: 关'}</button>
         </div>
       </div>
       <div class="row">

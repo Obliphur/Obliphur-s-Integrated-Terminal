@@ -60,11 +60,12 @@ class ResetModel:
 
 
 CSS = r"""
-.reset-title{font-size:1.45em;margin:0;padding:.15em 0 .55em;border-bottom:1px solid var(--border)}
-.reset-warn{margin:1.1em 0;padding:.8em 1em;border:1px solid var(--danger);border-radius:8px;background:var(--danger-bg);color:var(--danger);font-weight:600}
-.reset-field{display:flex;align-items:center;gap:.75em;flex-wrap:wrap;margin:1.25em 0 .8em}
-.reset-field input{width:13em;max-width:100%}
-.reset-flavor{margin:1.5em 0;padding:.15em .75em;border-left:3px solid var(--accent);color:var(--text-dim);font-size:.93em}
+.reset-title{max-width:640px;margin:0 auto;font-size:22px;font-weight:750;letter-spacing:-.015em;padding:4px 0 14px;border-bottom:1px solid var(--border)}
+.reset-warn{max-width:640px;margin:24px auto 20px;padding:16px 20px;border:1px solid color-mix(in srgb,var(--danger) 48%,var(--border));border-radius:12px;background:var(--danger-bg);color:var(--danger);font-weight:600;line-height:1.6}
+.reset-field{max-width:640px;margin:0 auto 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:18px 20px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card);font-size:14px;color:var(--text-dim);font-weight:500}
+.reset-field input{flex:1 1 200px;max-width:260px;color:var(--text);font-family:ui-monospace,"Cascadia Mono","Consolas",monospace;letter-spacing:.08em}
+#body>button.danger{display:inline-flex;align-items:center;margin:4px 0 0 max(0px,calc(50% - 320px));padding:9px 20px;border-radius:9px}
+.reset-flavor{max-width:640px;margin:28px auto 0;padding:6px 14px;border-left:3px solid var(--accent);color:var(--text-dim);font-size:13.5px;line-height:1.7}
 """
 
 JS = r"""

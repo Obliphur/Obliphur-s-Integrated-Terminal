@@ -372,16 +372,37 @@ _TIMER_HTML = r"""<!DOCTYPE html>
 <title>OIT Timer</title>
 <style>
   :root {
-    --bg: #0f131b;
-    --bg-card: #171c28;
-    --border: #2a3346;
-    --text: #e6edf7;
-    --text-dim: #8b97ad;
-    --accent: #67d5f7;
-    --accent-hover: #8be0fa;
-    --accent-fill: #2563eb;
-    --on-accent-fill: #ffffff;
-    --warn: #f59e0b;
+    /* 默认采用暖纸深森绿中性色板；运行时由 applyColors(s.colors) 动态覆写适配所有主题 */
+    --bg: #f5f4ed;
+    --bg-card: #fffef9;
+    --border: #d8ded0;
+    --text: #1f302b;
+    --text-dim: #526459;
+    --accent: #365344;
+    --accent-hover: #243d33;
+    --accent-fill: #243d33;
+    --on-accent-fill: #fffdf3;
+    --warn: #9a6b1d;
+    --danger: #a63a2a;
+    --success: #2e6b43;
+    --surface-soft: color-mix(in srgb, var(--text) 4%, var(--bg-card));
+    --line-soft: color-mix(in srgb, var(--border) 72%, var(--text) 14%);
+    --card-border: color-mix(in srgb, var(--border) 82%, var(--text) 10%);
+    --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+    --accent-line: color-mix(in srgb, var(--accent) 32%, transparent);
+    --shadow-card: 0 8px 28px color-mix(in srgb, var(--text) 6%, transparent), 0 1px 2px color-mix(in srgb, var(--text) 4%, transparent);
+    --shadow-btn: 0 6px 18px color-mix(in srgb, var(--accent-fill) 24%, transparent);
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-soft: color-mix(in srgb, var(--text) 6%, var(--bg-card));
+    --line-soft: color-mix(in srgb, var(--border) 75%, var(--text) 18%);
+    --card-border: color-mix(in srgb, var(--border) 72%, var(--text) 16%);
+    --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+    --accent-line: color-mix(in srgb, var(--accent) 36%, transparent);
+    --shadow-card: none;
+    --shadow-btn: none;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -389,7 +410,7 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
     background: var(--bg);
     color: var(--text);
-    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Inter", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
     font-size: 13.5px;
     user-select: none;
     -webkit-font-smoothing: antialiased;
@@ -397,104 +418,201 @@ _TIMER_HTML = r"""<!DOCTYPE html>
   .app {
     display: flex; flex-direction: column;
     width: 100%; height: 100%;
-    padding: 20px 26px 20px;
-    gap: 14px;
+    padding: clamp(18px, 3vh, 28px) clamp(22px, 4vw, 40px) clamp(16px, 2.5vh, 24px);
+    gap: 0;
   }
   .hdr {
     display: flex; align-items: center; justify-content: space-between;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--border);
+    min-height: 36px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line-soft);
+    flex-shrink: 0;
   }
   .hdr-title {
-    font-size: 20px; font-weight: 700; letter-spacing: 0.3px;
+    font-size: 15px; font-weight: 650; letter-spacing: 0.02em;
+    color: var(--text);
   }
   .bonus-btn {
-    background: transparent; border: none;
-    color: var(--text-dim); opacity: 0.58;
-    font-size: 12.5px; cursor: pointer; font-family: inherit;
-    padding: 4px 8px; border-radius: 6px;
-    transition: opacity .15s, background .15s;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-dim); opacity: 0.72;
+    font-size: 12px; cursor: pointer; font-family: inherit;
+    padding: 5px 10px; border-radius: 999px;
+    transition: opacity .15s, background .15s, border-color .15s, color .15s;
   }
-  .bonus-btn:hover { opacity: 1; background: rgba(127,127,127,0.12); }
+  .bonus-btn:hover {
+    opacity: 1;
+    color: var(--text);
+    background: var(--surface-soft);
+    border-color: var(--line-soft);
+  }
+  .stage {
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: clamp(18px, 3vh, 26px);
+    padding: 12px 0;
+  }
   .card {
+    width: min(100%, 540px);
     background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 22px 24px;
-    display: flex; flex-direction: column; gap: 8px;
+    border: 1px solid var(--card-border);
+    border-radius: 20px;
+    padding: clamp(26px, 4.5vh, 40px) clamp(24px, 4vw, 40px) clamp(22px, 3.5vh, 30px);
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    gap: 10px;
+    box-shadow: var(--shadow-card);
   }
   .status-row {
-    display: flex; align-items: center; gap: 9px;
-    font-size: 13.5px; color: var(--text-dim);
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 14px;
+    border-radius: 999px;
+    background: var(--surface-soft);
+    border: 1px solid var(--line-soft);
+    font-size: 12.5px; font-weight: 550; letter-spacing: 0.02em;
+    color: var(--text-dim);
+    min-height: 28px;
   }
   .status-dot {
-    width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
-    transition: background .2s;
+    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+    transition: background .2s, box-shadow .2s;
   }
   .big-time {
-    font-size: 46px; font-weight: 700; line-height: 1.15;
-    letter-spacing: 0.5px;
+    font-size: clamp(44px, 7.5vw, 66px);
+    font-weight: 600;
+    line-height: 1.08;
+    letter-spacing: -0.025em;
     font-variant-numeric: tabular-nums;
-    margin: 2px 0 4px;
+    color: var(--text);
+    margin: 6px 0 2px;
   }
   .sub-text {
-    color: var(--text-dim); font-size: 13.5px; line-height: 1.5;
-    white-space: pre-wrap; min-height: 20px;
+    color: var(--text-dim); font-size: 13.5px; line-height: 1.6;
+    white-space: pre-wrap; min-height: 21px;
+    max-width: 42ch;
+  }
+  .meta-stack {
+    width: 100%;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    margin-top: 8px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-soft);
   }
   .stats-row {
-    display: flex; align-items: center; gap: 24px;
-    margin-top: 8px;
+    display: flex; align-items: center; justify-content: center; gap: 16px;
   }
   .today-text {
-    color: var(--accent); font-weight: 700; font-size: 14px;
+    display: inline-flex; align-items: center;
+    padding: 3px 12px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
+    font-weight: 600; font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
   }
   .peers-text {
-    color: var(--text-dim); font-size: 12.5px; line-height: 1.45;
-    white-space: pre-wrap; margin-top: 2px;
+    width: 100%;
+    color: var(--text-dim); font-size: 12px; line-height: 1.55;
+    white-space: pre-wrap;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: var(--surface-soft);
+    border: 1px solid var(--line-soft);
   }
-  .peers-text.warn { color: var(--warn); }
+  .peers-text.warn {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
+  }
   .btn-area {
-    display: flex; flex-direction: column; align-items: center; gap: 10px;
-    margin-top: 6px;
+    width: min(100%, 540px);
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
   }
   .btn-row {
-    display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px;
+  }
+  .btn-row-secondary {
+    gap: 8px;
   }
   .btn {
-    appearance: none; border: 1px solid var(--border);
-    background: var(--bg-card); color: var(--text);
-    padding: 8px 18px; border-radius: 8px;
-    font-size: 13.5px; font-family: inherit; cursor: pointer;
-    transition: background .12s, border-color .12s, transform .08s;
+    appearance: none;
+    border: 1px solid var(--card-border);
+    background: var(--bg-card);
+    color: var(--text);
+    padding: 9px 18px;
+    border-radius: 12px;
+    font-size: 13.5px; font-weight: 500;
+    font-family: inherit; cursor: pointer;
+    transition: background .14s, border-color .14s, color .14s, transform .08s, box-shadow .14s;
     white-space: nowrap;
   }
-  .btn:hover:not(:disabled) { border-color: var(--accent); background: rgba(127,127,127,0.14); }
-  .btn:active:not(:disabled) { transform: translateY(1px); }
-  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
-  .btn-accent {
-    background: var(--accent-fill); color: var(--on-accent-fill);
-    border-color: var(--accent-fill); font-weight: 600;
+  .btn:hover:not(:disabled) {
+    border-color: var(--accent-line);
+    background: var(--surface-soft);
   }
-  .btn-accent:hover:not(:disabled) { filter: brightness(1.08); }
-  .spacer { flex: 1; }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .btn:disabled { opacity: 0.38; cursor: not-allowed; }
+  .btn-accent {
+    background: var(--accent-fill);
+    color: var(--on-accent-fill);
+    border-color: var(--accent-fill);
+    padding: 10px 26px;
+    font-size: 14px; font-weight: 650;
+    box-shadow: var(--shadow-btn);
+  }
+  .btn-accent:hover:not(:disabled) {
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
+    filter: brightness(1.07);
+  }
+  .btn-subtle {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-dim);
+    padding: 6px 13px;
+    border-radius: 10px;
+    font-size: 12.5px;
+  }
+  .btn-subtle:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-soft);
+    border-color: var(--line-soft);
+  }
   .flavor {
-    color: var(--text-dim); opacity: 0.72;
-    font-size: 12px; line-height: 1.55;
-    padding-top: 6px;
+    color: var(--text-dim); opacity: 0.68;
+    font-size: 12px; line-height: 1.6;
+    text-align: center;
+    max-width: 56ch;
+    margin: 0 auto;
+    padding-top: 8px;
+    flex-shrink: 0;
   }
   .hidden { display: none !important; }
   .web-toast {
     position: fixed; left: 50%; bottom: 18px;
     transform: translateX(-50%) translateY(8px);
     background: var(--bg-card); color: var(--text);
-    border: 1px solid var(--warn); border-radius: 8px;
+    border: 1px solid var(--warn); border-radius: 10px;
     padding: 8px 14px; font-size: 12.5px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
     opacity: 0; pointer-events: none;
     transition: opacity .18s, transform .18s;
     z-index: 99; max-width: 86%; text-align: center;
   }
   .web-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  @media (max-height: 500px) {
+    .card { padding: 18px 22px 16px; gap: 6px; border-radius: 16px; }
+    .stage { gap: 12px; padding: 6px 0; }
+    .big-time { font-size: clamp(36px, 8vw, 52px); margin: 2px 0; }
+    .meta-stack { margin-top: 4px; padding-top: 10px; }
+    .flavor { padding-top: 4px; font-size: 11.5px; }
+  }
 </style>
 </head>
 <body>
@@ -504,39 +622,54 @@ _TIMER_HTML = r"""<!DOCTYPE html>
     <button id="btnBonus" class="bonus-btn hidden"></button>
   </div>
 
-  <div class="card">
-    <div class="status-row">
-      <span id="dot" class="status-dot"></span>
-      <span id="status"></span>
+  <div class="stage">
+    <div class="card">
+      <div class="status-row">
+        <span id="dot" class="status-dot"></span>
+        <span id="status"></span>
+      </div>
+      <div id="timeText" class="big-time">0.00 min</div>
+      <div id="subText" class="sub-text"></div>
+      <div class="meta-stack">
+        <div class="stats-row">
+          <div id="todayText" class="today-text"></div>
+        </div>
+        <div id="peersText" class="peers-text hidden"></div>
+      </div>
     </div>
-    <div id="timeText" class="big-time">0.00 min</div>
-    <div id="subText" class="sub-text"></div>
-    <div class="stats-row">
-      <div id="todayText" class="today-text"></div>
+
+    <div class="btn-area">
+      <div class="btn-row">
+        <button id="btnAction" class="btn btn-accent"></button>
+        <button id="btnBreak" class="btn"></button>
+        <button id="btnPause" class="btn"></button>
+      </div>
+      <div class="btn-row btn-row-secondary">
+        <button id="btnSleep" class="btn btn-subtle"></button>
+        <button id="btnPrestart" class="btn btn-subtle hidden"></button>
+        <button id="btnOuting" class="btn btn-subtle"></button>
+      </div>
     </div>
-    <div id="peersText" class="peers-text hidden"></div>
   </div>
 
-  <div class="btn-area">
-    <div class="btn-row">
-      <button id="btnAction" class="btn btn-accent"></button>
-      <button id="btnBreak" class="btn"></button>
-      <button id="btnPause" class="btn"></button>
-    </div>
-    <div class="btn-row">
-      <button id="btnSleep" class="btn"></button>
-      <button id="btnPrestart" class="btn hidden"></button>
-      <button id="btnOuting" class="btn"></button>
-    </div>
-  </div>
-
-  <div class="spacer"></div>
   <div id="flavor" class="flavor"></div>
   <div id="webToast" class="web-toast"></div>
 </div>
 <script>
 const TOKEN = __TOKEN__;
 const $ = id => document.getElementById(id);
+
+function isDarkHex(hex) {
+  if (typeof hex !== 'string') return false;
+  let h = hex.trim().replace('#', '');
+  if (h.length === 3) h = h.split('').map(ch => ch + ch).join('');
+  if (h.length !== 6) return false;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
+}
 
 function applyColors(c) {
   if (!c) return;
@@ -550,7 +683,10 @@ function applyColors(c) {
   r.setProperty('--accent-hover', c.accent_hover || c.accent);
   r.setProperty('--accent-fill', c.accent_fill || c.accent);
   r.setProperty('--on-accent-fill', c.on_accent_fill || '#ffffff');
-  r.setProperty('--warn', c.warn || '#f59e0b');
+  r.setProperty('--warn', c.warn || '#9a6b1d');
+  r.setProperty('--danger', c.danger || '#a63a2a');
+  r.setProperty('--success', c.success || '#2e6b43');
+  document.documentElement.setAttribute('data-theme', isDarkHex(c.bg) ? 'dark' : 'light');
 }
 
 function render(s) {

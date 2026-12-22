@@ -9,14 +9,37 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
 <title>OIT 整点记录</title>
 <style>
   :root {
-    --bg: #0f131b;
-    --bg-card: #171c28;
-    --border: #2a3346;
-    --text: #e6edf7;
-    --text-dim: #8b97ad;
-    --accent: #67d5f7;
-    --accent-hover: #8be0fa;
-    --success: #22c55e;
+    /* 默认采用暖纸深森绿中性色板；运行时由 applyColors(s.colors) 动态覆写适配所有主题 */
+    --bg: #f5f4ed;
+    --bg-card: #fffef9;
+    --border: #d8ded0;
+    --text: #1f302b;
+    --text-dim: #526459;
+    --accent: #365344;
+    --accent-hover: #243d33;
+    --success: #2e6b43;
+    --surface-soft: color-mix(in srgb, var(--text) 3.5%, var(--bg-card));
+    --line-soft: color-mix(in srgb, var(--border) 72%, var(--text) 14%);
+    --card-border: color-mix(in srgb, var(--border) 82%, var(--text) 10%);
+    --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+    --accent-line: color-mix(in srgb, var(--accent) 34%, transparent);
+    --accent-ring: color-mix(in srgb, var(--accent) 20%, transparent);
+    --success-soft: color-mix(in srgb, var(--success) 12%, transparent);
+    --success-line: color-mix(in srgb, var(--success) 34%, transparent);
+    --shadow-card: 0 6px 24px color-mix(in srgb, var(--text) 5%, transparent), 0 1px 2px color-mix(in srgb, var(--text) 3%, transparent);
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-soft: color-mix(in srgb, var(--text) 5.5%, var(--bg-card));
+    --line-soft: color-mix(in srgb, var(--border) 75%, var(--text) 18%);
+    --card-border: color-mix(in srgb, var(--border) 72%, var(--text) 16%);
+    --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+    --accent-line: color-mix(in srgb, var(--accent) 38%, transparent);
+    --accent-ring: color-mix(in srgb, var(--accent) 24%, transparent);
+    --success-soft: color-mix(in srgb, var(--success) 16%, transparent);
+    --success-line: color-mix(in srgb, var(--success) 38%, transparent);
+    --shadow-card: none;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -24,7 +47,7 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
     background: var(--bg);
     color: var(--text);
-    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: "Inter", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
     font-size: 13.5px;
     user-select: none;
     -webkit-font-smoothing: antialiased;
@@ -32,99 +55,198 @@ _HOUR_LOG_HTML = r"""<!DOCTYPE html>
   .app {
     display: flex; flex-direction: column;
     width: 100%; height: 100%;
-    padding: 18px 26px 16px;
-    gap: 8px;
+    padding: clamp(18px, 3vh, 26px) clamp(20px, 4vw, 38px) clamp(14px, 2.4vh, 22px);
+    gap: 12px;
+    max-width: 1080px;
+    margin: 0 auto;
   }
   .hdr {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line-soft);
+    flex-shrink: 0;
+  }
+  .hdr-left {
+    display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0;
   }
   .hdr-title {
-    font-size: 20px; font-weight: 700; letter-spacing: 0.3px;
+    font-size: 18px; font-weight: 700; letter-spacing: -0.01em;
+    color: var(--text);
   }
   .hdr-right {
-    display: flex; align-items: center; gap: 10px;
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
   }
   .state-text {
-    font-size: 13px; font-weight: 700;
+    display: inline-flex; align-items: center;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+    background: var(--surface-soft);
+    border: 1px solid var(--line-soft);
+    white-space: nowrap;
+  }
+  .state-text.on {
+    background: var(--success-soft);
+    border-color: var(--success-line);
   }
   .btn {
-    appearance: none; border: 1px solid var(--border);
-    background: var(--bg-card); color: var(--text);
-    padding: 5px 12px; border-radius: 6px;
-    font-size: 12.5px; cursor: pointer; font-family: inherit;
-    transition: background .12s, border-color .12s, transform .08s;
+    appearance: none;
+    border: 1px solid var(--card-border);
+    background: var(--bg-card);
+    color: var(--text);
+    padding: 5px 13px;
+    border-radius: 9px;
+    font-size: 12.5px; font-weight: 500;
+    cursor: pointer; font-family: inherit;
+    transition: background .14s, border-color .14s, transform .08s;
   }
-  .btn:hover { border-color: var(--accent); background: rgba(127,127,127,0.12); }
+  .btn:hover { border-color: var(--accent-line); background: var(--surface-soft); }
   .btn:active { transform: translateY(1px); }
   .date-line {
-    color: var(--accent); font-weight: 700; font-size: 13.5px;
-    padding: 2px 2px 4px;
+    color: var(--accent); font-weight: 600; font-size: 13px;
+    letter-spacing: 0.01em;
+    padding: 0;
   }
   .list-card {
     flex: 1; min-height: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg);
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    background: var(--bg-card);
     overflow-y: auto;
-    padding: 8px 10px;
+    padding: 12px 14px;
     display: flex; flex-direction: column; gap: 5px;
+    box-shadow: var(--shadow-card);
+    scrollbar-gutter: stable;
   }
   .row {
-    display: flex; align-items: center; gap: 10px;
-    padding: 3px 4px; border-radius: 6px;
+    display: flex; align-items: center; gap: 14px;
+    padding: 5px 10px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    transition: background .14s, border-color .14s, opacity .14s;
+  }
+  .row:hover {
+    background: var(--surface-soft);
+  }
+  .row.is-now {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    padding: 7px 10px;
+  }
+  .row.is-now:hover {
+    background: var(--accent-soft);
+  }
+  .row.is-muted {
+    opacity: 0.72;
+  }
+  .row.is-muted:hover,
+  .row.is-muted:focus-within {
+    opacity: 1;
   }
   .row-label {
-    width: 156px; flex-shrink: 0;
-    font-weight: 700; font-size: 13px;
+    width: 148px; flex-shrink: 0;
+    font-weight: 550; font-size: 13px;
     color: var(--text-dim);
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
   }
   .err-banner {
     display: none;
-    padding: 7px 12px;
-    border-radius: 6px;
+    padding: 8px 13px;
+    border-radius: 10px;
     border: 1px solid #ef4444;
-    background: rgba(239, 68, 68, 0.14);
-    color: #fca5a5;
+    background: color-mix(in srgb, #ef4444 12%, transparent);
+    color: #ef4444;
     font-size: 12.5px;
     cursor: pointer;
+    flex-shrink: 0;
   }
   .err-banner.show { display: block; }
-  .row-label.accent { color: var(--accent); }
-  .row-label.active { color: var(--text); }
+  :root[data-theme="dark"] .err-banner { color: #fca5a5; }
+  .row-label.accent {
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .row-label.active {
+    color: var(--text);
+    font-weight: 600;
+  }
   .cells {
     flex: 1; min-width: 0;
     display: flex; gap: 8px;
   }
   .cell-input {
     flex: 1; min-width: 0;
-    background: var(--bg-card); color: var(--text);
-    border: 1px solid var(--border); border-radius: 6px;
-    padding: 6px 10px; font-size: 13.5px; font-family: inherit;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--line-soft);
+    border-radius: 9px;
+    padding: 7px 12px;
+    font-size: 13.5px; line-height: 1.4;
+    font-family: inherit;
     outline: none; user-select: text;
-    transition: border-color .12s, background .12s;
+    transition: border-color .14s, background .14s, box-shadow .14s;
   }
-  .cell-input:focus { border-color: var(--accent); }
-  .cell-input.wait { border-color: var(--accent); }
+  .cell-input:hover:not(:disabled) {
+    border-color: var(--accent-line);
+  }
+  .cell-input:focus {
+    background: var(--bg-card);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-ring);
+  }
+  .cell-input.wait {
+    border-color: var(--accent);
+    background: var(--bg-card);
+    box-shadow: 0 0 0 2px var(--accent-ring);
+  }
   .cell-input:disabled {
-    background: var(--bg); color: var(--text-dim);
+    background: var(--surface-soft);
+    border-color: transparent;
+    color: var(--text-dim);
     cursor: default;
+  }
+  .row.is-now .cell-input:disabled {
+    background: color-mix(in srgb, var(--bg-card) 72%, transparent);
+    border-color: var(--accent-line);
+    color: var(--text);
+    opacity: 0.85;
   }
   .list-card::-webkit-scrollbar { width: 8px; }
   .list-card::-webkit-scrollbar-track { background: transparent; }
-  .list-card::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .list-card::-webkit-scrollbar-thumb {
+    background: var(--line-soft);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  .list-card::-webkit-scrollbar-thumb:hover {
+    background: var(--accent-line);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  @media (max-width: 640px) {
+    .app { padding: 14px 14px 12px; gap: 10px; }
+    .row { gap: 8px; padding: 4px 6px; }
+    .row.is-now { padding: 6px; }
+    .row-label { width: 112px; font-size: 12.5px; }
+    .list-card { padding: 8px; border-radius: 12px; }
+  }
 </style>
 </head>
 <body>
 <div class="app">
   <div class="hdr">
-    <div id="title" class="hdr-title">📝 整点记录</div>
+    <div class="hdr-left">
+      <div id="title" class="hdr-title">📝 整点记录</div>
+      <div id="dateLine" class="date-line"></div>
+    </div>
     <div class="hdr-right">
-      <button id="btnSettings" class="btn">⚙ 设置</button>
       <div id="stateText" class="state-text"></div>
+      <button id="btnSettings" class="btn">⚙ 设置</button>
     </div>
   </div>
-  <div id="dateLine" class="date-line"></div>
   <div id="errBanner" class="err-banner"></div>
   <div id="listCard" class="list-card"></div>
 </div>
@@ -133,6 +255,18 @@ const TOKEN = __TOKEN__;
 const $ = id => document.getElementById(id);
 let pendingScrollSeq = -1;
 let errTimer = null;
+
+function isDarkHex(hex) {
+  if (typeof hex !== 'string') return false;
+  let h = hex.trim().replace('#', '');
+  if (h.length === 3) h = h.split('').map(ch => ch + ch).join('');
+  if (h.length !== 6) return false;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
+}
 
 function showError(msg) {
   const el = $('errBanner');
@@ -168,7 +302,8 @@ function applyColors(c) {
   r.setProperty('--text-dim', c.text_dim);
   r.setProperty('--accent', c.accent);
   r.setProperty('--accent-hover', c.accent_hover || c.accent);
-  r.setProperty('--success', c.success || '#22c55e');
+  r.setProperty('--success', c.success || '#2e6b43');
+  document.documentElement.setAttribute('data-theme', isDarkHex(c.bg) ? 'dark' : 'light');
 }
 
 async function postAction(payload) {
@@ -204,6 +339,7 @@ function render(s) {
   const st = $('stateText');
   st.textContent = s.state_text || '';
   st.style.color = s.enabled ? 'var(--success)' : 'var(--text-dim)';
+  st.classList.toggle('on', !!s.enabled);
   $('dateLine').textContent = s.date_text || '';
 
   const activeEl = document.activeElement;
@@ -230,6 +366,9 @@ function render(s) {
     const lbl = rowEl.firstChild;
     lbl.textContent = rowData.label || '';
     lbl.className = 'row-label' + (rowData.label_tone ? ' ' + rowData.label_tone : '');
+    const isNow = rowData.label_tone === 'accent';
+    rowEl.classList.toggle('is-now', isNow);
+    rowEl.classList.toggle('is-muted', !isNow && rowData.label_tone !== 'active');
 
     const cellsEl = rowEl.lastChild;
     const cells = rowData.cells || [];

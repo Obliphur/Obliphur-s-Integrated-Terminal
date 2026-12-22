@@ -7,10 +7,16 @@ import android.os.Build
 import android.provider.Settings as SysSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalFocusManager
@@ -26,7 +32,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -45,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obliphur.oit.OitApp
@@ -106,14 +115,30 @@ private fun settingIndex(theme: String, setup: Boolean, sync: Boolean) = buildLi
 
 @Composable
 private fun SettingSearch(theme: String, setup: Boolean, select: (SettingHit?) -> Unit) {
+    val o = LocalOit.current
     val focus = LocalFocusManager.current
     val sync = OitApp.instance.sync != null
     val items = remember(theme, setup, sync) { settingIndex(theme, setup, sync) }
     val pages = remember { Schema.PAGES.toMap() + ("models" to "模型") }
     var query by remember { mutableStateOf("") }
-    OutlinedTextField(query, { select(null); query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text("搜索全部设置") }, trailingIcon = {
-            if (query.isNotEmpty()) TextButton({ query = "" }) { Text("清空") }
+    OutlinedTextField(
+        query,
+        { select(null); query = it },
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = o.accent,
+            unfocusedBorderColor = o.border,
+            focusedContainerColor = o.card,
+            unfocusedContainerColor = o.card,
+            cursorColor = o.accent,
+            focusedTextColor = o.text,
+            unfocusedTextColor = o.text,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("搜索全部设置", color = o.dim) },
+        trailingIcon = {
+            if (query.isNotEmpty()) TextButton({ query = "" }) { Text("清空", color = o.dim) }
         })
     if (query.isBlank()) return
     val matches = remember(query, items) {
@@ -123,15 +148,80 @@ private fun SettingSearch(theme: String, setup: Boolean, select: (SettingHit?) -
             words.all { text.contains(it, ignoreCase = true) }
         }
     }
-    if (matches.isEmpty()) Dim("未找到相关设置")
+    if (matches.isEmpty()) Dim("未找到相关设置", Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
     else androidx.compose.runtime.key(query) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
-            for (hit in matches) Text("${pages[hit.page]}  ›  ${hit.label}", color = LocalOit.current.text,
-                modifier = Modifier.fillMaxWidth().clickable {
-                    focus.clearFocus(); query = ""; select(hit)
-                }.padding(horizontal = 8.dp, vertical = 12.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(o.card, RoundedCornerShape(12.dp))
+                .border(1.dp, o.border, RoundedCornerShape(12.dp))
+                .heightIn(max = 240.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            matches.forEachIndexed { idx, hit ->
+                Text(
+                    "${pages[hit.page]}  ›  ${hit.label}",
+                    color = o.text,
+                    fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        focus.clearFocus(); query = ""; select(hit)
+                    }.padding(horizontal = 14.dp, vertical = 12.dp),
+                )
+                if (idx < matches.lastIndex) HorizontalDivider(color = o.border.copy(alpha = 0.6f), thickness = 1.dp)
+            }
         }
     }
+}
+
+/** 横向可滚动的轻量分类标签栏, 减少设置页顶部的换行堆叠感. */
+@Composable
+private fun SettingsTabStrip(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    val o = LocalOit.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .background(o.card, RoundedCornerShape(12.dp))
+            .border(1.dp, o.border, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((value, label) in options) {
+            val on = value == selected
+            Text(
+                label,
+                color = if (on) o.onAccent else o.dim,
+                fontSize = 13.sp,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                modifier = Modifier
+                    .background(if (on) o.accent else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp))
+                    .clickable { onSelect(value) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+/** 舒适留白的设置卡片容器. */
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    border: androidx.compose.ui.graphics.Color? = null,
+    bg: androidx.compose.ui.graphics.Color? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val o = LocalOit.current
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(bg ?: o.card, RoundedCornerShape(14.dp))
+            .border(1.dp, border ?: o.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -146,8 +236,10 @@ private fun Target(active: Boolean, content: @Composable () -> Unit) {
         highlight = false
     }
     val modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester)
-    Column(if (highlight) modifier.border(2.dp, LocalOit.current.accent) else modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    Column(
+        if (highlight) modifier.border(2.dp, LocalOit.current.accent, RoundedCornerShape(14.dp)) else modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) { content() }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -163,15 +255,18 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
     var destination by remember { mutableStateOf<SettingHit?>(null) }
     val target = destination?.takeIf { it.page == tab }?.key
     var aiSettings by remember { mutableStateOf(false) }
-    PageColumn {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         SettingSearch(s.str("THEME"), s.inSetup()) { destination = it; if (it != null) setTab(it.page) }
-        Segmented((Schema.PAGES.map { (k, label) ->
+        SettingsTabStrip((Schema.PAGES.map { (k, label) ->
             val n = s.pending.keys.count { Schema.BY_KEY[it]!!.page == k }
             k to (tr(label) + if (n > 0) " ⏳$n" else "")
         } + ("models" to tr("模型"))), tab) { destination = null; setTab(it) }
 
         if (tab == "models") {
-            Target(target == "api") { OitCard {
+            Target(target == "api") { SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("新增/修改 AI 配置"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
                     PlainButton(tr("设置")) { aiSettings = true }
@@ -185,11 +280,11 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
                     "review" to "评判模型", "memory" to "记忆整理模型")) {
                 Target(target == role) { ModelAssignmentRow(role, title, modelCfg, modelRevision, comm.aiRevision) { comm.bumpAiRevision(); modelRevision++ } }
             }
-            return@PageColumn
+            return@Column
         }
 
         if (tab == "basic") {
-            if (s.inSetup()) Target(target == "setup") { OitCard(border = o.accent) {
+            if (s.inSetup()) Target(target == "setup") { SettingsCard(border = o.accent) {
                 var ask by remember { mutableStateOf(false) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("⏳  配置期"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
@@ -204,7 +299,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
             } }
             // 成就 (MECHANICS 17): 单独一页, 从这里打开
             Target(target == "achievement") {
-            OitCard(Modifier.clickable { OitApp.instance.navRequests.tryEmit("ach") }) {
+            SettingsCard(Modifier.clickable { OitApp.instance.navRequests.tryEmit("ach") }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("🏆  成就"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
                     Text(tr("已达成 {n}", "n" to core.ach.unlocked.size), color = o.accent, fontWeight = FontWeight.Bold,
@@ -219,10 +314,10 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
         val (opts, nums) = Schema.pageSpecs(tab, s.str("THEME"))
         if (tab == "net") Target(target == "FILTER_MODE") { RulesCard() }
         if (tab == "timer") Target(target == "focus.check") {
-            OitCard {
+            SettingsCard {
                 Text(FOCUS_TITLE, fontWeight = FontWeight.Bold, color = o.text)
                 Text("普通专注每 ${(Cfg.FOCUS_CHECK_EVERY / 60).toInt()} 分钟一次，合约专注每 40–60 分钟一次。" +
-                    "${(Cfg.FOCUS_CHECK_GRACE / 60).toInt()} 分钟内未确认将自动结束专注。", color = o.text)
+                    "${(Cfg.FOCUS_CHECK_GRACE / 60).toInt()} 分钟内未确认将自动结束专注。", color = o.dim, fontSize = 13.sp, lineHeight = 19.sp)
             }
         }
         for (spec in opts.filter { it.key != "FILTER_MODE" }) {
@@ -233,32 +328,55 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
         if (tab == "extra") ExtraSettings(target)
         if (tab == "alarm") Target(target == "alarm") { AlarmSettings() }
         if (nums.isNotEmpty()) {
-            Heading(tr("数值"))
-            for (spec in nums.filter { it.group == null }) Target(target == spec.key) { NumRow(spec, edits) }
+            val regularNums = nums.filter { it.group == null }
+            if (regularNums.isNotEmpty()) {
+                Text(tr("数值"), color = o.dim, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp))
+                SettingsCard {
+                    regularNums.forEachIndexed { idx, spec ->
+                        Target(target == spec.key) { NumRow(spec, edits) }
+                        if (idx < regularNums.lastIndex) HorizontalDivider(color = o.border.copy(alpha = 0.55f), thickness = 1.dp)
+                    }
+                }
+            }
             val week = nums.filter { it.group == "weekday" }
             if (week.isNotEmpty()) {
-                Heading(tr("按星期调整联网额度"))
+                Text(tr("按星期调整联网额度"), color = o.dim, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp))
                 val today = LocalDate.now().dayOfWeek
-                for (spec in week) {
-                    val dow = DayOfWeek.of(Cfg.WEEKDAY_KEYS.indexOf(spec.key) + 1)
-                    val quota = s.num("DAILY_LIMIT") * s.num(spec.key)
-                    Target(target == spec.key) {
-                        NumRow(spec, edits, short = true,
-                            note = "= ${fmtHm(quota)}" + if (dow == today) "  ◂ " + tr("今天") else "")
+                SettingsCard {
+                    week.forEachIndexed { idx, spec ->
+                        val dow = DayOfWeek.of(Cfg.WEEKDAY_KEYS.indexOf(spec.key) + 1)
+                        val quota = s.num("DAILY_LIMIT") * s.num(spec.key)
+                        Target(target == spec.key) {
+                            NumRow(spec, edits, short = true,
+                                note = "= ${fmtHm(quota)}" + if (dow == today) "  ◂ " + tr("今天") else "")
+                        }
+                        if (idx < week.lastIndex) HorizontalDivider(color = o.border.copy(alpha = 0.55f), thickness = 1.dp)
                     }
                 }
             }
             // 日常: 周一到周日的睡觉时间 (MECHANICS 19)
             val sleep = nums.filter { it.group == "sleep" }
             if (sleep.isNotEmpty()) {
-                Heading(tr("🌙  睡觉时间"))
-                for (spec in sleep) Target(target == spec.key) { NumRow(spec, edits, short = true) }
+                Text(tr("🌙  睡觉时间"), color = o.dim, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp))
+                SettingsCard {
+                    sleep.forEachIndexed { idx, spec ->
+                        Target(target == spec.key) { NumRow(spec, edits, short = true) }
+                        if (idx < sleep.lastIndex) HorizontalDivider(color = o.border.copy(alpha = 0.55f), thickness = 1.dp)
+                    }
+                }
             }
         }
         val delayedOnPage = Schema.ALL.any { it.page == tab && it.delayed }
-        if (delayedOnPage) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            AccentButton(tr("💾 保存本页修改")) { savePage(tab, edits) }
-            if (s.pending.isNotEmpty()) PlainButton(tr("✕ 取消全部待生效修改")) {
+        if (delayedOnPage) FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        ) {
+            AccentButton(tr("💾 保存本页修改"), modifier = Modifier.height(44.dp)) { savePage(tab, edits) }
+            if (s.pending.isNotEmpty()) PlainButton(tr("✕ 取消全部待生效修改"), modifier = Modifier.height(44.dp)) {
                 val n = s.cancelAll()
                 core.toast(tr("已取消 {n} 项待生效修改.", "n" to n)); core.changed()
             }
@@ -267,7 +385,7 @@ fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
         if (tab == "basic") Flavor(tr("在设计预期上 只要不是有绝对的正当理由 应该很少有改变能坚持过48h的等待期.\n这是一个理智与本能的抗争的常见结果.\n这个软件的一个理念就是放大理智优势,保留本能空间.") +
             "\n\n" + tr("'放松'方向的改变会被限制,是在希望未来的某一刻,理智只需要占据短暂的上风,就能阻止这个进程.\n为什么'收紧'也需要限制?作者希望用户不要竭泽而渔.你可能想到多的一个小时学习时间有多有价值 但是可能想不到少的一个小时休息时间会对心理健康有多大的压力.所以请在这一段时间好好考虑少的时间/禁用某些关键网站会对你的生活有什么影响.") +
             "\n\n" + tr("如果你很有动力,试试合约!"),
-            Modifier.padding(top = 16.dp))
+            Modifier.padding(top = 12.dp))
     }
 }
 
@@ -279,9 +397,9 @@ private fun ModelAssignmentRow(role: String, title: String, cfg: com.obliphur.oi
     var open by remember { mutableStateOf(false) }
     val label = if (selected.isEmpty()) tr("跟随聊天模型") else
         "${cfg.configName(selected)} · ${cfg.profile(selected).model.ifEmpty { "—" }}"
-    OitCard {
+    SettingsCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(tr(title), fontWeight = FontWeight.Bold, color = o.text)
                 Text(label, color = o.dim, fontSize = 13.sp)
             }
@@ -332,10 +450,12 @@ private fun ObsidianCard() {
             } else OitApp.instance.core.toast(tr("无法打开 Obsidian 下载页面"), "warn")
         }
     }
-    OitCard {
+    SettingsCard {
         Text("Obsidian", fontWeight = FontWeight.Bold, color = o.text)
-        PlainButton(tr("打开 Obsidian")) { open(false) }
-        PlainButton(tr("下载 Obsidian")) { open(true) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PlainButton(tr("打开 Obsidian")) { open(false) }
+            PlainButton(tr("下载 Obsidian")) { open(true) }
+        }
     }
 }
 
@@ -352,7 +472,7 @@ private fun MusicEngineCard() {
             kotlinx.coroutines.delay(500)
         }
     }
-    OitCard {
+    SettingsCard {
         Text(tr("🎹  演奏音乐资源"), fontWeight = FontWeight.Bold, color = o.text)
         Dim(when {
             installer.abi == null -> tr("此设备 ABI 暂不支持音乐运行时")
@@ -406,7 +526,7 @@ private fun savePage(tab: String, edits: MutableMap<String, String>) {
 private fun RulesCard() {
     val o = LocalOit.current
     var open by remember { mutableStateOf(false) }
-    OitCard(Modifier.clickable { open = true }) {
+    SettingsCard(Modifier.clickable { open = true }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(tr("🛡  规则"), fontWeight = FontWeight.Bold, color = o.text, modifier = Modifier.weight(1f))
             PlainButton(tr("打开")) { open = true }
@@ -463,7 +583,7 @@ private fun OptionRow(spec: Spec, edits: MutableMap<String, String>) {
     var askRestart by remember { mutableStateOf(false) }
     if (askRestart) Confirm(tr("界面主题"), tr("界面主题将在重启 OIT 后生效. 现在重启吗?"), false,
         { askRestart = false }) { (ctx as? MainActivity)?.restartUi() }
-    OitCard {
+    SettingsCard {
         Text(tr(spec.label), fontWeight = FontWeight.Bold, color = o.text)
         WaitTag(spec.key)
         PendingLine(spec.key)
@@ -491,8 +611,8 @@ private fun OptionRow(spec: Spec, edits: MutableMap<String, String>) {
                     core.stageSetting(spec.key, it); edits.remove(spec.key)
                 }
                 val custom = edits[spec.key] ?: cur
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(custom, { edits[spec.key] = it }, singleLine = true, modifier = Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(custom, { edits[spec.key] = it }, singleLine = true, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f))
                     TextButton({
                         if (custom.isNotBlank() && core.stageSetting(spec.key, custom.trim()).first != StageResult.INVALID)
                             edits.remove(spec.key)
@@ -501,8 +621,8 @@ private fun OptionRow(spec: Spec, edits: MutableMap<String, String>) {
             }
             Kind.TEXT -> {
                 val custom = edits[spec.key] ?: s.str(spec.key)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(custom, { edits[spec.key] = it }, singleLine = true, modifier = Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(custom, { edits[spec.key] = it }, singleLine = true, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f))
                     TextButton({
                         if (custom.isNotBlank() || spec.windows) {          // 提升时段可以清空
                             val (status, msg) = core.stageSetting(spec.key, custom.trim())
@@ -557,11 +677,12 @@ private fun NumRow(spec: Spec, edits: MutableMap<String, String>, short: Boolean
     val o = LocalOit.current
     val s = OitApp.instance.core.settings
     val shown = edits[spec.key] ?: s.uiNumber(spec.key, s.pending[spec.key]?.value)
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
             Text(tr(if (short) spec.short!! else spec.label), color = o.text, fontSize = 14.sp,
-                modifier = Modifier.width(if (short) 56.dp else 150.dp))
+                modifier = Modifier.width(if (short) 56.dp else 148.dp).padding(end = 8.dp))
             OutlinedTextField(shown, { edits[spec.key] = it }, singleLine = true,
+                shape = RoundedCornerShape(10.dp),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = if (spec.kind == Kind.TIME) KeyboardType.Text else KeyboardType.Decimal),
                 suffix = { if (spec.unit.isNotEmpty()) Text(spec.unit, color = o.dim) },
@@ -590,7 +711,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
     val ctx = LocalContext.current
     val app = OitApp.instance
     fun open(i: Intent) = runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-    if (tab == "basic") Target(target == "update") { OitCard {
+    if (tab == "basic") Target(target == "update") { SettingsCard {
         // 更新 (MECHANICS 16)
         LocalTick.current
         val u = app.updater
@@ -608,7 +729,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
         }
         Dim(tr("当前版本 {v}", "v" to com.obliphur.oit.BuildConfig.VERSION_NAME) + if (state.isNotEmpty()) "  ·  $state" else "",
             size = 13, color = when (u.state) { "available", "ready" -> o.accent; "error", "noapk" -> o.warn; else -> o.dim })
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
             PlainButton(tr("检查更新"), enabled = u.state != "checking" && u.state != "downloading") { app.checkUpdate(auto = false) }
             if (u.canDownload) AccentButton(if (u.state == "error") tr("重新下载") else tr("立即更新")) { app.downloadUpdate() }
             if (u.state == "downloading") PlainButton(tr("取消下载")) { u.cancel() }
@@ -623,7 +744,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
     } }
     if (tab !in listOf("basic", "net", "log", "window", "record")) return
     Target(target == tab) { when (tab) {
-        "basic" -> OitCard {
+        "basic" -> SettingsCard {
             // 后台 / 熄屏时系统不暂停 OIT: 计时, 断网, 设备同步照常 (MECHANICS 15.3)
             val bg = com.obliphur.oit.service.Background
             val ignoring = bg.batteryIgnored(ctx)
@@ -641,7 +762,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
             }
             Dim(tr("在后台或熄屏时继续同步需要以上限制都解除. 部分手机 (vivo, 小米, 华为, OPPO 等) 不管这些, 照样在后台冻结 OIT: 还要在\"后台耗电\"里允许 OIT 后台高耗电 (或把电池设为\"无限制\"), 并允许自启动."),
                 size = 12, color = o.dim)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!ignoring) PlainButton(tr("解除电池优化")) { bg.requestBattery(ctx) }
                 if (data) PlainButton(tr("允许后台数据")) { bg.dataSaver(ctx) }
                 if (bg.hasPowerPage(ctx)) PlainButton(tr("后台耗电 (允许后台高耗电)")) { bg.openPower(ctx) }
@@ -649,7 +770,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
                 PlainButton(tr("应用信息 (电池)")) { bg.appDetails(ctx) }
             }
         }
-        "net" -> OitCard {
+        "net" -> SettingsCard {
             Text("VPN", fontWeight = FontWeight.Bold, color = o.text)
             val plan = OitVpnService.plan
             val running = OitVpnService.instance != null && plan != null
@@ -665,13 +786,13 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
                 else -> tr("未运行")
             }, size = 13, color = if (running && !OitVpnService.leak) o.success else o.warn)
             OitVpnService.lastError?.let { Dim(it, size = 11, color = o.dim) }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (app.vpnNeedsPermission) DangerButton(tr("授予 VPN 权限")) { act.requestVpn() }
                 PlainButton(tr("系统 VPN 设置")) { open(Intent(SysSettings.ACTION_VPN_SETTINGS)) }
                 if (running) PlainButton(tr("重新建立 VPN")) { OitVpnService.rebuild(ctx) }
             }
         }
-        "log" -> if (Build.VERSION.SDK_INT >= 31) OitCard {
+        "log" -> if (Build.VERSION.SDK_INT >= 31) SettingsCard {
             val ok = ctx.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
             Text(tr("准点提醒"), fontWeight = FontWeight.Bold, color = o.text)
             Dim(if (ok) tr("已允许精确闹钟") else tr("未允许精确闹钟"), size = 13, color = if (ok) o.success else o.warn)
@@ -679,7 +800,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
                 open(Intent(SysSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")))
             }
         }
-        "window" -> OitCard {
+        "window" -> SettingsCard {
             val ok = AppUsage.permitted(ctx)
             Text(tr("使用情况访问权限"), fontWeight = FontWeight.Bold, color = o.text)
             Dim(if (ok) tr("已授予") else tr("未授予"), size = 13, color = if (ok) o.success else o.warn)
@@ -708,7 +829,7 @@ private fun RecordingsCard(act: MainActivity) {
         }.onFailure { app.core.toast(tr("打不开这个录像: {e}", "e" to (it.message ?: "?")), "warn") }
     }
 
-    OitCard {
+    SettingsCard {
         Text(tr("🎬  录像"), fontWeight = FontWeight.Bold, color = o.text)
     }
 
@@ -716,7 +837,7 @@ private fun RecordingsCard(act: MainActivity) {
     for ((kind, label) in listOf("camera" to tr("📷 摄像头 (目光)"), "screen" to tr("🖥 屏幕 (刻痕)"))) {
         val files = com.obliphur.oit.core.RecCrypto.listMerged(dataDir, kind)
         val recording = app.recordManager.isRecording(kind)
-        OitCard {
+        SettingsCard {
             val total = files.sumOf { it.size }
             Text(label + "   " + tr("{n} 个 · {size}", "n" to files.size, "size" to fmtSize(total)),
                 fontWeight = FontWeight.Bold, color = o.text)
@@ -725,7 +846,7 @@ private fun RecordingsCard(act: MainActivity) {
                 Dim(if (recording) tr("● 录制中, 结束后合并并同步.") else tr("还没有录像."),
                     size = 13, color = if (recording) o.danger else o.dim)
             for (rec in files.take(40)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     val when0 = rec.start?.format(com.obliphur.oit.core.Fmt.YMDHM) ?: rec.name
                     Column(modifier = Modifier.weight(1f)) {
                         Text(when0, color = o.text, fontSize = 13.sp)
@@ -750,16 +871,63 @@ fun ResetScreen() {
     val ctx = LocalContext.current
     var confirm by remember { mutableStateOf("") }
     var ask by remember { mutableStateOf("") }
-    PageColumn {
-        OitCard(border = o.danger, bg = o.dangerBg) {
-            Text(tr("⚠  警告:这会永久删除全部数据"), color = o.danger, fontWeight = FontWeight.Bold)
+    val ready = confirm.trim() == "RESET"
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // 单焦危险操作卡: 警示 + 确认输入 + 主重置按钮集中在一处
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(o.dangerBg, RoundedCornerShape(16.dp))
+                .border(1.dp, o.danger.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                tr("⚠  警告:这会永久删除全部数据"),
+                color = o.danger,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                confirm,
+                { confirm = it },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                label = { Text(tr("输入 RESET 以确认")) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = o.danger,
+                    unfocusedBorderColor = o.danger.copy(alpha = 0.4f),
+                    focusedLabelColor = o.danger,
+                    unfocusedLabelColor = o.dim,
+                    focusedContainerColor = o.bg,
+                    unfocusedContainerColor = o.bg,
+                    cursorColor = o.danger,
+                    focusedTextColor = o.text,
+                    unfocusedTextColor = o.text,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DangerButton(
+                tr("🔄  重置并清除数据"),
+                enabled = ready,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+            ) { ask = "reset" }
+            HorizontalDivider(color = o.danger.copy(alpha = 0.2f), thickness = 1.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(tr("🗑  卸载"), color = o.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                DangerButton(
+                    tr("🗑  卸载 OIT"),
+                    enabled = ready,
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) { ask = "uninstall" }
+            }
         }
-        OutlinedTextField(confirm, { confirm = it }, singleLine = true, label = { Text(tr("输入 RESET 以确认")) },
-            modifier = Modifier.fillMaxWidth())
-        DangerButton(tr("🔄  重置并清除数据"), enabled = confirm.trim() == "RESET") { ask = "reset" }
         Flavor(tr("就这样回到一切之初,修正错误的抉择."))
-        Heading(tr("🗑  卸载"))
-        DangerButton(tr("🗑  卸载 OIT"), enabled = confirm.trim() == "RESET") { ask = "uninstall" }
     }
     when (ask) {
         "reset" -> Confirm(tr("重置确认"), tr("这将永久删除全部数据,不可撤销.") +

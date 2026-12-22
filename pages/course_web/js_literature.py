@@ -134,95 +134,118 @@ function renderLitToday(area) {
     </div>` : '';
 
   const canExam = !!ls.can_exam;
+  const shelfDrawerOpen = !!(litAddOpen || litRecLoading || recs.length);
+  const heroTitle = activeBook ? `《${escHtml(activeBook.title)}》` : '自选阅读方向';
+  const heroSub = activeBook
+    ? `${escHtml(activeBook.author ? activeBook.author + ' · ' : '')}${escHtml(litGenreLabel(activeBook.genre))}${activeBook.current_chapter ? ' · ' + escHtml(activeBook.current_chapter) : ''}`
+    : `当前未选书目，将按「${escHtml(litGenreLabel(ls.preferred_genre || 'free'))}」方向提问`;
+
+  const todaySummary = todaySes.length
+    ? todaySes.map(s => {
+        const bk = (s.meta && s.meta.book_title) ? `《${escHtml(s.meta.book_title)}》` : '自选书目';
+        return `${bk}（${s.unit}）：${s.score} 分`;
+      }).join(' · ')
+    : '今天还没有提交过文学细读';
+
   area.innerHTML = `
-    <div class="card">
-      <div class="card-hdr">
-        <div>
-          <div class="card-title">📚 自由书架与题材方向</div>
-          <div class="dim">${escHtml(stMeta.freedom_policy || '')}</div>
+    <div class="gk-hero">
+      <div class="gk-hero-info">
+        <div class="row" style="gap:8px">
+          <span class="pill pill-accent">Stage ${curStage}</span>
+          <span class="gk-hero-title">${heroTitle}</span>
         </div>
-        <div class="row">
-          <span class="dim">偏好方向</span>
-          <select class="select" id="litPrefGenre">${genreOpts}</select>
-          <button class="btn" id="btnLitAddToggle">+ 添加书籍</button>
-          ${state.coread_ready ? '<button class="btn" id="btnLitImportCoread">从共读导入</button>' : ''}
-          <button class="btn btn-primary" id="btnLitRecommend" ${litRecLoading ? 'disabled' : ''}>✨ 根据书架推荐书目</button>
-        </div>
+        <div class="dim">${heroSub}</div>
+        ${stMeta.freedom_policy ? `<div class="hint-gray">${escHtml(stMeta.freedom_policy)}</div>` : ''}
       </div>
-      ${addFormHtml}
-      <div style="display:flex;flex-direction:column;gap:6px">${shelfHtml}</div>
+      <div class="gk-hero-actions">
+        <button class="btn btn-ghost btn-sm" id="btnLitAddToggle">+ 添加书籍</button>
+        <button class="btn btn-sm" id="btnLitRecommend" ${litRecLoading ? 'disabled' : ''}>${litRecLoading ? '推荐中…' : '推荐书目'}</button>
+        <button class="btn btn-primary" id="btnStartLitLesson">开始今日细读</button>
+      </div>
     </div>
 
-    ${recHtml}
-
     <div class="grid-2">
-      <div class="card">
+      <div class="card gk-action-card">
         <div class="card-hdr">
-          <div class="card-title">📖 今日细读练习（10–15 分钟）</div>
+          <div class="card-title">今日细读单元</div>
           <span class="pill">Stage ${curStage}</span>
         </div>
-        <div class="dim">${activeBook ? `当前在读：<strong>《${escHtml(activeBook.title)}》</strong>（${escHtml(litGenreLabel(activeBook.genre))}）` : '当前未选书目，将按「' + escHtml(litGenreLabel(ls.preferred_genre || 'free')) + '」方向提问'}</div>
+        <div class="dim">选择已解锁单元进行 10–15 分钟细读训练，完成后可参加阶段结业考核。</div>
         <div class="row">
-          <select class="select" id="litUnitSelect" style="flex:1">${unitOpts}</select>
-          <button class="btn btn-primary" id="btnStartLitLesson">开始今日细读</button>
+          <select class="select" id="litUnitSelect" style="flex:1;min-width:160px">${unitOpts}</select>
         </div>
-        <div class="row">
+        <div class="gk-card-foot">
           <button class="btn ${canExam ? 'btn-ok' : ''}" id="btnStartLitExam" ${canExam ? '' : 'disabled'}>Stage ${curStage} 结业考核（${canExam ? '已解锁' : '需先通过 ' + curStage + '.4'}）</button>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card gk-action-card">
         <div class="card-hdr">
-          <div class="card-title">🧭 四维能力画像（每维 25 分）</div>
+          <div class="card-title">四维能力画像</div>
           <span class="pill">${state.has_ai ? 'AI + 硬锚点双层评定' : '本地硬锚点评定'}</span>
         </div>
-        ${dims.map(d => {
-          const v = Number(rAvg[d] || 0);
-          return `
-            <div>
-              <div class="row" style="justify-content:space-between;font-size:12px">
-                <span>${escHtml(dimLabels[d] || d)}</span>
-                <span>${v} / 25</span>
-              </div>
-              <div class="bar-track" style="margin-top:4px"><div class="bar-fill" style="width:${Math.min(100, v * 4)}%"></div></div>
-            </div>`;
-        }).join('')}
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-hdr">
-          <div class="card-title">📬 今日交卷（附原文临时参考）</div>
-          <span class="pill">今日已完成 ${todaySes.length} 次</span>
-        </div>
-        <div class="dim">${todaySes.length ? todaySes.map(s => {
-          const bk = (s.meta && s.meta.book_title) ? `《${escHtml(s.meta.book_title)}》` : '自选书目';
-          return `${bk}（${s.unit}）：${s.score} 分 ${gradeBadge(s.grade)}`;
-        }).join('<br/>') : '今天还没有提交过文学细读。'}</div>
-        <div class="row">
-          <button class="btn btn-primary" id="btnLitHandin" ${todaySes.length ? '' : 'disabled'}>预览并交卷给当前人设</button>
-        </div>
-        ${latestInsp ? `
-          <div style="border-top:1px solid var(--border);padding-top:8px">
-            <div class="hint-gray">最近检验回复（${escHtml(latestInsp.persona || '人设')} · ${escHtml(latestInsp.date || '')}）</div>
-            <div style="margin-top:4px;line-height:1.55">${escHtml(latestInsp.inspection_reply || '')}</div>
-          </div>` : ''}
-      </div>
-
-      <div class="card">
-        <div class="card-hdr">
-          <div class="card-title">📌 短板追踪（${weakItems.length}）</div>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:6px">
-          ${weakItems.length ? weakItems.slice(0, 5).map(w => `
-            <div class="row" style="justify-content:space-between;background:var(--bg-sub);padding:6px 9px;border-radius:7px;border:1px solid var(--border)">
-              <span class="dim" style="flex:1">${escHtml(w.prompt)}（${w.wrong_count || 1}次）</span>
-              <button class="btn" data-clear-lit-weak="${escHtml(w.id)}" style="padding:2px 8px;font-size:11.5px">已巩固</button>
-            </div>`).join('') : '<div class="dim">暂无待巩固短板，保持细读与原文引证。</div>'}
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${dims.map(d => {
+            const v = Number(rAvg[d] || 0);
+            return `
+              <div>
+                <div class="row" style="justify-content:space-between;font-size:12px">
+                  <span>${escHtml(dimLabels[d] || d)}</span>
+                  <span class="dim" style="font-variant-numeric:tabular-nums">${v} / 25</span>
+                </div>
+                <div class="bar-track" style="margin-top:4px"><div class="bar-fill" style="width:${Math.min(100, v * 4)}%"></div></div>
+              </div>`;
+          }).join('')}
         </div>
       </div>
     </div>
+
+    <div class="gk-notice-strip ${weakItems.length ? 'is-due' : ''}">
+      <div class="row" style="gap:8px;flex:1;min-width:220px">
+        <strong>今日交卷</strong>
+        <span class="dim">已完成 ${todaySes.length} 次 · ${todaySummary}${weakItems.length ? ` · 待巩固短板 ${weakItems.length} 项` : ''}</span>
+      </div>
+      <button class="btn btn-sm ${todaySes.length ? 'btn-primary' : ''}" id="btnLitHandin" ${todaySes.length ? '' : 'disabled'}>预览并交卷给当前人设</button>
+    </div>
+
+    <details class="gk-details-inline" style="padding:12px 14px;border-radius:0.8rem;background:var(--bg-card)" ${shelfDrawerOpen ? 'open' : ''}>
+      <summary>自由书架、荐书与短板追踪（${shelf.length} 本书 · ${weakItems.length} 项短板${latestInsp ? ' · 含最新点评' : ''}）</summary>
+      <div class="gk-details-body" style="gap:12px;margin-top:12px">
+        <div class="gk-ctrl-bar">
+          <div class="gk-ctrl-group">
+            <span class="dim">偏好方向</span>
+            <select class="select" id="litPrefGenre">${genreOpts}</select>
+          </div>
+          <div class="gk-ctrl-group">
+            ${state.coread_ready ? '<button class="btn btn-sm" id="btnLitImportCoread">从共读导入</button>' : ''}
+          </div>
+        </div>
+        ${addFormHtml}
+        <div style="display:flex;flex-direction:column;gap:6px">${shelfHtml}</div>
+        ${recHtml}
+        <div class="grid-2">
+          <div style="background:var(--bg-sub);padding:11px 13px;border-radius:0.65rem;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+            <div class="row" style="justify-content:space-between">
+              <strong>短板追踪（${weakItems.length}）</strong>
+            </div>
+            ${weakItems.length ? weakItems.slice(0, 5).map(w => `
+              <div class="row" style="justify-content:space-between;background:var(--bg-card);padding:6px 9px;border-radius:7px;border:1px solid var(--border)">
+                <span class="dim" style="flex:1">${escHtml(w.prompt)}（${w.wrong_count || 1}次）</span>
+                <button class="btn btn-sm" data-clear-lit-weak="${escHtml(w.id)}">已巩固</button>
+              </div>`).join('') : '<div class="dim">暂无待巩固短板，保持细读与原文引证。</div>'}
+          </div>
+          <div style="background:var(--bg-sub);padding:11px 13px;border-radius:0.65rem;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+            <div class="row" style="justify-content:space-between">
+              <strong>最近检验回复</strong>
+              ${latestInsp ? `<span class="hint-gray">${escHtml(latestInsp.persona || '人设')} · ${escHtml(latestInsp.date || '')}</span>` : ''}
+            </div>
+            ${latestInsp
+              ? `<div style="line-height:1.6">${escHtml(latestInsp.inspection_reply || '')}</div>`
+              : '<div class="dim">提交今日交卷后，人设检验回复会显示在这里。</div>'}
+          </div>
+        </div>
+      </div>
+    </details>
   `;
 
   // 绑定事件
@@ -684,13 +707,16 @@ function renderLitOutline(area) {
 
   area.innerHTML = `
     <div class="card">
-      <div class="row">
-        ${stages.map(s => `<button class="btn ${s.stage === litOutlineStage ? 'btn-primary' : ''}" data-lit-st="${s.stage}">Stage ${s.stage}</button>`).join('')}
+      <div class="card-hdr">
+        <div class="tabs">
+          ${stages.map(s => `<button type="button" class="tab ${s.stage === litOutlineStage ? 'active' : ''}" data-lit-st="${s.stage}">Stage ${s.stage}</button>`).join('')}
+        </div>
+        <span class="pill pill-accent">Stage ${litOutlineStage}</span>
       </div>
-      <div style="margin-top:4px">
+      <div>
         <div class="card-title">${escHtml(st.title || '')}</div>
         <div class="dim">${escHtml(st.freedom_policy || '')}</div>
-        <div class="hint-gray">阶段目标：${escHtml(st.goal || '')}</div>
+        <div class="hint-gray" style="margin-top:4px">阶段目标：${escHtml(st.goal || '')}</div>
       </div>
     </div>
     <div class="grid-2">
@@ -698,25 +724,25 @@ function renderLitOutline(area) {
         const ok = unlocked.has(u.id);
         const best = (rTrack.unit_best_scores || {})[u.id];
         return `
-          <div class="card">
+          <div class="card gk-action-card">
             <div class="card-hdr">
               <div class="card-title">${u.id} ${escHtml(u.title)}</div>
               <span class="pill">${escHtml(u.lens)}</span>
             </div>
             <div class="dim">${escHtml(u.objective)}</div>
-            <div class="row" style="justify-content:space-between">
-              ${best ? gradeBadge(best.grade) + ` <span class="dim">${best.score} 分</span>` : `<span class="hint-gray">${ok ? '已解锁' : '未解锁'}</span>`}
-              <button class="btn btn-primary" data-lit-go="${u.id}" ${ok ? '' : 'disabled'}>开始练习</button>
+            <div class="gk-card-foot" style="justify-content:space-between">
+              <span>${best ? gradeBadge(best.grade) + ` <span class="dim">${best.score} 分</span>` : `<span class="hint-gray">${ok ? '已解锁' : '未解锁'}</span>`}</span>
+              <button class="btn btn-sm btn-primary" data-lit-go="${u.id}" ${ok ? '' : 'disabled'}>开始练习</button>
             </div>
           </div>`;
       }).join('')}
     </div>
-    <div class="card">
-      <div class="card-hdr">
-        <div class="card-title">${escHtml(stExam.title || '')}</div>
-        <button class="btn ${canExam ? 'btn-ok' : ''}" id="btnLitOutlineExam" ${canExam ? '' : 'disabled'}>参加考核</button>
+    <div class="gk-notice-strip ${canExam ? 'is-due' : ''}">
+      <div>
+        <strong>${escHtml(stExam.title || '')}</strong>
+        <div class="dim">${escHtml(stExam.goal || '')}</div>
       </div>
-      <div class="dim">${escHtml(stExam.goal || '')}</div>
+      <button class="btn btn-sm ${canExam ? 'btn-ok' : ''}" id="btnLitOutlineExam" ${canExam ? '' : 'disabled'}>参加考核</button>
     </div>
   `;
   area.querySelectorAll('[data-lit-st]').forEach(b => {
@@ -732,37 +758,51 @@ function renderLitArchive(area) {
   const ls = state.lit_snapshot || {};
   const sessions = ls.recent_sessions || [];
   const reports = ls.reports || [];
+  const weakCnt = (ls.weak_items || []).length;
+  const shelfCnt = (ls.bookshelf || []).length;
   area.innerHTML = `
+    <div class="gk-stat-grid">
+      <div class="gk-stat-card"><div class="gk-stat-label">细读记录</div><div class="gk-stat-val">${sessions.length}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">交卷档案</div><div class="gk-stat-val">${reports.length}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">书架藏书</div><div class="gk-stat-val">${shelfCnt}</div></div>
+      <div class="gk-stat-card"><div class="gk-stat-label">待巩固短板</div><div class="gk-stat-val ${weakCnt ? 'is-accent' : ''}">${weakCnt}</div></div>
+    </div>
     <div class="grid-2">
       <div class="card">
-        <div class="card-title">📝 最近文学细读记录（${sessions.length}）</div>
+        <div class="card-hdr">
+          <div class="card-title">最近文学细读记录</div>
+          <span class="pill">${sessions.length} 条</span>
+        </div>
         <div style="display:flex;flex-direction:column;gap:8px">
           ${sessions.length ? sessions.map(s => {
             const m = s.meta || {};
             return `
-              <div style="background:var(--bg-sub);padding:9px 11px;border-radius:8px;border:1px solid var(--border)">
+              <div class="gk-wb-item">
                 <div class="row" style="justify-content:space-between">
                   <strong>${m.book_title ? '《' + escHtml(m.book_title) + '》' : '自选书目'} · ${escHtml(s.unit)}</strong>
                   <span>${s.score} 分 ${gradeBadge(s.grade)}</span>
                 </div>
                 <div class="hint-gray">${escHtml(s.date)} · ${escHtml(litGenreLabel(m.genre || 'free'))} · ${m.evaluator === 'ai' ? 'AI评定' : '本地评定'}${m.revision_count > 0 ? ` · 含 ${m.revision_count} 次修正` : ''}</div>
-                ${m.feedback ? `<div class="dim" style="margin-top:4px">${escHtml(m.feedback)}</div>` : ''}
+                ${m.feedback ? `<div class="dim">${escHtml(m.feedback)}</div>` : ''}
               </div>`;
-          }).join('') : '<div class="dim">还没有文学细读记录。</div>'}
+          }).join('') : '<div class="gk-empty">还没有文学细读记录。</div>'}
         </div>
       </div>
       <div class="card">
-        <div class="card-title">📬 每日交卷与人设检验档案（${reports.length}）</div>
+        <div class="card-hdr">
+          <div class="card-title">每日交卷与人设检验档案</div>
+          <span class="pill">${reports.length} 份</span>
+        </div>
         <div style="display:flex;flex-direction:column;gap:8px">
           ${reports.length ? reports.map(r => `
-            <div style="background:var(--bg-sub);padding:9px 11px;border-radius:8px;border:1px solid var(--border)">
+            <div class="gk-wb-item">
               <div class="row" style="justify-content:space-between">
                 <strong>${escHtml(r.date)} · ${r.overall_score} 分</strong>
                 ${gradeBadge(r.overall_grade)}
               </div>
-              <div class="dim" style="margin-top:4px">${escHtml(r.summary_text || '')}</div>
-              ${r.inspection_reply ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border)"><strong>${escHtml(r.persona || '人设')}：</strong>${escHtml(r.inspection_reply)}</div>` : '<div class="hint-gray" style="margin-top:4px">等待人设点评</div>'}
-            </div>`).join('') : '<div class="dim">还没有文学交卷记录。</div>'}
+              <div class="dim">${escHtml(r.summary_text || '')}</div>
+              ${r.inspection_reply ? `<div style="padding-top:6px;border-top:1px dashed var(--border)"><strong>${escHtml(r.persona || '人设')}：</strong>${escHtml(r.inspection_reply)}</div>` : '<div class="hint-gray">等待人设点评</div>'}
+            </div>`).join('') : '<div class="gk-empty">还没有文学交卷记录。</div>'}
         </div>
       </div>
     </div>`;

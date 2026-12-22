@@ -158,11 +158,11 @@ function _s0RenderMedia(media, keyPrefix) {
     const bpm = Number(p.bpm || 68);
     if (!notes.length || typeof renderStaffSVG !== 'function') return '';
     const enc = escHtml(JSON.stringify(notes));
-    return `<div class="s0-media-box" style="margin:10px 0;padding:10px;background:#fff;border-radius:10px;overflow-x:auto;border:1px solid var(--border)">
+    return `<div class="staff-box" style="margin:4px 0;overflow-x:auto">
       ${renderStaffSVG(notes, clef, null, null, timeSig, 1)}
       <div class="row" style="margin-top:8px;flex-wrap:wrap">
-        <button class="btn" data-s0-play-notes="${enc}" data-s0-bpm="${bpm}">▶ 试听示范（${bpm} BPM）</button>
-        ${p.caption ? `<span class="hint-gray">${escHtml(p.caption)}</span>` : ''}
+        <button type="button" class="btn btn-sm" data-s0-play-notes="${enc}" data-s0-bpm="${bpm}" style="background:#fffef9;color:#243d33;border-color:#829384">试听示范（${bpm} BPM）</button>
+        ${p.caption ? `<span style="font-size:12px;color:#526459">${escHtml(p.caption)}</span>` : ''}
       </div>
     </div>`;
   }
@@ -170,9 +170,9 @@ function _s0RenderMedia(media, keyPrefix) {
     const txt = escHtml(p.text);
     const lang = escHtml(p.lang || 'en-US');
     return `<div class="row" style="margin:8px 0;flex-wrap:wrap">
-      <button class="btn" data-s0-tts="${txt}" data-s0-lang="${lang}" data-s0-rate="0.8">慢速 0.8x</button>
-      <button class="btn" data-s0-tts="${txt}" data-s0-lang="${lang}" data-s0-rate="1.0">常速 1.0x</button>
-      <button class="btn" data-s0-tts="${txt}" data-s0-lang="en-GB" data-s0-rate="0.95">英音</button>
+      <button type="button" class="btn btn-sm" data-s0-tts="${txt}" data-s0-lang="${lang}" data-s0-rate="0.8">慢速 0.8x</button>
+      <button type="button" class="btn btn-sm" data-s0-tts="${txt}" data-s0-lang="${lang}" data-s0-rate="1.0">常速 1.0x</button>
+      <button type="button" class="btn btn-sm" data-s0-tts="${txt}" data-s0-lang="en-GB" data-s0-rate="0.95">英音</button>
       ${p.hide_text ? '<span class="hint-gray">听写原文已隐藏</span>' : ''}
     </div>`;
   }
@@ -203,41 +203,41 @@ function _s0RenderInstrumentLab(task, courseId, unitId) {
   if (eng === 'midi_take') {
     controls = `
       <div class="row" style="flex-wrap:wrap;gap:6px">
-        <button class="btn ${isThisRec ? 'btn-err' : 'btn-primary'}" id="s0-lab-rec" data-lab-engine="midi_take">${isThisRec ? '⏹ 停止并判分' : '⏺ 连接乐器开始录制'}</button>
-        <button class="btn" data-lab-speed="0.6">60%</button>
-        <button class="btn" data-lab-speed="0.8">80%</button>
-        <button class="btn" data-lab-speed="1.0">100%</button>
-        <button class="btn ${stage0Lab.metroOn ? 'btn-ok' : ''}" id="s0-lab-metro">节拍器 ${curBpm} BPM</button>
-        <button class="btn" id="s0-lab-piano-toggle">${stage0Lab.pianoOpen ? '收起琴键' : '虚拟琴键'}</button>
+        <button type="button" class="btn btn-sm ${isThisRec ? 'btn-err' : 'btn-primary'}" id="s0-lab-rec" data-lab-engine="midi_take">${isThisRec ? '停止并判分' : '连接乐器开始录制'}</button>
+        <button type="button" class="btn btn-sm ${stage0Lab.bpmRatio === 0.6 ? 'pill-accent' : ''}" data-lab-speed="0.6">60%</button>
+        <button type="button" class="btn btn-sm ${stage0Lab.bpmRatio === 0.8 ? 'pill-accent' : ''}" data-lab-speed="0.8">80%</button>
+        <button type="button" class="btn btn-sm ${stage0Lab.bpmRatio === 1.0 ? 'pill-accent' : ''}" data-lab-speed="1.0">100%</button>
+        <button type="button" class="btn btn-sm ${stage0Lab.metroOn ? 'btn-ok' : ''}" id="s0-lab-metro">节拍器 ${curBpm} BPM</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="border-color:var(--border)" id="s0-lab-piano-toggle">${stage0Lab.pianoOpen ? '收起琴键' : '虚拟琴键'}</button>
       </div>`;
   } else if (eng === 'melody_playback') {
     controls = `
       <div class="row" style="flex-wrap:wrap;gap:6px">
-        <button class="btn ${isThisRec ? 'btn-err' : 'btn-primary'}" id="s0-lab-rec" data-lab-engine="melody_playback">${isThisRec ? '⏹ 停止采集' : '🎹 开始弹奏采集'}</button>
-        <button class="btn" id="s0-lab-submit" data-lab-engine="melody_playback">核对旋律</button>
-        <button class="btn" id="s0-lab-clear">重弹</button>
-        <button class="btn" id="s0-lab-piano-toggle">${stage0Lab.pianoOpen ? '收起琴键' : '虚拟琴键'}</button>
+        <button type="button" class="btn btn-sm ${isThisRec ? 'btn-err' : 'btn-primary'}" id="s0-lab-rec" data-lab-engine="melody_playback">${isThisRec ? '停止采集' : '开始弹奏采集'}</button>
+        <button type="button" class="btn btn-sm" id="s0-lab-submit" data-lab-engine="melody_playback">核对旋律</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="border-color:var(--border)" id="s0-lab-clear">重弹</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="border-color:var(--border)" id="s0-lab-piano-toggle">${stage0Lab.pianoOpen ? '收起琴键' : '虚拟琴键'}</button>
       </div>`;
   } else {
     const targetLen = (params.beats || []).length;
     controls = `
       <div class="row" style="flex-wrap:wrap;gap:6px">
-        <button class="btn ${isThisRec ? 'btn-err' : 'btn-primary'}" id="s0-lab-rec" data-lab-engine="rhythm_tap">${isThisRec ? '⏹ 停止敲击' : '🥁 开始节奏敲击'}</button>
-        ${isThisRec ? '<button class="btn btn-ok" id="s0-lab-tap">敲一拍</button>' : ''}
-        <button class="btn" id="s0-lab-submit" data-lab-engine="rhythm_tap">核对节奏（目标 ${targetLen} 拍）</button>
-        <button class="btn" id="s0-lab-clear">重敲</button>
+        <button type="button" class="btn btn-sm ${isThisRec ? 'btn-err' : 'btn-primary'}" id="s0-lab-rec" data-lab-engine="rhythm_tap">${isThisRec ? '停止敲击' : '开始节奏敲击'}</button>
+        ${isThisRec ? '<button type="button" class="btn btn-sm btn-ok" id="s0-lab-tap">敲一拍</button>' : ''}
+        <button type="button" class="btn btn-sm" id="s0-lab-submit" data-lab-engine="rhythm_tap">核对节奏（目标 ${targetLen} 拍）</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="border-color:var(--border)" id="s0-lab-clear">重敲</button>
       </div>`;
   }
 
-  return `<div style="margin:10px 0;padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border)">
-    <div class="row" style="justify-content:space-between;flex-wrap:wrap;margin-bottom:6px">
-      <strong style="font-size:13px">${eng === 'midi_take' ? '实弹录制与 MIDI 判分' : (eng === 'melody_playback' ? '实弹旋律采集' : '节奏拍击采集')}</strong>
+  return `<div style="margin:4px 0;padding:12px 14px;border-radius:0.7rem;background:var(--bg-sub);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px">
+    <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+      <strong style="font-size:13px;color:var(--text-strong)">${eng === 'midi_take' ? '实弹录制与 MIDI 判分' : (eng === 'melody_playback' ? '实弹旋律采集' : '节奏拍击采集')}</strong>
       <span class="pill ${midiState.connected ? 'pill-accent' : ''}">${midiLabel}</span>
     </div>
     ${controls}
-    <div class="hint-gray" id="s0-lab-status" style="margin-top:6px">${isThisRec ? '请直接在 MIDI 乐器或键盘上演奏…' : '点击上方按钮即可开始用真实乐器练习。'}</div>
-    <div id="s0-lab-piano" ${stage0Lab.pianoOpen ? '' : 'hidden'} style="margin-top:8px">${typeof renderVirtualPiano === 'function' ? renderVirtualPiano() : ''}</div>
-    <div id="s0-lab-result" style="margin-top:6px">${stage0Lab.taskId === task.id ? stage0Lab.lastResultHtml : ''}</div>
+    <div class="hint-gray" id="s0-lab-status">${isThisRec ? '请直接在 MIDI 乐器或键盘上演奏…' : '点击上方按钮即可开始用真实乐器练习。'}</div>
+    <div id="s0-lab-piano" ${stage0Lab.pianoOpen ? '' : 'hidden'}>${typeof renderVirtualPiano === 'function' ? renderVirtualPiano() : ''}</div>
+    <div id="s0-lab-result">${stage0Lab.taskId === task.id ? stage0Lab.lastResultHtml : ''}</div>
   </div>`;
 }
 
@@ -250,7 +250,7 @@ function _s0RenderAutoCheckBtn(task, courseId, unitId) {
     writing_check: '词数与表达自查',
     choice: '核对选项',
   };
-  return `<button class="btn" data-s0-check="${escHtml(task.id)}" data-s0-unit="${escHtml(unitId)}" data-s0-course="${escHtml(courseId)}">${labels[eng] || '即时自查'}</button>`;
+  return `<button type="button" class="btn btn-sm" data-s0-check="${escHtml(task.id)}" data-s0-unit="${escHtml(unitId)}" data-s0-course="${escHtml(courseId)}">${labels[eng] || '即时自查'}</button>`;
 }
 
 function _s0FormatCheckResult(res) {
@@ -330,30 +330,40 @@ function _s0StepList(lesson) {
 function _s0RenderPracticeButtons(courseId, unitId) {
   if (courseId === 'music') {
     const reps = (state.repertoire || []).filter(r => Number(r.stage || 0) === 0);
-    return `<div style="display:flex;flex-direction:column;gap:10px">
-      <div class="row" style="flex-wrap:wrap;gap:8px">
-        <button class="btn btn-primary" data-s0-launch="music_perf">🎹 连接乐器视奏与实弹</button>
-        <button class="btn" data-s0-launch="music_theory">🎼 乐理与练耳循环练习</button>
+    return `<div style="display:flex;flex-direction:column;gap:12px">
+      <div class="gk-ctrl-bar">
+        <div class="gk-ctrl-group">
+          <button class="btn btn-sm btn-primary" data-s0-launch="music_perf">连接乐器视奏与实弹</button>
+          <button class="btn btn-sm" data-s0-launch="music_theory">乐理与练耳循环练习</button>
+        </div>
+        <span class="hint-gray">试学不计正式成绩</span>
       </div>
-      ${reps.length ? `<div>
-        <div class="hint-gray" style="margin-bottom:6px">Stage 0 启蒙曲库（支持 MIDI 跟谱与慢练）</div>
-        <div class="row" style="flex-wrap:wrap;gap:6px">
-          ${reps.map(r => `<button class="btn" data-s0-fun="${escHtml(r.id)}">${escHtml(r.title_zh || r.title)}</button>`).join('')}
+      ${reps.length ? `<div style="display:flex;flex-direction:column;gap:8px">
+        <div class="gk-stat-label">Stage 0 启蒙曲库</div>
+        <div class="row" style="gap:6px">
+          ${reps.map(r => `<button class="btn btn-sm btn-ghost" style="border-color:var(--border);background:var(--bg-sub)" data-s0-fun="${escHtml(r.id)}">${escHtml(r.title_zh || r.title)}</button>`).join('')}
         </div>
       </div>` : ''}
     </div>`;
   }
   if (courseId === 'english') {
-    return `<div class="row" style="flex-wrap:wrap;gap:8px">
-      <button class="btn btn-primary" data-s0-launch="eng_drill">🔁 特训循环刷题</button>
-      <button class="btn" data-s0-launch="eng_drill_ai">🎲 AI 生成新特训</button>
-      <button class="btn" data-s0-launch="eng_writing">✍️ 写作循环练习</button>
-      <button class="btn" data-s0-launch="eng_writing_ai">🎲 AI 生成新写作题</button>
+    return `<div class="gk-ctrl-bar">
+      <div class="gk-ctrl-group">
+        <button class="btn btn-sm btn-primary" data-s0-launch="eng_drill">特训循环刷题</button>
+        <button class="btn btn-sm" data-s0-launch="eng_drill_ai">AI 生成新特训</button>
+      </div>
+      <div class="gk-ctrl-group">
+        <button class="btn btn-sm" data-s0-launch="eng_writing">写作循环练习</button>
+        <button class="btn btn-sm btn-ghost" style="border-color:var(--border);background:var(--bg-card)" data-s0-launch="eng_writing_ai">AI 生成新写作题</button>
+      </div>
     </div>`;
   }
-  return `<div class="row" style="flex-wrap:wrap;gap:8px">
-    <button class="btn btn-primary" data-s0-launch="lit_session">📖 阅读拆解循环练习</button>
-    <button class="btn" data-s0-launch="lit_session_ai">🎲 AI 生成新选段练习</button>
+  return `<div class="gk-ctrl-bar">
+    <div class="gk-ctrl-group">
+      <button class="btn btn-sm btn-primary" data-s0-launch="lit_session">阅读拆解循环练习</button>
+      <button class="btn btn-sm" data-s0-launch="lit_session_ai">AI 生成新选段练习</button>
+    </div>
+    <span class="hint-gray">试学不计正式成绩</span>
   </div>`;
 }
 
@@ -405,39 +415,92 @@ function renderStage0Trial(area, courseId) {
   // ---------------- 视图一：清爽单元目录页 ----------------
   if (stage0View === 'catalog') {
     const doneCount = Number(summary.independent_done || 0);
-    const totalCount = Math.max(1, Number(summary.independent_total || 1));
+    const rawTotal = Number(summary.independent_total || 0);
+    const totalCount = Math.max(1, rawTotal);
     const pct = Math.min(100, Math.round(doneCount / totalCount * 100));
+    const retestDone = Number(summary.retest_units_done || 0);
+    const unitsTotal = Number(summary.units_total || units.length);
+    const firstUnitId = stage0Lesson.unit_id || (units[0] ? units[0].unit_id : '0.1');
     const cardHtml = (u, locked = false, isExam = false) => {
       const ids = u.independent_ids || [];
       const done = ids.filter(id => saved[id] && (saved[id].submitted_at || saved[id].updated_at)).length;
       const doneAll = ids.length > 0 && done === ids.length;
+      const unitPct = ids.length > 0 ? Math.min(100, Math.round(done / ids.length * 100)) : 0;
       const statusText = locked ? '待解锁' : (doneAll ? '已完成' : (done > 0 ? `${done}/${ids.length}` : '未开始'));
-      return `<button class="card" data-s0-enter="${escHtml(u.unit_id)}" ${locked ? 'disabled' : ''} style="text-align:left;cursor:${locked ? 'not-allowed' : 'pointer'};opacity:${locked ? '0.58' : '1'};padding:12px 14px;margin:0;border-color:${doneAll ? 'var(--ok)' : 'var(--border)'}">
-        <div class="row" style="justify-content:space-between;margin-bottom:6px">
-          <span style="font-weight:700;color:var(--accent)">${escHtml(u.unit_id)}</span>
-          <span class="pill ${doneAll ? 'pill-accent' : ''}">${escHtml(statusText)}</span>
+      const statusStyle = doneAll
+        ? 'color:var(--ok);font-weight:700'
+        : (locked ? 'opacity:0.65' : (done > 0 ? 'color:var(--accent);font-weight:700' : 'opacity:0.75'));
+      const cardStyle = locked
+        ? 'opacity:0.55;cursor:not-allowed;min-height:112px;padding:14px 15px;gap:8px'
+        : (doneAll
+            ? 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-card);border-color:var(--ok-border)'
+            : (isExam
+                ? 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-prompt);border-color:var(--accent)'
+                : 'min-height:112px;padding:14px 15px;gap:8px;background:var(--bg-card)'));
+      const metaText = u.estimated_minutes
+        ? `约 ${u.estimated_minutes} 分钟`
+        : (isExam ? (locked ? '完成全部独立题后开放' : '综合检验已就绪') : '');
+      return `<button type="button" class="gk-mod-card" data-s0-enter="${escHtml(u.unit_id)}" ${locked ? 'disabled' : ''} style="${cardStyle}">
+        <div class="gk-mod-card-top">
+          <span class="gk-mod-code" style="color:${isExam && !locked ? 'var(--accent)' : 'var(--nav-code-fg)'}">${escHtml(u.unit_id)}</span>
+          <span style="font-size:11.5px;${statusStyle}">${escHtml(statusText)}</span>
         </div>
-        <div style="font-weight:600;line-height:1.4;min-height:36px">${escHtml(isExam ? '综合检验' : (u.title || ''))}</div>
-        <div class="hint-gray" style="margin-top:6px">${u.estimated_minutes ? `约 ${u.estimated_minutes} 分钟` : (isExam ? '完成全部独立题后开放' : '')}</div>
+        <div class="gk-mod-name" style="font-size:13.5px;line-height:1.45;color:var(--text-strong)">${escHtml(isExam ? '综合检验' : (u.title || ''))}</div>
+        <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px;width:100%">
+          ${metaText ? `<span class="hint-gray" style="font-size:11.5px">${escHtml(metaText)}</span>` : ''}
+          ${ids.length > 0 ? `<div class="gk-mod-prog" style="margin-top:0"><span style="width:${unitPct}%;background:${doneAll ? 'var(--ok)' : 'var(--accent)'}"></span></div>` : ''}
+        </div>
       </button>`;
     };
 
     area.innerHTML = `
-      <div class="card">
-        <div class="card-hdr" style="margin-bottom:6px">
-          <div class="card-title">${courseName} · Stage 0</div>
-          <span class="pill">${doneCount} / ${summary.independent_total || 0} 独立题 · ${summary.retest_units_done || 0}/${summary.units_total || units.length} 复测</span>
+      <div class="gk-hero">
+        <div class="gk-hero-info">
+          <div class="row" style="gap:8px">
+            <span class="pill pill-accent">Stage 0</span>
+            <span class="gk-hero-title">${courseName} · 试学</span>
+          </div>
+          <div class="dim">先完成单元独立题，再解锁延后复测与综合检验。</div>
+          <div class="bar-track" style="max-width:420px;margin-top:4px"><div class="bar-fill" style="width:${pct}%"></div></div>
         </div>
-        <div class="bar-track" style="margin-bottom:10px"><div class="bar-fill" style="width:${pct}%"></div></div>
-        <div class="hint-gray" style="margin-bottom:8px">循环练习 / 生成新练习（试学不计正式成绩）</div>
-        ${_s0RenderPracticeButtons(courseId, stage0Lesson.unit_id || '0.1')}
+        <div class="gk-hero-actions">
+          <span class="pill">${pct}% 进度</span>
+          <button type="button" class="btn btn-primary" data-s0-enter="${escHtml(firstUnitId)}">继续学习 ${escHtml(firstUnitId)}</button>
+        </div>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:10px">
-        ${units.map(u => cardHtml(u, false, false)).join('')}
-        ${exam ? cardHtml(exam, !examReady, true) : ''}
+      <div class="gk-stat-grid">
+        <div class="gk-stat-card">
+          <span class="gk-stat-label">独立题进度</span>
+          <span class="gk-stat-val is-accent">${doneCount}<span style="font-size:0.9rem;font-weight:600;color:var(--text-dim)"> / ${rawTotal}</span></span>
+        </div>
+        <div class="gk-stat-card">
+          <span class="gk-stat-label">延后复测</span>
+          <span class="gk-stat-val">${retestDone}<span style="font-size:0.9rem;font-weight:600;color:var(--text-dim)"> / ${unitsTotal}</span></span>
+        </div>
+        <div class="gk-stat-card">
+          <span class="gk-stat-label">综合检验</span>
+          <span class="gk-stat-val" style="font-size:1.12rem;padding-top:4px;color:${examReady ? 'var(--ok)' : 'var(--text-dim)'}">${examReady ? '已解锁' : '待解锁'}</span>
+        </div>
+      </div>
+      <div class="card" style="gap:10px">
+        <div class="card-hdr" style="align-items:center">
+          <div class="card-title" style="font-size:0.96rem">循环练习与生成</div>
+          <span class="hint-gray">随时加练，不计入正式成绩</span>
+        </div>
+        ${_s0RenderPracticeButtons(courseId, firstUnitId)}
+      </div>
+      <div class="card" style="gap:12px">
+        <div class="card-hdr" style="align-items:center">
+          <div class="card-title" style="font-size:0.96rem">单元目录</div>
+          <span class="hint-gray">${units.length} 个基础单元${exam ? ' + 1 个综合检验' : ''}</span>
+        </div>
+        <div class="gk-mod-grid" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,14.5rem),1fr));gap:10px">
+          ${units.map(u => cardHtml(u, false, false)).join('')}
+          ${exam ? cardHtml(exam, !examReady, true) : ''}
+        </div>
       </div>`;
 
-    _s0BindPracticeButtons(area, courseId, stage0Lesson.unit_id || '0.1');
+    _s0BindPracticeButtons(area, courseId, firstUnitId);
     area.querySelectorAll('[data-s0-enter]').forEach(btn => {
       btn.onclick = () => {
         stage0View = 'lesson';
@@ -477,43 +540,72 @@ function renderStage0Trial(area, courseId) {
     const slide = learnSlides[stage0SubIdx] || {};
     if (slide.type === 'concept') {
       const c = slide.data;
-      bodyHtml = `<div class="card">
-        <div class="card-title">${escHtml(c.title || '')}</div>
-        <div class="dim" style="white-space:pre-wrap;line-height:1.75;margin-top:8px">${escHtml(c.body || '')}</div>
+      bodyHtml = `<div class="card" style="padding:1.4rem 1.55rem;gap:14px">
+        <div class="card-hdr" style="align-items:center">
+          <div class="card-title" style="font-size:1.12rem">${escHtml(c.title || '')}</div>
+          <span class="pill">概念 ${stage0SubIdx + 1} / ${learnSlides.length}</span>
+        </div>
+        <div class="dim" style="white-space:pre-wrap;line-height:1.85;font-size:14px;color:var(--text);max-width:74ch">${escHtml(c.body || '')}</div>
         ${_s0RenderMedia(c.media, `cb-${stage0SubIdx}`)}
       </div>`;
     } else if (slide.type === 'demo') {
       const d = slide.data;
       const cit = _s0FormatCitation(d.source_citation);
-      bodyHtml = `<div class="card">
-        <div class="card-title">看示范</div>
-        ${d.material ? `<div class="dim" style="white-space:pre-wrap;line-height:1.75;margin-top:8px">${escHtml(d.material)}</div>` : ''}
+      bodyHtml = `<div class="card" style="padding:1.4rem 1.55rem;gap:14px">
+        <div class="card-hdr" style="align-items:center">
+          <div class="card-title" style="font-size:1.12rem">看示范</div>
+          <span class="pill">示范 ${stage0SubIdx + 1} / ${learnSlides.length}</span>
+        </div>
+        ${d.material ? `<div style="padding:14px 16px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.85;font-size:14px;color:var(--text)">${escHtml(d.material)}</div>` : ''}
         ${_s0RenderMedia(d.media, 'demo')}
-        ${d.steps ? `<div style="margin-top:10px;white-space:pre-wrap;line-height:1.7">${escHtml(d.steps)}</div>` : ''}
-        ${d.pitfall ? `<details class="lit-details" style="margin-top:10px"><summary>常见误区</summary><div class="dim">${escHtml(d.pitfall)}</div></details>` : ''}
-        ${cit ? `<div class="hint-gray" style="margin-top:8px">出处：${escHtml(cit)}</div>` : ''}
+        ${d.steps ? `<div style="padding-top:4px;white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text-dim);max-width:74ch">${escHtml(d.steps)}</div>` : ''}
+        ${d.pitfall ? `<details class="gk-details-inline"><summary>常见误区</summary><div class="gk-details-body dim">${escHtml(d.pitfall)}</div></details>` : ''}
+        ${cit ? `<div class="hint-gray" style="padding-top:6px;border-top:1px solid var(--border)">出处：${escHtml(cit)}</div>` : ''}
       </div>`;
     } else if (slide.type === 'contrast') {
       const ec = slide.data;
-      bodyHtml = `<div class="card">
-        <div class="card-title">${escHtml(ec.title || '弱例 vs 强例对照')}</div>
-        <div class="grid-2" style="margin-top:10px">
-          <div style="padding:10px;border-radius:8px;background:var(--bg-sub)"><div class="hint-gray">常见弱例</div><div class="dim" style="white-space:pre-wrap;margin-top:4px">${escHtml(ec.weak)}</div></div>
-          <div style="padding:10px;border-radius:8px;background:var(--bg-sub)"><div class="hint-gray" style="color:var(--accent)">达标强例</div><div class="dim" style="white-space:pre-wrap;margin-top:4px">${escHtml(ec.strong)}</div></div>
+      bodyHtml = `<div class="card" style="padding:1.4rem 1.55rem;gap:14px">
+        <div class="card-hdr" style="align-items:center">
+          <div class="card-title" style="font-size:1.12rem">${escHtml(ec.title || '弱例 vs 强例对照')}</div>
+          <span class="pill pill-accent">对照</span>
         </div>
-        ${(ec.shifts || []).length ? `<div class="hint-gray" style="margin-top:8px">${ec.shifts.map(s => `• ${escHtml(s)}`).join('<br>')}</div>` : ''}
+        <div class="grid-2" style="gap:14px;align-items:stretch">
+          <div style="padding:14px 16px;border-radius:0.7rem;background:var(--bg-sub);border:1px solid var(--border);border-top:3px solid var(--border-strong);display:flex;flex-direction:column;gap:8px">
+            <div class="row" style="justify-content:space-between;gap:6px">
+              <span style="font-size:12px;font-weight:700;color:var(--text-dim);letter-spacing:0.02em">常见弱例</span>
+              <span class="badge">待改进</span>
+            </div>
+            <div style="white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text-dim)">${escHtml(ec.weak)}</div>
+          </div>
+          <div style="padding:14px 16px;border-radius:0.7rem;background:var(--bg-prompt);border:1px solid var(--ok-border);border-top:3px solid var(--ok);display:flex;flex-direction:column;gap:8px">
+            <div class="row" style="justify-content:space-between;gap:6px">
+              <span style="font-size:12px;font-weight:700;color:var(--ok);letter-spacing:0.02em">达标强例</span>
+              <span class="badge badge-pass">参考标准</span>
+            </div>
+            <div style="white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text)">${escHtml(ec.strong)}</div>
+          </div>
+        </div>
+        ${(ec.shifts || []).length ? `<div style="padding:12px 14px;border-radius:0.65rem;background:var(--bg-sub);border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+          <span class="gk-stat-label">关键跃迁</span>
+          <div class="dim" style="line-height:1.7">${ec.shifts.map(s => `• ${escHtml(s)}`).join('<br>')}</div>
+        </div>` : ''}
       </div>`;
     }
   } else if (stage0Step === 'extra') {
-    bodyHtml = `<div class="card">
-      <div class="card-title">循环练习与拓展</div>
-      <div class="hint-gray" style="margin:4px 0 10px">可反复刷新或让 AI 生成全新题目；试学练习不计入正式成绩。</div>
+    bodyHtml = `<div class="card" style="padding:1.35rem 1.5rem;gap:12px">
+      <div class="card-hdr" style="align-items:center">
+        <div class="card-title">循环练习与拓展</div>
+        <span class="hint-gray">试学不计正式成绩</span>
+      </div>
+      <div class="dim">可反复刷新或让 AI 生成全新题目，巩固本单元核心方法。</div>
       ${_s0RenderPracticeButtons(courseId, activeId)}
     </div>
-    ${((lesson.daily_collection || []).length || (lesson.practice || []).length) ? `<details class="card lit-details" style="padding:10px 14px">
-      <summary style="font-weight:600">日常积累与情境实践</summary>
-      ${(lesson.daily_collection || []).length ? `<div class="hint-gray" style="margin-top:8px">日常积累</div>${lesson.daily_collection.map((x, i) => `<div class="dim" style="margin-top:4px">${i + 1}. ${escHtml(x)}</div>`).join('')}` : ''}
-      ${(lesson.practice || []).length ? `<div class="hint-gray" style="margin-top:10px">设备 / 情境实践</div>${lesson.practice.map((x, i) => `<div class="dim" style="margin-top:4px">${i + 1}. ${escHtml(x)}</div>`).join('')}` : ''}
+    ${((lesson.daily_collection || []).length || (lesson.practice || []).length) ? `<details class="card gk-details-inline" style="padding:12px 16px;background:var(--bg-card)">
+      <summary style="font-weight:650;color:var(--text-strong);font-size:13.5px">日常积累与情境实践</summary>
+      <div class="gk-details-body" style="margin-top:10px;gap:10px">
+        ${(lesson.daily_collection || []).length ? `<div><div class="gk-stat-label" style="margin-bottom:4px">日常积累</div>${lesson.daily_collection.map((x, i) => `<div class="dim" style="margin-top:4px;line-height:1.7">${i + 1}. ${escHtml(x)}</div>`).join('')}</div>` : ''}
+        ${(lesson.practice || []).length ? `<div><div class="gk-stat-label" style="margin-bottom:4px">设备 / 情境实践</div>${lesson.practice.map((x, i) => `<div class="dim" style="margin-top:4px;line-height:1.7">${i + 1}. ${escHtml(x)}</div>`).join('')}</div>` : ''}
+      </div>
     </details>` : ''}`;
   } else {
     const arr = stage0Step === 'guided' ? (lesson.guided_practice || [])
@@ -536,46 +628,52 @@ function renderStage0Trial(area, courseId) {
       const h2Open = Boolean(stage0RevealedHints[task.id + ':2']);
       const guideText = stage0Step === 'guided' ? (task.guidance || '') : (task.answer_guidance || '');
 
-      bodyHtml = `<div class="card" id="s0-card-${escHtml(task.id)}">
-        <div class="card-hdr">
-          <div class="card-title">${stepObj.label} ${stage0SubIdx + 1} / ${arr.length}</div>
-          <span class="pill" id="s0-badge-${escHtml(task.id)}">${refOpened ? '已看参考' : (hasSaved ? '已保存' : '待作答')}</span>
+      bodyHtml = `<div class="card" id="s0-card-${escHtml(task.id)}" style="padding:1.35rem 1.5rem;gap:12px">
+        <div class="card-hdr" style="align-items:center">
+          <div class="card-title" style="font-size:1.08rem">${stepObj.label} ${stage0SubIdx + 1} / ${arr.length}</div>
+          <span class="pill ${refOpened || hasSaved ? 'pill-accent' : ''}" id="s0-badge-${escHtml(task.id)}">${refOpened ? '已看参考' : (hasSaved ? '已保存' : '待作答')}</span>
         </div>
-        ${cd ? `<div class="pill ${cd.ready ? 'pill-accent' : ''}" style="margin:4px 0 8px">${escHtml(cd.text)}</div>` : ''}
-        ${task.material ? `<div class="dim" style="white-space:pre-wrap;line-height:1.75;margin:6px 0">${escHtml(task.material)}</div>` : ''}
+        ${cd ? `<div class="gk-notice-strip ${cd.ready ? 'is-due' : ''}" style="padding:8px 12px"><span class="dim" style="color:${cd.ready ? 'var(--accent)' : 'var(--text-dim)'};font-weight:${cd.ready ? '600' : '400'}">${escHtml(cd.text)}</span></div>` : ''}
+        ${task.material ? `<div style="padding:13px 15px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text)">${escHtml(task.material)}</div>` : ''}
         ${_s0RenderMedia(task.media, task.id)}
-        <div style="font-weight:600;line-height:1.55;margin:8px 0">${escHtml(task.prompt || '')}</div>
-        ${Array.isArray(task.options) ? `<div class="dim" style="margin:4px 0 8px;line-height:1.65">${task.options.map((op, oi) => `${String.fromCharCode(65 + oi)}. ${escHtml(op)}`).join('<br>')}</div>` : ''}
-        ${stage0Step === 'guided' && (task.hint_1 || task.hint_2) ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin:6px 0">
-          ${task.hint_1 ? `<button class="btn" data-s0-hint="${escHtml(task.id)}:1">${h1Open ? '收起提示一' : '看提示一'}</button>` : ''}
-          ${task.hint_2 ? `<button class="btn" data-s0-hint="${escHtml(task.id)}:2">${h2Open ? '收起提示二' : '看提示二'}</button>` : ''}
-        </div>
-        ${h1Open ? `<div class="hint-gray" style="margin-bottom:4px">提示一：${escHtml(task.hint_1)}</div>` : ''}
-        ${h2Open ? `<div class="hint-gray" style="margin-bottom:4px">提示二：${escHtml(task.hint_2)}</div>` : ''}` : ''}
+        <div style="font-weight:650;font-size:14px;line-height:1.65;color:var(--text-strong)">${escHtml(task.prompt || '')}</div>
+        ${Array.isArray(task.options) ? `<div style="padding:10px 14px;border-radius:0.6rem;background:var(--bg-sub);border:1px solid var(--border);line-height:1.85;font-size:13.5px;color:var(--text)">${task.options.map((op, oi) => `<div><strong style="color:var(--accent);margin-right:6px">${String.fromCharCode(65 + oi)}.</strong>${escHtml(op)}</div>`).join('')}</div>` : ''}
+        ${stage0Step === 'guided' && (task.hint_1 || task.hint_2) ? `<div style="display:flex;flex-direction:column;gap:8px">
+          <div class="row" style="gap:6px">
+            ${task.hint_1 ? `<button class="btn btn-sm btn-ghost" style="border-color:var(--border);background:var(--bg-sub)" data-s0-hint="${escHtml(task.id)}:1">${h1Open ? '收起提示一' : '看提示一'}</button>` : ''}
+            ${task.hint_2 ? `<button class="btn btn-sm btn-ghost" style="border-color:var(--border);background:var(--bg-sub)" data-s0-hint="${escHtml(task.id)}:2">${h2Open ? '收起提示二' : '看提示二'}</button>` : ''}
+          </div>
+          ${h1Open ? `<div class="gk-notice-strip" style="padding:9px 12px"><span class="dim"><strong>提示一：</strong>${escHtml(task.hint_1)}</span></div>` : ''}
+          ${h2Open ? `<div class="gk-notice-strip" style="padding:9px 12px"><span class="dim"><strong>提示二：</strong>${escHtml(task.hint_2)}</span></div>` : ''}
+        </div>` : ''}
         ${_s0RenderInstrumentLab(task, courseId, activeId)}
         <textarea class="textarea" rows="${stage0Step === 'guided' ? 3 : 5}" id="s0-answer-${escHtml(task.id)}" placeholder="${stage0Step === 'guided' ? '写下你的尝试' : '写下你的答案、判断或练习笔记'}">${escHtml(val)}</textarea>
-        <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
-          <button class="btn btn-primary" data-stage0-save="${escHtml(task.id)}" data-stage0-unit="${escHtml(activeId)}">保存作答</button>
-          ${_s0RenderAutoCheckBtn(task, courseId, activeId)}
-          <button class="btn" id="s0-guide-btn-${escHtml(task.id)}" data-stage0-guide="${escHtml(task.id)}" ${hasSaved ? '' : 'disabled'}>${hasSaved ? '参考要点' : '保存后可看参考'}</button>
+        <div class="gk-ctrl-bar" style="padding:9px 12px">
+          <div class="gk-ctrl-group">
+            <button class="btn btn-sm btn-primary" data-stage0-save="${escHtml(task.id)}" data-stage0-unit="${escHtml(activeId)}">保存作答</button>
+            ${_s0RenderAutoCheckBtn(task, courseId, activeId)}
+            <button class="btn btn-sm" id="s0-guide-btn-${escHtml(task.id)}" data-stage0-guide="${escHtml(task.id)}" ${hasSaved ? '' : 'disabled'}>${hasSaved ? '参考要点' : '保存后可看参考'}</button>
+          </div>
+          <span class="hint-gray" id="s0-meta-${escHtml(task.id)}">${hasSaved ? `已保存${(savedRow.history || []).length ? `（修订 ${savedRow.history.length} 次）` : ''}` : '尚未保存'}</span>
         </div>
-        <div id="s0-check-out-${escHtml(task.id)}" style="margin-top:8px"></div>
-        <div class="dim" id="s0-guide-${escHtml(task.id)}" style="margin-top:8px;white-space:pre-wrap;line-height:1.65" hidden>${hasSaved ? escHtml(guideText) : ''}</div>
-        ${(rub.pass || rub.excellent || (task.criteria || []).length) ? `<details class="lit-details" style="margin-top:10px"><summary>自查标准与评分量表</summary>
-          ${(task.criteria || []).length ? `<div class="hint-gray">要点：${task.criteria.map(escHtml).join(' · ')}</div>` : ''}
-          ${rub.pass ? `<div class="hint-gray">合格线：${escHtml(rub.pass)}</div>` : ''}
-          ${rub.excellent ? `<div class="hint-gray">优秀锚点：${escHtml(rub.excellent)}</div>` : ''}
+        <div id="s0-check-out-${escHtml(task.id)}"></div>
+        <div id="s0-guide-${escHtml(task.id)}" style="padding:12px 14px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.75;font-size:13.5px;color:var(--text)" hidden>${hasSaved ? escHtml(guideText) : ''}</div>
+        ${(rub.pass || rub.excellent || (task.criteria || []).length) ? `<details class="gk-details-inline"><summary>自查标准与评分量表</summary>
+          <div class="gk-details-body">
+            ${(task.criteria || []).length ? `<div class="dim"><strong>要点：</strong>${task.criteria.map(escHtml).join(' · ')}</div>` : ''}
+            ${rub.pass ? `<div class="dim"><strong>合格线：</strong>${escHtml(rub.pass)}</div>` : ''}
+            ${rub.excellent ? `<div class="dim"><strong>优秀锚点：</strong>${escHtml(rub.excellent)}</div>` : ''}
+          </div>
         </details>` : ''}
-        <div class="hint-gray" id="s0-meta-${escHtml(task.id)}" style="margin-top:6px">${hasSaved ? `已保存${(savedRow.history || []).length ? `（修订 ${savedRow.history.length} 次）` : ''}` : '尚未保存'}</div>
       </div>`;
     }
   }
 
-  const infoPanel = stage0InfoOpen ? `<div class="card" style="background:var(--bg-sub)">
-    ${lesson.objective ? `<div class="dim"><strong>单元目标：</strong>${escHtml(lesson.objective)}</div>` : ''}
-    ${lesson.benchmark_ref ? `<div class="hint-gray" style="margin-top:6px">对标：${escHtml(lesson.benchmark_ref)}</div>` : ''}
-    ${lesson.entry_check ? `<div class="hint-gray" style="margin-top:6px">前置自测：${escHtml(lesson.entry_check.prompt || '')}</div>` : ''}
-    ${(lesson.sources || []).length ? `<div class="hint-gray" style="margin-top:6px">来源：${lesson.sources.map(x => escHtml([x.citation, x.note].filter(Boolean).join('：'))).join('；')}</div>` : ''}
+  const infoPanel = stage0InfoOpen ? `<div class="card" style="background:var(--bg-sub);padding:14px 16px;gap:8px">
+    ${lesson.objective ? `<div class="dim" style="color:var(--text)"><strong>单元目标：</strong>${escHtml(lesson.objective)}</div>` : ''}
+    ${lesson.benchmark_ref ? `<div class="hint-gray"><strong>对标：</strong>${escHtml(lesson.benchmark_ref)}</div>` : ''}
+    ${lesson.entry_check ? `<div class="hint-gray"><strong>前置自测：</strong>${escHtml(lesson.entry_check.prompt || '')}</div>` : ''}
+    ${(lesson.sources || []).length ? `<div class="hint-gray"><strong>来源：</strong>${lesson.sources.map(x => escHtml([x.citation, x.note].filter(Boolean).join('：'))).join('；')}</div>` : ''}
   </div>` : '';
 
   const stepIndex = steps.findIndex(s => s.id === stage0Step);
@@ -583,33 +681,37 @@ function renderStage0Trial(area, courseId) {
   const canGoNext = stage0SubIdx + 1 < curItemsLen || stepIndex + 1 < steps.length;
 
   area.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-      <div class="row" style="gap:8px">
-        <button class="btn" id="s0-back-catalog">← 目录</button>
-        <strong style="font-size:15px">${escHtml(activeId)} · ${escHtml(lesson.title || '')}</strong>
-        ${lesson.estimated_minutes ? `<span class="hint-gray">约 ${lesson.estimated_minutes}m</span>` : ''}
+    <div class="gk-hero" style="padding:1rem 1.25rem">
+      <div class="gk-hero-info" style="gap:4px">
+        <div class="row" style="gap:8px">
+          <button type="button" class="btn btn-sm btn-ghost" id="s0-back-catalog" style="border-color:var(--border)">← 目录</button>
+          <span class="pill pill-accent">${escHtml(activeId)}</span>
+          <span class="gk-hero-title" style="font-size:1.08rem">${escHtml(lesson.title || '')}</span>
+          ${lesson.estimated_minutes ? `<span class="hint-gray">约 ${lesson.estimated_minutes}m</span>` : ''}
+        </div>
       </div>
-      <div class="row" style="gap:6px">
-        <button class="btn" id="s0-toggle-info">${stage0InfoOpen ? '收起详情' : '详情'}</button>
-        <button class="btn" id="s0-prev-unit" ${prevUnitId ? '' : 'disabled'}>‹</button>
-        <button class="btn" id="s0-next-unit" ${(!nextUnitId || nextUnitLocked) ? 'disabled' : ''}>›</button>
+      <div class="gk-hero-actions">
+        <button type="button" class="btn btn-sm btn-ghost" id="s0-toggle-info" style="border-color:var(--border)">${stage0InfoOpen ? '收起详情' : '单元详情'}</button>
+        <button type="button" class="btn btn-sm" id="s0-prev-unit" ${prevUnitId ? '' : 'disabled'} title="上一单元">‹</button>
+        <button type="button" class="btn btn-sm" id="s0-next-unit" ${(!nextUnitId || nextUnitLocked) ? 'disabled' : ''} title="下一单元">›</button>
       </div>
     </div>
     ${infoPanel}
-    <div class="row" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">
-      ${steps.map(s => `<button class="btn ${s.id === stage0Step ? 'btn-primary' : ''}" data-s0-step="${s.id}">${s.label}${s.count > 1 ? ` ${s.count}` : ''}</button>`).join('')}
+    <div class="row" style="justify-content:space-between;align-items:center;gap:10px">
+      <div class="tabs">
+        ${steps.map(s => `<button type="button" class="tab ${s.id === stage0Step ? 'active' : ''}" data-s0-step="${s.id}">${s.label}${s.count > 1 ? ` <span style="opacity:0.75;font-size:11.5px;margin-left:2px">${s.count}</span>` : ''}</button>`).join('')}
+      </div>
+      <span class="hint-gray">${stepObj.label}${curItemsLen > 1 ? ` · 第 ${stage0SubIdx + 1} / ${curItemsLen} 页` : ''}</span>
     </div>
     ${bodyHtml}
-    <div class="card" style="padding:10px 14px;margin-top:10px">
-      <div class="row" style="justify-content:space-between;align-items:center">
-        <button class="btn" id="s0-prev-page" ${canGoPrev ? '' : 'disabled'}>← 上一页</button>
-        <span class="hint-gray">${stepObj.label}${curItemsLen > 1 ? ` · ${stage0SubIdx + 1} / ${curItemsLen}` : ''}</span>
-        ${canGoNext
-          ? '<button class="btn btn-primary" id="s0-next-page">下一页 →</button>'
-          : (nextUnitId && !nextUnitLocked
-              ? `<button class="btn btn-primary" id="s0-go-next-unit">下一单元（${escHtml(nextUnitId)}）→</button>`
-              : '<button class="btn" id="s0-finish-unit">返回目录</button>')}
-      </div>
+    <div class="gk-ctrl-bar" style="padding:10px 14px;background:var(--bg-card)">
+      <button type="button" class="btn btn-sm" id="s0-prev-page" ${canGoPrev ? '' : 'disabled'}>← 上一页</button>
+      <span class="hint-gray">${stepObj.label}${curItemsLen > 1 ? ` · ${stage0SubIdx + 1} / ${curItemsLen}` : ''}</span>
+      ${canGoNext
+        ? '<button type="button" class="btn btn-sm btn-primary" id="s0-next-page">下一页 →</button>'
+        : (nextUnitId && !nextUnitLocked
+            ? `<button type="button" class="btn btn-sm btn-primary" id="s0-go-next-unit">下一单元（${escHtml(nextUnitId)}）→</button>`
+            : '<button type="button" class="btn btn-sm" id="s0-finish-unit">返回目录</button>')}
     </div>`;
 
   // ---- 绑定导航与翻页事件 ----

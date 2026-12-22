@@ -118,21 +118,27 @@ function _rptBuildFilterBarHtml() {
   const subjectOpts = '<option value="all"' + (reportState.courseId === 'all' ? ' selected' : '') + '>全部学科</option>' +
     cat.map(c => '<option value="' + esc(c.id) + '"' + (reportState.courseId === c.id ? ' selected' : '') + '>' + esc(c.name || c.id) + '</option>').join('');
   const presetBtns = _RPT_PRESETS.map(([k, lbl]) =>
-    '<button type="button" class="btn rpt-seg-btn' + (reportState.preset === k ? ' btn-primary' : '') + '" data-rpt-preset="' + k + '">' + lbl + '</button>').join('');
+    '<button type="button" class="tab' + (reportState.preset === k ? ' active' : '') + '" data-rpt-preset="' + k + '" style="padding:0.28rem 0.68rem;font-size:12px">' + lbl + '</button>').join('');
   const sessionPicker = reportState.preset === 'session'
     ? '<select class="select" id="rptSessionSelect" style="max-width:260px">' +
       (sessions.length ? sessions.map(s => '<option value="' + esc(s.id) + '"' + (reportState.sessionId === s.id ? ' selected' : '') + '>' +
         esc(_rptCourseName(s.course_id) + ' · ' + (_RPT_MODE_LABELS[s.mode] || s.mode) + ' · ' + _rptFmtDayTime(s.started_at)) + '</option>').join('')
         : '<option value="">暂无训练场次</option>') + '</select>' : '';
   const customDates = reportState.preset === 'custom'
-    ? '<div class="row" style="gap:6px"><input class="input" type="date" id="rptStartDay" value="' + esc(reportState.startDay) + '" />' +
-      '<span>至</span><input class="input" type="date" id="rptEndDay" value="' + esc(reportState.endDay) + '" />' +
-      '<button class="btn" type="button" id="btnRptApplyDates">应用</button></div>' : '';
+    ? '<div class="gk-ctrl-group"><input class="input" type="date" id="rptStartDay" value="' + esc(reportState.startDay) + '" />' +
+      '<span class="dim">至</span><input class="input" type="date" id="rptEndDay" value="' + esc(reportState.endDay) + '" />' +
+      '<button class="btn btn-sm" type="button" id="btnRptApplyDates">应用</button></div>' : '';
   const tabsHtml = _RPT_TABS.map(([k, lbl]) => '<button type="button" class="tab' + (reportState.tab === k ? ' active' : '') + '" data-rpt-tab="' + k + '">' + lbl + '</button>').join('');
-  return '<div class="rpt-topbar"><div class="rpt-filter-row"><select class="select" id="rptCourseSelect" aria-label="选择学科" style="min-width:130px">' + subjectOpts + '</select>' +
-    '<div class="rpt-seg-group">' + presetBtns + '</div>' + sessionPicker + customDates +
-    '<div class="spacer"></div><button class="btn" type="button" id="btnRptRefresh"' + (reportState.busy ? ' disabled' : '') + '>刷新</button></div>' +
-    '<div class="tabs rpt-tabs">' + tabsHtml + '</div></div>';
+  return '<div class="rpt-topbar">' +
+    '<div class="row" style="justify-content:space-between;gap:10px">' +
+      '<div class="tabs rpt-tabs" style="margin-top:0">' + tabsHtml + '</div>' +
+      '<button class="btn btn-sm btn-ghost" type="button" id="btnRptRefresh"' + (reportState.busy ? ' disabled' : '') + '>刷新</button>' +
+    '</div>' +
+    '<div class="gk-ctrl-bar">' +
+      '<div class="gk-ctrl-group"><select class="select" id="rptCourseSelect" aria-label="选择学科" style="min-width:130px">' + subjectOpts + '</select>' +
+      '<div class="tabs" style="padding:2px">' + presetBtns + '</div></div>' +
+      (sessionPicker || customDates ? '<div class="gk-ctrl-group">' + sessionPicker + customDates + '</div>' : '') +
+    '</div></div>';
 }
 
 function _rptBuildOverviewHtml() {
@@ -255,12 +261,15 @@ function _rptBuildProfileHtml() {
   const chTarget = data.chapter_target || null, targetRank = chTarget ? (_RPT_LEVEL_RANK[String(chTarget.target_level || '').toUpperCase()] || 3) : 3;
   const chSelect = '<select class="select" id="rptChapterSelect" style="min-width:150px"><option value=""' + (!reportState.chapterId ? ' selected' : '') + '>全部章节</option>' +
     chapters.map(c => '<option value="' + esc(c.id) + '"' + (reportState.chapterId === c.id ? ' selected' : '') + '>' + esc(c.id + ' ' + c.name) + '</option>').join('') + '</select>';
-  const controls = '<div class="card rpt-profile-bar"><div class="row" style="flex-wrap:wrap;gap:10px">' + chSelect +
-    '<label class="rpt-chk"><input type="checkbox" id="rptToggleBase"' + (reportState.showBaseline ? ' checked' : '') + ' />灰色虚线（期初）</label>' +
-    '<label class="rpt-chk"><input type="checkbox" id="rptToggleTarget"' + (reportState.showTarget ? ' checked' : '') + ' />金色虚线（目标）</label>' +
-    '<span class="pill">框架 v' + esc(fw.version || 1) + '</span>' +
-    '<div class="spacer"></div><button class="btn" type="button" id="btnRptDiagModal">全面诊断</button>' +
-    '<button class="btn btn-primary" type="button" id="btnRptFwAi">更新素养体系</button><button class="btn" type="button" id="btnRptMigrateLegacy">' + (data.has_legacy_archive ? '更新旧记录归档' : '归档旧记录') + '</button></div></div>';
+  const controls = '<div class="gk-ctrl-bar" style="margin-bottom:10px">' +
+    '<div class="gk-ctrl-group">' + chSelect +
+      '<label class="rpt-chk"><input type="checkbox" id="rptToggleBase"' + (reportState.showBaseline ? ' checked' : '') + ' />灰色虚线（期初）</label>' +
+      '<label class="rpt-chk"><input type="checkbox" id="rptToggleTarget"' + (reportState.showTarget ? ' checked' : '') + ' />金色虚线（目标）</label>' +
+      '<span class="pill">框架 v' + esc(fw.version || 1) + '</span></div>' +
+    '<div class="gk-ctrl-group">' +
+      '<button class="btn btn-sm" type="button" id="btnRptDiagModal">全面诊断</button>' +
+      '<button class="btn btn-sm btn-primary" type="button" id="btnRptFwAi">更新素养体系</button>' +
+      '<button class="btn btn-sm btn-ghost" type="button" id="btnRptMigrateLegacy">' + (data.has_legacy_archive ? '更新旧记录归档' : '归档旧记录') + '</button></div></div>';
   const chartPanel = prof.use_list_fallback
     ? '<section class="card"><div class="card-title">能力维度（有效轴不足 3 项，列表展示）</div><div class="rpt-dim-list">' + dims.map(d =>
         '<button type="button" class="rpt-dim-row' + (reportState.selectedDimId === d.id ? ' is-selected' : '') + '" data-rpt-dim="' + esc(d.id) + '">' +
@@ -320,13 +329,16 @@ function _rptBuildCommentaryHtml() {
 
 function _rptBuildHistoryHtml() {
   const cat = (state && state.courses_catalog) || [];
-  const filterBar = '<div class="card row" style="flex-wrap:wrap;gap:8px"><select class="select" id="rptHistCourse"><option value="all"' + (reportState.histCourseId === 'all' ? ' selected' : '') + '>全部学科</option>' +
-    cat.map(c => '<option value="' + esc(c.id) + '"' + (reportState.histCourseId === c.id ? ' selected' : '') + '>' + esc(c.name || c.id) + '</option>').join('') + '</select>' +
-    '<select class="select" id="rptHistType"><option value=""' + (!reportState.histReportType ? ' selected' : '') + '>全部类型</option>' +
-    Object.entries(_RPT_TYPE_LABELS).map(([k, l]) => '<option value="' + k + '"' + (reportState.histReportType === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
-    '<input class="input" type="date" id="rptHistStart" value="' + esc(reportState.histStartDay || '') + '" /><span>至</span><input class="input" type="date" id="rptHistEnd" value="' + esc(reportState.histEndDay || '') + '" />' +
-    '<button class="btn" type="button" id="btnRptHistFilter">筛选</button><div class="spacer"></div>' +
-    '<button class="btn btn-primary" type="button" id="btnRptCompare"' + (reportState.compareIds.length !== 2 ? ' disabled' : '') + '>对比已选 (' + reportState.compareIds.length + '/2)</button></div>';
+  const filterBar = '<div class="gk-ctrl-bar" style="margin-bottom:10px">' +
+    '<div class="gk-ctrl-group">' +
+      '<select class="select" id="rptHistCourse"><option value="all"' + (reportState.histCourseId === 'all' ? ' selected' : '') + '>全部学科</option>' +
+      cat.map(c => '<option value="' + esc(c.id) + '"' + (reportState.histCourseId === c.id ? ' selected' : '') + '>' + esc(c.name || c.id) + '</option>').join('') + '</select>' +
+      '<select class="select" id="rptHistType"><option value=""' + (!reportState.histReportType ? ' selected' : '') + '>全部类型</option>' +
+      Object.entries(_RPT_TYPE_LABELS).map(([k, l]) => '<option value="' + k + '"' + (reportState.histReportType === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
+      '<input class="input" type="date" id="rptHistStart" value="' + esc(reportState.histStartDay || '') + '" /><span class="dim">至</span><input class="input" type="date" id="rptHistEnd" value="' + esc(reportState.histEndDay || '') + '" />' +
+      '<button class="btn btn-sm" type="button" id="btnRptHistFilter">筛选</button></div>' +
+    '<div class="gk-ctrl-group">' +
+      '<button class="btn btn-sm btn-primary" type="button" id="btnRptCompare"' + (reportState.compareIds.length !== 2 ? ' disabled' : '') + '>对比已选 (' + reportState.compareIds.length + '/2)</button></div></div>';
   let cmpHtml = '';
   if (reportState.compareResult && reportState.compareResult.comparison) {
     const c = reportState.compareResult.comparison, fd = (v, u) => (v === null || v === undefined ? '—' : ((v > 0 ? '+' : '') + v + u));
