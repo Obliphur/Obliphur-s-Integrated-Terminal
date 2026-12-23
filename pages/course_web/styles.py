@@ -788,16 +788,52 @@ COURSE_HEAD_CSS = r"""<!DOCTYPE html>
     padding: 6px 10px; border-radius: 0.4rem; font-size: 12px;
     border: 1px solid #d9be83; background: var(--warn-bg); color: var(--warn);
   }
+  .im-cam-panel {
+    background: var(--bg-sub); padding: 10px 12px; border-radius: 0.5rem;
+    border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px;
+  }
+  .im-cam-preview {
+    display: flex; gap: 12px; align-items: stretch; flex-wrap: wrap;
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 0.5rem; padding: 10px;
+  }
+  .im-cam-preview-frame {
+    position: relative; width: 240px; max-width: 100%; height: 156px;
+    border-radius: 0.42rem; border: 1px solid var(--border);
+    background: var(--bg-sub); overflow: hidden; cursor: zoom-in;
+    display: flex; align-items: center; justify-content: center; flex: 0 1 240px;
+    transition: border-color 0.15s ease;
+  }
+  .im-cam-preview-frame:hover { border-color: var(--accent); }
+  .im-cam-preview-frame img {
+    width: 100%; height: 100%; object-fit: contain; display: block;
+  }
+  .im-cam-preview-frame.is-error { cursor: default; }
+  .im-cam-preview-frame.is-error img { display: none; }
+  .im-cam-preview-empty {
+    font-size: 12px; color: var(--text-dim); padding: 8px 12px; text-align: center;
+  }
+  .im-cam-preview-actions {
+    display: flex; flex-direction: column; justify-content: center; gap: 6px;
+    min-width: 118px;
+  }
+  .im-cam-preview-actions .btn { width: 100%; justify-content: center; }
   .im-editor-panel {
     background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.65rem;
-    padding: 12px; max-width: 94vw; max-height: 92vh; display: flex; flex-direction: column; gap: 10px;
-    cursor: default;
+    padding: 12px; max-width: 94vw; max-height: 92vh; min-width: min(360px, 90vw);
+    display: flex; flex-direction: column; gap: 10px; cursor: default;
+    box-shadow: 0 16px 40px rgba(15, 24, 20, 0.32);
   }
   .im-editor-stage {
     position: relative; display: flex; align-items: center; justify-content: center;
-    background: #1a211e; border-radius: 0.45rem; overflow: hidden; max-height: 68vh;
+    background: #1a211e; border-radius: 0.45rem; overflow: hidden;
+    min-width: min(320px, 84vw); min-height: 220px; max-height: 68vh; padding: 8px;
   }
   .im-editor-stage canvas { max-width: 86vw; max-height: 66vh; display: block; cursor: crosshair; }
+  .im-editor-status {
+    color: #d8e2dc; font-size: 13px; padding: 24px 18px; text-align: center;
+  }
+  .im-editor-status.is-error { color: #f2c0b8; }
   .im-editor-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   @media (max-width: 820px) {
     .workspace-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);

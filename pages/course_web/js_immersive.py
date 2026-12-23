@@ -4,10 +4,22 @@
 JS_IMMERSIVE = r"""let _imGlobalPasteFn = null, _imGlobalKeyFn = null, _imCameraSeq = 0;
 function _imRefToUrl(ref) {
   if (!ref) return '';
-  if (typeof ref === 'string') return ref.startsWith('data:') ? ref : ('/api/course_media/' + ref + '?variant=thumb&token=' + encodeURIComponent(TOKEN));
-  const u = ref.thumb_url || ref.orig_url || (ref.sha256 ? ('/api/course_media/' + ref.sha256 + '?variant=thumb') : '');
-  if (!u) return '';
-  return u + (u.includes('token=') ? '' : ((u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN)));
+  const withToken = (u) => {
+    if (!u) return '';
+    if (u.startsWith('data:') || u.startsWith('blob:') || u.startsWith('http://') || u.startsWith('https://')) return u;
+    if (typeof TOKEN === 'undefined' || !TOKEN || u.includes('token=')) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN);
+  };
+  if (typeof ref === 'string') {
+    const s = ref.trim();
+    if (!s) return '';
+    if (s.startsWith('data:') || s.startsWith('blob:') || s.startsWith('http://') || s.startsWith('https://') || s.startsWith('/')) {
+      return withToken(s);
+    }
+    return withToken('/api/course_media/' + s + '?variant=thumb');
+  }
+  const u = ref.thumb_url || ref.orig_url || (ref.sha256 ? ('/api/course_media/' + ref.sha256 + '?variant=thumb') : (ref.id ? ('/api/course_media/' + ref.id + '?variant=thumb') : ''));
+  return withToken(u);
 }
 function _imExtractImageRefs(obj) {
   if (!obj || typeof obj !== 'object') return [];
@@ -126,15 +138,23 @@ function _imOpenImageEditor(src, opts) {
           '<button type="button" class="btn btn-sm" id="imEdClose">关闭</button>' +
         '</div>' +
       '</div>' +
-      '<div class="im-editor-stage"><canvas id="imEdCanvas"></canvas></div>' +
+      '<div class="im-editor-stage">' +
+        '<div class="im-editor-status" id="imEdStatus">图片加载中…</div>' +
+        '<canvas id="imEdCanvas" style="display:none"></canvas>' +
+      '</div>' +
       '<div class="dim" style="font-size:12px">拖动画面可框选裁剪区域</div>' +
     '</div>';
   document.body.appendChild(pv);
   const canvas = pv.querySelector('#imEdCanvas');
+  const statusEl = pv.querySelector('#imEdStatus');
   const ctx = canvas.getContext('2d');
   const img = new Image();
-  img.crossOrigin = 'anonymous';
+  if (/^https?:\/\//i.test(src) && !src.startsWith(location.origin)) {
+    img.crossOrigin = 'anonymous';
+  }
   let rot = 0, mode = 'orig', crop = null, dragging = false, startPt = null;
+  const applyBtn = pv.querySelector('#imEdApply');
+  if (applyBtn) applyBtn.disabled = true;
   const renderClean = (targetCanvas, targetCtx) => {
     const odd = (rot % 180) !== 0;
     const baseW = odd ? img.naturalHeight : img.naturalWidth;
@@ -164,15 +184,33 @@ function _imOpenImageEditor(src, opts) {
       ctx.restore();
     }
   };
-  img.onload = draw;
+  img.onload = () => {
+    if (!img.naturalWidth) {
+      if (statusEl) { statusEl.textContent = '图片加载失败，请关闭后重试或重拍'; statusEl.classList.add('is-error'); }
+      return;
+    }
+    if (statusEl) statusEl.style.display = 'none';
+    canvas.style.display = 'block';
+    if (applyBtn) applyBtn.disabled = false;
+    draw();
+  };
+  img.onerror = () => {
+    canvas.style.display = 'none';
+    if (statusEl) {
+      statusEl.style.display = 'block';
+      statusEl.textContent = '图片加载失败，请关闭后重试或重拍';
+      statusEl.classList.add('is-error');
+    }
+    if (applyBtn) applyBtn.disabled = true;
+  };
   img.src = src;
   const toCanvasPt = (e) => {
     const r = canvas.getBoundingClientRect();
     return { x: Math.max(0, Math.min(canvas.width, (e.clientX - r.left) * canvas.width / r.width)), y: Math.max(0, Math.min(canvas.height, (e.clientY - r.top) * canvas.height / r.height)) };
   };
-  canvas.onmousedown = (e) => { dragging = true; startPt = toCanvasPt(e); crop = null; };
+  canvas.onmousedown = (e) => { if (!img.naturalWidth) return; dragging = true; startPt = toCanvasPt(e); crop = null; };
   canvas.onmousemove = (e) => {
-    if (!dragging || !startPt) return;
+    if (!dragging || !startPt || !img.naturalWidth) return;
     const p = toCanvasPt(e);
     crop = { x: Math.min(startPt.x, p.x), y: Math.min(startPt.y, p.y), w: Math.abs(p.x - startPt.x), h: Math.abs(p.y - startPt.y) };
     draw();
@@ -192,9 +230,9 @@ function _imOpenImageEditor(src, opts) {
       draw();
     };
   });
-  const applyBtn = pv.querySelector('#imEdApply');
   if (applyBtn && onSave) {
     applyBtn.onclick = () => {
+      if (!img.naturalWidth) return;
       const full = document.createElement('canvas');
       renderClean(full, full.getContext('2d'));
       let outCanvas = full;
@@ -543,7 +581,7 @@ function renderImmersiveOverlay() {
         ? '<div class="im-soft-warn">画质提示：' + esc(m.imageQualityWarns.join('、')) + '（点击缩略图可旋转/裁剪/去阴影，也可直接提交）</div>'
         : '') +
       (m.cameraOpen
-        ? '<div style="background:var(--bg-sub);padding:8px 10px;border-radius:6px;border:1px solid var(--border);display:flex;flex-direction:column;gap:6px">' +
+        ? '<div class="im-cam-panel">' +
             '<div class="row" style="gap:6px;flex-wrap:wrap">' +
               '<span style="font-size:12px;font-weight:600">摄像头</span>' +
               '<select class="select" id="imCameraSelect" style="flex:1;min-width:160px;padding:3px 6px;font-size:12px">' +
@@ -559,12 +597,15 @@ function renderImmersiveOverlay() {
               '<button class="btn" type="button" id="btnImCamClose" style="padding:2px 8px;font-size:12px">收起</button>' +
             '</div>' +
             (m.cameraPreview
-              ? '<div class="row" style="gap:8px;align-items:center">' +
-                  '<img id="imCamPreviewImg" src="' + esc(m.cameraPreview) + '" title="点击查看大图预览" style="max-height:150px;max-width:240px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in" />' +
-                  '<div style="display:flex;flex-direction:column;gap:5px">' +
-                    '<button class="btn" type="button" id="btnImCamPreview" style="padding:3px 10px;font-size:12px">编辑/放大</button>' +
-                    '<button class="btn btn-primary" type="button" id="btnImCamUse" style="padding:3px 10px;font-size:12px">使用这张照片</button>' +
-                    '<button class="btn" type="button" id="btnImCamRetake" style="padding:3px 10px;font-size:12px">重拍</button>' +
+              ? '<div class="im-cam-preview">' +
+                  '<div class="im-cam-preview-frame" id="imCamPreviewFrame" title="点击放大编辑">' +
+                    '<img id="imCamPreviewImg" src="' + esc(m.cameraPreview) + '" alt="拍摄预览" />' +
+                    '<div class="im-cam-preview-empty" id="imCamPreviewErr" style="display:none">预览加载失败</div>' +
+                  '</div>' +
+                  '<div class="im-cam-preview-actions">' +
+                    '<button class="btn btn-sm btn-primary" type="button" id="btnImCamUse">使用这张照片</button>' +
+                    '<button class="btn btn-sm" type="button" id="btnImCamPreview">编辑/放大</button>' +
+                    '<button class="btn btn-sm" type="button" id="btnImCamRetake">重拍</button>' +
                   '</div>' +
                 '</div>'
               : '<div class="dim" style="font-size:12px">' + (m.burstMode ? '连拍模式已开启：每次拍照自动追加为 P1/P2/P3…，面板不关闭。' : '选择摄像头后点「立即拍照」（Alt+P），拍完可预览编辑后再用。') + '</div>') +
@@ -1167,10 +1208,48 @@ function renderImmersiveOverlay() {
   if (btnCamShot) btnCamShot.onclick = doCameraShot;
   const btnCamRetake = document.getElementById('btnImCamRetake');
   if (btnCamRetake) btnCamRetake.onclick = doCameraShot;
+  const camPreviewFrame = document.getElementById('imCamPreviewFrame');
   const camPreviewImg = document.getElementById('imCamPreviewImg');
-  if (camPreviewImg) camPreviewImg.onclick = () => openImgPreviewModal(m.cameraPreview);
+  const camPreviewErr = document.getElementById('imCamPreviewErr');
+  const openCamPreviewEditor = () => {
+    if (!m.cameraPreview) return;
+    _imOpenImageEditor(m.cameraPreview, {
+      onSave: async (newDataUrl) => {
+        if (immersiveMode !== m) return;
+        let preview = newDataUrl;
+        let ref = null;
+        try {
+          const r = await postAction({ type: 'course_media_upload', data_url: newDataUrl, meta: { edited: true, source: 'camera' } });
+          if (r && r.ok && r.image_ref) {
+            ref = r.image_ref;
+            preview = _imRefToUrl(r.orig_url || r.thumb_url || ref);
+          }
+        } catch (_) {}
+        m.cameraPreview = preview;
+        m.cameraPreviewRef = ref;
+        renderImmersiveOverlay();
+      },
+    });
+  };
+  if (camPreviewImg) {
+    const showCamPreviewErr = () => {
+      if (camPreviewFrame) camPreviewFrame.classList.add('is-error');
+      if (camPreviewErr) camPreviewErr.style.display = 'block';
+    };
+    const showCamPreviewOk = () => {
+      if (camPreviewFrame) camPreviewFrame.classList.remove('is-error');
+      if (camPreviewErr) camPreviewErr.style.display = 'none';
+    };
+    camPreviewImg.onerror = showCamPreviewErr;
+    camPreviewImg.onload = showCamPreviewOk;
+    if (camPreviewImg.complete) {
+      if (camPreviewImg.naturalWidth) showCamPreviewOk();
+      else showCamPreviewErr();
+    }
+  }
+  if (camPreviewFrame) camPreviewFrame.onclick = () => { if (!camPreviewFrame.classList.contains('is-error')) openCamPreviewEditor(); };
   const btnCamPreview = document.getElementById('btnImCamPreview');
-  if (btnCamPreview) btnCamPreview.onclick = () => openImgPreviewModal(m.cameraPreview);
+  if (btnCamPreview) btnCamPreview.onclick = openCamPreviewEditor;
   const btnCamUse = document.getElementById('btnImCamUse');
   if (btnCamUse) {
     btnCamUse.onclick = async () => {

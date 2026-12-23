@@ -15,10 +15,22 @@ function openLessonStudio(subject, moduleId, lesson, initialSection) {
   const _getImgs = (sec) => (pendingImages[sec] ||= []);
   const _refToUrl = (r) => {
     if (!r) return '';
-    if (typeof r === 'string') return r.startsWith('data:') ? r : ('/api/course_media/' + r + '?variant=thumb' + (typeof TOKEN !== 'undefined' && TOKEN ? ('&token=' + encodeURIComponent(TOKEN)) : ''));
-    const u = r.thumb_url || r.orig_url || (r.sha256 ? ('/api/course_media/' + r.sha256 + '?variant=thumb') : '');
-    if (!u) return '';
-    return u + (u.includes('token=') || typeof TOKEN === 'undefined' || !TOKEN ? '' : ((u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN)));
+    const withToken = (u) => {
+      if (!u) return '';
+      if (u.startsWith('data:') || u.startsWith('blob:') || u.startsWith('http://') || u.startsWith('https://')) return u;
+      if (typeof TOKEN === 'undefined' || !TOKEN || u.includes('token=')) return u;
+      return u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN);
+    };
+    if (typeof r === 'string') {
+      const s = r.trim();
+      if (!s) return '';
+      if (s.startsWith('data:') || s.startsWith('blob:') || s.startsWith('http://') || s.startsWith('https://') || s.startsWith('/')) {
+        return withToken(s);
+      }
+      return withToken('/api/course_media/' + s + '?variant=thumb');
+    }
+    const u = r.thumb_url || r.orig_url || (r.sha256 ? ('/api/course_media/' + r.sha256 + '?variant=thumb') : (r.id ? ('/api/course_media/' + r.id + '?variant=thumb') : ''));
+    return withToken(u);
   };
   const _renderRowImgs = (row) => {
     const refs = row && Array.isArray(row.image_refs) ? row.image_refs : [];
