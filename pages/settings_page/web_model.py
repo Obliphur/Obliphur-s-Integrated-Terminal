@@ -19,6 +19,7 @@ _ALIASES = {
     'HOUR_LOG_ENABLED': '整点提醒 每小时提醒',
     'CHIME_WAV': '整点提醒 报时 铃声',
     'WINDOW_SOUND': '窗口提醒',
+    'FLOATING_TIMER_SOUND': '悬浮计时器 倒计时 计时器结束 铃声 提示音',
 }
 _FOCUS_TITLE = '专注确认提醒（还在吗）'
 
@@ -165,8 +166,9 @@ class SettingsModel(SettingsPage):
             yield 'extra', 'voice.settings', 'AI 语音配置', ''
         yield 'basic', 'external.choose', '外部软件安装位置', ''
         yield 'record', 'camera.pick', '选择摄像头', '录像 目光'
-        yield 'floating', 'floating.hotkey', '网页工具面板快捷键', '热键'
+        yield 'floating', 'floating.hotkey', '悬浮工具箱快捷键', '热键 网页工具 小工具 计时器'
         yield 'floating', 'floating.size', '悬浮窗默认大小', ''
+        yield 'floating', 'floating.timer', '悬浮计时器', '计时器 自启动 正计时 倒计时'
         for key, label in [('lasso.open', 'Process Lasso'), ('java.install', 'Android 构建 Java'),
                            ('obsidian.choose', 'Obsidian'), ('semantic.folder', '本地语义检索'),
                            ('music.all', '音乐工具')]:

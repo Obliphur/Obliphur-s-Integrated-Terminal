@@ -186,7 +186,12 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
 
 
         self.settings = SettingsManager()
-        self.floating_tools = floating_tools.FloatingToolManager(self.root, self.settings)
+        self.floating_tools = floating_tools.FloatingToolManager(
+            self.root,
+            self.settings,
+            data_dir=lambda: self.dm.data_dir if getattr(self, "dm", None) is not None else config.app_data_dir(),
+            on_open_sound_settings=self._open_sound_settings,
+        )
         self.floating_tools.start()
         # 第一次打开软件 (还没有设置文件): 开始 72 小时配置期, 界面建好后弹出介绍
         self._first_run = self.settings.fresh
@@ -436,3 +441,4 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
                    else tr("{name} 重置了 OIT, 本机的数据也一起清空了.", name=who))
             self.root.after(900, lambda: toast.notice(tr("🔄  数据已清空"), msg))
         self.root.after(800, self.check_achievements)
+        self.root.after(700, self.floating_tools.maybe_autostart_tools)

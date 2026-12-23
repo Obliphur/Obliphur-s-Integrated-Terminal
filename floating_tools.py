@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""网页悬浮窗工具箱：全局快捷键呼出选择面板、纯网页悬浮窗、拖拽定尺寸。"""
+"""悬浮工具箱：全局快捷键呼出选择面板、内置小工具（如计时器）与纯网页悬浮窗、拖拽定尺寸。"""
 
 from __future__ import annotations
 
@@ -26,17 +26,28 @@ HEIGHT_MIN, HEIGHT_MAX = 260, 1600
 class FloatingTool:
     id: str
     name: str
-    url: str
+    url: str = ""
     desc: str = ""
     extra_domains: tuple[str, ...] = ()
+    kind: str = "web"      # "web" | "builtin"
+    badge: str = ""
 
 
 FLOATING_TOOLS: list[FloatingTool] = [
+    FloatingTool(
+        id="timer",
+        name="计时器",
+        desc="悬浮小工具 · 正/倒计时、放缩、右键设置与自启动",
+        kind="builtin",
+        badge="小工具",
+    ),
     FloatingTool(
         id="punctuator",
         name="中文标点与错别字检查",
         url="https://zh.punctuator.org/",
         desc="在线中文标点修正与错别字检查",
+        kind="web",
+        badge="网页",
     ),
 ]
 
@@ -45,6 +56,8 @@ def floating_tool_domains(tools: list[FloatingTool] | None = None) -> set[str]:
     """提取悬浮窗工具列表中的所有域名（供网络代理白名单放行）。"""
     domains: set[str] = set()
     for tool in (FLOATING_TOOLS if tools is None else tools):
+        if getattr(tool, "kind", "web") != "web":
+            continue
         host = (urlsplit(str(tool.url or "")).hostname or "").strip().lower().strip(".")
         if host:
             domains.add(host)
@@ -523,7 +536,7 @@ def _center_geometry(win: tk.Misc, w: int, h: int, ref_widget: tk.Misc | None = 
 # ────────────────────────── 选择面板 / 悬浮窗 / 尺寸校准 ──────────────────────────
 
 class FloatingToolPicker:
-    """全局快捷键呼出的网页工具选择面板：鼠标左键或方向键选择，左键 / Enter 打开。"""
+    """全局快捷键呼出的悬浮工具选择面板：鼠标左键或方向键选择，左键 / Enter 打开。"""
 
     def __init__(
         self,
@@ -541,7 +554,7 @@ class FloatingToolPicker:
         self._activating = False
         self._opened_at = time.monotonic()
         self._focus_out_job = None
-        self._rows: list[tuple[tk.Frame, tk.Label, tk.Label]] = []
+        self._rows: list[tuple[tk.Frame, tk.Frame, tk.Label, tk.Label, tk.Label]] = []
 
         self.win = tk.Toplevel(root)
         self.win.withdraw()
@@ -555,7 +568,7 @@ class FloatingToolPicker:
         hdr = tk.Frame(panel, bg=COLORS["bg_card"])
         hdr.pack(fill="x", pady=(0, 8))
         tk.Label(
-            hdr, text=tr("网页工具"), bg=COLORS["bg_card"], fg=COLORS["text"],
+            hdr, text=tr("悬浮工具箱"), bg=COLORS["bg_card"], fg=COLORS["text"],
             font=config.font("body", bold=True),
         ).pack(side="left")
         tk.Label(
@@ -569,26 +582,40 @@ class FloatingToolPicker:
         for idx, tool in enumerate(self._tools):
             row = tk.Frame(list_box, bg=COLORS["bg"], padx=10, pady=8, cursor="hand2")
             row.pack(fill="x", pady=3)
+            title_row = tk.Frame(row, bg=COLORS["bg"])
+            title_row.pack(fill="x")
             lbl_name = tk.Label(
-                row, text=tr(tool.name), bg=COLORS["bg"], fg=COLORS["text"],
+                title_row, text=tr(tool.name), bg=COLORS["bg"], fg=COLORS["text"],
                 font=config.font("body", bold=True), anchor="w",
             )
-            lbl_name.pack(fill="x")
-            sub = tool.desc or tool.url
+            lbl_name.pack(side="left")
+            badge_text = tool.badge or ("小工具" if tool.kind == "builtin" else "网页")
+            lbl_badge = tk.Label(
+                title_row, text=tr(badge_text),
+                bg=COLORS["bg_card"], fg=COLORS["text_dim"],
+                font=config.font("small"), padx=6, pady=1,
+            )
+            lbl_badge.pack(side="right")
+            if tool.kind == "builtin" or not tool.url:
+                sub_text = tr(tool.desc) if tool.desc else tr("内置小工具")
+            elif tool.desc:
+                sub_text = f"{tr(tool.desc)}  ·  {tool.url}"
+            else:
+                sub_text = tool.url
             lbl_sub = tk.Label(
-                row, text=f"{tr(sub)}  ·  {tool.url}" if tool.desc else tool.url,
+                row, text=sub_text,
                 bg=COLORS["bg"], fg=COLORS["text_dim"], font=config.font("small"), anchor="w",
             )
             lbl_sub.pack(fill="x", pady=(2, 0))
-            for w in (row, lbl_name, lbl_sub):
+            for w in (row, title_row, lbl_name, lbl_badge, lbl_sub):
                 w.bind("<Enter>", lambda _e, i=idx: self._select(i))
                 w.bind("<Button-1>", lambda _e, i=idx: self._on_click(i))
-            self._rows.append((row, lbl_name, lbl_sub))
+            self._rows.append((row, title_row, lbl_name, lbl_badge, lbl_sub))
 
         self._render_selection()
 
         self.win.update_idletasks()
-        req_w = max(400, self.win.winfo_reqwidth())
+        req_w = max(420, self.win.winfo_reqwidth())
         req_h = max(120, self.win.winfo_reqheight())
         self.win.geometry(_center_geometry(self.win, req_w, req_h, self._root, y_ratio=0.28))
 
@@ -616,14 +643,18 @@ class FloatingToolPicker:
         sel_bg = COLORS.get("accent_fill", COLORS["accent"])
         sel_fg = COLORS.get("on_accent_fill", COLORS["on_accent"])
         norm_bg = COLORS["bg"]
-        for i, (row, lbl_name, lbl_sub) in enumerate(self._rows):
+        for i, (row, title_row, lbl_name, lbl_badge, lbl_sub) in enumerate(self._rows):
             if i == self._idx:
                 row.configure(bg=sel_bg)
+                title_row.configure(bg=sel_bg)
                 lbl_name.configure(bg=sel_bg, fg=sel_fg)
+                lbl_badge.configure(bg=sel_bg, fg=sel_fg)
                 lbl_sub.configure(bg=sel_bg, fg=sel_fg)
             else:
                 row.configure(bg=norm_bg)
+                title_row.configure(bg=norm_bg)
                 lbl_name.configure(bg=norm_bg, fg=COLORS["text"])
+                lbl_badge.configure(bg=COLORS["bg_card"], fg=COLORS["text_dim"])
                 lbl_sub.configure(bg=norm_bg, fg=COLORS["text_dim"])
 
     def _on_up(self, _event=None):
@@ -901,14 +932,23 @@ class FloatingSizeDialog:
 
 
 class FloatingToolManager:
-    """统一管理全局快捷键、选择面板、已打开的悬浮窗以及默认尺寸校准窗口。"""
+    """统一管理全局快捷键、选择面板、已打开的内置小工具 / 网页悬浮窗以及默认尺寸校准窗口。"""
 
-    def __init__(self, root: tk.Tk, settings, tools: list[FloatingTool] | None = None):
+    def __init__(
+        self,
+        root: tk.Tk,
+        settings,
+        tools: list[FloatingTool] | None = None,
+        data_dir: Callable[[], str] | str | None = None,
+        on_open_sound_settings: Callable[[], None] | None = None,
+    ):
         self.root = root
         self.settings = settings
         self.tools = list(tools) if tools is not None else list(FLOATING_TOOLS)
+        self._data_dir = data_dir
+        self._on_open_sound_settings = on_open_sound_settings
         self._picker: FloatingToolPicker | None = None
-        self._windows: dict[str, FloatingWebWindow] = {}
+        self._windows: dict[str, object] = {}
         self._size_dialog: FloatingSizeDialog | None = None
         self._watcher = GlobalHotkeyWatcher(
             root,
@@ -918,6 +958,24 @@ class FloatingToolManager:
 
     def start(self):
         self._watcher.start()
+
+    def maybe_autostart_tools(self):
+        """按设置自动启动内置小工具（例如打开 OIT 时自启动计时器）。"""
+        try:
+            enabled = bool(int(self.settings.value("FLOATING_TIMER_AUTOSTART") or 0))
+        except (TypeError, ValueError):
+            enabled = bool(self.settings.value("FLOATING_TIMER_AUTOSTART"))
+        if enabled:
+            self.open_tool("timer")
+
+    def apply_theme(self):
+        for win in list(self._windows.values()):
+            fn = getattr(win, "apply_theme", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
 
     def reload_hotkey(self):
         self._watcher.set_hotkey(str(self.settings.value("FLOATING_HOTKEY") or config.FLOATING_HOTKEY))
@@ -939,13 +997,26 @@ class FloatingToolManager:
     def _on_picker_closed(self):
         self._picker = None
 
-    def open_tool(self, tool_id: str) -> FloatingWebWindow | None:
+    def open_tool(self, tool_id: str):
         existing = self._windows.get(tool_id)
         if existing is not None and not existing._closed:
             existing.bring_to_front()
             return existing
         tool = next((t for t in self.tools if t.id == tool_id), None)
         if tool is None:
+            return None
+        if tool.id == "timer" and tool.kind == "builtin":
+            from floating_timer import FloatingTimerWindow
+            win = FloatingTimerWindow(
+                self.root,
+                settings=self.settings,
+                data_dir=self._data_dir,
+                on_closed=self._on_tool_closed,
+                on_open_sound_settings=self._on_open_sound_settings,
+            )
+            self._windows[tool.id] = win
+            return win
+        if tool.kind != "web" or not tool.url:
             return None
         w = int(self.settings.value("FLOATING_WIDTH") or config.FLOATING_WIDTH)
         h = int(self.settings.value("FLOATING_HEIGHT") or config.FLOATING_HEIGHT)

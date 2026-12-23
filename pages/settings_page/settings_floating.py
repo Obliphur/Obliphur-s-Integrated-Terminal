@@ -1,4 +1,4 @@
-"""设置 → 悬浮窗：全局快捷键、默认窗口大小校准与已内置网页工具列表。"""
+"""设置 → 悬浮窗：全局快捷键、默认窗口大小校准与已内置悬浮工具列表。"""
 
 import tkinter as tk
 from tkinter import ttk
@@ -19,7 +19,7 @@ class FloatingSettingsMixin:
         fr_hk = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
         fr_hk.pack(fill="x", pady=(2, 8))
         tk.Label(
-            fr_hk, text=tr("网页工具面板快捷键"), bg=card, fg=COLORS["text"],
+            fr_hk, text=tr("悬浮工具箱快捷键"), bg=card, fg=COLORS["text"],
             font=config.font("body", bold=True),
         ).pack(anchor="w", padx=12, pady=(10, 4))
 
@@ -46,7 +46,7 @@ class FloatingSettingsMixin:
             command=self._save_floating_hotkey,
         ).pack(side="left", padx=(0, 8))
         ttk.Button(
-            hk_row, text=tr("打开网页工具面板"),
+            hk_row, text=tr("打开悬浮工具箱"),
             command=self._open_floating_picker_btn,
         ).pack(side="left")
 
@@ -88,24 +88,54 @@ class FloatingSettingsMixin:
         hint_sz.pack(fill="x", padx=12, pady=(0, 10))
         wrap_label(hint_sz, 24)
 
-        # 3. 已内置网页工具卡片
+        # 3. 已内置悬浮工具卡片
         fr_list = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
         fr_list.pack(fill="x", pady=(2, 8))
         tk.Label(
-            fr_list, text=tr("已内置网页工具"), bg=card, fg=COLORS["text"],
+            fr_list, text=tr("已内置悬浮工具"), bg=card, fg=COLORS["text"],
             font=config.font("body", bold=True),
         ).pack(anchor="w", padx=12, pady=(10, 4))
 
         for tool in floating_tools.FLOATING_TOOLS:
+            suffix = tr("内置小工具") if getattr(tool, "kind", "web") == "builtin" or not tool.url else tool.url
             item = tk.Label(
                 fr_list,
-                text=f"• {tr(tool.name)}  ({tool.url})",
+                text=f"• {tr(tool.name)}  ({suffix})",
                 bg=card, fg=COLORS["text_dim"], font=config.font("body"),
                 anchor="w", justify="left",
             )
             item.pack(fill="x", padx=12, pady=2)
             wrap_label(item, 24)
         tk.Frame(fr_list, bg=card, height=8).pack(fill="x")
+
+        # 4. 悬浮计时器选项卡片
+        fr_timer = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
+        fr_timer.pack(fill="x", pady=(2, 8))
+        tk.Label(
+            fr_timer, text=tr("悬浮计时器"), bg=card, fg=COLORS["text"],
+            font=config.font("body", bold=True),
+        ).pack(anchor="w", padx=12, pady=(10, 4))
+
+        self.floating_timer_autostart_var = tk.BooleanVar(
+            value=bool(int(self.sm.value("FLOATING_TIMER_AUTOSTART") or 0))
+        )
+        ttk.Checkbutton(
+            fr_timer,
+            text=tr("打开 OIT 时自动启动计时器"),
+            variable=self.floating_timer_autostart_var,
+            command=self._toggle_floating_timer_autostart,
+        ).pack(anchor="w", padx=12, pady=(0, 6))
+
+        timer_btns = tk.Frame(fr_timer, bg=card)
+        timer_btns.pack(fill="x", padx=12, pady=(0, 10))
+        ttk.Button(
+            timer_btns, text=tr("打开计时器"),
+            command=self._open_floating_timer_btn,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            timer_btns, text=tr("倒计时结束音效"),
+            command=lambda: self.show_tab("sound"),
+        ).pack(side="left")
 
         self._refresh_floating_page()
         self.areas["floating"].bind_children()
@@ -130,6 +160,18 @@ class FloatingSettingsMixin:
         if callable(getattr(self, "on_open_floating_picker", None)):
             self.on_open_floating_picker()
 
+    def _open_floating_timer_btn(self):
+        if callable(getattr(self, "on_open_floating_tool", None)):
+            self.on_open_floating_tool("timer")
+        elif callable(getattr(self, "on_open_floating_picker", None)):
+            self.on_open_floating_picker()
+
+    def _toggle_floating_timer_autostart(self):
+        val = 1 if self.floating_timer_autostart_var.get() else 0
+        self.sm.stage("FLOATING_TIMER_AUTOSTART", val)
+        if callable(self.on_changed):
+            self.on_changed("instant", "FLOATING_TIMER_AUTOSTART")
+
     def _calibrate_floating_size_btn(self):
         if callable(getattr(self, "on_calibrate_floating_size", None)):
             self.on_calibrate_floating_size(lambda _w, _h: self._refresh_floating_page())
@@ -142,6 +184,8 @@ class FloatingSettingsMixin:
         h = int(self.sm.value("FLOATING_HEIGHT") or config.FLOATING_HEIGHT)
         cfg(self.floating_hk_cur, text=f"{tr('当前快捷键')}: {hk}")
         cfg(self.floating_size_lbl, text=f"{tr('当前默认大小')}: {w} × {h} px")
+        if hasattr(self, "floating_timer_autostart_var"):
+            self.floating_timer_autostart_var.set(bool(int(self.sm.value("FLOATING_TIMER_AUTOSTART") or 0)))
         if hasattr(self, "floating_hk_var") and self.floating_hk_var.get() != hk:
             try:
                 if self.focus_get() is not self.floating_hk_entry:

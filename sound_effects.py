@@ -17,6 +17,7 @@ EVENTS = {
     "WINDOW_SOUND": ("窗口超限", "alarm"),
     "PRESCRIPT_RECEIVE_SOUND": ("领取指令", "tick"),
     "PRESCRIPT_COMPLETE_SOUND": ("完成指令", "tick"),
+    "FLOATING_TIMER_SOUND": ("计时器结束", "bell"),
 }
 CHOICES = [
     ("__builtin__", "默认音效"), ("__silent__", "静音"),

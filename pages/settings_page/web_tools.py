@@ -329,12 +329,20 @@ def _floating(page, panel):
             page.on_changed(status, 'FLOATING_HOTKEY')
         toast.success(f'悬浮窗面板快捷键已保存：{norm}')
 
+    def toggle_timer_autostart():
+        cur = bool(int(page.sm.value('FLOATING_TIMER_AUTOSTART') or 0))
+        page.sm.stage('FLOATING_TIMER_AUTOSTART', 0 if cur else 1)
+        if callable(page.on_changed):
+            page.on_changed('instant', 'FLOATING_TIMER_AUTOSTART')
+        page.refresh()
+
     hk = str(page.sm.value('FLOATING_HOTKEY') or config.FLOATING_HOTKEY)
     width = int(page.sm.value('FLOATING_WIDTH') or config.FLOATING_WIDTH)
     height = int(page.sm.value('FLOATING_HEIGHT') or config.FLOATING_HEIGHT)
-    panel.card('网页工具面板快捷键')
+    autostart = bool(int(page.sm.value('FLOATING_TIMER_AUTOSTART') or 0))
+    panel.card('悬浮工具箱快捷键')
     panel.field('floating.hotkey', '当前快捷键', 'text', hk, save)
-    panel.button('floating.open', '打开网页工具面板', page._open_floating_picker_btn,
+    panel.button('floating.open', '打开悬浮工具箱', page._open_floating_picker_btn,
                  not callable(page.on_open_floating_picker))
     panel.label('支持组合键如 Ctrl+X+C、Alt+Space、Ctrl+Shift+P，至少包含一个修饰键(Ctrl/Alt/Shift/Win)和一个主键。')
     panel.card('悬浮窗默认大小')
@@ -343,9 +351,16 @@ def _floating(page, panel):
                  lambda: page.on_calibrate_floating_size(lambda _w, _h: page.refresh()),
                  not callable(page.on_calibrate_floating_size))
     panel.label('拖动示例窗口边缘调好尺寸后关闭窗口，即自动保存为所有网页悬浮窗的默认大小。')
-    panel.card('已内置网页工具')
+    panel.card('悬浮计时器')
+    panel.label(f"打开 OIT 时自动启动计时器: {'已开启' if autostart else '已关闭'}")
+    panel.button('floating.timer.open', '打开计时器', page._open_floating_timer_btn,
+                 not (callable(getattr(page, 'on_open_floating_tool', None)) or callable(page.on_open_floating_picker)))
+    panel.button('floating.timer.autostart', '关闭自启动' if autostart else '开启自启动', toggle_timer_autostart)
+    panel.button('floating.timer.sound', '前往设置倒计时音效', lambda: page.show_tab('sound'))
+    panel.card('已内置悬浮工具')
     for tool in floating_tools.FLOATING_TOOLS:
-        panel.label(f'• {tool.name}  ({tool.url})')
+        suffix = '内置小工具' if getattr(tool, 'kind', 'web') == 'builtin' or not tool.url else tool.url
+        panel.label(f'• {tool.name}  ({suffix})')
 
 
 def _panel(page):

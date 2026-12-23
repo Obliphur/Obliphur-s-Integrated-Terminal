@@ -502,6 +502,7 @@ class WindowMixin(SidebarMixin):
                 username_get=lambda: self.dm.username,
                 username_set=self._set_username,
                 on_open_floating_picker=lambda: getattr(self, "floating_tools", None) and self.floating_tools.open_picker(),
+                on_open_floating_tool=lambda tid: getattr(self, "floating_tools", None) and self.floating_tools.open_tool(tid),
                 on_calibrate_floating_size=lambda cb=None: getattr(self, "floating_tools", None) and self.floating_tools.open_size_calibrator(cb),
             )
         self.pages.add_factory("settings", lambda: WebPageAdapter(
@@ -661,6 +662,8 @@ class WindowMixin(SidebarMixin):
 
     def on_theme_changed(self):
         self.rebuild_ui()
+        if getattr(self, "floating_tools", None) is not None:
+            self.floating_tools.apply_theme()
         # 切到都市之意时弹一次: 标题 + 那段话 + 确定 (只在用户主动换主题时出现).
         if config.THEME == "urban_will":
             self.root.after(120, self._city_will_notice)

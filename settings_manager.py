@@ -390,6 +390,14 @@ SETTINGS_SCHEMA = [
         "desc": "即时生效.网页悬浮窗打开时的默认高度.",
         "page": "floating", "hidden": True,
     },
+    {
+        "key": "FLOATING_TIMER_AUTOSTART", "label": "启动时打开悬浮计时器",
+        "kind": "choice", "apply": APPLY_INSTANT,
+        "choices": [("1", "开启 (ON)"), ("0", "关闭 (OFF)")],
+        "fmt": lambda v: "ON" if v else "OFF",
+        "desc": "即时生效.打开 OIT 时自动启动悬浮计时器小工具.",
+        "page": "floating", "hidden": True,
+    },
 
 ]
 

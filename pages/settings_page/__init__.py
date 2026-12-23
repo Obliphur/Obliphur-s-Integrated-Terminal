@@ -33,11 +33,13 @@ class SettingsPage(FormMixin, CardsMixin, CommSettingsMixin, RecordSettingsMixin
                  on_contract_theme=None, comm=None, on_open_rules=None,
                  alarm=None, ringer=None, co_alarm_fn=None, ring_busy=None,
                  username_get=None, username_set=None,
-                 on_open_floating_picker=None, on_calibrate_floating_size=None):
+                 on_open_floating_picker=None, on_calibrate_floating_size=None,
+                 on_open_floating_tool=None):
         super().__init__(master, bg=COLORS["bg"])
         self.comm = comm
         self.on_open_floating_picker = on_open_floating_picker
         self.on_calibrate_floating_size = on_calibrate_floating_size
+        self.on_open_floating_tool = on_open_floating_tool
         self.username_get = username_get
         self.username_set = username_set
         self.on_open_rules = on_open_rules

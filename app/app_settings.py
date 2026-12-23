@@ -160,6 +160,16 @@ class SettingsMixin:
         suffix = "  (off)" if not self.dm.hour_enabled else (" ●" if self.dm.awaiting_slot() else "")
         self._sidebar_label("log", suffix)
 
+    def _open_sound_settings(self):
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except Exception:
+            pass
+        self.show_page("settings")
+        if "settings" in self.pages:
+            self.pages["settings"].show_tab("sound")
+
     def on_hour_log_toggle(self, enabled: bool):
         self.update_log_badge()
         if "log" in self.pages:

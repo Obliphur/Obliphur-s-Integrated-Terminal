@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1167"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1168"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 COURSE_STAGE0_TRIAL_ONLY = True            # 三科素养课程试用期仅开放 Stage 0；结束试用时改为 False
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
@@ -264,9 +264,10 @@ AI_VOICE_CLAUDIA_ID = "claudia1999"       # Claudia 专用音色；voice_id 区�
 UPDATE_CHECK = 1                              # 打开程序时检查更新
 REDUCE_MOTION = 0                           # 桌面端减少动态效果，不同步
 FULLSCREEN_DEFAULT = 0                        # 打开程序时默认全屏 (设置 → 基本设置, 仅电脑, 不同步; F11 随时切换)
-FLOATING_HOTKEY = "Ctrl+X+C"                  # 悬浮窗网页工具面板全局快捷键
-FLOATING_WIDTH = 480                          # 悬浮窗默认宽度 (px)
-FLOATING_HEIGHT = 680                         # 悬浮窗默认高度 (px)
+FLOATING_HOTKEY = "Ctrl+X+C"                  # 悬浮工具箱面板全局快捷键
+FLOATING_WIDTH = 480                          # 网页悬浮窗默认宽度 (px)
+FLOATING_HEIGHT = 680                         # 网页悬浮窗默认高度 (px)
+FLOATING_TIMER_AUTOSTART = 0                  # 打开 OIT 时自动启动悬浮计时器
 UPDATE_AUTO = 1                               # 发现新版本时自动下载安装
 CLI_SUBSCRIPTION_ENABLED = 0                  # 是否允许 OIT 直接调用本机 CLI 消耗订阅额度
 
@@ -327,6 +328,7 @@ OFFLINE_SOUND = "__builtin__"
 WINDOW_SOUND = "__builtin__"
 PRESCRIPT_RECEIVE_SOUND = "__builtin__"
 PRESCRIPT_COMPLETE_SOUND = "__builtin__"
+FLOATING_TIMER_SOUND = "__builtin__"
 NET_MODE = "proxy"                            # "adapter" 禁用网卡 / "proxy" 本地代理过滤 / "proxy_all" 代理-全屏蔽 (Proxy block-all)
 FILTER_MODE = "blacklist"                     # proxy 模式下生效的名单:"blacklist" / "whitelist"
 
@@ -579,6 +581,7 @@ DEFAULT_SETTINGS = {
     "WINDOW_SOUND": WINDOW_SOUND,
     "PRESCRIPT_RECEIVE_SOUND": PRESCRIPT_RECEIVE_SOUND,
     "PRESCRIPT_COMPLETE_SOUND": PRESCRIPT_COMPLETE_SOUND,
+    "FLOATING_TIMER_SOUND": FLOATING_TIMER_SOUND,
     "NET_MODE": NET_MODE,
     "FILTER_MODE": FILTER_MODE,
     "WINDOW_LIMIT_ENABLED": WINDOW_LIMIT_ENABLED,
@@ -591,6 +594,7 @@ DEFAULT_SETTINGS = {
     "FLOATING_HOTKEY": FLOATING_HOTKEY,
     "FLOATING_WIDTH": FLOATING_WIDTH,
     "FLOATING_HEIGHT": FLOATING_HEIGHT,
+    "FLOATING_TIMER_AUTOSTART": FLOATING_TIMER_AUTOSTART,
     "UPDATE_AUTO": UPDATE_AUTO,
     "CLI_SUBSCRIPTION_ENABLED": CLI_SUBSCRIPTION_ENABLED,
     "THEME": "classic",
