@@ -57,6 +57,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 
 private val PANEL_TITLES = mapOf(
     RuleKeys.BLACK_DOMAINS to "🌐  网站黑名单", RuleKeys.BLACK_APPS to "📱  应用黑名单",
@@ -255,10 +258,13 @@ fun SyncCard() {
     var askUnpair by remember { mutableStateOf<String?>(null) }
     val proxyOn = core.netMode() == "proxy"
     var ip by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        while (true) {
-            ip = withContext(Dispatchers.IO) { localIp() }
-            kotlinx.coroutines.delay(15_000)
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                ip = withContext(Dispatchers.IO) { localIp() }
+                kotlinx.coroutines.delay(15_000)
+            }
         }
     }
     Heading(tr("🔗  设备同步"))
@@ -679,11 +685,14 @@ fun AiSuggestDialog(mode: String, onDismiss: () -> Unit) {
 private fun UninstallGuardRow() {
     val ctx = LocalContext.current
     val o = LocalOit.current
+    val lifecycle = LocalLifecycleOwner.current
     var active by remember { mutableStateOf(com.obliphur.oit.service.OitAdmin.active(ctx)) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        while (true) {
-            active = com.obliphur.oit.service.OitAdmin.active(ctx)
-            kotlinx.coroutines.delay(2000)
+    androidx.compose.runtime.LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                active = com.obliphur.oit.service.OitAdmin.active(ctx)
+                kotlinx.coroutines.delay(2000)
+            }
         }
     }
     Column(Modifier.padding(vertical = 6.dp)) {
@@ -697,4 +706,3 @@ private fun UninstallGuardRow() {
         }
     }
 }
-

@@ -256,7 +256,7 @@ private fun CoursePractice.generate(
 ): JSONObject {
     if (theory) return start(emptyList(), difficulty)
     if (performance) return start(CoursePerformance.exercises(unit).map { it.getString("title") }, difficulty)
-    val topics = if (mode == "exam") CourseCatalog.curriculum(course.id)!!.topics.filter { it.stage == topic.stage }
+    val topics = if (mode == "exam") CourseCatalog.curriculum(course.id)?.topics?.filter { it.stage == topic.stage } ?: listOf(topic)
         else listOf(topic)
     val scope = topics.joinToString("\n") { "${it.title}：${it.outline} ${it.teachingFocus} " +
         it.mustMemorize.joinToString("；").take(2000) }

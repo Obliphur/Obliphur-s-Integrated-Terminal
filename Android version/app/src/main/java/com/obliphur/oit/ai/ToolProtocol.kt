@@ -466,12 +466,16 @@ object ToolProtocol {
                 converted.put(when (protocol) {
                     "anthropic" -> {
                         val blocks = original.getJSONArray("content")
-                        val id = (0 until blocks.length()).map { blocks.getJSONObject(it) }.first { it.optString("type") == "tool_use" }.getString("id")
+                        val id = (0 until blocks.length()).mapNotNull { blocks.optJSONObject(it) }
+                            .firstOrNull { it.optString("type") == "tool_use" }?.optString("id")
+                            ?: throw AiError("format", "缺少工具调用编号")
                         JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "tool_result").put("tool_use_id", id).put("content", content)))
                     }
                     "gemini" -> {
                         val parts = original.getJSONArray("parts")
-                        val function = (0 until parts.length()).map { parts.getJSONObject(it) }.first { it.has("functionCall") && !it.optBoolean("thought") }.getJSONObject("functionCall")
+                        val function = (0 until parts.length()).mapNotNull { parts.optJSONObject(it) }
+                            .firstOrNull { it.has("functionCall") && !it.optBoolean("thought") }?.optJSONObject("functionCall")
+                            ?: throw AiError("format", "缺少工具调用")
                         val result = JSONObject().put("name", call.getString("name")).put("response", JSONObject().put("result", content))
                         if (function.has("id")) result.put("id", function.getString("id"))
                         JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("functionResponse", result)))

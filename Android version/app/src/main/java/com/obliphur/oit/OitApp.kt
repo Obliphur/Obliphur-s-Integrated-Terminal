@@ -25,6 +25,7 @@ import com.obliphur.oit.service.Waker
 import com.obliphur.oit.ui.MainActivity
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.time.LocalDateTime
 
@@ -219,12 +220,12 @@ class OitApp : Application(), Host {
     }
 
     override fun changed() {
-        version.value = version.value + 1
-        redraw.value = redraw.value + 1
+        version.update { it + 1 }
+        redraw.update { it + 1 }
     }
 
     override fun ticked() {
-        redraw.value = redraw.value + 1
+        redraw.update { it + 1 }
     }
 
     override fun applyNet(force: Boolean) {

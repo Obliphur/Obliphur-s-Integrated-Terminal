@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -68,6 +71,7 @@ import com.obliphur.oit.service.AppUsage
 import com.obliphur.oit.service.OitVpnService
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 // ════════════════ Settings 页 (MECHANICS 1) ════════════════
 
@@ -245,7 +249,10 @@ private fun Target(active: Boolean, content: @Composable () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
-    LocalTick.current.value
+    val dataVersion by OitApp.instance.version.collectAsState()
+    var minuteTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); minuteTick++ } }
+    remember(dataVersion, minuteTick) { LocalDateTime.now() }      // 每分钟重算一次倒计时, 不再跟着每秒 tick 整页重组
     val o = LocalOit.current
     val core = OitApp.instance.core
     val s = core.settings
@@ -465,11 +472,14 @@ private fun MusicEngineCard() {
     val o = LocalOit.current
     var state by remember { mutableStateOf(installer.state) }
     var error by remember { mutableStateOf(installer.error) }
-    androidx.compose.runtime.LaunchedEffect(installer) {
-        while (true) {
-            state = installer.state
-            error = installer.error
-            kotlinx.coroutines.delay(500)
+    val lifecycle = LocalLifecycleOwner.current
+    androidx.compose.runtime.LaunchedEffect(installer, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                state = installer.state
+                error = installer.error
+                kotlinx.coroutines.delay(500)
+            }
         }
     }
     SettingsCard {
@@ -815,6 +825,8 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
 @Composable
 private fun RecordingsCard(act: MainActivity) {
     LocalTick.current.value
+    val dataVersion by OitApp.instance.version.collectAsState()
+    val minute = LocalDateTime.now().let { it.hour * 60 + it.minute }
     val o = LocalOit.current
     val ctx = LocalContext.current
     val app = OitApp.instance
@@ -835,7 +847,7 @@ private fun RecordingsCard(act: MainActivity) {
 
     // 只展示最终 (合并 / 同步好) 的录像, 不展示片段 (MECHANICS 18.8)
     for ((kind, label) in listOf("camera" to tr("📷 摄像头 (目光)"), "screen" to tr("🖥 屏幕 (刻痕)"))) {
-        val files = com.obliphur.oit.core.RecCrypto.listMerged(dataDir, kind)
+        val files = remember(kind, dataVersion, minute) { com.obliphur.oit.core.RecCrypto.listMerged(dataDir, kind) }
         val recording = app.recordManager.isRecording(kind)
         SettingsCard {
             val total = files.sumOf { it.size }
@@ -866,12 +878,13 @@ private fun RecordingsCard(act: MainActivity) {
 
 @Composable
 fun ResetScreen() {
-    LocalTick.current.value
+    val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
     val ctx = LocalContext.current
     var confirm by remember { mutableStateOf("") }
     var ask by remember { mutableStateOf("") }
     val ready = confirm.trim() == "RESET"
+    val hasPeers = remember(dataVersion) { OitApp.instance.sync?.peers()?.isNotEmpty() == true }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -931,13 +944,13 @@ fun ResetScreen() {
     }
     when (ask) {
         "reset" -> Confirm(tr("重置确认"), tr("这将永久删除全部数据,不可撤销.") +
-            if (OitApp.instance.sync?.peers()?.isNotEmpty() == true) "\n" + tr("绑定的设备也会清空数据 (绑定保留).") else "",
+            if (hasPeers) "\n" + tr("绑定的设备也会清空数据 (绑定保留).") else "",
             true, { ask = "" }) {
             confirm = ""
             OitApp.instance.resetAll()
         }
         "uninstall" -> Confirm(tr("卸载"), tr("这将恢复网络并永久删除全部数据,然后打开系统的卸载确认.") +
-            if (OitApp.instance.sync?.peers()?.isNotEmpty() == true) "\n" + tr("绑定的设备也会清空数据, 并解除和本机的绑定.") else "",
+            if (hasPeers) "\n" + tr("绑定的设备也会清空数据, 并解除和本机的绑定.") else "",
             true, { ask = "" }) {
             confirm = ""
             OitApp.instance.resetAll(uninstall = true)

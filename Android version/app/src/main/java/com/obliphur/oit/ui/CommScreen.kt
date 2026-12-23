@@ -302,7 +302,8 @@ fun CommScreen(go: (String) -> Unit) {
     var otherStatusKind by remember { mutableStateOf(comm.otherStatusDisplay().second) }
     var voiceSession by remember { mutableStateOf(0) }
     var voiceAutoRunning by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
         var snapshotComm = -1
         var snapshotCore = -1L
         var snapshotMinute = -1L
@@ -338,6 +339,7 @@ fun CommScreen(go: (String) -> Unit) {
                 comm.burstConsentRulesFor().isNotEmpty().let { if (it != hasConsentRules) hasConsentRules = it }
             }
             kotlinx.coroutines.delay(250)
+        }
         }
     }
     val msgs = remember(owner, ver) { comm.visible() }
@@ -1254,6 +1256,7 @@ private fun SwitchRow(label: String, value: Boolean, onChange: (Boolean) -> Unit
 private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
     val o = LocalOit.current
     val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val input = remember { comm.musicInput() }
     var branch by remember { mutableStateOf("review") }
     var reference by remember { mutableStateOf<java.io.File?>(null) }
@@ -1286,11 +1289,13 @@ private fun MusicReviewDialog(comm: Comm, onDismiss: () -> Unit) {
     val requestBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         status = if (input.scanBluetooth()) tr("正在搜索蓝牙 MIDI 设备") else tr("无法搜索蓝牙 MIDI 设备")
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            ports = input.ports()
-            if (input.error.isNotEmpty()) status = input.error
-            kotlinx.coroutines.delay(500)
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                ports = input.ports()
+                if (input.error.isNotEmpty()) status = input.error
+                kotlinx.coroutines.delay(500)
+            }
         }
     }
     DisposableEffect(Unit) { onDispose { input.close() } }

@@ -118,7 +118,7 @@ object MusicMidi {
         val tempo = Tempo(score)
         return pairs(score).map { n -> Note(tempo.seconds(n.oldOn), tempo.seconds(n.oldOff) - tempo.seconds(n.oldOn), u(n.on.bytes[1]), u(n.on.bytes[2]), n.track) }.sortedBy { it.on }
     }
-    fun duration(score: Score) = Tempo(score).seconds(score.tracks.maxOf { it.last().tick })
+    fun duration(score: Score) = Tempo(score).seconds(score.tracks.maxOfOrNull { it.lastOrNull()?.tick ?: 0L } ?: 0L)
 
     fun humanize(bytes: ByteArray, seed: Long = System.nanoTime()): ByteArray {
         val score = read(bytes); val tempo = Tempo(score); val notes = pairs(score, drums = false)

@@ -5806,7 +5806,10 @@ class Comm(
         }
         blocks.add(ShareRows("专注计时 最近 7 天", lines))
         val recs = st.recentContracts(t)
-        blocks.add(ShareRows("合约记录 最近完成的", recs.map { ShareRow(it.getString("end").substring(5, 16).replace("T", " "), CommData.record(it).trim(), null) }
+        blocks.add(ShareRows("合约记录 最近完成的", recs.map {
+            val end = it.optString("end")
+            ShareRow((if (end.length >= 16) end.substring(5, 16) else end).replace("T", " "), CommData.record(it).trim(), null)
+        }
             .ifEmpty { listOf(ShareRow("还没有顺利完成的合约", "", null)) }))
         return ShareView(title, blocks)
     }

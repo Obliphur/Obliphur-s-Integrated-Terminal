@@ -182,7 +182,7 @@ class CourseProgressStore(private val dataDir: File) {
                 val stem = row.optString("reply").take(240)
                 if (includePrompts) row.questionText(stem) else stem
             }
-        val records = Store.readObj(desktopStateFile)?.optJSONObject("courses")
+        val records = Store.readObjCached(desktopStateFile)?.optJSONObject("courses")
             ?.optJSONObject(courseId)?.optJSONObject("recent_questions")?.optJSONArray(topicId)
             ?: JSONArray()
         return (local + (records.length() - 1 downTo maxOf(0, records.length() - 30))
@@ -196,14 +196,14 @@ class CourseProgressStore(private val dataDir: File) {
 
     @Synchronized
     fun activeCourse(): String {
-        val stored = Store.readObj(desktopStateFile)?.optString("active_course").orEmpty()
+        val stored = Store.readObjCached(desktopStateFile)?.optString("active_course").orEmpty()
         val enabled = enabledCourses()
         return stored.takeIf { it in enabled } ?: enabled.firstOrNull().orEmpty()
     }
 
     @Synchronized
     fun enabledCourses(): Set<String> {
-        val stored = Store.readObj(desktopStateFile)?.optJSONArray("enabled_courses")?.strings().orEmpty()
+        val stored = Store.readObjCached(desktopStateFile)?.optJSONArray("enabled_courses")?.strings().orEmpty()
         return stored.filter { CourseCatalog.course(it) != null }.ifEmpty { CourseCatalog.defaultEnabledCourses() }.toSet()
     }
 
@@ -250,13 +250,13 @@ class CourseProgressStore(private val dataDir: File) {
 
     @Synchronized
     fun stage(courseId: String): Int {
-        val saved = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)?.optInt("stage", 0)?.coerceIn(0, 4) ?: 0
+        val saved = Store.readObjCached(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)?.optInt("stage", 0)?.coerceIn(0, 4) ?: 0
         return if (CourseCatalog.stage0TrialOnly && courseId in setOf("music", "literature", "english")) 0 else saved
     }
 
     @Synchronized
     fun unlockedUnits(courseId: String, track: String): Set<String> {
-        val state = Store.readObj(desktopStateFile)?.optJSONObject("courses")
+        val state = Store.readObjCached(desktopStateFile)?.optJSONObject("courses")
             ?.optJSONObject(courseId)?.optJSONObject("tracks")?.optJSONObject(track)
         return state?.optJSONArray("unlocked_units")?.strings()?.filter { CourseCatalog.unitIsOpen(courseId, it) }?.toSet().orEmpty().ifEmpty { setOf("0.1") }
     }
@@ -281,12 +281,12 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
-    fun activeTopic(courseId: String, track: String): String = progressRoot()
+    fun activeTopic(courseId: String, track: String): String = progressRead()
         .optJSONObject("courses")?.optJSONObject(courseId)?.optJSONObject("active_topics")
         ?.optString(track.ifBlank { "study" }).orEmpty()
 
     @Synchronized
-    fun activeTrack(courseId: String): String = progressRoot()
+    fun activeTrack(courseId: String): String = progressRead()
         .optJSONObject("courses")?.optJSONObject(courseId)?.optString("active_track").orEmpty()
 
     @Synchronized
@@ -316,7 +316,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
-    fun stage0Attempts(courseId: String): JSONObject = Store.readObj(desktopStateFile)
+    fun stage0Attempts(courseId: String): JSONObject = Store.readObjCached(desktopStateFile)
         ?.optJSONObject("stage0_trials")?.optJSONObject(courseId) ?: JSONObject()
 
     @Synchronized
@@ -469,7 +469,7 @@ class CourseProgressStore(private val dataDir: File) {
     /** 读取指定课程（可选单元）的循环练习日志（按时间升序返回）。 */
     @Synchronized
     fun unitPracticeLogs(courseId: String, unitId: String? = null): List<JSONObject> {
-        val courseLogs = Store.readObj(desktopStateFile)
+        val courseLogs = Store.readObjCached(desktopStateFile)
             ?.optJSONObject("unit_practice_logs")
             ?.optJSONObject(courseId.trim().lowercase()) ?: return emptyList()
         if (!unitId.isNullOrBlank()) {
@@ -557,7 +557,7 @@ class CourseProgressStore(private val dataDir: File) {
 
     @Synchronized
     fun sessions(courseId: String, date: String? = null): List<JSONObject> {
-        val rows = progressRoot().optJSONObject("courses")?.optJSONObject(courseId)
+        val rows = progressRead().optJSONObject("courses")?.optJSONObject(courseId)
             ?.optJSONArray("sessions")?.objects().orEmpty()
         return if (date == null) rows else rows.filter { it.optString("date") == date }
     }
@@ -569,7 +569,7 @@ class CourseProgressStore(private val dataDir: File) {
 
     @Synchronized
     fun reportSubmitted(courseId: String, date: String = LocalDate.now().toString()): Boolean =
-        progressRoot().optJSONObject("courses")?.optJSONObject(courseId)?.optJSONArray("reports")
+        progressRead().optJSONObject("courses")?.optJSONObject(courseId)?.optJSONArray("reports")
             ?.objects()?.any { it.optString("date") == date && it.optBoolean("submitted") } == true
 
     @Synchronized
@@ -604,7 +604,7 @@ class CourseProgressStore(private val dataDir: File) {
     /** 本机课堂记录独立于桌面正式考核和日报。 */
     private fun errorsFile(id: String) = File(courseDir, "android_errors_$id.json")
 
-    fun mistakes(id: String) = Store.readObj(errorsFile(id))?.optJSONArray("items")?.objects().orEmpty()
+    fun mistakes(id: String) = Store.readObjCached(errorsFile(id))?.optJSONArray("items")?.objects().orEmpty()
 
     // 保留作答和评语，不将文学原文、参考答案或听写文本混入后续出题上下文。
     fun addMistake(id: String, track: String, unit: String, row: JSONObject): Boolean {
@@ -653,11 +653,11 @@ class CourseProgressStore(private val dataDir: File) {
 
     private fun lessonFile(id: String) = File(courseDir, "android_lesson_$id.json")
 
-    fun assessments(id: String): List<JSONObject> = Store.readObj(desktopStateFile)
+    fun assessments(id: String): List<JSONObject> = Store.readObjCached(desktopStateFile)
         ?.optJSONObject("courses")?.optJSONObject(id)?.optJSONArray("sessions")?.objects().orEmpty()
 
     fun turns(id: String): List<JSONObject> =
-        Store.readObj(lessonFile(id))?.optJSONArray("turns")?.objects().orEmpty()
+        Store.readObjCached(lessonFile(id))?.optJSONArray("turns")?.objects().orEmpty()
 
     @Synchronized
     fun addTurn(
@@ -700,7 +700,7 @@ class CourseProgressStore(private val dataDir: File) {
         return Store.write(file, root.put("turns", rows))
     }
 
-    fun teacherSettings(): JSONObject = progressRoot().optJSONObject("teacher") ?: JSONObject()
+    fun teacherSettings(): JSONObject = progressRead().optJSONObject("teacher") ?: JSONObject()
 
     @Synchronized
     fun saveTeacher(settings: JSONObject): Boolean =
@@ -724,7 +724,7 @@ class CourseProgressStore(private val dataDir: File) {
         draftImages: List<JSONObject> = emptyList(),
     ): Boolean = synchronized(lessonLock) {
         if (!isGaokao(id) || !lesson.mastery.has("active")) return false
-        val saved = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(id)
+        val saved = Store.readObjCached(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(id)
             ?.optJSONObject("lesson_progress")?.optJSONObject(lesson.moduleId)?.optJSONObject("lessons")
             ?.optJSONObject(lesson.id)?.optJSONObject("mastery") ?: return false
         if (saved.optLong("rev") != lesson.mastery.optLong("rev")) return false
@@ -736,7 +736,7 @@ class CourseProgressStore(private val dataDir: File) {
         return courses.optJSONObject(courseId) ?: JSONObject().also { courses.put(courseId, it) }
     }
 
-    internal fun classicalReading(): ClassicalReading = ClassicalReading.parse(Store.readObj(desktopStateFile)
+    internal fun classicalReading(): ClassicalReading = ClassicalReading.parse(Store.readObjCached(desktopStateFile)
         ?.optJSONObject("courses")?.optJSONObject("chinese")?.optJSONObject("classical")) ?: ClassicalReading()
 
     /** 网络请求在锁外完成。若等待期间另一台设备已换篇，则不覆盖新快照。 */
@@ -761,7 +761,7 @@ class CourseProgressStore(private val dataDir: File) {
     /** 一次读取整科，避免按章节反复解析相同的存档。 */
     @Synchronized
     internal fun courseProfiles(courseId: String, topics: List<CourseTopic>, today: LocalDate): List<Pair<CourseTopic, CourseProfile.Chapter>> {
-        val data = Store.readObj(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)
+        val data = Store.readObjCached(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)
         return topics.map { it to CourseProfile.chapter(compileTrack(courseId, it, data), today) }
     }
 
@@ -1000,7 +1000,7 @@ class CourseProgressStore(private val dataDir: File) {
 
     @Synchronized
     fun gaokaoTargets(courseId: String, moduleId: String): Triple<Boolean, Int, Int> {
-        val root = Store.readObj(desktopStateFile)
+        val root = Store.readObjCached(desktopStateFile)
         val gobj = root?.optJSONObject("courses")?.optJSONObject(courseId) ?: return Triple(false, 25, 20)
         val basic = gobj.optBoolean("basic_mode", false)
         val mt = gobj.optJSONObject("module_targets")?.optJSONObject(moduleId)
@@ -1054,7 +1054,7 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     fun learningMaterials(course: String): List<JSONObject> = synchronized(lessonLock) {
-        CourseSync.materials(Store.readObj(desktopStateFile) ?: JSONObject(), course)
+        CourseSync.materials(Store.readObjCached(desktopStateFile) ?: JSONObject(), course)
     }
 
     fun reviewMaterial(course: String, id: String, revision: String, hit: Boolean, day: LocalDate = LocalDate.now()): Boolean =
@@ -1081,7 +1081,7 @@ class CourseProgressStore(private val dataDir: File) {
     /** 读取顶层 competency 节点快照。 */
     @Synchronized
     fun competency(): JSONObject = synchronized(lessonLock) {
-        val raw = Store.readObj(desktopStateFile)?.optJSONObject("competency")
+        val raw = Store.readObjCached(desktopStateFile)?.optJSONObject("competency")
         val copy = if (raw != null) JSONObject(raw.toString()) else JSONObject()
         CompetencyEvidence.ensureComp(copy)
     }
@@ -1701,6 +1701,8 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     private fun progressRoot(): JSONObject = Store.readObj(androidProgressFile) ?: JSONObject().put("courses", JSONObject())
+    /** 只读: 进度文件没变就复用上次解析的快照 (返回的对象不要改). */
+    private fun progressRead(): JSONObject = Store.readObjCached(androidProgressFile) ?: JSONObject().put("courses", JSONObject())
 
     private fun courseProgress(root: JSONObject, courseId: String): JSONObject {
         val courses = root.optJSONObject("courses") ?: JSONObject().also { root.put("courses", it) }

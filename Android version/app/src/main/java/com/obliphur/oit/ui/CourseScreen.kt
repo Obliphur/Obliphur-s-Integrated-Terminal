@@ -35,6 +35,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -99,14 +102,17 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     val selectedTopic = topics.firstOrNull { it.id == activeTopicId }
     var today by remember { mutableStateOf(LocalDate.now().toString()) }
     var lastMtime by remember(store) { mutableStateOf(store.stateLastModified()) }
-    LaunchedEffect(store) {
-        while (true) {
-            delay(5000)
-            today = LocalDate.now().toString()
-            val mt = store.stateLastModified()
-            if (mt != lastMtime) {
-                lastMtime = mt
-                refresh++
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycle, store) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(5000)
+                today = LocalDate.now().toString()
+                val mt = store.stateLastModified()
+                if (mt != lastMtime) {
+                    lastMtime = mt
+                    refresh++
+                }
             }
         }
     }
@@ -882,11 +888,14 @@ private fun CourseMaterials(course: String, store: CourseProgressStore) {
         rows = withContext(Dispatchers.IO) { store.learningMaterials(course) }
         busy = false
     }
-    LaunchedEffect(course) {
-        refresh()
-        while (true) {
-            kotlinx.coroutines.delay(20_000)
-            if (!busy) rows = withContext(Dispatchers.IO) { store.learningMaterials(course) }
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(course, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            refresh()
+            while (true) {
+                kotlinx.coroutines.delay(20_000)
+                if (!busy) rows = withContext(Dispatchers.IO) { store.learningMaterials(course) }
+            }
         }
     }
     val due = rows.filter { !it.has("cue") && it.optString("next_review_day") <= today.toString() }
@@ -1020,7 +1029,8 @@ private fun CourseOverview(courses: List<CourseDefinition>, store: CourseProgres
 @Composable
 private fun TeacherSettings(store: CourseProgressStore, styleOnly: Boolean) {
     val config = remember { OitApp.instance.core.comm.aiConfig() }
-    val settings = remember { store.teacherSettings() }
+    // 设置页保存时会改这份对象, 不能直接改 Store 的只读缓存快照
+    val settings = remember { JSONObject(store.teacherSettings().toString()) }
     var style by rememberSaveable { mutableStateOf(settings.optString("style")) }
     var message by remember { mutableStateOf("") }
     OitCard {

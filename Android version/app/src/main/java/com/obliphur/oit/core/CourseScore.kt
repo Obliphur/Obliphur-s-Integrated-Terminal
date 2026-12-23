@@ -12,11 +12,11 @@ internal class CourseScore(piece: JSONObject) {
         Tone(it.getInt("midi"), it.getDouble("beat"), it.getDouble("dur"),
             it.optString("hand") == "L", it.optInt("finger"))
     }.sortedBy { it.beat }
-    val end = tones.maxOf { it.beat + it.length }
+    val end = if (tones.isEmpty()) 0.0 else tones.maxOf { it.beat + it.length }
     val measures = ceil(end / meter).toInt()
     val groups = tones.groupBy { it.beat }.values.toList()
-    val keys = (tones.minOf { it.pitch } - 1..tones.maxOf { it.pitch } + 1)
-        .filterNot { black(it) }
+    val keys = if (tones.isEmpty()) emptyList() else
+        (tones.minOf { it.pitch } - 1..tones.maxOf { it.pitch } + 1).filterNot { black(it) }
     fun black(pitch: Int) = pitch % 12 in listOf(1, 3, 6, 8, 10)
 
     /** 同拍和弦允许任意按键顺序，漏音后在附近几个拍位重新定位。 */

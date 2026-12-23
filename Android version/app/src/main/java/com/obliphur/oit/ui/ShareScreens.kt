@@ -37,6 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.core.Comm
 import com.obliphur.oit.core.ShareBlock
@@ -55,7 +58,12 @@ fun ShareDock(page: String, hasAi: Boolean) {
     val o = LocalOit.current
     val comm = OitApp.instance.core.comm
     var ver by remember { mutableIntStateOf(comm.version) }
-    LaunchedEffect(Unit) { while (true) { if (comm.version != ver) ver = comm.version; kotlinx.coroutines.delay(300) } }
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { if (comm.version != ver) ver = comm.version; kotlinx.coroutines.delay(300) }
+        }
+    }
     var folded by rememberSaveable { mutableStateOf(false) }
     var input by rememberSaveable { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
@@ -97,12 +105,15 @@ fun ShareDock(page: String, hasAi: Boolean) {
 fun ShareAiScreen(page: String) {
     val o = LocalOit.current
     val comm = OitApp.instance.core.comm
+    val lifecycle = LocalLifecycleOwner.current
     var view by remember { mutableStateOf<ShareView?>(null) }
     var kind by rememberSaveable { mutableStateOf("focus") }
-    LaunchedEffect(page) {
-        while (true) {
-            view = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { comm.shareAiView(page) }.getOrNull() }
-            kotlinx.coroutines.delay(5000)
+    LaunchedEffect(page, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                view = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { comm.shareAiView(page) }.getOrNull() }
+                kotlinx.coroutines.delay(5000)
+            }
         }
     }
     Column(Modifier.fillMaxSize().background(o.bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

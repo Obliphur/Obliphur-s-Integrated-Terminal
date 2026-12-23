@@ -56,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.obliphur.oit.OitApp
 import com.obliphur.oit.core.Comm
 import com.obliphur.oit.core.I18n
@@ -588,10 +590,12 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     var needName by remember { mutableStateOf(core.username.isEmpty()) }
     // share data: (打开着, 分享着的页面, 看谁的数据); 页面下方有聊天悬浮窗, 数据页上可以看 AI 的数据
     var shareUi by remember { mutableStateOf(Triple(false, "", "me")) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            Triple(core.comm.shareOn(), core.comm.sharePage(), core.comm.shareView()).let { if (it != shareUi) shareUi = it }
-            kotlinx.coroutines.delay(250)
+    LaunchedEffect(act) {
+        act.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                Triple(core.comm.shareOn(), core.comm.sharePage(), core.comm.shareView()).let { if (it != shareUi) shareUi = it }
+                kotlinx.coroutines.delay(250)
+            }
         }
     }
 
@@ -652,10 +656,12 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
         onDispose { act.lifecycle.removeObserver(obs) }
     }
     // 合约录像 (MECHANICS 18.8): 界面在前台时, 若合约要录像却缺权限 / 录屏授权, 隔一会儿看一次, 需要就弹窗
-    LaunchedEffect(Unit) {
-        while (true) {
-            if (app.recordManager.needPerms || app.recordManager.needProjection) act.ensureRecordConsent()
-            kotlinx.coroutines.delay(1500)
+    LaunchedEffect(act) {
+        act.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (app.recordManager.needPerms || app.recordManager.needProjection) act.ensureRecordConsent()
+                kotlinx.coroutines.delay(1500)
+            }
         }
     }
     // 填好用户名, 欢迎窗口也关掉之后 (或者本来就没有) 再依次申请权限
@@ -714,7 +720,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                         onSelect = { key -> go(key); scope.launch { drawer.close() } },
                         onReorder = { next ->
                             sidebarOrder = next
-                            SidebarOrder.save(core.dir, next)
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) { SidebarOrder.save(core.dir, next) }
                         },
                         onDragStateChanged = { sidebarDragging = it },
                         modifier = Modifier.weight(1f).fillMaxWidth(),

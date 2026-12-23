@@ -252,17 +252,29 @@ private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, e
         reset()
         val start = SystemClock.elapsedRealtime()
         var sounding = emptyList<CourseScore.Tone>()
+        val groups = score.groups
+        val active = ArrayList<CourseScore.Tone>()
+        var gi = 0
+        var lastBeat = -1.0
         while (isActive) {
             val now = (SystemClock.elapsedRealtime() - start) * bpm / 60000.0
             if (now >= score.end) break
-            val next = score.tones.filter { now >= it.beat && now < it.beat + it.length }
+            // 按拍往前推: 只留还按着的音 (通常几个), 不再每 16ms 对全曲 filter / lastOrNull (长曲 O(n))
+            while (gi < groups.size && groups[gi].first().beat <= now) {
+                active.addAll(groups[gi])
+                lastBeat = groups[gi].first().beat
+                gi++
+            }
+            val next = active.filter { now < it.beat + it.length }
+            active.clear()
+            active.addAll(next)
             if (next != sounding) {
                 (sounding - next.toSet()).forEach { piano.key(it.pitch, false) }
                 (next - sounding.toSet()).forEach { piano.key(it.pitch, true) }
                 held = next.map { it.pitch }.toSet()
                 sounding = next
             }
-            beat = score.groups.lastOrNull { it.first().beat <= now }?.first()?.beat ?: -1.0
+            beat = lastBeat
             delay(16)
         }
         cancel()
