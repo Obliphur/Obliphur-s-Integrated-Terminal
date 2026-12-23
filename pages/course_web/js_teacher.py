@@ -54,6 +54,32 @@ function renderTeacherView(area, scopedCourse) {
   if (teacherError) html += '<div class="err-banner">' + esc(teacherError) + '</div>';
   if (teacherStatus) html += '<div class="ok-banner">' + esc(teacherStatus) + '</div>';
 
+  // 低频选项收进轻量折叠抽屉（置于对话记录上方）
+  html += '<details class="gk-details-inline">' +
+    '<summary>记忆与压缩（占用 ' + (ctx.usage_pct || 0) + '% · 触发 ' + (ctx.compress_ratio_pct || 75) + '% · 记忆 ' + mems.length + ' 条）</summary>' +
+    '<div class="gk-details-body" style="gap:10px;padding-top:6px">' +
+      '<div class="gk-ctrl-group">' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress !== false ? 'checked' : '') + ' /> 自动压缩</label>' +
+        '<span class="dim">触发线</span>' +
+        '<input class="input" id="ctxRatioPct" type="number" min="20" max="95" value="' + (ctx.compress_ratio_pct || 75) + '" style="width:72px" />' +
+        '<span class="dim">%</span>' +
+        '<button class="btn btn-sm" id="btnSaveCtxCfg">保存</button>' +
+        '<button class="btn btn-sm btn-primary" id="btnManualCompress">手动压缩</button>' +
+      '</div>' +
+      (ctx.summary ? '<div class="gk-wb-item"><strong>历史摘要</strong><pre class="report-pre" style="margin:0">' + esc(ctx.summary) + '</pre></div>' : '<div class="dim">尚无压缩摘要</div>') +
+      '<div style="display:flex;flex-direction:column;gap:6px">' +
+        '<strong>实时记忆</strong>' +
+        (mems.length ? mems.map(m =>
+          '<div class="gk-notice-strip"><span><span class="badge">#' + m.id + '</span> ' + esc(m.body) + '</span>' +
+          '<button class="btn btn-sm btn-ghost" data-del-mem="' + m.id + '">移除</button></div>'
+        ).join('') : '<div class="dim">暂无实时记忆</div>') +
+        '<div class="gk-ctrl-group">' +
+          '<input class="input" id="newLiveMemInput" placeholder="新增实时记忆…" style="flex:1;min-width:180px" />' +
+          '<button class="btn btn-sm" id="btnAddLiveMem">添加</button>' +
+        '</div>' +
+      '</div>' +
+    '</div></details>';
+
   // 对话记录区（按当前学科教师隔离）
   const displayList = teacherSearchHits !== null ? teacherSearchHits : shown;
   html += '<div class="card"><div class="card-hdr"><div class="card-title">对话记录</div><div class="gk-ctrl-group">' +
@@ -83,32 +109,6 @@ function renderTeacherView(area, scopedCourse) {
       '<button class="btn btn-primary" id="btnSendTeacher" ' + (teacherBusy ? 'disabled' : '') + '>' +
       (teacherBusy ? '思考中…' : '发送提问') + '</button>' +
     '</div></div></div>';
-
-  // 低频选项收进轻量折叠抽屉
-  html += '<details class="gk-details-inline">' +
-    '<summary>记忆与压缩（占用 ' + (ctx.usage_pct || 0) + '% · 触发 ' + (ctx.compress_ratio_pct || 75) + '% · 记忆 ' + mems.length + ' 条）</summary>' +
-    '<div class="gk-details-body" style="gap:10px;padding-top:6px">' +
-      '<div class="gk-ctrl-group">' +
-        '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="ctxAutoCompress" ' + (ctx.auto_compress !== false ? 'checked' : '') + ' /> 自动压缩</label>' +
-        '<span class="dim">触发线</span>' +
-        '<input class="input" id="ctxRatioPct" type="number" min="20" max="95" value="' + (ctx.compress_ratio_pct || 75) + '" style="width:72px" />' +
-        '<span class="dim">%</span>' +
-        '<button class="btn btn-sm" id="btnSaveCtxCfg">保存</button>' +
-        '<button class="btn btn-sm btn-primary" id="btnManualCompress">手动压缩</button>' +
-      '</div>' +
-      (ctx.summary ? '<div class="gk-wb-item"><strong>历史摘要</strong><pre class="report-pre" style="margin:0">' + esc(ctx.summary) + '</pre></div>' : '<div class="dim">尚无压缩摘要</div>') +
-      '<div style="display:flex;flex-direction:column;gap:6px">' +
-        '<strong>实时记忆</strong>' +
-        (mems.length ? mems.map(m =>
-          '<div class="gk-notice-strip"><span><span class="badge">#' + m.id + '</span> ' + esc(m.body) + '</span>' +
-          '<button class="btn btn-sm btn-ghost" data-del-mem="' + m.id + '">移除</button></div>'
-        ).join('') : '<div class="dim">暂无实时记忆</div>') +
-        '<div class="gk-ctrl-group">' +
-          '<input class="input" id="newLiveMemInput" placeholder="新增实时记忆…" style="flex:1;min-width:180px" />' +
-          '<button class="btn btn-sm" id="btnAddLiveMem">添加</button>' +
-        '</div>' +
-      '</div>' +
-    '</div></details>';
 
   area.innerHTML = html;
   area.querySelectorAll('.exchange-box .exchange-reply').forEach((node,i) => {

@@ -254,7 +254,7 @@ def build_grading_system_prompt(
         '"annotations":[{"kind":"error_box|skip_step|correct_tick|arrow|label","bbox":[x1,y1,x2,y2],"text":"简短红笔批注≤16字"}],'
         '"sub_tags":["从 ' + "/".join(SUB_TAGS) + ' 中按实情选 0–3 个"],'
         '"confidence":0.0到1.0,'
-        '"feedback":"简洁具体的得分点肯定、首错点名与最小修复提示（260字以内）"}'
+        '"feedback":"详细、结构化的逐问批改解析：先明确得分点与判断依据；若通过，逐问核对关键推导步骤并指出可优化的规范细节或易错边界；若未通过，精确定位首错步骤、说明错因并给出最小修复与正确关键步骤"}'
         "\n注：bbox 为相对对应作答图的归一化 [x1,y1,x2,y2]（0–1 浮点数）；无法确定坐标时省略 bbox。annotations 最多 6 项。"
     )
     if competency_prompt:

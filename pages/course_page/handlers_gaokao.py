@@ -379,6 +379,75 @@ class _GaokaoHandlersMixin:
         except Exception:
             return ""
 
+    def _record_grading_to_teacher_memory_safe(
+        self,
+        course_id: str,
+        module_id: str,
+        ex: dict | None,
+        *,
+        user_answer: str = "",
+        user_process: str = "",
+    ) -> None:
+        """将正式批改结果（仅已明确判分）同步写入本学科教师上下文，便于后续追问与压缩摘要衔接。"""
+        try:
+            ai_store = getattr(self, "ai_store", None)
+            if ai_store is None or not hasattr(ai_store, "record_exchange") or not isinstance(ex, dict):
+                return
+            verdict = str(ex.get("verdict") or "").strip().upper()
+            is_correct = ex.get("is_correct")
+            if verdict == "PASS" or is_correct is True:
+                verdict_label = "通过"
+            elif verdict == "NEEDS_WORK" or is_correct is False:
+                verdict_label = "未通过"
+            else:
+                return
+            stem = str(ex.get("stem") or "").strip()
+            ans_parts: list[str] = []
+            if str(user_answer or "").strip():
+                ans_parts.append(str(user_answer).strip())
+            if str(user_process or "").strip():
+                ans_parts.append(str(user_process).strip())
+            trans = str(ex.get("transcription") or "").strip()
+            rec_ans = str(ex.get("recognized_answer") or "").strip()
+            if trans:
+                ans_parts.append(f"【作答转写】{trans}")
+            elif rec_ans:
+                ans_parts.append(f"【识别答案】{rec_ans}")
+            prompt_parts: list[str] = ["【正式批改记录】"]
+            if stem:
+                prompt_parts.append(f"【当前题目】\n{stem[:1200]}")
+            prompt_parts.append(f"【学生作答】\n{chr(10).join(ans_parts) if ans_parts else '[附作答图片]'}")
+            reply_parts: list[str] = [f"【批改结论】{verdict_label}"]
+            score = ex.get("score")
+            max_score = ex.get("max_score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                reply_parts[0] += f"（{score}/{max_score}）" if isinstance(max_score, (int, float)) and not isinstance(max_score, bool) else f"（{score} 分）"
+            fb = str(ex.get("process_feedback") or ex.get("feedback") or "").strip()
+            if fb:
+                reply_parts.append(fb)
+            fe = ex.get("first_error")
+            if isinstance(fe, dict) and (fe.get("anchor_text") or fe.get("visual_evidence") or fe.get("error_type")):
+                fe_bits = [str(fe.get(k) or "").strip() for k in ("error_type", "anchor_text", "visual_evidence") if str(fe.get(k) or "").strip()]
+                if fe_bits:
+                    reply_parts.append("【首错定位】" + "；".join(fe_bits))
+            tags = [str(t).strip() for t in (ex.get("sub_tags") or []) if str(t or "").strip()]
+            if tags:
+                reply_parts.append("【标签】" + "、".join(tags))
+            models_used = ex.get("models_used") or []
+            model_label = " / ".join(str(m) for m in models_used if m) if isinstance(models_used, list) else str(models_used or "")
+            img_refs = ex.get("user_image_refs") if isinstance(ex.get("user_image_refs"), list) else None
+            ai_store.record_exchange(
+                course=course_id,
+                unit=module_id,
+                prompt="\n\n".join(prompt_parts),
+                reply="\n".join(reply_parts),
+                model=model_label,
+                image_refs=img_refs,
+                fallback_profile=self._ai_profile("compressor") if hasattr(self, "_ai_profile") else None,
+            )
+        except Exception:
+            pass
+
     def _record_competency_evidence_safe(
         self,
         course_id: str,
@@ -651,6 +720,7 @@ class _GaokaoHandlersMixin:
                 )
                 if not self._should_skip_competency_evidence(ex):
                     self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
+                    self._record_grading_to_teacher_memory_safe(subj, mid, ex, user_answer=str(body.get("user_answer") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -771,6 +841,11 @@ class _GaokaoHandlersMixin:
                 )
                 if not self._should_skip_competency_evidence(ex):
                     self._record_competency_evidence_safe("oep", mid, ex, session_id=str(body.get("session_id") or ""))
+                    self._record_grading_to_teacher_memory_safe(
+                        "oep", mid, ex,
+                        user_answer=str(body.get("answer") or ""),
+                        user_process=str(body.get("process") or ""),
+                    )
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -870,6 +945,11 @@ class _GaokaoHandlersMixin:
                 )
                 if not self._should_skip_competency_evidence(ex):
                     self._record_competency_evidence_safe("physics", mid, ex, session_id=str(body.get("session_id") or ""))
+                    self._record_grading_to_teacher_memory_safe(
+                        "physics", mid, ex,
+                        user_answer=str(body.get("answer") or ""),
+                        user_process=str(body.get("process") or ""),
+                    )
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -979,6 +1059,11 @@ class _GaokaoHandlersMixin:
                 )
                 if not self._should_skip_competency_evidence(ex):
                     self._record_competency_evidence_safe("chinese", mid, ex, session_id=str(body.get("session_id") or ""))
+                    self._record_grading_to_teacher_memory_safe(
+                        "chinese", mid, ex,
+                        user_answer=str(body.get("answer") or ""),
+                        user_process=str(body.get("process") or ""),
+                    )
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1095,6 +1180,7 @@ class _GaokaoHandlersMixin:
                     )
                 if not self._should_skip_competency_evidence(ex):
                     self._record_competency_evidence_safe(subj, mid, ex, session_id=str(body.get("session_id") or ""))
+                    self._record_grading_to_teacher_memory_safe(subj, mid, ex, user_answer=ans, user_process=proc)
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}

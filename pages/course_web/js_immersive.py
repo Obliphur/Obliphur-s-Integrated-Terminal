@@ -996,8 +996,44 @@ function renderImmersiveOverlay() {
             if (inpEl) inpEl.value = '';
             saveImmersiveResume(m, true);
           }
-          const fb = r.exercise.process_feedback || (r.exercise.needs_rescan ? '图片暂不可读，请重拍或用编辑器去阴影后再提交。' : (r.exercise.needs_user_confirm ? '请核对识别转写后重新提交批改。' : (r.exercise.is_correct ? '批改通过！' : '已生成批改反馈，请查看解析。')));
-          m.messages.push({ role: 'ai', text: fb });
+          const exRes = r.exercise;
+          const verdict = String(exRes.verdict || '').toUpperCase();
+          const isPass = verdict === 'PASS' || exRes.is_correct === true;
+          const isFail = verdict === 'NEEDS_WORK' || exRes.is_correct === false;
+          if (isPass) m.teacherConfirmed = true;
+          const headerLabel = isPass ? '通过'
+            : (isFail ? '未通过'
+              : (verdict === 'UNREADABLE' || exRes.needs_rescan ? '需重拍核验'
+                : (verdict === 'CONFLICT' || exRes.needs_user_confirm ? '存在冲突，待确认'
+                  : (verdict === 'QUESTION_INVALID' ? '原题有误' : '已生成批改反馈'))));
+          const metaBits = [];
+          if (typeof exRes.score === 'number') {
+            metaBits.push(typeof exRes.max_score === 'number' ? (exRes.score + ' / ' + exRes.max_score + ' 分') : (exRes.score + ' 分'));
+          }
+          if (Array.isArray(exRes.models_used) && exRes.models_used.length) {
+            metaBits.push(exRes.models_used.join(' / '));
+          }
+          if (exRes.consensus_state === 'single_model') metaBits.push('单路评阅');
+          else if (exRes.consensus_state === 'agreed') metaBits.push('双路一致');
+          else if (exRes.consensus_state === 'arbitrated') metaBits.push('仲裁裁决');
+          const parts = ['**批改结果：' + headerLabel + '**' + (metaBits.length ? ('（' + metaBits.join(' · ') + '）') : '')];
+          if (exRes.recognized_answer) parts.push('**识别答案：** ' + exRes.recognized_answer);
+          if (exRes.transcription) parts.push('**作答转写：** ' + exRes.transcription);
+          const fb = exRes.process_feedback || exRes.feedback || (exRes.needs_rescan ? '图片暂不可读，请重拍或用编辑器去阴影后再提交。' : (exRes.needs_user_confirm ? '请核对识别转写后重新提交批改。' : (isPass ? '步骤与结论均正确。' : '请结合题卡参考解析核对步骤。')));
+          parts.push('**批改解析：**\n' + fb);
+          if (exRes.first_error && (exRes.first_error.anchor_text || exRes.first_error.visual_evidence || exRes.first_error.error_type)) {
+            const feBits = [exRes.first_error.error_type, exRes.first_error.anchor_text, exRes.first_error.visual_evidence].filter(Boolean);
+            if (feBits.length) parts.push('**首错定位：** ' + feBits.join('；'));
+          }
+          if (Array.isArray(exRes.annotations) && exRes.annotations.length) {
+            const annText = exRes.annotations.map(a => a && a.text).filter(Boolean).join('；');
+            if (annText) parts.push('**批注要点：** ' + annText);
+          }
+          if (Array.isArray(exRes.sub_tags) && exRes.sub_tags.length) {
+            parts.push('**标签：** ' + exRes.sub_tags.join('、'));
+          }
+          m.messages.push({ role: 'ai', text: parts.join('\n\n') });
+          if (!needAction && typeof fetchState === 'function') fetchState({ fromSse: true });
         } else {
           m.error = (r && r.error) || '正式批改失败，请稍后重试。';
         }

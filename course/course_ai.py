@@ -1959,6 +1959,51 @@ class CourseAIStore:
 
         return {"exchange": entry, "context": snap}
 
+    def record_exchange(
+        self,
+        *,
+        course: str,
+        unit: str = "",
+        prompt: str,
+        reply: str,
+        model: str = "",
+        image_refs: list[dict[str, Any]] | None = None,
+        fallback_profile: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """直接记录一轮正式批改/教学结果到本学科教师上下文，不发起额外模型请求。"""
+        cid = _normalize_course_id(course)
+        p_txt = str(prompt or "").strip()
+        r_txt = str(reply or "").strip()
+        if not r_txt:
+            return self.context_snapshot(course=cid)
+        with self._lock:
+            ctx = self._state["context"]
+            eid = int(ctx["next_exchange_id"])
+            ctx["next_exchange_id"] = eid + 1
+            entry: dict[str, Any] = {
+                "id": eid,
+                "request_id": uuid.uuid4().hex,
+                "course": cid,
+                "unit": str(unit or ""),
+                "prompt": p_txt or "[附作答图片]",
+                "reply": r_txt,
+                "model": str(model or ""),
+                "created_at": _now_iso(),
+            }
+            if image_refs:
+                entry["image_refs"] = list(image_refs)
+            ctx["exchanges"].append(entry)
+            ctx["exchanges"] = ctx["exchanges"][-400:]
+            self._save()
+
+        snap = self.context_snapshot(course=cid)
+        if snap["auto_compress"] and (
+            snap["usage_pct"] >= snap["compress_ratio_pct"]
+            or snap["estimated_tokens"] >= snap["estimated_token_threshold"]
+        ):
+            self._schedule_bg_compress(course=cid, fallback_profile=fallback_profile)
+        return {"exchange": entry, "context": snap}
+
     def _schedule_bg_compress(self, *, course: str | None = None, fallback_profile: dict[str, Any] | None = None) -> None:
         key = str(course or "__global__")
         with self._lock:
