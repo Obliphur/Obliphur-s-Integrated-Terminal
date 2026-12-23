@@ -176,7 +176,7 @@ private fun SecondaryHeroButton(
 /** "我累了": 手机上固定在 Timer 页的右下角, 半透明 (合约中 / 外出中 / 本周已领完时隐藏). 由主界面叠在页面上. */
 @Composable
 fun BonusCorner(modifier: Modifier = Modifier) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val t = core.timer
@@ -189,7 +189,7 @@ fun BonusCorner(modifier: Modifier = Modifier) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TimerScreen() {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val t = core.timer
@@ -495,7 +495,7 @@ fun TimerScreen() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NetScreen() {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val n = core.net

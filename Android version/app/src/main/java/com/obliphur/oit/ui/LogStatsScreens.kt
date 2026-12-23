@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,7 +108,7 @@ private fun fogNoise(words: List<IntArray>, at: java.time.LocalDateTime): String
 
 @Composable
 fun HourLogScreen(go: (String) -> Unit) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val dm = core.dm
@@ -227,7 +228,8 @@ private fun HourRow(label: String, stored: List<String>, editable: List<Boolean>
 
 @Composable
 fun CalendarScreen() {
-    LocalTick.current
+    LocalTick.current.value
+    val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
     val core = OitApp.instance.core
     var last by rememberSaveable { mutableStateOf(false) }
@@ -237,17 +239,21 @@ fun CalendarScreen() {
     val prefix = "%d-%02d".format(ym.year, ym.monthValue)
     // 合约的黑雾 (MECHANICS 18.3): 随机的学习时长, 月份和合计写成 ???
     val fog = core.contract.fog()
-    val data = if (fog) java.util.Random("${core.contract.id}/$prefix".hashCode().toLong()).let { r ->
-        (1..ym.lengthOfMonth()).map { ym.atDay(it) }.filter { !it.isAfter(today) }
-            .associate { it.key() to Math.round((16 + r.nextDouble() * 64) * 10) / 10.0 }      // 16 ~ 80 h
-    } else if (kind != "study") {
-        // 休息 / 空闲 / 睡眠: 只有最近 7 天有专注计时记录, 更早的日子不写
-        val now = LocalDateTime.now()
-        val live = core.timer.calendarLive()
-        (1..ym.lengthOfMonth()).map { ym.atDay(it) }
-            .filter { !it.isAfter(today) && !it.isBefore(today.minusDays(6)) }
-            .associate { d -> d.key() to (core.dm.dayKinds(d, if (d == today) live else null, now)[kind] ?: 0.0) / 3600.0 }
-    } else core.dm.monthStudy(prefix)
+    // 每秒的重组只重画界面; 月份数据按分钟 / 状态变化才重算 (以前每秒把整月数据算一遍)
+    val minute = LocalDateTime.now().let { it.hour * 60 + it.minute }
+    val data = remember(dataVersion, kind, last, prefix, fog, minute) {
+        if (fog) java.util.Random("${core.contract.id}/$prefix".hashCode().toLong()).let { r ->
+            (1..ym.lengthOfMonth()).map { ym.atDay(it) }.filter { !it.isAfter(today) }
+                .associate { it.key() to Math.round((16 + r.nextDouble() * 64) * 10) / 10.0 }      // 16 ~ 80 h
+        } else if (kind != "study") {
+            // 休息 / 空闲 / 睡眠: 只有最近 7 天有专注计时记录, 更早的日子不写
+            val now = LocalDateTime.now()
+            val live = core.timer.calendarLive()
+            (1..ym.lengthOfMonth()).map { ym.atDay(it) }
+                .filter { !it.isAfter(today) && !it.isBefore(today.minusDays(6)) }
+                .associate { d -> d.key() to (core.dm.dayKinds(d, if (d == today) live else null, now)[kind] ?: 0.0) / 3600.0 }
+        } else core.dm.monthStudy(prefix)
+    }
     PageColumn {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (fog) "???" else prefix, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = o.text,
@@ -385,7 +391,7 @@ private fun ContractRecords() {
 /** 统计页: 最近 15 条合约违规的提示文字 (黑雾时全部是 ???, 不足 15 条补满). */
 @Composable
 private fun ViolationRecords() {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val fog = core.contract.fog()
@@ -433,7 +439,8 @@ private fun JournalBlock() {
 
 @Composable
 fun StatsScreen() {
-    LocalTick.current
+    LocalTick.current.value
+    val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
     val core = OitApp.instance.core
     val ctx = LocalContext.current
@@ -491,16 +498,20 @@ fun StatsScreen() {
         val prefix = if (last) lastM else thisM
         val blank = tr("空白")
         val fog = core.contract.fog()
-        val data: Map<String, Double> = if (fog) {
-            // 合约的黑雾 (MECHANICS 18.3): 不显示真正的数据, 10 个没有意义的项, 比例随机, 名字都是 ???
-            val r = java.util.Random("${core.contract.id}/$page/$prefix".hashCode().toLong())
-            (0 until FOG_ITEMS).associate { "???" + "\u200b".repeat(it) to (1 + r.nextDouble() * 8) * 3600 }
-        } else when (page) {
-            "log" -> core.dm.hourActivitySeconds(prefix)
-            "window" -> core.dm.windowSeconds(prefix, device).entries.groupBy({
-                when (it.key) { "" -> blank; "?" -> tr("未知程序"); "OIT" -> "OIT"; else -> appLabel(ctx, it.key) }
-            }, { it.value }).mapValues { it.value.sum() }
-            else -> tallyItems(core.net.usageByReason(prefix))
+        val minute = LocalDateTime.now().let { it.hour * 60 + it.minute }
+        // 按分钟 / 状态变化缓存: 每秒的重组不再重算整月的统计
+        val data: Map<String, Double> = remember(dataVersion, page, last, device, prefix, fog, minute) {
+            if (fog) {
+                // 合约的黑雾 (MECHANICS 18.3): 不显示真正的数据, 10 个没有意义的项, 比例随机, 名字都是 ???
+                val r = java.util.Random("${core.contract.id}/$page/$prefix".hashCode().toLong())
+                (0 until FOG_ITEMS).associate { "???" + "\u200b".repeat(it) to (1 + r.nextDouble() * 8) * 3600 }
+            } else when (page) {
+                "log" -> core.dm.hourActivitySeconds(prefix)
+                "window" -> core.dm.windowSeconds(prefix, device).entries.groupBy({
+                    when (it.key) { "" -> blank; "?" -> tr("未知程序"); "OIT" -> "OIT"; else -> appLabel(ctx, it.key) }
+                }, { it.value }).mapValues { it.value.sum() }
+                else -> tallyItems(core.net.usageByReason(prefix))
+            }
         }
         Text("${if (last) tr("上月") else tr("本月")} · $prefix", fontWeight = FontWeight.Bold, color = o.text)
         PieBlock(data, pct, if (page == "window" && !fog) blank else null, if (fog) "???" else tr("其他"))
@@ -574,10 +585,13 @@ private fun PieBlock(data: Map<String, Double>, pct: Boolean, blankName: String?
 /** 最近 7 天, 每天 24 根条, 每根代表一小时, 按比例分成专注 / 休息 / 空白. 点一下看分钟数. */
 @Composable
 private fun FocusBars() {
+    LocalTick.current.value
+    val dataVersion by OitApp.instance.version.collectAsState()
     val o = LocalOit.current
     val core = OitApp.instance.core
     val today = LocalDate.now()
     val now = LocalDateTime.now()
+    val minute = now.hour * 60 + now.minute
     var sel by remember { mutableStateOf<Pair<LocalDate, Int>?>(null) }
     val live = core.timer.live()
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -592,7 +606,10 @@ private fun FocusBars() {
     val fog = core.contract.fog()
     for (i in 0 until 7) {
         val day = today.minusDays(i.toLong())
-        val hours = if (fog) fogHours(core.contract.id, day, now) else core.dm.focusHours(day, live)
+        // 7 天 × 全量专注段的重算以前每秒都跑; 现在只在状态变化 / 跨分钟时重算
+        val hours = remember(day, fog, live, dataVersion, minute) {
+            if (fog) fogHours(core.contract.id, day, now) else core.dm.focusHours(day, live)
+        }
         Text(if (fog) "???" else "%02d-%02d %s".format(day.monthValue, day.dayOfMonth, weekNames[day.dayOfWeek.value - 1]) +
             if (i == 0) "  " + tr("今天") else "", fontSize = 12.sp, color = o.dim)
         Canvas(Modifier.fillMaxWidth().height(34.dp).pointerInput(day) {
@@ -615,7 +632,10 @@ private fun FocusBars() {
         }
     }
     sel?.let { (d, h) ->
-        val (s, b) = (if (fog) fogHours(core.contract.id, d, now) else core.dm.focusHours(d, live))[h]
+        val dayHours = remember(d, fog, live, dataVersion, minute) {
+            if (fog) fogHours(core.contract.id, d, now) else core.dm.focusHours(d, live)
+        }
+        val (s, b) = dayHours[h]
         Text((if (fog) "??? " else "%02d-%02d ".format(d.monthValue, d.dayOfMonth)) +
             "%02d:00–%02d:00 · ".format(h, (h + 1) % 24) +
             tr("专注 {s} 分 · 休息 {b} 分", "s" to Math.round(s / 60), "b" to Math.round(b / 60)),

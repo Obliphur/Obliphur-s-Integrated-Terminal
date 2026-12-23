@@ -21,6 +21,8 @@ interface Host {
     fun toast(t: Toast)
     fun noticesChanged()
     fun changed()
+    /** 每秒一次的时间推进: 只让按秒显示的界面刷新, 不算状态变化. */
+    fun ticked() {}
     /** 按当前状态让 VPN 就位; force=true 是定期复查 (VPN 被关掉了就重新打开). */
     fun applyNet(force: Boolean)
     /** 放出整点提示音, 放完 (最多等 10 秒) 后调用 done. */
@@ -292,6 +294,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         comm.leader = { commLeader() }
         comm.pcOnline = { pcOnline() }
         comm.onSync = { syncNow() }
+        comm.onChanged = { changed() }                   // 沟通的状态变化也要让根界面 (未读、角标) 刷新
         comm.devices = { deviceList() }
         // 沟通只能在休息 / 空闲时用 (专注 / 睡眠 / 外出中不能用); 合约的"无言为真" (社交软件和与 AI 聊天的软件禁止联网) 生效期间也不能用
         comm.blocked = { commBlocked() }
@@ -960,8 +963,8 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         if (now.toLocalDate().key() != dm.todayDate) onMidnight()
 
         when (net.tick(dt)) {
-            "started" -> toast(tr("网络已开启."), "success")
-            "ended" -> toast(tr("时间到,网络已断开."), "warn")
+            "started" -> { toast(tr("网络已开启."), "success"); changed() }
+            "ended" -> { toast(tr("时间到,网络已断开."), "warn"); changed() }
         }
         timer.tick()
         runCatching { prescript.tick() }
@@ -1008,7 +1011,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
             lastAppSample = m
             sampleApp()
         }
-        changed()
+        host.ticked()
         host.scheduleWake(nextWake())
     }
 
@@ -1049,6 +1052,7 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         // 不清 promptSlot: 昨天 23:00 那格现在显示在今天最上方, 仍可填写
         dm.finalizeHours()
         dm.saveHours()
+        changed()                       // 跨天: 日期相关的界面要立刻刷新
     }
 
     /** at: 刚到的整点 / 半点. */

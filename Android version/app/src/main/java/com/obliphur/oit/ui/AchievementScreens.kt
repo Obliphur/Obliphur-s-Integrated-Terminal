@@ -30,7 +30,7 @@ import com.obliphur.oit.core.tr
 /** 每个成就一张卡片. 没达成的只显示名字 (隐藏成就连名字也不显示), 不显示进度和条件. */
 @Composable
 fun AchievementScreen(onBack: () -> Unit) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val ach = OitApp.instance.core.ach
     PageColumn {
@@ -66,7 +66,7 @@ fun AchievementScreen(onBack: () -> Unit) {
 /** 达成提示: 浮在界面上方, 只能手动关闭 (✕); 点提示本身打开成就页 (同时关掉它). 同时最多显示 3 个, 其余排队. */
 @Composable
 fun AchievementPopups(onOpen: () -> Unit) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     // 合约的黑雾 (MECHANICS 18.3): 达成提示等合约结束后再弹出

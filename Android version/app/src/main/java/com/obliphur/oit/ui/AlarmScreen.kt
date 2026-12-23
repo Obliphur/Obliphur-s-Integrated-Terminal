@@ -97,7 +97,7 @@ private fun importAlarmFile(ctx: android.content.Context, uri: Uri): Pair<String
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AlarmSettings() {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val ctx = LocalContext.current
     val core = OitApp.instance.core
@@ -200,7 +200,7 @@ fun AlarmSettings() {
 /** 沟通页 ⏰: 把现在聊的对象设为共时闹钟 (一次只有一个), 手动选哪些设备响铃. 改了就生效, 随设备同步. */
 @Composable
 fun CoAlarmDialog(onDismiss: () -> Unit) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val comm = core.comm

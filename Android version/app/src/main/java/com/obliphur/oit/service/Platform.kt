@@ -183,27 +183,35 @@ class CoreService : Service() {
     private val loop = object : Runnable {
         override fun run() {
             val app = OitApp.instance
-            // 唤醒锁拿着却隔了很久才轮到这里: 这段时间 OIT 被系统冻结了 (见 Background.noteGap)
-            val now = SystemClock.elapsedRealtime()
-            if (lastRun > 0) Background.noteGap(now - lastRun, wake != null)
-            lastRun = now
-            app.core.tick()
-            runCatching { app.recordManager.tick() }      // 合约录像的开始 / 停止 (MECHANICS 18.8)
-            if (++n % 5 == 0) {
-                Notifier.updateStatus(this@CoreService)
-                holdLocks(app.core.hasPeers())
-                // 计划变了才动 VPN (例如开发者模式下刚绑定了设备: 要开一个全部放行的 VPN, 见 Core.vpnPlan)
-                app.applyNet(false)
-                app.maybeRelay()
-                // 联动程序 (15.8): 保持它在运行 (不绑定设备也一样); 外出的计划结束时刻告诉它 (外出期间的设备不算离线)
-                runCatching {
-                    val dir = java.io.File(filesDir, "data")
-                    com.obliphur.oit.sync.LinkFiles.writeHold(dir, app.core.linkHoldMs())
-                    Waker.keepalive(this@CoreService, true)
-                    if (n % 30 == 0) LinkService.start(this@CoreService)
+            try {
+                // 唤醒锁拿着却隔了很久才轮到这里: 这段时间 OIT 被系统冻结了 (见 Background.noteGap)
+                val now = SystemClock.elapsedRealtime()
+                if (lastRun > 0) Background.noteGap(now - lastRun, wake != null)
+                lastRun = now
+                // 这里跑在主线程上: 某一步抛出去就是整个进程闪退. 记下来, 下一秒还要接着跑.
+                try { app.core.tick() } catch (e: Exception) {
+                    runCatching { OitAdmin.note(this@CoreService, "tick error ${e.javaClass.simpleName}: ${e.message}") }
                 }
+                runCatching { app.recordManager.tick() }      // 合约录像的开始 / 停止 (MECHANICS 18.8)
+                if (++n % 5 == 0) {
+                    Notifier.updateStatus(this@CoreService)
+                    holdLocks(app.core.hasPeers())
+                    // 计划变了才动 VPN (例如开发者模式下刚绑定了设备: 要开一个全部放行的 VPN, 见 Core.vpnPlan)
+                    app.applyNet(false)
+                    app.maybeRelay()
+                    // 联动程序 (15.8): 保持它在运行 (不绑定设备也一样); 外出的计划结束时刻告诉它 (外出期间的设备不算离线)
+                    runCatching {
+                        val dir = java.io.File(filesDir, "data")
+                        com.obliphur.oit.sync.LinkFiles.writeHold(dir, app.core.linkHoldMs())
+                        Waker.keepalive(this@CoreService, true)
+                        if (n % 30 == 0) LinkService.start(this@CoreService)
+                    }
+                }
+            } catch (e: Exception) {
+                runCatching { OitAdmin.note(this@CoreService, "service loop error ${e.javaClass.simpleName}: ${e.message}") }
+            } finally {
+                handler.postDelayed(this, 1000)
             }
-            handler.postDelayed(this, 1000)
         }
     }
 
@@ -281,7 +289,9 @@ class CoreService : Service() {
 /** 设备睡眠时用闹钟按时叫醒: 联网时间到, 休息结束, 整点, 还在吗 …… */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        OitApp.instance.core.tick()
+        try { OitApp.instance.core.tick() } catch (e: Exception) {
+            runCatching { OitAdmin.note(ctx, "alarm tick error ${e.javaClass.simpleName}: ${e.message}") }
+        }
         CoreService.start(ctx)
         Waker.keepalive(ctx, true)                      // 无论是否绑定设备都重新武装保活闹钟
         if (OitApp.instance.core.hasPeers()) {          // 保活闹钟把被划掉的 OIT 叫起来了 (15.8)

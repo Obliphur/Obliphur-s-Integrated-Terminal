@@ -5,8 +5,10 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -51,8 +53,8 @@ val THEMES = mapOf(
 )
 
 val LocalOit = staticCompositionLocalOf { THEMES["classic"]!! }
-/** 状态版本号: 读它的界面会随 Core 的每次变化刷新. */
-val LocalTick = compositionLocalOf { 0L }
+/** 重画信号 (每秒 + 状态每次变化): 读 `LocalTick.current.value` 的界面才跟着刷新, 根界面只传不读. */
+val LocalTick = compositionLocalOf<State<Long>> { mutableStateOf(0L) }
 
 @Composable
 fun OitTheme(theme: String, fontScale: Float, content: @Composable () -> Unit) {

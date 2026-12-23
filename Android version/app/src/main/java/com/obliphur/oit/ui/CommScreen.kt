@@ -303,28 +303,40 @@ fun CommScreen(go: (String) -> Unit) {
     var voiceSession by remember { mutableStateOf(0) }
     var voiceAutoRunning by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        var snapshotComm = -1
+        var snapshotCore = -1L
+        var snapshotMinute = -1L
         while (true) {
             if (comm.voice.state == "failed" && comm.voice.error.isNotEmpty()) { core.toast(tr(comm.voice.error), "warn"); comm.voice.error = "" }
             if ((comm.blocked().isNotEmpty() || !comm.voice.playAllowed()) && comm.voice.state in listOf("playing", "loading")) comm.voice.stop()
             if (!comm.voice.playAllowed() && voiceAutoRunning) { voiceSession++; voiceAutoRunning = false }
             if (comm.version != ver) ver = comm.version
-            if (coreadInv != comm.coreadInvite()) coreadInv = comm.coreadInvite()
-            val (text, kind) = comm.otherStatusDisplay()
-            if (text != otherStatus) otherStatus = text
-            if (kind != otherStatusKind) otherStatusKind = kind
-            comm.tensionDisplay(core.settings.showTension).let { if (it != tensionText) tensionText = it }
-            if (core.jointAsk != jointAsk) jointAsk = core.jointAsk
-            (comm.packageDraftLabel() to comm.jointStatusText()).let { if (it != jointLine) jointLine = it }
-            (comm.jointInvite() != null).let { if (it != invite) invite = it }
-            comm.shareOn().let { if (it != shareOn) shareOn = it }
-            comm.shareAsking().let { if (it != shareAsk) shareAsk = it }
-            comm.shiftAsking().let { if (it != shiftAsk) shiftAsk = it }
-            comm.shareInvite().let { if (it != shareInv) shareInv = it }
-            comm.scenarioOn().let { if (it != scenarioOn) scenarioOn = it }
-            comm.scenarioAsking().let { if (it != scenarioAsk) scenarioAsk = it }
-            comm.scenarioInvite().let { if (it != scenarioInv) scenarioInv = it }
-            comm.loveInvite().let { if (it != loveInv) loveInv = it }
-            comm.burstConsentRulesFor().isNotEmpty().let { if (it != hasConsentRules) hasConsentRules = it }
+            // 下面这些会列人设目录、读模板、重算日程 (很重): 只在沟通 / 核心状态变了或跨分钟时算一次.
+            // 以前每 250ms 全算一遍, 聊天页开着就一直在主线程上跑这些.
+            val coreVersion = OitApp.instance.version.value
+            val minute = System.currentTimeMillis() / 60_000L
+            if (comm.version != snapshotComm || coreVersion != snapshotCore || minute != snapshotMinute) {
+                snapshotComm = comm.version
+                snapshotCore = coreVersion
+                snapshotMinute = minute
+                if (coreadInv != comm.coreadInvite()) coreadInv = comm.coreadInvite()
+                val (text, kind) = comm.otherStatusDisplay()
+                if (text != otherStatus) otherStatus = text
+                if (kind != otherStatusKind) otherStatusKind = kind
+                comm.tensionDisplay(core.settings.showTension).let { if (it != tensionText) tensionText = it }
+                if (core.jointAsk != jointAsk) jointAsk = core.jointAsk
+                (comm.packageDraftLabel() to comm.jointStatusText()).let { if (it != jointLine) jointLine = it }
+                (comm.jointInvite() != null).let { if (it != invite) invite = it }
+                comm.shareOn().let { if (it != shareOn) shareOn = it }
+                comm.shareAsking().let { if (it != shareAsk) shareAsk = it }
+                comm.shiftAsking().let { if (it != shiftAsk) shiftAsk = it }
+                comm.shareInvite().let { if (it != shareInv) shareInv = it }
+                comm.scenarioOn().let { if (it != scenarioOn) scenarioOn = it }
+                comm.scenarioAsking().let { if (it != scenarioAsk) scenarioAsk = it }
+                comm.scenarioInvite().let { if (it != scenarioInv) scenarioInv = it }
+                comm.loveInvite().let { if (it != loveInv) loveInv = it }
+                comm.burstConsentRulesFor().isNotEmpty().let { if (it != hasConsentRules) hasConsentRules = it }
+            }
             kotlinx.coroutines.delay(250)
         }
     }
@@ -989,7 +1001,7 @@ private fun Avatar(avatar: AvatarImage, mine: Boolean, fallback: String, size: I
 
 @Composable
 fun CommSettings() {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val ctx = LocalContext.current
     val core = OitApp.instance.core

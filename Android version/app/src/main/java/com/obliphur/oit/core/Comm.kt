@@ -3259,6 +3259,8 @@ class Comm(
     /** 本机 + 绑定的设备 (id, 名字): 共时闹钟选响铃的设备用. Core 接上. */
     var devices: () -> List<Pair<String, String>> = { emptyList() }
     var onSync: (() -> Unit)? = null
+    /** 沟通状态改了: 让根界面 (未读、角标) 也跟着刷新. Core 接上. */
+    var onChanged: (() -> Unit)? = null
     var snapshot: () -> CommSnap? = { null }
     /** 系统触发的请求 (主动发 / 重试): 这条系统消息先不进记录, 对方真的回复了才和回复一起记下. */
     private class Extra(val body: String, val api: String, val relationshipRequest: Long = 0L)
@@ -3823,7 +3825,10 @@ class Comm(
         }
     }
 
-    private fun changed() { version++ }
+    private fun changed() {
+        version++
+        runCatching { onChanged?.invoke() }
+    }
 
     /** 请求日志 comm.log (数据目录, 明文): 什么时候发的, 多大, 花了多久, 出了什么错. 不记聊天内容和 Key. */
     private fun log(text: String) {

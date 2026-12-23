@@ -44,6 +44,8 @@ class OitApp : Application(), Host {
 
     /** 每次状态变化 +1; 界面观察它来刷新. */
     val version = MutableStateFlow(0L)
+    /** 每秒 +1 (状态变化时也 +1): 只给需要按秒刷新的界面读, 根界面不读它, 免得每秒整页重组. */
+    val redraw = MutableStateFlow(0L)
     val toasts = MutableSharedFlow<Toast>(extraBufferCapacity = 32)
     val notices = MutableStateFlow<List<Notice>>(emptyList())
     val navRequests = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -218,6 +220,11 @@ class OitApp : Application(), Host {
 
     override fun changed() {
         version.value = version.value + 1
+        redraw.value = redraw.value + 1
+    }
+
+    override fun ticked() {
+        redraw.value = redraw.value + 1
     }
 
     override fun applyNet(force: Boolean) {

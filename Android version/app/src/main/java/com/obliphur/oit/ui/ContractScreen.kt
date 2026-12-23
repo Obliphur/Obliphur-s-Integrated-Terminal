@@ -275,7 +275,7 @@ private fun recStatus(c: Contract): String {
 
 @Composable
 fun ContractScreen() {
-    LocalTick.current
+    LocalTick.current.value
     val p = contractColors()
     val core = OitApp.instance.core
     val c = core.contract

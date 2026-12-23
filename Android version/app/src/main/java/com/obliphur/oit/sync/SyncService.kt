@@ -292,6 +292,8 @@ class SyncService(
 
     private val file = File(dir, "sync_state.json")
     private val lock = ReentrantLock()
+    /** 写盘串行用 (save() 会从多个线程调用, .tmp 是共用的). 构造时 init 就会调 save(), 所以要在最前面. */
+    private val saveLock = Any()
     @Volatile var dead = false
     var port: Int = 0
         private set
@@ -352,10 +354,13 @@ class SyncService(
 
     private fun save() {
         if (dead) return
-        lock.withLock {
+        synchronized(saveLock) {
+            // 快照在状态锁里取 (保证一致和先后顺序), JSON 序列化之后的写文件 / fsync 都在锁外.
+            // 以前整段都在 lock 里: 同步线程一写盘, 界面线程的 peers() / deviceStates() 就跟着卡住.
+            val json = lock.withLock { state.toString() }
             try {
                 val tmp = File(file.path + ".tmp")
-                tmp.writeText(state.toString())
+                tmp.writeText(json)
                 if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
             } catch (_: Exception) {
             }

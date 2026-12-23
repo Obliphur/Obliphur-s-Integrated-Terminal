@@ -245,7 +245,7 @@ private fun Target(active: Boolean, content: @Composable () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(tab: String, setTab: (String) -> Unit, act: MainActivity) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val s = core.settings
@@ -713,7 +713,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
     fun open(i: Intent) = runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     if (tab == "basic") Target(target == "update") { SettingsCard {
         // 更新 (MECHANICS 16)
-        LocalTick.current
+        LocalTick.current.value
         val u = app.updater
         Text(tr("⬆  更新"), fontWeight = FontWeight.Bold, color = o.text)
         val state = when (u.state) {
@@ -814,7 +814,7 @@ private fun PageExtras(tab: String, act: MainActivity, target: String?) {
 
 @Composable
 private fun RecordingsCard(act: MainActivity) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val ctx = LocalContext.current
     val app = OitApp.instance
@@ -866,7 +866,7 @@ private fun RecordingsCard(act: MainActivity) {
 
 @Composable
 fun ResetScreen() {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val ctx = LocalContext.current
     var confirm by remember { mutableStateOf("") }

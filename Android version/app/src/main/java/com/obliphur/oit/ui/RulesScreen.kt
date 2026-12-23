@@ -80,7 +80,7 @@ fun ruleToast(r: RuleResult, item: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RulesScreen(go: (String) -> Unit) {
-    LocalTick.current
+    LocalTick.current.value
     val o = LocalOit.current
     val core = OitApp.instance.core
     val mode = core.settings.str("FILTER_MODE")

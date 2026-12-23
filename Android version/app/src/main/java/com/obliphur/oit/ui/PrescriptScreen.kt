@@ -63,7 +63,7 @@ fun PrescriptScreen(onExit: () -> Unit) {
     val core = OitApp.instance.core
     val eng = core.prescript
     val ctx = LocalContext.current
-    LocalTick.current                                  // 每秒的刷新: 整点一过按钮就恢复
+    LocalTick.current.value                                  // 每秒的刷新: 整点一过按钮就恢复
     BackHandler { onExit() }
 
     // 这一次打开页面的时刻: 蓝色代码只显示这之后结算出的奖励

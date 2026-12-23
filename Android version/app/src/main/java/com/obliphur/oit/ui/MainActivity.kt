@@ -530,6 +530,7 @@ class MainActivity : ComponentActivity() {
         // 前台服务没在运行 (进程是在后台被拉起来的, 当时不允许启动): 趁界面在前台补上, 离开后 OIT 才不会被暂停
         com.obliphur.oit.service.CoreService.start(this)
         app.core.tick()
+        app.core.changed()          // 回到前台: 权限 / 系统设置可能变了, 刷新横幅和各页状态 (tick 现在只发按秒刷新)
         app.recordManager.tick(); ensureRecordConsent()
         if (app.updateRetry && app.core.settings.bool("UPDATE_CHECK")) {
             app.updateRetry = false
@@ -565,6 +566,8 @@ val PAGES = listOf(
 fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     val app = OitApp.instance
     val v by app.version.collectAsState()
+    // 不在这里读 value (否则根界面每秒都要重组一遍); 只把 State 交给需要按秒刷新的界面自己读.
+    val redrawState = app.redraw.collectAsState()
     val notices by app.notices.collectAsState()
     val core = app.core
     val theme = act.uiTheme
@@ -681,7 +684,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     }
 
     OitTheme(theme, fs) {
-        CompositionLocalProvider(LocalTick provides v) {
+        CompositionLocalProvider(LocalTick provides redrawState) {
             val o = LocalOit.current
             val effectiveChromeTheme = if (page == "contract") theme else core.settings.pageTheme(page)
             val cp = if (page == "contract") contractColors().takeIf { it.side != null } else null
@@ -722,7 +725,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                     containerColor = cp?.bg ?: chromeO.bg,
                     topBar = {
                         TopAppBar(
-                            title = { Text(if (page == "ach") tr("🏆  成就") else navLabel(page, tr(pages.first { it.first == page }.second))) },
+                            title = { Text(if (page == "ach") tr("🏆  成就") else navLabel(page, tr(pages.firstOrNull { it.first == page }?.second ?: page))) },
                             navigationIcon = {
                                 TextButton({ scope.launch { drawer.open() } }) { Text(I18n.ic("☰"), fontSize = 22.sp, color = cp?.text ?: chromeO.text) }
                             },
