@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -1855,6 +1856,7 @@ class CourseAIStore:
         image_metas: list[dict[str, Any]] | None = None,
         image_refs: list[dict[str, Any] | str] | None = None,
         practice_axes=None,
+        review_count: int = 1,
         fallback_profile: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         q = str(prompt or "").strip()
@@ -1906,21 +1908,72 @@ class CourseAIStore:
             user_content = q
         history_msgs.append({"role": "user", "content": user_content})
         from visual_widgets import GUIDE
-        try:
-            raw_reply = call_model_text(prof, system + '\n' + GUIDE, history_msgs)
-        except Exception as exc:
-            if sent_with_imgs and only_question_imgs:
-                from .vision_pipeline import _is_vision_error
-                if _is_vision_error(exc):
-                    history_msgs[-1] = {
-                        "role": "user",
-                        "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前授课教师模型不支持查看图片]",
-                    }
-                    raw_reply = call_model_text(prof, system + '\n' + GUIDE, history_msgs)
-                else:
-                    raise
-            else:
+        full_system = system + '\n' + GUIDE
+
+        def _invoke_teacher(msgs: list[dict[str, Any]]) -> str:
+            local_msgs = list(msgs)
+            try:
+                return call_model_text(prof, full_system, local_msgs)
+            except Exception as exc:
+                if sent_with_imgs and only_question_imgs:
+                    from .vision_pipeline import _is_vision_error
+                    if _is_vision_error(exc):
+                        local_msgs[-1] = {
+                            "role": "user",
+                            "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前授课教师模型不支持查看图片]",
+                        }
+                        return call_model_text(prof, full_system, local_msgs)
                 raise
+
+        try:
+            n_reviews = max(1, min(5, int(review_count or 1)))
+        except (TypeError, ValueError):
+            n_reviews = 1
+
+        if n_reviews <= 1:
+            raw_reply = _invoke_teacher(history_msgs)
+        else:
+            def _run_one(_idx: int) -> tuple[str | None, str]:
+                try:
+                    return _invoke_teacher(history_msgs), ""
+                except Exception as exc:
+                    return None, str(exc)
+
+            with ThreadPoolExecutor(max_workers=n_reviews) as pool:
+                outcomes = list(pool.map(_run_one, range(n_reviews)))
+            drafts = [text for text, _err in outcomes if text and str(text).strip()]
+            if not drafts:
+                errs = [err for _text, err in outcomes if err]
+                raise RuntimeError(f"多路批改均调用失败（{'；'.join(errs[:3]) or '无有效返回'}）")
+            if len(drafts) == 1:
+                raw_reply = drafts[0]
+            else:
+                sections = [f"【主教师独立初审】\n{drafts[0]}"]
+                for idx, d_txt in enumerate(drafts[1:], start=1):
+                    sections.append(f"【辅助评阅 #{idx}】\n{d_txt}")
+                synth_note = (
+                    f"【多路批改汇总任务】\n以上是你（主教师）与 {len(drafts) - 1} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果：\n\n"
+                    + "\n\n".join(sections)
+                    + "\n\n请对照原题、学生作答与图片，逐项核验上述意见：重点排查是否有漏看条件、误读手写、计算/符号/端点偏差或结论分歧。"
+                    "对有争议的步骤独立复核后，以你作为上课教师的口吻直接汇总回复学生（明确给出通过/未通过判断、完整逐问解析，并简要说明核验后的关键纠偏或易错边界；"
+                    "不要在正文提及「子代理」「辅助评阅员」等内部流程词。若确认学生已经真正掌握本题、可以进入下一题，请在回复最末尾另起一行单列 [NEXT_READY]）。"
+                )
+                synth_msgs = list(history_msgs[:-1])
+                base_user = history_msgs[-1]["content"]
+                if isinstance(base_user, list):
+                    synth_msgs.append({
+                        "role": "user",
+                        "content": list(base_user) + [{"type": "text", "text": "\n\n" + synth_note}],
+                    })
+                else:
+                    synth_msgs.append({
+                        "role": "user",
+                        "content": f"{base_user}\n\n{synth_note}",
+                    })
+                try:
+                    raw_reply = _invoke_teacher(synth_msgs)
+                except Exception:
+                    raw_reply = f"（注：多路汇总复核暂未完成，以下为主教师初审意见）\n\n{drafts[0]}"
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
             reply = raw_reply

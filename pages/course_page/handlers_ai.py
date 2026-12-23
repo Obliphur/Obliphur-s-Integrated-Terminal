@@ -258,6 +258,11 @@ class _AIHandlersMixin:
 
             learner_summary = self._build_learner_summary(course)
 
+            try:
+                review_count = max(1, min(5, int(body.get("review_count") or 1)))
+            except (TypeError, ValueError):
+                review_count = 1
+
             def _run_teacher():
                 try:
                     ask_kw = dict(
@@ -271,6 +276,7 @@ class _AIHandlersMixin:
                         image_data=resolved_images,
                         image_metas=all_metas or None,
                         practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
+                        review_count=review_count,
                         fallback_profile=fallback,
                     )
                     if image_refs:
@@ -278,6 +284,7 @@ class _AIHandlersMixin:
                     try:
                         res = self.ai_store.ask_teacher(**ask_kw)
                     except TypeError:
+                        ask_kw.pop("review_count", None)
                         ask_kw.pop("image_refs", None)
                         ask_kw.pop("image_metas", None)
                         res = self.ai_store.ask_teacher(**ask_kw)

@@ -373,6 +373,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     ? (immersiveMode.currentExercise || ((state && state[jobSubject]) && state[jobSubject].current_exercise) || null)
     : null;
   const qImageRefs = (curExForQImg && Array.isArray(curExForQImg.question_image_refs)) ? curExForQImg.question_image_refs : [];
+  const reviewCount = jobKind === 'practice' ? Math.max(1, Math.min(5, Math.round(Number(session.reviewCount || 1) || 1))) : 1;
   postAction({
     type: 'ai_teacher_ask', practice_axes: practiceAxes,
     course: jobSubject,
@@ -382,6 +383,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     image_refs: imgRefs,
     question_image_refs: qImageRefs,
     practice_mode: jobKind === 'practice',
+    review_count: reviewCount,
     lesson_mode: jobKind === 'lesson',
     lesson_id: jobLessonId,
     exercise_id: jobExId,
@@ -616,14 +618,18 @@ function renderImmersiveOverlay() {
           (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
           '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + ' style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
-          (isPractice && ex && ex.id && !m.detached
-            ? '<button class="btn btn-primary" type="button" id="btnImFormalGrade" ' + (locked || m.busy || m.gradeBusy ? 'disabled' : '') + '>' + (m.gradeBusy ? '批改中…' : ((m.pendingImages && m.pendingImages.length) ? ('提交批改（' + m.pendingImages.length + ' 页）') : '提交批改')) + '</button>'
-            : '') +
-          '<button class="btn' + (isPractice && ex && ex.id && !m.detached ? '' : ' btn-primary') + '" type="button" id="btnImSend" ' + (locked || m.busy ? 'disabled' : '') + '>' + (isCheck ? '提交作答' : (isPractice ? '问教师' : '发送')) + '</button>' +
-          '<div class="row" style="gap:4px">' +
+          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy ? 'disabled' : '') + '>' +
+            (isCheck ? '提交作答' : (isPractice ? (Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1 ? ('发送（' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 次）') : '发送') : '发送')) +
+          '</button>' +
+          '<div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
             '<input type="file" id="imImgFile" multiple accept="image/*,.heic,.heif,.bmp,.tif,.tiff" style="display:none" />' +
             '<button class="btn" type="button" id="btnImPickImg" title="上传手写草稿/题目截图" style="padding:2px 7px;font-size:11.5px">贴图</button>' +
             '<button class="btn" type="button" id="btnImCamera" title="选择摄像头并拍照" style="padding:2px 7px;font-size:11.5px">拍照</button>' +
+            (isPractice
+              ? '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);white-space:nowrap" title="设为 1 由主教师直接批改；大于 1 则并行安排 N-1 位同记忆评阅员共同批改，最后由主教师汇总回复">' +
+                  '批改次数<input class="input" id="imReviewCount" type="number" min="1" max="5" value="' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + '" style="width:42px;padding:1px 4px;font-size:11.5px;text-align:center" />' +
+                '</label>'
+              : '') +
             '<label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--text-dim);cursor:pointer;white-space:nowrap" title="勾选后按 Enter 换行，Ctrl+Enter 发送">' +
               '<input type="checkbox" id="chkImCtrlEnter" ' + (sendOnCtrlEnter ? 'checked' : '') + ' />Ctrl+↵' +
             '</label>' +
@@ -668,7 +674,7 @@ function renderImmersiveOverlay() {
       '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
     renderSimpleMd(msg.text) +
     '</div>'
-  ).join('') + (m.busy ? '<div class="im-bubble ai">授课教师正在思考…</div>' : '');
+  ).join('') + (m.busy ? ('<div class="im-bubble ai">' + ((isPractice && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('授课教师正在进行 ' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 路独立批改并汇总…') : '授课教师正在思考…') + '</div>') : '');
 
   let bodyHtml = '';
   if (isPractice || isCheck) {
@@ -942,107 +948,21 @@ function renderImmersiveOverlay() {
       const btnCam = document.getElementById('btnImCamera');
       if (btnCam) btnCam.click();
     } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && (!inpEl || document.activeElement !== inpEl)) {
-      if ((m.pendingImages && m.pendingImages.length) && isPractice && document.getElementById('btnImFormalGrade')) {
+      if ((m.pendingImages && m.pendingImages.length) && isPractice && document.getElementById('btnImSend')) {
         e.preventDefault();
-        document.getElementById('btnImFormalGrade').click();
+        document.getElementById('btnImSend').click();
       }
     }
   };
   window.addEventListener('keydown', _imGlobalKeyFn);
-  const btnFormalGrade = document.getElementById('btnImFormalGrade');
-  if (btnFormalGrade && isPractice && ex && ex.id) {
-    btnFormalGrade.onclick = async () => {
-      if (locked || m.busy || m.gradeBusy || m.advancing) return;
-      const ans = (inpEl && inpEl.value) || '';
-      const refs = (m.pendingImageRefs || []).filter(Boolean);
-      if (!ans.trim() && !(m.pendingImages && m.pendingImages.length)) {
-        m.error = '请先粘贴/拍照上传作答图片，或填写补充文字';
-        renderImmersiveOverlay();
-        return;
-      }
-      m.gradeBusy = true; m.error = ''; renderImmersiveOverlay();
-      try {
-        const payload = {
-          type: 'training_submit_answer',
-          subject: m.subject,
-          module_id: m.moduleId,
-          exercise_id: ex.id,
-          answer: ans,
-          process: '',
-        };
-        if (refs.length) payload.image_refs = refs;
-        const fallbackDataUrls = (m.pendingImages || []).filter(u => typeof u === 'string' && u.startsWith('data:'));
-        if (!refs.length && fallbackDataUrls.length) {
-          payload.image_data_urls = fallbackDataUrls;
-          if (fallbackDataUrls.length === 1) payload.image_data_url = fallbackDataUrls[0];
-        } else if (refs.length && Array.isArray(m.pendingImageRefs)) {
-          const unstored = (m.pendingImages || []).filter((u, idx) => !m.pendingImageRefs[idx] && typeof u === 'string' && u.startsWith('data:'));
-          if (unstored.length) {
-            payload.image_data_urls = unstored;
-            if (unstored.length === 1) payload.image_data_url = unstored[0];
-          }
-        }
-        const r = await postAction(payload);
-        if (immersiveMode !== m) return;
-        if (r && r.ok && r.exercise) {
-          if (r[m.subject]) state[m.subject] = r[m.subject];
-          m.currentExercise = r.exercise;
-          const needAction = !!(r.exercise.needs_rescan || r.exercise.needs_user_confirm || ['UNREADABLE', 'CONFLICT', 'QUESTION_INVALID'].includes(String(r.exercise.verdict || '').toUpperCase()));
-          if (!needAction) {
-            m.pendingImages = [];
-            m.pendingImageRefs = [];
-            m.imageQualityWarns = [];
-            m.draftText = '';
-            if (inpEl) inpEl.value = '';
-            saveImmersiveResume(m, true);
-          }
-          const exRes = r.exercise;
-          const verdict = String(exRes.verdict || '').toUpperCase();
-          const isPass = verdict === 'PASS' || exRes.is_correct === true;
-          const isFail = verdict === 'NEEDS_WORK' || exRes.is_correct === false;
-          if (isPass) m.teacherConfirmed = true;
-          const headerLabel = isPass ? '通过'
-            : (isFail ? '未通过'
-              : (verdict === 'UNREADABLE' || exRes.needs_rescan ? '需重拍核验'
-                : (verdict === 'CONFLICT' || exRes.needs_user_confirm ? '存在冲突，待确认'
-                  : (verdict === 'QUESTION_INVALID' ? '原题有误' : '已生成批改反馈'))));
-          const metaBits = [];
-          if (typeof exRes.score === 'number') {
-            metaBits.push(typeof exRes.max_score === 'number' ? (exRes.score + ' / ' + exRes.max_score + ' 分') : (exRes.score + ' 分'));
-          }
-          if (Array.isArray(exRes.models_used) && exRes.models_used.length) {
-            metaBits.push(exRes.models_used.join(' / '));
-          }
-          if (exRes.consensus_state === 'single_model') metaBits.push('单路评阅');
-          else if (exRes.consensus_state === 'agreed') metaBits.push('双路一致');
-          else if (exRes.consensus_state === 'arbitrated') metaBits.push('仲裁裁决');
-          const parts = ['**批改结果：' + headerLabel + '**' + (metaBits.length ? ('（' + metaBits.join(' · ') + '）') : '')];
-          if (exRes.recognized_answer) parts.push('**识别答案：** ' + exRes.recognized_answer);
-          if (exRes.transcription) parts.push('**作答转写：** ' + exRes.transcription);
-          const fb = exRes.process_feedback || exRes.feedback || (exRes.needs_rescan ? '图片暂不可读，请重拍或用编辑器去阴影后再提交。' : (exRes.needs_user_confirm ? '请核对识别转写后重新提交批改。' : (isPass ? '步骤与结论均正确。' : '请结合题卡参考解析核对步骤。')));
-          parts.push('**批改解析：**\n' + fb);
-          if (exRes.first_error && (exRes.first_error.anchor_text || exRes.first_error.visual_evidence || exRes.first_error.error_type)) {
-            const feBits = [exRes.first_error.error_type, exRes.first_error.anchor_text, exRes.first_error.visual_evidence].filter(Boolean);
-            if (feBits.length) parts.push('**首错定位：** ' + feBits.join('；'));
-          }
-          if (Array.isArray(exRes.annotations) && exRes.annotations.length) {
-            const annText = exRes.annotations.map(a => a && a.text).filter(Boolean).join('；');
-            if (annText) parts.push('**批注要点：** ' + annText);
-          }
-          if (Array.isArray(exRes.sub_tags) && exRes.sub_tags.length) {
-            parts.push('**标签：** ' + exRes.sub_tags.join('、'));
-          }
-          m.messages.push({ role: 'ai', text: parts.join('\n\n') });
-          if (!needAction && typeof fetchState === 'function') fetchState({ fromSse: true });
-        } else {
-          m.error = (r && r.error) || '正式批改失败，请稍后重试。';
-        }
-      } catch (e) {
-        if (immersiveMode === m) m.error = '正式批改异常：' + String((e && e.message) || e);
-      } finally {
-        m.gradeBusy = false;
-        if (immersiveMode === m) renderImmersiveOverlay();
-      }
+  const revCntInp = document.getElementById('imReviewCount');
+  if (revCntInp) {
+    revCntInp.onchange = () => {
+      const v = Math.max(1, Math.min(5, Math.round(Number(revCntInp.value || 1) || 1)));
+      m.reviewCount = v;
+      revCntInp.value = String(v);
+      const sb = document.getElementById('btnImSend');
+      if (sb && isPractice && !isCheck) sb.textContent = v > 1 ? ('发送（' + v + ' 次）') : '发送';
     };
   }
   const sendNow = () => {
