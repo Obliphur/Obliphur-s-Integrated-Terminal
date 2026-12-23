@@ -86,7 +86,7 @@ function renderExternalView(area) {
   let html = '';
   if (extErr) html += '<div class="err-banner">' + esc(extErr) + '</div>';
   html += '<div class="card"><div class="card-title">导入外部题目（跨学科连续问答）</div>' +
-    '<div class="dim">粘贴任意学科的题干文字或上传题目图片，由统一授课教师围绕原题连续解答与追问。</div>' +
+    '<div class="dim">粘贴任意学科的题干文字或上传题目图片，由统一主教师围绕原题连续解答与追问。</div>' +
     '<div class="grid-2">' +
       '<input class="input" id="extTitleInput" placeholder="题目标题（选填）" />' +
       '<input class="input" id="extImageInput" type="file" accept="image/png,image/jpeg,image/webp" />' +
@@ -115,11 +115,11 @@ function renderExternalView(area) {
       (p.history || []).map((h, idx) =>
         '<div><div class="exchange-meta"><strong>你</strong><span>' + esc(h.created_at || '') + '</span></div>' +
         '<div class="exchange-prompt">' + esc(h.prompt || '') + '</div>' +
-        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(h.model || '') + '</span></div>' +
+        '<div class="exchange-meta" style="margin-top:6px"><strong>主教师</strong><span>' + esc(h.model || '') + '</span></div>' +
         '<div class="exchange-reply" data-ext-reply-idx="' + idx + '">' + renderSimpleMd(h.reply || '') + '</div></div>'
       ).join('') +
       '</div>' +
-      '<textarea class="textarea" id="extAskInput" rows="3" placeholder="向授课教师提问（可要求轻提示、关键突破口或完整解析）…"></textarea>' +
+      '<textarea class="textarea" id="extAskInput" rows="3" placeholder="向主教师提问（可要求轻提示、关键突破口或完整解析）…"></textarea>' +
       '<div class="row"><div class="spacer"></div><button class="btn btn-primary" id="btnSendExtAsk" ' + (extBusy ? 'disabled' : '') + '>' +
       (extBusy ? '教师思考中…' : '发送提问') + '</button></div></div>';
   }
@@ -220,7 +220,7 @@ function renderExternalView(area) {
 function renderCustomCourseView(area, cid) {
   const desc = ((state && state.courses_catalog) || []).find(x => x.id === cid) || { name: cid, description: '' };
   area.innerHTML = '<div class="card"><div class="card-title">' + esc(desc.name) + '</div>' +
-    '<div class="dim">' + esc(desc.description || '该科目通过课程注册表挂载，可直接切换至「教师对话」使用统一授课教师。') + '</div></div>';
+    '<div class="dim">' + esc(desc.description || '该科目通过课程注册表挂载，可直接切换至「教师对话」使用统一主教师。') + '</div></div>';
 }
 
 document.querySelectorAll('.sidebar .nav-item[data-view]').forEach(btn => {

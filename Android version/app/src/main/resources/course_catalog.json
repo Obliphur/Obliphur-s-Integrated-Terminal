@@ -56,7 +56,7 @@
       "id": "physics",
       "name": "高考物理",
       "short_label": "PHY",
-      "description": "P01–P16 课标模块、必背二级结论与临界口诀清单、双轴练题、过程评估与统一授课教师。",
+      "description": "P01–P16 课标模块、必背二级结论与临界口诀清单、双轴练题、过程评估与统一主教师。",
       "category": "optional",
       "optional": true,
       "default_enabled": false,

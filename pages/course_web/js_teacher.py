@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""长期课程统一授课教师、教师风格、模型配置与课程模块管理视图。"""
+"""长期课程统一主教师、教师风格、模型配置与课程模块管理视图。"""
 
-JS_TEACHER = r"""// ---- OEP 风格统一授课教师、教师风格、模型配置、OEP 衍生模块与新科目视图 ----
+JS_TEACHER = r"""// ---- OEP 风格统一主教师、教师风格、模型配置、OEP 衍生模块与新科目视图 ----
 
 function _courseLabelById(cid) {
   const cat = (state && state.courses_catalog) || [];
@@ -25,7 +25,7 @@ function renderTeacherView(area, scopedCourse) {
   let html = '';
   html += '<div class="gk-ctrl-bar">' +
     '<div class="gk-ctrl-group">' +
-      '<strong style="font-size:15px;color:var(--text-strong)">授课教师 · ' + esc(_courseLabelById(activeCourse)) + '</strong>' +
+      '<strong style="font-size:15px;color:var(--text-strong)">主教师 · ' + esc(_courseLabelById(activeCourse)) + '</strong>' +
       '<span class="pill pill-accent">上下文 ' + (ctx.usage_pct || 0) + '%</span>' +
     '</div>' +
     '<div class="gk-ctrl-group">' +
@@ -95,7 +95,7 @@ function renderTeacherView(area, scopedCourse) {
       html += '<div>' +
         '<div class="exchange-meta"><strong>你</strong><span>' + esc(_courseLabelById(ex.course)) + '</span><span>' + esc(ex.created_at || '') + '</span></div>' +
         '<div class="exchange-prompt">' + esc(ex.prompt || '') + '</div>' +
-        '<div class="exchange-meta" style="margin-top:6px"><strong>授课教师</strong><span>' + esc(ex.model || '') + '</span>' +
+        '<div class="exchange-meta" style="margin-top:6px"><strong>主教师</strong><span>' + esc(ex.model || '') + '</span>' +
         '<div class="spacer"></div>' +
         '<button class="btn btn-sm btn-ghost" data-save-ex-mem="' + ex.id + '">+ 存为记忆</button></div>' +
         '<div class="exchange-reply"></div>' +
@@ -334,10 +334,10 @@ function renderStyleView(area) {
   }
 
   let html = '<div class="card">' +
-    '<div class="card-title">授课教师风格预设</div>' +
+    '<div class="card-title">主教师风格预设</div>' +
     '<div class="dim">选择通用授课预设（部分预设为各科配备了固定的专属风格基线）；下方的补充框可用于给出微调建议。</div>' +
     presetHtml +
-    '<div class="card-title" style="margin-top:12px">' + (isLockedPreset ? '补充建议与微调（按学科可选）' : '授课教师风格（按学科单独配置）') + '</div>' +
+    '<div class="card-title" style="margin-top:12px">' + (isLockedPreset ? '补充建议与微调（按学科可选）' : '主教师风格（按学科单独配置）') + '</div>' +
     '<div class="dim">' + (isLockedPreset
       ? '当前预设的基础风格已固定，你可以在此写下对授课节奏、详略或关注点的补充建议；某学科留空时沿用通用补充建议。'
       : '可为每门学科分别设定不同的讲课语气、详略与推导风格；某学科留空时自动沿用「通用默认风格」。') + '</div>' +
@@ -407,19 +407,16 @@ function renderModelsView(area) {
   const profiles = cfg.profiles || [];
   const mainProf = profiles.find(p => p.id === cfg.main);
   const defaultRoleLabels = {
-    teacher: '授课教师（仅讲授与答疑，不负责出题）',
+    teacher: '主教师（负责讲授、批改与答疑）',
     generator: '出题模型（独立负责出题与知识索引）',
     verifier: '独立验证',
     evaluator: '过程评估',
     compressor: '记忆压缩',
     vision_reader: '视觉读图（转写手写稿）',
-    grader_primary: '主判卷模型（可选）',
-    grader_secondary: '副判卷模型（可选双路复核）',
-    arbiter: '仲裁复核模型（可选）',
     image_generator: '生图模型（题目配图，可选）',
   };
   const roleLabels = Object.assign({}, defaultRoleLabels, cfg.role_labels || {});
-  const optionalVisionRoles = new Set(['vision_reader', 'grader_primary', 'grader_secondary', 'arbiter']);
+  const optionalVisionRoles = new Set(['vision_reader']);
 
   let html = '';
   if (modelErr) html += '<div class="err-banner">' + esc(modelErr) + '</div>';
@@ -450,9 +447,7 @@ function renderModelsView(area) {
     const isOpt = optionalVisionRoles.has(rk);
     const emptyLabel = rk === 'image_generator'
       ? '不启用（仅用内置图表与 SVG）'
-      : ((rk === 'grader_secondary' || rk === 'arbiter')
-          ? '不启用（保持单模型 / 手动复核）'
-          : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认'));
+      : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认');
     html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
       '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
       '<option value="">' + emptyLabel + '</option>' +
@@ -480,7 +475,7 @@ function renderModulesView(area) {
   const catalog = (state && state.courses_catalog) || [];
   let html = '<div class="card">' +
     '<div class="card-title">课程管理</div>' +
-    '<div class="dim">统一管理左侧「课程目录」中显示的全部学科；所有学科共享同一授课教师、模型配置与跨学科上下文。</div>' +
+    '<div class="dim">统一管理左侧「课程目录」中显示的全部学科；所有学科共享同一主教师、模型配置与跨学科上下文。</div>' +
     (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '');
   catalog.forEach(c => {
     html += '<div class="row" style="padding:10px 0;border-top:1px solid var(--border)">' +

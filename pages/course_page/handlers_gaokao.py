@@ -74,13 +74,11 @@ class _GaokaoHandlersMixin:
                 raise exc
 
     def _vision_role_kwargs(self) -> dict:
-        """读取可选的多模型双路判卷与仲裁档案。"""
+        """读取可选的读图与主教师复核档案；不再自动启用副判卷双路。"""
         if hasattr(self, "_vision_grading_profiles"):
             try:
                 vp = self._vision_grading_profiles() or {}
                 out: dict = {}
-                if vp.get("secondary_profiles"):
-                    out["secondary_profiles"] = vp["secondary_profiles"]
                 if vp.get("arbiter_profile"):
                     out["arbiter_profile"] = vp["arbiter_profile"]
                 if vp.get("vision_reader"):
@@ -675,7 +673,7 @@ class _GaokaoHandlersMixin:
                     mid,
                     str(body.get("exercise_id") or ""),
                     reason=str(body.get("reason") or ""),
-                    arbiter_profile=self._ai_profile("arbiter"),
+                    arbiter_profile=self._ai_profile("teacher"),
                 )
                 self._void_competency_evidence_safe(subj, str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
@@ -687,7 +685,7 @@ class _GaokaoHandlersMixin:
                 if not hasattr(store, "transcribe_exercise"):
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
-                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("teacher")
                 reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     store.transcribe_exercise,
@@ -713,7 +711,7 @@ class _GaokaoHandlersMixin:
                     mid,
                     ex_id,
                     str(body.get("user_answer") or ""),
-                    profile=self._ai_profile("evaluator"),
+                    profile=self._ai_profile("teacher"),
                     grading_competency_prompt=grading_comp_prompt,
                     **media_kw,
                     **role_kw,
@@ -834,7 +832,7 @@ class _GaokaoHandlersMixin:
                     exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
-                    evaluator_profile=self._ai_profile("evaluator"),
+                    evaluator_profile=self._ai_profile("teacher"),
                     grading_competency_prompt=grading_comp_prompt,
                     **self._extract_media_submission_kwargs(body),
                     **self._vision_role_kwargs(),
@@ -856,7 +854,7 @@ class _GaokaoHandlersMixin:
                 if not hasattr(self.oep_math, "transcribe_exercise"):
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
-                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("teacher")
                 reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     self.oep_math.transcribe_exercise,
@@ -879,7 +877,7 @@ class _GaokaoHandlersMixin:
                     mid,
                     str(body.get("exercise_id") or ""),
                     reason=str(body.get("reason") or ""),
-                    arbiter_profile=self._ai_profile("arbiter"),
+                    arbiter_profile=self._ai_profile("teacher"),
                 )
                 self._void_competency_evidence_safe("oep", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
@@ -938,7 +936,7 @@ class _GaokaoHandlersMixin:
                     exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
-                    evaluator_profile=self._ai_profile("evaluator"),
+                    evaluator_profile=self._ai_profile("teacher"),
                     grading_competency_prompt=grading_comp_prompt,
                     **self._extract_media_submission_kwargs(body),
                     **self._vision_role_kwargs(),
@@ -960,7 +958,7 @@ class _GaokaoHandlersMixin:
                 if not hasattr(self.gaokao_physics, "transcribe_exercise"):
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
-                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("teacher")
                 reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     self.gaokao_physics.transcribe_exercise,
@@ -983,7 +981,7 @@ class _GaokaoHandlersMixin:
                     mid,
                     str(body.get("exercise_id") or ""),
                     reason=str(body.get("reason") or ""),
-                    arbiter_profile=self._ai_profile("arbiter"),
+                    arbiter_profile=self._ai_profile("teacher"),
                 )
                 self._void_competency_evidence_safe("physics", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
@@ -1052,7 +1050,7 @@ class _GaokaoHandlersMixin:
                     exercise_id=ex_id,
                     answer=str(body.get("answer") or ""),
                     process=str(body.get("process") or ""),
-                    evaluator_profile=self._ai_profile("evaluator"),
+                    evaluator_profile=self._ai_profile("teacher"),
                     grading_competency_prompt=grading_comp_prompt,
                     **self._extract_media_submission_kwargs(body),
                     **self._vision_role_kwargs(),
@@ -1074,7 +1072,7 @@ class _GaokaoHandlersMixin:
                 if not hasattr(self.gaokao_chinese, "transcribe_exercise"):
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
-                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("teacher")
                 reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     self.gaokao_chinese.transcribe_exercise,
@@ -1097,7 +1095,7 @@ class _GaokaoHandlersMixin:
                     mid,
                     str(body.get("exercise_id") or ""),
                     reason=str(body.get("reason") or ""),
-                    arbiter_profile=self._ai_profile("arbiter"),
+                    arbiter_profile=self._ai_profile("teacher"),
                 )
                 self._void_competency_evidence_safe("chinese", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
@@ -1126,7 +1124,7 @@ class _GaokaoHandlersMixin:
                 if not hasattr(store, "transcribe_exercise"):
                     return {"ok": False, "error": "当前学科暂不支持两阶段转写核对。"}
                 vp = self._vision_grading_profiles() if hasattr(self, "_vision_grading_profiles") else {}
-                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("evaluator")
+                prof = vp.get("vision_reader") or self._ai_profile("vision_reader") or self._ai_profile("teacher")
                 reader_profiles = self._vision_reader_profiles_for_transcribe(vp, prof)
                 res = self._call_compat(
                     store.transcribe_exercise,
@@ -1161,7 +1159,7 @@ class _GaokaoHandlersMixin:
                         exercise_id=ex_id,
                         answer=ans,
                         process=proc,
-                        evaluator_profile=self._ai_profile("evaluator"),
+                        evaluator_profile=self._ai_profile("teacher"),
                         grading_competency_prompt=grading_comp_prompt,
                         **media_kw,
                         **role_kw,
@@ -1173,7 +1171,7 @@ class _GaokaoHandlersMixin:
                         mid,
                         ex_id,
                         ans,
-                        profile=self._ai_profile("evaluator"),
+                        profile=self._ai_profile("teacher"),
                         grading_competency_prompt=grading_comp_prompt,
                         **media_kw,
                         **role_kw,

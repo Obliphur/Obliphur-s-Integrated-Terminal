@@ -1328,7 +1328,7 @@ function renderGaokaoEnglishModuleView(area) {
           askBtnId: 'btnGkeAskEx', disputeBtnId: 'btnGkeDispute',
           notePlaceholder: '补充说明或终答，选填（如英文作文终稿）',
           submitted: gkeSubmitted, submitting: gkeSubmitting,
-          askLabel: '带本题去问授课教师',
+          askLabel: '带本题去问主教师',
         });
       if (ex.process_feedback) {
         html += '<div class="exchange-reply"><strong>阅卷与润色反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
@@ -1485,7 +1485,7 @@ function renderBiologyModuleView(area) {
           askBtnId: 'btnBioAskEx', disputeBtnId: 'btnBioDispute',
           notePlaceholder: '补充说明或终答，选填',
           submitted: bioSubmitted, submitting: bioSubmitting,
-          askLabel: '带本题去问授课教师',
+          askLabel: '带本题去问主教师',
         });
       if (ex.process_feedback) {
         html += '<div class="exchange-reply"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
@@ -1642,7 +1642,7 @@ function renderChemistryModuleView(area) {
           askBtnId: 'btnChemAskEx', disputeBtnId: 'btnChemDispute',
           notePlaceholder: '补充说明或终答，选填',
           submitted: chemSubmitted, submitting: chemSubmitting,
-          askLabel: '带本题去问授课教师',
+          askLabel: '带本题去问主教师',
         });
       if (ex.process_feedback) {
         html += '<div class="exchange-reply"><strong>阅卷反馈</strong>\n' + renderSimpleMd(ex.process_feedback) + '</div>';
@@ -1853,7 +1853,7 @@ function renderChineseModuleView(area) {
         (chnChatErr ? '<div class="err-banner">' + esc(chnChatErr) + '</div>' : '') +
         (exchanges.length ? '<div class="exchange-box" id="clsExchanges">' + exchanges.map(ex =>
           '<div class="exchange-meta">你 · ' + esc(ex.created_at) + '</div><div class="exchange-prompt">' + esc(ex.prompt) +
-          '</div><div class="exchange-meta">授课教师</div><div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>'
+          '</div><div class="exchange-meta">主教师</div><div class="exchange-reply">' + renderSimpleMd(ex.reply || '') + '</div>'
         ).join('') + '</div>' : '') +
         '<textarea class="textarea" id="chnClassicChatInput" rows="4" aria-label="向教师提问" placeholder="关于《' + esc(curCls.title) + '》，我想问…">' +
           esc(chnDrafts.get(curCls.id) || '') + '</textarea>' +

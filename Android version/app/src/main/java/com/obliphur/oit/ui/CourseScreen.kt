@@ -1022,7 +1022,7 @@ private fun TeacherSettings(store: CourseProgressStore, styleOnly: Boolean) {
         val options = listOf("" to tr("默认")) + config.configs().map { it.id to it.name }
         val imgGenOptions = listOf("" to tr("不启用")) + config.configs().map { it.id to it.name }
         val roles = listOf(
-            "teacher" to tr("授课教师"),
+            "teacher" to tr("主教师（负责讲授、批改与答疑）"),
             "generate" to tr("出题"),
             "grade" to tr("批改"),
             "image_generator" to tr("生图模型（题目配图）"),
@@ -1129,7 +1129,7 @@ private fun Classroom(
                         ?.let { config.profile(it) } ?: config.profile()
                     val imageGenProfile = if (action == "generate") resolveImageGenProfile(store) else null
                     val system = buildString {
-                        appendLine("你是${course.name}的授课教师。方向：$label。请用纯文本，跟随学习者的语言。")
+                        appendLine("你是${course.name}的主教师。方向：$label。请用纯文本，跟随学习者的语言。")
                         appendLine(settings.optString("style"))
                         if (role == "teacher") appendLine(com.obliphur.oit.core.visualGuide)
                         if (exerciseImageRefs != null && exerciseImageRefs.length() > 0 && action in listOf("grade", "ask")) {

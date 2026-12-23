@@ -284,7 +284,7 @@ function renderPerfWorkspace(area) {
 
   area.innerHTML = `
     <div class="row">
-      <button class="btn" id="btnAskPerfTeacher">问授课教师</button>
+      <button class="btn" id="btnAskPerfTeacher">问主教师</button>
       <button class="btn" id="btnExitPerf">← 退出练琴</button>
       <div class="phase-bar">
         ${w.exercises.map((e, i) => `

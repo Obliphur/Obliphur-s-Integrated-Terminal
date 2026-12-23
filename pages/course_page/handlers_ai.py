@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""课程 AI 模型配置、授课教师对话、思维触发点、外部题目、相机拍题与档案导出处理器。"""
+"""课程 AI 模型配置、主教师对话、思维触发点、外部题目、相机拍题与档案导出处理器。"""
 
 from __future__ import annotations
 
@@ -42,8 +42,7 @@ class _AIHandlersMixin:
             pid = str(body.get("profile_id") or "").strip() or None
             if role not in (
                 "teacher", "generator", "verifier", "evaluator", "compressor",
-                "vision_reader", "grader_primary", "grader_secondary", "arbiter",
-                "image_generator",
+                "vision_reader", "image_generator",
             ):
                 return {"ok": False, "error": f"未知角色：{role}"}
             with self.ai_store._lock:

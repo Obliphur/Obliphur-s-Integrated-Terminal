@@ -580,7 +580,7 @@ class _ReportHandlersMixin:
 
             chat_fn = self._build_role_chat_fn("teacher") or self._build_role_chat_fn("evaluator")
             if chat_fn is None:
-                return {"ok": False, "error": "未配置可用的授课教师或批改模型，请先在「模型配置」中设置。", "calls": 0}
+                return {"ok": False, "error": "未配置可用的主教师或批改模型，请先在「模型配置」中设置。", "calls": 0}
 
             teacher_style = self._get_teacher_style_effective(course_id)
             report, created, err = generate_teacher_commentary(

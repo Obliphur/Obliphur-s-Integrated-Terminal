@@ -59,21 +59,15 @@ _ALL_AI_ROLES = (
     "evaluator",
     "compressor",
     "vision_reader",
-    "grader_primary",
-    "grader_secondary",
-    "arbiter",
     "image_generator",
 )
 _AI_ROLE_LABELS = {
-    "teacher": "授课教师（仅讲授与答疑，不负责出题）",
+    "teacher": "主教师（负责讲授、批改与答疑）",
     "generator": "出题模型（独立负责出题与知识索引）",
     "verifier": "独立验证",
     "evaluator": "过程评估",
     "compressor": "记忆压缩",
     "vision_reader": "视觉读图（转写手写稿）",
-    "grader_primary": "主判卷模型（可选）",
-    "grader_secondary": "副判卷模型（可选双路复核）",
-    "arbiter": "仲裁复核模型（可选）",
     "image_generator": "生图模型（题目配图，可选）",
 }
 
@@ -81,7 +75,7 @@ _MAX_GEN_LOG_BYTES = 512 * 1024
 
 
 class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, _ReportHandlersMixin, tk.Frame):
-    """独立长期课程页面（内置三科 + 高考六科 + 统一授课教师）。"""
+    """独立长期课程页面（内置三科 + 高考六科 + 统一主教师）。"""
 
     def __init__(self, master, data_dir: str, comm=None, show_page=None, coread_getter=None, sync=None, on_exit=None, toggle_sidebar=None):
         super().__init__(master, bg=COLORS["bg"])
@@ -770,7 +764,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 if assigned and assigned in getattr(cfg, "profiles", {}):
                     prof = cfg.profile(assigned)
                     if isinstance(prof, dict):
-                        if role in ("vision_reader", "grader_primary", "grader_secondary", "arbiter") and prof.get("supports_vision") is False:
+                        if role == "vision_reader" and prof.get("supports_vision") is False:
                             prof = None
                     if isinstance(prof, dict):
                         if ai_assist.is_cli_profile(prof):
@@ -782,12 +776,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                             pass
             except Exception:
                 pass
-        if role in ("vision_reader", "grader_primary", "grader_secondary", "arbiter"):
-            # 视觉/双路/仲裁角色优先尊重 ai_store.resolve_role_profiles / resolve_role_profile；
-            # 若用户未单独指派副模型或仲裁模型，返回 None 而非强行回退到默认单模型，避免假双路一致。
-            assigned = (self.ai_store.public_model_config().get("roles") or {}).get(role)
-            if not assigned and role in ("grader_secondary", "arbiter"):
-                return None
+        if role == "vision_reader":
             if hasattr(self.ai_store, "resolve_role_profile"):
                 try:
                     rp = self.ai_store.resolve_role_profile(role)
@@ -827,7 +816,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _resolve_role_profiles(self, role: str) -> list[dict]:
         """解析某角色可用的模型列表（优先使用 ai_store.resolve_role_profiles）。"""
-        vision_strict = role in ("grader_secondary", "arbiter", "vision_reader")
+        vision_strict = role == "vision_reader"
 
         def _filter_profiles(items: list) -> list[dict]:
             out = [p for p in items if isinstance(p, dict)]
@@ -848,25 +837,16 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         return _filter_profiles([prof]) if isinstance(prof, dict) else []
 
     def _vision_grading_profiles(self) -> dict:
-        """聚合主判卷、副判卷、仲裁与读图角色档案，未配置独立副/仲裁模型时为 None/空。"""
-        primary = self._ai_profile("grader_primary") or self._ai_profile("evaluator")
+        """聚合批改、复核与读图角色档案；批改与复核统一交给主教师。"""
+        primary = self._ai_profile("teacher")
         vision_reader = self._ai_profile("vision_reader") or primary
         if isinstance(vision_reader, dict) and vision_reader.get("supports_vision") is False:
             vision_reader = None
-        sec_raw = self._resolve_role_profiles("grader_secondary")
-        sec_list = [p for p in sec_raw if isinstance(p, dict) and p.get("supports_vision") is not False]
-        if not sec_list:
-            sp = self._ai_profile("grader_secondary")
-            if isinstance(sp, dict) and sp.get("supports_vision") is not False:
-                sec_list = [sp]
-        arbiter = self._ai_profile("arbiter")
-        if isinstance(arbiter, dict) and arbiter.get("supports_vision") is False:
-            arbiter = None
         return {
             "vision_reader": vision_reader,
-            "grader_primary": primary,
-            "secondary_profiles": sec_list,
-            "arbiter_profile": arbiter,
+            "teacher": primary,
+            "secondary_profiles": [],
+            "arbiter_profile": primary if (isinstance(primary, dict) and primary.get("supports_vision") is not False) else None,
         }
 
     def _media_url(self, sha: str, variant: str = "orig") -> str:
@@ -1060,7 +1040,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         )
 
     def _build_learner_summary(self, course: str) -> str:
-        """汇总当前学科的阶段、薄弱短板、错题与最近课次（覆盖全部 9 门学科），自动注入授课教师上下文。"""
+        """汇总当前学科的阶段、薄弱短板、错题与最近课次（覆盖全部 9 门学科），自动注入主教师上下文。"""
         lines: list[str] = []
         try:
             if course == "literature":
@@ -1121,7 +1101,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         return "\n".join(lines)
 
     def _dispatch_daily_inspection(self, rep: dict, prompt_text: str, *, course: str, ephemeral_ctx: str = "") -> str:
-        """优先投递给主聊天人设；若未连接 comm，则回退由课程统一授课教师模型生成点评并存档。"""
+        """优先投递给主聊天人设；若未连接 comm，则回退由课程统一主教师模型生成点评并存档。"""
         if self.comm is not None and hasattr(self.comm, "send"):
             try:
                 with self._inspection_lock:
@@ -1172,7 +1152,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 )
                 reply_text = str((res.get("exchange") or {}).get("reply") or "").strip()
                 if reply_text:
-                    self.store.attach_inspection_reply(rep["id"], reply_text, persona="授课教师")
+                    self.store.attach_inspection_reply(rep["id"], reply_text, persona="主教师")
                     srv = self._web_server
                     if srv is not None and not self._destroyed:
                         srv.notify("update")

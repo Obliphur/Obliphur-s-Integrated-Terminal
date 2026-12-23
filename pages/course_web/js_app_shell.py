@@ -561,7 +561,7 @@ function renderTopMidi() {
       overview: '跨学科学习总览',
       report: '学习报告',
       external: '外部题目问答',
-      teacher: '授课教师',
+      teacher: '主教师',
       style: '教师风格',
       models: '模型配置',
       modules: '课程管理',

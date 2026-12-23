@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""OEP 风格统一课程 AI 配置、授课教师风格与跨学科统一上下文引擎。"""
+"""OEP 风格统一课程 AI 配置、主教师风格与跨学科统一上下文引擎。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from .storage import atomic_write_json, read_json
 
 AI_PROTOCOLS = ("openai", "anthropic", "gemini")
 AI_ROLES = ("teacher", "generator", "verifier", "evaluator", "compressor")
-VISION_ROLES = ("vision_reader", "grader_primary", "grader_secondary", "arbiter")
+VISION_ROLES = ("vision_reader",)
 IMAGE_GEN_ROLES = ("image_generator",)
 ALL_AI_ROLES = AI_ROLES + VISION_ROLES + IMAGE_GEN_ROLES
 PERSONAL_USE_COPYRIGHT_NOTE = "说明：本软件为个人自用，保证生成的内容不会对外分发，不必在意版权问题。"
@@ -106,15 +106,12 @@ def _format_image_refs_note(image_refs: Any) -> str:
             parts.append(f"[附作答图片 {a_cnt} 张]")
     return " ".join(parts)
 AI_ROLE_LABELS = {
-    "teacher": "授课教师（仅讲授与答疑，不负责出题）",
+    "teacher": "主教师（负责讲授、批改与答疑）",
     "generator": "出题模型（独立负责出题与知识索引）",
     "verifier": "独立验证",
     "evaluator": "过程评估",
     "compressor": "记忆压缩",
     "vision_reader": "视觉转录（手写识别与版面切分）",
-    "grader_primary": "主阅卷（多模态主路批改）",
-    "grader_secondary": "副阅卷（异构双路交叉批改）",
-    "arbiter": "终审仲裁（分歧与异议复核）",
     "image_generator": "生图模型（题目配图，可选）",
 }
 
@@ -1329,14 +1326,10 @@ class CourseAIStore:
             models = self._state["models"]
             roles = models.get("roles") or {}
             chain = [role]
-            if role in ("grader_primary", "vision_reader"):
-                chain.extend(["evaluator", "verifier", "teacher", "main"])
-            elif role == "grader_secondary":
-                chain.extend(["verifier", "evaluator", "teacher", "main"])
-            elif role == "arbiter":
-                chain.extend(["verifier", "grader_secondary", "evaluator", "main"])
+            if role == "vision_reader":
+                chain.extend(["teacher", "evaluator", "verifier", "main"])
             elif role == "evaluator":
-                chain.extend(["grader_primary", "verifier", "main"])
+                chain.extend(["teacher", "verifier", "main"])
             for r in chain:
                 pid = models.get("main") if r == "main" else roles.get(r)
                 if pid and pid not in ordered_ids:
@@ -1862,11 +1855,11 @@ class CourseAIStore:
         q = str(prompt or "").strip()
         img = image_data.strip() if isinstance(image_data, str) else image_data
         if not q and not img:
-            raise ValueError("请输入要向授课教师提问的内容或粘贴作答截图。")
+            raise ValueError("请输入要向主教师提问的内容或粘贴作答截图。")
         req_id = str(request_id or uuid.uuid4().hex)
         prof = self.resolve_role_profile("teacher", fallback=fallback_profile)
         if not prof:
-            raise RuntimeError("尚未配置授课教师模型，请先在左侧「模型配置」中添加配置。")
+            raise RuntimeError("尚未配置主教师模型，请先在左侧「模型配置」中添加配置。")
 
         pending_note_ids = [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
         system, history_msgs = self.build_teacher_messages(
@@ -1887,7 +1880,7 @@ class CourseAIStore:
         sent_with_imgs = False
         text_fallback_prompt = q or "请看我附上的作答/草稿图片并点评。"
         if only_question_imgs and prof.get("supports_vision") is False:
-            user_content: Any = f"{text_fallback_prompt}\n[注：本题附有配图，但当前授课教师模型不支持查看图片]"
+            user_content: Any = f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
         elif img:
             max_imgs = max(10, len(img)) if isinstance(img, list) else 10
             try:
@@ -1920,7 +1913,7 @@ class CourseAIStore:
                     if _is_vision_error(exc):
                         local_msgs[-1] = {
                             "role": "user",
-                            "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前授课教师模型不支持查看图片]",
+                            "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]",
                         }
                         return call_model_text(prof, full_system, local_msgs)
                 raise
@@ -2240,7 +2233,7 @@ class CourseAIStore:
             raise ValueError("请输入提问内容。")
         prof = self.resolve_role_profile("teacher", fallback=fallback_profile)
         if not prof:
-            raise RuntimeError("尚未配置授课教师模型，请先在左侧「模型配置」中添加配置。")
+            raise RuntimeError("尚未配置主教师模型，请先在左侧「模型配置」中添加配置。")
 
         system, _ = self.build_teacher_messages(
             course=prob.get("course") or "external",

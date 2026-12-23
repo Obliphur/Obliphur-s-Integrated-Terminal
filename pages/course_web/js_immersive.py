@@ -393,7 +393,7 @@ function _sendImmersiveMessage(promptText, imageData) {
       if (isSameImmersiveContext()) {
         immersiveMode.busy = false;
         restoreImages();
-        immersiveMode.error = (r && r.error) || '发送失败，请先在「模型配置」中设置授课教师模型。';
+        immersiveMode.error = (r && r.error) || '发送失败，请先在「模型配置」中设置主教师模型。';
         renderImmersiveOverlay();
       }
       return;
@@ -674,7 +674,7 @@ function renderImmersiveOverlay() {
       '<img src="' + esc(src) + '" style="max-width:100%;max-height:180px;border-radius:6px;margin:0 4px 6px 0" />').join('') +
     renderSimpleMd(msg.text) +
     '</div>'
-  ).join('') + (m.busy ? ('<div class="im-bubble ai">' + ((isPractice && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('授课教师正在进行 ' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 路独立批改并汇总…') : '授课教师正在思考…') + '</div>') : '');
+  ).join('') + (m.busy ? ('<div class="im-bubble ai">' + ((isPractice && Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1) ? ('主教师正在进行 ' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 路独立批改并汇总…') : '主教师正在思考…') + '</div>') : '');
 
   let bodyHtml = '';
   if (isPractice || isCheck) {
@@ -706,7 +706,7 @@ function renderImmersiveOverlay() {
       '</div>') +
       (m.error ? '<div class="err-banner">' + esc(m.error) + '</div>' : '') +
       '<div class="im-chat-col" style="flex:1">' +
-        '<div class="im-messages" id="imMessagesBox">' + (isCheck ? checkContent(m) : msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；授课教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
+        '<div class="im-messages" id="imMessagesBox">' + (isCheck ? checkContent(m) : msgHtml || '<div class="dim">直接在下方发你的最终答案、推导过程，或 Ctrl+V 粘贴手写草稿；主教师会自动结合参考解析帮你判断对错并点评思路。</div>') + '</div>' +
         (isCheck && !active ? '' : composerHtml) +
       '</div>' +
     '</div>';
@@ -1338,14 +1338,14 @@ function renderImmersiveOverlay() {
     const btnNextL = document.getElementById('btnImNextLesson');
     if (btnNextL && m.nextLesson) {
       btnNextL.onclick = () => {
-        if (m.busy) { m.error = '授课教师正在回复，请稍候再切换课时。'; renderImmersiveOverlay(); return; }
+        if (m.busy) { m.error = '主教师正在回复，请稍候再切换课时。'; renderImmersiveOverlay(); return; }
         openImmersiveLesson(m.subject, m.moduleId, m.nextLesson.id, { curMod: m.curMod, autoStart: true });
       };
     }
     const btnToPrac = document.getElementById('btnImLessonToPractice');
     if (btnToPrac) {
       btnToPrac.onclick = () => {
-        if (m.busy) { m.error = '授课教师正在回复，请稍候再切换。'; renderImmersiveOverlay(); return; }
+        if (m.busy) { m.error = '主教师正在回复，请稍候再切换。'; renderImmersiveOverlay(); return; }
         const subj = m.subject, mid = m.moduleId, cm = m.curMod;
         immersiveMode = null;
         const ov = document.getElementById('immersiveOverlayRoot');
@@ -1355,7 +1355,7 @@ function renderImmersiveOverlay() {
     }
     root.querySelectorAll('[data-im-jump-lesson]').forEach(btn => {
       btn.onclick = () => {
-        if (m.busy) { m.error = '授课教师正在回复，请稍候再切换课时。'; renderImmersiveOverlay(); return; }
+        if (m.busy) { m.error = '主教师正在回复，请稍候再切换课时。'; renderImmersiveOverlay(); return; }
         const targetId = btn.getAttribute('data-im-jump-lesson') || '';
         if (targetId && targetId !== m.lessonId) {
           openImmersiveLesson(m.subject, m.moduleId, targetId, { curMod: m.curMod, autoStart: true });
@@ -1526,7 +1526,7 @@ function renderImmersiveOverlay() {
           role: 'ai',
           text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题）' +
             (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题已自动降级为本地题库' + (lastAiErr ? '：' + lastAiErr : '') + '）' : '') +
-            '，当前题目由授课教师确认完成后可在右上角点击「下一题」进入。',
+            '，当前题目由主教师确认完成后可在右上角点击「下一题」进入。',
         });
       } else if (fallbackCnt > 0 && !m.error) {
         m.error = '提示：出题未能调用模型（' + (lastAiErr || '请检查「模型与上下文」中的出题模型配置') + '），已自动降级为本地题库。';
