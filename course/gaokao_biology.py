@@ -16,7 +16,8 @@ from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
+    EXERCISE_JSON_RULE, EXERCISE_JSON_RULE_NO_SOLUTION, GENERATOR_SKIP_SOLUTION_HINT,
+    exercise_answer, question_metadata, extract_index_items, extract_json_object,
     format_axis_rubric,
     clean_question_prompt, question_text,
     norm_objective_answer, parse_eval_verdict,
@@ -220,7 +221,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                 res["ai_error"] = err_msg
             return res
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "") -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True) -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
@@ -263,7 +264,11 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             "4) `pedigree`（遗传系谱图：`{type:'pedigree',title,generations:[[{id,sex:'M'|'F',affected:true|false,carrier?:true|false,parents?:[p1,p2]}]],couples?:[[p1,p2]]}`）；\n"
             "5) `flow_scheme`（信号通路/代谢途径/基因工程流程图）。\n"
             "同时必须包含至少 1 问长句因果表述或实验设计题。\n"
-            "仅输出 JSON 对象，包含字段：stem、diagram_spec、solution（含长句采分关键词）、answer。"
+            + (
+                "仅输出 JSON 对象，包含字段：stem、diagram_spec、solution（含长句采分关键词）、answer。"
+                if generate_solution else
+                "仅输出 JSON 对象，包含字段：stem、diagram_spec、answer；不要输出 solution，检验模型将独立解题并生成解析。"
+            )
         )
         prof = profile or (ai_store.resolve_role_profile("generator") if hasattr(ai_store, "resolve_role_profile") else None)
         if not prof:
@@ -273,8 +278,9 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         user_data_ctx = self._compose_generation_learner_context(mid, learner_context, ai_store=ai_store)
         raw_text = call_model_text(
             practice_profile(prof, eff_diff, eff_nov),
-            "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。",
-            [{"role": "user", "content": prompt + dedup_hint + user_data_ctx + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
+            "你是中国新高考生物命题专家，擅长真实科研情境、结构化实验图表与长句因果链命题。仅输出合法 JSON 对象。"
+            + ("" if generate_solution else GENERATOR_SKIP_SOLUTION_HINT),
+            [{"role": "user", "content": prompt + dedup_hint + user_data_ctx + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + (EXERCISE_JSON_RULE if generate_solution else EXERCISE_JSON_RULE_NO_SOLUTION)}],
             json_output=True,
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")
@@ -284,7 +290,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
             qmeta = question_metadata(parsed)
         except ValueError as exc:
             raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
-        if not (ans_text and str(parsed.get("stem") or "").strip() and str(parsed.get("solution") or "").strip()):
+        if not (ans_text and str(parsed.get("stem") or "").strip() and (generate_solution is False or str(parsed.get("solution") or "").strip())):
             raise RuntimeError("模型返回内容无法解析为合法的生物题目 JSON，请重试。")
         diagram_svg = render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or ""))
         q_refs, q_fallback = materialize_question_image(
@@ -297,7 +303,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         ex_data = {
             "stem": str(parsed.get("stem")).strip(),
             "diagram_svg": diagram_svg,
-            "solution": str(parsed.get("solution")).strip(),
+            "solution": str(parsed.get("solution") or "").strip() if generate_solution else "",
             "answer": ans_text,
             "expected_answer": ans_text,
             "difficulty": eff_diff,
@@ -514,11 +520,11 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         with self._lock:
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
-                    was_evaluated = bool(e.get("evaluated_at"))
+                    was_evaluated = bool(e.get("evaluated_at")) and not is_retry
                     if not was_evaluated and not e.get("disputed"):
                         record_practice_result(self._state, mid, e, passed)
                         self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
-                    if not was_evaluated:
+                    if not was_evaluated or is_retry:
                         e["user_answer"] = ans
                         e["_submitted_answer"] = ans
                         e["_submitted_fingerprint"] = f"{ans}\u241f{str(process or '').strip()}\u241f"
@@ -527,6 +533,8 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                         e["status"] = "passed" if passed else "evaluated"
                         e["is_correct"] = passed
                         e["verdict"] = "PASS" if passed else "NEEDS_WORK"
+                        e["needs_rescan"] = False
+                        e["needs_user_confirm"] = False
                         e["evaluated_at"] = _now_iso()
                         if comp_evidence:
                             e["competency_evidence"] = comp_evidence

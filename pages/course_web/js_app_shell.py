@@ -1058,12 +1058,15 @@ async function clearWeak(id) {
 
 let handinCourse = 'music';
 let handinSubmitting = false;
+let handinPreviewSeq = 0;
 
 async function openHandinPreview(course = 'music') {
-  handinCourse = course;
+  const seq = ++handinPreviewSeq;
   const actMap = {music: 'preview_daily_report', literature: 'lit_preview_daily_report', english: 'eng_preview_daily_report'};
   const res = await postAction({type: actMap[course] || 'preview_daily_report'});
+  if (seq !== handinPreviewSeq) return;
   if (!res.ok) return;
+  handinCourse = course;
   $('handinPreviewText').textContent = res.prompt || '';
   const eBox = $('handinEphemeralBox');
   if ((course === 'literature' || course === 'english') && res.ephemeral_context) {
@@ -1081,6 +1084,7 @@ $('btnCloseModal').onclick = $('btnCancelHandin').onclick = () => $('handinModal
 $('btnConfirmHandin').onclick = async () => {
   if (handinSubmitting) return;
   handinSubmitting = true;
+  handinPreviewSeq++;
   $('btnConfirmHandin').disabled = true;
   const subMap = {music: 'submit_daily_report', literature: 'lit_submit_daily_report', english: 'eng_submit_daily_report'};
   try {

@@ -63,6 +63,26 @@ class _ReportHandlersMixin:
             return store.get_competency_state()
         return default_competency_state()
 
+    def _update_training_session_locked(self, sid: str, mutate) -> dict[str, Any] | None:
+        """在 competency 锁内重读并增量修改训练会话，避免把旧副本整条覆盖回去。"""
+        store = getattr(self, "store", None)
+        if store is None:
+            return None
+        if hasattr(store, "_comp_ref") and getattr(store, "_lock", None) is not None:
+            with store._lock:
+                comp = store._comp_ref()
+                ses = (comp.get("sessions") or {}).get(sid)
+                if not isinstance(ses, dict):
+                    return None
+                mutate(ses)
+                return store.save_training_session(ses)
+        comp = self._get_comp_state()
+        ses = (comp.get("sessions") or {}).get(sid)
+        if not isinstance(ses, dict):
+            return None
+        mutate(ses)
+        return store.save_training_session(ses)
+
     def _get_saved_framework(self, comp: dict[str, Any], course_id: str) -> dict[str, Any] | None:
         """仅返回已持久化保存且有效的能力框架；缺失时返回 None（绝不回退试点框架）。"""
         cid = str(course_id or "").strip()
@@ -626,9 +646,16 @@ class _ReportHandlersMixin:
                         lesson_progress = copy.deepcopy(pstore._state["lesson_progress"])
                 except Exception:
                     lesson_progress = {}
-            comp = self._get_comp_state()
-            record = migrate_legacy_lesson_records(comp, course_id, lesson_progress)
-            self.store.save_competency_state(comp)
+            store = self.store
+            if getattr(store, "_lock", None) is not None and hasattr(store, "_comp_ref"):
+                with store._lock:
+                    comp = store._comp_ref()
+                    record = migrate_legacy_lesson_records(comp, course_id, lesson_progress)
+                    store.save_competency_state(comp)
+            else:
+                comp = self._get_comp_state()
+                record = migrate_legacy_lesson_records(comp, course_id, lesson_progress)
+                store.save_competency_state(comp)
             self._notify_report_update()
             return {"ok": True, "archive": record, "calls": 0}
 
@@ -668,17 +695,22 @@ class _ReportHandlersMixin:
             sid = str(body.get("session_id") or "").strip()
             if not sid:
                 return {"ok": False, "error": "缺少 session_id。"}
-            comp = self._get_comp_state()
-            ses = (comp.get("sessions") or {}).get(sid)
-            if not isinstance(ses, dict):
-                return {"ok": False, "error": "未找到训练会话。"}
             s_ms = _as_int(body.get("start_ms"), 0)
             e_ms = _as_int(body.get("end_ms"), 0)
-            if e_ms > s_ms > 0:
+            if not (e_ms > s_ms > 0):
+                comp = self._get_comp_state()
+                ses = (comp.get("sessions") or {}).get(sid)
+                if not isinstance(ses, dict):
+                    return {"ok": False, "error": "未找到训练会话。"}
+                return {"ok": True, "session": ses}
+
+            def _mutate_span(ses):
                 record_active_span(ses, s_ms, e_ms)
-                saved_ses = self.store.save_training_session(ses)
-                return {"ok": True, "session": saved_ses}
-            return {"ok": True, "session": ses}
+
+            saved_ses = self._update_training_session_locked(sid, _mutate_span)
+            if not saved_ses:
+                return {"ok": False, "error": "未找到训练会话。"}
+            return {"ok": True, "session": saved_ses}
 
         if atype == "training_session_next":
             sid = str(body.get("session_id") or "").strip()
@@ -706,33 +738,34 @@ class _ReportHandlersMixin:
             qid = str(body.get("question_id") or "").strip()
             if not sid or not qid:
                 return {"ok": False, "error": "缺少 session_id 或 question_id。"}
-            comp = self._get_comp_state()
-            ses = (comp.get("sessions") or {}).get(sid)
-            if not isinstance(ses, dict):
+            def _mutate_convert(ses):
+                ok = convert_question_to_practice(ses, qid)
+                if not ok:
+                    # 若当前题尚未写入 session.current_question/question_ids，仍仅标记该单题转换列表
+                    converted = list(ses.get("converted_question_ids") or [])
+                    if qid not in converted:
+                        converted.append(qid)
+                        ses["converted_question_ids"] = converted
+                        ses["updated_at"] = max(_as_int(ses.get("updated_at"), 0), int(time.time() * 1000))
+
+            saved_ses = self._update_training_session_locked(sid, _mutate_convert)
+            if not saved_ses:
                 return {"ok": False, "error": "未找到训练会话。"}
-            ok = convert_question_to_practice(ses, qid)
-            if not ok:
-                # 若当前题尚未写入 session.current_question/question_ids，仍仅标记该单题转换列表
-                converted = list(ses.get("converted_question_ids") or [])
-                if qid not in converted:
-                    converted.append(qid)
-                    ses["converted_question_ids"] = converted
-                    ses["updated_at"] = max(_as_int(ses.get("updated_at"), 0), int(time.time() * 1000))
-                ok = True
-            saved_ses = self.store.save_training_session(ses)
             self._notify_report_update()
-            return {"ok": ok, "session": saved_ses, "question_id": qid}
+            return {"ok": True, "session": saved_ses, "question_id": qid}
 
         if atype == "training_session_finish":
             sid = str(body.get("session_id") or "").strip()
             if not sid:
                 return {"ok": False, "error": "缺少 session_id。"}
-            comp = self._get_comp_state()
-            ses = (comp.get("sessions") or {}).get(sid)
-            if not isinstance(ses, dict):
+            ended_ms = _as_int(body.get("ended_at_ms"), 0)
+
+            def _mutate_finish(ses):
+                finish_session(ses, ended_ms)
+
+            saved_ses = self._update_training_session_locked(sid, _mutate_finish)
+            if not saved_ses:
                 return {"ok": False, "error": "未找到训练会话。"}
-            finish_session(ses, _as_int(body.get("ended_at_ms"), 0))
-            saved_ses = self.store.save_training_session(ses)
             self._notify_report_update()
             return {"ok": True, "session": saved_ses}
 

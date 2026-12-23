@@ -14,8 +14,11 @@ function renderPhysicsModuleView(area) {
   const runGen = async (autoOpen) => {
     physStatusMsg = '正在依据课标与教研要点编排本章物理连续课表…'; renderMain();
     const r = await postAction({ type: 'phys_generate_index', module_id: sel, use_ai: true });
-    physStatusMsg = (r && r.ok) ? '本章物理连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+    const genMsg = (r && r.ok) ? '本章物理连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
     await fetchState();
+    if (!_gaokaoIndexStillCurrent('physics', sel)) return;
+    physStatusMsg = genMsg;
+    renderMain();
     if (autoOpen && r && r.ok) {
       const firstId = state.physics && state.physics.course_track && state.physics.course_track.next_lesson_id;
       if (firstId) openImmersiveLesson('physics', sel, firstId, { curMod, autoStart: true });

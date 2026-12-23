@@ -64,7 +64,7 @@ _ALL_AI_ROLES = (
 _AI_ROLE_LABELS = {
     "teacher": "主教师（负责讲授、批改与答疑）",
     "generator": "出题模型（独立负责出题与知识索引）",
-    "verifier": "独立验证",
+    "verifier": "检验模型（完整解题、生成解析并修正题目，可选）",
     "evaluator": "过程评估",
     "compressor": "记忆压缩",
     "vision_reader": "视觉读图（转写手写稿）",
@@ -746,8 +746,12 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
 
     def _ai_profile(self, role: str = "evaluator") -> dict | None:
         cfg = self._oit_ai_config()
+        assigned_roles = (self.ai_store.public_model_config().get("roles") or {})
+        assigned = str(assigned_roles.get(role) or "").strip()
+        if role == "verifier" and not assigned:
+            # 检验模型可选：未明确设置时直接跳过题目检验，不跟随默认模型。
+            return None
         if role == "image_generator":
-            assigned = (self.ai_store.public_model_config().get("roles") or {}).get("image_generator")
             if not assigned:
                 return None
             if cfg is not None and assigned in getattr(cfg, "profiles", {}):
@@ -763,7 +767,6 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             return self.ai_store.resolve_role_profile("image_generator")
         if cfg is not None:
             try:
-                assigned = (self.ai_store.public_model_config().get("roles") or {}).get(role)
                 if assigned and assigned in getattr(cfg, "profiles", {}):
                     prof = cfg.profile(assigned)
                     if isinstance(prof, dict):
@@ -779,6 +782,12 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                             pass
             except Exception:
                 pass
+        if role == "verifier":
+            # 仅允许明确分配给检验角色的配置；不回退到主教师、出题或全局默认模型。
+            try:
+                return self.ai_store.resolve_role_profile(role)
+            except Exception:
+                return None
         if role == "vision_reader":
             if hasattr(self.ai_store, "resolve_role_profile"):
                 try:
@@ -1224,36 +1233,91 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             return store.save_lesson_note(mid, lesson_id, note)
         return None
 
+    def _image_review_profiles(self) -> list[dict]:
+        """配图截图检验优先用检验模型，没有检验模型时回退到可用的视觉模型。"""
+        profiles: list[dict] = []
+        for role in ("verifier", "vision_reader", "teacher", "generator", "evaluator"):
+            try:
+                prof = self._ai_profile(role)
+            except Exception:
+                prof = None
+            if isinstance(prof, dict) and prof:
+                profiles.append(prof)
+        return profiles
+
     def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
         if not isinstance(exercise, dict):
             return exercise
-        verify_err = ""
-        try:
-            from course.course_ai import verify_and_correct_exercise
-            corrected = verify_and_correct_exercise(
-                self._ai_profile("verifier"),
-                exercise,
-                subject=subject,
-                media_store=getattr(self, "attempt_media", None),
-            )
-        except Exception as exc:
-            verify_err = str(exc)[:300]
-            out = dict(exercise)
-            prev_v = out.get("verification") if isinstance(out.get("verification"), dict) else {}
-            out["verification"] = {
-                **prev_v,
-                "status": "error",
-                "ok": False,
-                "error": verify_err or "核验异常",
-            }
+        from course.question_media_review import prepare_diagram_screenshot, review_question_images
+
+        out = dict(exercise)
+        # 工具绘图先实际渲染并截成图片，后续检验、阅卷与主教师都查看同一张截图。
+        if str(out.get("diagram_svg") or "").strip():
+            try:
+                out = prepare_diagram_screenshot(
+                    out,
+                    getattr(self, "attempt_media", None),
+                    subject=str(subject or ""),
+                )
+            except Exception as exc:
+                out["image_verification"] = {
+                    "status": "screenshot_failed",
+                    "method": "screenshot",
+                    "rounds": 0,
+                    "model": "",
+                    "reason": "",
+                    "error": str(exc)[:300],
+                    "fixed_fields": [],
+                }
+
+        # 检验模型可选：未设置时跳过题目内容检验。
+        verifier = self._ai_profile("verifier")
+        if isinstance(verifier, dict) and verifier:
+            try:
+                from course.course_ai import verify_and_correct_exercise
+                corrected = verify_and_correct_exercise(
+                    verifier,
+                    out,
+                    subject=subject,
+                    media_store=getattr(self, "attempt_media", None),
+                )
+                if isinstance(corrected, dict):
+                    out = dict(corrected)
+            except Exception as exc:
+                prev_v = out.get("verification") if isinstance(out.get("verification"), dict) else {}
+                out["verification"] = {
+                    **prev_v,
+                    "status": "error",
+                    "ok": False,
+                    "error": str(exc)[:300] or "核验异常",
+                }
+
+        # 配图截图检验不依赖检验模型是否配置；有配图就必须核对。
+        if not str(out.get("diagram_svg") or "").strip():
+            try:
+                out = review_question_images(
+                    out,
+                    subject=str(subject or ""),
+                    reviewer_profiles=self._image_review_profiles(),
+                    image_gen_profile=self._ai_profile("image_generator"),
+                    media_store=getattr(self, "attempt_media", None),
+                )
+            except Exception as exc:
+                out["image_verification"] = {
+                    "status": "error",
+                    "method": "screenshot",
+                    "rounds": 0,
+                    "model": "",
+                    "reason": "",
+                    "error": str(exc)[:300],
+                    "fixed_fields": [],
+                }
+
+        if out == exercise:
             return out
         store = self._practice_store(subject)
         mid = exercise.get("module_id")
-        v_status = corrected.get("verification") if isinstance(corrected, dict) and isinstance(corrected.get("verification"), dict) else None
-        if corrected == exercise or store is None or not mid:
-            out = dict(corrected if isinstance(corrected, dict) else exercise)
-            if v_status is None:
-                out.setdefault("verification", {"status": "verified", "ok": True, "corrected": False})
+        if store is None or not mid:
             return out
         with store._lock:
             current = store._state["exercises"].get(mid)
@@ -1263,16 +1327,16 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 if not item or item.get("id") != exercise["id"]:
                     continue
                 if not (item.get("submitted") or item.get("evaluated_at") or item.get("teacher_confirmed")):
-                    diff = {k: v for k, v in corrected.items() if v != item.get(k)}
-                    if v_status is None:
-                        diff["verification"] = {"status": "corrected", "ok": True, "corrected": True, "fields": sorted(diff.keys())}
+                    for removed in ("diagram_svg", "question_image_refs", "question_images"):
+                        if removed not in out and removed in item:
+                            item.pop(removed, None)
+                    diff = {k: v for k, v in out.items() if v != item.get(k)}
+                    if out.get("verification") and not item.get("verification"):
+                        diff.setdefault("verification", out["verification"])
                     item.update(diff)
                     remember_exercise(store._state, item, correction=True)
                     store._save()
                 return dict(item)
-        out = dict(corrected if isinstance(corrected, dict) else exercise)
-        if v_status is None:
-            out["verification"] = {"status": "corrected", "ok": True, "corrected": True}
         return out
 
     def _handle_web_action(self, body: dict) -> dict:

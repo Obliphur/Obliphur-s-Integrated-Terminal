@@ -470,6 +470,11 @@ class _GaokaoHandlersMixin:
             fw = fws.get(course_id)
             if not isinstance(fw, dict) or not fw.get("dimensions"):
                 return
+            ev_existing = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
+
+            def _next_evidence_rev(ev_id: str) -> int:
+                old_row = ev_existing.get(ev_id)
+                return (int(old_row.get("rev") or 1) + 1) if isinstance(old_row, dict) else 1
 
             from course.competency_framework import find_ability, level_rank
 
@@ -535,8 +540,10 @@ class _GaokaoHandlersMixin:
                 if valid_rows:
                     total = max(int(ex.get("part_count") or 0), len(valid_rows))
                     for row in valid_rows:
+                        ev_id = f"ev_gk_{course_id}_{ex_id}_p{row['part_index']}"
                         store.upsert_competency_evidence({
-                            "id": f"ev_gk_{course_id}_{ex_id}_p{row['part_index']}",
+                            "id": ev_id,
+                            "rev": _next_evidence_rev(ev_id),
                             "session_id": eff_session_id,
                             "question_id": ex_id,
                             "part_index": row["part_index"],
@@ -581,8 +588,10 @@ class _GaokaoHandlersMixin:
             for p_idx in sorted(plan_by_idx.keys()):
                 planned = plan_by_idx[p_idx]
                 t_lvl = planned["target_level"] if level_rank(planned["target_level"]) > 0 else "III"
+                ev_id = f"ev_gk_{course_id}_{ex_id}_p{p_idx}"
                 store.upsert_competency_evidence({
-                    "id": f"ev_gk_{course_id}_{ex_id}_p{p_idx}",
+                    "id": ev_id,
+                    "rev": _next_evidence_rev(ev_id),
                     "session_id": eff_session_id,
                     "question_id": ex_id,
                     "part_index": p_idx,
@@ -648,6 +657,7 @@ class _GaokaoHandlersMixin:
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan(subj, mid, body)
                 learner_ctx = self._build_generation_learner_context(subj, mid, fw=fw)
+                verifier = self._ai_profile("verifier")
                 ex = self._call_compat(
                     store.generate_exercise,
                     self.ai_store,
@@ -660,6 +670,7 @@ class _GaokaoHandlersMixin:
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
+                    generate_solution=not bool(verifier),
                 )
                 ex = self._finalize_exercise_competency_plan(store, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, subj)
@@ -675,7 +686,8 @@ class _GaokaoHandlersMixin:
                     reason=str(body.get("reason") or ""),
                     arbiter_profile=self._ai_profile("teacher"),
                 )
-                self._void_competency_evidence_safe(subj, str(ex.get("id") or body.get("exercise_id") or ""))
+                if ex.get("dispute_accepted") is True:
+                    self._void_competency_evidence_safe(subj, str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -803,6 +815,7 @@ class _GaokaoHandlersMixin:
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("oep", mid, body)
                 learner_ctx = self._build_generation_learner_context("oep", mid, fw=fw)
+                verifier = self._ai_profile("verifier")
                 ex = self._call_compat(
                     self.oep_math.generate_exercise,
                     mid,
@@ -814,6 +827,7 @@ class _GaokaoHandlersMixin:
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
+                    generate_solution=not bool(verifier),
                 )
                 ex = self._finalize_exercise_competency_plan(self.oep_math, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "oep")
@@ -879,7 +893,8 @@ class _GaokaoHandlersMixin:
                     reason=str(body.get("reason") or ""),
                     arbiter_profile=self._ai_profile("teacher"),
                 )
-                self._void_competency_evidence_safe("oep", str(ex.get("id") or body.get("exercise_id") or ""))
+                if ex.get("dispute_accepted") is True:
+                    self._void_competency_evidence_safe("oep", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -907,6 +922,7 @@ class _GaokaoHandlersMixin:
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("physics", mid, body)
                 learner_ctx = self._build_generation_learner_context("physics", mid, fw=fw)
+                verifier = self._ai_profile("verifier")
                 ex = self._call_compat(
                     self.gaokao_physics.generate_exercise,
                     mid,
@@ -918,6 +934,7 @@ class _GaokaoHandlersMixin:
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
+                    generate_solution=not bool(verifier),
                 )
                 ex = self._finalize_exercise_competency_plan(self.gaokao_physics, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "physics")
@@ -983,7 +1000,8 @@ class _GaokaoHandlersMixin:
                     reason=str(body.get("reason") or ""),
                     arbiter_profile=self._ai_profile("teacher"),
                 )
-                self._void_competency_evidence_safe("physics", str(ex.get("id") or body.get("exercise_id") or ""))
+                if ex.get("dispute_accepted") is True:
+                    self._void_competency_evidence_safe("physics", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
@@ -1021,6 +1039,7 @@ class _GaokaoHandlersMixin:
             try:
                 comp_prompt, targets, part_count, session_id, eff_mode, fw = self._prepare_exercise_competency_plan("chinese", mid, body)
                 learner_ctx = self._build_generation_learner_context("chinese", mid, fw=fw)
+                verifier = self._ai_profile("verifier")
                 ex = self._call_compat(
                     self.gaokao_chinese.generate_exercise,
                     mid,
@@ -1032,6 +1051,7 @@ class _GaokaoHandlersMixin:
                     question_prompt=body.get("question_prompt") or "",
                     competency_prompt=comp_prompt,
                     learner_context=learner_ctx,
+                    generate_solution=not bool(verifier),
                 )
                 ex = self._finalize_exercise_competency_plan(self.gaokao_chinese, mid, ex, targets, part_count, session_id, eff_mode, fw)
                 ex = self._verify_exercise(ex, "chinese")
@@ -1097,7 +1117,8 @@ class _GaokaoHandlersMixin:
                     reason=str(body.get("reason") or ""),
                     arbiter_profile=self._ai_profile("teacher"),
                 )
-                self._void_competency_evidence_safe("chinese", str(ex.get("id") or body.get("exercise_id") or ""))
+                if ex.get("dispute_accepted") is True:
+                    self._void_competency_evidence_safe("chinese", str(ex.get("id") or body.get("exercise_id") or ""))
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}

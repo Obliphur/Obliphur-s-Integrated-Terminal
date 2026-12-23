@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -217,6 +218,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     var lastDesignSheet by remember { mutableStateOf<JSONObject?>(null) }
     var designLoading by remember { mutableStateOf(false) }
     var designError by remember { mutableStateOf("") }
+    var designSeq by remember { mutableIntStateOf(0) }
 
     // 音乐：乐理与练耳循环弹窗
     var showMusicTheoryDialog by remember { mutableStateOf(false) }
@@ -248,6 +250,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     var showEngWritingDialog by remember { mutableStateOf(false) }
     var loopLoading by remember { mutableStateOf(false) }
     var loopError by remember { mutableStateOf("") }
+    var loopSeq by remember { mutableIntStateOf(0) }
     val seenEngIds = remember(courseId) { mutableStateListOf<String>() }
     var engDrillRows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var engDrillAnswers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -284,7 +287,9 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     }
 
     fun launchMusicSightReading(uid: String, useAiDesign: Boolean) {
+        val seq = ++designSeq
         designError = ""
+        designLoading = false
         val spec = currentSpec(uid)
         if (!useAiDesign) {
             lastDesignSheet = null
@@ -305,6 +310,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     parseJsonObjectFromText(raw) ?: JSONObject()
                 }
             }
+            if (seq != designSeq || uid != selectedUnit) return@launch
             designLoading = false
             out.onSuccess { sheet ->
                 val hasSheet = sheet.optString("mood").isNotBlank() || sheet.optString("time_sig").isNotBlank() || sheet.optInt("bpm", 0) > 0
@@ -332,12 +338,14 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     }
 
     fun openEngLoop(uid: String, forceAi: Boolean) {
+        val seq = ++loopSeq
         showEngDrillDialog = true
         engDrillGraded = false
         engDrillAnswers = emptyMap()
         engDrillStartMs = SystemClock.elapsedRealtime()
         loopError = ""
         if (!forceAi) {
+            loopLoading = false
             engDrillSource = "local"
             val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
             engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(5)
@@ -356,12 +364,24 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     buildList {
                         repeat(arr.length()) { i ->
                             val q = arr.optJSONObject(i) ?: return@repeat
-                            q.put("id", "ai_s0_${System.currentTimeMillis()}_$i").put("qtype", "choice").put("source", "ai")
-                            add(JSONObject().put("stem", q.optString("prompt")).put("english", q))
+                            val stem = q.optString("prompt").trim()
+                            val opts = q.optJSONArray("options")?.strings().orEmpty().map { it.trim() }
+                            val explanation = q.optString("explanation").trim()
+                            val answer = q.optInt("answer", -1)
+                            if (stem.isEmpty() || opts.size != 4 || opts.any { it.isEmpty() } ||
+                                answer !in 0..3 || explanation.isEmpty()) return@repeat
+                            q.put("id", "ai_s0_${System.currentTimeMillis()}_${i}_${java.util.UUID.randomUUID().toString().take(6)}")
+                                .put("qtype", "choice").put("source", "ai")
+                                .put("prompt", stem.take(280))
+                                .put("options", JSONArray(opts.map { it.take(180) }))
+                                .put("answer", answer)
+                                .put("explanation", explanation.take(280))
+                            add(JSONObject().put("stem", stem).put("english", q))
                         }
                     }
                 }
             }
+            if (seq != loopSeq) return@launch
             loopLoading = false
             out.onSuccess { rows ->
                 if (rows.isNotEmpty()) engDrillRows = rows
@@ -381,6 +401,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     }
 
     fun openEngWriting(uid: String) {
+        val seq = ++loopSeq
         showEngWritingDialog = true
         engWriteDraft = ""
         engWriteCheck = null
@@ -402,6 +423,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     parseJsonObjectFromText(raw) ?: JSONObject()
                 }
             }
+            if (seq != loopSeq) return@launch
             loopLoading = false
             out.onSuccess { obj ->
                 if (obj.optString("prompt_en").isNotBlank()) {
@@ -439,6 +461,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     }
 
     fun generateLitLoop(uid: String, forceAi: Boolean) {
+        val seq = ++loopSeq
+        loopLoading = false
         loopError = ""
         litLoopSavedMsg = ""
         litLoopStartMs = SystemClock.elapsedRealtime()
@@ -495,6 +519,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     parseJsonObjectFromText(raw) ?: JSONObject()
                 }
             }
+            if (seq != loopSeq) return@launch
             loopLoading = false
             out.onSuccess { obj ->
                 val ex = obj.optString("excerpt").ifBlank { if (litMaterialMode == "custom") litCustomExcerpt.trim() else "" }
@@ -598,6 +623,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         repertoireList.forEach { rep ->
                             PlainButton(rep.optString("title")) {
+                                designSeq++
+                                designLoading = false
                                 activeMidiTaskId = ""
                                 activeMidiSource = "repertoire"
                                 activeMidiStartMs = SystemClock.elapsedRealtime()
@@ -881,6 +908,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     if (midiPiece != null && chkEngine != "rhythm_tap") {
                         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AccentButton(tr("连接乐器实弹（MIDI / 触屏）")) {
+                                designSeq++
+                                designLoading = false
                                 activeMidiTaskId = taskId
                                 activeMidiSource = "unit_task"
                                 activeMidiStartMs = SystemClock.elapsedRealtime()
@@ -996,6 +1025,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     // ---------------- 全功能 MIDI 实弹弹层（复用 MidiExercise） ----------------
     val currentPiece = activeMidiPiece
     if (currentPiece != null) {
+        key(currentPiece) {
         MidiExercise(
             input = midiInput,
             piece = currentPiece,
@@ -1003,7 +1033,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             error = "",
             graded = false,
             formal = false,
-            leave = { activeMidiPiece = null },
+            leave = { designSeq++; designLoading = false; activeMidiPiece = null },
             onMark = { mark: CourseMark ->
                 val durSec = if (activeMidiStartMs > 0L) ((SystemClock.elapsedRealtime() - activeMidiStartMs) / 1000L).toInt().coerceAtLeast(1) else 0
                 val summary = "实弹得分 ${mark.score.roundToInt()} · ${mark.feedback}"
@@ -1026,9 +1056,12 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     )
                     onRefresh()
                 }
+                designSeq++
+                designLoading = false
                 activeMidiPiece = null
             },
         )
+        }
     }
 
     // ---------------- 音乐：乐理与练耳循环弹窗 ----------------
@@ -1095,7 +1128,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     // ---------------- 英语：循环刷题 / AI 生成新题弹窗 ----------------
     if (showEngDrillDialog) {
         AlertDialog(
-            onDismissRequest = { showEngDrillDialog = false },
+            onDismissRequest = { showEngDrillDialog = false; loopSeq++; loopLoading = false },
             title = { Text(tr("英语循环练习 · {u}", "u" to selectedUnit)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1173,8 +1206,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             },
             dismissButton = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlainButton(tr("AI 生成")) { openEngLoop(selectedUnit, true) }
-                    PlainButton(tr("关闭")) { showEngDrillDialog = false }
+                    PlainButton(tr("AI 生成"), !loopLoading) { openEngLoop(selectedUnit, true) }
+                    PlainButton(tr("关闭")) { showEngDrillDialog = false; loopSeq++; loopLoading = false }
                 }
             },
         )
@@ -1183,7 +1216,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     // ---------------- 英语：AI 生成写作任务弹窗 ----------------
     if (showEngWritingDialog) {
         AlertDialog(
-            onDismissRequest = { showEngWritingDialog = false },
+            onDismissRequest = { showEngWritingDialog = false; loopSeq++; loopLoading = false },
             title = { Text(tr("英语写作任务 · {u}", "u" to selectedUnit)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1267,8 +1300,8 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             },
             dismissButton = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlainButton(tr("换一题")) { openEngWriting(selectedUnit) }
-                    PlainButton(tr("关闭")) { showEngWritingDialog = false }
+                    PlainButton(tr("换一题"), !loopLoading) { openEngWriting(selectedUnit) }
+                    PlainButton(tr("关闭")) { showEngWritingDialog = false; loopSeq++; loopLoading = false }
                 }
             },
         )
@@ -1277,7 +1310,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     // ---------------- 文学：多任务类型细读循环弹窗 ----------------
     if (showLitLoopDialog) {
         AlertDialog(
-            onDismissRequest = { showLitLoopDialog = false },
+            onDismissRequest = { showLitLoopDialog = false; loopSeq++; loopLoading = false },
             title = { Text(tr("文学循环练习 · {u}", "u" to selectedUnit)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1288,21 +1321,22 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                             "imitation_rewrite" to "片段仿写",
                             "short_critique" to "开放短评",
                         ).forEach { (id, label) ->
-                            if (litTaskType == id) AccentButton(label) { litTaskType = id }
-                            else PlainButton(label) { litTaskType = id }
+                            if (litTaskType == id) AccentButton(label, !loopLoading) { litTaskType = id }
+                            else PlainButton(label, !loopLoading) { litTaskType = id }
                         }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (litMaterialMode == "ai_new") AccentButton(tr("默认新选段")) { litMaterialMode = "ai_new" }
-                        else PlainButton(tr("默认新选段")) { litMaterialMode = "ai_new" }
-                        if (litMaterialMode == "custom") AccentButton(tr("粘贴自定义选段")) { litMaterialMode = "custom" }
-                        else PlainButton(tr("粘贴自定义选段")) { litMaterialMode = "custom" }
+                        if (litMaterialMode == "ai_new") AccentButton(tr("默认新选段"), !loopLoading) { litMaterialMode = "ai_new" }
+                        else PlainButton(tr("默认新选段"), !loopLoading) { litMaterialMode = "ai_new" }
+                        if (litMaterialMode == "custom") AccentButton(tr("粘贴自定义选段"), !loopLoading) { litMaterialMode = "custom" }
+                        else PlainButton(tr("粘贴自定义选段"), !loopLoading) { litMaterialMode = "custom" }
                     }
                     if (litMaterialMode == "custom") {
                         OutlinedTextField(
                             litCustomExcerpt,
                             { litCustomExcerpt = it.take(3000) },
                             Modifier.fillMaxWidth(),
+                            enabled = !loopLoading,
                             label = { Text(tr("粘贴自定义选段")) },
                             minLines = 3,
                             maxLines = 6,
@@ -1346,7 +1380,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     }
                 }
             },
-            dismissButton = { PlainButton(tr("关闭")) { showLitLoopDialog = false } },
+            dismissButton = { PlainButton(tr("关闭")) { showLitLoopDialog = false; loopSeq++; loopLoading = false } },
         )
     }
 }

@@ -13,6 +13,9 @@ let _lastTeacherCourse = '';
 function renderTeacherView(area, scopedCourse) {
   const ctx = (state && state.ai_context) || {};
   const activeCourse = scopedCourse || (state && state.active_course) || 'music';
+  if (teacherAttachedCourse && teacherAttachedCourse !== activeCourse) {
+    _clearTeacherAttachedContext();
+  }
   if (_lastTeacherCourse && _lastTeacherCourse !== activeCourse) {
     teacherSearchHits = null;
     teacherSearchQuery = '';
@@ -125,10 +128,7 @@ function renderTeacherView(area, scopedCourse) {
     $('btnExitTeacherToCourse').onclick = () => {
       currentView = 'course';
       currentTab = 'today';
-      teacherAttachedContext = '';
-      teacherAttachedExerciseId = '';
-      teacherAttachedModuleId = '';
-      teacherAttachedQuestionRefs = [];
+      _clearTeacherAttachedContext();
       document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'today'));
       renderTopMidi();
       renderMain();
@@ -147,10 +147,7 @@ function renderTeacherView(area, scopedCourse) {
   }
   if ($('btnClearAttachedCtx')) {
     $('btnClearAttachedCtx').onclick = () => {
-      teacherAttachedContext = '';
-      teacherAttachedExerciseId = '';
-      teacherAttachedModuleId = '';
-      teacherAttachedQuestionRefs = [];
+      _clearTeacherAttachedContext();
       renderMain();
     };
   }
@@ -245,10 +242,12 @@ function renderTeacherView(area, scopedCourse) {
     const attachedExId = teacherAttachedExerciseId;
     const attachedModId = teacherAttachedModuleId;
     const attachedQRefs = teacherAttachedQuestionRefs.slice();
+    const attachedCourse = teacherAttachedCourse;
     teacherAttachedContext = '';
     teacherAttachedExerciseId = '';
     teacherAttachedModuleId = '';
     teacherAttachedQuestionRefs = [];
+    teacherAttachedCourse = '';
     renderMain();
     const r = await postAction({
       type: 'ai_teacher_ask',
@@ -265,6 +264,7 @@ function renderTeacherView(area, scopedCourse) {
       teacherAttachedExerciseId = attachedExId;
       teacherAttachedModuleId = attachedModId;
       teacherAttachedQuestionRefs = attachedQRefs;
+      teacherAttachedCourse = attachedCourse;
       teacherError = (r && r.error) || '提问失败';
       renderMain();
       const inp = $('teacherPromptInput');
@@ -409,14 +409,13 @@ function renderModelsView(area) {
   const defaultRoleLabels = {
     teacher: '主教师（负责讲授、批改与答疑）',
     generator: '出题模型（独立负责出题与知识索引）',
-    verifier: '独立验证',
+    verifier: '检验模型（完整解题、生成解析并修正题目，可选）',
     evaluator: '过程评估',
     compressor: '记忆压缩',
     vision_reader: '视觉读图（转写手写稿）',
     image_generator: '生图模型（题目配图，可选）',
   };
   const roleLabels = Object.assign({}, defaultRoleLabels, cfg.role_labels || {});
-  const optionalVisionRoles = new Set(['vision_reader']);
 
   let html = '';
   if (modelErr) html += '<div class="err-banner">' + esc(modelErr) + '</div>';
@@ -444,10 +443,11 @@ function renderModelsView(area) {
     '<div class="grid-2">';
   Object.keys(roleLabels).forEach(rk => {
     const cur = (cfg.roles || {})[rk] || '';
-    const isOpt = optionalVisionRoles.has(rk);
     const emptyLabel = rk === 'image_generator'
       ? '不启用（仅用内置图表与 SVG）'
-      : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认');
+      : (rk === 'verifier'
+        ? '不设置（跳过题目检验，解析由出题模型生成）'
+        : (mainProf ? ('跟随 OIT 默认（' + esc(mainProf.label) + '）') : '跟随 OIT 默认'));
     html += '<div><div class="dim">' + esc(roleLabels[rk]) + '</div>' +
       '<select class="select" data-assign-role="' + esc(rk) + '" style="width:100%" ' + (!profiles.length ? 'disabled' : '') + '>' +
       '<option value="">' + emptyLabel + '</option>' +

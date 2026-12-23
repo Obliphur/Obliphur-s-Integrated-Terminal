@@ -21,6 +21,21 @@ EXERCISE_JSON_RULE = ("Return exactly one JSON object with question_type, stem, 
     "Do not include markdown fences or text outside the JSON object."
 )
 
+EXERCISE_JSON_RULE_NO_SOLUTION = ("Return exactly one JSON object with question_type, stem, and answer. "
+    "Choose question_type as choice, fill_blank, or open_ended to best fit the learning objective. "
+    "For choice, include options as an array of labeled choices such as [{\"label\":\"A\",\"text\":\"...\"}]. "
+    "For fill_blank, mark each blank clearly in stem and provide the answer in order. "
+    "For open_ended, require a reasoned response or derivation. "
+    "For visual questions, diagram_spec and diagram_svg are optional. "
+    "Do not output solution or any explanation; the verification model will solve the question and write the solution. "
+    "Do not include markdown fences or text outside the JSON object."
+)
+
+GENERATOR_SKIP_SOLUTION_HINT = (
+    "【解析由检验模型生成】本题由检验模型在生成后完整解题并给出最终解析。"
+    "你只需出题、给出标准答案；不要输出 solution 或解题过程，也不要引用或猜测检验模型的解析。"
+)
+
 
 def question_metadata(payload: dict) -> dict:
     """规范化 AI 题型属性，并校验选择题选项。"""

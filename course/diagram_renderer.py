@@ -9,6 +9,8 @@ import re
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from .precision_diagrams import render_precision_diagram
+
 _SVG_ALLOWED_TAGS = frozenset({
     "svg", "g", "path", "rect", "circle", "ellipse", "line",
     "polyline", "polygon", "text", "tspan", "defs", "marker",
@@ -598,17 +600,18 @@ def render_diagram(diagram_spec: Any = None, diagram_svg: str = "") -> str:
         dtype = str(diagram_spec.get("type") or "").strip().lower()
         rendered = ""
         try:
-            if dtype == "xy_plot":
+            rendered = render_precision_diagram(diagram_spec)
+            if not rendered and dtype == "xy_plot":
                 rendered = _render_xy_plot(diagram_spec)
-            elif dtype == "flow_scheme":
+            elif not rendered and dtype == "flow_scheme":
                 rendered = _render_flow_scheme(diagram_spec)
-            elif dtype == "physics_scene":
+            elif not rendered and dtype == "physics_scene":
                 rendered = _render_physics_scene(diagram_spec)
-            elif dtype == "bar_chart":
+            elif not rendered and dtype == "bar_chart":
                 rendered = _render_bar_chart(diagram_spec)
-            elif dtype == "gel_electrophoresis":
+            elif not rendered and dtype == "gel_electrophoresis":
                 rendered = _render_gel_electrophoresis(diagram_spec)
-            elif dtype == "pedigree":
+            elif not rendered and dtype == "pedigree":
                 rendered = _render_pedigree(diagram_spec)
         except Exception:
             rendered = ""

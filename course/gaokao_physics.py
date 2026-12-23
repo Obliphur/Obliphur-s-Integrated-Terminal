@@ -19,7 +19,8 @@ from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer, question_metadata,
+    EXERCISE_JSON_RULE, EXERCISE_JSON_RULE_NO_SOLUTION, GENERATOR_SKIP_SOLUTION_HINT,
+    exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
     parse_eval_verdict,
@@ -433,7 +434,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             self._save()
         return copy.deepcopy(idx_obj)
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "") -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True) -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in PHYSICS_MODULE_MAP else "P03"
         if not profile:
@@ -454,13 +455,18 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
         )
 
         mod = PHYSICS_MODULE_MAP[mid]
+        json_rule = EXERCISE_JSON_RULE if generate_solution else EXERCISE_JSON_RULE_NO_SOLUTION
         sys_p = (
             "你是高考物理命题专家。请严格输出 JSON："
             '{"stem":"题干（写明物理量与 g=10m/s² 等条件）",'
             '"diagram_spec":"推荐！结构化配图 JSON：图像题用 {type:\'xy_plot\',title,x_label,y_label,series:[{name,points:[[x,y],...]}],markers:[{x,y,label}]}；'
-            '力学/电磁场景图用 {type:\'physics_scene\',title,elements:[{type:\'ground\'|\'incline\'|\'block\'|\'circle\'|\'vector\'|\'field_region\'|\'line\'|\'text\', ...}]}",'
+            '力学/电磁场景图用 {type:\'physics_scene\',title,elements:[{type:\'ground\'|\'incline\'|\'block\'|\'circle\'|\'vector\'|\'field_region\'|\'line\'|\'text\', ...}]}; '
+            '电路图用 {type:\'physics_circuit\',components:[{id,type:\'battery\'|\'resistor\'|\'rheostat\'|\'lamp\'|\'ammeter\'|\'voltmeter\'|\'switch\'|\'capacitor\'|\'diode\',x,y,orientation,label}],wires:[{from:\'A.left\',to:\'B.right\',via:[[x,y]]}]}; '
+            '光学用 {type:\'thin_lens\'|\'optics_mirror\'|\'optics_refraction\',f,u,h,n1,n2,...}",'
             '"diagram_svg":"可选兜底：复杂电路/光路等可输出干净 inline <svg viewBox=\\"0 0 460 185\\">...</svg>（不含 script）",'
-            '"answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。'
+            + ('"answer":"简明标准答案","solution":"分步解析（点明所用模型、临界条件或二级结论）"}。' if generate_solution
+               else '"answer":"简明标准答案"}。')
+            + ("" if generate_solution else GENERATOR_SKIP_SOLUTION_HINT)
         )
         usr_p = (
             f"模块：{mid} {mod['name']}（{mod['scope']}）。\n"
@@ -477,7 +483,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             usr_p += user_data_ctx
         if competency_prompt:
             usr_p += "\n\n" + str(competency_prompt).strip()
-        usr_p += "\n\n" + EXERCISE_JSON_RULE
+        usr_p += "\n\n" + json_rule
         raw = call_model_text(practice_profile(profile, diff, nov, prompt=question_prompt), sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         answer = exercise_answer(obj)
@@ -485,7 +491,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             qmeta = question_metadata(obj)
         except ValueError as exc:
             raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
-        if not (obj and str(obj.get("stem") or "").strip() and answer):
+        if not (obj and str(obj.get("stem") or "").strip() and answer and (generate_solution is False or str(obj.get("solution") or "").strip())):
             raise RuntimeError("模型返回内容无法解析为合法物理题目 JSON，请重试。")
         diagram_svg = render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or ""))
         q_refs, q_fallback = materialize_question_image(
@@ -506,7 +512,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             "stem": str(obj["stem"]).strip(),
             "diagram_svg": diagram_svg,
             "expected_answer": answer,
-            "solution": str(obj.get("solution") or "").strip(),
+            "solution": str(obj.get("solution") or "").strip() if generate_solution else "",
             "created_at": _now_iso(),
             "submitted": False,
             "user_answer": "",
@@ -703,15 +709,17 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
             current = self._state["exercises"].get(mid)
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
-            was_submitted = bool(current.get("submitted"))
+            was_submitted = bool(current.get("submitted")) and not is_retry
             if not was_submitted and not current.get("disputed"):
                 record_practice_result(self._state, mid, current, is_ok)
                 self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
-            if not was_submitted:
+            if not was_submitted or is_retry:
                 current.update(submitted=True, user_answer=ans_clean, _submitted_answer=ans_clean,
                                _submitted_fingerprint=f"{ans_clean}\u241f{user_process.strip()}\u241f", user_process=user_process,
                                submission_mode="text_only",
-                               is_correct=is_ok, process_feedback=feedback)
+                               is_correct=is_ok, process_feedback=feedback,
+                               verdict="PASS" if is_ok else "NEEDS_WORK",
+                               needs_rescan=False, needs_user_confirm=False)
                 if comp_evidence:
                     current["competency_evidence"] = comp_evidence
                 self._save()

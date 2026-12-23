@@ -181,14 +181,23 @@ class CourseMediaStore(private val baseDir: File) {
             val idx = loadIndex()
             val items = idx.getJSONObject("items")
             val origFile = blobPath("orig", sha, ext)
-            val isNewOrig = !origFile.isFile
-            if (isNewOrig) atomicWrite(origFile, data)
+            val existingOrig = if (origFile.isFile) runCatching { origFile.readBytes() }.getOrNull() else null
+            val origOk = existingOrig != null && sha256Hex(existingOrig) == sha
+            val replacedBadOrig = existingOrig != null && !origOk
+            if (!origOk) atomicWrite(origFile, data)
 
             val existing = items.optJSONObject(sha) ?: JSONObject()
             var thumbRel = existing.optString("thumb_rel")
             var thumbMime = existing.optString("thumb_mime")
             val existingThumb = if (thumbRel.isNotBlank()) File(root, thumbRel) else null
-            if (makeThumb && (existingThumb == null || !existingThumb.isFile)) {
+            if (replacedBadOrig && existingThumb != null) {
+                // 原图此前占着内容寻址槽位但字节不匹配（旧版本不会自愈），派生缩略图同样必须作废。
+                runCatching { existingThumb.delete() }
+                thumbRel = ""
+                thumbMime = ""
+            }
+            if (makeThumb && (thumbRel.isBlank() || existingThumb == null || !existingThumb.isFile ||
+                    replacedBadOrig)) {
                 val tBytes = makeThumbnail(data, thumbMaxSide)
                 if (tBytes != null && tBytes.isNotEmpty()) {
                     val tFile = blobPath("thumb", sha, ".jpg")

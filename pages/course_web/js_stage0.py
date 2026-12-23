@@ -855,7 +855,9 @@ function renderStage0Trial(area, courseId) {
             type: 'stage0_auto_check', course: courseId, unit_id: activeId, task_id: task.id,
             answer: '', recorded_events: stage0Lab.events,
           });
-          stage0Lab.lastResultHtml = _s0FormatCheckResult(res);
+          if (stage0Lab.taskId === task.id && stage0Lab.activeCourseId === courseId && stage0Lab.activeUnitId === activeId) {
+            stage0Lab.lastResultHtml = _s0FormatCheckResult(res);
+          }
         }
         renderMain();
       }
@@ -911,7 +913,9 @@ function renderStage0Trial(area, courseId) {
     if (eng === 'melody_playback') body.played_midis = stage0Lab.playedMidis;
     if (eng === 'rhythm_tap') { body.tapped_ms = stage0Lab.rhythmTaps; body.tapped_durs_ms = stage0Lab.rhythmDurs; }
     const res = await postAction(body);
-    stage0Lab.lastResultHtml = _s0FormatCheckResult(res);
+    if (stage0Lab.taskId === task.id && stage0Lab.activeCourseId === courseId && stage0Lab.activeUnitId === activeId) {
+      stage0Lab.lastResultHtml = _s0FormatCheckResult(res);
+    }
     renderMain();
   };
 

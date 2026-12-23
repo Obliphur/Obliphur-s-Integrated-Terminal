@@ -257,6 +257,7 @@ function _imOpenImageLightbox(src) {
 
 function _sendImmersiveMessage(promptText, imageData) {
   if (!immersiveMode || immersiveMode.kind === 'check' || immersiveMode.busy || immersiveMode.advancing) return;
+  if (immersiveMode.genBusy && !(immersiveMode.currentExercise && immersiveMode.currentExercise.stem)) return;
   let practiceAxes = null;
   const session = immersiveMode;
   const q = String(promptText || '').trim();
@@ -624,7 +625,7 @@ function renderImmersiveOverlay() {
           (sendOnCtrlEnter ? '输入答案/推导，支持 Ctrl+V 贴图（Ctrl+Enter 发送，Enter 换行）…' : '输入答案/推导，支持 Ctrl+V 贴图（Enter 发送，Shift+Enter 换行）…') +
           '" ' + (isCheck ? 'maxlength="8000" aria-label="答案与思路"' : '') + ' style="flex:1;margin:0;min-height:48px;max-height:55vh;resize:vertical;overflow-y:auto' + (curInputH ? (';height:' + curInputH + 'px') : '') + '"></textarea>' +
         '<div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">' +
-          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy ? 'disabled' : '') + '>' +
+          '<button class="btn btn-primary" type="button" id="btnImSend" ' + (locked || m.busy || (m.genBusy && !(m.currentExercise && m.currentExercise.stem)) ? 'disabled' : '') + '>' +
             (isCheck ? '提交作答' : (isPractice ? (Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) > 1 ? ('发送（' + Math.max(1, Math.min(5, Math.round(Number(m.reviewCount || 1) || 1))) + ' 次）') : '发送') : '发送')) +
           '</button>' +
           '<div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">' +
@@ -802,6 +803,8 @@ function renderImmersiveOverlay() {
     return true;
   };
   const appendUploadedImage = async (dataUrl, fileMeta) => {
+    const imagesArr = m.pendingImages || (m.pendingImages = []);
+    const refsArr = m.pendingImageRefs || (m.pendingImageRefs = []);
     let previewUrl = dataUrl;
     let ref = null;
     try {
@@ -812,8 +815,9 @@ function renderImmersiveOverlay() {
       }
     } catch (_) {}
     if (immersiveMode !== m) return false;
-    const images = m.pendingImages ||= [];
-    const refs = m.pendingImageRefs ||= [];
+    if (m.pendingImages !== imagesArr || m.pendingImageRefs !== refsArr) return false;
+    const images = imagesArr;
+    const refs = refsArr;
     if (ref) {
       images.push(previewUrl);
       refs.push(ref);
@@ -982,6 +986,7 @@ function renderImmersiveOverlay() {
   }
   const sendNow = () => {
     if (locked || m.busy || m.advancing) return;
+    if (m.genBusy && !(m.currentExercise && m.currentExercise.stem)) return;
     const inp = document.getElementById('imChatInput');
     const val = inp ? inp.value.trim() : '';
     const img = m.pendingImages || [];
@@ -1026,6 +1031,7 @@ function renderImmersiveOverlay() {
   }
   const openImgPreviewModal = (src, idx) => {
     if (!src) return;
+    const origImg = idx != null && Array.isArray(m.pendingImages) ? m.pendingImages[idx] : undefined;
     _imOpenImageEditor(src, idx != null ? {
       onSave: async (newDataUrl) => {
         if (immersiveMode !== m) return;
@@ -1036,7 +1042,7 @@ function renderImmersiveOverlay() {
           if (r && r.ok && r.image_ref) { ref = r.image_ref; preview = _imRefToUrl(r.thumb_url || ref); }
         } catch (_) {}
         if (immersiveMode !== m) return;
-        if (m.pendingImages && m.pendingImages[idx] != null) {
+        if (idx != null && m.pendingImages && m.pendingImages[idx] === origImg) {
           m.pendingImages[idx] = preview;
           if (Array.isArray(m.pendingImageRefs)) m.pendingImageRefs[idx] = ref;
           if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
@@ -1200,6 +1206,7 @@ function renderImmersiveOverlay() {
   const camPreviewErr = document.getElementById('imCamPreviewErr');
   const openCamPreviewEditor = () => {
     if (!m.cameraPreview) return;
+    const origPreview = m.cameraPreview;
     _imOpenImageEditor(m.cameraPreview, {
       onSave: async (newDataUrl) => {
         if (immersiveMode !== m) return;
@@ -1213,6 +1220,7 @@ function renderImmersiveOverlay() {
           }
         } catch (_) {}
         if (immersiveMode !== m) return;
+        if (m.cameraPreview !== origPreview) return;
         m.cameraPreview = preview;
         m.cameraPreviewRef = ref;
         renderImmersiveOverlay();

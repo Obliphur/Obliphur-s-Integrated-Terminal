@@ -1537,7 +1537,7 @@ def _run_main_checks():
                     _gch_mod.call_model_text, _gbio_mod.call_model_text, _gke_mod.call_model_text,
                 ) = _orig_calls
 
-            # 通用结构化绘图引擎（xy_plot / flow_scheme / physics_scene / bar_chart / gel_electrophoresis / pedigree）
+            # 通用结构化绘图引擎（基础图表 + 精确理科图）
             from course.diagram_renderer import render_diagram
             svg_xy = render_diagram({"type": "xy_plot", "title": "v-t", "x_label": "t", "y_label": "v", "series": [{"name": "A", "points": [[0, 10], [5, 0]]}]})
             svg_fl = render_diagram({"type": "flow_scheme", "title": "合成", "steps": [{"label": "A", "next_top": "Cl2"}, {"label": "B"}]})
@@ -1546,6 +1546,52 @@ def _run_main_checks():
             svg_gel = render_diagram({"type": "gel_electrophoresis", "title": "PCR", "band_labels": ["A", "a"], "lanes": [{"name": "1", "bands": [0, 1]}]})
             svg_ped = render_diagram({"type": "pedigree", "title": "系谱", "generations": [[{"id": "I-1", "sex": "M", "affected": False}, {"id": "I-2", "sex": "F", "affected": True}]]})
             assert all("<svg" in s for s in (svg_xy, svg_fl, svg_ph, svg_bar, svg_gel, svg_ped))
+
+            # 精确立体几何：三维坐标投影、自动隐藏线、直角/尺寸标注
+            svg_solid = render_diagram({
+                "type": "solid_geometry", "title": "长方体 ABCD-A₁B₁C₁D₁",
+                "vertices": {"A": [0, 0, 0], "B": [4, 0, 0], "C": [4, 3, 0], "D": [0, 3, 0],
+                             "A1": [0, 0, 2], "B1": [4, 0, 2], "C1": [4, 3, 2], "D1": [0, 3, 2]},
+                "faces": [["A", "B", "C", "D"], ["A1", "B1", "C1", "D1"],
+                          ["A", "B", "B1", "A1"], ["B", "C", "C1", "B1"],
+                          ["C", "D", "D1", "C1"], ["D", "A", "A1", "D1"]],
+                "right_angles": [["A", "B", "B1"]], "dimensions": [["A", "B", "4"]],
+            })
+            assert "<svg" in svg_solid and "stroke-dasharray" in svg_solid and "polygon" in svg_solid
+
+            # 化学结构式：自动苯环布局、双键与杂原子
+            svg_chem = render_diagram({
+                "type": "chemical_structure", "title": "苯甲酸",
+                "atoms": [{"id": f"C{i}"} for i in range(1, 7)] + [
+                    {"id": "C7", "element": "C"}, {"id": "O1", "element": "O"}, {"id": "O2", "element": "O"}],
+                "bonds": ([{"from": f"C{i}", "to": f"C{i % 6 + 1}", "order": 1.5} for i in range(1, 7)] +
+                          [{"from": "C1", "to": "C7", "order": 1}, {"from": "C7", "to": "O1", "order": 2},
+                           {"from": "C7", "to": "O2", "order": 1}]),
+            })
+            assert "<svg" in svg_chem and svg_chem.count("<line") >= 8 and "O" in svg_chem
+
+            # 化学实验装置：参数化烧瓶/导管/冷凝管
+            svg_lab = render_diagram({
+                "type": "lab_apparatus", "title": "蒸馏装置",
+                "elements": [{"type": "flask", "x": 125, "y": 52, "kind": "round_bottom", "liquid": 0.4},
+                             {"type": "condenser", "x1": 175, "y1": 100, "x2": 370, "y2": 100},
+                             {"type": "delivery_tube", "points": [[370, 100], [430, 100], [430, 190]]}],
+            })
+            assert "<svg" in svg_lab and "flask" not in svg_lab and "condenser" not in svg_lab
+
+            # 物理电路与光学：标准符号、透镜公式、折射角/全反射
+            svg_circuit = render_diagram({
+                "type": "physics_circuit", "components": [
+                    {"id": "E", "type": "battery", "label": "E"},
+                    {"id": "R", "type": "resistor", "label": "R"},
+                    {"id": "A", "type": "ammeter", "label": "A"},
+                    {"id": "S", "type": "switch", "open": True, "label": "S"},
+                ],
+            })
+            svg_lens = render_diagram({"type": "thin_lens", "f": 80, "u": 160, "h": 40, "show_data": True})
+            svg_refr = render_diagram({"type": "optics_refraction", "from": [-80, 90], "hit": [0, 0], "n1": 1.5, "n2": 1.0})
+            assert all("<svg" in s for s in (svg_circuit, svg_lens, svg_refr))
+            assert "<circle" in svg_circuit and "m=" in svg_lens and "n₁" in svg_refr
 
             # 验证重启后（重新实例化 CourseStore）课程管理启用列表、当前选中课程与后台 triggers 不被重置
             store.set_course_enabled("chemistry", True)
@@ -2199,6 +2245,19 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _ai1.save_teacher_style("", preset="family_tutor")
         _ai2.add_teacher_notes([{"course": "math", "message": "圆锥曲线联立先算判别式。", "visibility": "shareable"}])
         assert any("圆锥曲线" in n["message"] for n in _ai1.get_teacher_notes(course="oep"))
+        # 旧版别名键（math）中的学科风格/摘要/对话也要能被规范学科 id 查到。
+        with _ai1._lock:
+            _ai1._state["teacher_style"].setdefault("by_course", {})["math"] = "别名风格：先列式再化简。"
+            _ai1._state["context"].setdefault("by_course", {})["math"] = {
+                "summary": "旧别名摘要", "summary_through_id": 7, "summary_updated_at": "",
+            }
+            _ai1._state["context"]["exchanges"].append({
+                "id": 9001, "course": "math", "unit": "M01",
+                "prompt": "别名对话 prompting", "reply": "别名回复 math-only",
+            })
+        assert "别名风格" in _ai1.get_teacher_style("oep")["effective"]
+        assert _ai1.context_snapshot("oep")["summary"] == "旧别名摘要"
+        assert _ai1.search_exchanges(course="oep", query="prompting")
 
     # 10h. 2/3/4 包回归验证（防损 .bak 恢复、DPAPI 密钥与外图落盘、跨天日报/硬门槛修订、devsync 同步、安卓资源漂移、高考错题本/画像、乐理和弦/弱项、/api/meta 与前端标记）
     from course.export_android_resources import verify_android_resources
@@ -2707,6 +2766,15 @@ def _check_vision_first_six_subjects():
             with patch("course.vision_pipeline._default_call_model", side_effect=_fake_pass):
                 retried = st.submit_exercise(mid, exercise_id=ex_id, evaluator_profile=prof, image_data_url=img2, is_retry=True)
             assert retried["is_correct"] is True and calls["n"] == 2
+            assert retried.get("verdict") == "PASS"
+            assert retried.get("needs_rescan") is False and retried.get("needs_user_confirm") is False
+            # 纯文字订正重交也必须刷新既有判分与待核标记（此前被 submitted 拦住）。
+            with st._lock:
+                st._state["exercises"][mid]["question_type"] = "objective"
+            retry_txt = st.submit_exercise(mid, exercise_id=ex_id, answer="42", is_retry=True)
+            assert retry_txt["submission_mode"] == "text_only" and retry_txt["is_correct"] is True
+            assert retry_txt.get("verdict") == "PASS"
+            assert retry_txt.get("needs_rescan") is False and retry_txt.get("needs_user_confirm") is False
             wb_after = st.snapshot().get("wrong_book") or []
             assert wb_after and wb_after[0].get("correction_verified") is True and wb_after[0].get("corrected_img_ref")
 
@@ -2761,6 +2829,16 @@ def _check_vision_first_six_subjects():
             with patch("course.vision_pipeline._default_call_model", side_effect=_fake_l_pass):
                 r2 = st.submit_attempt(ai_store, mid_real, ex_id, "", profile=prof, image_data_url=img2, is_retry=True)
             assert r2["is_correct"] is True and calls_l["n"] == 2
+            assert r2.get("verdict") == "PASS"
+            assert r2.get("needs_rescan") is False and r2.get("needs_user_confirm") is False
+            with st._lock:
+                for _row in st._state["exercises"][mid_real]:
+                    if _row.get("id") == ex_id:
+                        _row["question_type"] = "objective"
+            retry_l_txt = st.submit_attempt(ai_store, mid_real, ex_id, "标准答案", is_retry=True)
+            assert retry_l_txt["submission_mode"] == "text_only" and retry_l_txt["is_correct"] is True
+            assert retry_l_txt.get("verdict") == "PASS"
+            assert retry_l_txt.get("needs_rescan") is False and retry_l_txt.get("needs_user_confirm") is False
 
         # lesson_studio 传图（writing / teach / repair），不填纯文字也可提交并保留 image_refs
         fake_sha = media.put_data_url(img1)["sha256"]

@@ -302,5 +302,77 @@ code{{padding:1px 7px}} pre{{padding:18px 22px;white-space:pre-wrap;font-size:25
     return b""
 
 
+def screenshot_html(document: str, *, width: int, height: int, prefix: str = "html-shot-", timeout: int = 30) -> bytes:
+    """用本机无头浏览器给本地 HTML 截图，返回 PNG 字节；失败返回空字节并记录原因。"""
+    global _LAST_ERROR
+    _LAST_ERROR = ""
+    browsers = _browsers()
+    if not browsers:
+        _LAST_ERROR = "no browser found"
+        return b""
+    if not str(document or "").strip():
+        _LAST_ERROR = "empty html"
+        return b""
+    w = max(120, min(2000, int(width or 1100)))
+    h = max(120, min(16000, int(height or 800)))
+    work = _long_path(tempstore.mkdtemp("misc", prefix=prefix))
+    page = os.path.join(work, "shot.html")
+    shot = os.path.join(work, "shot.png")
+    run_kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE, "timeout": timeout, "check": False}
+    if sys.platform == "win32":
+        run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    errors: list[str] = []
+    try:
+        with open(page, "w", encoding="utf-8") as stream:
+            stream.write(document)
+        page_uri = Path(page).resolve().as_uri()
+        for idx, browser in enumerate(browsers):
+            profile_dir = os.path.join(work, f"profile-{idx}")
+            os.makedirs(profile_dir, exist_ok=True)
+            for headless_flag in ("--headless=new", "--headless"):
+                try:
+                    if os.path.isfile(shot):
+                        os.remove(shot)
+                except OSError:
+                    pass
+                cmd = [
+                    browser, headless_flag,
+                    "--do-not-de-elevate",
+                    f"--user-data-dir={profile_dir}",
+                    "--no-sandbox", "--disable-gpu", "--disable-extensions",
+                    "--disable-background-networking", "--disable-sync",
+                    "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+                    "--allow-file-access-from-files",
+                    f"--window-size={w},{h}",
+                    f"--screenshot={shot}",
+                    "--virtual-time-budget=1200",
+                    "--run-all-compositor-stages-before-draw",
+                    page_uri,
+                ]
+                try:
+                    proc = subprocess.run(cmd, **run_kw)
+                    if not (os.path.isfile(shot) and os.path.getsize(shot) > 100) and proc.returncode == 0:
+                        deadline = time.monotonic() + 8.0
+                        last_size = -1
+                        while time.monotonic() < deadline:
+                            if os.path.isfile(shot):
+                                size = os.path.getsize(shot)
+                                if size > 100 and size == last_size:
+                                    break
+                                last_size = size
+                            time.sleep(0.2)
+                    if os.path.isfile(shot) and os.path.getsize(shot) > 100:
+                        with open(shot, "rb") as stream:
+                            return stream.read()
+                    err = (proc.stderr or b"").decode("utf-8", "replace").strip().replace("\r", " ").replace("\n", " ")
+                    errors.append(f"{os.path.basename(browser)}({headless_flag}) rc={proc.returncode} {err[:180]}")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    errors.append(f"{os.path.basename(browser)}({headless_flag}) {type(exc).__name__}: {exc}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    _LAST_ERROR = " | ".join(errors[:4])
+    return b""
+
+
 if __name__ == "__main__":
     print("answer_images: browser=", bool(_browser()))

@@ -59,14 +59,23 @@ function openLessonStudio(subject, moduleId, lesson, initialSection) {
   };
   const _addFiles = async (files) => {
     if (!files || !files.length || busy) return;
-    const list = _getImgs(section);
-    const status = dialog.querySelector('[role=status]');
-    if (status) status.textContent = '正在上传图片…';
-    for (const f of files) {
-      if (list.length >= 6) break;
-      try { list.push(await _uploadFile(f)); } catch (err) { if (status) status.textContent = String((err && err.message) || err); }
+    busy = true;
+    try {
+      const list = _getImgs(section);
+      const status = dialog.querySelector('[role=status]');
+      if (status) status.textContent = '正在上传图片…';
+      for (const f of files) {
+        if (list.length >= 6) break;
+        try { list.push(await _uploadFile(f)); } catch (err) { if (status) status.textContent = String((err && err.message) || err); }
+      }
+      // 上传期间禁止提交，顺手保留用户已经输入的字段，重绘不丢草稿。
+      const snap = {};
+      dialog.querySelectorAll('[data-field]').forEach(el => { snap[el.dataset.field] = el.value; });
+      pending[section] = snap;
+    } finally {
+      busy = false;
+      if (dialog.isConnected) draw();
     }
-    draw();
   };
   const _imgPickerHtml = () => {
     const imgs = _getImgs(section);

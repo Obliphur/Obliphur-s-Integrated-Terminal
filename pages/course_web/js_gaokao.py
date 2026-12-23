@@ -40,6 +40,11 @@ function openTargetGuide() {
   dialog.showModal();
 }
 const targetGuideButton = '<button type="button" class="btn" onclick="openTargetGuide()">区间参考</button>';
+function _gaokaoIndexStillCurrent(subjectKey, moduleId) {
+  if (!state || state.active_course !== subjectKey) return false;
+  const sub = state[subjectKey] || {};
+  return String(sub.selected_module || sub.active_module_id || '') === String(moduleId || '');
+}
 // 页面重绘或切换模块时，按题号保留未提交的答案和过程。
 const practiceDrafts = new Map();
 const questionPrompts = new Map();
@@ -1078,8 +1083,11 @@ function renderScienceModuleView(area, subjectKey) {
   const runGen = async (autoOpen) => {
     oepStatusMsg = '正在按模块大纲编排本章连续课表…'; renderMain();
     const r = await postAction({ type: 'oep_generate_index', subject: subjectKey, module_id: sel, use_ai: true });
-    oepStatusMsg = (r && r.ok) ? '本章连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
+    const genMsg = (r && r.ok) ? '本章连续课表已更新。' : ('生成失败：' + ((r && r.error) || '未知错误'));
     await fetchState();
+    if (!_gaokaoIndexStillCurrent(subjectKey, sel)) return;
+    oepStatusMsg = genMsg;
+    renderMain();
     if (autoOpen && r && r.ok) {
       const fresh = (state && state[subjectKey]) || {};
       const firstId = fresh.course_track && fresh.course_track.next_lesson_id;
@@ -1279,12 +1287,13 @@ function renderGaokaoEnglishModuleView(area) {
   const runGen = async (autoOpen) => {
     gkeStatusMsg = '正在编排本题型连续微课课表...'; renderMain();
     const r = await sendAction('gke_generate_index', { module_id: sel });
+    if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
+    if (!_gaokaoIndexStillCurrent('gaokao_english', sel)) { renderMain(); return; }
     if (r && r.ok && r.index && r.index.ai_error) {
       gkeStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
     } else {
       gkeStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
     }
-    if (r && r.gaokao_english) state.gaokao_english = r.gaokao_english;
     renderMain();
     if (autoOpen && r && r.ok) {
       const firstId = state.gaokao_english && state.gaokao_english.course_track && state.gaokao_english.course_track.next_lesson_id;
@@ -1436,12 +1445,13 @@ function renderBiologyModuleView(area) {
   const runGen = async (autoOpen) => {
     bioStatusMsg = '正在编排本章生物连续微课课表...'; renderMain();
     const r = await sendAction('bio_generate_index', { module_id: sel });
+    if (r && r.biology) state.biology = r.biology;
+    if (!_gaokaoIndexStillCurrent('biology', sel)) { renderMain(); return; }
     if (r && r.ok && r.index && r.index.ai_error) {
       bioStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
     } else {
       bioStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
     }
-    if (r && r.biology) state.biology = r.biology;
     renderMain();
     if (autoOpen && r && r.ok) {
       const firstId = state.biology && state.biology.course_track && state.biology.course_track.next_lesson_id;
@@ -1593,12 +1603,13 @@ function renderChemistryModuleView(area) {
   const runGen = async (autoOpen) => {
     chemStatusMsg = '正在编排本章化学连续微课课表...'; renderMain();
     const r = await sendAction('chem_generate_index', { module_id: sel });
+    if (r && r.chemistry) state.chemistry = r.chemistry;
+    if (!_gaokaoIndexStillCurrent('chemistry', sel)) { renderMain(); return; }
     if (r && r.ok && r.index && r.index.ai_error) {
       chemStatusMsg = 'AI 刷新失败（已保留原课表）：' + r.index.ai_error;
     } else {
       chemStatusMsg = (r && r.ok) ? ('已更新课表（' + ((r.index && r.index.model) || 'local') + '）') : ('课表生成失败：' + ((r && r.error) || '未知错误'));
     }
-    if (r && r.chemistry) state.chemistry = r.chemistry;
     renderMain();
     if (autoOpen && r && r.ok) {
       const firstId = state.chemistry && state.chemistry.course_track && state.chemistry.course_track.next_lesson_id;
@@ -1811,8 +1822,11 @@ function renderChineseModuleView(area) {
   const runGen = async (autoOpen) => {
     chnStatusMsg = '正在编排本章语文连续课表…'; renderMain();
     const r = await postAction({ type: 'chn_generate_index', module_id: sel, use_ai: true });
-    chnStatusMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : '';
+    const genMsg = (r && !r.ok) ? ('生成失败：' + (r.error || '')) : '';
     await fetchState();
+    if (!_gaokaoIndexStillCurrent('chinese', sel)) return;
+    chnStatusMsg = genMsg;
+    renderMain();
     if (autoOpen && r && r.ok) {
       const firstId = state.chinese && state.chinese.course_track && state.chinese.course_track.next_lesson_id;
       if (firstId) openImmersiveLesson('chinese', sel, firstId, { curMod, autoStart: true });

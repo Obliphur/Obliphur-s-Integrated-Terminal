@@ -44,6 +44,7 @@ from course.learning_report import (
     generate_teacher_commentary,
 )
 from devsync.devsync_docs import DocSyncMixin
+from pages.course_page.handlers_gaokao import _GaokaoHandlersMixin
 from pages.course_page.handlers_report import _ReportHandlersMixin
 from pages.course_web import build_course_html
 
@@ -1084,7 +1085,40 @@ def test_vision_evidence_and_loop_metrics():
     assert ov["unreadable_rate"] == 0.25, ov["unreadable_rate"]
 
 
+def test_handler_evidence_retry_upsert():
+    """同一题订正重批后，能力证据应能从“首次失败”更新为“通过”。"""
+    class _DummyGaokao(_GaokaoHandlersMixin):
+        pass
+
+    with tempfile.TemporaryDirectory() as td:
+        store = CourseStore(td)
+        store.save_competency_framework("oep", build_pilot_framework("oep"))
+        page = _DummyGaokao()
+        page.store = store
+        ex = {
+            "id": "ex_retry_competency", "chapter_id": "M01", "part_count": 1,
+            "assessment_plan": [{
+                "part_index": 1, "ability_id": "ab_deduction",
+                "dimension_id": "dim_logic", "target_level": "III",
+            }],
+            "passed": False, "cause": "推理断裂", "process_feedback": "首次作答有误",
+            "difficulty": 50, "novelty": 40, "effective_mode": "test",
+        }
+        page._record_competency_evidence_safe("oep", "M01", ex)
+        ev_id = "ev_gk_oep_ex_retry_competency_p1"
+        first = store.get_competency_state()["evidence"][ev_id]
+        assert first["passed"] is False and first["rev"] == 1
+        ex["passed"] = True
+        ex["cause"] = ""
+        ex["process_feedback"] = "订正后正确"
+        page._record_competency_evidence_safe("oep", "M01", ex)
+        second = store.get_competency_state()["evidence"][ev_id]
+        assert second["passed"] is True and second["rev"] == 2
+        assert second["evidence_text"] == "订正后正确"
+
+
 def main() -> None:
+    test_handler_evidence_retry_upsert()
     test_math_three_question_chain()
     test_zero_extra_model_calls()
     test_cross_device_sync_and_regrade()

@@ -108,7 +108,7 @@ def _format_image_refs_note(image_refs: Any) -> str:
 AI_ROLE_LABELS = {
     "teacher": "主教师（负责讲授、批改与答疑）",
     "generator": "出题模型（独立负责出题与知识索引）",
-    "verifier": "独立验证",
+    "verifier": "检验模型（完整解题、生成解析并修正题目，可选）",
     "evaluator": "过程评估",
     "compressor": "记忆压缩",
     "vision_reader": "视觉转录（手写识别与版面切分）",
@@ -343,6 +343,24 @@ _COURSE_ID_ALIASES: dict[str, str] = {
 def _normalize_course_id(course: str) -> str:
     cid = str(course or "").strip().lower()[:40]
     return _COURSE_ID_ALIASES.get(cid, cid)
+
+
+def _normalize_course_style_map(raw: Any) -> dict[str, str]:
+    """把按学科保存的补充风格统一到规范课程 id（旧数据可能仍用 math/gk_* 别名）。"""
+    out: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, value in raw.items():
+        text = str(value or "").strip()[:2000]
+        if not text:
+            continue
+        cid = _normalize_course_id(key)
+        if not cid:
+            continue
+        # 规范 key 优先；仅当还没有值时采用别名 key 的内容。
+        if cid not in out or str(key or "").strip().lower() == cid:
+            out[cid] = text
+    return out
 
 
 def _build_image_user_content(
@@ -701,7 +719,7 @@ def verify_and_correct_exercise(
     fallback_profiles: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     max_retries: int = 2,
 ) -> dict[str, Any]:
-    """独立验证并修正题目；彻底告别静默吞错，显式写入 verification 状态与重试记录。"""
+    """由检验模型完整解题、生成解析并修正题目，显式写入 verification 状态与重试记录。"""
     if not isinstance(exercise, dict):
         return exercise
     import time
@@ -731,12 +749,19 @@ def verify_and_correct_exercise(
         "solution": str(exercise.get("solution") or ""),
     }
     base_system = (
-        "你是课程系统的独立验证模型。请核对给定题目的条件、设问、答案和解析是否一致、完整且无事实或计算错误。"
+        "你是课程系统的检验模型。请先不要参考题目附带的答案和解析，独立、完整地解出这道题，"
+        "给出严谨的分步解析与最终答案；再把你的结果与出题方给出的题干、答案、解析逐项核对。"
+        "请检查题干条件、设问、答案和解析是否一致、完整且无事实或计算错误。"
         f"{PERSONAL_USE_COPYRIGHT_NOTE}"
-        "你有权直接修正题目中的错误。只输出 JSON 对象，字段为 valid、stem、answer、solution。"
+        "若发现错误、歧义、遗漏或解析不完整，你有权直接修正题目。"
+        "只输出 JSON 对象，字段为 valid、stem、answer、solution。"
+        "无论你是否修改题目，answer 和 solution 都必须是检验模型独立求解得到的最终标准答案与完整解析，"
+        "不得照抄出题方解析。"
+        "stem 为检验后的完整题干（无需修改时原样返回）；如有些题目无需改题干，也必须给出完整 stem。"
         "不得改变原题的 question_type 或 options。"
-        "若题干有错误，必须在 stem 中给出修正后的完整题干，并同步修正 answer 和 solution。"
-        "若没有错误，原样返回三个文本字段。不要添加解释或 Markdown。"
+        "若修改题干，必须同步修正 answer 和 solution。"
+        "valid 表示原题（在独立求解前）是否无需修改即正确。"
+        "若没有错误，原样返回三个文本字段；不要添加解释或 Markdown。"
     )
     user = json.dumps({"subject": subject, "exercise": payload}, ensure_ascii=False)
     t0 = time.monotonic()
@@ -805,7 +830,13 @@ def verify_and_correct_exercise(
         stem = str(checked.get("stem") or "").strip()
         answer = exercise_answer(checked)
         solution = str(checked.get("solution") or "").strip()
-        if not checked["valid"] and not (stem and answer and solution):
+        if not solution:
+            last_err_kind = "invalid_json"
+            last_err_msg = "检验模型未返回完整解析"
+            continue
+        if not answer and checked["valid"]:
+            answer = payload["answer"]
+        if not checked["valid"] and not (answer and solution):
             out["verified"] = False
             out["verified_by"] = "verifier"
             out["verification_valid"] = False
@@ -815,7 +846,7 @@ def verify_and_correct_exercise(
                 "latency_ms": int((time.monotonic() - t0) * 1000),
                 "model": last_model,
                 "error_kind": "incomplete_correction",
-                "error_message": "验证判定题目有误，但未提供完整修正内容",
+                "error_message": "检验模型判定题目有误，但未提供完整答案与解析",
                 "diff_fields": [],
             }
             return out
@@ -828,7 +859,7 @@ def verify_and_correct_exercise(
             if "answer" in out:
                 out["answer"] = answer
             diffs.append("answer")
-        if solution and solution != payload["solution"]:
+        if solution != payload["solution"]:
             out["solution"] = solution
             diffs.append("solution")
         status = "corrected" if (diffs or not checked["valid"]) else "verified"
@@ -924,11 +955,7 @@ class CourseAIStore:
             st["teacher_style"]["custom"] = str(ts.get("custom") or "")[:2000]
             bc = ts.get("by_course")
             if isinstance(bc, dict):
-                st["teacher_style"]["by_course"] = {
-                    str(k): str(v or "")[:2000]
-                    for k, v in bc.items()
-                    if str(k).strip() and str(v or "").strip()
-                }
+                st["teacher_style"]["by_course"] = _normalize_course_style_map(bc)
             st["teacher_style"]["updated_at"] = str(ts.get("updated_at") or "")
 
         raw_notes = raw.get("teacher_notes")
@@ -946,7 +973,7 @@ class CourseAIStore:
                 notes.append({
                     "id": str(row.get("id") or uuid.uuid4().hex[:10]),
                     "sender": str(row.get("sender") or "Claudia")[:40],
-                    "course": str(row.get("course") or "").strip()[:40],
+                    "course": _normalize_course_id(row.get("course") or ""),
                     "message": msg,
                     "visibility": vis,
                     "created_at": str(row.get("created_at") or _now_iso()),
@@ -973,14 +1000,17 @@ class CourseAIStore:
             by_c: dict[str, dict[str, Any]] = {}
             if isinstance(by_c_raw, dict):
                 for ck, cv in by_c_raw.items():
-                    c_key = str(ck or "").strip()[:40]
+                    c_key = _normalize_course_id(ck)
                     if not c_key or not isinstance(cv, dict):
                         continue
-                    by_c[c_key] = {
+                    slot = {
                         "summary": str(cv.get("summary") or ""),
                         "summary_through_id": int(cv.get("summary_through_id") or 0),
                         "summary_updated_at": str(cv.get("summary_updated_at") or ""),
                     }
+                    prev = by_c.get(c_key)
+                    if prev is None or slot["summary_through_id"] >= prev["summary_through_id"]:
+                        by_c[c_key] = slot
             st["context"]["by_course"] = by_c
             s_notes = []
             for sn in ctx.get("shared_notes") or []:
@@ -988,7 +1018,7 @@ class CourseAIStore:
                     s_notes.append({
                         "id": str(sn.get("id") or uuid.uuid4().hex[:10]),
                         "body": str(sn["body"]).strip()[:240],
-                        "source_course": str(sn.get("source_course") or "").strip()[:40],
+                        "source_course": _normalize_course_id(sn.get("source_course") or ""),
                         "created_at": str(sn.get("created_at") or _now_iso()),
                         "updated_at": str(sn.get("updated_at") or sn.get("created_at") or _now_iso()),
                     })
@@ -1012,7 +1042,7 @@ class CourseAIStore:
                     exs.append({
                         "id": eid,
                         "request_id": str(e.get("request_id") or uuid.uuid4().hex),
-                        "course": str(e.get("course") or "music"),
+                        "course": _normalize_course_id(e.get("course") or "music"),
                         "unit": str(e.get("unit") or ""),
                         "prompt": str(e.get("prompt") or ""),
                         "reply": str(e.get("reply") or ""),
@@ -1029,7 +1059,7 @@ class CourseAIStore:
                 ext_list.append({
                     "id": str(p["id"]),
                     "title": str(p.get("title") or "未命名题目")[:120],
-                    "course": str(p.get("course") or "external")[:32],
+                    "course": _normalize_course_id(p.get("course") or "external"),
                     "content": str(p.get("content") or "")[:24000],
                     "image": str(p.get("image") or "") if p.get("image") else "",
                     "image_path": str(p.get("image_path") or "").strip(),
@@ -1286,6 +1316,15 @@ class CourseAIStore:
 
         with self._lock:
             models = self._state["models"]
+            if role == "verifier":
+                # 检验模型是可选角色：未明确分配时不回退到主模型，确保可以跳过题目检验。
+                pid = models["roles"].get("verifier")
+                if not pid:
+                    return None
+                for p in models["profiles"]:
+                    if p["id"] == pid and usable(p):
+                        return copy.deepcopy(p)
+                return None
             if role == "image_generator":
                 pid = models["roles"].get("image_generator")
                 if pid:
@@ -1328,6 +1367,15 @@ class CourseAIStore:
         with self._lock:
             models = self._state["models"]
             roles = models.get("roles") or {}
+            if role == "verifier":
+                # 检验模型只使用明确分配的配置，不进入通用候选池。
+                pid = str(roles.get("verifier") or "").strip()
+                if not pid:
+                    return []
+                for p in models["profiles"]:
+                    if p.get("id") == pid and role_usable(p):
+                        return [copy.deepcopy(p)]
+                return []
             chain = [role]
             if role == "vision_reader":
                 chain.extend(["teacher", "evaluator", "verifier", "main"])
@@ -1392,8 +1440,8 @@ class CourseAIStore:
             if preset_id not in TEACHER_STYLE_PRESETS:
                 preset_id = DEFAULT_TEACHER_PRESET
             preset_meta = TEACHER_STYLE_PRESETS[preset_id]
-            by_course = copy.deepcopy(ts.get("by_course") or {})
-            cid = str(course or "").strip()
+            by_course = _normalize_course_style_map(ts.get("by_course") or {})
+            cid = _normalize_course_id(course or "")
             course_custom = str(by_course.get(cid) or "").strip() if cid else ""
             global_custom = str(ts.get("custom") or "").strip()
             user_note = course_custom or global_custom
@@ -1426,7 +1474,7 @@ class CourseAIStore:
 
     def save_teacher_style(self, custom: str, course: str | None = None, *, preset: str | None = None) -> dict[str, Any]:
         val = str(custom or "").strip()[:2000]
-        cid = str(course or "").strip()
+        cid = _normalize_course_id(course or "")
         with self._lock:
             ts = self._state["teacher_style"]
             if preset is not None:
@@ -1435,6 +1483,9 @@ class CourseAIStore:
                     ts["preset"] = pid
             if cid:
                 bc = ts.setdefault("by_course", {})
+                for old_key in list(bc):
+                    if old_key != cid and _normalize_course_id(old_key) == cid:
+                        bc.pop(old_key, None)
                 if val:
                     bc[cid] = val
                 else:
@@ -1532,6 +1583,15 @@ class CourseAIStore:
         c_key = _normalize_course_id(str(course or "music").strip() or "music")
         by_c = self._state["context"].setdefault("by_course", {})
         slot = by_c.get(c_key)
+        if not isinstance(slot, dict):
+            # 旧版可能把同一学科的摘要存在 math/gk_* 别名下，就地归并到规范 key。
+            for old_key in list(by_c):
+                legacy = by_c.get(old_key)
+                if old_key != c_key and _normalize_course_id(old_key) == c_key and isinstance(legacy, dict):
+                    slot = legacy
+                    by_c[c_key] = slot
+                    by_c.pop(old_key, None)
+                    break
         if not isinstance(slot, dict):
             slot = {"summary": "", "summary_through_id": 0, "summary_updated_at": ""}
             by_c[c_key] = slot
@@ -1692,20 +1752,25 @@ class CourseAIStore:
     ) -> dict[str, Any]:
         with self._lock:
             ctx = self._state["context"]
-            ctx["auto_compress"] = bool(auto_compress)
             win = max(4000, int(ctx.get("context_window_tokens") or 32000))
+            new_pct = int(ctx.get("compress_ratio_pct") or 75)
+            new_thr = int(ctx.get("estimated_token_threshold") or int(win * new_pct / 100))
             if compress_ratio_pct is not None:
                 pct = int(compress_ratio_pct)
                 if pct < 20 or pct > 95:
                     raise ValueError("压缩触发比例应在 20% 到 95% 之间。")
-                ctx["compress_ratio_pct"] = pct
-                ctx["estimated_token_threshold"] = int(win * pct / 100)
+                new_pct = pct
+                new_thr = int(win * pct / 100)
             elif estimated_token_threshold is not None:
                 thr = int(estimated_token_threshold)
                 if thr < 500 or thr > 2_000_000:
                     raise ValueError("压缩阈值应在 500 到 2000000 之间。")
-                ctx["estimated_token_threshold"] = thr
-                ctx["compress_ratio_pct"] = max(20, min(95, round(thr * 100 / win)))
+                new_thr = thr
+                new_pct = max(20, min(95, round(thr * 100 / win)))
+            # 所有参数校验通过后再一次性提交，避免报错时内存状态已被部分改写。
+            ctx["auto_compress"] = bool(auto_compress)
+            ctx["compress_ratio_pct"] = new_pct
+            ctx["estimated_token_threshold"] = new_thr
             self._save()
             return self.context_snapshot()
 
@@ -2093,7 +2158,7 @@ class CourseAIStore:
         return {"exchange": entry, "context": snap}
 
     def _schedule_bg_compress(self, *, course: str | None = None, fallback_profile: dict[str, Any] | None = None) -> None:
-        key = str(course or "__global__")
+        key = _normalize_course_id(course) if course else "__global__"
         with self._lock:
             if key in self._compress_inflight:
                 return
@@ -2175,11 +2240,12 @@ class CourseAIStore:
     def search_exchanges(self, *, query: str = "", course: str = "", limit: int = 20) -> list[dict[str, Any]]:
         q = str(query or "").strip().lower()
         terms = [t for t in q.split() if t][:8]
+        cid = _normalize_course_id(course) if course else ""
         with self._lock:
             exs = list(self._state["context"]["exchanges"])
         hits: list[dict[str, Any]] = []
         for e in reversed(exs):
-            if course and e.get("course") != course:
+            if cid and _normalize_course_id(str(e.get("course") or "")) != cid:
                 continue
             blob = f"{e.get('prompt', '')}\n{e.get('reply', '')}".lower()
             if terms and not all(t in blob for t in terms):

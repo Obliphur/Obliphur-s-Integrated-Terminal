@@ -737,12 +737,21 @@ private fun CourseArchive(course: CourseDefinition, sessions: List<JSONObject>, 
                     for (rk in listOf("user_image_refs", "first_image_refs", "question_image_refs")) {
                         val arr = row.optJSONArray(rk) ?: continue
                         for (i in 0 until arr.length()) {
-                            val sha = arr.optJSONObject(i)?.optString("sha256")?.trim()?.lowercase().orEmpty()
+                            val ref = arr.optJSONObject(i)
+                            val sha = if (ref != null) {
+                                ref.optString("sha256").ifBlank { ref.optString("id") }
+                                    .ifBlank { ref.optString("hash") }
+                            } else {
+                                arr.optString(i)
+                            }.trim().lowercase()
                             if (sha.isNotEmpty() && sha !in this) add(sha)
                         }
                     }
-                    row.optJSONObject("corrected_img_ref")?.optString("sha256")?.trim()?.lowercase()
-                        ?.takeIf { it.isNotEmpty() && it !in this }?.let { add(it) }
+                    row.optJSONObject("corrected_img_ref")?.let { ref ->
+                        ref.optString("sha256").ifBlank { ref.optString("id") }
+                            .ifBlank { ref.optString("hash") }.trim().lowercase()
+                            .takeIf { it.isNotEmpty() && it !in this }?.let { add(it) }
+                    }
                     val hashes = row.optJSONArray("image_hashes")
                     if (hashes != null) {
                         for (i in 0 until hashes.length()) {

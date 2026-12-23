@@ -53,14 +53,33 @@ function _rptParseRange(txt, fb) {
   const a = Math.max(0, Math.min(100, parseInt(m[1], 10))), b = Math.max(0, Math.min(100, parseInt(m[2], 10)));
   return [Math.min(a, b), Math.max(a, b)];
 }
+let _rptActiveSeq = 0, _rptDrillSeq = 0;
+function _rptQuerySig() {
+  const rs = reportState || {};
+  return [rs.tab || '', rs.courseId || '', rs.preset || '', rs.startDay || '', rs.endDay || '', rs.sessionId || '', rs.chapterId || '',
+    rs.histCourseId || '', rs.histReportType || '', rs.histStartDay || '', rs.histEndDay || ''].join('|');
+}
+function _rptLoadSig(kind) {
+  const rs = reportState || {};
+  if (kind === 'history') {
+    return [rs.tab || '', rs.histCourseId || '', rs.histReportType || '', rs.histStartDay || '', rs.histEndDay || ''].join('|');
+  }
+  if (kind === 'profile') {
+    return [rs.tab || '', rs.courseId || '', rs.preset || '', rs.startDay || '', rs.endDay || '', rs.sessionId || '', rs.chapterId || ''].join('|');
+  }
+  return [rs.tab || '', rs.courseId || '', rs.preset || '', rs.startDay || '', rs.endDay || '', rs.sessionId || ''].join('|');
+}
 
 async function _rptLoadOverview() {
   _rptEnsureDefaultDates();
+  const seq = _rptActiveSeq;
+  const sig = _rptLoadSig('overview');
   const r = await postAction({
     type: 'report_get_overview', course_id: reportState.courseId, preset: reportState.preset,
     start_day: reportState.startDay, end_day: reportState.endDay,
     session_id: reportState.preset === 'session' ? reportState.sessionId : '',
   });
+  if (seq !== _rptActiveSeq || sig !== _rptLoadSig('overview')) return;
   if (r && r.ok) {
     reportState.overviewData = r;
     if (reportState.preset === 'session' && !reportState.sessionId && Array.isArray(r.sessions) && r.sessions.length) {
@@ -70,11 +89,14 @@ async function _rptLoadOverview() {
 }
 async function _rptLoadProfile() {
   _rptEnsureDefaultDates();
+  const seq = _rptActiveSeq;
+  const sig = _rptLoadSig('profile');
   const r = await postAction({
     type: 'report_get_profile', course_id: reportState.courseId, preset: reportState.preset,
     start_day: reportState.startDay, end_day: reportState.endDay,
     session_id: reportState.preset === 'session' ? reportState.sessionId : '', chapter_id: reportState.chapterId,
   });
+  if (seq !== _rptActiveSeq || sig !== _rptLoadSig('profile')) return;
   if (r && r.ok) {
     reportState.profileData = r;
     const dims = (r.profile && r.profile.dimensions) || [];
@@ -82,24 +104,31 @@ async function _rptLoadProfile() {
   } else reportState.error = (r && r.error) || '加载素养画像失败';
 }
 async function _rptLoadHistory() {
+  const seq = _rptActiveSeq;
+  const sig = _rptLoadSig('history');
   const r = await postAction({
     type: 'report_list_history', course_id: reportState.histCourseId || 'all',
     report_type: reportState.histReportType || '', start_day: reportState.histStartDay || '', end_day: reportState.histEndDay || '',
   });
+  if (seq !== _rptActiveSeq || sig !== _rptLoadSig('history')) return;
   if (r && r.ok) reportState.historyList = r.reports || [];
   else reportState.error = (r && r.error) || '加载历史报告失败';
 }
 async function _rptRefreshActiveTab() {
+  const seq = ++_rptActiveSeq;
   reportState.busy = true; reportState.error = ''; _rptRerender();
   try {
     if (reportState.tab === 'overview') await _rptLoadOverview();
     else if (reportState.tab === 'profile') await _rptLoadProfile();
     else if (reportState.tab === 'commentary') await Promise.all([_rptLoadOverview(), _rptLoadHistory()]);
     else await _rptLoadHistory();
-  } finally { reportState.busy = false; _rptRerender(); }
+  } finally { if (seq === _rptActiveSeq) { reportState.busy = false; _rptRerender(); } }
 }
 async function _rptOpenDrilldown(title, questionIds, evidenceIds) {
-  const r = await postAction({ type: 'report_get_drilldown', course_id: reportState.courseId, question_ids: questionIds || [], evidence_ids: evidenceIds || [] });
+  const seq = ++_rptDrillSeq;
+  const cid = reportState.courseId;
+  const r = await postAction({ type: 'report_get_drilldown', course_id: cid, question_ids: questionIds || [], evidence_ids: evidenceIds || [] });
+  if (seq !== _rptDrillSeq || cid !== reportState.courseId) return;
   if (r && r.ok) reportState.drilldown = { title: title || '作答证据明细', evidence: r.evidence || [], sessions: r.sessions || {}, editingId: '' };
   else reportState.error = (r && r.error) || '读取明细失败';
   _rptRerender();
@@ -442,8 +471,11 @@ function _bindReportEvents(area) {
     if (typeof openUnifiedTraining === 'function') openUnifiedTraining({ course_id: reportState.courseId === 'all' ? 'oep' : reportState.courseId, mode: 'independent', scope: 'diagnosis', scope_ids: reportState.chapterId ? [reportState.chapterId] : [], budget_questions: bq, budget_minutes: bm });
   });
   const fwAct = async (type, extra, okMsg) => {
+    const sig = _rptQuerySig();
+    const seq = ++_rptActiveSeq;
     reportState.busy = true; reportState.error = ''; reportState.notice = ''; _rptRerender();
     const r = await postAction({ type, course_id: reportState.courseId, ...extra });
+    if (sig !== _rptQuerySig() || seq !== _rptActiveSeq) return;
     reportState.busy = false;
     if (r && r.ok) { reportState.notice = okMsg; await _rptLoadProfile(); } else reportState.error = (r && r.error) || '操作失败';
     _rptRerender();
@@ -461,9 +493,13 @@ function _bindReportEvents(area) {
     const ov = (reportState.overviewData && reportState.overviewData.overview) || {};
     const sDay = (ov.period && ov.period.start_day) || reportState.startDay, eDay = (ov.period && ov.period.end_day) || reportState.endDay;
     const sesId = reportState.commentaryType === 'session' ? reportState.sessionId : '';
+    const courseId = reportState.courseId, reportType = reportState.commentaryType, focusQuestion = reportState.focusQuestion || '';
     const hasEx = (reportState.historyList || []).some(r => r.course_id === reportState.courseId && r.report_type === reportState.commentaryType && r.start_day === sDay && r.end_day === eDay && String(r.session_id || '') === String(sesId || ''));
+    const sig = _rptQuerySig();
+    const seq = ++_rptActiveSeq;
     reportState.busy = true; reportState.error = ''; reportState.notice = ''; _rptRerender();
-    const r = await postAction({ type: 'report_generate_commentary', course_id: reportState.courseId, report_type: reportState.commentaryType, start_day: sDay, end_day: eDay, session_id: sesId, focus_question: reportState.focusQuestion || '', force_regenerate: hasEx });
+    const r = await postAction({ type: 'report_generate_commentary', course_id: courseId, report_type: reportType, start_day: sDay, end_day: eDay, session_id: sesId, focus_question: focusQuestion, force_regenerate: hasEx });
+    if (sig !== _rptQuerySig() || seq !== _rptActiveSeq) return;
     reportState.busy = false;
     if (r && r.ok && r.report) { reportState.activeReport = r.report; reportState.notice = r.reused ? '已复用现有报告（0 次请求）' : '评语已生成（1 次请求）'; await _rptLoadHistory(); }
     else reportState.error = (r && r.error) || '生成评语失败';
@@ -493,7 +529,9 @@ function _bindReportEvents(area) {
   });
   on('btnRptCompare', 'onclick', async () => {
     if (reportState.compareIds.length !== 2) return;
-    const r = await postAction({ type: 'report_compare', report_id_a: reportState.compareIds[0], report_id_b: reportState.compareIds[1] });
+    const pair = reportState.compareIds.slice(0, 2);
+    const r = await postAction({ type: 'report_compare', report_id_a: pair[0], report_id_b: pair[1] });
+    if (reportState.compareIds.length !== 2 || reportState.compareIds[0] !== pair[0] || reportState.compareIds[1] !== pair[1]) return;
     if (r && r.ok) reportState.compareResult = r; else reportState.error = (r && r.error) || '对比失败';
     _rptRerender();
   });
@@ -502,11 +540,13 @@ function _bindReportEvents(area) {
     const rep = (reportState.historyList || []).find(x => x.id === b.dataset.rptOpenRep);
     if (rep) { reportState.activeReport = rep; reportState.tab = 'commentary'; reportState.courseId = rep.course_id || reportState.courseId; reportState.commentaryType = rep.report_type || 'weekly'; _rptRefreshActiveTab(); }
   });
-  on('btnRptCloseDrawer', 'onclick', () => { reportState.drilldown = null; _rptRerender(); });
+  on('btnRptCloseDrawer', 'onclick', () => { _rptDrillSeq++; reportState.drilldown = null; _rptRerender(); });
   area.querySelectorAll('[data-rpt-edit-ev]').forEach(b => b.onclick = () => { if (reportState.drilldown) { const id = b.dataset.rptEditEv || ''; reportState.drilldown.editingId = reportState.drilldown.editingId === id ? '' : id; _rptRerender(); } });
   area.querySelectorAll('[data-rpt-save-ev]').forEach(b => b.onclick = async () => {
     const eid = b.dataset.rptSaveEv || '';
+    const dd = reportState.drilldown;
     const r = await postAction({ type: 'report_regrade_evidence', evidence_id: eid, passed: !!($('rgPassed') && $('rgPassed').checked), voided: !!($('rgVoided') && $('rgVoided').checked), cause: ($('rgCause') && $('rgCause').value) || '', evidence_text: ($('rgText') && $('rgText').value) || '' });
+    if (reportState.drilldown !== dd) return;
     if (r && r.ok && r.evidence && reportState.drilldown) {
       const i = reportState.drilldown.evidence.findIndex(e => e.id === eid); if (i >= 0) reportState.drilldown.evidence[i] = r.evidence;
       reportState.drilldown.editingId = '';

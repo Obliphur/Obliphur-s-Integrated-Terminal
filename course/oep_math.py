@@ -19,7 +19,8 @@ from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer, question_metadata,
+    EXERCISE_JSON_RULE, EXERCISE_JSON_RULE_NO_SOLUTION, GENERATOR_SKIP_SOLUTION_HINT,
+    exercise_answer, question_metadata,
     extract_json_object, format_axis_rubric,
     clean_question_prompt, question_text,
     parse_eval_verdict,
@@ -271,7 +272,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             self._save()
         return self.snapshot()
 
-    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "") -> dict[str, Any]:
+    def generate_exercise(self, module_id: str, *, profile: dict | None = None, image_gen_profile: dict | None = None, difficulty: int | None = None, novelty: int | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True) -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mid = module_id if module_id in MODULE_MAP else "M01"
         if not profile:
@@ -292,11 +293,18 @@ class OEPMathStore(GaokaoSingleSubjectStore):
         )
 
         mod = MODULE_MAP[mid]
+        json_rule = EXERCISE_JSON_RULE if generate_solution else EXERCISE_JSON_RULE_NO_SOLUTION
+        skip_note = "" if generate_solution else GENERATOR_SKIP_SOLUTION_HINT
         if mid.startswith("P"):
             sys_p = (
                 "你是高考物理命题教师。请严格输出 JSON："
-                '{"stem":"题干","answer":"简明标准答案","solution":"完整解析"}。'
-                "题目必须严格属于指定模块、条件完整、答案唯一可核验。"
+                + (
+                    '{"stem":"题干","diagram_spec":{},"answer":"简明标准答案","solution":"完整解析"}。'
+                    if generate_solution else
+                    '{"stem":"题干","diagram_spec":{},"answer":"简明标准答案"}。'
+                )
+                + "题目必须严格属于指定模块、条件完整、答案唯一可核验。物理图像优先使用结构化 diagram_spec：图像题用 type='xy_plot'；力学/电磁场景用 type='physics_scene'；电路图用 type='physics_circuit'；光学用 type='thin_lens'、'optics_mirror' 或 'optics_refraction'。"
+                + skip_note
             )
             usr_p = (
                 f"模块：{mid} {mod['name']}（{mod['scope']}）。\n"
@@ -308,8 +316,14 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             sys_p = (
                 "你是新高考数学命题专家，遵循课标（2017年版2020年修订）与“多想少算、反套路、重思维品质”导向。"
                 "请严格输出 JSON："
-                '{"stem":"题干（条件完整无歧义）","answer":"简明标准答案","solution":"完整解析（点明关键特征、思维触发点 Trigger、定义域/边界核验，若有更简几何或结构解法一并说明）"}。'
-                "禁止超纲使用大学微积分直接计算；高创新度时优先通过条件微调、跨模块融合或新情境设问，而非堆砌繁杂纯运算。"
+                + (
+                    '{"stem":"题干（条件完整无歧义）","diagram_spec":{},"answer":"简明标准答案","solution":"完整解析（点明关键特征、思维触发点 Trigger、定义域/边界核验，若有更简几何或结构解法一并说明）"}。'
+                    if generate_solution else
+                    '{"stem":"题干（条件完整无歧义）","diagram_spec":{},"answer":"简明标准答案"}。'
+                )
+                + "禁止超纲使用大学微积分直接计算；高创新度时优先通过条件微调、跨模块融合或新情境设问，而非堆砌繁杂纯运算。"
+                + "立体几何题必须优先使用 type='solid_geometry'：vertices 为 {点名:[x,y,z]}，faces/edges 表示棱面，支持 projection、right_angles、dimensions、angles；二维函数图仍使用 type='xy_plot'。"
+                + skip_note
             )
             usr_p = (
                 f"模块：{mid} {mod['name']}（{mod['scope']}）\n"
@@ -327,7 +341,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             usr_p += user_data_ctx
         if competency_prompt:
             usr_p += "\n\n" + str(competency_prompt).strip()
-        usr_p += "\n\n" + EXERCISE_JSON_RULE
+        usr_p += "\n\n" + json_rule
         raw = call_model_text(practice_profile(profile, diff, nov, prompt=question_prompt), sys_p, [{"role": "user", "content": usr_p}], json_output=True)
         obj = _extract_json(raw)
         answer = exercise_answer(obj)
@@ -335,7 +349,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             qmeta = question_metadata(obj)
         except ValueError as exc:
             raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
-        if not (obj and str(obj.get("stem") or "").strip() and answer):
+        if not (obj and str(obj.get("stem") or "").strip() and answer and (generate_solution is False or str(obj.get("solution") or "").strip())):
             raise RuntimeError("模型返回内容无法解析为合法题目 JSON，请重试。")
         diagram_svg = render_diagram(obj.get("diagram_spec"), str(obj.get("diagram_svg") or ""))
         q_refs, q_fallback = materialize_question_image(
@@ -357,7 +371,7 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             "stem": str(obj["stem"]).strip(),
             "diagram_svg": diagram_svg,
             "expected_answer": answer,
-            "solution": str(obj.get("solution") or "").strip(),
+            "solution": str(obj.get("solution") or "").strip() if generate_solution else "",
             "created_at": _now_iso(),
             "submitted": False,
             "user_answer": "",
@@ -555,15 +569,17 @@ class OEPMathStore(GaokaoSingleSubjectStore):
             current = self._state["exercises"].get(mid)
             if not current or current.get("id") != ex["id"]:
                 raise ValueError(tr("当前题目已切换，请重新作答。"))
-            was_submitted = bool(current.get("submitted"))
+            was_submitted = bool(current.get("submitted")) and not is_retry
             if not was_submitted and not current.get("disputed"):
                 record_practice_result(self._state, mid, current, is_ok)
                 self._record_wrong_book(mid, current, is_ok, user_answer=ans_clean, feedback=feedback)
-            if not was_submitted:
+            if not was_submitted or is_retry:
                 current.update(submitted=True, user_answer=ans_clean, _submitted_answer=ans_clean,
                                _submitted_fingerprint=f"{ans_clean}\u241f{user_process.strip()}\u241f", user_process=user_process,
                                submission_mode="text_only",
-                               is_correct=is_ok, process_feedback=feedback)
+                               is_correct=is_ok, process_feedback=feedback,
+                               verdict="PASS" if is_ok else "NEEDS_WORK",
+                               needs_rescan=False, needs_user_confirm=False)
                 if comp_evidence:
                     current["competency_evidence"] = comp_evidence
                 self._save()

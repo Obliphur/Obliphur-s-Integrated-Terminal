@@ -350,10 +350,11 @@ async function startLitWorkspace(unitId, mode = 'lesson', forceAi = false, pract
       chapter: '', excerpt: '', quotesText: '', answers: [], review: '',
       submitting: false, result: null, revisionCount: 0, initialScore: null, prevResult: null,
       exemplar: null, exemplarLoading: false, seenExemplarReview: '',
+      jobId: res.job_id,
     };
     renderMain();
     litPollJob(res.job_id, (out) => {
-      if (!workspace || workspace.mode !== 'literature' || !workspace.loading) return;
+      if (!workspace || workspace.mode !== 'literature' || !workspace.loading || workspace.jobId !== res.job_id) return;
       const sess = out && out.session;
       if (!sess) { workspace = null; renderMain(); return; }
       workspace = {
@@ -604,6 +605,7 @@ function renderLitWorkspace(area) {
       </div>
       <div class="dim">${escHtml(s.review_prompt || '')}</div>
       <textarea class="textarea" id="wsLitReview" rows="4" placeholder="写下你的微短评…">${escHtml(w.review)}</textarea>
+      ${w.submitError ? '<div class="err-banner" role="alert">' + escHtml(w.submitError) + '</div>' : ''}
       <div class="row">
         <button class="btn btn-primary" id="btnLitSubmit" ${w.submitting ? 'disabled' : ''}>${w.submitting ? '正在评定（硬锚点 + Rubric）…' : '提交客观评定'}</button>
       </div>
@@ -646,6 +648,7 @@ function renderLitWorkspace(area) {
   $('btnLitSubmit').onclick = async () => {
     if (w.submitting) return;
     w.submitting = true;
+    w.submitError = '';
     renderMain();
     const quotes = (w.quotesText || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
     const payload = {

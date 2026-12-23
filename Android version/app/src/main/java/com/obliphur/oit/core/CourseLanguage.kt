@@ -146,7 +146,8 @@ internal object CourseLanguage {
             return CourseMark(if (correct == response) 100.0 else 0.0,
                 tr("正确答案") + " · " + correct + "\n" + item.getString("explanation"))
         }
-        val sentence = item.getString("sentence")
+        val sentence = item.optString("sentence")
+        if (sentence.isBlank()) return CourseMark(0.0, tr("评分结果无效，请重新提交"))
         val expected = normalize(sentence)
         val actual = normalize(response)
         val dp = Array(expected.size + 1) { IntArray(actual.size + 1) }

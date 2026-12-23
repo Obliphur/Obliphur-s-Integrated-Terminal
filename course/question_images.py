@@ -24,7 +24,10 @@ def question_image_prompt_instruction(
         prefer_rule = (
             "1. **现成工具优先（硬性原则）**：如果有现成的工具可以生成或准确表达图像"
             "（如 `diagram_spec` 支持的 `xy_plot`、`bar_chart`、`gel_electrophoresis`、"
-            "`pedigree`、`flow_scheme`、`physics_scene`，或简洁准确的 `diagram_svg`，"
+            "`pedigree`、`flow_scheme`、`physics_scene`、`solid_geometry`（立体几何）、"
+            "`chemical_structure`（化学结构式）、`lab_apparatus`（实验装置）、"
+            "`physics_circuit`（标准电路图）、`thin_lens`/`optics_mirror`/`optics_refraction`（光学），"
+            "或简洁准确的 `diagram_svg`，"
             "以及纯文本、表格、LaTeX 公式），**不要使用生图模型**，直接用现成工具并省略 `image_prompt`。\n"
         )
     else:
@@ -94,7 +97,7 @@ def _extract_image_requests(parsed: dict[str, Any] | None) -> list[dict[str, str
 
 def _sha_from_ref(raw: Any) -> str:
     if isinstance(raw, dict):
-        cand = str(raw.get("sha256") or raw.get("id") or "").strip().lower()
+        cand = str(raw.get("sha256") or raw.get("id") or raw.get("hash") or "").strip().lower()
         if re.fullmatch(r"[0-9a-f]{64}", cand):
             return cand
         for k in ("orig_url", "url", "thumb_url"):

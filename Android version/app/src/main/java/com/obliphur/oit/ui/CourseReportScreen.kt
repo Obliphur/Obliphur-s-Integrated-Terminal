@@ -891,6 +891,7 @@ private fun ReportProfileTab(
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
     var statusError by remember { mutableStateOf(false) }
+    var statusCourse by remember { mutableStateOf("") }
     var generating by remember { mutableStateOf(false) }
     var showDiagnosisDialog by remember { mutableStateOf(false) }
 
@@ -966,6 +967,7 @@ private fun ReportProfileTab(
         generating = true
         status = ""
         statusError = false
+        statusCourse = courseId
         scope.launch {
             try {
                 val outline = curriculum?.topics.orEmpty().joinToString("\n") { "${it.id} ${it.title}：${it.outline}" }
@@ -1009,6 +1011,9 @@ private fun ReportProfileTab(
     }
 
     fun triggerArchiveLegacy() {
+        status = ""
+        statusError = false
+        statusCourse = courseId
         scope.launch {
             val count = withContext(Dispatchers.IO) {
                 val lpSnapshot = JSONObject()
@@ -1054,7 +1059,7 @@ private fun ReportProfileTab(
                     triggerArchiveLegacy()
                 }
             }
-            if (status.isNotBlank()) {
+            if (status.isNotBlank() && statusCourse == courseId) {
                 Spacer(Modifier.height(6.dp))
                 Dim(status, color = if (statusError) o.danger else o.accent, size = 13)
             }
@@ -1467,7 +1472,9 @@ private fun ReportCommentaryTab(
         it.optString("course_id") == courseId &&
             it.optString("report_type") == reportType &&
             it.optString("start_day") == startDay &&
-            it.optString("end_day") == endDay
+            it.optString("end_day") == endDay &&
+            it.optString("session_id") == effectiveSessionId &&
+            it.optString("focus_question") == focusQuestion.trim()
     } ?: existingReport
 
     OitCard {

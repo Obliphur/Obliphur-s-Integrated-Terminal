@@ -121,10 +121,11 @@ async function startEngDrill(unitId, mode = 'lesson', keepLoop = false, forceAi 
       loopPractice: prevLoop,
       loopCount: prevCount,
       lastSubmission: null,
+      jobId: res.job_id,
     };
     renderMain();
     engPollJob(res.job_id, (out) => {
-      if (!workspace || workspace.mode !== 'eng_drill' || !workspace.loading) return;
+      if (!workspace || workspace.mode !== 'eng_drill' || !workspace.loading || workspace.jobId !== res.job_id) return;
       if (out && out.session) {
         workspace.loading = false;
         workspace.loadingText = '';
@@ -171,10 +172,11 @@ async function startEngWriting(unitId, mode = 'lesson', forceAi = false, practic
       initialScore: null,
       prevScore: null,
       isRevising: false,
+      jobId: res.job_id,
     };
     renderMain();
     engPollJob(res.job_id, (out) => {
-      if (!workspace || workspace.mode !== 'eng_writing' || !workspace.loading) return;
+      if (!workspace || workspace.mode !== 'eng_writing' || !workspace.loading || workspace.jobId !== res.job_id) return;
       if (out && out.session) {
         workspace.loading = false;
         workspace.loadingText = '';
@@ -591,14 +593,18 @@ function renderEngDrillWorkspace(area) {
   }
   if ($('btnEngDrillDone')) {
     $('btnEngDrillDone').onclick = async () => {
-      if (workspace.lastSubmission && !s.trial_only) {
+      const wRef = workspace;
+      if (!wRef) return;
+      if (wRef.lastSubmission && !s.trial_only) {
         await postAction({
           type: 'eng_submit_drill',
-          session: workspace.lastSubmission.session,
-          answers: workspace.lastSubmission.answers,
+          session: wRef.lastSubmission.session,
+          answers: wRef.lastSubmission.answers,
           record: true,
         });
+        if (workspace !== wRef) return;
         await fetchState();
+        if (workspace !== wRef) return;
       }
       workspace = null;
       renderMain();
@@ -763,8 +769,10 @@ function renderEngWritingWorkspace(area) {
   };
 
   $('btnEngWriteSubmit').onclick = async () => {
-    workspace.submitting = true;
-    workspace.submitError = '';
+    const wRef = workspace;
+    if (!wRef) return;
+    wRef.submitting = true;
+    wRef.submitError = '';
     renderMain();
     const payload = {
       unit: s.unit,
@@ -785,7 +793,6 @@ function renderEngWritingWorkspace(area) {
       prev_score: workspace.prevScore,
     };
     const out = await postAction({type: 'eng_submit_writing', payload, use_ai: true});
-    const wRef = workspace;
     const finishGrade = async (doneRes) => {
       if (!workspace || workspace !== wRef) return;
       workspace.submitting = false;
@@ -809,9 +816,9 @@ function renderEngWritingWorkspace(area) {
       await finishGrade(out);
     } else if (out && out.ok && out.status === 'running' && out.job_id) {
       engPollJob(out.job_id, finishGrade);
-    } else {
-      workspace.submitting = false;
-      workspace.submitError = (out && out.error) || '提交批改失败，请检查网络或模型配置';
+    } else if (workspace === wRef) {
+      wRef.submitting = false;
+      wRef.submitError = (out && out.error) || '提交批改失败，请检查网络或模型配置';
       renderMain();
     }
   };
@@ -826,7 +833,9 @@ function renderEngWritingWorkspace(area) {
   }
   if ($('btnEngExemplar')) {
     $('btnEngExemplar').onclick = async () => {
-      workspace.exemplarLoading = true;
+      const wRef = workspace;
+      if (!wRef) return;
+      wRef.exemplarLoading = true;
       renderMain();
       const payload = {
         unit: s.unit,
@@ -837,7 +846,6 @@ function renderEngWritingWorkspace(area) {
         draft: workspace.draft,
       };
       const out = await postAction({type: 'eng_generate_exemplar', payload, grade_result: res || {}, use_ai: true});
-      const wRef = workspace;
       const finishEx = (doneRes) => {
         if (!workspace || workspace !== wRef) return;
         workspace.exemplarLoading = false;
@@ -849,7 +857,7 @@ function renderEngWritingWorkspace(area) {
       };
       if (out && out.ok && out.status === 'done') finishEx(out);
       else if (out && out.ok && out.status === 'running' && out.job_id) engPollJob(out.job_id, finishEx);
-      else { workspace.exemplarLoading = false; renderMain(); }
+      else if (workspace === wRef) { wRef.exemplarLoading = false; renderMain(); }
     };
   }
   if ($('btnEngWriteNextNew')) $('btnEngWriteNextNew').onclick = () => startEngWriting(s.origin_unit || s.unit || '0.1', s.mode || 'lesson', true);

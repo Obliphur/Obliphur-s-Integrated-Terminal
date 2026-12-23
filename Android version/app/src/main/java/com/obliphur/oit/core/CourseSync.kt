@@ -156,8 +156,15 @@ internal object CourseSync {
         for (src in listOf(localRefs, remoteRefs)) {
             if (src == null) continue
             for (i in 0 until src.length()) {
-                val ref = src.optJSONObject(i) ?: continue
-                val sha = ref.optString("sha256").trim().lowercase()
+                val ref = when (val entry = src.opt(i)) {
+                    is JSONObject -> entry
+                    is String -> entry.trim()
+                        .takeIf { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }
+                        ?.let { JSONObject().put("sha256", it) }
+                    else -> null
+                } ?: continue
+                val sha = ref.optString("sha256").ifBlank { ref.optString("id") }
+                    .ifBlank { ref.optString("hash") }.trim().lowercase()
                 if (sha.isEmpty() || !seen.add(sha)) continue
                 val copy = JSONObject(ref.toString()).put("sha256", sha)
                 // 防御性剔除可能混入的 data URL 或内联 base64

@@ -63,9 +63,9 @@ internal fun MidiExercise(input: MusicMidiInput, piece: JSONObject, busy: Boolea
 private fun PianoRoom(input: MusicMidiInput, piece: JSONObject, busy: Boolean, error: String, formal: Boolean, leave: () -> Unit,
                       onMark: (CourseMark) -> Unit) {
     val o = LocalOit.current
-    val theory = remember { if (piece.has("target")) TheoryItem(piece) else null }
-    val score = remember { if (theory == null) CourseScore(piece) else null }
-    val notation = remember { if (score == null) "" else CoursePerformance.notation(piece) }
+    val theory = remember(piece) { if (piece.has("target")) TheoryItem(piece) else null }
+    val score = remember(piece) { if (theory == null) CourseScore(piece) else null }
+    val notation = remember(piece) { if (score == null) "" else CoursePerformance.notation(piece) }
     val piano = remember { CoursePiano() }
     val prefs = remember { OitApp.instance.getSharedPreferences("course_piano", Context.MODE_PRIVATE) }
     var ports by remember { mutableStateOf(input.ports()) }

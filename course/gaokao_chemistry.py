@@ -16,7 +16,8 @@ from ai_assist.quality import practice_profile
 from .course_ai import call_model_text
 from .diagram_renderer import render_diagram
 from .gaokao_rubric import (
-    EXERCISE_JSON_RULE, exercise_answer, question_metadata, extract_index_items, extract_json_object,
+    EXERCISE_JSON_RULE, EXERCISE_JSON_RULE_NO_SOLUTION, GENERATOR_SKIP_SOLUTION_HINT,
+    exercise_answer, question_metadata, extract_index_items, extract_json_object,
     format_axis_rubric,
     clean_question_prompt, question_text,
     norm_objective_answer, parse_eval_verdict,
@@ -271,7 +272,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
                 res["ai_error"] = err_msg
             return res
 
-    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "") -> dict[str, Any]:
+    def generate_exercise(self, ai_store: Any, module_id: str, difficulty: str = "standard", focus: str = "", *, profile: dict | None = None, image_gen_profile: dict | None = None, keep_current: bool = False, question_prompt: str = "", competency_prompt: str = "", learner_context: str = "", generate_solution: bool = True) -> dict[str, Any]:
         question_prompt = clean_question_prompt(question_prompt)
         mod = self.get_module(module_id)
         mid = mod["id"]
@@ -314,7 +315,11 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
             + (f"【指定聚焦】{focus}\n" if focus else "")
             + "【规范要求】化学式、反应热、平衡常数、结构简式请规范使用 LaTeX（如 $CO_2$、$\\Delta H$、$K_p$、$\\rightleftharpoons$）；"
             "所有定量数据必须自洽可精确求解。\n"
-            "仅输出 JSON 对象，包含字段：stem（完整题干与小问）、diagram_spec（强烈推荐！用结构化 JSON 描述配图，支持 type='xy_plot'（含 title/x_label/y_label/series:[{name,points:[[x,y],...]}]/markers:[{x,y,label}]，用于平衡曲线/滴定曲线/反应历程能量图）或 type='flow_scheme'（含 title/steps:[{label,sub,next_top,next_bottom,highlight}]，用于有机合成路线/化工流程））、diagram_svg（可选兜底，若需特殊键线式可附干净 inline SVG）、solution（分小问详细采分点解析与计算步骤）、answer（精简核对答案）。"
+            + (
+            "仅输出 JSON 对象，包含字段：stem（完整题干与小问）、diagram_spec（强烈推荐！用结构化 JSON 描述配图，支持 type='xy_plot'（含 title/x_label/y_label/series:[{name,points:[[x,y],...]}]/markers:[{x,y,label}]，用于平衡曲线/滴定曲线/反应历程能量图）、type='flow_scheme'（含 title/steps:[{label,sub,next_top,next_bottom,highlight}]，用于有机合成路线/化工流程）、type='chemical_structure'（atoms:[{id,element,x,y,label}], bonds:[{from,to,order,stereo}]，用于结构简式/键线式）、type='lab_apparatus'（elements:[{type:'test_tube'|'flask'|'beaker'|'condenser'|'dropping_funnel'|'gas_jar'|'trough'|'funnel'|'burette'|'stand'|'delivery_tube',...}]，用于实验装置））、diagram_svg（可选兜底，若需特殊键线式可附干净 inline SVG）、solution（分小问详细采分点解析与计算步骤）、answer（精简核对答案）。"
+                if generate_solution else
+                "仅输出 JSON 对象，包含字段：stem（完整题干与小问）、diagram_spec（强烈推荐！用结构化 JSON 描述配图，支持 type='xy_plot'（含 title/x_label/y_label/series:[{name,points:[[x,y],...]}]/markers:[{x,y,label}]，用于平衡曲线/滴定曲线/反应历程能量图）或 type='flow_scheme'（含 title/steps:[{label,sub,next_top,next_bottom,highlight}]，用于有机合成路线/化工流程））、diagram_svg（可选兜底，若需特殊键线式可附干净 inline SVG）、answer（精简核对答案）；不要输出 solution，检验模型将独立解题并生成解析。"
+            )
         )
         from .question_images import materialize_question_image, question_image_prompt_instruction
         img_prof = image_gen_profile or (ai_store.resolve_role_profile("image_generator") if hasattr(ai_store, "resolve_role_profile") else None)
@@ -327,8 +332,9 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         user_data_ctx = self._compose_generation_learner_context(mid, learner_context, ai_store=ai_store)
         raw_text = call_model_text(
             practice_profile(prof, eff_diff, eff_nov),
-            "你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。",
-            [{"role": "user", "content": prompt + dedup_hint + user_data_ctx + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + EXERCISE_JSON_RULE}],
+            "你是中国新高考化学命题专家，所出大题情境真实、数据严密自洽、采分点清晰。仅输出合法 JSON 对象。"
+            + ("" if generate_solution else GENERATOR_SKIP_SOLUTION_HINT),
+            [{"role": "user", "content": prompt + dedup_hint + user_data_ctx + (f"\n\n{img_note}" if img_note else "") + (f"\n\n{competency_prompt.strip()}" if competency_prompt else "") + "\n\n" + (EXERCISE_JSON_RULE if generate_solution else EXERCISE_JSON_RULE_NO_SOLUTION)}],
             json_output=True,
         )
         used_model = str(prof.get("model") or prof.get("label") or "ai")
@@ -338,7 +344,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
             qmeta = question_metadata(parsed)
         except ValueError as exc:
             raise RuntimeError(f"模型返回题型属性无效：{exc}") from exc
-        if not (ans_text and str(parsed.get("stem") or "").strip() and str(parsed.get("solution") or "").strip()):
+        if not (ans_text and str(parsed.get("stem") or "").strip() and (generate_solution is False or str(parsed.get("solution") or "").strip())):
             raise RuntimeError("模型返回内容无法解析为合法的化学题目 JSON，请重试。")
         diagram_svg = render_diagram(parsed.get("diagram_spec"), str(parsed.get("diagram_svg") or ""))
         q_refs, q_fallback = materialize_question_image(
@@ -351,7 +357,7 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         ex_data = {
             "stem": str(parsed.get("stem")).strip(),
             "diagram_svg": diagram_svg,
-            "solution": str(parsed.get("solution")).strip(),
+            "solution": str(parsed.get("solution") or "").strip() if generate_solution else "",
             "answer": ans_text,
             "expected_answer": ans_text,
             "difficulty": eff_diff,
@@ -568,11 +574,11 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
         with self._lock:
             for e in self._state.get("exercises", {}).get(mid, []):
                 if e.get("id") == exercise_id:
-                    was_evaluated = bool(e.get("evaluated_at"))
+                    was_evaluated = bool(e.get("evaluated_at")) and not is_retry
                     if not was_evaluated and not e.get("disputed"):
                         record_practice_result(self._state, mid, e, passed)
                         self._record_wrong_book(mid, e, passed, user_answer=ans, feedback=feedback)
-                    if not was_evaluated:
+                    if not was_evaluated or is_retry:
                         e["user_answer"] = ans
                         e["_submitted_answer"] = ans
                         e["_submitted_fingerprint"] = f"{ans}\u241f{str(process or '').strip()}\u241f"
@@ -581,6 +587,8 @@ class GaokaoChemistryStore(GaokaoListSubjectStore):
                         e["status"] = "passed" if passed else "evaluated"
                         e["is_correct"] = passed
                         e["verdict"] = "PASS" if passed else "NEEDS_WORK"
+                        e["needs_rescan"] = False
+                        e["needs_user_confirm"] = False
                         e["evaluated_at"] = _now_iso()
                         if comp_evidence:
                             e["competency_evidence"] = comp_evidence

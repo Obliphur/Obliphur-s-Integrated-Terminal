@@ -1,5 +1,6 @@
 """双端课时和复习资料的合并规则，与安卓 CourseSync 保持一致。"""
 import copy
+import re
 import time
 import uuid
 
@@ -314,13 +315,23 @@ def _merge_image_refs(local_refs, remote_refs):
         if not isinstance(src, list):
             continue
         for ref in src:
-            if not isinstance(ref, dict):
+            if isinstance(ref, str):
+                sha = ref.strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                    continue
+                row = {"sha256": sha, "id": sha}
+            elif isinstance(ref, dict):
+                sha = str(ref.get("sha256") or ref.get("id") or ref.get("hash") or "").strip().lower()
+                if not sha:
+                    continue
+                row = copy.deepcopy(ref)
+                row["sha256"] = sha
+            else:
                 continue
-            sha = str(ref.get('sha256') or '').strip().lower()
-            if not sha or sha in seen:
+            if sha in seen:
                 continue
             seen.add(sha)
-            out.append(copy.deepcopy(ref))
+            out.append(row)
     return out
 
 

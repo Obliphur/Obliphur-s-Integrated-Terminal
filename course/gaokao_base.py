@@ -34,6 +34,7 @@ def _submission_image_hashes(kwargs: dict[str, Any]) -> list[str]:
     """为 guard_submission 计算保序图片哈希（前 16 位 hex），避免空文字换图误判重复提交。"""
     import base64
     import hashlib
+    from .question_images import _sha_from_ref
 
     hashes: list[str] = []
     seen: set[str] = set()
@@ -46,7 +47,7 @@ def _submission_image_hashes(kwargs: dict[str, Any]) -> list[str]:
     refs = kwargs.get("image_refs")
     if isinstance(refs, list):
         for r in refs:
-            sha = str((r.get("sha256") if isinstance(r, dict) else r) or "").strip().lower()
+            sha = _sha_from_ref(r)
             if sha:
                 _add(sha[:16])
     raw_imgs = kwargs.get("image_data_url")
@@ -250,7 +251,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
 
         def _sha_from_ref_or_url(raw: Any) -> str:
             if isinstance(raw, dict):
-                cand = str(raw.get("sha256") or raw.get("id") or "").strip().lower()
+                cand = str(raw.get("sha256") or raw.get("id") or raw.get("hash") or "").strip().lower()
                 if re.fullmatch(r"[0-9a-f]{64}", cand):
                     return cand
                 for k in ("orig_url", "url", "thumb_url"):
@@ -346,7 +347,16 @@ class GaokaoSubjectStore(CourseSubjectStore):
 
         # 1) 先解析 CAS image_refs（优先走 get_grade_bytes 实现 EXIF 旋正/去 GPS/预算控制）
         if image_refs:
-            valid_refs = [dict(r) for r in image_refs if isinstance(r, dict) and r.get("sha256")]
+            valid_refs = []
+            for raw_ref in image_refs:
+                if not isinstance(raw_ref, dict):
+                    continue
+                ref_sha = _sha_from_ref_or_url(raw_ref)
+                if not ref_sha:
+                    continue
+                norm_ref = dict(raw_ref)
+                norm_ref["sha256"] = ref_sha
+                valid_refs.append(norm_ref)
             if media_store is not None:
                 for idx, ref in enumerate(valid_refs):
                     sha = str(ref.get("sha256") or "").strip().lower()
@@ -494,6 +504,9 @@ class GaokaoSubjectStore(CourseSubjectStore):
             result.get("annotations"),
             first_error=result.get("first_error"),
         )
+        # 本轮已获得明确结果：先清掉上一次拒判留下的待核标记；待核分支随后会重新置位。
+        target["needs_rescan"] = False
+        target["needs_user_confirm"] = False
         target["submission_mode"] = submission_mode
         target["image_count"] = len(img_pack.get("hashes") or ())
         target["image_hashes"] = list(img_pack.get("hashes") or ())

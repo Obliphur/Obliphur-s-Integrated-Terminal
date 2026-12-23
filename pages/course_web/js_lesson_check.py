@@ -52,6 +52,7 @@ async function runLessonCheck(m, action, value='') {
     const r = await postAction({type:'lesson_check', subject:m.subject, module_id:m.moduleId, lesson_id:m.lessonId,
       action, value, ...(action === 'submit' && m.pendingImages?.length ? {image_data_url:m.pendingImages} : {}), rev:m.mastery.rev || 0,
       ...(m.trainingSession && m.trainingSession.id ? {session_id: m.trainingSession.id} : {})});
+    if (immersiveMode !== m) return;
     if (!r.ok) { m.error = r.error || '请求失败'; return; }
     const oldRev = m.mastery.rev;
     m.mastery = r.mastery;
@@ -210,6 +211,7 @@ function _bindUnifiedBarEvents(m) {
     if (m.trainingSession && m.trainingSession.id) {
       await postAction({ type: 'training_session_convert_practice', session_id: m.trainingSession.id, question_id: String(qid) }).catch(() => {});
     }
+    if (immersiveMode !== m) return;
     m.currentConvertedToPractice = true;
     if (m.trainingDecision) m.trainingDecision = { ...m.trainingDecision, effective_mode: 'practice', display_mode_label: '辅助练习' };
     m._bypassHintConvert = true;

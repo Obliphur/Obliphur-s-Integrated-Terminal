@@ -303,6 +303,29 @@ class AttemptMediaStore:
                     return full
         return ""
 
+    def _purge_derived(self, sha256_hex: str) -> None:
+        """删除某原图派生的缩略图与阅卷缓存（原图内容被替换后这些缓存已不再可信）。"""
+        folders = [os.path.join(self.thumb_dir, sha256_hex[:2])]
+        try:
+            for entry in os.scandir(self.cache_dir):
+                if entry.is_dir():
+                    folders.append(os.path.join(entry.path, sha256_hex[:2]))
+        except OSError:
+            pass
+        for folder in folders:
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                stem, _ext = os.path.splitext(name)
+                if stem != sha256_hex:
+                    continue
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+
     def _mark_corrupt(self, sha256_hex: str, reason: str):
         with self._lock:
             idx = self._load_index()
@@ -344,6 +367,7 @@ class AttemptMediaStore:
             existing = idx["items"].get(sha) or {}
             orig_path = self._blob_path("orig", sha, ext)
             need_write = not os.path.isfile(orig_path)
+            replaced_bad_orig = False
             if not need_write:
                 try:
                     with open(orig_path, "rb") as f:
@@ -351,11 +375,17 @@ class AttemptMediaStore:
                     need_write = hashlib.sha256(existing_plain).hexdigest() != sha
                 except Exception:
                     need_write = True
+                replaced_bad_orig = need_write
             if need_write:
                 _atomic_write_bytes(orig_path, seal_media(raw))
 
             thumb_rel = existing.get("thumb_rel") or ""
             thumb_mime = existing.get("thumb_mime") or ""
+            if replaced_bad_orig:
+                # 原图此前虽占着内容寻址槽位但内容不一致；缩略图与阅卷缓存也一并作废重生成。
+                self._purge_derived(sha)
+                thumb_rel = ""
+                thumb_mime = ""
             if make_thumb and (not thumb_rel or not os.path.isfile(os.path.join(self.root, thumb_rel))):
                 thumb_bytes, t_mime = image_pipeline.make_thumbnail(raw, max_side=thumb_max_side)
                 if thumb_bytes:
