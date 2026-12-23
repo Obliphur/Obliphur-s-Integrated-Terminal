@@ -783,11 +783,14 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             except Exception:
                 pass
         if role == "verifier":
-            # 仅允许明确分配给检验角色的配置；不回退到主教师、出题或全局默认模型。
-            try:
-                return self.ai_store.resolve_role_profile(role)
-            except Exception:
-                return None
+            # 配置已分配但健康检查失败时必须视为未配置，保留命题模型生成完整解析。
+            # resolve_role_profile 只能检查字段完整性，不能证明 endpoint/model 可调用。
+            if cfg is None:
+                try:
+                    return self.ai_store.resolve_role_profile(role)
+                except Exception:
+                    pass
+            return None
         if role == "vision_reader":
             if hasattr(self.ai_store, "resolve_role_profile"):
                 try:
@@ -1248,7 +1251,11 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def _verify_exercise(self, exercise: dict | None, subject: str) -> dict | None:
         if not isinstance(exercise, dict):
             return exercise
-        from course.question_media_review import prepare_diagram_screenshot, review_question_images
+        from course.question_media_review import (
+            _has_question_media,
+            prepare_diagram_screenshot,
+            review_question_images,
+        )
 
         out = dict(exercise)
         # 工具绘图先实际渲染并截成图片，后续检验、阅卷与主教师都查看同一张截图。
@@ -1260,15 +1267,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                     subject=str(subject or ""),
                 )
             except Exception as exc:
-                out["image_verification"] = {
-                    "status": "screenshot_failed",
-                    "method": "screenshot",
-                    "rounds": 0,
-                    "model": "",
-                    "reason": "",
-                    "error": str(exc)[:300],
-                    "fixed_fields": [],
-                }
+                raise RuntimeError(f"题目配图截图失败，拒绝返回未核验题目：{str(exc)[:300]}") from exc
 
         # 检验模型可选：未设置时跳过题目内容检验。
         verifier = self._ai_profile("verifier")
@@ -1283,6 +1282,8 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 )
                 if isinstance(corrected, dict):
                     out = dict(corrected)
+                if not str(out.get("solution") or "").strip():
+                    raise RuntimeError("检验模型未返回完整解析，拒绝返回空解析题目。")
             except Exception as exc:
                 prev_v = out.get("verification") if isinstance(out.get("verification"), dict) else {}
                 out["verification"] = {
@@ -1291,9 +1292,20 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                     "ok": False,
                     "error": str(exc)[:300] or "核验异常",
                 }
+                if not str(out.get("solution") or "").strip():
+                    raise RuntimeError("检验模型调用失败且题目没有完整解析，拒绝返回空解析题目。") from exc
 
-        # 配图截图检验不依赖检验模型是否配置；有配图就必须核对。
-        if not str(out.get("diagram_svg") or "").strip():
+        # verifier 可能返回新的 diagram_svg，必须重新截图后再统一核验；任何题图都不能绕过核验。
+        if str(out.get("diagram_svg") or "").strip():
+            try:
+                out = prepare_diagram_screenshot(
+                    out,
+                    getattr(self, "attempt_media", None),
+                    subject=str(subject or ""),
+                )
+            except Exception as exc:
+                raise RuntimeError(f"修正后的题目配图截图失败，拒绝返回未核验题目：{str(exc)[:300]}") from exc
+        if _has_question_media(out):
             try:
                 out = review_question_images(
                     out,
@@ -1302,16 +1314,11 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                     image_gen_profile=self._ai_profile("image_generator"),
                     media_store=getattr(self, "attempt_media", None),
                 )
+                image_status = str((out.get("image_verification") or {}).get("status") or "")
+                if image_status in {"failed_unverified", "error", "screenshot_failed", "failed"}:
+                    raise RuntimeError("题目配图未通过视觉核验，拒绝返回未核验题目。")
             except Exception as exc:
-                out["image_verification"] = {
-                    "status": "error",
-                    "method": "screenshot",
-                    "rounds": 0,
-                    "model": "",
-                    "reason": "",
-                    "error": str(exc)[:300],
-                    "fixed_fields": [],
-                }
+                raise RuntimeError(f"题目配图核验失败，拒绝返回未核验题目：{str(exc)[:300]}") from exc
 
         if out == exercise:
             return out

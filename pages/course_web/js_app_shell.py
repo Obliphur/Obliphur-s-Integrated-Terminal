@@ -1080,7 +1080,10 @@ async function openHandinPreview(course = 'music') {
   }
   $('handinModal').classList.add('open');
 }
-$('btnCloseModal').onclick = $('btnCancelHandin').onclick = () => $('handinModal').classList.remove('open');
+$('btnCloseModal').onclick = $('btnCancelHandin').onclick = () => {
+  handinPreviewSeq++;
+  $('handinModal').classList.remove('open');
+};
 $('btnConfirmHandin').onclick = async () => {
   if (handinSubmitting) return;
   handinSubmitting = true;

@@ -381,7 +381,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     }
                 }
             }
-            if (seq != loopSeq) return@launch
+            if (seq != loopSeq || uid != selectedUnit) return@launch
             loopLoading = false
             out.onSuccess { rows ->
                 if (rows.isNotEmpty()) engDrillRows = rows
@@ -403,6 +403,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     fun openEngWriting(uid: String) {
         val seq = ++loopSeq
         showEngWritingDialog = true
+        engWriteTask = null
         engWriteDraft = ""
         engWriteCheck = null
         engWriteShowNatural = false
@@ -423,7 +424,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     parseJsonObjectFromText(raw) ?: JSONObject()
                 }
             }
-            if (seq != loopSeq) return@launch
+            if (seq != loopSeq || uid != selectedUnit) return@launch
             loopLoading = false
             out.onSuccess { obj ->
                 if (obj.optString("prompt_en").isNotBlank()) {
@@ -519,7 +520,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     parseJsonObjectFromText(raw) ?: JSONObject()
                 }
             }
-            if (seq != loopSeq) return@launch
+            if (seq != loopSeq || uid != selectedUnit) return@launch
             loopLoading = false
             out.onSuccess { obj ->
                 val ex = obj.optString("excerpt").ifBlank { if (litMaterialMode == "custom") litCustomExcerpt.trim() else "" }
@@ -1268,7 +1269,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 }
             },
             confirmButton = {
-                AccentButton(tr("自查并记录"), engWriteTask != null && engWriteDraft.isNotBlank()) {
+                AccentButton(tr("自查并记录"), !loopLoading && engWriteTask != null && engWriteDraft.isNotBlank()) {
                     val task = engWriteTask ?: return@AccentButton
                     val minW = task.optInt("min_words", 35).coerceAtLeast(20)
                     val chk = Stage0Practice.checkEnglishWriting(engWriteDraft, minW)
