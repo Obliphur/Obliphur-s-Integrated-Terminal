@@ -204,7 +204,7 @@ function openLessonStudio(subject, moduleId, lesson, initialSection) {
     if (action === 'submit') { confirming = false; }
     const curImgs = _getImgs(section);
     if (action === 'submit') {
-      if ((fields.topic != null && !fields.topic.trim()) || (!fields.text.trim() && !curImgs.length)) {
+      if ((fields.topic != null && !fields.topic.trim()) || (!(fields.text || '').trim() && !curImgs.length)) {
         status.textContent = '请先填写内容或上传图片'; return;
       }
     }
@@ -222,6 +222,7 @@ function openLessonStudio(subject, moduleId, lesson, initialSection) {
         if (fallbackData) payload.image_data_url = fallbackData.dataUrl;
       }
       const r = await postAction(payload);
+      if (!dialog.isConnected) return;
       if (!r.ok) { status.textContent = r.error || '请重试'; return; }
       studio = r.studio;
       confirming = false;

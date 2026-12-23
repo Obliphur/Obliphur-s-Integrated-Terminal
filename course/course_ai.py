@@ -1140,6 +1140,7 @@ class CourseAIStore:
             for item in (self._state.get("external_problems") or [])
             if isinstance(item, dict) and item.get("id")
         }
+        pending_mem_updates: list[tuple[dict, str]] = []
         for idx, ep in enumerate(disk.get("external_problems") or []):
             inline_img = str(ep.get("image") or "")
             if inline_img.startswith("data:image/"):
@@ -1151,9 +1152,11 @@ class CourseAIStore:
                     # 按题目 id 回写内存条目，避免并发增删造成下标错位
                     mem_ep = mem_by_id.get(ep_id)
                     if mem_ep is not None:
-                        mem_ep["image_path"] = fname
-                        mem_ep["image"] = ""
+                        pending_mem_updates.append((mem_ep, fname))
         atomic_write_json(self.path, disk)
+        for mem_ep, fname in pending_mem_updates:
+            mem_ep["image_path"] = fname
+            mem_ep["image"] = ""
 
     # ---- 模型配置（脱敏导出，密钥不泄露给前端） ----
 
@@ -1526,7 +1529,7 @@ class CourseAIStore:
 
     def _course_ctx(self, course: str) -> dict[str, Any]:
         """获取指定学科的独立上下文摘要槽位（不与其他学科混用）。"""
-        c_key = str(course or "music").strip() or "music"
+        c_key = _normalize_course_id(str(course or "music").strip() or "music")
         by_c = self._state["context"].setdefault("by_course", {})
         slot = by_c.get(c_key)
         if not isinstance(slot, dict):
@@ -1620,12 +1623,13 @@ class CourseAIStore:
         return cleaned, notes
 
     def context_snapshot(self, course: str | None = None) -> dict[str, Any]:
+        cid = _normalize_course_id(course) if course else ""
         with self._lock:
             ctx = self._state["context"]
             all_ex = ctx["exchanges"]
-            filtered = [e for e in all_ex if not course or e.get("course") == course]
-            if course:
-                slot = self._course_ctx(course)
+            filtered = [e for e in all_ex if not cid or _normalize_course_id(str(e.get("course") or "")) == cid]
+            if cid:
+                slot = self._course_ctx(cid)
                 summary_text = slot.get("summary") or ""
                 through_id = int(slot.get("summary_through_id") or 0)
                 summary_updated_at = slot.get("summary_updated_at") or ""
@@ -1655,7 +1659,7 @@ class CourseAIStore:
                 "summary_updated_at": summary_updated_at,
                 "live_memories": copy.deepcopy(ctx["live_memories"]),
                 "exchanges": copy.deepcopy(filtered[-80:]),
-                "total_exchanges": len(filtered if course else all_ex),
+                "total_exchanges": len(filtered),
             }
 
     def learner_memory_snapshot(self, course: str) -> dict[str, Any]:
@@ -1748,6 +1752,7 @@ class CourseAIStore:
         media_store: Any = None,
         attach_recent_images: int = 2,
     ) -> tuple[str, list[dict[str, Any]]]:
+        course = _normalize_course_id(course)
         with self._lock:
             style_info = self.get_teacher_style(course)
             style = style_info["effective"]
@@ -1761,7 +1766,7 @@ class CourseAIStore:
             # 各位学科教师的对话上下文严格独立，仅读取本学科的历史记录
             recent = [
                 e for e in ctx["exchanges"]
-                if e.get("course") == course and e.get("id", 0) > through_id and e.get("reply")
+                if _normalize_course_id(str(e.get("course") or "")) == course and e.get("id", 0) > through_id and e.get("reply")
             ][-RECENT_EXCHANGES:]
 
         sys_parts = [
@@ -1853,6 +1858,7 @@ class CourseAIStore:
         fallback_profile: dict[str, Any] | None = None,
         media_store: Any = None,
     ) -> dict[str, Any]:
+        course = _normalize_course_id(course)
         q = str(prompt or "").strip()
         img = image_data.strip() if isinstance(image_data, str) else image_data
         if not q and not img:
@@ -2005,7 +2011,7 @@ class CourseAIStore:
                     )
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
-            reply = raw_reply
+            reply = "（本轮未返回可展示的正文，请重试。）"
         for tid, note in extracted_notes:
             self._add_shared_note(note, source_course=course, target_id=tid)
         if pending_note_ids:
@@ -2105,6 +2111,7 @@ class CourseAIStore:
         threading.Thread(target=_worker, daemon=True, name="OIT-course-compress").start()
 
     def compress_context(self, *, course: str | None = None, fallback_profile: dict[str, Any] | None = None) -> dict[str, Any]:
+        course = _normalize_course_id(course) if course else None
         with self._lock:
             ctx = self._state["context"]
             if course:
@@ -2112,7 +2119,7 @@ class CourseAIStore:
                 through_id = int(slot.get("summary_through_id") or 0)
                 candidates = [
                     e for e in ctx["exchanges"]
-                    if e.get("course") == course and e.get("id", 0) > through_id and e.get("reply")
+                    if _normalize_course_id(str(e.get("course") or "")) == course and e.get("id", 0) > through_id and e.get("reply")
                 ]
                 prev_summary = str(slot.get("summary") or "").strip()
             else:
@@ -2297,7 +2304,7 @@ class CourseAIStore:
         raw_reply = call_model_text(prof, system + "\n" + GUIDE, msgs)
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
-            reply = raw_reply
+            reply = "（本轮未返回可展示的正文，请重试。）"
         ext_course = _normalize_course_id(prob.get("course") or "external") or "external"
         for tid, note in extracted_notes:
             self._add_shared_note(note, source_course=ext_course, target_id=tid)

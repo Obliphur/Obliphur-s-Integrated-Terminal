@@ -341,11 +341,19 @@ class AttemptMediaStore:
 
         with self._lock:
             idx = self._load_index()
+            existing = idx["items"].get(sha) or {}
             orig_path = self._blob_path("orig", sha, ext)
-            if not os.path.isfile(orig_path):
+            need_write = not os.path.isfile(orig_path)
+            if not need_write:
+                try:
+                    with open(orig_path, "rb") as f:
+                        existing_plain = unseal_media(f.read())
+                    need_write = hashlib.sha256(existing_plain).hexdigest() != sha
+                except Exception:
+                    need_write = True
+            if need_write:
                 _atomic_write_bytes(orig_path, seal_media(raw))
 
-            existing = idx["items"].get(sha) or {}
             thumb_rel = existing.get("thumb_rel") or ""
             thumb_mime = existing.get("thumb_mime") or ""
             if make_thumb and (not thumb_rel or not os.path.isfile(os.path.join(self.root, thumb_rel))):

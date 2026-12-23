@@ -36,32 +36,38 @@ def _submission_image_hashes(kwargs: dict[str, Any]) -> list[str]:
     import hashlib
 
     hashes: list[str] = []
+    seen: set[str] = set()
+
+    def _add(short_h: str) -> None:
+        if short_h and short_h not in seen:
+            seen.add(short_h)
+            hashes.append(short_h)
+
     refs = kwargs.get("image_refs")
     if isinstance(refs, list):
         for r in refs:
             sha = str((r.get("sha256") if isinstance(r, dict) else r) or "").strip().lower()
             if sha:
-                hashes.append(sha[:16])
+                _add(sha[:16])
     raw_imgs = kwargs.get("image_data_url")
     raw_imgs_multi = kwargs.get("image_data_urls")
-    if (raw_imgs or raw_imgs_multi) and not hashes:
-        seq: list[Any] = []
-        if raw_imgs:
-            seq.extend([raw_imgs] if isinstance(raw_imgs, str) else list(raw_imgs))
-        if raw_imgs_multi:
-            seq.extend([raw_imgs_multi] if isinstance(raw_imgs_multi, str) else list(raw_imgs_multi))
-        for url in seq:
-            s = str(url or "").strip()
-            if not s:
-                continue
-            if "," in s and s.startswith("data:image/"):
-                enc = s.partition(",")[2]
-                try:
-                    hashes.append(hashlib.sha256(base64.b64decode(enc, validate=False)).hexdigest()[:16])
-                except Exception:
-                    hashes.append(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16])
-            else:
-                hashes.append(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16])
+    seq: list[Any] = []
+    if raw_imgs:
+        seq.extend([raw_imgs] if isinstance(raw_imgs, str) else list(raw_imgs))
+    if raw_imgs_multi:
+        seq.extend([raw_imgs_multi] if isinstance(raw_imgs_multi, str) else list(raw_imgs_multi))
+    for url in seq:
+        s = str(url or "").strip()
+        if not s:
+            continue
+        if "," in s and s.startswith("data:image/"):
+            enc = s.partition(",")[2]
+            try:
+                _add(hashlib.sha256(base64.b64decode(enc, validate=False)).hexdigest()[:16])
+            except Exception:
+                _add(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16])
+        else:
+            _add(hashlib.sha256(s.encode("utf-8")).hexdigest()[:16])
     return hashes
 
 
@@ -568,7 +574,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
         out: set[str] = set()
         def _collect(refs: Any) -> None:
             if isinstance(refs, dict):
-                sha = str(refs.get("sha256") or "").strip().lower()
+                sha = str(refs.get("sha256") or refs.get("id") or refs.get("hash") or "").strip().lower()
                 if len(sha) == 64:
                     out.add(sha)
             elif isinstance(refs, list):
@@ -1173,7 +1179,15 @@ class GaokaoSubjectStore(CourseSubjectStore):
             progress = self._state.setdefault('lesson_progress', {}).setdefault(mid, {'lessons': {}})
             rows = progress.setdefault('lessons', {})
             old = rows.get(lid)
-            rows[lid] = {**(old or {'status': fresh['status']}), field: result}
+            base_row = {
+                "status": str(fresh.get("status") or "todo"),
+                "note": str(fresh.get("note") or ""),
+                "completed_at": str(fresh.get("completed_at") or ""),
+                "passed_by": str(fresh.get("passed_by") or ""),
+                "review_count": int(fresh.get("review_count") or 0),
+                "updated_at": "",
+            }
+            rows[lid] = {**base_row, **(old or {}), field: result, "updated_at": _now_iso()}
             try:
                 self._save()
             except Exception:

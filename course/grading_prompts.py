@@ -514,8 +514,14 @@ def parse_transcription_result(raw_text: str) -> dict[str, Any]:
             continue
         u_spans = [str(x).strip()[:120] for x in (p.get("uncertain_spans") or []) if str(x or "").strip()][:12]
         uncertain.extend(u_spans)
+        try:
+            page_no = int(p.get("page") or (idx + 1))
+        except (TypeError, ValueError):
+            page_no = idx + 1
+        if page_no <= 0:
+            page_no = idx + 1
         norm_pages.append({
-            "page": int(p.get("page") or (idx + 1)),
+            "page": page_no,
             "zone_summary": str(p.get("zone_summary") or "").strip()[:200],
             "formal_text": str(p.get("formal_text") or "").strip()[:4000],
             "scratch_text": str(p.get("scratch_text") or "").strip()[:2000],

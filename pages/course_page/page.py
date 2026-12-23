@@ -297,10 +297,11 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             variant = str((qs_m.get("variant") or qs_m.get("kind") or ["orig"])[0] or "orig").strip().lower()
             if variant not in ("orig", "thumb", "cache"):
                 variant = "orig"
-            if not qs_m and hasattr(self._web_server, "_last_media_variant"):
-                variant = str(getattr(self._web_server, "_last_media_variant") or "orig")
+            tier = str((qs_m.get("tier") or [""])[0] or "").strip()[:120]
+            if variant == "cache" and not tier:
+                return 404, b'{"ok":false,"error":"tier_required"}', "application/json; charset=utf-8"
             try:
-                res = self.attempt_media.read_bytes(sha, kind=variant)
+                res = self.attempt_media.read_bytes(sha, kind=variant, tier=tier)
             except TypeError:
                 try:
                     res = self.attempt_media.read_bytes(sha, variant=variant)
@@ -1262,7 +1263,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                 if not item or item.get("id") != exercise["id"]:
                     continue
                 if not (item.get("submitted") or item.get("evaluated_at") or item.get("teacher_confirmed")):
-                    diff = {k: v for k, v in corrected.items() if v != exercise.get(k)}
+                    diff = {k: v for k, v in corrected.items() if v != item.get(k)}
                     if v_status is None:
                         diff["verification"] = {"status": "corrected", "ok": True, "corrected": True, "fields": sorted(diff.keys())}
                     item.update(diff)

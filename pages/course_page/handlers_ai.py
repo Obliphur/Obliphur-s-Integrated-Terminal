@@ -39,16 +39,16 @@ class _AIHandlersMixin:
 
         if atype == "ai_assign_role":
             role = str(body.get("role") or "")
-            pid = str(body.get("profile_id") or "").strip() or None
             if role not in (
                 "teacher", "generator", "verifier", "evaluator", "compressor",
                 "vision_reader", "image_generator",
             ):
                 return {"ok": False, "error": f"未知角色：{role}"}
-            with self.ai_store._lock:
-                self.ai_store._state.setdefault("models", {}).setdefault("roles", {})[role] = pid
-                self.ai_store._save()
-            return {"ok": True, "ai_models": self._oit_public_model_config()}
+            try:
+                self.ai_store.assign_role(role, body.get("profile_id"))
+                return {"ok": True, "ai_models": self._oit_public_model_config()}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
         if atype == "open_oit_ai_settings":
             if callable(self.show_page):

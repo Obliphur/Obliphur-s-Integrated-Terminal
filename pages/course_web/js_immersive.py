@@ -220,6 +220,7 @@ function _imOpenImageEditor(src, opts) {
   const stopDrag = () => { dragging = false; };
   window.addEventListener('mouseup', stopDrag);
   const closeModal = () => { window.removeEventListener('mouseup', stopDrag); pv.remove(); };
+  pv._imClose = closeModal;
   pv.onclick = (e) => { if (e.target === pv) closeModal(); };
   pv.querySelector('#imEdRotL').onclick = () => { rot = (rot + 270) % 360; crop = null; draw(); };
   pv.querySelector('#imEdRotR').onclick = () => { rot = (rot + 90) % 360; crop = null; draw(); };
@@ -945,7 +946,13 @@ function renderImmersiveOverlay() {
   _imGlobalKeyFn = (e) => {
     if (immersiveMode !== m) return;
     if (document.getElementById('imImgLightbox')) {
-      if (e.key === 'Escape') document.getElementById('imImgLightbox').remove();
+      if (e.key === 'Escape') {
+        const lv = document.getElementById('imImgLightbox');
+        if (lv) {
+          if (typeof lv._imClose === 'function') lv._imClose();
+          else lv.remove();
+        }
+      }
       return;
     }
     if (e.altKey && (e.key === 'p' || e.key === 'P')) {
@@ -1028,6 +1035,7 @@ function renderImmersiveOverlay() {
           const r = await postAction({ type: 'course_media_upload', data_url: newDataUrl, meta: { edited: true } });
           if (r && r.ok && r.image_ref) { ref = r.image_ref; preview = _imRefToUrl(r.thumb_url || ref); }
         } catch (_) {}
+        if (immersiveMode !== m) return;
         if (m.pendingImages && m.pendingImages[idx] != null) {
           m.pendingImages[idx] = preview;
           if (Array.isArray(m.pendingImageRefs)) m.pendingImageRefs[idx] = ref;
@@ -1165,6 +1173,7 @@ function renderImmersiveOverlay() {
             if (typeof saveImmersiveResume === 'function') saveImmersiveResume(m);
           } else if (r.image) {
             await appendUploadedImage(r.image, { source: 'camera-burst' });
+            if (seq !== _imCameraSeq || immersiveMode !== m) return;
           }
           m.cameraPreview = '';
         } else {
@@ -1203,6 +1212,7 @@ function renderImmersiveOverlay() {
             preview = _imRefToUrl(r.orig_url || r.thumb_url || ref);
           }
         } catch (_) {}
+        if (immersiveMode !== m) return;
         m.cameraPreview = preview;
         m.cameraPreviewRef = ref;
         renderImmersiveOverlay();
@@ -1239,6 +1249,7 @@ function renderImmersiveOverlay() {
       } else {
         await appendUploadedImage(m.cameraPreview, { source: 'camera' });
       }
+      if (immersiveMode !== m) return;
       m.cameraPreview = '';
       m.cameraPreviewRef = null;
       if (!m.burstMode) m.cameraOpen = false;
@@ -1566,6 +1577,7 @@ function renderImmersiveOverlay() {
         };
         try {
           const r = await postAction({ type: dispActionMap[m.subject] || 'oep_dispute_exercise', subject: m.subject, module_id: m.moduleId, exercise_id: m.currentExercise && m.currentExercise.id });
+          if (immersiveMode !== m) return;
           if (r && r.ok) {
             if (r.oep) state.oep = r.oep;
             if (r.physics) state.physics = r.physics;
@@ -1581,7 +1593,7 @@ function renderImmersiveOverlay() {
         } catch (err) {
           m.error = '标记异议失败：' + String((err && err.message) || err);
         } finally {
-          renderImmersiveOverlay();
+          if (immersiveMode === m) renderImmersiveOverlay();
         }
       };
     }
