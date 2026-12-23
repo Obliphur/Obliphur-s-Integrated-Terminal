@@ -12,6 +12,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -31,8 +32,13 @@ class CourseMediaStore(private val baseDir: File) {
     private val indexFile: File = File(root, "index.json")
     private val pendingPushFile: File = File(root, "pending_push.json")
 
-    private val lock = ReentrantLock()
-    private var cachedIndex: JSONObject? = null
+    private val storeKey: String = root.absoluteFile.normalize().path
+    private val lock: ReentrantLock get() = locks.computeIfAbsent(storeKey) { ReentrantLock() }
+    private var cachedIndex: JSONObject?
+        get() = cachedIndexes[storeKey]
+        set(value) {
+            if (value == null) cachedIndexes.remove(storeKey) else cachedIndexes[storeKey] = value
+        }
 
     private fun ensureDirs() {
         origDir.mkdirs()
@@ -515,6 +521,9 @@ class CourseMediaStore(private val baseDir: File) {
     }
 
     companion object {
+        // 同一课程媒体目录会被 UI、同步与题库各自构造多个 Store 实例，锁与缓存必须跨实例共享。
+        private val locks = ConcurrentHashMap<String, ReentrantLock>()
+        private val cachedIndexes = ConcurrentHashMap<String, JSONObject>()
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
         fun normalizeHash(raw: String?): String? {

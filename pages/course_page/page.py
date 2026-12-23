@@ -369,6 +369,8 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "add_trigger", "remove_trigger", "lit_list_coread_books", "lit_fetch_coread_page",
             "export_course_archive", "course_media_upload", "course_media_stats",
             "course_media_clear_cache", "vision_traces",
+            "music_practice_generate", "submit_daily_report",
+            "lit_submit_daily_report", "eng_submit_daily_report",
         )
         is_gen = atype.endswith("_generate_exercise") or atype.endswith("_generate_index")
         t0 = time.monotonic()
@@ -1103,34 +1105,47 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def _dispatch_daily_inspection(self, rep: dict, prompt_text: str, *, course: str, ephemeral_ctx: str = "") -> str:
         """优先投递给主聊天人设；若未连接 comm，则回退由课程统一主教师模型生成点评并存档。"""
         if self.comm is not None and hasattr(self.comm, "send"):
-            try:
-                with self._inspection_lock:
-                    self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
-                    self._pending_report_id = rep["id"]
+            def _send_via_comm() -> str:
+                comm_err = ""
                 try:
-                    attachment = str(prompt_text or "").strip()
-                    if ephemeral_ctx:
-                        attachment += "\n\n[\u8bfe\u7a0b\u539f\u6587\u53c2\u8003]\n" + str(ephemeral_ctx).strip()
-                    if hasattr(self.comm, "set_course_review_draft"):
-                        self.comm.set_course_review_draft(attachment)
-                        send_err = str(self.comm.send("") or "")
-                    else:
-                        send_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
-                except TypeError:
-                    send_err = str(self.comm.send(prompt_text) or "")
-                if not send_err:
-                    self._reply_poll_ticks = 0
-                    if self._reply_poll_job:
-                        try:
-                            self.after_cancel(self._reply_poll_job)
-                        except Exception:
-                            pass
-                    self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
-                    return ""
-            except Exception as exc:
-                send_err = str(exc)
-            with self._inspection_lock:
-                self._pending_report_id = ""
+                    with self._inspection_lock:
+                        self._pending_msg_len = len(getattr(self.comm, "messages", []) or [])
+                        self._pending_report_id = rep["id"]
+                    try:
+                        attachment = str(prompt_text or "").strip()
+                        if ephemeral_ctx:
+                            attachment += "\n\n[\u8bfe\u7a0b\u539f\u6587\u53c2\u8003]\n" + str(ephemeral_ctx).strip()
+                        if hasattr(self.comm, "set_course_review_draft"):
+                            self.comm.set_course_review_draft(attachment)
+                            comm_err = str(self.comm.send("") or "")
+                        else:
+                            comm_err = str(self.comm.send(prompt_text, reading_context=ephemeral_ctx) or "")
+                    except TypeError:
+                        comm_err = str(self.comm.send(prompt_text) or "")
+                    if not comm_err:
+                        self._reply_poll_ticks = 0
+                        if self._reply_poll_job:
+                            try:
+                                self.after_cancel(self._reply_poll_job)
+                            except Exception:
+                                pass
+                        self._reply_poll_job = self.after(1500, self._poll_inspection_reply)
+                        return ""
+                except Exception as exc:
+                    comm_err = str(exc)
+                with self._inspection_lock:
+                    self._pending_report_id = ""
+                return comm_err
+
+            if threading.current_thread() is threading.main_thread():
+                send_err = _send_via_comm()
+            else:
+                try:
+                    send_err = self._call_on_ui(_send_via_comm, timeout=10.0)
+                except Exception as exc:
+                    send_err = str(exc)
+            if not send_err:
+                return ""
         else:
             send_err = ""
 

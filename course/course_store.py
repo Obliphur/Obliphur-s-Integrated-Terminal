@@ -2078,6 +2078,13 @@ class CourseStore:
             clean_imgs = CourseStore._normalize_draft_images(raw_imgs)
             if clean_imgs:
                 out["draft_images"] = clean_imgs
+        raw_qimgs = raw.get("question_image_refs")
+        if isinstance(raw_qimgs, list) and raw_qimgs:
+            from .question_images import sanitize_question_image_refs
+
+            clean_qimgs = sanitize_question_image_refs(raw_qimgs)
+            if clean_qimgs:
+                out["question_image_refs"] = clean_qimgs
         return out
 
     @staticmethod

@@ -58,6 +58,30 @@ class CourseResumeTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun questionImageRefsSurviveCrossDeviceResume() {
+        val dir = Files.createTempDirectory("oit_resume_qimg").toFile()
+        try {
+            val store = CourseProgressStore(dir)
+            val topic = CourseCatalog.curriculum("chemistry")!!.topics.first()
+            val sha = "b".repeat(64)
+            val remote = CourseResume(System.currentTimeMillis(), "practice", topic.id, id = "remote_q",
+                stem = "看图作答", draft = "", number = 3,
+                questionImageRefs = listOf(JSONObject().put("sha256", sha).put("role", "question").put("caption", "装置图")))
+            val doc = mapOf("gaokao:chemistry" to JSONObject().put("resume", remote.json()))
+            assertTrue(store.applySyncDoc(doc))
+            val saved = store.resume("chemistry")!!
+            assertEquals(1, saved.questionImageRefs.size)
+            assertEquals(sha, saved.questionImageRefs[0].getString("sha256"))
+
+            val practice = CoursePractice(dir, CourseCatalog.course("chemistry")!!, "study", topic, "practice")
+            val batch = practice.resume(saved)
+            val row = batch.getJSONArray("questions").getJSONObject(0)
+            assertEquals(sha, row.getJSONArray("question_image_refs").getJSONObject(0).getString("sha256"))
+            practice.update(batch) { _, item -> item.put("draft", "未完成") }
+            assertEquals(sha, store.resume("chemistry")!!.questionImageRefs[0].getString("sha256"))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun masteryDraftFollowsHintRevisionAndSyncsWithoutGrading() {
         val dir = Files.createTempDirectory("oit_check_resume").toFile()
         try {

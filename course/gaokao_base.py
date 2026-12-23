@@ -2008,6 +2008,8 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
             ex = self._state["exercises"].get(mid)
             if not ex:
                 raise ValueError("没有可标记异议的题目。")
+            if ex.get("id") != ex_copy.get("id"):
+                raise ValueError("当前题目已切换，请重新进入刷题。")
             return self._apply_dispute_outcome_unlocked(
                 mid, ex, reason=reason, arb_res=arb_res, arbiter_status=arb_status, arbiter_error=arb_error,
             )

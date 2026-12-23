@@ -704,14 +704,18 @@ class SyncService(
             return "sent"
         }
         if (isQuiet && reply.optBoolean("ok")) {
-            val waitSec = if (cid.isNotEmpty()) 90L else 35L
+            val waitSec = when {
+                isCourseMedia -> 10L
+                cid.isNotEmpty() -> 90L
+                else -> 35L
+            }
             val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(waitSec)
             var got = false
             while (!dead && System.nanoTime() < end && peers().containsKey(peerId)) {
                 if (!fileOffers.containsKey(token)) { got = true; break }
                 Thread.sleep(100)
             }
-            if (cid.isNotEmpty() && !got) return "timeout"
+            if ((cid.isNotEmpty() || isCourseMedia) && !got) return "timeout"
         }
         return if (reply.optBoolean("ok")) "sent" else reply.optString("why", "declined")
     }

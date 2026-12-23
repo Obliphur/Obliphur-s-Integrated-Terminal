@@ -280,13 +280,7 @@ class _AIHandlersMixin:
                     )
                     if image_refs:
                         ask_kw["image_refs"] = image_refs
-                    try:
-                        res = self.ai_store.ask_teacher(**ask_kw)
-                    except TypeError:
-                        ask_kw.pop("review_count", None)
-                        ask_kw.pop("image_refs", None)
-                        ask_kw.pop("image_metas", None)
-                        res = self.ai_store.ask_teacher(**ask_kw)
+                    res = self._call_compat(self.ai_store.ask_teacher, **ask_kw)
                     if image_refs and isinstance(res, dict) and isinstance(res.get("exchange"), dict):
                         res["exchange"].setdefault("image_refs", image_refs)
                         # 同步写入历史记录（若 store 未自动记录 image_refs）

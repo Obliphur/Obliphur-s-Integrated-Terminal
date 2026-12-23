@@ -9,6 +9,7 @@ internal data class CourseResume(
     val ts: Long, val kind: String = "", val module: String = "", val lesson: String = "",
     val id: String = "", val stem: String = "", val draft: String = "", val number: Int = 1,
     val draftImages: List<JSONObject> = emptyList(),
+    val questionImageRefs: List<JSONObject> = emptyList(),
 ) {
     fun json() = JSONObject().put("ts", ts).apply {
         if (kind.isNotEmpty()) put("kind", kind).put("module_id", module).put("lesson_id", lesson)
@@ -18,6 +19,12 @@ internal data class CourseResume(
             val arr = JSONArray()
             cleanImages.forEach { arr.put(it) }
             put("draft_images", arr)
+        }
+        val cleanQImgs = sanitizeQuestionImageRefs(questionImageRefs)
+        if (cleanQImgs.isNotEmpty()) {
+            val arr = JSONArray()
+            cleanQImgs.forEach { arr.put(it) }
+            put("question_image_refs", arr)
         }
     }
 
@@ -67,6 +74,49 @@ internal data class CourseResume(
             return sanitizeDraftImages(raw)
         }
 
+        /** 只保留轻量题目配图引用；恢复断点时据此重新加载题目原图。 */
+        fun sanitizeQuestionImageRefs(raw: List<JSONObject>): List<JSONObject> {
+            val out = mutableListOf<JSONObject>()
+            val seen = linkedSetOf<String>()
+            for (item in raw) {
+                val sha = item.optString("sha256").ifBlank { item.optString("id") }.trim().lowercase()
+                if (sha.isEmpty() || sha.startsWith("data:", ignoreCase = true) || !seen.add(sha)) continue
+                val clean = JSONObject().put("sha256", sha).put("id", sha)
+                val role = item.optString("role").trim()
+                clean.put("role", role.takeIf { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }?.take(40) ?: "question")
+                val mime = item.optString("mime").trim().lowercase()
+                if (mime.startsWith("image/") && !mime.contains("base64")) clean.put("mime", mime.take(64))
+                val caption = item.optString("caption").trim()
+                if (caption.isNotEmpty() && !caption.startsWith("data:", ignoreCase = true)) clean.put("caption", caption.take(120))
+                val prompt = item.optString("prompt").trim()
+                if (prompt.isNotEmpty() && !prompt.startsWith("data:", ignoreCase = true)) clean.put("prompt", prompt.take(240))
+                for (k in listOf("width", "height")) {
+                    val v = item.optInt(k, 0)
+                    if (v > 0 && v <= 65535) clean.put(k, v)
+                }
+                out.add(clean)
+                if (out.size >= 2) break
+            }
+            return out
+        }
+
+        private fun parseQuestionImageRefs(arr: JSONArray?): List<JSONObject> {
+            if (arr == null) return emptyList()
+            val raw = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                when (val entry = arr.opt(i)) {
+                    is JSONObject -> raw.add(entry)
+                    is String -> {
+                        val s = entry.trim()
+                        if (s.isNotEmpty() && !s.startsWith("data:", ignoreCase = true)) {
+                            raw.add(JSONObject().put("sha256", s))
+                        }
+                    }
+                }
+            }
+            return sanitizeQuestionImageRefs(raw)
+        }
+
         fun parse(course: String, obj: JSONObject?): CourseResume? {
             if (obj == null) return null
             val stamp = obj.opt("ts")
@@ -84,8 +134,9 @@ internal data class CourseResume(
                 id.isBlank() || stem.isBlank() ||
                 CourseCatalog.curriculum(course)?.topics?.none { it.id == module } != false) return null
             val draftImages = parseDraftImages(obj.optJSONArray("draft_images"))
+            val questionImageRefs = parseQuestionImageRefs(obj.optJSONArray("question_image_refs"))
             return CourseResume(ts, kind, module, lesson.take(256), id.take(256), stem.take(18000),
-                obj.optString("draft").take(12000), number, draftImages)
+                obj.optString("draft").take(12000), number, draftImages, questionImageRefs)
         }
     }
 }

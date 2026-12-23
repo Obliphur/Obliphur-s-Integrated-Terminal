@@ -553,7 +553,11 @@ object Ai {
                     val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data") ?: continue
                     val b64 = inline.optString("data")
                     if (b64.isNotBlank()) {
-                        val raw = java.util.Base64.getDecoder().decode(b64)
+                        val raw = try {
+                            java.util.Base64.getDecoder().decode(b64)
+                        } catch (e: IllegalArgumentException) {
+                            throw AiError("format", "Gemini 返回了无效的 base64 图像数据")
+                        }
                         val mime = inline.optString("mimeType").ifBlank { inline.optString("mime_type") }
                             .ifBlank { imageMime(raw) }.ifBlank { "image/png" }
                         return raw to mime
@@ -594,25 +598,68 @@ object Ai {
             ?: throw AiError("format", "生图接口未返回图像数据")
         val b64 = first.optString("b64_json")
         if (b64.isNotBlank()) {
-            val raw = java.util.Base64.getDecoder().decode(b64)
+            val raw = try {
+                java.util.Base64.getDecoder().decode(b64)
+            } catch (e: IllegalArgumentException) {
+                throw AiError("format", "生图接口返回了无效的 base64 图像数据")
+            }
             return raw to imageMime(raw).ifBlank { "image/png" }
         }
-        val remoteUrl = first.optString("url")
+        val remoteUrl = first.optString("url").trim()
         if (remoteUrl.isNotBlank()) {
-            val conn = URL(remoteUrl).openConnection() as HttpURLConnection
-            conn.connectTimeout = 30_000
-            conn.readTimeout = timeoutMs
-            conn.requestMethod = "GET"
-            try {
-                val raw = conn.inputStream.use { it.readBytes() }
-                return raw to imageMime(raw).ifBlank { "image/png" }
-            } catch (e: Exception) {
-                throw AiError("network", "下载生成图片失败: ${e.message ?: e.javaClass.simpleName}")
-            } finally {
-                conn.disconnect()
-            }
+            val raw = downloadGeneratedImage(remoteUrl, timeoutMs)
+            val mime = imageMime(raw)
+            if (mime.isBlank()) throw AiError("format", "生成图片下载内容不是支持的图片格式")
+            return raw to mime
         }
         throw AiError("format", "生图接口未返回图像数据")
+    }
+
+    private const val MAX_GENERATED_IMAGE_BYTES = 20 * 1024 * 1024
+
+    /** 生成图片的远程地址只做裸下载：拒绝重定向/非 HTTPS、校验内容类型并限制字节数。 */
+    private fun downloadGeneratedImage(remoteUrl: String, timeoutMs: Int): ByteArray {
+        val parsed = try { URL(remoteUrl) } catch (e: Exception) { throw AiError("format", "生图图片地址无效") }
+        val host = parsed.host?.lowercase().orEmpty()
+        val local = host in setOf("localhost", "127.0.0.1", "::1")
+        if (!(parsed.protocol == "https" && host.isNotEmpty()) && !(parsed.protocol == "http" && local)) {
+            throw AiError("format", "生图图片地址必须是 https://（本机可用 http://localhost）")
+        }
+        val conn = parsed.openConnection() as? HttpURLConnection ?: throw AiError("format", "生图图片地址无效")
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 30_000
+        conn.readTimeout = timeoutMs
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("User-Agent", "OIT/1.0")
+        try {
+            val code = conn.responseCode
+            if (code in 300..399) throw AiError("network", "生图图片下载被要求重定向，已拒绝")
+            if (code !in 200..299) throw AiError("network", "下载生成图片失败: HTTP $code")
+            val ctype = conn.contentType.orEmpty().substringBefore(';').trim().lowercase()
+            if (ctype.isNotEmpty() && !ctype.startsWith("image/") &&
+                ctype != "application/octet-stream" && ctype != "binary/octet-stream") {
+                throw AiError("format", "生图图片下载内容类型无效（$ctype）")
+            }
+            val out = java.io.ByteArrayOutputStream()
+            conn.inputStream.use { inp ->
+                val buf = ByteArray(65536)
+                var total = 0
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r < 0) break
+                    total += r
+                    if (total > MAX_GENERATED_IMAGE_BYTES) throw AiError("format", "生成图片超过大小上限")
+                    out.write(buf, 0, r)
+                }
+            }
+            return out.toByteArray()
+        } catch (e: AiError) {
+            throw e
+        } catch (e: Exception) {
+            throw AiError("network", "下载生成图片失败: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** 把请求体 POST 给服务商 (url 默认是聊天接口), 返回解析好的 JSON. 失败抛 AiError (同 ai_assist._send). */

@@ -483,6 +483,8 @@ class GaokaoEnglishStore(GaokaoListSubjectStore):
                         e["submission_mode"] = "text_only"
                         e["process_feedback"] = feedback
                         e["status"] = "passed" if passed else "evaluated"
+                        e["is_correct"] = passed
+                        e["verdict"] = "PASS" if passed else "NEEDS_WORK"
                         e["evaluated_at"] = _now_iso()
                         if comp_evidence:
                             e["competency_evidence"] = comp_evidence

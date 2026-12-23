@@ -84,7 +84,9 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
 
     /** 同一题仅恢复草稿；另一台设备的题目使用独立的单题队列。 */
     internal fun resume(saved: CourseResume): JSONObject {
-        require(checkpoints != null && saved.kind == "practice" && saved.module == unit && saved == checkpoints.read())
+        val latest = checkpoints?.read()
+        require(checkpoints != null && saved.kind == "practice" && saved.module == unit &&
+            latest != null && saved.ts == latest.ts && saved.id == latest.id && saved.stem == latest.stem)
         queueFile = localFile
         val local = Store.readObj(localFile)
         if (local != null && !local.has("result")) {
@@ -100,6 +102,9 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
             queueFile = singleFile
             if (Store.readObj(singleFile)?.matches(saved) != true) {
                 val row = JSONObject().put("stem", saved.stem).put("draft", saved.draft)
+                if (saved.questionImageRefs.isNotEmpty()) {
+                    row.put("question_image_refs", JSONArray(saved.questionImageRefs))
+                }
                 val batch = JSONObject().put("id", UUID.randomUUID().toString()).put("index", 0)
                     .put("questions", JSONArray().put(row)).put("difficulty", "同步练习")
                     .put("resume_id", saved.id).put("number", saved.number).put("started", saved.ts)
@@ -117,7 +122,11 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     fun load(): JSONObject? = Store.readObj(queueFile)?.apply {
         val saved = checkpoints?.read()
         if (saved?.kind == "practice" && saved.module == unit && matches(saved)) {
-            getJSONArray("questions").getJSONObject(getInt("index")).put("draft", saved.draft)
+            val row = getJSONArray("questions").getJSONObject(getInt("index"))
+            row.put("draft", saved.draft)
+            if (saved.questionImageRefs.isNotEmpty()) {
+                row.put("question_image_refs", JSONArray(saved.questionImageRefs))
+            }
         }
     }
 
@@ -132,7 +141,10 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
                 CourseResume(0).takeIf { old?.kind == "practice" && old.module == unit &&
                     (old.id == batch.questionId() || old.id == batch.getString("id") + ":" + pos) }
             } else CourseResume(0, "practice", unit, id = batch.optString("resume_id").ifEmpty { batch.getString("id") + ":" + pos },
-                stem = row.getString("stem"), draft = row.optString("draft"), number = batch.optInt("number", pos + 1))
+                stem = row.getString("stem"), draft = row.optString("draft"), number = batch.optInt("number", pos + 1),
+                questionImageRefs = CourseResume.sanitizeQuestionImageRefs(
+                    row.optJSONArray("question_image_refs")?.objects().orEmpty(),
+                ))
         })
     }
 
