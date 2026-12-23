@@ -1002,10 +1002,10 @@ function renderImmersiveOverlay() {
           m.error = (r && r.error) || '正式批改失败，请稍后重试。';
         }
       } catch (e) {
-        m.error = '正式批改异常：' + String((e && e.message) || e);
+        if (immersiveMode === m) m.error = '正式批改异常：' + String((e && e.message) || e);
       } finally {
         m.gradeBusy = false;
-        renderImmersiveOverlay();
+        if (immersiveMode === m) renderImmersiveOverlay();
       }
     };
   }
@@ -1133,21 +1133,35 @@ function renderImmersiveOverlay() {
   });
   const chkBurst = document.getElementById('chkImBurst');
   if (chkBurst) chkBurst.onchange = () => { m.burstMode = !!chkBurst.checked; renderImmersiveOverlay(); };
+  const closeCameraPanel = () => {
+    if (m.cameraBusy) {
+      _imCameraSeq++;
+      m.cameraBusy = false;
+    }
+    m.cameraOpen = false;
+    renderImmersiveOverlay();
+  };
   const loadCameraDevices = async () => {
     try {
       const r = await postAction({ type: 'camera_devices' });
+      if (immersiveMode !== m) return;
       if (r && r.ok && Array.isArray(r.devices)) {
         m.cameraDevices = r.devices;
         if (!m.selectedCamera && r.devices.length) m.selectedCamera = r.devices[0].id;
       }
     } catch (_) {}
+    if (immersiveMode !== m || !m.cameraOpen) return;
     renderImmersiveOverlay();
   };
   const btnCamera = document.getElementById('btnImCamera');
   if (btnCamera) {
     btnCamera.onclick = async () => {
-      m.cameraOpen = !m.cameraOpen;
-      if (m.cameraOpen && (!m.cameraDevices || !m.cameraDevices.length)) {
+      if (m.cameraOpen) {
+        closeCameraPanel();
+        return;
+      }
+      m.cameraOpen = true;
+      if (!m.cameraDevices || !m.cameraDevices.length) {
         renderImmersiveOverlay();
         await loadCameraDevices();
       } else {
@@ -1162,7 +1176,7 @@ function renderImmersiveOverlay() {
   const btnCamRefresh = document.getElementById('btnImCamRefresh');
   if (btnCamRefresh) btnCamRefresh.onclick = () => loadCameraDevices();
   const btnCamClose = document.getElementById('btnImCamClose');
-  if (btnCamClose) btnCamClose.onclick = () => { m.cameraOpen = false; renderImmersiveOverlay(); };
+  if (btnCamClose) btnCamClose.onclick = closeCameraPanel;
   const btnCamCancel = document.getElementById('btnImCamCancel');
   if (btnCamCancel) btnCamCancel.onclick = () => {
     _imCameraSeq++;

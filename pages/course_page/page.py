@@ -365,7 +365,11 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
     def _dispatch_web_action(self, body: dict) -> dict:
         """纯数据/网络/模型/IO 类操作直接在 HTTP 工作线程执行，避免阻塞 Tkinter UI 线程。"""
         atype = str((body or {}).get("type") or "")
-        bg_prefixes = ("oep_", "phys_", "chn_", "chem_", "bio_", "gke_", "ai_", "ext_", "camera_", "practice_", "lesson_")
+        bg_prefixes = (
+            "oep_", "phys_", "chn_", "chem_", "bio_", "gke_",
+            "ai_", "ext_", "camera_", "practice_", "lesson_",
+            "training_", "report_",
+        )
         bg_actions = (
             "eng_speak", "set_basic_mode", "set_module_targets", "set_course_enabled",
             "add_trigger", "remove_trigger", "lit_list_coread_books", "lit_fetch_coread_page",
