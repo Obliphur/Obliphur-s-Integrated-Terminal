@@ -727,7 +727,8 @@ internal fun CoursePracticeScreen(
                 batch = withContext(Dispatchers.IO) { block() }
                 if (batch?.optBoolean("archive_error") == true) error = tr("错题保存失败")
                 else batch?.optString("notice")?.takeIf { it.isNotBlank() }?.let { error = it }
-                if (current == null || complete) note = ""
+                val freshBatch = batch
+                if (freshBatch == null || freshBatch.has("result")) note = ""
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: Exception) {
@@ -905,7 +906,7 @@ internal fun CoursePracticeScreen(
                         runTask {
                             val qBytes = loadQuestionImageBytes(row.optJSONArray("question_image_refs"))
                             val mark = withAnswerImages(qBytes + images) {
-                                practice.reviewLanguage(store, row, answer)
+                                practice.reviewLanguage(store, row, answer, hasQuestionImages = qBytes.isNotEmpty())
                             }
                             val refs = if (attached.isNotEmpty()) {
                                 persistAnswerImages(com.obliphur.oit.core.CourseMediaStore(OitApp.instance.core.dir), attached)

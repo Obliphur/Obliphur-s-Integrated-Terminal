@@ -33,7 +33,9 @@ function _imAnalyzeImageQuality(src) {
   if (typeof Image === 'undefined') return Promise.resolve({ blur: false, dark: false, glare: false, msg: '' });
   return new Promise(resolve => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (/^https?:\/\//i.test(src) && !src.startsWith(location.origin)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       try {
         const maxSide = 256;
@@ -260,6 +262,9 @@ function _sendImmersiveMessage(promptText, imageData) {
   const img = Array.isArray(imageData) ? imageData : (imageData ? [imageData] : []);
   const imgRefsRaw = Array.isArray(session.pendingImageRefs) ? session.pendingImageRefs.slice() : [];
   const imgRefs = imgRefsRaw.filter(Boolean);
+  const refsAligned = imgRefsRaw.length === img.length && imgRefsRaw.every(Boolean);
+  const sendImageRefs = refsAligned ? imgRefs : (img.length === 0 ? imgRefs : []);
+  const sendImages = refsAligned ? [] : img;
   if (session.imageReading || session.cameraBusy || (!q && !img.length)) return;
   if (typeof _checkUnifiedHintConvert === 'function' && _checkUnifiedHintConvert(session, q, img)) return;
   session._bypassHintConvert = false;
@@ -379,8 +384,8 @@ function _sendImmersiveMessage(promptText, imageData) {
     course: jobSubject,
     unit: jobModuleId,
     prompt: ctxPrefix,
-    image: imgRefs.length ? img.filter((_, i) => !imgRefsRaw[i]) : img,
-    image_refs: imgRefs,
+    image: sendImages,
+    image_refs: sendImageRefs,
     question_image_refs: qImageRefs,
     practice_mode: jobKind === 'practice',
     review_count: reviewCount,
@@ -957,13 +962,16 @@ function renderImmersiveOverlay() {
   window.addEventListener('keydown', _imGlobalKeyFn);
   const revCntInp = document.getElementById('imReviewCount');
   if (revCntInp) {
-    revCntInp.onchange = () => {
-      const v = Math.max(1, Math.min(5, Math.round(Number(revCntInp.value || 1) || 1)));
+    const syncReviewCount = (normalize) => {
+      const raw = Number(revCntInp.value);
+      const v = Math.max(1, Math.min(5, Math.round(Number.isFinite(raw) && raw > 0 ? raw : 1)));
       m.reviewCount = v;
-      revCntInp.value = String(v);
+      if (normalize) revCntInp.value = String(v);
       const sb = document.getElementById('btnImSend');
       if (sb && isPractice && !isCheck) sb.textContent = v > 1 ? ('发送（' + v + ' 次）') : '发送';
     };
+    revCntInp.oninput = () => syncReviewCount(false);
+    revCntInp.onchange = () => syncReviewCount(true);
   }
   const sendNow = () => {
     if (locked || m.busy || m.advancing) return;
@@ -1371,6 +1379,7 @@ function renderImmersiveOverlay() {
       btnSkipQ.onclick = async () => {
         if (locked || m.genBusy || m.busy || m.advancing) return;
         m.advancing = true;
+        m.error = '';
         btnSkipQ.disabled = true;
         let r;
         try {
@@ -1393,7 +1402,10 @@ function renderImmersiveOverlay() {
         m.refText = (m.currentExercise && m.currentExercise.stem) || '';
         m.draftText = '';
         m.pendingImages = [];
+        m.pendingImageRefs = [];
+        m.imageQualityWarns = [];
         m.cameraPreview = '';
+        m.cameraPreviewRef = null;
         m.messages.push({ role: 'ai', text: '这题已暂存，之后可在「暂存题目」页面取消暂存并立即加入题目池。建议把难度调低一些，再继续练习。' });
         renderImmersiveOverlay();
       };
@@ -1434,7 +1446,10 @@ function renderImmersiveOverlay() {
         if (draft) draft.value = '';
         m.draftText = '';
         m.pendingImages = [];
+        m.pendingImageRefs = [];
+        m.imageQualityWarns = [];
         m.cameraPreview = '';
+        m.cameraPreviewRef = null;
         m.currentExercise = nextEx;
         m.questionNumber = (m.questionNumber || 1) + 1;
         saveImmersiveResume(m, true);

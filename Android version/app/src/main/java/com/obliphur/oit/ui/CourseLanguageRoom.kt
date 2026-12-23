@@ -368,7 +368,12 @@ internal fun CoursePractice.startLanguageWithAi(
     return startLanguage(genre, excerpt)
 }
 
-internal fun CoursePractice.reviewLanguage(store: CourseProgressStore, row: JSONObject, answer: String): CourseMark {
+internal fun CoursePractice.reviewLanguage(
+    store: CourseProgressStore,
+    row: JSONObject,
+    answer: String,
+    hasQuestionImages: Boolean = false,
+): CourseMark {
     val writing = row.optJSONObject("writing")
     val dimensions = if (writing != null) "语法与拼写准确度、地道度与去翻译腔、用词精准与语域、逻辑衔接与完成度"
         else "文本抓准度、原文证据力、技法与结构眼力、独立思辨与输出"
@@ -379,8 +384,7 @@ internal fun CoursePractice.reviewLanguage(store: CourseProgressStore, row: JSON
         .put("required_points", writing.getJSONArray("required_points"))
         .put("target_expressions", writing.getJSONArray("target_expressions"))
         .put("min_words", writing.getInt("min_words"))
-    val hasQImgs = (row.optJSONArray("question_image_refs")?.length() ?: 0) > 0
-    val qImgNote = if (hasQImgs) "所附最前面的图片是题目配图（题干的一部分，并非学生作答），请结合图示条件评判。" else ""
+    val qImgNote = if (hasQuestionImages) "所附最前面的图片是题目配图（题干的一部分，并非学生作答），请结合图示条件评判。" else ""
     val raw = askModel(store, "grade", """
         你是独立阅卷教师。按四维评分，每项 0–25 分，总分 100 分。依次为$dimensions。
         $qImgNote

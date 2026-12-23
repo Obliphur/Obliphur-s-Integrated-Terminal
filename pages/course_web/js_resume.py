@@ -214,7 +214,7 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
         })
         .filter(Boolean)
     : [];
-  const restoredUrls = restoredRefs.map(r => (r.thumb_url || r.orig_url) + ((r.thumb_url || r.orig_url).includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN));
+  const restoredUrls = restoredRefs.map(r => _imRefToUrl(r));
   immersiveMode = {
     kind: 'practice',
     subject: subjectKey,

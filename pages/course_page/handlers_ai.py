@@ -192,12 +192,18 @@ class _AIHandlersMixin:
                 resolved_student_urls = [image_data.strip()]
             image_warnings: list[str] = []
             max_teacher_images = 6
+            if len(resolved_student_urls) > max_teacher_images:
+                dropped_cnt = len(resolved_student_urls) - max_teacher_images
+                resolved_student_urls = resolved_student_urls[:max_teacher_images]
+                image_warnings.append(f"提问附带图片超过 {max_teacher_images} 张，已保留前 {max_teacher_images} 张（忽略 {dropped_cnt} 张）。")
             if image_refs and len(image_refs) > max_teacher_images:
                 dropped_cnt = len(image_refs) - max_teacher_images
                 image_refs = image_refs[:max_teacher_images]
-                image_warnings.append(f"提问附带图片超过 {max_teacher_images} 张，已保留前 {max_teacher_images} 张（忽略 {dropped_cnt} 张）。")
-            if not resolved_student_urls and image_refs and getattr(self, "attempt_media", None) is not None:
-                tmp_urls = []
+                if not image_warnings:
+                    image_warnings.append(f"提问附带图片超过 {max_teacher_images} 张，已保留前 {max_teacher_images} 张（忽略 {dropped_cnt} 张）。")
+            media_store = getattr(self, "attempt_media", None)
+            if image_refs and media_store is not None:
+                decoded_urls: list[str] = []
                 failed_cnt = 0
                 for ref in image_refs:
                     sha = str(ref.get("sha256") or ref.get("id") or "").strip().lower() if isinstance(ref, dict) else str(ref or "").strip().lower()
@@ -205,9 +211,9 @@ class _AIHandlersMixin:
                         failed_cnt += 1
                         continue
                     try:
-                        res = self.attempt_media.read_bytes(sha, kind="orig")
+                        res = media_store.read_bytes(sha, kind="orig")
                     except TypeError:
-                        res = self.attempt_media.read_bytes(sha)
+                        res = media_store.read_bytes(sha)
                     except Exception:
                         res = None
                     if isinstance(res, tuple):
@@ -217,19 +223,23 @@ class _AIHandlersMixin:
                     if raw:
                         if not mime:
                             mime = "image/jpeg" if raw[:2] == b"\xff\xd8" else ("image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg")
-                        tmp_urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
+                        decoded_urls.append(f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}")
                     else:
                         failed_cnt += 1
-                if tmp_urls:
-                    resolved_student_urls = tmp_urls
+                if decoded_urls:
+                    resolved_student_urls.extend(decoded_urls)
+                    if len(resolved_student_urls) > max_teacher_images:
+                        extra_cnt = len(resolved_student_urls) - max_teacher_images
+                        resolved_student_urls = resolved_student_urls[:max_teacher_images]
+                        image_warnings.append(f"作答图片超过 {max_teacher_images} 张，已保留前 {max_teacher_images} 张（忽略 {extra_cnt} 张）。")
                     if failed_cnt > 0:
-                        image_warnings.append(f"有 {failed_cnt} 张图片读取失败，已仅携带成功读取的 {len(tmp_urls)} 张。")
+                        image_warnings.append(f"有 {failed_cnt} 张图片读取失败，已仅携带成功读取的图片。")
                 elif failed_cnt > 0:
-                    if not prompt and not q_urls:
+                    if not prompt and not q_urls and not resolved_student_urls:
                         return {"ok": False, "error": f"所选 {failed_cnt} 张图片均读取失败，请重新上传或拍摄后再提问。"}
                     image_warnings.append(f"所选 {failed_cnt} 张图片均读取失败，本次提问未附带图片。")
-            elif not resolved_student_urls and image_refs and getattr(self, "attempt_media", None) is None:
-                if not prompt and not q_urls:
+            elif image_refs and media_store is None:
+                if not resolved_student_urls and not prompt and not q_urls:
                     return {"ok": False, "error": "媒体存储未就绪，无法读取所选图片，请重新上传或粘贴图片。"}
                 image_warnings.append("媒体存储未就绪，本次提问未附带已引用的图片。")
             # 题目配图始终排在最前，且不占用学生的 6 张作答图片配额
@@ -277,6 +287,7 @@ class _AIHandlersMixin:
                         practice_axes=body.get("practice_axes") if body.get("practice_mode") else None,
                         review_count=review_count,
                         fallback_profile=fallback,
+                        media_store=getattr(self, "attempt_media", None),
                     )
                     if image_refs:
                         ask_kw["image_refs"] = image_refs
@@ -296,9 +307,14 @@ class _AIHandlersMixin:
                         except Exception:
                             pass
                     reply_text = str((res.get("exchange") or {}).get("reply") or res.get("reply") or "")
+                    cleaned_reply = reply_text
+                    parsed_pass = False
+                    parsed_note = ""
+                    if lesson_mode and lesson_id:
+                        cleaned_reply, parsed_pass, parsed_note = parse_lesson_markers(reply_text)
                     teacher_confirmed = bool(
                         exercise_id and body.get("practice_mode", True)
-                        and re.search(r"\[NEXT_READY\]\s*$", reply_text, re.IGNORECASE)
+                        and re.search(r"\[NEXT_READY\]\s*$", cleaned_reply, re.IGNORECASE)
                         and (self.store.resumes().get(course, {}).get('id') == exercise_id
                              if body.get('detached_resume') else
                              self._confirm_practice_exercise(course, unit, exercise_id=exercise_id))
@@ -310,7 +326,6 @@ class _AIHandlersMixin:
                     next_lesson = None
                     lesson_updated = False
                     if lesson_mode and lesson_id:
-                        cleaned_reply, parsed_pass, parsed_note = parse_lesson_markers(reply_text)
                         if parsed_pass or parsed_note:
                             try:
                                 lres = self._apply_lesson_teacher_outcome(
@@ -331,6 +346,17 @@ class _AIHandlersMixin:
                             if isinstance(res.get("exchange"), dict):
                                 res["exchange"]["reply"] = cleaned_reply
                             res["reply"] = cleaned_reply
+                            try:
+                                eid = res["exchange"].get("id") if isinstance(res.get("exchange"), dict) else None
+                                if eid is not None:
+                                    with self.ai_store._lock:
+                                        for ex_item in reversed(self.ai_store._state.get("context", {}).get("exchanges", [])):
+                                            if ex_item.get("id") == eid:
+                                                ex_item["reply"] = cleaned_reply
+                                                self.ai_store._save()
+                                                break
+                            except Exception:
+                                pass
                     payload = {
                         "status": "done",
                         **res,

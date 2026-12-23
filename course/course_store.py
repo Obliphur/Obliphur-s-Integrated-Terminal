@@ -1283,7 +1283,6 @@ class CourseStore:
         if cid not in ("music", "literature", "english"):
             return None
         from .competency_evidence import upsert_evidence
-        from .competency_framework import build_pilot_framework
         from .practice_spec import get_practice_mode_meta, get_unit_practice_spec
 
         spec = get_unit_practice_spec(cid, unit_id)
@@ -1318,13 +1317,10 @@ class CourseStore:
             "evidence_text": f"可复用练习({practice_mode}) 得分 {round(float(score), 1)}",
         }
         with self._lock:
-            comp = self._state.setdefault("competency", default_competency_state())
-            fws = comp.setdefault("frameworks", {})
-            if cid not in fws:
-                try:
-                    fws[cid] = build_pilot_framework(cid)
-                except Exception:
-                    pass
+            comp = self._state.get("competency")
+            fws = comp.get("frameworks") if isinstance(comp, dict) else None
+            if not isinstance(comp, dict) or not isinstance(fws, dict) or cid not in fws:
+                return None
             try:
                 changed, stale_ids = upsert_evidence(comp, ev_item)
                 if changed:

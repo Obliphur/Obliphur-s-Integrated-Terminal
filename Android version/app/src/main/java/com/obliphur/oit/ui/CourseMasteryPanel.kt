@@ -514,7 +514,8 @@ internal fun MasteryPanel(
                         "hint", "grade" -> {
                             val res = finishLegacyRequest(action, course, topic, lesson, store, response, images)
                             if (action == "grade" && attachments.isNotEmpty()) {
-                                persistAnswerImages(CourseMediaStore(OitApp.instance.core.dir), attachments.toList())
+                                val refs = persistAnswerImages(CourseMediaStore(OitApp.instance.core.dir), attachments.toList())
+                                if (refs.isNotEmpty()) res.put("user_image_refs", JSONArray(refs))
                             }
                             res
                         }

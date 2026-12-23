@@ -1164,6 +1164,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
                     course_label=course_label,
                     prompt=full_prompt,
                     fallback_profile=prof,
+                    media_store=getattr(self, "attempt_media", None),
                 )
                 reply_text = str((res.get("exchange") or {}).get("reply") or "").strip()
                 if reply_text:

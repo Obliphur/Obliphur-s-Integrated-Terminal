@@ -1851,6 +1851,7 @@ class CourseAIStore:
         practice_axes=None,
         review_count: int = 1,
         fallback_profile: dict[str, Any] | None = None,
+        media_store: Any = None,
     ) -> dict[str, Any]:
         q = str(prompt or "").strip()
         img = image_data.strip() if isinstance(image_data, str) else image_data
@@ -1867,6 +1868,7 @@ class CourseAIStore:
             course_label=course_label,
             unit_info=unit_info,
             learner_summary=learner_summary,
+            media_store=media_store,
         )
         if practice_axes:
             from ai_assist.quality import practice_profile
@@ -1905,8 +1907,9 @@ class CourseAIStore:
 
         def _invoke_teacher(msgs: list[dict[str, Any]]) -> str:
             local_msgs = list(msgs)
+            local_prof = copy.deepcopy(prof)
             try:
-                return call_model_text(prof, full_system, local_msgs)
+                return call_model_text(local_prof, full_system, local_msgs)
             except Exception as exc:
                 if sent_with_imgs and only_question_imgs:
                     from .vision_pipeline import _is_vision_error
@@ -1915,7 +1918,7 @@ class CourseAIStore:
                             "role": "user",
                             "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]",
                         }
-                        return call_model_text(prof, full_system, local_msgs)
+                        return call_model_text(local_prof, full_system, local_msgs)
                 raise
 
         try:
@@ -1934,18 +1937,43 @@ class CourseAIStore:
 
             with ThreadPoolExecutor(max_workers=n_reviews) as pool:
                 outcomes = list(pool.map(_run_one, range(n_reviews)))
-            drafts = [text for text, _err in outcomes if text and str(text).strip()]
-            if not drafts:
+            ok_items = [(idx, text.strip()) for idx, (text, _err) in enumerate(outcomes) if text and str(text).strip()]
+            if not ok_items:
                 errs = [err for _text, err in outcomes if err]
                 raise RuntimeError(f"多路批改均调用失败（{'；'.join(errs[:3]) or '无有效返回'}）")
-            if len(drafts) == 1:
-                raw_reply = drafts[0]
+            failed_cnt = n_reviews - len(ok_items)
+            primary = next((text for idx, text in ok_items if idx == 0), "")
+            aux_items = [(idx, text) for idx, text in ok_items if idx != 0]
+            if len(ok_items) == 1:
+                if primary:
+                    raw_reply = primary
+                    if failed_cnt:
+                        raw_reply = (
+                            f"（注：本轮多路批改仅成功 1/{n_reviews} 路，其余 {failed_cnt} 路未返回有效结果，"
+                            f"以下为主教师独立初审意见。）\n\n{raw_reply}"
+                        )
+                else:
+                    raw_reply = (
+                        f"（注：本轮多路批改主教师初审未返回有效结果，仅成功 1/{n_reviews} 路辅助评阅。"
+                        f"以下为辅助评阅意见，未经主教师复核汇总。）\n\n{ok_items[0][1]}"
+                    )
             else:
-                sections = [f"【主教师独立初审】\n{drafts[0]}"]
-                for idx, d_txt in enumerate(drafts[1:], start=1):
-                    sections.append(f"【辅助评阅 #{idx}】\n{d_txt}")
+                sections = [
+                    f"【主教师独立初审】\n{primary}" if primary else "【主教师独立初审】\n（本轮未返回有效结果）"
+                ]
+                for aux_no, (_idx, aux_text) in enumerate(aux_items, start=1):
+                    sections.append(f"【辅助评阅 #{aux_no}】\n{aux_text}")
+                if primary:
+                    synth_intro = (
+                        f"【多路批改汇总任务】\n以上是你（主教师）与 {len(aux_items)} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果：\n\n"
+                    )
+                else:
+                    synth_intro = (
+                        f"【多路批改汇总任务】\n以上是 {len(aux_items)} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果"
+                        f"（主教师独立初审未返回有效结果）：\n\n"
+                    )
                 synth_note = (
-                    f"【多路批改汇总任务】\n以上是你（主教师）与 {len(drafts) - 1} 位拥有相同教学记忆的辅助评阅员对同一份作答各自独立完成的批改结果：\n\n"
+                    synth_intro
                     + "\n\n".join(sections)
                     + "\n\n请对照原题、学生作答与图片，逐项核验上述意见：重点排查是否有漏看条件、误读手写、计算/符号/端点偏差或结论分歧。"
                     "对有争议的步骤独立复核后，以你作为上课教师的口吻直接汇总回复学生（明确给出通过/未通过判断、完整逐问解析，并简要说明核验后的关键纠偏或易错边界；"
@@ -1965,8 +1993,16 @@ class CourseAIStore:
                     })
                 try:
                     raw_reply = _invoke_teacher(synth_msgs)
-                except Exception:
-                    raw_reply = f"（注：多路汇总复核暂未完成，以下为主教师初审意见）\n\n{drafts[0]}"
+                except Exception as exc:
+                    reason = str(exc).strip()[:160] or type(exc).__name__
+                    raw_reply = (
+                        f"（注：多路汇总复核暂未完成：{reason}。以下为已返回的独立批改意见，未经主教师汇总复核。）\n\n"
+                        + "\n\n".join(sections)
+                    )
+                if failed_cnt and primary:
+                    raw_reply = (
+                        f"（注：本轮 {n_reviews} 路批改中 {failed_cnt} 路未返回有效结果。）\n\n{raw_reply}"
+                    )
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
             reply = raw_reply

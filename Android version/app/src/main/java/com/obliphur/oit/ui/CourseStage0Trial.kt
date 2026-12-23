@@ -208,6 +208,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
 
     // 真实 MIDI 乐器弹层状态（支持 USB / 蓝牙 MIDI + 触屏键盘 + 跟谱评分）
     val midiInput = remember { MusicMidiInput(OitApp.instance) }
+    DisposableEffect(midiInput) { onDispose { midiInput.close() } }
     var activeMidiPiece by remember { mutableStateOf<JSONObject?>(null) }
     var activeMidiTaskId by remember { mutableStateOf("") }
     var activeMidiStartMs by remember { mutableLongStateOf(0L) }
