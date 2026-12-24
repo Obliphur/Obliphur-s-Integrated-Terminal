@@ -138,8 +138,12 @@ def _routes(route=None):
 
 def _allowed_url(url, hosts):
     u = urllib.parse.urlsplit(url)
-    return (u.scheme == "https" and (u.hostname or "").lower() in hosts
-            and not u.username and not u.password and u.port in (None, 443))
+    if u.scheme != "https" or u.username or u.password or u.port not in (None, 443):
+        return False
+    host = (u.hostname or "").lower()
+    if host in hosts:
+        return True
+    return any(isinstance(h, str) and h.startswith(".") and len(h) > 1 and host.endswith(h) for h in hosts)
 
 
 def _open(url: str, timeout: float, accept: str = ACCEPT_JSON, extra: dict = None,
@@ -325,8 +329,18 @@ def _download_parallel(src: dict, tmp: str, size: int) -> bool:
     call_src = {**src, "_route": local_route}
     with _open_source(call_src, {"Range": "bytes=0-0"}) as r:
         final = r.geturl()
-        if r.status != 206 or _range_total(r.headers.get("Content-Range")) != size:
+        detected = _range_total(r.headers.get("Content-Range"))
+        if r.status != 206 or not detected:
             return False
+        if size > 0:
+            if detected != size:
+                return False
+        else:
+            if detected > src.get("_max_download", MAX_DOWNLOAD):
+                raise ValueError("download too large")
+            if detected < MIN_PARALLEL:
+                return False
+            size = detected
     with _route_lock:
         base_route["via"] = local_route.get("via")
         base_route["proxy"] = local_route.get("proxy")
@@ -426,7 +440,7 @@ def download_file(src, dest: str, *, allowed_hosts, max_download, progress=None,
         if not _allowed_url(src["url"], src["_allowed_hosts"]):
             raise ValueError("only approved https addresses are allowed")
         done = False
-        if size >= MIN_PARALLEL:
+        if (size >= MIN_PARALLEL or size == 0) and int(workers or 1) > 1:
             try:
                 done = _download_parallel(src, tmp, size)
             except ValueError:
@@ -789,6 +803,17 @@ def _selftest():
                            "md5": hashlib.md5(blob).hexdigest()}, out,
                           allowed_hosts={"zenodo.org"}, max_download=len(blob), progress=progress.append)
         assert open(out, "rb").read() == blob and progress[-1] == len(blob)
+        progress.clear()
+        totals = []
+        with patch.dict(globals(), {"_open": probe, "_tunnel_conn": conn, "MIN_PARALLEL": 1,
+                                    "MAX_DOWNLOAD": 1}):
+            download_file({"url": "https://zenodo.org/model", "size": None}, out,
+                          allowed_hosts={"zenodo.org"}, max_download=len(blob),
+                          progress=progress.append, on_total=totals.append)
+        assert open(out, "rb").read() == blob and progress[-1] == len(blob) and totals == [len(blob)]
+        assert _allowed_url("https://us.aws.cdn.hf.co/x", {".cdn.hf.co"})
+        assert not _allowed_url("https://evilcdn.hf.co/x", {".cdn.hf.co"})
+        assert not _allowed_url("https://cdn.hf.co.evil.test/x", {".cdn.hf.co"})
         assert plan_segments(10, 4) == [(0, 3), (4, 7), (8, 9)] and plan_segments(8, 4) == [(0, 3), (4, 7)]
         assert _range_total("bytes 0-0/15669254") == 15669254 and _range_total("bytes */5") is None
         assert _range_total(None) is None
@@ -835,8 +860,8 @@ def _selftest():
         download(ok, os.path.join(d, "b.bin"))                 # 不支持 Range: 退回
         assert calls == ["par", "stream"]
         calls.clear()
-        download({**ok, "size": None, "sha256": None}, os.path.join(d, "c.bin"))   # 不知道大小: 直接一条连接
-        assert calls == ["stream"]
+        download({**ok, "size": None, "sha256": None}, os.path.join(d, "c.bin"))   # 未知大小也先探测分段，不支持再退回单连接
+        assert calls == ["par", "stream"]
         try:
             download({**ok, "sha256": "0" * 64}, os.path.join(d, "d.bin"))
             raise AssertionError("wrong SHA-256 accepted")

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import threading
@@ -95,7 +96,10 @@ def install_piano_samples(on_update=None) -> bool:
         try:
             os.makedirs(target_dir, exist_ok=True)
             total = len(SAMPLE_NOTES)
-            for idx, (midi, name) in enumerate(SAMPLE_NOTES):
+            done_count = 0
+            count_lock = threading.Lock()
+
+            def _fetch_one(midi: int, name: str) -> None:
                 dest = os.path.join(target_dir, f"{midi}.mp3")
                 if not (os.path.isfile(dest) and os.path.getsize(dest) > 256):
                     url = f"{_BASE_URL}/{name}.mp3"
@@ -106,9 +110,17 @@ def install_piano_samples(on_update=None) -> bool:
                         max_download=_MAX_SAMPLE_BYTES,
                         workers=1,
                     )
-                with _LOCK:
-                    _STATE["progress"] = int(round((idx + 1) * 100 / total))
-                _notify()
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(_fetch_one, midi, name) for midi, name in SAMPLE_NOTES]
+                for fut in as_completed(futures):
+                    fut.result()
+                    with count_lock:
+                        done_count += 1
+                        pct = int(round(done_count * 100 / total))
+                    with _LOCK:
+                        _STATE["progress"] = pct
+                    _notify()
             manifest = os.path.join(target_dir, "manifest.json")
             with open(manifest, "w", encoding="utf-8") as f:
                 json.dump({"source": _BASE_URL, "notes": [m for m, _ in SAMPLE_NOTES]}, f)

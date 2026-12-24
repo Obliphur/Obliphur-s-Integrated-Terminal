@@ -426,6 +426,10 @@ MODEL_HOSTS = frozenset({
     "cdn-lfs-eu-1.huggingface.co",
     "cas-bridge.xethub.hf.co",
     "xethub.hf.co",
+    ".cdn.hf.co",
+    ".xethub.hf.co",
+    ".hf-mirror.com",
+    ".huggingface.co",
 })
 
 MODEL_SPECS: dict[str, dict] = {
@@ -564,17 +568,18 @@ class SemanticModelManager:
                 self._set_task(kind, stage=f"下载 {local_name}…")
                 for base in _MIRROR_BASES:
                     url = f"{base}/{spec['repo']}/resolve/main/{remote_rel}"
+                    expected = [max_bytes]
                     try:
                         updater.download_file(
                             {"url": url, "accept": "application/octet-stream", "size": None, "sha256": None},
                             dest,
                             allowed_hosts=MODEL_HOSTS,
                             max_download=max_bytes,
-                            progress=lambda done, mx=max_bytes, i=idx, n=total_files: self._set_task(
+                            progress=lambda done, ex=expected, i=idx, n=total_files: self._set_task(
                                 kind,
-                                progress=min(99, int(((i + min(0.95, done / max(1, mx))) / n) * 90) + 8),
+                                progress=min(99, int(((i + min(0.95, done / max(1, ex[0]))) / n) * 90) + 8),
                             ),
-                            workers=2,
+                            on_total=lambda total, ex=expected: ex.__setitem__(0, total),
                         )
                         last_err = None
                         break

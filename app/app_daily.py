@@ -536,7 +536,7 @@ class DailyMixin:
             try:
                 from course import english_tts_models
                 hosts |= set(english_tts_models.EDGE_TTS_HOSTS)
-                hosts |= set(english_tts_models.MODEL_HOSTS)
+                hosts |= {h.lstrip(".") for h in english_tts_models.MODEL_HOSTS}
                 hosts |= set(english_tts_models.PIP_HOSTS)
             except Exception:
                 pass
