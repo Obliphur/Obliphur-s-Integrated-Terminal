@@ -17,6 +17,7 @@ tempstore.session("comm_mode_check")
 import config
 import i18n
 from comm import Comm
+from comm import comm_data
 from pages.comm_page import CommPage
 from pages.settings_page import SettingsPage
 from settings_manager import SettingsManager
@@ -375,4 +376,5 @@ try {
     assert b"<body>scroll-ok</body>" in result, result[-600:]
     shutil.rmtree(folder, ignore_errors=True)
 
+assert comm_data._selftest() == "comm_data selftest OK"
 print("Comm mode check OK")

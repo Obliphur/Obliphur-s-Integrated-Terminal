@@ -366,7 +366,11 @@ def build(sel: dict, dm, net, contract, now: datetime = None, focus_live=None, c
             continue
         lines = []
         if kind == "study":
-            days = {d: h for d, h in dm.study_data.items() if d.startswith(prefix)}
+            month_fn = getattr(dm, "month_study", None)
+            if callable(month_fn):
+                days = {str(d): h for d, h in month_fn(prefix).items() if str(d).startswith(prefix)}
+            else:
+                days = {d: h for d, h in dm.study_data.items() if d.startswith(prefix)}
         else:
             floor = dm._focus_floor(now).date()
             days = {}
@@ -412,7 +416,7 @@ def _selftest():
         def window_seconds(self, p, dev):
             return {"": 600.0, "code.exe": 1800.0}
 
-        def focus_hours(self, day, live):
+        def focus_hours(self, day, live, pause_as_idle=True):
             return [(1800.0, 600.0)] + [(0.0, 0.0)] * 23
 
         def _focus_floor(self, now):
@@ -468,6 +472,14 @@ def _selftest():
     order = [tt.index(k) for k in ("【整点记录·今天】", "【计时器】", "【日历·专注", "【统计·联网理由")]
     assert order == sorted(order), order
     assert build({"today": ["log", "timer"]}, DM(), Net(), Con(), now=now) == ""
+
+    class MergedDM(DM):
+        def month_study(self, p):
+            return {"2026-11-01": 3.5, "2026-11-02": 1.5, "2026-10-30": 9.0}
+
+    merged_text = build({"cal": ["study"]}, MergedDM(), Net(), Con(), now=now)
+    assert "2026-11-02: 1.5 h" in merged_text and "合计: 5.0 h" in merged_text, merged_text
+    assert "2026-10-30" not in merged_text
     assert dict(TODAY_KEYS)["log"] == "整点记录(今天)"
     assert label({"stats": [], "cal": []}) == ""
     # 专注计时(今天): 先按时间顺序列出每一段休息 / 专注 / 睡眠的持续区间, 最后才是总时间
@@ -487,7 +499,7 @@ def _selftest():
     a, b = d0.replace(hour=14), d0.replace(hour=18)
     jt = joint_text(["long1"], a, b)
     for k in ("【合约的基础规则】", "初始时长 3 小时", "目标生命值", "开始时间 2026-11-04 14:00", "预计结束时间 2026-11-04 18:00",
-              "持久战-I(环境, 等级1)", "[Yes]", "[No]", "危机等级 1"):
+              "持久战-I(环境, 等级1)", 'answer="yes"', 'answer="no"', "危机等级 1"):
         assert k in jt, k
     assert jt.index("【合约的基础规则】") < jt.index("【联合行动】") < jt.index("【选择的词条】")
     assert joint_label(["long1"], a, b).endswith("14:00 - 18:00 · 1 个词条") and "(没有选词条)" in joint_text([], a, b)

@@ -16,17 +16,21 @@ from comm.comm_builtin import (
     BUILTIN_PERSONAS,
     CHARLOTTE_PARTNER_PROFILE,
     CHARLOTTE_PERSONA,
+    CHARLOTTE_PROFILE,
     CHARLOTTE_ROUTINE,
     DEFAULT_PARTNER_PROFILE,
     DEFAULT_PERSONA,
+    DEFAULT_PROFILE,
     DEFAULT_ROUTINE,
     GEMINA_PARTNER_PROFILE,
     GEMINA_PERSONA,
+    GEMINA_PROFILE,
     GEMINA_ROUTINE,
 )
 from comm.comm_memory import strip_machine_template_blocks
 from comm.comm_persona import (
     list_personas,
+    other_profiles_text,
     persona_system,
     pid_of,
     read_partner_profile,
@@ -56,6 +60,12 @@ def main():
         disk = (ROOT / "personas" / fname).read_text(encoding="utf-8").replace("\r\n", "\n").strip()
         assert disk, f"{fname} 不应为空"
         assert BUILTIN_PERSONAS[fname].replace("\r\n", "\n").strip() == disk, f"{fname} 与 BUILTIN_PERSONAS 不一致"
+
+    for fname in (DEFAULT_PROFILE, CHARLOTTE_PROFILE, GEMINA_PROFILE):
+        disk = (ROOT / "personas" / fname).read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+        assert disk, f"{fname} 不应为空"
+        assert BUILTIN_PERSONAS[fname].replace("\r\n", "\n").strip() == disk, f"{fname} 与 BUILTIN_PERSONAS 不一致"
+    assert "Gemina 是一位 19 岁的跨学科女大学生" in other_profiles_text(str(ROOT / "personas"), DEFAULT_PERSONA)
 
     names = list_personas(str(ROOT / "personas"))
     for fname in (DEFAULT_PARTNER_PROFILE, CHARLOTTE_PARTNER_PROFILE, GEMINA_PARTNER_PROFILE):
