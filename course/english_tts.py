@@ -15,15 +15,22 @@ import threading
 import time
 import unicodedata
 import wave
+from concurrent.futures import Future
 
 import tempstore
 from course import english_tts_models as _tts_models
+from course.english_tts_voices import voices_for
 
-_TTS_LOCK = threading.Lock()
+_ENGINE_LOCKS = {e: threading.Lock() for e in ("kokoro", "piper", "sapi", "offline")}
+_ENGINE_LOCKS["edge"] = threading.BoundedSemaphore(2)
+_PENDING_LOCK = threading.Lock()
+_PENDING: dict[str, Future] = {}
+_PRUNE_LOCK = threading.Lock()
 _SAPI_RETRY_AT = 0.0
 _EDGE_RETRY_AT = 0.0
 _MAX_TTS_CHARS = 1000
-_MAX_CACHE_FILES = 160
+_MAX_CACHE_FILES = 3000
+_MAX_CACHE_BYTES = 256 * 1024 * 1024
 
 _KOKORO_CACHE: dict[str, object] = {}
 _PIPER_CACHE: dict[str, object] = {}
@@ -35,28 +42,40 @@ def _cache_dir() -> str:
 
 
 def _prune_cache(directory: str) -> None:
+    if not _PRUNE_LOCK.acquire(blocking=False):
+        return
     try:
-        entries = [
-            os.path.join(directory, fn)
-            for fn in os.listdir(directory)
-            if fn.endswith((".wav", ".mp3"))
-        ]
-        if len(entries) <= _MAX_CACHE_FILES:
+        entries = []
+        with os.scandir(directory) as directory_entries:
+            for item in directory_entries:
+                if not item.name.endswith((".wav", ".mp3")):
+                    continue
+                try:
+                    stat = item.stat()
+                    entries.append((stat.st_mtime, item.path, stat.st_size))
+                except OSError:
+                    continue
+        total = sum(entry[2] for entry in entries)
+        if len(entries) <= _MAX_CACHE_FILES and total <= _MAX_CACHE_BYTES:
             return
-        entries.sort(key=lambda p: os.path.getmtime(p))
-        for old in entries[:-_MAX_CACHE_FILES]:
+        for index, (_, path, size) in enumerate(sorted(entries)):
+            if len(entries) - index <= _MAX_CACHE_FILES and total <= _MAX_CACHE_BYTES:
+                break
             try:
-                os.remove(old)
+                os.remove(path)
+                total -= size
             except OSError:
                 pass
     except OSError:
         pass
+    finally:
+        _PRUNE_LOCK.release()
 
 
 def _cache_path(text: str, lang: str, rate: float, engine: str = "sapi", voice: str = "", ext: str = ".wav") -> str:
     if engine == "sapi" and not voice and ext == ".wav":
-        key = hashlib.sha256(f"{lang}|{rate:.2f}|{text}".encode("utf-8")).hexdigest()[:24]
-        return os.path.join(_cache_dir(), f"speech_{key}.wav")
+        voices = voices_for(engine, lang)
+        voice = voices[0]["id"] if voices else ""
     key = hashlib.sha256(f"{engine}|{voice}|{lang}|{rate:.2f}|{text}".encode("utf-8")).hexdigest()[:24]
     return os.path.join(_cache_dir(), f"speech_{engine}_{key}{ext}")
 
@@ -89,31 +108,25 @@ def _is_gb(lang: str) -> bool:
 
 def reset_loaded_models(kind: str | None = None) -> None:
     """清空内存中的本地 TTS 模型会话，使重装或卸载立即生效。"""
-    with _TTS_LOCK:
-        if kind in (None, "kokoro"):
-            _KOKORO_CACHE.clear()
-        if kind in (None, "piper"):
-            _PIPER_CACHE.clear()
+    for engine, cache in (("kokoro", _KOKORO_CACHE), ("piper", _PIPER_CACHE)):
+        if kind in (None, engine):
+            with _ENGINE_LOCKS[engine]:
+                cache.clear()
 
 
 # ---------- 1. Edge 在线神经语音（免 Key） ----------
-
-def _edge_voice(lang: str) -> str:
-    return "en-GB-SoniaNeural" if _is_gb(lang) else "en-US-AriaNeural"
-
 
 def _edge_rate_str(rate: float) -> str:
     pct = max(-50, min(100, int(round((rate - 1.0) * 100))))
     return f"{pct:+d}%"
 
 
-def _synth_via_edge(text: str, lang: str, rate: float) -> bytes | None:
+def _synth_via_edge(text: str, voice: str, rate: float) -> bytes | None:
     if not _tts_models.edge_tts_available():
         return None
     import urllib.request
     import edge_tts  # type: ignore
 
-    voice = _edge_voice(lang)
     rate_str = _edge_rate_str(rate)
     proxies_map = urllib.request.getproxies()
     proxy_url = str(proxies_map.get("https") or proxies_map.get("http") or "").strip()
@@ -133,11 +146,11 @@ def _synth_via_edge(text: str, lang: str, rate: float) -> bytes | None:
         result: list[bytes] = []
         err: list[Exception] = []
 
-        def _thread_entry(proxy: str | None = px) -> None:
+        def _thread_entry(proxy: str | None = px, output=result, errors=err) -> None:
             try:
-                result.append(asyncio.run(asyncio.wait_for(_run(proxy), timeout=12.0)))
+                output.append(asyncio.run(asyncio.wait_for(_run(proxy), timeout=12.0)))
             except Exception as exc:
-                err.append(exc)
+                errors.append(exc)
 
         th = threading.Thread(target=_thread_entry, daemon=True)
         th.start()
@@ -149,11 +162,7 @@ def _synth_via_edge(text: str, lang: str, rate: float) -> bytes | None:
 
 # ---------- 2. Kokoro 本地神经语音 ----------
 
-def _kokoro_voice(lang: str) -> str:
-    return "bf_emma" if _is_gb(lang) else "af_heart"
-
-
-def _synth_via_kokoro(text: str, lang: str, rate: float, data_dir: str = "") -> bytes | None:
+def _synth_via_kokoro(text: str, lang: str, rate: float, voice: str, data_dir: str = "") -> bytes | None:
     mgr = _tts_models.model_manager(data_dir)
     if not (mgr.is_installed("kokoro") and _tts_models.runtime_installed("kokoro")):
         return None
@@ -169,7 +178,6 @@ def _synth_via_kokoro(text: str, lang: str, rate: float, data_dir: str = "") -> 
         if model is None:
             model = Kokoro(model_path, voices_path)
             _KOKORO_CACHE[key] = model
-        voice = _kokoro_voice(lang)
         lang_code = "en-gb" if _is_gb(lang) else "en-us"
         speed = max(0.5, min(2.0, float(rate)))
         samples, sample_rate = model.create(text, voice=voice, speed=speed, lang=lang_code)
@@ -189,16 +197,12 @@ def _synth_via_kokoro(text: str, lang: str, rate: float, data_dir: str = "") -> 
 
 # ---------- 3. Piper 本地神经语音 ----------
 
-def _piper_model_name(lang: str) -> str:
-    return "en_GB-alba-medium.onnx" if _is_gb(lang) else "en_US-lessac-medium.onnx"
-
-
-def _synth_via_piper(text: str, lang: str, rate: float, data_dir: str = "") -> bytes | None:
+def _synth_via_piper(text: str, model_name: str, rate: float, data_dir: str = "") -> bytes | None:
     mgr = _tts_models.model_manager(data_dir)
     if not (mgr.is_installed("piper") and _tts_models.runtime_installed("piper")):
         return None
     mdir = mgr.model_dir("piper")
-    model_path = os.path.join(mdir, _piper_model_name(lang))
+    model_path = os.path.join(mdir, model_name)
     cfg_path = model_path + ".json"
     if not (os.path.isfile(model_path) and os.path.isfile(cfg_path)):
         return None
@@ -234,30 +238,19 @@ def _sapi_rate(rate: float) -> int:
     return max(-6, min(6, int(round((r - 1.0) * 6))))
 
 
-def _pick_com_voice(speaker, lang: str):
-    target = (lang or "en-US").lower().replace("_", "-")
-    lang_code = "809" if "gb" in target else "409"
+def _pick_com_voice(speaker, voice_id: str):
     voices = speaker.GetVoices()
-    fallback_en = None
     for i in range(voices.Count):
-        v = voices.Item(i)
-        desc = ""
+        token = voices.Item(i)
         try:
-            desc = str(v.GetDescription() or "").lower()
+            if token.GetAttribute("Name") == voice_id:
+                return token
         except Exception:
-            pass
-        try:
-            lid = str(v.GetAttribute("Language") or "").lower()
-        except Exception:
-            lid = ""
-        if lang_code in lid or target in desc:
-            return v
-        if fallback_en is None and ("english" in desc or "409" in lid or "809" in lid or "en-" in desc):
-            fallback_en = v
-    return fallback_en
+            continue
+    return None
 
 
-def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
+def _synth_via_com(text: str, rate: float, out_path: str, voice_id: str) -> bool:
     try:
         import pythoncom  # type: ignore
         import win32com.client  # type: ignore
@@ -268,7 +261,7 @@ def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
         pythoncom.CoInitialize()
         com_init = True
         speaker = win32com.client.Dispatch("SAPI.SpVoice")
-        voice = _pick_com_voice(speaker, lang)
+        voice = _pick_com_voice(speaker, voice_id)
         if voice is None:
             return False
         speaker.Voice = voice
@@ -302,19 +295,17 @@ def _synth_via_com(text: str, lang: str, rate: float, out_path: str) -> bool:
                 pass
 
 
-def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> bool:
+def _synth_via_powershell(text: str, rate: float, out_path: str, voice_id: str) -> bool:
     if sys.platform != "win32":
         return False
     ps_script = (
         "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        "$lang = $env:OIT_TTS_LANG; "
         "$rate = [int]$env:OIT_TTS_RATE; "
         "$text = $env:OIT_TTS_TEXT; "
         "$out = $env:OIT_TTS_OUT; "
         "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; "
-        "$pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -ieq $lang } | Select-Object -First 1; "
-        "if (-not $pick) { $pick = $voices | Where-Object { $_.VoiceInfo.Culture.TwoLetterISOLanguageName -ieq 'en' } | Select-Object -First 1 }; "
+        "$pick = $voices | Where-Object { $_.VoiceInfo.Name -eq $env:OIT_TTS_VOICE } | Select-Object -First 1; "
         "if (-not $pick) { exit 2 }; $s.SelectVoice($pick.VoiceInfo.Name); "
         "$s.Rate = $rate; "
         "$s.SetOutputToWaveFile($out); "
@@ -322,8 +313,8 @@ def _synth_via_powershell(text: str, lang: str, rate: float, out_path: str) -> b
         "$s.Dispose();"
     )
     env = os.environ.copy()
-    env["OIT_TTS_LANG"] = str(lang or "en-US")
     env["OIT_TTS_RATE"] = str(_sapi_rate(rate))
+    env["OIT_TTS_VOICE"] = voice_id
     env["OIT_TTS_TEXT"] = text
     env["OIT_TTS_OUT"] = out_path
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -401,6 +392,107 @@ def _engine_order(selected: str, data_dir: str = "") -> list[str]:
     return [selected, "sapi"]
 
 
+def _choices(selected: str, lang: str, data_dir: str):
+    for eng in _engine_order(selected, data_dir):
+        choices = voices_for(eng, lang, data_dir)
+        if choices:
+            yield eng, choices
+    if sys.platform == "win32":
+        yield "offline", voices_for("offline", lang, data_dir)
+
+
+def english_voice_options(lang: str = "en-US", data_dir: str = "") -> dict:
+    """按引擎选择顺序列出首个已具备运行条件的音色集。"""
+    selected = _tts_models.model_manager(data_dir).selected_engine()
+    engine, voices = next(_choices(selected, lang, data_dir), ("", []))
+    return {"engine": engine, "voices": voices}
+
+
+def _read_cache(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if path.endswith(".mp3"):
+            if len(data) <= 256:
+                return None
+        else:
+            with wave.open(io.BytesIO(data), "rb") as audio:
+                frames = audio.getnframes()
+                if frames <= 0 or len(audio.readframes(frames)) != frames * audio.getnchannels() * audio.getsampwidth():
+                    return None
+    except (OSError, EOFError, wave.Error):
+        return None
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+    return data
+
+
+def _generate(eng: str, voice: str, text: str, lang: str, rate: float, data_dir: str, path: str) -> bytes | None:
+    global _SAPI_RETRY_AT, _EDGE_RETRY_AT
+    if eng == "edge":
+        if time.monotonic() < _EDGE_RETRY_AT:
+            return None
+        try:
+            data = _synth_via_edge(text, voice, rate)
+        except (ImportError, OSError, RuntimeError):
+            data = None
+        if not data:
+            _EDGE_RETRY_AT = time.monotonic() + 60
+        return data
+    if eng == "kokoro":
+        return _synth_via_kokoro(text, lang, rate, voice, data_dir)
+    if eng == "piper":
+        return _synth_via_piper(text, voice, rate, data_dir)
+    if eng == "offline":
+        return _offline_wav(text, rate)
+    if time.monotonic() < _SAPI_RETRY_AT:
+        return None
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        for synth in (_synth_via_com, _synth_via_powershell):
+            if synth(text, rate, tmp, voice):
+                with open(tmp, "rb") as fh:
+                    return fh.read()
+        _SAPI_RETRY_AT = time.monotonic() + 60
+        return None
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _cached_or_generate(path: str, engine: str, voice: str, text: str, lang: str, rate: float, data_dir: str) -> bytes | None:
+    # 缓存命中不排合成队列，只有同一音频的请求共享结果。
+    if data := _read_cache(path):
+        return data
+    with _PENDING_LOCK:
+        pending = _PENDING.get(path)
+        owner = pending is None
+        if owner:
+            pending = _PENDING[path] = Future()
+    if not owner:
+        return pending.result()
+    try:
+        data = _read_cache(path)
+        if data is None:
+            with _ENGINE_LOCKS[engine]:
+                data = _generate(engine, voice, text, lang, rate, data_dir, path)
+            if data:
+                _write_cache(path, data)
+        pending.set_result(data)
+        return data
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _PENDING_LOCK:
+            del _PENDING[path]
+
+
 def synthesize_english_audio(
     text: str,
     lang: str = "en-US",
@@ -408,94 +500,32 @@ def synthesize_english_audio(
     *,
     engine: str | None = None,
     data_dir: str = "",
+    voice: str = "",
+    slot: int = 0,
 ) -> tuple[bytes, str, str]:
-    """按当前选择的引擎链合成英语语音，返回 (audio_bytes, mime, used_engine)。"""
-    global _SAPI_RETRY_AT, _EDGE_RETRY_AT
-    clean = " ".join(str(text or "").replace("\x00", "").split())[:_MAX_TTS_CHARS]
+    """合成单句，返回 (audio_bytes, mime, used_engine)。引擎切换时按人物序号重新选音。"""
+    clean = " ".join(str(text or "").replace("\x00", "").split())
     if not clean:
         raise ValueError("empty text")
-    lang = str(lang or "en-US")
+    if len(clean) > _MAX_TTS_CHARS:
+        raise ValueError(f"单次英语朗读不得超过 {_MAX_TTS_CHARS} 个字符，请先分句。")
+    lang = "en-GB" if _is_gb(lang) else "en-US"
     rate = _clamp_rate(rate)
     mgr = _tts_models.model_manager(data_dir)
     mgr.set_reset_callback(reset_loaded_models)
     selected = str(engine).strip().lower() if engine is not None else mgr.selected_engine()
-    order = _engine_order(selected, data_dir)
-
-    with _TTS_LOCK:
-        for eng in order:
-            if eng == "edge":
-                voice = _edge_voice(lang)
-                path = _cache_path(clean, lang, rate, engine="edge", voice=voice, ext=".mp3")
-                if _has_audio(path):
-                    with open(path, "rb") as fh:
-                        return fh.read(), "audio/mpeg", "edge"
-                if time.monotonic() >= _EDGE_RETRY_AT:
-                    data = _synth_via_edge(clean, lang, rate)
-                    if data:
-                        _write_cache(path, data)
-                        return data, "audio/mpeg", "edge"
-                    _EDGE_RETRY_AT = time.monotonic() + 60
-                continue
-
-            if eng == "kokoro":
-                voice = _kokoro_voice(lang)
-                path = _cache_path(clean, lang, rate, engine="kokoro", voice=voice, ext=".wav")
-                if _has_audio(path):
-                    with open(path, "rb") as fh:
-                        return fh.read(), "audio/wav", "kokoro"
-                data = _synth_via_kokoro(clean, lang, rate, data_dir)
-                if data:
-                    _write_cache(path, data)
-                    return data, "audio/wav", "kokoro"
-                continue
-
-            if eng == "piper":
-                voice = _piper_model_name(lang)
-                path = _cache_path(clean, lang, rate, engine="piper", voice=voice, ext=".wav")
-                if _has_audio(path):
-                    with open(path, "rb") as fh:
-                        return fh.read(), "audio/wav", "piper"
-                data = _synth_via_piper(clean, lang, rate, data_dir)
-                if data:
-                    _write_cache(path, data)
-                    return data, "audio/wav", "piper"
-                continue
-
-            if eng == "sapi" and sys.platform == "win32":
-                path = _cache_path(clean, lang, rate)
-                if _has_audio(path):
-                    with open(path, "rb") as fh:
-                        return fh.read(), "audio/wav", "sapi"
-                tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
-                try:
-                    data = None
-                    if time.monotonic() >= _SAPI_RETRY_AT:
-                        for synth in (_synth_via_com, _synth_via_powershell):
-                            if synth(clean, lang, rate, tmp):
-                                with open(tmp, "rb") as fh:
-                                    data = fh.read()
-                                break
-                        else:
-                            _SAPI_RETRY_AT = time.monotonic() + 60
-                    if data is not None:
-                        _write_cache(path, data)
-                        return data, "audio/wav", "sapi"
-                finally:
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-
-        # 最终离线共振峰兜底（仅 Windows 附带 english.exe）
-        if sys.platform != "win32":
-            raise RuntimeError("English speech is unavailable on this platform")
-        offline_path = _cache_path(clean, lang, rate) + ".offline.wav"
-        if _has_audio(offline_path):
-            with open(offline_path, "rb") as fh:
-                return fh.read(), "audio/wav", "offline"
-        data = _offline_wav(clean, rate)
-        _write_cache(offline_path, data)
-        return data, "audio/wav", "offline"
+    for eng, choices in _choices(selected, lang, data_dir):
+        ids = [item["id"] for item in choices]
+        chosen = voice if voice in ids else ids[max(0, int(slot)) % len(ids)]
+        ext = ".mp3" if eng == "edge" else ".wav"
+        if eng == "offline":
+            path = _cache_path(clean, lang, rate) + ".offline.wav"
+        else:
+            path = _cache_path(clean, lang, rate, engine=eng, voice=chosen, ext=ext)
+        data = _cached_or_generate(path, eng, chosen, clean, lang, rate, data_dir)
+        if data:
+            return data, "audio/mpeg" if eng == "edge" else "audio/wav", eng
+    raise RuntimeError("English speech is unavailable on this platform")
 
 
 def synthesize_english_wav(text: str, lang: str = "en-US", rate: float = 1.0) -> bytes:

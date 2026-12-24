@@ -803,7 +803,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                             }
                         }
                         "demo" -> {
-                            SelectionText(slide.obj.optString("material"))
+                            Stage0Material(slide.obj)
                             buildPreviewScore(slide.obj.optJSONObject("media"))?.let { score ->
                                 CourseStaff(score, 0, 2, -1.0, slide.title, Modifier.fillMaxWidth().height(120.dp).padding(top = 6.dp))
                             }
@@ -886,7 +886,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                         Spacer(Modifier.weight(1f))
                         Dim(if (refOpened) tr("已看参考") else if (submitted) tr("已保存") else tr("待作答"), size = 12)
                     }
-                    task.optString("material").takeIf { it.isNotBlank() }?.let { SelectionText(it) }
+                    Stage0Material(task)
                     buildPreviewScore(task.optJSONObject("media"))?.let { score ->
                         CourseStaff(score, 0, 2, -1.0, task.optString("prompt"), Modifier.fillMaxWidth().height(120.dp).padding(top = 6.dp))
                     }
@@ -1161,6 +1161,9 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                                 )
                             }
                         } else {
+                            q.optString("sentence").takeIf { it.isNotBlank() }?.let { sentence ->
+                                key(qid) { CourseEnglishPlayer(sentence) }
+                            }
                             OutlinedTextField(engDrillAnswers[qid].orEmpty(), { v -> engDrillAnswers = engDrillAnswers + (qid to v) },
                                 Modifier.fillMaxWidth(), label = { Text(tr("听写/填空作答")) })
                             if (engDrillGraded) Dim(q.optString("sentence"), color = palette.accent, size = 12)
@@ -1384,6 +1387,21 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             dismissButton = { PlainButton(tr("关闭")) { showLitLoopDialog = false; loopSeq++; loopLoading = false } },
         )
     }
+}
+
+@Composable
+private fun Stage0Material(item: JSONObject) {
+    val material = item.optString("material")
+    val payload = item.optJSONObject("media")?.takeIf { it.optString("type") == "tts" }?.optJSONObject("payload")
+    val text = payload?.optString("text").orEmpty()
+    if (payload == null || text.isBlank()) {
+        if (material.isNotBlank()) SelectionText(material)
+        return
+    }
+    val hidden = payload.optBoolean("hide_text", false)
+    CourseEnglishPlayer(text, showText = !hidden, defaultAccent = if (payload.optString("lang") == "en-GB") "GB" else "US")
+    // 听写只展示题目提示，不能把音频正文当作材料显示。
+    if (material.isNotBlank() && !material.contains(text.trim())) SelectionText(material)
 }
 
 @Composable

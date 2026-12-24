@@ -1,20 +1,17 @@
 package com.obliphur.oit.ui
 
-import android.speech.tts.TextToSpeech
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.obliphur.oit.core.*
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Locale
 import java.util.UUID
 
 @Composable
@@ -32,7 +29,7 @@ internal fun EnglishDrill(item: JSONObject, input: String, enabled: Boolean, for
             }
         }
     } else {
-        DictationPlayer(item.getString("sentence"))
+        CourseEnglishPlayer(item.getString("sentence"))
         if (!formal) {
             var hint by rememberSaveable { mutableStateOf(false) }
             if (hint) Dim(item.getString("hint_zh"))
@@ -42,39 +39,6 @@ internal fun EnglishDrill(item: JSONObject, input: String, enabled: Boolean, for
             label = { Text(tr("听写句子")) }, minLines = 3)
     }
     AccentButton(tr("提交批改"), enabled && input.isNotBlank(), Modifier.fillMaxWidth()) { submit(input.trim()) }
-}
-
-@Composable
-private fun DictationPlayer(sentence: String) {
-    val ctx = LocalContext.current.applicationContext
-    var voice by remember { mutableStateOf<TextToSpeech?>(null) }
-    var status by remember { mutableIntStateOf(1) }
-    var accent by rememberSaveable { mutableStateOf("UK") }
-    var speed by rememberSaveable { mutableStateOf("1.0") }
-    var failure by remember { mutableStateOf(false) }
-    DisposableEffect(ctx) {
-        val engine = runCatching { TextToSpeech(ctx) { status = it } }.getOrNull()
-        voice = engine
-        if (engine == null) status = TextToSpeech.ERROR
-        onDispose { engine?.stop(); engine?.shutdown() }
-    }
-    OitCard {
-        Segmented(listOf("UK" to tr("英音"), "US" to tr("美音")), accent) { accent = it }
-        Spacer(Modifier.height(8.dp))
-        Segmented(listOf("0.6", "0.8", "1.0", "1.2").map { it to (it + "×") }, speed) { speed = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AccentButton(tr("朗读"), status == TextToSpeech.SUCCESS) {
-                val engine = voice ?: return@AccentButton
-                failure = runCatching {
-                    engine.setLanguage(if (accent == "UK") Locale.UK else Locale.US) < 0 ||
-                        engine.setSpeechRate(speed.toFloat()) == TextToSpeech.ERROR ||
-                        engine.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "dictation") == TextToSpeech.ERROR
-                }.getOrDefault(true)
-            }
-            PlainButton(tr("停止")) { voice?.stop() }
-        }
-        if (failure || status == TextToSpeech.ERROR) Dim(tr("请安装或启用系统英语语音包"), color = LocalOit.current.danger)
-    }
 }
 
 @Composable
@@ -272,11 +236,11 @@ internal fun CoursePractice.startLanguageWithAi(
                 if (aiDicts.size >= plan.needDictations) break
                 val sent = d.optString("sentence").trim()
                 val hint = d.optString("hint_zh").trim()
-                if (CourseLanguage.wordCount(sent) < 4 || hint.isEmpty()) continue
+                if (sent.length > 260 || CourseLanguage.wordCount(sent) < 4 || hint.isEmpty()) continue
                 val id = "ai_d${stage}_t_${UUID.randomUUID().toString().take(8)}"
                 val item = JSONObject()
                     .put("id", id)
-                    .put("sentence", sent.take(260))
+                    .put("sentence", sent)
                     .put("hint_zh", hint.take(180))
                     .put("source", "ai")
                     .put("already_done", false)

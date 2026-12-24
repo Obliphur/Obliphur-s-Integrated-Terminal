@@ -291,18 +291,18 @@ function _actionDedupeKey(body) {
     't' + txt.length + ':' + txt.slice(0, 40),
   ].join('|');
 }
-async function postAction(payload) {
+async function postAction(payload, signal) {
   const body = payload || {};
   const single = /_generate_exercise$/.test(body.type || '') && body.question_prompt == null;
   if (single) body.question_prompt = questionPrompts.get(body.module_id) || '';
-  const key = _actionDedupeKey(body);
+  const key = signal || _actionDedupeKey(body);
   if (_actionInFlight.has(key)) return _actionInFlight.get(key);
   const request = (async () => {
     try {
       const res = await fetch('/api/action?token=' + encodeURIComponent(TOKEN), {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(body)
+        body: JSON.stringify(body), signal
       });
       const result = await res.json();
       if (single && result && result.ok) clearPrompt(body.module_id, body.question_prompt);
@@ -728,6 +728,7 @@ function renderMain() {
   const route = currentView === 'course' ? state.active_course + '/' + currentTab : currentView;
   if (area.dataset.route !== route) { scrollCourseToTop(); area.dataset.route = route; }
   _renderMainBody(area);
+  if (engPlayback && !engPlayback.player.root.isConnected) stopEnglishAudio();
   restoreFormDrafts(area);
 }
 

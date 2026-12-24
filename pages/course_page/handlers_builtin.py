@@ -1065,9 +1065,26 @@ class _BuiltinHandlersMixin:
 
         # ---- 英语素养 ----
 
+        if atype in ("eng_voices", "eng_voice_save"):
+            from course.english_player import player_preferences
+            from course.english_tts import english_voice_options
+            data_dir = str(getattr(self, "data_dir", "") or "")
+            try:
+                if atype == "eng_voice_save":
+                    player_preferences(data_dir, body)
+                    return {"ok": True}
+                prefs = player_preferences(data_dir)
+                lang = body.get("lang") or prefs.get("lang") or "en-US"
+                return {"ok": True, "prefs": prefs, "lang": lang,
+                        **english_voice_options(lang=lang, data_dir=data_dir)}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         if atype == "eng_speak":
             from course.english_tts import synthesize_english_audio
-            text = str(body.get("text") or "").strip()[:1000]
+            text = str(body.get("text") or "").strip()
+            if len(text) > 1000:
+                return {"ok": False, "error": "单次朗读超过 1000 字符，请分句播放"}
             lang = str(body.get("lang") or "en-US")
             rate = float(body.get("rate") or 1.0)
             engine = body.get("engine")
@@ -1081,6 +1098,8 @@ class _BuiltinHandlersMixin:
                     rate=rate,
                     engine=str(engine) if engine else None,
                     data_dir=data_dir,
+                    voice=str(body.get("voice") or ""),
+                    slot=max(0, int(body.get("slot") or 0)),
                 )
                 return {
                     "ok": True,

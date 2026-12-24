@@ -313,7 +313,7 @@ document.addEventListener('keydown', (e) => {
       const actEl = document.activeElement;
       const qid = (actEl && actEl.id && actEl.id.startsWith('dict_')) ? actEl.id.slice(5) : null;
       const btn = qid ? document.querySelector('[data-play-dict="' + qid + '"]') : document.querySelector('[data-play-dict]');
-      if (btn) btn.click();
+      if (btn) (btn.closest('.eng-player')?.querySelector('[data-eng="replay"]') || btn).click();
       return;
     }
   }

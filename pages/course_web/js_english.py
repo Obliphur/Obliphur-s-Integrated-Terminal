@@ -5,69 +5,6 @@ JS_ENGLISH = r"""// ---------------- 英语素养 Stage 0–4（摸底 + 听读�
 let engJobCallbacks = new Map();
 let engOutlineStage = null;
 let engAddExprOpen = false;
-let engSpeechAccent = 'en-US';
-let engSpeechRate = 1.0;
-let engAudioSrc = null;
-let engSpeechRequest = 0;
-
-function stopEnglishAudio() {
-  engSpeechRequest++;
-  if (engAudioSrc) {
-    try { engAudioSrc.stop(); } catch (_) {}
-    try { engAudioSrc.disconnect(); } catch (_) {}
-    engAudioSrc = null;
-  }
-  try {
-    if (window.speechSynthesis) window.speechSynthesis.cancel();
-  } catch (_) {}
-}
-
-async function speakEnglish(text, lang, rate) {
-  const clean = String(text || '').trim();
-  if (!clean) return;
-  const targetLang = lang || engSpeechAccent || 'en-US';
-  const targetRate = Number(rate || engSpeechRate || 1.0);
-  stopEnglishAudio();
-  const request = engSpeechRequest;
-  try {
-    const res = await postAction({type: 'eng_speak', text: clean, lang: targetLang, rate: targetRate});
-    if (res && res.ok && res.audio_b64) {
-      const ctx = ensureAudio();
-      if (ctx.state === 'suspended') {
-        try { await ctx.resume(); } catch (_) {}
-      }
-      const bin = atob(res.audio_b64);
-      const buf = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-      const audioBuf = await ctx.decodeAudioData(buf.buffer);
-      if (request !== engSpeechRequest) return;
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuf;
-      src.connect(ctx.destination);
-      src.onended = () => { if (engAudioSrc === src) engAudioSrc = null; };
-      engAudioSrc = src;
-      src.start(0);
-      return;
-    }
-  } catch (_) {}
-  // 后端 SAPI 不可用时的兜底：延迟避开 Chromium 同步 cancel()+speak() 取消 bug
-  try {
-    if (!window.speechSynthesis) return;
-    setTimeout(() => {
-      try {
-        if (request !== engSpeechRequest) return;
-        const u = new SpeechSynthesisUtterance(clean);
-        u.lang = targetLang;
-        u.rate = targetRate;
-        const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
-        const match = voices.find(v => (v.lang || '').toLowerCase() === targetLang.toLowerCase())
-          || voices.find(v => (v.lang || '').toLowerCase().startsWith('en'));
-        if (match) u.voice = match;
-        window.speechSynthesis.speak(u);
-      } catch (_) {}
-    }, 60);
-  } catch (_) {}
-}
 
 function engPollJob(jobId, onDone) {
   engJobCallbacks.set(jobId, onDone);
@@ -433,15 +370,6 @@ function renderEngDrillWorkspace(area) {
       <div class="card-hdr">
         <div class="card-title">🎧 ${escHtml(s.title)} ${srcBadge}</div>
         <div class="row">
-          <select class="select" id="engAccentSel">
-            <option value="en-US" ${engSpeechAccent==='en-US'?'selected':''}>美音 en-US</option>
-            <option value="en-GB" ${engSpeechAccent==='en-GB'?'selected':''}>英音 en-GB</option>
-          </select>
-          <select class="select" id="engRateSel">
-            <option value="0.8" ${engSpeechRate===0.8?'selected':''}>0.8x 慢速</option>
-            <option value="1" ${engSpeechRate===1.0?'selected':''}>1.0x 正常</option>
-            <option value="1.2" ${engSpeechRate===1.2?'selected':''}>1.2x 较快</option>
-          </select>
           ${s.auto_generated ? `<button class="btn ${workspace.loopPractice?'btn-ok':''}" id="btnEngDrillLoop">${workspace.loopPractice ? '🔁 循环练习: 开' : '🔁 循环练习: 关'}</button>` : ''}
           <button class="btn" id="btnEngDrillGenNew">生成新练习</button>
           <button class="btn" id="btnEngDrillBack">返回</button>
@@ -474,7 +402,7 @@ function renderEngDrillWorkspace(area) {
                 <div class="row" style="margin-bottom:6px">
                   <strong>${idx + 1}. 听写题</strong>
                   ${q.source === 'ai' ? '<span class="pill pill-accent">AI 新题</span>' : (q.already_done ? '<span class="pill">已做过</span>' : '')}
-                  <button class="btn btn-primary" data-play-dict="${escHtml(q.id)}">🔊 播放朗读</button>
+                  ${englishPlayerMarkup(String(q.id))}
                   <span class="dim">中文提示：${escHtml(q.hint_zh || '')}</span>
                 </div>
                 <input class="input" style="width:100%" id="dict_${escHtml(q.id)}" placeholder="听完在这里输入你听到的英文句子…" value="${escHtml(workspace.answers[q.id] || '')}" ${res ? 'disabled' : ''} />
@@ -527,15 +455,10 @@ function renderEngDrillWorkspace(area) {
     workspace.loopPractice = !workspace.loopPractice;
     renderMain();
   };
-  $('engAccentSel').onchange = () => { engSpeechAccent = $('engAccentSel').value; };
-  $('engRateSel').onchange = () => { engSpeechRate = Number($('engRateSel').value || 1.0); };
-  document.querySelectorAll('[data-play-dict]').forEach(btn => {
-    btn.onclick = () => {
-      const qid = btn.getAttribute('data-play-dict');
-      const q = qs.find(x => x.id === qid);
-      if (q && q.sentence) speakEnglish(q.sentence, engSpeechAccent, engSpeechRate);
-    };
-  });
+  bindEnglishPlayers(Array.from(area.querySelectorAll('[data-play-dict]'), btn => ({
+    root:btn.closest('.eng-player'), hidden:true,
+    text:qs.find(q=>String(q.id)===btn.dataset.playDict)?.sentence || ''
+  })), 'english-dictation');
   qs.forEach(q => {
     if (q.qtype === 'dictation') {
       const inp = $('dict_' + q.id);

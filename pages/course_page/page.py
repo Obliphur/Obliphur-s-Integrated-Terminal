@@ -366,7 +366,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "training_", "report_",
         )
         bg_actions = (
-            "eng_speak", "set_basic_mode", "set_module_targets", "set_course_enabled",
+            "eng_speak", "eng_voices", "eng_voice_save", "set_basic_mode", "set_module_targets", "set_course_enabled",
             "add_trigger", "remove_trigger", "lit_list_coread_books", "lit_fetch_coread_page",
             "export_course_archive", "course_media_upload", "course_media_stats",
             "course_media_clear_cache", "vision_traces",

@@ -8,6 +8,7 @@ from .js_app_shell import JS_APP_SHELL
 from .js_bootstrap import JS_BOOTSTRAP
 from .js_core import JS_CORE
 from .js_english import JS_ENGLISH
+from .js_english_player import JS_ENGLISH_PLAYER
 from .js_gaokao import JS_GAOKAO
 from .js_resume import JS_RESUME
 from .js_immersive import JS_IMMERSIVE
@@ -37,6 +38,7 @@ def build_course_html() -> str:
             JS_MUSIC_THEORY,
             JS_MUSIC_PERF,
             JS_LITERATURE,
+            JS_ENGLISH_PLAYER,
             JS_ENGLISH,
             JS_STAGE0,
             JS_TEACHER,

@@ -165,6 +165,11 @@ function handleStage0Midi(midi, isOn) {
   return false;
 }
 
+function _s0ShowMaterial(item) {
+  const payload = item.media?.type === 'tts' && item.media.payload;
+  return item.material && !(payload?.hide_text && payload.text && item.material.includes(payload.text.trim()));
+}
+
 function _s0RenderMedia(media, keyPrefix) {
   if (!media || !media.type || media.type === 'none') return '';
   const p = media.payload || {};
@@ -184,14 +189,7 @@ function _s0RenderMedia(media, keyPrefix) {
     </div>`;
   }
   if (media.type === 'tts' && p.text) {
-    const txt = escHtml(p.text);
-    const lang = escHtml(p.lang || 'en-US');
-    return `<div class="row" style="margin:8px 0;flex-wrap:wrap">
-      <button type="button" class="btn btn-sm" data-s0-tts="${txt}" data-s0-lang="${lang}" data-s0-rate="0.8">慢速 0.8x</button>
-      <button type="button" class="btn btn-sm" data-s0-tts="${txt}" data-s0-lang="${lang}" data-s0-rate="1.0">常速 1.0x</button>
-      <button type="button" class="btn btn-sm" data-s0-tts="${txt}" data-s0-lang="en-GB" data-s0-rate="0.95">英音</button>
-      ${p.hide_text ? '<span class="hint-gray">听写原文已隐藏</span>' : ''}
-    </div>`;
+    return englishPlayerMarkup();
   }
   if (media.type === 'table' && Array.isArray(p.rows)) {
     return `<div style="overflow-x:auto;margin:10px 0"><table style="width:100%;border-collapse:collapse;font-size:13px">
@@ -589,9 +587,11 @@ function renderStage0Trial(area, courseId) {
   if (stage0SubIdx >= curItemsLen) stage0SubIdx = Math.max(0, curItemsLen - 1);
   if (stage0SubIdx < 0) stage0SubIdx = 0;
 
+  let speechMedia;
   let bodyHtml = '';
   if (stage0Step === 'learn') {
     const slide = learnSlides[stage0SubIdx] || {};
+    speechMedia = slide.data?.media;
     if (slide.type === 'concept') {
       const c = slide.data;
       bodyHtml = `<div class="card" style="padding:1.4rem 1.55rem;gap:14px">
@@ -610,7 +610,7 @@ function renderStage0Trial(area, courseId) {
           <div class="card-title" style="font-size:1.12rem">看示范</div>
           <span class="pill">示范 ${stage0SubIdx + 1} / ${learnSlides.length}</span>
         </div>
-        ${d.material ? `<div style="padding:14px 16px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.85;font-size:14px;color:var(--text)">${escHtml(d.material)}</div>` : ''}
+        ${_s0ShowMaterial(d) ? `<div data-speech-material style="padding:14px 16px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.85;font-size:14px;color:var(--text)">${escHtml(d.material)}</div>` : ''}
         ${_s0RenderMedia(d.media, 'demo')}
         ${d.steps ? `<div style="padding-top:4px;white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text-dim);max-width:74ch">${escHtml(d.steps)}</div>` : ''}
         ${d.pitfall ? `<details class="gk-details-inline"><summary>常见误区</summary><div class="gk-details-body dim">${escHtml(d.pitfall)}</div></details>` : ''}
@@ -666,6 +666,7 @@ function renderStage0Trial(area, courseId) {
       : stage0Step === 'independent' ? (lesson.independent_tasks || [])
       : (lesson.delayed_retests || []);
     const task = arr[stage0SubIdx];
+    speechMedia = task?.media;
     if (task) {
       _s0ResetLabForTask(task.id);
       stage0Lab.activeTask = task;
@@ -688,7 +689,7 @@ function renderStage0Trial(area, courseId) {
           <span class="pill ${refOpened || hasSaved ? 'pill-accent' : ''}" id="s0-badge-${escHtml(task.id)}">${refOpened ? '已看参考' : (hasSaved ? '已保存' : '待作答')}</span>
         </div>
         ${cd ? `<div class="gk-notice-strip ${cd.ready ? 'is-due' : ''}" style="padding:8px 12px"><span class="dim" style="color:${cd.ready ? 'var(--accent)' : 'var(--text-dim)'};font-weight:${cd.ready ? '600' : '400'}">${escHtml(cd.text)}</span></div>` : ''}
-        ${task.material ? `<div style="padding:13px 15px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text)">${escHtml(task.material)}</div>` : ''}
+        ${_s0ShowMaterial(task) ? `<div data-speech-material style="padding:13px 15px;border-radius:0.65rem;background:var(--bg-prompt);border:1px solid var(--border);border-left:3px solid var(--accent);white-space:pre-wrap;line-height:1.8;font-size:13.5px;color:var(--text)">${escHtml(task.material)}</div>` : ''}
         ${_s0RenderMedia(task.media, task.id)}
         <div style="font-weight:650;font-size:14px;line-height:1.65;color:var(--text-strong)">${escHtml(task.prompt || '')}</div>
         ${Array.isArray(task.options) ? `<div style="padding:10px 14px;border-radius:0.6rem;background:var(--bg-sub);border:1px solid var(--border);line-height:1.85;font-size:13.5px;color:var(--text)">${task.options.map((op, oi) => `<div><strong style="color:var(--accent);margin-right:6px">${String.fromCharCode(65 + oi)}.</strong>${escHtml(op)}</div>`).join('')}</div>` : ''}
@@ -812,11 +813,12 @@ function renderStage0Trial(area, courseId) {
 
   // ---- 媒介、TTS 与循环练习绑定 ----
   _s0BindPracticeButtons(area, courseId, activeId);
-  area.querySelectorAll('[data-s0-tts]').forEach(btn => btn.onclick = () => {
-    if (typeof speakEnglish === 'function') {
-      speakEnglish(btn.getAttribute('data-s0-tts'), btn.getAttribute('data-s0-lang') || 'en-US', Number(btn.getAttribute('data-s0-rate') || 1.0));
-    }
-  });
+  const speechRoot = area.querySelector('.eng-player');
+  if (speechRoot && speechMedia?.type === 'tts') {
+    const payload = speechMedia.payload;
+    bindEnglishPlayers([{root:speechRoot, text:payload.text, hidden:!!payload.hide_text,
+      material:area.querySelector('[data-speech-material]')}], courseId + '/' + activeId);
+  }
   area.querySelectorAll('[data-s0-play-notes]').forEach(btn => btn.onclick = () => {
     try { _s0PlayNotes(JSON.parse(btn.getAttribute('data-s0-play-notes') || '[]'), Number(btn.getAttribute('data-s0-bpm') || 68)); } catch (e) {}
   });
