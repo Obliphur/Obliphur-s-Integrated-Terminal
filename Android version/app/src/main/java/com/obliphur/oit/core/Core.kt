@@ -973,7 +973,6 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
         comm.takeFocusNotices().forEach { toast(tr(it)) }
         runCatching { alarmTick() }
         runCatching { jointInviteWatch() }
-        runCatching { comm.checkPersonaChanges() }.getOrNull()?.let { showPersonaChange(it) }
         if (sfNotice >= 0 && (!comm.sfLive() || !isLatestActive())) { dismissNotice(sfNotice); sfNotice = -1 }      // 合约开始了 / 开关关了: 还没回答的提示作废
         beatPower()
         runCatching { checkAdapterBack(); checkAwayPriority(); checkContractConflicts() }
@@ -999,6 +998,8 @@ class Core(val dir: File, val host: Host, val mono: () -> Double) {
                 notice(tr("🔗  设备已解除绑定"), tr("{name} 连续 24 小时拒绝连接, 判定为已卸载: 已解除和它的绑定, 它的数据已从本机清除.", "name" to name),
                     listOf(NoticeButton(tr("知道了"), "ok", true)))
             }
+            // 人设文件被手动改过 (每秒查太勤: 要 stat 每一份人设 / 配套文件; 5 秒一次已经够快)
+            runCatching { comm.checkPersonaChanges() }.getOrNull()?.let { showPersonaChange(it) }
             checkOfflineChime()
             checkAchievements()
             // 子端: 母端 2 分钟没同步过了 (关掉了 / 断开了), 开发者模式就关掉

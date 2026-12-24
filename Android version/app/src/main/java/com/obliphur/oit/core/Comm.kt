@@ -2761,6 +2761,12 @@ class Comm(
     private val musicReviewHistory = LinkedHashMap<String, MutableList<Pair<String, String>>>()
     private val subagentSessions = loadSubagentHistory()
     private val subagentHistoryFile get() = File(dir, "subagent_context.json")
+    // 人设目录快照 (见 personaDirSnapshot). 必须声明在 init 之前: init 里就会调用 listPersonas().
+    private var personaDirRaw: Set<String> = emptySet()
+    private var personaDirNames: List<String> = emptyList()
+    private var personaDirSet: Set<String> = emptySet()
+    private var personaDirValid = false
+    private val personaDirLock = Any()
 
     private fun loadSubagentHistory(): LinkedHashMap<String, MutableList<Pair<String, String>>> {
         val out = LinkedHashMap<String, MutableList<Pair<String, String>>>()
@@ -4634,17 +4640,42 @@ class Comm(
     private fun isPersonaText(name: String): Boolean = PERSONA_EXT.any { name.endsWith(it, true) } &&
         !name.equals("README.md", true) && !PersonaTemplates.isLegacyFileName(name)
 
-    fun listPersonas(): List<String> =
-        (personas.listFiles() ?: emptyArray()).filter {
-            it.isFile && isPersonaText(it.name) && !PersonaAuthor.isProfile(it.name) && !isCompanionName(it.name)
-        }.map { it.name }.sortedBy { it.lowercase() }          // X_名字.txt 是 X 的配套文件 (背景 / 日程 ...), 不算人设
+    // ---- 人设目录快照 ----
+    // tick 里的 personaName / 日程 / 日程跟随好几处都会反复问"目录里有哪些文件". 以前每次都 listFiles
+    // 再逐个 isFile + isCompanionName (而 isCompanionName 又会去 isFile) → 一秒的定时里光这些就 4~5ms.
+    // 现在用 list() 这份只有文件名的清单做比较: 没新建 / 删除 / 改名文件就复用上次算好的那份
+    // (isFile / 配套判断都是磁盘查询, 只在文件名清单变了时做一次). 不用目录 mtime: Windows 上它不
+    // 一定及时更新, 新建的人设会看不到.
+    private fun personaDirSnapshot(): Pair<List<String>, Set<String>> = synchronized(personaDirLock) {
+        val listing = personas.list()
+        val changed = !personaDirValid || listing == null || listing.size != personaDirRaw.size ||
+            listing.any { it !in personaDirRaw }
+        if (changed) {
+            val files = personas.listFiles()
+            personaDirNames = files?.filter { it.isFile }?.map { it.name }.orEmpty()
+            personaDirSet = personaDirNames.toHashSet()
+            personaDirRaw = (listing ?: emptyArray()).toHashSet()
+            personaDirValid = true
+        }
+        personaDirNames to personaDirSet
+    }
+
+    private fun isCompanionIn(name: String, names: Set<String>): Boolean = baseOfCompanion(name, names).isNotEmpty()
+
+    fun listPersonas(): List<String> {
+        val (names, set) = personaDirSnapshot()
+        return names.filter { isPersonaText(it) && !PersonaAuthor.isProfile(it) && !isCompanionIn(it, set) }
+            .sortedBy { it.lowercase() }          // X_名字.txt 是 X 的配套文件 (背景 / 日程 ...), 不算人设
+    }
 
     /** 配套文件 X_名字.txt → 它的人设文件名 X.txt / X.md (同文件夹里真的有才算; 有好几个可能时取最长的 X; 不是配套文件 = ""). */
-    fun baseOfCompanion(name: String): String {
+    fun baseOfCompanion(name: String): String = baseOfCompanion(name, personaDirSnapshot().second)
+
+    private fun baseOfCompanion(name: String, names: Set<String>): String {
         if (name.isEmpty() || name != File(name).name || name.lowercase() == "readme.md" ||
             !name.contains('.') || PersonaAuthor.isProfile(name)) return ""
         fun ownerOf(prefix: String) = PERSONA_EXT.map { prefix + it }.firstOrNull {
-            isPersonaText(it) && !PersonaAuthor.isProfile(it) && File(personas, it).isFile
+            isPersonaText(it) && !PersonaAuthor.isProfile(it) && it in names
         }
         if (PersonaTemplates.isFileName(name)) return ownerOf(name.dropLast(PersonaTemplates.SUFFIX.length)).orEmpty()
         if (!isPersonaText(name)) return ""
@@ -4662,10 +4693,10 @@ class Comm(
     fun isCompanionName(name: String): Boolean = baseOfCompanion(name).isNotEmpty()
 
     /** 文件夹里所有的配套文件名. */
-    fun companionFiles(): List<String> =
-        (personas.listFiles() ?: emptyArray()).filter {
-            it.isFile && isCompanionName(it.name)
-        }.map { it.name }.sortedBy { it.lowercase() }
+    fun companionFiles(): List<String> {
+        val (names, set) = personaDirSnapshot()
+        return names.filter { isCompanionIn(it, set) }.sortedBy { it.lowercase() }
+    }
 
     /** 人设文件 name 的所有配套文件名 (按文件名顺序: 合并发给模型的顺序). */
     fun companionsOf(name: String): List<String> =
