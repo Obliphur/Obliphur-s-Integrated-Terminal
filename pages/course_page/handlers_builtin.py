@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import re
 import threading
 import uuid
+from datetime import datetime
 
 import music_piano_samples
 from course import (
@@ -69,6 +72,16 @@ def _phrase_in_draft(phrase: str, draft_lower: str) -> bool:
         pat += r"\s+" + r"\s+".join(tokens[1:])
     pat += r"\b"
     return bool(re.search(pat, draft_lower))
+
+
+def _builtin_completion_request_id(kind: str, body: dict) -> str:
+    """同一提交的重复点击/断线重试得到同一个请求 ID（跨天视为新一次练习）。"""
+    try:
+        raw = json.dumps(body or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        raw = repr(body)
+    digest = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:16]
+    return f"builtin_{kind}_{datetime.now().strftime('%Y%m%d')}_{digest}"
 
 
 class _BuiltinHandlersMixin:
@@ -480,6 +493,7 @@ class _BuiltinHandlersMixin:
             raw_unit = str(body.get("unit_id") or "0.1")
             unit_id = raw_unit
             results = body.get("results") or []
+            req_id = _builtin_completion_request_id("finish_theory_session", body)
             graded = grade_theory_session(results, unit_id=unit_id)
             if is_trial or body.get("record") is False:
                 graded["trial_only"] = True
@@ -495,6 +509,7 @@ class _BuiltinHandlersMixin:
                     "music", raw_unit, practice_mode=pm,
                     score=float(graded.get("score") or 0),
                     assisted=bool(body.get("assisted", False)), novel=True,
+                    evidence_id=f"ev_builtin_{req_id}",
                 )
                 return {"ok": True, "result": graded, "trial_only": True}
             for r in results:
@@ -519,6 +534,7 @@ class _BuiltinHandlersMixin:
                 weaknesses=graded["weaknesses"],
                 skills=unit_meta.get("skills"),
                 duration_sec=int(body.get("duration_sec") or 0),
+                request_id=req_id,
             )
             # 正式完成的练习也要写入能力证据，否则音乐理论只进旧统计，
             # 学习报告里看不到。
@@ -526,6 +542,7 @@ class _BuiltinHandlersMixin:
                 "music", unit_id, practice_mode=str(body.get("practice_mode") or "similar"),
                 score=float(graded.get("score") or 0),
                 assisted=bool(body.get("assisted", False)), novel=True,
+                evidence_id=f"ev_builtin_{req_id}",
             )
             return {"ok": True, "result": graded}
 
@@ -601,6 +618,7 @@ class _BuiltinHandlersMixin:
             unit_id = str(body.get("unit_id") or "0.1")
             mode = str(body.get("mode") or "lesson")
             takes = [t for t in (body.get("take_results") or []) if isinstance(t, dict)]
+            req_id = _builtin_completion_request_id("finish_performance_session", body)
             if takes:
                 avg = round(sum(float(t.get("score", 0)) for t in takes) / len(takes), 1)
                 gates = list(dict.fromkeys(g for t in takes for g in (t.get("hard_gate_failed") or [])))
@@ -632,6 +650,7 @@ class _BuiltinHandlersMixin:
                 self.store.record_reusable_practice_evidence(
                     "music", unit_id, practice_mode=pm,
                     score=avg, assisted=bool(body.get("assisted", False)), novel=True,
+                    evidence_id=f"ev_builtin_{req_id}",
                 )
                 return {
                     "ok": True,
@@ -655,10 +674,12 @@ class _BuiltinHandlersMixin:
                 weaknesses=wks,
                 skills=unit_meta.get("skills"),
                 duration_sec=int(body.get("duration_sec") or 0),
+                request_id=req_id,
             )
             self.store.record_reusable_practice_evidence(
                 "music", unit_id, practice_mode=str(body.get("practice_mode") or "similar"),
                 score=float(avg), assisted=bool(body.get("assisted", False)), novel=True,
+                evidence_id=f"ev_builtin_{req_id}",
             )
             return {"ok": True, "session": ses}
 
@@ -860,6 +881,7 @@ class _BuiltinHandlersMixin:
             book = payload.get("book") or {}
             unit_meta = get_lit_unit_meta(unit_id)
             profile = self._ai_profile() if body.get("use_ai", True) else None
+            req_id = _builtin_completion_request_id("lit_submit_session", body)
 
             def _commit_lit_result(graded: dict) -> dict | None:
                 if is_trial or body.get("record") is False:
@@ -883,6 +905,7 @@ class _BuiltinHandlersMixin:
                         score=float(graded.get("score") or 0),
                         assisted=bool(payload.get("assisted", False)),
                         novel=True,
+                        evidence_id=f"ev_builtin_{req_id}",
                     )
                     return None
                 for wk in graded.get("weak_items") or []:
@@ -907,6 +930,7 @@ class _BuiltinHandlersMixin:
                     skills=unit_meta.get("skills"),
                     duration_sec=int(body.get("duration_sec") or payload.get("duration_sec") or 0),
                     course="literature",
+                    request_id=req_id,
                     meta={
                         "book_id": book.get("id") or "",
                         "book_title": book.get("title") or "",
@@ -928,6 +952,7 @@ class _BuiltinHandlersMixin:
                     skill_ids=list(payload.get("skill_ids") or []),
                     score=float(graded.get("score") or 0),
                     assisted=bool(payload.get("assisted", False)), novel=True,
+                    evidence_id=f"ev_builtin_{req_id}",
                 )
                 return ses
 
@@ -1141,6 +1166,7 @@ class _BuiltinHandlersMixin:
         if atype == "eng_submit_drill":
             session_obj = dict(body.get("session") or {})
             answers = dict(body.get("answers") or {})
+            req_id = _builtin_completion_request_id("eng_submit_drill", body)
             unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
             mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
             do_record = (not is_trial) and bool(body.get("record", True))
@@ -1176,6 +1202,7 @@ class _BuiltinHandlersMixin:
                     score=float(res.get("score") or 0),
                     assisted=bool(body.get("assisted", False)),
                     novel=True,
+                    evidence_id=f"ev_builtin_{req_id}",
                 )
                 return {"ok": True, "result": res, "session": None, "trial_only": is_trial}
             for wk in res.get("weak_items") or []:
@@ -1195,6 +1222,7 @@ class _BuiltinHandlersMixin:
                 weaknesses=res.get("weaknesses"),
                 duration_sec=int(body.get("duration_sec") or 0),
                 course="english",
+                request_id=req_id,
             )
             self.store.record_reusable_practice_evidence(
                 "english", str(session_obj.get("origin_unit") or unit_id),
@@ -1202,6 +1230,7 @@ class _BuiltinHandlersMixin:
                 skill_ids=list(session_obj.get("skill_ids") or []),
                 score=float(res.get("score") or 0),
                 assisted=bool(body.get("assisted", False)), novel=True,
+                evidence_id=f"ev_builtin_{req_id}",
             )
             return {"ok": True, "result": res, "session": ses}
 
@@ -1287,6 +1316,7 @@ class _BuiltinHandlersMixin:
             task = payload.get("task") or {}
             unit_meta = get_eng_unit_meta(unit_id)
             profile = self._ai_profile() if body.get("use_ai", True) else None
+            req_id = _builtin_completion_request_id("eng_submit_writing", body)
 
             def _commit_eng_result(graded: dict) -> dict | None:
                 if is_trial or body.get("record") is False:
@@ -1311,6 +1341,7 @@ class _BuiltinHandlersMixin:
                         score=float(graded.get("score") or 0),
                         assisted=bool(payload.get("assisted", False)),
                         novel=True,
+                        evidence_id=f"ev_builtin_{req_id}",
                     )
                     return None
                 draft_lower = str(payload.get("draft") or "").lower()
@@ -1340,6 +1371,7 @@ class _BuiltinHandlersMixin:
                     weaknesses=graded.get("weaknesses"),
                     duration_sec=int(body.get("duration_sec") or 0),
                     course="english",
+                    request_id=req_id,
                     meta={
                         "task_id": task.get("task_id") or payload.get("task_id") or "",
                         "task_title": task.get("title") or payload.get("task_title") or unit_meta.get("title") or "",
@@ -1359,6 +1391,7 @@ class _BuiltinHandlersMixin:
                     skill_ids=list(payload.get("skill_ids") or []),
                     score=float(graded.get("score") or 0),
                     assisted=bool(payload.get("assisted", False)), novel=True,
+                    evidence_id=f"ev_builtin_{req_id}",
                 )
                 return ses
 

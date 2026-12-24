@@ -207,8 +207,9 @@ function _bindUnifiedBarEvents(m) {
   if (bf) bf.onclick = async () => {
     const pending = m.pendingHintConvert; m.pendingHintConvert = null;
     const curEx = m.currentExercise || (state && state[m.subject] && state[m.subject].current_exercise) || null;
-    const qid = (curEx && curEx.id) || (m.trainingSession && m.trainingSession.id) || 'current';
-    if (m.trainingSession && m.trainingSession.id) {
+    const sesCur = m.trainingSession && m.trainingSession.current_question;
+    const qid = String((curEx && curEx.id) || (sesCur && (sesCur.question_id || sesCur.id)) || '');
+    if (m.trainingSession && m.trainingSession.id && qid) {
       await postAction({ type: 'training_session_convert_practice', session_id: m.trainingSession.id, question_id: String(qid) }).catch(() => {});
     }
     if (immersiveMode !== m) return;

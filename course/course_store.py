@@ -53,6 +53,7 @@ from .course_sync import (
 from .competency_evidence import (
     default_competency_state,
     normalize_competency_state,
+    reclassify_evidence_as_practice as _reclassify_comp_evidence_as_practice,
     regrade_evidence as _regrade_comp_evidence,
     upsert_evidence as _upsert_comp_evidence,
 )
@@ -1277,10 +1278,15 @@ class CourseStore:
         assisted: bool = False,
         novel: bool = True,
         context_tag: str = "",
+        evidence_id: str = "",
     ) -> dict | None:
         """将可复用回访练习结果写入 competency_evidence（不改动原结业记录）。"""
         cid = _norm_course(course)
         if cid not in ("music", "literature", "english"):
+            return None
+        from .trial_access import trial_only
+        # 试学期只允许写 Stage 0 试学记录，不能借可复用练习证据进入正式报告。
+        if trial_only():
             return None
         from .competency_evidence import upsert_evidence
         from .practice_spec import get_practice_mode_meta, get_unit_practice_spec
@@ -1316,6 +1322,8 @@ class CourseStore:
             "context_tag": context_tag or f"{unit_id}:{practice_mode}",
             "evidence_text": f"可复用练习({practice_mode}) 得分 {round(float(score), 1)}",
         }
+        if str(evidence_id or "").strip():
+            ev_item["id"] = str(evidence_id).strip()
         with self._lock:
             comp = self._state.get("competency")
             fws = comp.get("frameworks") if isinstance(comp, dict) else None
@@ -1417,8 +1425,10 @@ class CourseStore:
         day: str | None = None,
         course: str = "music",
         meta: dict | None = None,
+        request_id: str = "",
     ) -> dict:
         cid = _norm_course(course)
+        rid = str(request_id or "").strip()
         if trial_only() and cid in ("music", "literature", "english") and str(mode or "lesson") != "fun":
             raise ValueError("试用期作答请保存在 Stage 0 试学记录，不计正式成绩。")
         if not unit_is_open(cid, unit):
@@ -1450,12 +1460,18 @@ class CourseStore:
             "weaknesses": wk,
             "duration_sec": max(0, int(duration_sec or 0)),
         }
+        if rid:
+            session["request_id"] = rid
         if isinstance(meta, dict):
             sanitizer = spec.meta_sanitizer if spec and spec.meta_sanitizer else _sanitize_generic_meta
             session["meta"] = sanitizer(meta, score_val)
 
         with self._lock:
             cobj = self._course(cid)
+            if rid:
+                for _old in reversed(cobj.get("sessions") or []):
+                    if isinstance(_old, dict) and str(_old.get("request_id") or "") == rid:
+                        return copy.deepcopy(_old)
             tracks_map = cobj.setdefault("tracks", {})
             tstate = tracks_map.setdefault(track, _default_track_state())
             tstate["last_practiced_at"] = now_iso
@@ -2316,6 +2332,33 @@ class CourseStore:
             if updated is not None:
                 self._save()
             return updated, stale_ids
+
+    def reclassify_question_evidence_as_practice(self, course_id: str, question_id: str) -> int:
+        """单题转练后，把该题此前写过的有效证据一并改为辅助练习口径。"""
+        cid = str(course_id or "").strip()
+        qid = str(question_id or "").strip()
+        if not cid or not qid:
+            return 0
+        with self._lock:
+            comp = self._comp_ref()
+            ev_map = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
+            changed = 0
+            for eid, ev in list(ev_map.items()):
+                if not isinstance(ev, dict) or ev.get("voided"):
+                    continue
+                if str(ev.get("course_id") or "") != cid:
+                    continue
+                if str(ev.get("question_id") or eid) != qid:
+                    continue
+                if (str(ev.get("effective_mode") or "") == "practice"
+                        and bool(ev.get("assisted")) and bool(ev.get("converted_to_practice"))):
+                    continue
+                updated, _stale = _reclassify_comp_evidence_as_practice(comp, str(eid))
+                if updated is not None:
+                    changed += 1
+            if changed:
+                self._save()
+            return changed
 
     def save_learning_report(self, report: dict[str, Any]) -> dict[str, Any]:
         """保存单份学习报告。"""

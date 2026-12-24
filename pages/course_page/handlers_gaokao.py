@@ -4,8 +4,53 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 
 from i18n import tr
+
+
+def _competency_evidence_id(course_id, ex_id, part_index, session_id, ev_existing):
+    """同题同小问的证据 ID；不同训练会话复用同一道题时加会话后缀，避免互相覆盖。"""
+    base = f"ev_gk_{course_id}_{ex_id}_p{part_index}"
+    if not isinstance(ev_existing, dict):
+        return base
+    old = ev_existing.get(base)
+    if not isinstance(old, dict):
+        return base
+    old_sid = str(old.get("session_id") or "").strip()
+    sid = str(session_id or "").strip()
+    if not sid or not old_sid or old_sid == sid:
+        return base
+    tag = hashlib.sha1(sid.encode("utf-8", "ignore")).hexdigest()[:8]
+    return f"{base}_s{tag}"
+
+
+def _training_current_exercise_eligible(ex, ses, ev_map) -> bool:
+    """训练开始时判断练习器里的当前题是否适合归入这次会话。"""
+    if not isinstance(ex, dict) or not isinstance(ses, dict) or not ex.get("id"):
+        return False
+    if ex.get("teacher_confirmed") or ex.get("submitted") or ex.get("evaluated_at") or ex.get("disputed"):
+        return False
+    qid = str(ex.get("id") or "")
+    if isinstance(ev_map, dict):
+        for ev in ev_map.values():
+            if isinstance(ev, dict) and not ev.get("voided") and str(ev.get("question_id") or "") == qid:
+                return False
+    scope = str(ses.get("scope") or "chapter")
+    scope_ids = [str(x).strip() for x in (ses.get("scope_ids") or []) if str(x).strip()]
+    mod = str(ex.get("module_id") or "")
+    if scope in ("chapter", "chapters", "diagnosis") and scope_ids and mod not in scope_ids:
+        return False
+    if scope == "ability" and scope_ids:
+        aids = set()
+        for part in (ex.get("assessment_plan") or []):
+            if isinstance(part, dict):
+                aid = str(part.get("ability_id") or part.get("target_ability_id") or "").strip()
+                if aid:
+                    aids.add(aid)
+        if not (aids & set(scope_ids)):
+            return False
+    return True
 
 
 class _GaokaoHandlersMixin:
@@ -570,7 +615,9 @@ class _GaokaoHandlersMixin:
                 if valid_rows:
                     total = max(int(ex.get("part_count") or 0), len(valid_rows))
                     for row in valid_rows:
-                        ev_id = f"ev_gk_{course_id}_{ex_id}_p{row['part_index']}"
+                        ev_id = _competency_evidence_id(
+                            course_id, ex_id, row["part_index"], eff_session_id, ev_existing,
+                        )
                         store.upsert_competency_evidence({
                             "id": ev_id,
                             "rev": _next_evidence_rev(ev_id),
@@ -619,7 +666,9 @@ class _GaokaoHandlersMixin:
             for p_idx in sorted(plan_by_idx.keys()):
                 planned = plan_by_idx[p_idx]
                 t_lvl = planned["target_level"] if level_rank(planned["target_level"]) > 0 else "III"
-                ev_id = f"ev_gk_{course_id}_{ex_id}_p{p_idx}"
+                ev_id = _competency_evidence_id(
+                    course_id, ex_id, p_idx, eff_session_id, ev_existing,
+                )
                 store.upsert_competency_evidence({
                     "id": ev_id,
                     "rev": _next_evidence_rev(ev_id),
@@ -689,7 +738,9 @@ class _GaokaoHandlersMixin:
                         p_idx = int(p.get("part_index") or idx)
                     except (TypeError, ValueError):
                         p_idx = idx
-                    plan_ids.append(f"ev_gk_{course_id}_{ex['id']}_p{p_idx}")
+                    plan_ids.append(_competency_evidence_id(
+                        course_id, ex["id"], p_idx, eff_sid, ev_map,
+                    ))
                 prior = [ev_map.get(eid) for eid in plan_ids]
                 if plan_ids and all(
                     isinstance(row, dict) and bool(row.get("passed"))

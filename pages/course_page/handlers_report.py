@@ -19,7 +19,12 @@ from course.competency_evidence import (
     split_active_spans_by_day,
     update_session_current_question,
 )
-from course.competency_framework import generate_framework_ai
+from course.competency_framework import (
+    BUILTIN_FRAMEWORK_COURSES,
+    build_builtin_framework,
+    builtin_framework_aligned,
+    generate_framework_ai,
+)
 from course.course_ai import call_model_text
 from course.learning_report import (
     compare_reports,
@@ -64,6 +69,23 @@ class _ReportHandlersMixin:
             return store.get_competency_state()
         return default_competency_state()
 
+    def _ensure_builtin_frameworks(self, course_id: str) -> None:
+        """内置三科的旧框架若用了模型自选 ID，按 Stage 0 规范重建并保存。"""
+        cid = str(course_id or "").strip()
+        targets = list(BUILTIN_FRAMEWORK_COURSES) if cid == "all" else (
+            [cid] if cid in BUILTIN_FRAMEWORK_COURSES else []
+        )
+        if not targets:
+            return
+        try:
+            comp = self._get_comp_state()
+            for target in targets:
+                if self._get_saved_framework(comp, target) is None:
+                    self._ensure_competency_framework_after_outline(target, outline_changed=False)
+                    comp = self._get_comp_state()
+        except Exception:
+            pass
+
     def _update_training_session_locked(self, sid: str, mutate) -> dict[str, Any] | None:
         """在 competency 锁内重读并增量修改训练会话，避免把旧副本整条覆盖回去。"""
         store = getattr(self, "store", None)
@@ -91,6 +113,8 @@ class _ReportHandlersMixin:
             return None
         fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
         fw = fws.get(cid)
+        if cid in BUILTIN_FRAMEWORK_COURSES and not builtin_framework_aligned(cid, fw):
+            return None
         if isinstance(fw, dict) and fw.get("dimensions"):
             return copy.deepcopy(fw)
         return None
@@ -179,6 +203,17 @@ class _ReportHandlersMixin:
                 "framework_status": "ready",
                 "suggest_framework_update": bool(outline_changed),
             }
+        if cid in BUILTIN_FRAMEWORK_COURSES:
+            try:
+                saved = self.store.save_competency_framework(cid, build_builtin_framework(cid))
+                self._notify_report_update()
+                return {"framework_status": "ready", "suggest_framework_update": False, "framework": saved}
+            except Exception as exc:
+                return {
+                    "framework_status": "pending",
+                    "suggest_framework_update": False,
+                    "framework_error": str(exc),
+                }
         chat_fn = self._build_role_chat_fn("generator") if hasattr(self, "_build_role_chat_fn") else None
         if chat_fn is None:
             return {"framework_status": "pending", "suggest_framework_update": False}
@@ -230,6 +265,26 @@ class _ReportHandlersMixin:
 
     def _list_subject_chapters(self, course_id: str) -> list[dict[str, Any]]:
         cid = str(course_id or "").strip()
+        if cid in BUILTIN_FRAMEWORK_COURSES:
+            try:
+                from course.stage0 import STAGE0_CONTENT, unit_sort_key
+
+                pack = STAGE0_CONTENT.get(cid) or {}
+                units = dict(pack.get("units") or {})
+                exam = pack.get("exam")
+                if isinstance(exam, dict) and exam.get("unit_id"):
+                    units[str(exam["unit_id"])] = exam
+                return [
+                    {
+                        "id": str(uid),
+                        "name": str((units[uid] or {}).get("title") or uid),
+                        "summary": str((units[uid] or {}).get("objective") or "")[:160],
+                    }
+                    for uid in sorted(units.keys(), key=unit_sort_key)
+                    if isinstance(units[uid], dict)
+                ]
+            except Exception:
+                return []
         pstore = self._practice_store(cid) if hasattr(self, "_practice_store") else None
         if pstore is not None:
             try:
@@ -371,8 +426,9 @@ class _ReportHandlersMixin:
             return None
 
         if atype == "report_get_overview":
-            comp = self._get_comp_state()
             course_id = str(body.get("course_id") or "all").strip() or "all"
+            self._ensure_builtin_frameworks(course_id)
+            comp = self._get_comp_state()
             preset = str(body.get("preset") or "7d").strip() or "7d"
             start_day = str(body.get("start_day") or "").strip()
             end_day = str(body.get("end_day") or "").strip()
@@ -397,8 +453,9 @@ class _ReportHandlersMixin:
             }
 
         if atype == "report_get_profile":
-            comp = self._get_comp_state()
             course_id = str(body.get("course_id") or "all").strip() or "all"
+            self._ensure_builtin_frameworks(course_id)
+            comp = self._get_comp_state()
             preset = str(body.get("preset") or "7d").strip() or "7d"
             start_day = str(body.get("start_day") or "").strip()
             end_day = str(body.get("end_day") or "").strip()
@@ -504,6 +561,12 @@ class _ReportHandlersMixin:
             comp = self._get_comp_state()
             fws = comp.get("frameworks") if isinstance(comp.get("frameworks"), dict) else {}
             old_fw = fws.get(course_id) if isinstance(fws.get(course_id), dict) else None
+            if course_id in BUILTIN_FRAMEWORK_COURSES:
+                # 内置三科以 Stage 0 能力映射为准，不让模型自选能力 ID；
+                # 这里同时修复历史模型框架与旧测试框架的 ID/章节错位。
+                saved = self.store.save_competency_framework(course_id, build_builtin_framework(course_id))
+                self._notify_report_update()
+                return {"ok": True, "framework": saved, "used_ai": False, "calls": 0}
 
             if not use_ai:
                 return {
@@ -577,8 +640,9 @@ class _ReportHandlersMixin:
             }
 
         if atype == "report_generate_commentary":
-            comp = self._get_comp_state()
             course_id = str(body.get("course_id") or "all").strip() or "all"
+            self._ensure_builtin_frameworks(course_id)
+            comp = self._get_comp_state()
             report_type = str(body.get("report_type") or "weekly").strip() or "weekly"
             start_day = str(body.get("start_day") or "").strip()
             end_day = str(body.get("end_day") or "").strip()
@@ -707,7 +771,8 @@ class _ReportHandlersMixin:
             try:
                 pstore = self._practice_store(course_id) if hasattr(self, "_practice_store") else None
                 cur_ex = pstore.snapshot().get("current_exercise") if pstore is not None else None
-                if isinstance(cur_ex, dict) and cur_ex.get("id"):
+                from pages.course_page.handlers_gaokao import _training_current_exercise_eligible
+                if _training_current_exercise_eligible(cur_ex, saved_ses, comp.get("evidence")):
                     cur_qid = str(cur_ex["id"])
 
                     def _mutate_start(s):
@@ -808,6 +873,15 @@ class _ReportHandlersMixin:
             qid = str(body.get("question_id") or "").strip()
             if not sid or not qid:
                 return {"ok": False, "error": "缺少 session_id 或 question_id。"}
+            comp = self._get_comp_state()
+            cur_ses = (comp.get("sessions") or {}).get(sid)
+            if not isinstance(cur_ses, dict):
+                return {"ok": False, "error": "未找到训练会话。"}
+            cur_q = cur_ses.get("current_question") if isinstance(cur_ses.get("current_question"), dict) else {}
+            known_qids = {str(x).strip() for x in (cur_ses.get("question_ids") or []) if str(x).strip()}
+            cur_qid = str(cur_q.get("question_id") or cur_q.get("id") or "").strip()
+            if qid != cur_qid and qid not in known_qids:
+                return {"ok": False, "error": "该题不属于本次训练会话，未记录转练。"}
             def _mutate_convert(ses):
                 ok = convert_question_to_practice(ses, qid)
                 # 不论当前题是否匹配，都记入单题转换名单，避免会话切题/同步后丢失转练状态
@@ -819,6 +893,13 @@ class _ReportHandlersMixin:
                 return ok or qid in converted
 
             saved_ses = self._update_training_session_locked(sid, _mutate_convert)
+            if saved_ses and hasattr(self.store, "reclassify_question_evidence_as_practice"):
+                try:
+                    self.store.reclassify_question_evidence_as_practice(
+                        str(saved_ses.get("course_id") or ""), qid,
+                    )
+                except Exception:
+                    pass
             if not saved_ses:
                 return {"ok": False, "error": "未找到训练会话。"}
             self._notify_report_update()

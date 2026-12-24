@@ -484,6 +484,29 @@ def regrade_evidence(
     return copy.deepcopy(updated), stale_ids
 
 
+def reclassify_evidence_as_practice(comp_state: dict[str, Any], evidence_id: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """把已写入的单题证据改计为辅助练习（保持首判结果，只改口径并递增 rev）。"""
+    ev_map = comp_state.setdefault("evidence", {})
+    existing = ev_map.get(str(evidence_id))
+    if not isinstance(existing, dict):
+        return None, []
+    if (
+        str(existing.get("effective_mode") or "") == "practice"
+        and bool(existing.get("assisted"))
+        and bool(existing.get("converted_to_practice"))
+    ):
+        return copy.deepcopy(existing), []
+    updated = copy.deepcopy(existing)
+    updated["mode"] = "practice"
+    updated["effective_mode"] = "practice"
+    updated["assisted"] = True
+    updated["converted_to_practice"] = True
+    updated["rev"] = int(updated.get("rev") or 1) + 1
+    ev_map[str(evidence_id)] = updated
+    stale_ids = mark_stale_reports_for_evidence(comp_state, str(evidence_id), updated)
+    return copy.deepcopy(updated), stale_ids
+
+
 def _is_independent_ev(ev: dict[str, Any]) -> bool:
     return (
         not bool(ev.get("assisted"))

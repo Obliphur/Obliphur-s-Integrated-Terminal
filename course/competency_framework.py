@@ -952,6 +952,113 @@ def build_pilot_framework(course_id: str) -> dict[str, Any]:
     return _ensure_pilot_rich_fields(_build_generic_pilot(cid or "general"))
 
 
+BUILTIN_FRAMEWORK_COURSES = ("music", "literature", "english")
+
+
+def build_builtin_framework(course_id: str) -> dict[str, Any]:
+    """为内置三科构建与 Stage 0 技能映射一致的能力框架。
+
+    Stage 0 证据的 ability_id / dimension_id 来自单元的 competency_map，
+    框架必须使用同一组 ab_* / dim_*，否则画像统计找不到证据。章节直接使用
+    Stage 0 单元，保证章节筛选与章节目标能对应上。
+    """
+    cid = str(course_id or "").strip().lower()
+    if cid not in BUILTIN_FRAMEWORK_COURSES:
+        raise ValueError("内置课程能力框架仅支持 music / literature / english")
+    fw = _ensure_pilot_rich_fields(_build_generic_pilot(cid))
+    from .stage0 import STAGE0_CONTENT, unit_sort_key
+
+    pack = STAGE0_CONTENT.get(cid) or {}
+    units = dict(pack.get("units") or {})
+    exam = pack.get("exam")
+    if isinstance(exam, dict) and exam.get("unit_id"):
+        units[str(exam["unit_id"])] = exam
+
+    ability_ids = {
+        str(ab.get("id") or "")
+        for dim in (fw.get("dimensions") or [])
+        if isinstance(dim, dict)
+        for ab in (dim.get("sub_abilities") or [])
+        if isinstance(ab, dict) and ab.get("id")
+    }
+    chapter_targets: dict[str, dict[str, Any]] = {}
+    by_ability: dict[str, list[str]] = {aid: [] for aid in ability_ids}
+    for uid in sorted(units.keys(), key=unit_sort_key):
+        unit = units.get(uid)
+        if not isinstance(unit, dict):
+            continue
+        cmap = unit.get("competency_map") if isinstance(unit.get("competency_map"), dict) else {}
+        mapped: list[str] = []
+        for sid in unit.get("skill_ids") or []:
+            entry = cmap.get(sid)
+            aid = str(entry.get("ability") or "") if isinstance(entry, dict) else ""
+            if aid in ability_ids and aid not in mapped:
+                mapped.append(aid)
+        if not mapped:
+            continue
+        title = str(unit.get("title") or uid)
+        chapter_targets[str(uid)] = {
+            "target_level": "III",
+            "ability_ids": mapped,
+            "review_days": 3,
+            "summary": str(unit.get("objective") or title)[:240],
+        }
+        for aid in mapped:
+            by_ability[aid].append(str(uid))
+
+    fw["chapter_targets"] = chapter_targets
+    fw["knowledge_points"] = {}
+    for dim in fw.get("dimensions") or []:
+        if not isinstance(dim, dict):
+            continue
+        for ab in dim.get("sub_abilities") or []:
+            if not isinstance(ab, dict):
+                continue
+            aid = str(ab.get("id") or "")
+            chs = list(by_ability.get(aid) or [])
+            ab["chapter_ids"] = chs
+            name = str(ab.get("name") or aid)
+            fw["knowledge_points"][name] = {"ability_ids": [aid], "chapter_ids": list(chs)}
+    return fw
+
+
+def builtin_framework_aligned(course_id: str, fw: dict[str, Any] | None) -> bool:
+    """内置三科框架是否已经采用 Stage 0 的规范能力 ID 与单元章节。"""
+    if not isinstance(fw, dict):
+        return False
+    try:
+        canonical = build_builtin_framework(course_id)
+    except ValueError:
+        return False
+
+    def _ability_ids(obj: dict[str, Any]) -> list[str]:
+        return [
+            str(ab.get("id") or "")
+            for dim in (obj.get("dimensions") or [])
+            if isinstance(dim, dict)
+            for ab in (dim.get("sub_abilities") or [])
+            if isinstance(ab, dict)
+        ]
+
+    if _ability_ids(fw) != _ability_ids(canonical):
+        return False
+    dim_ids = [str(d.get("id") or "") for d in (fw.get("dimensions") or []) if isinstance(d, dict)]
+    canon_dim_ids = [str(d.get("id") or "") for d in (canonical.get("dimensions") or []) if isinstance(d, dict)]
+    if dim_ids != canon_dim_ids:
+        return False
+    targets = fw.get("chapter_targets") if isinstance(fw.get("chapter_targets"), dict) else {}
+    canon_targets = canonical.get("chapter_targets") or {}
+    if set(targets.keys()) != set(canon_targets.keys()):
+        return False
+    for cid, target in targets.items():
+        ctarget = canon_targets.get(cid) or {}
+        if not isinstance(target, dict):
+            return False
+        if list(target.get("ability_ids") or []) != list(ctarget.get("ability_ids") or []):
+            return False
+    return True
+
+
 def _extract_json_dict(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, dict):
         return copy.deepcopy(raw)
