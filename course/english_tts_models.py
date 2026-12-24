@@ -17,6 +17,11 @@ EDGE_TTS_HOSTS = frozenset({
     "speech.platform.bing.com",
 })
 
+PIP_HOSTS = frozenset({
+    "pypi.org",
+    "files.pythonhosted.org",
+})
+
 MODEL_HOSTS = frozenset({
     "huggingface.co",
     "hf-mirror.com",
@@ -254,6 +259,12 @@ class EnglishTtsModelManager:
         ]
         creation = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, creationflags=creation)
+        if r.returncode == 0:
+            import site
+            user_site = site.getusersitepackages()
+            if user_site and os.path.isdir(user_site) and user_site not in sys.path:
+                site.addsitedir(user_site)
+            importlib.invalidate_caches()
         if r.returncode != 0 or not runtime_installed(kind):
             msg = (r.stderr or r.stdout or "pip 安装失败").strip().splitlines()
             tail = msg[-1][:140] if msg else f"请手动运行 pip install {' '.join(pkgs)}"

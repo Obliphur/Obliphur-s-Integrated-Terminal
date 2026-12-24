@@ -537,6 +537,7 @@ class DailyMixin:
                 from course import english_tts_models
                 hosts |= set(english_tts_models.EDGE_TTS_HOSTS)
                 hosts |= set(english_tts_models.MODEL_HOSTS)
+                hosts |= set(english_tts_models.PIP_HOSTS)
             except Exception:
                 pass
             if self.comm.net_active() and any(ai_assist.web_local(p) for p in profs):

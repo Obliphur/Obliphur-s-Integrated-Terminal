@@ -110,34 +110,41 @@ def _edge_rate_str(rate: float) -> str:
 def _synth_via_edge(text: str, lang: str, rate: float) -> bytes | None:
     if not _tts_models.edge_tts_available():
         return None
+    import urllib.request
     import edge_tts  # type: ignore
 
     voice = _edge_voice(lang)
     rate_str = _edge_rate_str(rate)
+    proxies_map = urllib.request.getproxies()
+    proxy_url = str(proxies_map.get("https") or proxies_map.get("http") or "").strip()
+    if proxy_url and "://" not in proxy_url:
+        proxy_url = "http://" + proxy_url
+    proxy_candidates: list[str | None] = [proxy_url, None] if proxy_url else [None]
 
-    async def _run() -> bytes:
-        communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str)
+    async def _run(proxy: str | None) -> bytes:
+        communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate_str, proxy=proxy)
         chunks = bytearray()
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 chunks.extend(chunk["data"])
         return bytes(chunks)
 
-    result: list[bytes] = []
-    err: list[Exception] = []
+    for px in proxy_candidates:
+        result: list[bytes] = []
+        err: list[Exception] = []
 
-    def _thread_entry() -> None:
-        try:
-            result.append(asyncio.run(asyncio.wait_for(_run(), timeout=12.0)))
-        except Exception as exc:
-            err.append(exc)
+        def _thread_entry(proxy: str | None = px) -> None:
+            try:
+                result.append(asyncio.run(asyncio.wait_for(_run(proxy), timeout=12.0)))
+            except Exception as exc:
+                err.append(exc)
 
-    th = threading.Thread(target=_thread_entry, daemon=True)
-    th.start()
-    th.join(timeout=14.0)
-    if th.is_alive() or err or not result or len(result[0]) <= 256:
-        return None
-    return result[0]
+        th = threading.Thread(target=_thread_entry, daemon=True)
+        th.start()
+        th.join(timeout=14.0)
+        if not th.is_alive() and not err and result and len(result[0]) > 256:
+            return result[0]
+    return None
 
 
 # ---------- 2. Kokoro 本地神经语音 ----------

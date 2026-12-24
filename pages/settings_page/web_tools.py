@@ -15,6 +15,7 @@ import music_tools
 import recorder
 import toast
 from comm import comm_semantic
+from course import english_tts_models
 from i18n import tr
 from ..voice_dialogs import open_voice_settings
 from .settings_external import ExternalSettingsMixin
@@ -201,6 +202,37 @@ def _semantic(cmd, panel):
     panel.button('semantic.folder', '打开模型目录', cmd._open_semantic_models_dir)
 
 
+def _english_tts(cmd, panel):
+    panel.card('英语语音')
+    status = cmd.eng_tts_mgr.status()
+    options = [[k, english_tts_models.ENGINE_LABELS[k]] for k in status['available_engines']]
+    panel.field('eng_tts.engine', '语音模型', 'select', status['selected_engine'],
+                lambda v: cmd.eng_tts_mgr.set_engine(v), options)
+    panel.button('eng_tts.preview', '试听', cmd._preview_eng_tts,
+                 bool(getattr(cmd.page, '_eng_tts_previewing', False)))
+    panel.label('Edge 神经语音（在线）: ' + ('已就绪' if status['edge_ok'] else '未安装 edge-tts'))
+    for key, info in status['models'].items():
+        name = info['name']
+        busy = info['state'] == 'installing'
+        failed = info['state'] == 'error'
+        if busy:
+            state = info.get('stage') or '安装中…'
+            if info.get('progress'):
+                state += f" {int(info['progress'])}%"
+        elif failed:
+            state = '安装失败'
+        else:
+            state = '已安装' if info['installed'] else '未安装'
+        panel.label(f'{name}: {state}')
+        if failed:
+            panel.error_details('eng_tts.' + key, info['error'])
+        panel.button('eng_tts.install.' + key, '安装 ' + name, partial(cmd._install_eng_tts_model, key),
+                     busy or (info['installed'] and not failed))
+        panel.button('eng_tts.remove.' + key, '卸载 ' + name, partial(cmd._uninstall_eng_tts_model, key),
+                     busy or not info['installed'])
+    panel.button('eng_tts.folder', '打开模型目录', cmd._open_eng_tts_models_dir)
+
+
 def _music(cmd, panel):
     panel.card('音乐工具')
     m = cmd.music
@@ -381,10 +413,13 @@ def _panel(page):
                 page.semantic_mgr = comm_semantic.model_manager(directory)
                 page.music = music_tools.manager(directory, page.external)
                 page.music_library = music_library.manager(directory)
+            if not hasattr(page, 'eng_tts_mgr'):
+                page.eng_tts_mgr = english_tts_models.model_manager(directory)
             if page.comm is not None:
                 _voice(page, panel)
             _external(cmd, panel)
             _semantic(cmd, panel)
+            _english_tts(cmd, panel)
             _music(cmd, panel)
     elif page._tab == 'record':
         _camera(page, panel)

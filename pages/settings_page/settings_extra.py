@@ -228,9 +228,33 @@ class ExtraSettingsMixin:
         import threading
         import tempstore
         from course import english_tts
+        owner = getattr(self, "page", self)
+        if getattr(owner, "_eng_tts_previewing", False):
+            return
         engine = self.eng_tts_mgr.selected_engine()
         data_dir = self.data_dir or config.app_data_dir()
-        self.eng_tts_preview_btn.state(["disabled"])
+        owner._eng_tts_previewing = True
+        btn = getattr(owner, "eng_tts_preview_btn", None)
+        if btn is not None:
+            btn.state(["disabled"])
+        refresh = getattr(owner, "refresh", None)
+        if callable(refresh):
+            refresh()
+
+        def _finish():
+            owner._eng_tts_previewing = False
+            b = getattr(owner, "eng_tts_preview_btn", None)
+            if b is not None:
+                try:
+                    b.state(["!disabled"])
+                except Exception:
+                    pass
+            rf = getattr(owner, "refresh", None)
+            if callable(rf):
+                try:
+                    rf()
+                except Exception:
+                    pass
 
         def _worker():
             try:
@@ -256,9 +280,9 @@ class ExtraSettingsMixin:
                 self.after(0, lambda err=error: toast.warn(str(err)))
             finally:
                 try:
-                    self.after(0, lambda: self.eng_tts_preview_btn.state(["!disabled"]))
+                    self.after(0, _finish)
                 except Exception:
-                    pass
+                    owner._eng_tts_previewing = False
 
         threading.Thread(target=_worker, daemon=True).start()
 

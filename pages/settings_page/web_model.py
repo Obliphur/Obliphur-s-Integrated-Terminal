@@ -171,8 +171,8 @@ class SettingsModel(SettingsPage):
         yield 'floating', 'floating.timer', '悬浮计时器', '计时器 自启动 正计时 倒计时'
         for key, label in [('lasso.open', 'Process Lasso'), ('java.install', 'Android 构建 Java'),
                            ('obsidian.choose', 'Obsidian'), ('semantic.folder', '本地语义检索'),
-                           ('music.all', '音乐工具')]:
-            yield 'extra', key, label, ''
+                           ('eng_tts.engine', '英语语音'), ('music.all', '音乐工具')]:
+            yield 'extra', key, label, 'Edge Kokoro Piper 朗读' if key == 'eng_tts.engine' else ''
 
     def web_model(self):
         cards = self._basic() if self._tab == 'basic' else []
