@@ -335,6 +335,23 @@ def _merge_image_refs(local_refs, remote_refs):
     return out
 
 
+def _merge_string_list(a, b, limit: int) -> list:
+    """保序去重合并字符串数组，与安卓 CourseSync.mergeStringArray 保持一致。"""
+    out = []
+    seen = set()
+    for src in (a, b):
+        if not isinstance(src, (list, tuple)):
+            continue
+        for raw in src:
+            value = str(raw or "").strip()
+            if value and value not in seen:
+                seen.add(value)
+                out.append(value)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
 def merge_wrong_book(local_list, remote_list, limit=240):
     """按 id/exercise_id 合并高考错题本（保留 SRS 进度与更晚时间戳），返回 (merged_list, changed)。"""
     if not isinstance(remote_list, list):
@@ -381,9 +398,14 @@ def merge_wrong_book(local_list, remote_list, limit=240):
             # 若远端没有新补充的题干/解析/图片引用，保留本地已有内容
             for k in ('stem', 'expected_answer', 'solution', 'diagram_svg', 'module_id',
                       'origin_img_ref', 'corrected_img_ref', 'submission_mode', 'recognized_answer',
-                      'annotation_overlay', 'first_error_summary', 'sub_tags', 'image_hashes', 'image_count', 'transcription'):
+                      'annotation_overlay', 'first_error_summary', 'image_count', 'transcription'):
                 if not merged.get(k) and loc.get(k):
                     merged[k] = loc[k]
+            # 标签与图片哈希必须并集保留，不能只让较新一侧覆盖掉旧侧
+            for k, lim in (('sub_tags', 16), ('image_hashes', 64)):
+                comb = _merge_string_list(merged.get(k), loc.get(k), lim)
+                if comb:
+                    merged[k] = comb
             for rk in ('user_image_refs', 'first_image_refs', 'question_image_refs'):
                 comb = _merge_image_refs(loc.get(rk), merged.get(rk))
                 if comb:
@@ -408,10 +430,15 @@ def merge_wrong_book(local_list, remote_list, limit=240):
                 if comb and comb != (loc.get(rk) or []):
                     loc[rk] = comb
                     row_changed = True
-            for k in ('origin_img_ref', 'corrected_img_ref', 'submission_mode', 'sub_tags',
-                      'image_hashes', 'annotation_overlay', 'first_error_summary', 'recognized_answer'):
+            for k in ('origin_img_ref', 'corrected_img_ref', 'submission_mode',
+                      'annotation_overlay', 'first_error_summary', 'recognized_answer'):
                 if not loc.get(k) and rem.get(k):
                     loc[k] = copy.deepcopy(rem[k])
+                    row_changed = True
+            for k, lim in (('sub_tags', 16), ('image_hashes', 64)):
+                comb = _merge_string_list(loc.get(k), rem.get(k), lim)
+                if comb and comb != (loc.get(k) if isinstance(loc.get(k), list) else []):
+                    loc[k] = comb
                     row_changed = True
             if row_changed:
                 changed = True

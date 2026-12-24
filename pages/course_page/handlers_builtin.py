@@ -241,10 +241,47 @@ class _BuiltinHandlersMixin:
                 words = _english_words(answer)
                 min_w = int(params.get("min_words") or 20)
                 issues = detect_chinglish(answer)
-                req_kws = [str(k).lower() for k in (params.get("keywords") or []) if k]
-                low = answer.lower()
-                matched_kws = [k for k in req_kws if k in low]
-                passed = len(words) >= min_w and not issues
+                # 关键词按“整词/短语”匹配，支持 a|b 这类题面允许的备选表达；
+                # 缩略词展开成完整形式，弯引号统一成直引号，避免 will / 'll、don't / do not 互认失败
+                def _kw_norm(text: str) -> str:
+                    s = str(text or "").replace("’", "'").replace("‘", "'").lower()
+                    s = re.sub(r"\bcan't\b", "cannot", s)
+                    s = re.sub(r"\bwon't\b", "will not", s)
+                    s = re.sub(r"n't\b", " not", s)
+                    s = re.sub(r"'ll\b", " will", s)
+                    s = re.sub(r"'d\b", " would", s)
+                    s = re.sub(r"'ve\b", " have", s)
+                    s = re.sub(r"'re\b", " are", s)
+                    s = re.sub(r"'m\b", " am", s)
+                    return re.sub(r"\s+", " ", s).strip()
+
+                low = _kw_norm(answer)
+
+                def _keyword_hit(entry: str) -> bool:
+                    for alt in str(entry).split("|"):
+                        alt = _kw_norm(alt)
+                        toks = re.findall(r"[a-z0-9']+", alt)
+                        if not toks:
+                            continue
+                        pat = r"(?<![a-z0-9'])" + r"\s+".join(re.escape(t) for t in toks) + r"(?![a-z0-9])"
+                        if re.search(pat, low):
+                            return True
+                    return False
+
+                req_kws = [str(k) for k in (params.get("keywords") or []) if str(k).strip()]
+                opt_kws = [str(k) for k in (params.get("optional_keywords") or []) if str(k).strip()]
+                matched_kws = [k for k in req_kws if _keyword_hit(k)]
+                missing_kws = [k for k in req_kws if k not in matched_kws]
+                matched_opt = [k for k in opt_kws if _keyword_hit(k)]
+                try:
+                    need_kws = int(params.get("min_keyword_matches", len(req_kws)))
+                except (TypeError, ValueError):
+                    need_kws = len(req_kws)
+                need_kws = max(0, min(need_kws, len(req_kws)))
+                passed = len(words) >= min_w and not issues and len(matched_kws) >= need_kws
+                msg = f"词数 {len(words)}/{min_w} · 命中核心表达 {len(matched_kws)}/{len(req_kws)}（至少 {need_kws} 个） · 检出 {len(issues)} 处疑似中式表达。"
+                if missing_kws and len(matched_kws) < need_kws:
+                    msg += " 还缺：" + "、".join(missing_kws[:6]) + "。"
                 return {
                     "ok": True,
                     "engine": engine,
@@ -253,8 +290,12 @@ class _BuiltinHandlersMixin:
                     "min_words": min_w,
                     "chinglish_issues": issues,
                     "matched_keywords": matched_kws,
+                    "missing_keywords": missing_kws,
                     "required_keywords": req_kws,
-                    "message": f"词数 {len(words)}/{min_w} · 检出 {len(issues)} 处疑似中式表达。",
+                    "min_keyword_matches": need_kws,
+                    "optional_keywords": opt_kws,
+                    "optional_matched": matched_opt,
+                    "message": msg,
                 }
 
             if engine == "rhythm_tap":
@@ -328,6 +369,8 @@ class _BuiltinHandlersMixin:
         if atype == "practice_log_save":
             cid = str(body.get("course") or "music").strip()
             uid = str(body.get("unit_id") or "0.1").strip()
+            if not unit_is_open(cid, uid):
+                return {"ok": False, "error": "试用期仅开放 Stage 0。"}
             pm = str(body.get("practice_mode") or "similar").strip()
             score = body.get("score")
             score_val = float(score) if score is not None and score != "" else None
@@ -376,6 +419,8 @@ class _BuiltinHandlersMixin:
 
         if atype == "music_practice_generate":
             raw_unit = str(body.get("unit_id") or "0.1").strip()
+            if not unit_is_open("music", raw_unit):
+                return {"ok": False, "error": "试用期仅开放 Stage 0。"}
             pm = str(body.get("practice_mode") or "similar").strip()
             task_type = str(body.get("task_type") or "auto").strip()
             force_ai = bool(body.get("force_ai", False))
@@ -474,6 +519,13 @@ class _BuiltinHandlersMixin:
                 weaknesses=graded["weaknesses"],
                 skills=unit_meta.get("skills"),
                 duration_sec=int(body.get("duration_sec") or 0),
+            )
+            # 正式完成的练习也要写入能力证据，否则音乐理论只进旧统计，
+            # 学习报告里看不到。
+            self.store.record_reusable_practice_evidence(
+                "music", unit_id, practice_mode=str(body.get("practice_mode") or "similar"),
+                score=float(graded.get("score") or 0),
+                assisted=bool(body.get("assisted", False)), novel=True,
             )
             return {"ok": True, "result": graded}
 
@@ -603,6 +655,10 @@ class _BuiltinHandlersMixin:
                 weaknesses=wks,
                 skills=unit_meta.get("skills"),
                 duration_sec=int(body.get("duration_sec") or 0),
+            )
+            self.store.record_reusable_practice_evidence(
+                "music", unit_id, practice_mode=str(body.get("practice_mode") or "similar"),
+                score=float(avg), assisted=bool(body.get("assisted", False)), novel=True,
             )
             return {"ok": True, "session": ses}
 
@@ -838,7 +894,7 @@ class _BuiltinHandlersMixin:
                 init_score = payload.get("initial_score")
                 prev_score = payload.get("prev_score")
                 score_delta = round(float(graded["score"]) - float(prev_score), 1) if prev_score is not None else 0.0
-                return self.store.record_session(
+                ses = self.store.record_session(
                     track="reading",
                     unit=unit_id,
                     score=graded["score"],
@@ -867,6 +923,13 @@ class _BuiltinHandlersMixin:
                         "score_delta": score_delta,
                     },
                 )
+                self.store.record_reusable_practice_evidence(
+                    "literature", unit_id, practice_mode=str(payload.get("practice_mode") or "similar"),
+                    skill_ids=list(payload.get("skill_ids") or []),
+                    score=float(graded.get("score") or 0),
+                    assisted=bool(payload.get("assisted", False)), novel=True,
+                )
+                return ses
 
             if profile is None:
                 res = grade_literature_local(payload)
@@ -1133,6 +1196,13 @@ class _BuiltinHandlersMixin:
                 duration_sec=int(body.get("duration_sec") or 0),
                 course="english",
             )
+            self.store.record_reusable_practice_evidence(
+                "english", str(session_obj.get("origin_unit") or unit_id),
+                practice_mode=str(session_obj.get("practice_mode") or "similar"),
+                skill_ids=list(session_obj.get("skill_ids") or []),
+                score=float(res.get("score") or 0),
+                assisted=bool(body.get("assisted", False)), novel=True,
+            )
             return {"ok": True, "result": res, "session": ses}
 
         if atype == "eng_start_writing":
@@ -1258,7 +1328,7 @@ class _BuiltinHandlersMixin:
                 tid = str(task.get("task_id") or payload.get("task_id") or "").strip()
                 if tid and str(payload.get("draft") or "").strip():
                     self.store.mark_english_items_done("writing", [tid])
-                return self.store.record_session(
+                ses = self.store.record_session(
                     track="writing",
                     unit=unit_id,
                     score=graded["score"],
@@ -1284,6 +1354,13 @@ class _BuiltinHandlersMixin:
                         "score_delta": score_delta,
                     },
                 )
+                self.store.record_reusable_practice_evidence(
+                    "english", unit_id, practice_mode=str(payload.get("practice_mode") or "similar"),
+                    skill_ids=list(payload.get("skill_ids") or []),
+                    score=float(graded.get("score") or 0),
+                    assisted=bool(payload.get("assisted", False)), novel=True,
+                )
+                return ses
 
             if profile is None:
                 res = grade_english_writing_local(payload)

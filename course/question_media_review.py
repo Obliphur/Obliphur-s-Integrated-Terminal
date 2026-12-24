@@ -55,8 +55,8 @@ def screenshot_diagram(svg: str, *, screenshot_fn: Callable[[str], bytes] | None
         "html,body{margin:0;background:#fff}"
         "body{padding:22px;box-sizing:border-box}"
         ".frame{width:100%;display:flex;align-items:center;justify-content:center}"
-        ".frame svg{width:100%;height:auto;max-height:%dpx;display:block}"
-        "</style><div class=\"frame\">%s</div>" % (height - 44, safe)
+        f".frame svg{{width:100%;height:auto;max-height:{height - 44}px;display:block}}"
+        f'</style><div class="frame">{safe}</div>'
     )
     try:
         import answer_images

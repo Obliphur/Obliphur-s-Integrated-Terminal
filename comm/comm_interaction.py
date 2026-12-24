@@ -33,7 +33,14 @@ def interaction_norm(value):
         except (ValueError, TypeError, OverflowError):
             return 0
     pending = d.get("pending") if isinstance(d.get("pending"), dict) else {}
-    pending_sleep = d.get("pending_sleep") if isinstance(d.get("pending_sleep"), dict) else {}
+    raw_sleep = d.get("pending_sleep")
+    if isinstance(raw_sleep, dict):
+        pending_sleep = {k: True for k, v in raw_sleep.items() if isinstance(k, str) and v is True}
+    elif isinstance(raw_sleep, (list, tuple)):
+        # 安卓旧版把 pending_sleep 存成 JSON 数组（["uid", ...]），按同一含义兼容读取
+        pending_sleep = {k: True for k in raw_sleep if isinstance(k, str) and k}
+    else:
+        pending_sleep = {}
     cooldowns = d.get("gain_cooldowns") if isinstance(d.get("gain_cooldowns"), dict) else {}
     clean_cooldowns = {}
     for key in cooldowns:
@@ -71,8 +78,7 @@ def interaction_norm(value):
     }
     return {"offenses": offenses_norm(d.get("offenses")), "scenario_mode": d.get("scenario_mode") is True,
             "pending": {k: v for k, v in list(pending.items())[-KEEP:] if isinstance(k, str) and isinstance(v, bool)},
-            "pending_sleep": {k: True for k, v in pending_sleep.items()
-                              if isinstance(k, str) and v is True and k in pending},
+            "pending_sleep": {k: True for k, v in pending_sleep.items() if k in pending},
             "tension": interaction_tension(d.get("tension")),
             "valence": interaction_valence(d.get("valence")),
             "valence_initialized": bool(d.get("valence_initialized", "valence" in d)),

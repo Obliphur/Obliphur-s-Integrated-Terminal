@@ -271,7 +271,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 "参考思路：I have kept a daily notebook since last autumn. I bought my first fountain pen eight months ago, and I wrote thirty pages in that first month.",
                 skill_ids=["english.s0.past_timeline", "english.s0.present_perfect", "english.s0.irregular_verbs"],
                 kind="short_write",
-                auto_check=make_auto_check("writing_check", min_words=25, keywords=["since", "ago"]),
+                auto_check=make_auto_check("writing_check", min_words=25, keywords=["since|for", "ago"]),
             ),
         ],
         independent_tasks=[
@@ -300,7 +300,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.past_timeline", "english.s0.present_perfect", "english.s0.irregular_verbs"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_TIMELINE,
-                auto_check=make_auto_check("writing_check", min_words=40, keywords=["since", "already"]),
+                auto_check=make_auto_check("writing_check", min_words=40, keywords=["since", "already|yet"]),
             ),
             make_task(
                 "en06-i2",
@@ -377,7 +377,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.present_perfect", "english.s0.irregular_verbs"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_TIMELINE,
-                auto_check=make_auto_check("writing_check", min_words=35, keywords=["since", "yet"]),
+                auto_check=make_auto_check("writing_check", min_words=35, keywords=["since"], optional_keywords=["yet"]),
             ),
         ],
         daily_collection=[
@@ -561,7 +561,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.future_forms", "english.s0.modals_nuance", "english.s0.obligation_choice"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_FUTURE_MODAL,
-                auto_check=make_auto_check("writing_check", min_words=45, keywords=["don't have to", "going to"]),
+                auto_check=make_auto_check("writing_check", min_words=45, keywords=["don't have to|doesn't have to", "going to"]),
             ),
             make_task(
                 "en07-i2",
@@ -585,7 +585,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.future_forms", "english.s0.modals_nuance", "english.s0.obligation_choice"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_FUTURE_MODAL,
-                auto_check=make_auto_check("writing_check", min_words=40, keywords=["will", "should"]),
+                auto_check=make_auto_check("writing_check", min_words=40, keywords=["will", "should|could"]),
             ),
         ],
         delayed_retests=[
@@ -614,7 +614,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.future_forms", "english.s0.modals_nuance", "english.s0.obligation_choice"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_FUTURE_MODAL,
-                auto_check=make_auto_check("writing_check", min_words=45, keywords=["have to", "will"]),
+                auto_check=make_auto_check("writing_check", min_words=45, keywords=["have to|has to", "will"]),
             ),
             make_task(
                 "en07-r2",
@@ -639,7 +639,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.future_forms", "english.s0.modals_nuance"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_FUTURE_MODAL,
-                auto_check=make_auto_check("writing_check", min_words=40, keywords=["going to", "could"]),
+                auto_check=make_auto_check("writing_check", min_words=40, keywords=["going to", "could|should"]),
             ),
         ],
         daily_collection=[
@@ -816,7 +816,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.pragmatic_request", "english.s0.refusal_reschedule", "english.s0.register_shift"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_PRAGMATICS,
-                auto_check=make_auto_check("writing_check", min_words=50, keywords=["could", "thursday"]),
+                auto_check=make_auto_check("writing_check", min_words=50, keywords=["thursday"], optional_keywords=["could"]),
             ),
             make_task(
                 "en08-i2",
@@ -839,7 +839,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.refusal_reschedule", "english.s0.register_shift"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_PRAGMATICS,
-                auto_check=make_auto_check("writing_check", min_words=45, keywords=["afraid", "confirm"]),
+                auto_check=make_auto_check("writing_check", min_words=45, keywords=["thursday"], optional_keywords=["afraid", "sorry", "confirm"]),
             ),
         ],
         delayed_retests=[
@@ -866,7 +866,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.pragmatic_request", "english.s0.refusal_reschedule", "english.s0.register_shift"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_PRAGMATICS,
-                auto_check=make_auto_check("writing_check", min_words=45, keywords=["would", "friday"]),
+                auto_check=make_auto_check("writing_check", min_words=45, keywords=["friday"], optional_keywords=["would"]),
             ),
             make_task(
                 "en08-r2",
@@ -890,7 +890,7 @@ ENGLISH_UNITS_6_TO_10: dict[str, dict] = {
                 skill_ids=["english.s0.refusal_reschedule", "english.s0.register_shift"],
                 kind="short_write",
                 rubric_levels=_RUBRIC_PRAGMATICS,
-                auto_check=make_auto_check("writing_check", min_words=45, keywords=["hey", "saturday"]),
+                auto_check=make_auto_check("writing_check", min_words=45, keywords=["saturday"], optional_keywords=["hey"]),
             ),
         ],
         daily_collection=[
@@ -1530,7 +1530,7 @@ ENGLISH_EXAM: dict = {
                 "要点齐全、字数达标，语域得体，时态与情态基本准确，段落逻辑清楚。",
                 "90–120 词节奏紧凑地道，时间轴、情态梯度、委婉改期与衔接词全部一次到位，零 Chinglish。",
             ),
-            auto_check=make_auto_check("writing_check", min_words=90, keywords=["could", "already", "however"]),
+            auto_check=make_auto_check("writing_check", min_words=90, keywords=["already"], optional_keywords=["could", "however"]),
         ),
     ],
     "delayed_retests": [

@@ -607,6 +607,10 @@ def offense_checks():
         assert d["pending_sleep"] == {"sleeping-message": True}
         interaction_valence_add(d, [("sleep-rate", amount)], 1, now, sleep=True)
         assert d["valence"] == expected
+    # 安卓旧版 pending_sleep 为 JSON 数组：桌面必须同样能识别睡眠消息（只保留仍在 pending 的 uid）
+    d = interaction_norm({"pending": {"sleeping-message": False, "live": False},
+                          "pending_sleep": ["sleeping-message", "stale-message", "live"]})
+    assert d["pending_sleep"] == {"sleeping-message": True, "live": True}, d["pending_sleep"]
     assert "睡眠期间" in interaction_prompt({}, 0, False, {"joy": (None, "开心")}, sleep=True)
     d = interaction_norm({"offenses": [record], "valence_cooldowns": {"joy": now + 1},
                           "valence_chain_until": now + 1, "burst_until": 1})

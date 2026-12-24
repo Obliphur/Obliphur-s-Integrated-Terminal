@@ -633,6 +633,10 @@ class FlowMixin:
         self._active_reply_after = max((int(m.get("reply_after") or 0) for m in self.messages
                                         if m.get("role") == "me" and int(m.get("ts") or 0) <= self._req_ts), default=0)
         batch = self._reply_begin()
+        if kind == "retry":
+            _sent = (self.cfg.get("retry") or {}).get("sent_parts")
+            if isinstance(_sent, list):
+                batch.sent_parts = [str(x) for x in _sent if str(x or "").strip()]
         profile = self.profile()
         system = self.persona_system_for(self.persona_name(), self.split_on())
         dynamic = self.memory_block() + self.joint_system_note()
@@ -713,6 +717,12 @@ class FlowMixin:
             fmt_warns, self._format_warnings = self._format_warnings, []
             note += ("\n【上次回复格式提醒】你上一轮回复存在格式偏差（" + "；".join(fmt_warns)[:400]
                      + "），系统已自动容错或重试修正。本轮请严格遵守工具参数定义（字段名、类型、范围及 refuse/silent 独占规则），避免再犯。")
+        if kind == "retry" and batch.sent_parts:
+            note += ("\n" + oit_text(
+                "你上一轮已经发出并显示在聊天里的内容仍然保留（如下）。重试时请不要原样重复这些已显示的内容，"
+                "只补写尚未发出的后续部分；如需更正，直接给出新的后续内容：\n"
+                + "\n---\n".join(batch.sent_parts)[-4000:]
+            ))
         if msgs and msgs[-1]["role"] == "user":
             msgs[-1]["content"] += "\n\n" + note
         else:

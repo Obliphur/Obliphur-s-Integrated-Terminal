@@ -394,6 +394,7 @@ function _sendImmersiveMessage(promptText, imageData) {
     lesson_mode: jobKind === 'lesson',
     lesson_id: jobLessonId,
     exercise_id: jobExId,
+    session_id: (immersiveMode.trainingSession && immersiveMode.trainingSession.id) || '',
     detached_resume: jobKind === 'practice' && !!immersiveMode.detached,
   }).then(r => {
     if (!r || !r.ok) {

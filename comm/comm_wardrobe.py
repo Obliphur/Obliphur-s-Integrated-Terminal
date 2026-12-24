@@ -2,6 +2,7 @@
 
 import copy
 import re
+import zlib
 
 PARTS = (("head", "头部"), ("face", "面部"), ("body", "身体"), ("arms", "手臂"),
          ("hands", "手部"), ("lower_body", "下半身"), ("feet", "脚部"), ("external", "外部装饰"))
@@ -410,11 +411,20 @@ def preset_outfits(owner_id: str) -> list[dict]:
     return result
 
 
+def owner_slug(owner_id: str) -> str:
+    """owner_id → 稳定可用的衣物 ID 前缀；纯中文名不再全部折叠成同一个下划线串。"""
+    key = str(owner_id or "").split(".", 1)[0].lower()
+    ascii_part = re.sub(r"[^A-Za-z0-9_.-]", "_", key)[:40]
+    if ascii_part.strip("_."):
+        return ascii_part or "persona"
+    return "p" + f"{zlib.crc32(key.encode('utf-8')) & 0xffffffff:08x}"
+
+
 def default_items(owner_id: str) -> list[dict]:
     key = "user" if owner_id == "user" else str(owner_id or "").split(".", 1)[0].lower()
     source = _DEFAULT_ITEMS.get(key, _DEFAULT_ITEMS.get(key.removesuffix(".txt"), []))
     if not source and key not in _DEFAULT_ITEMS:
-        prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", key or "persona")[:40]
+        prefix = owner_slug(owner_id)
         source = [
             _item(f"{prefix}_underwear_top", "不透内衣上装", "body", "C"),
             _item(f"{prefix}_bra", "日常胸罩", "body", "C"),
@@ -496,8 +506,7 @@ def normalize_items(raw_items, owner_id: str = "") -> list[dict]:
             seen.add(item["id"])
             items.append(item)
     if owner_id and owner_id != "user" and not any(_is_bra(item) for item in items):
-        key = str(owner_id).split(".", 1)[0].lower()
-        prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", key or "persona")[:40]
+        prefix = owner_slug(owner_id)
         bra_id = f"{prefix}_bra"
         if bra_id not in seen:
             items.append(_item(bra_id, "日常胸罩", "body", "C"))

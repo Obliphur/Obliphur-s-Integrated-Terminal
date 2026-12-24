@@ -1671,19 +1671,19 @@ class CourseStore:
             formal = [s for s in sessions if s.get("mode") != "fun"]
             eval_set = formal if formal else sessions
             avg_score = round(sum(float(s.get("score", 0)) for s in eval_set) / len(eval_set), 1)
-            # 按 (track, unit) 追踪最终是否已通过：同日复盘/订正通过后，不再被较早失败次的硬门槛一票否决
-            unit_later_passed: set[tuple[str, str]] = {
-                (str(s.get("track") or ""), str(s.get("unit") or ""))
-                for s in formal
-                if s.get("grade") in ("pass", "excellent")
-            }
+            # 按 (track, unit) 追踪每次通过的位置：只有排在这次失败之后的通过才豁免它，
+            # 同一天先通过、后失败时，最后的失败仍必须触发硬门槛。
+            last_pass_index: dict[tuple[str, str], int] = {}
+            for idx, s in enumerate(eval_set):
+                if s.get("mode") != "fun" and s.get("grade") in ("pass", "excellent"):
+                    last_pass_index[(str(s.get("track") or ""), str(s.get("unit") or ""))] = idx
             gates: list[str] = []
             highlights: list[str] = []
             weaknesses: list[str] = []
-            for s in eval_set:
+            for idx, s in enumerate(eval_set):
                 if s.get("mode") != "fun":
                     key = (str(s.get("track") or ""), str(s.get("unit") or ""))
-                    if s.get("grade") == "fail" and key in unit_later_passed:
+                    if s.get("grade") == "fail" and last_pass_index.get(key, -1) > idx:
                         pass
                     else:
                         gates.extend(s.get("hard_gate_failed") or [])
@@ -1931,6 +1931,8 @@ class CourseStore:
                 }
             course = self._course(course_id)
             stage = max(0, min(4, int(course.get("stage") or 0)))
+            if trial_only():
+                stage = 0
             if course_id == "music":
                 from .music_stages import MUSIC_STAGES, get_unit_meta
                 stages, get_meta = MUSIC_STAGES, get_unit_meta
@@ -1944,6 +1946,7 @@ class CourseStore:
             stage_meta = stages[stage]
             chapters = []
             for track_name, track_state in (course.get("tracks") or {}).items():
+                track_state = filter_track_state(course_id, track_state)
                 unlocked = list(track_state.get("unlocked_units") or [f"{stage}.1"])
                 def _u_key(u: str) -> tuple[int, int]:
                     ps = str(u).split(".", 1)

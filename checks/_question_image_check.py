@@ -300,6 +300,28 @@ def main() -> None:
         assert "题目图" in arb_seen["sys"]
         assert len(arb_seen["images"]) == 1 and arb_seen["metas"][0]["role"] == "question"
 
+        # 11. 配图截图文档模板的 CSS 百分号不能撞上 % 格式化，且必须真的把 HTML 交给截图器
+        from types import SimpleNamespace
+        from course.question_media_review import screenshot_diagram
+
+        shot = {}
+
+        def _fake_shot(html, width, height, prefix=""):
+            shot["html"] = html
+            shot["width"] = width
+            shot["height"] = height
+            shot["prefix"] = prefix
+            return _TINY_PNG
+
+        fake_mod = SimpleNamespace(screenshot_html=_fake_shot, last_error=lambda: "")
+        svg = '<svg viewBox="0 0 800 400" xmlns="http://www.w3.org/2000/svg"><rect width="800" height="400" fill="#fff"/></svg>'
+        with patch.dict(sys.modules, {"answer_images": fake_mod}):
+            raw = screenshot_diagram(svg)
+        assert raw == _TINY_PNG
+        assert "width:100%" in shot["html"] and "max-height:" in shot["html"]
+        assert "<svg" in shot["html"].lower()
+        assert shot["width"] == 1100 and shot["height"] >= 360
+
     print("question_image_check OK")
 
 

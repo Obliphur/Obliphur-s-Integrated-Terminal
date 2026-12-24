@@ -138,9 +138,9 @@ def schedule_loops(text: str) -> list:
     return out
 
 
-def loop_entries(start: int, end: int, n: int, anchor: int) -> list:
+def loop_entries(start: int, end: int, n: int, anchor: float) -> list:
     """循环段 [start, end) 里从 anchor 时刻起: N 分钟专注 + F(N) 分钟休息交替, 到 end 截断 (anchor = start 就是原来的循环;
-    联合行动之后休息结束的时刻在循环里, 就从那一刻 "立即开始专注")."""
+    联合行动之后休息结束的时刻在循环里, 就从那一刻 "立即开始专注", anchor 可带小数分钟以保留秒级偏移)."""
     rest = max(1, int(round(config.compute_F(n))))
     out = []
     t = anchor

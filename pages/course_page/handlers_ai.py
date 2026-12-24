@@ -312,13 +312,20 @@ class _AIHandlersMixin:
                     parsed_note = ""
                     if lesson_mode and lesson_id:
                         cleaned_reply, parsed_pass, parsed_note = parse_lesson_markers(reply_text)
-                    teacher_confirmed = bool(
-                        exercise_id and body.get("practice_mode", True)
-                        and re.search(r"\[NEXT_READY\]\s*$", cleaned_reply, re.IGNORECASE)
-                        and (self.store.resumes().get(course, {}).get('id') == exercise_id
-                             if body.get('detached_resume') else
-                             self._confirm_practice_exercise(course, unit, exercise_id=exercise_id))
-                    )
+                    teacher_confirmed = False
+                    if (exercise_id and body.get("practice_mode", True)
+                            and re.search(r"\[NEXT_READY\]\s*$", cleaned_reply, re.IGNORECASE)):
+                        if body.get('detached_resume'):
+                            teacher_confirmed = self.store.resumes().get(course, {}).get('id') == exercise_id
+                        else:
+                            confirmed_ex = self._confirm_practice_exercise(course, unit, exercise_id=exercise_id)
+                            teacher_confirmed = bool(confirmed_ex)
+                            if teacher_confirmed and isinstance(confirmed_ex, dict):
+                                self._record_immersive_teacher_evidence_safe(
+                                    course, unit, confirmed_ex,
+                                    session_id=str(body.get("session_id") or body.get("training_session_id") or ""),
+                                    feedback=cleaned_reply,
+                                )
                     if teacher_confirmed:
                         self.store.save_resume(course, {'ts': time.time_ns() // 1_000_000}, clear_id=exercise_id)
                     lesson_passed = False

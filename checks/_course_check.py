@@ -906,6 +906,12 @@ def _run_main_checks():
             assert d_ok["passed"] and d_ok["score"] == 100.0
             d_miss = grade_dictation_sentence("Despite the tight schedule we finished", "Despite the schedule")
             assert not d_miss["passed"] and any(w["status"] == "missing" for w in d_miss["word_diff"])
+            # 多写的每一个词都要扣分，第一个 extra 不能免费
+            d_extra1 = grade_dictation_sentence("the quick brown fox jumps over the lazy dog", "the quick brown fox banana jumps over the lazy dog")
+            d_extra2 = grade_dictation_sentence("the quick brown fox jumps over the lazy dog", "the quick brown fox banana jumps over the lazy dog apple")
+            assert d_extra1["score"] < 100.0 and d_extra2["score"] < d_extra1["score"]
+            assert sum(1 for w in d_extra1["word_diff"] if w["status"] == "extra") == 1
+            assert sum(1 for w in d_extra2["word_diff"] if w["status"] == "extra") == 2
 
             drill_s = generate_english_drill_session("1.1", mode="lesson")
             assert len(drill_s["questions"]) == 6
@@ -2199,6 +2205,9 @@ run().catch(e=>{console.error(e);process.exitCode=1});
     # 3) parse_eval_verdict & 物理单位清洗
     assert _pev_p0("**结论：** PASS\n分析清晰。")[0] is True
     assert _pev_p0("【结论】NEEDS_WORK\n缺少边界讨论。")[0] is False
+    assert _pev_p0("**PASS**\n解答正确。")[0] is True
+    assert _pev_p0("**NEEDS_WORK**\n缺少边界讨论。")[0] is False
+    assert _pev_p0("`PASS`\n无误。")[0] is True
     assert _pev_p0('{"passed": true, "feedback": "完全等价"}') == (True, "完全等价")
     assert _npa_p0("10m/s²") == "10" and _npa_p0("5cm") == "5" and _npa_p0("10km") == "10" and _npa_p0("50Hz") == "50"
 
@@ -2303,6 +2312,21 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         _sub_y = _rs.submit_daily_report(persona="Claudia")
         assert _sub_y is not None
 
+    # 3b) 硬门槛豁免必须按时间顺序：先过后败不能豁免，先败后过才豁免
+    with tempfile.TemporaryDirectory() as _rep_tmp2:
+        _rs2 = CourseStore(_rep_tmp2)
+        _d = "2026-12-04"
+        _rs2.record_session("theory", "0.1", 95.0, "excellent", day=_d)
+        _rs2.record_session("theory", "0.1", 40.0, "fail", hard_gate_failed=["红线"], day=_d)
+        _rep2 = _rs2.build_daily_report(day=_d)
+        assert _rep2 is not None and "红线" in _rep2["hard_gate_failed"] and _rep2["overall_grade"] != "pass"
+    with tempfile.TemporaryDirectory() as _rep_tmp3:
+        _rs3 = CourseStore(_rep_tmp3)
+        _rs3.record_session("theory", "0.1", 40.0, "fail", hard_gate_failed=["红线"], day=_d)
+        _rs3.record_session("theory", "0.1", 95.0, "excellent", day=_d)
+        _rep3 = _rs3.build_daily_report(day=_d)
+        assert _rep3 is not None and _rep3["hard_gate_failed"] == []
+
     # 4) 双端 devsync "course" 文档单调合并
     with tempfile.TemporaryDirectory() as _sync_a, tempfile.TemporaryDirectory() as _sync_b:
         _sa = CourseStore(_sync_a)
@@ -2314,6 +2338,29 @@ run().catch(e=>{console.error(e);process.exitCode=1});
         assert _sb.apply_sync_doc(_doc_a) is True
         assert _sb.snapshot()["stage"] == 1 and "1.1" in _sb.snapshot()["tracks"]["theory"]["unlocked_units"]
         assert "chemistry" in _sb.enabled_courses()
+
+    # 4b) 错题本合并：sub_tags / image_hashes 必须保序并集，新旧两侧都不能被覆盖丢掉
+    from course.course_sync import merge_wrong_book as _mwb
+    for _later in ("local", "remote"):
+        _old = "2026-01-01T00:00:00Z"
+        _new = "2026-01-03T00:00:00Z"
+        if _later == "local":
+            _loc = [{"id": "w1", "exercise_id": "w1", "updated_at": _new, "sub_tags": ["A", "B"], "image_hashes": ["h1", "h2"]}]
+            _rem = [{"id": "w1", "exercise_id": "w1", "updated_at": _old, "sub_tags": ["B", "C"], "image_hashes": ["h2", "h3"]}]
+            _want_tags, _want_hashes = ["A", "B", "C"], ["h1", "h2", "h3"]
+        else:
+            _loc = [{"id": "w1", "exercise_id": "w1", "updated_at": _old, "sub_tags": ["A", "C"], "image_hashes": ["h2", "h1"]}]
+            _rem = [{"id": "w1", "exercise_id": "w1", "updated_at": _new, "sub_tags": ["A", "B"], "image_hashes": ["h1", "h3"]}]
+            _want_tags, _want_hashes = ["A", "B", "C"], ["h1", "h3", "h2"]
+        _mw, _ch = _mwb(_loc, _rem)
+        assert _ch and _mw[0]["sub_tags"] == _want_tags, _mw[0]
+        assert _mw[0]["image_hashes"] == _want_hashes, _mw[0]
+    _mw2, _ = _mwb(
+        [{"id": "w2", "sub_tags": ["t%d" % i for i in range(16)], "image_hashes": ["h%d" % i for i in range(64)]}],
+        [{"id": "w2", "updated_at": "2026-01-02T00:00:00Z", "sub_tags": ["newtag"], "image_hashes": ["newhash"]}],
+    )
+    assert len(_mw2[0]["sub_tags"]) == 16 and "newtag" in _mw2[0]["sub_tags"]
+    assert len(_mw2[0]["image_hashes"]) == 64 and "newhash" in _mw2[0]["image_hashes"]
 
     # 5) 安卓课程资源零漂移自检
     _drift = verify_android_resources()

@@ -9,7 +9,7 @@ from pathlib import Path
 import ai_assist
 from .comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_EXAMPLE, DEFAULT_ROUTINE, DEFAULT_PROFILE
 from .comm_templates import TEMPLATE_SUFFIX, compile_template, validate_template
-from .comm_persona import PROFILE_SUFFIX, companion_base, list_personas
+from .comm_persona import PROFILE_SUFFIX, companion_base, list_personas, pid_of
 from .comm_prompt import prefix_prompt
 from .persona_codec import MAX_PERSONA, decode, encode, protected_name, read_file as read_persona_file
 
@@ -186,7 +186,7 @@ def draft_parts(draft: Draft):
     return parts
 
 
-def _parse_draft(reply: str, manual_profile: str = "") -> Draft:
+def _parse_draft(reply: str, manual_profile: str = "", owner_id: str = "") -> Draft:
     cleaned = re.sub(r"^\s*\x60{3}(?:json)?\s*\n|\n\s*\x60{3}\s*$", "", str(reply or "").strip(), flags=re.IGNORECASE)
     try:
         data = json.loads(cleaned)
@@ -205,7 +205,7 @@ def _parse_draft(reply: str, manual_profile: str = "") -> Draft:
         if wardrobe:
             catalog = json.loads(wardrobe)
             from .comm_wardrobe import normalize_items, normalize_outfit
-            items = normalize_items(catalog.get("items"), owner_id="generated")
+            items = normalize_items(catalog.get("items"), owner_id=owner_id or "generated")
             if len(items) < 8 or not isinstance(catalog.get("outfit"), dict):
                 raise ValueError
             item_catalog = {item["id"]: item for item in items}
@@ -250,7 +250,7 @@ def generate(profile, title: str, requirements: str, manual_profile: str,
     body = "\n\n".join(("【OIT 聊天前置协议】", prefix_prompt(), "【Claudia 参考文件】", *refs,
                           "【用户创作要求】", request))
     reply = chat(profile, system, [{"role": "user", "content": body}], max_tokens=8192).strip()
-    return _parse_draft(reply, manual_profile)
+    return _parse_draft(reply, manual_profile, pid_of(str(title or "").strip() + ".txt"))
 
 
 def revise(profile, title: str, current: Draft, instruction: str,
@@ -292,7 +292,7 @@ def revise(profile, title: str, current: Draft, instruction: str,
     body = "\n\n".join(("【OIT 聊天前置协议】", prefix_prompt(), "【Claudia 参考文件】", *refs,
                           "【当前草稿与修改要求】", request))
     reply = chat(profile, system, [{"role": "user", "content": body}], max_tokens=8192).strip()
-    return _parse_draft(reply)
+    return _parse_draft(reply, owner_id=pid_of(str(title or "").strip() + ".txt"))
 
 
 def all_file_names(folder: str, title: str):

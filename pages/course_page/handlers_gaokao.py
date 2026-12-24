@@ -320,6 +320,7 @@ class _GaokaoHandlersMixin:
         session_id: str,
         effective_mode: str,
         fw: dict | None,
+        keep_current: bool = False,
     ) -> dict | None:
         """出题后核验并持久化 assessment_plan 与训练会话元数据。"""
         if not isinstance(ex, dict) or not ex.get("id"):
@@ -346,6 +347,27 @@ class _GaokaoHandlersMixin:
                 ex = updated
         else:
             ex.update(meta)
+        if session_id and hasattr(self, "_update_training_session_locked"):
+            try:
+                from course.competency_evidence import update_session_current_question
+
+                qsummary = {
+                    "question_id": str(ex.get("id") or ""),
+                    "id": str(ex.get("id") or ""),
+                    "stem": str(ex.get("stem") or "")[:2000],
+                    "chapter_id": str(module_id or ""),
+                    "effective_mode": effective_mode,
+                    "converted_to_practice": bool(ex.get("converted_to_practice")),
+                    "assessment_plan": copy.deepcopy(plan) if plan else [],
+                }
+                # 每题都登记 question_ids；只有真正顶替当前题的题（keep_current=False）才改为 current_question
+                self._update_training_session_locked(
+                    session_id,
+                    lambda ses: update_session_current_question(
+                        ses, qsummary, make_current=not bool(keep_current)),
+                )
+            except Exception:
+                pass
         return ex
 
     def _build_grading_competency_prompt_for_exercise(self, course_id: str, store, module_id: str, exercise_id: str) -> str:
@@ -483,6 +505,14 @@ class _GaokaoHandlersMixin:
             eff_mode = str(ex.get("effective_mode") or "test").strip().lower()
             if eff_mode not in ("test", "practice", "variant", "review"):
                 eff_mode = "test"
+            from course.competency_evidence import question_converted_to_practice
+
+            sessions_map = comp.get("sessions") if isinstance(comp.get("sessions"), dict) else {}
+            session_obj = sessions_map.get(eff_session_id) if eff_session_id else None
+            converted = bool(ex.get("converted_to_practice")) or question_converted_to_practice(session_obj, ex_id)
+            if converted:
+                # 独立题看提示后被前端转为「本题辅助练习」：证据必须按辅助练习记录，不能算独立检验
+                eff_mode = "practice"
             mode_label = "independent" if eff_mode in ("test", "review") else ("practice" if eff_mode == "practice" else "smart")
 
             raw_plan = ex.get("assessment_plan") if isinstance(ex.get("assessment_plan"), list) else []
@@ -557,6 +587,7 @@ class _GaokaoHandlersMixin:
                             "mode": mode_label,
                             "effective_mode": eff_mode,
                             "assisted": eff_mode == "practice",
+                            "converted_to_practice": converted,
                             "hint_count": 0,
                             "passed": row["passed"],
                             "cause": row["cause"],
@@ -605,6 +636,7 @@ class _GaokaoHandlersMixin:
                     "mode": mode_label,
                     "effective_mode": eff_mode,
                     "assisted": eff_mode == "practice",
+                    "converted_to_practice": converted,
                     "hint_count": 0,
                     "passed": passed,
                     "cause": cause,
@@ -612,6 +644,69 @@ class _GaokaoHandlersMixin:
                     "framework_version": fw_ver,
                     "target_level": t_lvl,
                 })
+        except Exception:
+            pass
+
+    def _record_immersive_teacher_evidence_safe(
+        self,
+        course_id: str,
+        module_id: str,
+        ex: dict | None,
+        *,
+        session_id: str = "",
+        feedback: str = "",
+    ) -> None:
+        """沉浸式刷题经主教师 [NEXT_READY] 确认后，把这次作答计入能力证据与学习报告。
+
+        主教师只给出是否掌握的整体确认，不编造逐问错因：按 assessment_plan 的每个分项记为通过；
+        该题若已被前端转为本题辅助练习，则按辅助练习写入（_record_competency_evidence_safe 会读会话状态）。
+        """
+        if not isinstance(ex, dict) or not str(ex.get("id") or "").strip():
+            return
+        if self._should_skip_competency_evidence(ex):
+            return
+        try:
+            # 同一道题的主教师确认可能因断线重放或学生再问一句而重复到达。
+            # 若该题在相同证据口径下已经全部通过，就不再递增 rev，避免白白
+            # 把已经生成的报告标成过期，也避免重复计入「本次训练」。
+            store = getattr(self, "store", None)
+            if store is not None and hasattr(store, "get_competency_state"):
+                comp = store.get_competency_state() or {}
+                from course.competency_evidence import question_converted_to_practice
+                eff_sid = str(session_id or ex.get("training_session_id") or "").strip()
+                session_obj = (comp.get("sessions") or {}).get(eff_sid) if eff_sid else None
+                converted = bool(ex.get("converted_to_practice")) or question_converted_to_practice(session_obj, ex.get("id"))
+                eff_mode = "practice" if converted else str(ex.get("effective_mode") or "test").strip().lower()
+                if eff_mode not in ("test", "practice", "variant", "review"):
+                    eff_mode = "test"
+                plan = ex.get("assessment_plan") if isinstance(ex.get("assessment_plan"), list) else []
+                ev_map = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
+                plan_ids: list[str] = []
+                for idx, p in enumerate(plan, start=1):
+                    if not isinstance(p, dict):
+                        continue
+                    try:
+                        p_idx = int(p.get("part_index") or idx)
+                    except (TypeError, ValueError):
+                        p_idx = idx
+                    plan_ids.append(f"ev_gk_{course_id}_{ex['id']}_p{p_idx}")
+                prior = [ev_map.get(eid) for eid in plan_ids]
+                if plan_ids and all(
+                    isinstance(row, dict) and bool(row.get("passed"))
+                    and str(row.get("effective_mode") or "") == eff_mode
+                    and bool(row.get("assisted")) == (eff_mode == "practice")
+                    and bool(row.get("converted_to_practice")) == converted
+                    and not row.get("voided")
+                    for row in prior
+                ):
+                    return
+            ev_ex = dict(ex)
+            ev_ex["passed"] = True
+            ev_ex["grade"] = "pass"
+            ev_ex["cause"] = ""
+            ev_ex["process_feedback"] = str(feedback or ev_ex.get("process_feedback") or "").strip()[:240]
+            ev_ex.pop("competency_evidence", None)
+            self._record_competency_evidence_safe(course_id, module_id, ev_ex, session_id=session_id)
         except Exception:
             pass
 
@@ -672,7 +767,10 @@ class _GaokaoHandlersMixin:
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
                 )
-                ex = self._finalize_exercise_competency_plan(store, mid, ex, targets, part_count, session_id, eff_mode, fw)
+                ex = self._finalize_exercise_competency_plan(
+                    store, mid, ex, targets, part_count, session_id, eff_mode, fw,
+                    keep_current=bool(body.get("keep_current")),
+                )
                 ex = self._verify_exercise(ex, subj)
                 return {"ok": True, "exercise": ex, subj: store.snapshot()}
             except Exception as exc:
@@ -829,7 +927,10 @@ class _GaokaoHandlersMixin:
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
                 )
-                ex = self._finalize_exercise_competency_plan(self.oep_math, mid, ex, targets, part_count, session_id, eff_mode, fw)
+                ex = self._finalize_exercise_competency_plan(
+                    self.oep_math, mid, ex, targets, part_count, session_id, eff_mode, fw,
+                    keep_current=bool(body.get("keep_current")),
+                )
                 ex = self._verify_exercise(ex, "oep")
                 return {"ok": True, "exercise": ex, "oep": self.oep_math.snapshot("oep"), "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -936,7 +1037,10 @@ class _GaokaoHandlersMixin:
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
                 )
-                ex = self._finalize_exercise_competency_plan(self.gaokao_physics, mid, ex, targets, part_count, session_id, eff_mode, fw)
+                ex = self._finalize_exercise_competency_plan(
+                    self.gaokao_physics, mid, ex, targets, part_count, session_id, eff_mode, fw,
+                    keep_current=bool(body.get("keep_current")),
+                )
                 ex = self._verify_exercise(ex, "physics")
                 return {"ok": True, "exercise": ex, "physics": self.gaokao_physics.snapshot()}
             except Exception as exc:
@@ -1053,7 +1157,10 @@ class _GaokaoHandlersMixin:
                     learner_context=learner_ctx,
                     generate_solution=not bool(verifier),
                 )
-                ex = self._finalize_exercise_competency_plan(self.gaokao_chinese, mid, ex, targets, part_count, session_id, eff_mode, fw)
+                ex = self._finalize_exercise_competency_plan(
+                    self.gaokao_chinese, mid, ex, targets, part_count, session_id, eff_mode, fw,
+                    keep_current=bool(body.get("keep_current")),
+                )
                 ex = self._verify_exercise(ex, "chinese")
                 return {"ok": True, "exercise": ex, "chinese": self.gaokao_chinese.snapshot()}
             except Exception as exc:

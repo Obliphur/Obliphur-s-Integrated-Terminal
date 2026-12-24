@@ -235,6 +235,33 @@ def main():
         clock[0] += timedelta(seconds=5); c.tick()
         assert c.visible()[-1]["text"] == "网络恢复了"
 
+        # 流式中断后的自动重试：模型重放已经显示的旧段时必须去重，只补新尾段；连续失败继续累计前缀。
+        first_fail = task("第一批\n<oit_message>\n第二批\n<oit_message>\n第三批", ("第一批\n<oit_message>\n",), fail=True)
+        start(first_fail, "重试去重")
+        clock[0] += timedelta(milliseconds=600); c.tick()
+        assert c.visible()[-1]["text"] == "第一批"
+        end(first_fail)
+        assert c.cfg["retry"].get("sent_parts") == ["第一批"], c.cfg.get("retry")
+        second_fail = task("第一批\n<oit_message>\n第二批\n<oit_message>\n第三批", ("第一批\n<oit_message>\n第二批\n<oit_message>\n",), fail=True)
+        clock[0] += timedelta(seconds=60); c.tick()
+        assert second_fail["ready"].wait(3)
+        c.tick()
+        clock[0] += timedelta(milliseconds=700); c.tick()
+        assert c.visible()[-1]["text"] == "第二批", [m["text"] for m in c.visible()]
+        end(second_fail)
+        assert c.cfg["retry"].get("sent_parts") == ["第一批", "第二批"], c.cfg.get("retry")
+        final_reply = task("第一批\n<oit_message>\n第二批\n<oit_message>\n第三批")
+        clock[0] += timedelta(seconds=60); c.tick()
+        assert final_reply["ready"].wait(3)
+        note = "\n".join(str(m.get("content") or "") for m in calls[-1])
+        assert "不要原样重复" in note and "第一批" in note and "第二批" in note
+        end(final_reply)
+        clock[0] += timedelta(seconds=5); c.tick()
+        texts = [m["text"] for m in c.visible()]
+        assert texts.count("第一批") == 1 and texts.count("第二批") == 1, texts
+        assert texts[-1] == "第三批"
+        assert not c.cfg.get("retry")
+
         # 完整响应的待发正文可持久化，未验证片段重启后不复活。
         saved = task("持久化正文", ("持久化正文\n<oit_message>\n",))
         saved["text"] = "持久化正文\n<oit_message>\n"
@@ -412,6 +439,37 @@ def main():
         held_m["shown"] = c._ms()
         c_peer.apply_doc(c.sync_doc())
         assert not peer_held.get("hold") and peer_held["at"] == "2026-11-24T05:30:00", peer_held
+        # 回归：缓存主动消息在 blocked() 时不得提前计未读/响铃，解除 hold 后只计一次
+        pro_dir = tempstore.mkdtemp("misc", prefix="comm-delivery-pro-")
+        pro_now = [datetime(2027, 5, 2, 9, 0, 0)]
+        c_pro = comm.Comm(pro_dir, personas, now=lambda: pro_now[0])
+        c_pro.set_cfg(persona="小夏.txt", split_send=False)
+        c_pro.viewing = False
+        c_pro.unread = 0
+        c_pro.blocked = lambda: "睡眠中不能沟通"
+        ping_state = {"n": 0}
+
+        def _count_ping():
+            ping_state["n"] += 1
+            return True
+
+        c_pro._ping = _count_ping
+        c_pro.cfg["dream_notes"] = {
+            "day": "2027-05-02",
+            "proactive_pool": [{"slot": "any", "text": "缓存主动消息"}],
+        }
+        c_pro._pro_fire("pro-booked", pro_now[0], pro_now[0], 1.0, "[系统] 主动联系")
+        pro_msg = next(m for m in c_pro.messages if m.get("role") == "ai" and m.get("text") == "缓存主动消息")
+        assert pro_msg.get("hold") is True
+        assert c_pro.unread == 0, c_pro.unread
+        assert ping_state["n"] == 0
+        c_pro.blocked = lambda: ""
+        pro_now[0] += timedelta(minutes=1)
+        c_pro._release_held()
+        assert c_pro.unread == 1, c_pro.unread
+        assert ping_state["n"] == 1
+        assert pro_msg.get("pinged") is True
+        c_pro.flush(); c_pro.voice.close()
         c_peer.flush(); c_peer.voice.close()
     finally:
         for item in all_tasks:

@@ -91,7 +91,7 @@ def follow_delay(profile: dict, override: float = None) -> float:
 # ══════════════ 管理器 ══════════════
 from .comm_interaction import InteractionMixin, interaction_norm, tension_clean
 from .comm_tools import ToolsMixin
-from .comm_delivery import DeliveryMixin, ReplyBatch, reply_parts
+from .comm_delivery import DeliveryMixin, ReplyBatch, reply_parts, reply_delivered_parts
 from .comm_relationship import RelationshipMixin, TAG as RELATIONSHIP_TAG
 from ai_assist.ai_tools import unpack, args_of, text_of, warnings_of
 
@@ -1914,6 +1914,19 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         upstream_error = kind in ("user", "retry") and err_kind in ("upstream", "network")
         keep_upstream_retry = upstream_retry or upstream_error
         upstream_kind = err_kind if err_kind in ("upstream", "network") else str(prev_rt.get("kind") or "upstream")
+
+        def _retry_state(n: int, *, upstream: bool) -> dict:
+            state = {"at": self._ms(), "n": n}
+            if upstream:
+                state.update({"upstream": True, "kind": upstream_kind})
+            old = prev_rt.get("sent_parts") if isinstance(prev_rt.get("sent_parts"), list) else []
+            sent = [str(x) for x in old if str(x or "").strip()] + [
+                str(x) for x in reply_delivered_parts(batch) if str(x or "").strip()
+            ]
+            if sent:
+                state["sent_parts"] = sent[-50:]
+            return state
+
         if self.hard_block():                           # 等回复的时候"无言为真"生效了: 这条回复不要了
             if coread_wait:
                 self._coread_ask_end("{name} 没有回复, 共读室没有打开")
@@ -2077,7 +2090,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             if keep_upstream_retry:
                 n = int(prev_rt.get("n") or 0) + 1
                 if n <= RETRY_MAX:
-                    self.cfg["retry"] = {"at": self._ms(), "n": n, "upstream": True, "kind": upstream_kind}
+                    self.cfg["retry"] = _retry_state(n, upstream=True)
                 else:
                     self.cfg["retry"] = {}
                     self.log(f"RETRY {upstream_kind} stopped after {RETRY_MAX} attempts")
@@ -2096,7 +2109,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 rt = self.cfg.get("retry") or {}
                 if not rt.get("hold"):                      # 用户的新消息存着 (对方在专注 / 睡眠): 保持存着, 不改成 10 分钟后重试
                     n = int(rt.get("n") or 0) + 1
-                    self.cfg["retry"] = {"at": self._ms(), "n": n} if n <= RETRY_MAX else {"at": 0, "n": n}
+                    self.cfg["retry"] = _retry_state(n, upstream=False) if n <= RETRY_MAX else {"at": 0, "n": n}
                     self.save_cfg()
         else:
             if not keep_upstream_retry:
@@ -2135,7 +2148,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 if keep_upstream_retry:
                     n = int(prev_rt.get("n") or 0) + 1
                     if n <= RETRY_MAX:
-                        self.cfg["retry"] = {"at": self._ms(), "n": n, "upstream": True, "kind": upstream_kind}
+                        self.cfg["retry"] = _retry_state(n, upstream=True)
                     else:
                         self.cfg["retry"] = {}
                     self.save_cfg()

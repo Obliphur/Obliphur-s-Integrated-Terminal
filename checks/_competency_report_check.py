@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -1117,6 +1118,253 @@ def test_handler_evidence_retry_upsert():
         assert second["evidence_text"] == "订正后正确"
 
 
+def test_immersive_teacher_confirmation_feeds_learning_report():
+    """沉浸式刷题经主教师 [NEXT_READY] 确认也应写入学习报告；转练题按辅助练习计量，本次训练按场次筛选。"""
+    from types import SimpleNamespace
+    from course.oep_math import OEPMathStore
+    from course.competency_framework import build_assessment_plan_targets
+    from course.competency_evidence import _is_independent_ev
+    from pages.course_page.page import CoursePage
+
+    with tempfile.TemporaryDirectory() as td:
+        store = CourseStore(td)
+        fw = build_pilot_framework("oep")
+        store.save_competency_framework("oep", fw)
+        oep = OEPMathStore(td, course_store=store)
+        page = object.__new__(CoursePage)
+        page.data_dir = td
+        page.store = store
+        page.oep_math = oep
+        page.gaokao_physics = page.gaokao_chinese = page.gaokao_chemistry = None
+        page.gaokao_biology = page.gaokao_english = None
+        page.ai_store = SimpleNamespace()
+        page.registry = SimpleNamespace(get=lambda _cid: SimpleNamespace(name="高考数学"))
+        page._teacher_jobs_lock = threading.Lock()
+        page._teacher_jobs = {}
+        page._web_server = None
+        page._destroyed = False
+        page.attempt_media = None
+        page._ai_profile = lambda role="teacher": None
+        page._build_learner_summary = lambda course: ""
+
+        rstart = page._handle_report_action("training_session_start", {
+            "course_id": "oep", "mode": "independent", "scope": "chapter",
+            "scope_ids": ["M01"], "question_type": "normal",
+        })
+        assert rstart and rstart["ok"], rstart
+        sid = rstart["session"]["id"]
+        all_abs = [ab for dim in fw["dimensions"] for ab in dim["sub_abilities"]]
+        targets = build_assessment_plan_targets(
+            fw, {"target_ability_id": all_abs[0]["id"]}, chapter_id="M01", part_count=1,
+        )
+
+        def _raw_ex(ex_id, stem):
+            return {
+                "id": ex_id, "module_id": "M01", "stem": stem, "expected_answer": "1",
+                "answer": "1", "solution": "解析", "status": "pending", "question_type": "normal",
+                "difficulty": 50, "novelty": 40,
+            }
+
+        ex1 = _raw_ex("ex_teacher_ev_1", "第一题")
+        with oep._lock:
+            oep._state.setdefault("exercises", {})["M01"] = ex1
+            oep._save()
+        ex1 = page._finalize_exercise_competency_plan(
+            oep, "M01", ex1, targets, 1, sid, "test", fw, keep_current=False,
+        )
+        assert ex1.get("assessment_plan") and ex1.get("training_session_id") == sid, ex1
+        ses_now = store.get_competency_state()["sessions"][sid]
+        assert ses_now["current_question"]["question_id"] == ex1["id"], ses_now
+        assert ex1["id"] in ses_now["question_ids"], ses_now
+
+        page.ai_store = SimpleNamespace(ask_teacher=lambda **kw: {
+            "exchange": {"id": 123, "reply": "做对了！[NEXT_READY]"}, "context": {},
+        })
+
+        def _ask_and_wait(ex_id):
+            r = page._handle_ai_action("ai_teacher_ask", {
+                "course": "oep", "unit": "M01", "prompt": "交卷",
+                "exercise_id": ex_id, "practice_mode": True,
+            })
+            assert r and r.get("ok") and r.get("job_id"), r
+            for _ in range(300):
+                st = page._handle_ai_action("ai_teacher_job_status", {"job_id": r["job_id"]})
+                if st.get("status") != "running":
+                    return st
+                time.sleep(0.01)
+            raise AssertionError("teacher ask job timeout")
+
+        # N0：主教师确认后，本次作答要写入 competency.evidence 并计入学习报告
+        st1 = _ask_and_wait(ex1["id"])
+        assert st1.get("status") == "done" and st1.get("teacher_confirmed") is True, st1
+        comp = store.get_competency_state()
+        evs1 = [ev for ev in comp["evidence"].values() if ev.get("question_id") == ex1["id"]]
+        assert evs1, "teacher confirmation must write competency evidence"
+        assert all(ev.get("passed") and ev.get("session_id") == sid and ev.get("effective_mode") == "test"
+                   and not ev.get("assisted") for ev in evs1), evs1
+        ov1 = page._handle_report_action("report_get_overview", {
+            "course_id": "oep", "preset": "session", "session_id": sid,
+            "start_day": "2026-01-01", "end_day": "2026-01-07",
+        })["overview"]
+        assert ov1["completed_questions"] == 1 and ov1["independent_questions"] == 1, ov1
+        assert ov1["period"]["session_id"] == sid
+        assert ov1["period"]["start_day"] == local_day_from_ms(ses_now["started_at"]), ov1["period"]
+        # 重放同一条 [NEXT_READY] 不应再次递增证据 rev 或重复计入本次训练。
+        _revs_before = {eid: int(ev.get("rev") or 1) for eid, ev in comp["evidence"].items()
+                        if ev.get("question_id") == ex1["id"]}
+        assert _revs_before
+        st1_again = _ask_and_wait(ex1["id"])
+        assert st1_again.get("status") == "done" and st1_again.get("teacher_confirmed") is True, st1_again
+        comp = store.get_competency_state()
+        _revs_after = {eid: int(ev.get("rev") or 1) for eid, ev in comp["evidence"].items()
+                       if ev.get("question_id") == ex1["id"]}
+        assert _revs_after == _revs_before, (_revs_before, _revs_after)
+        ov1_again = page._handle_report_action("report_get_overview", {
+            "course_id": "oep", "preset": "session", "session_id": sid,
+            "start_day": "2026-01-01", "end_day": "2026-01-07",
+        })["overview"]
+        assert ov1_again["completed_questions"] == 1 and ov1_again["independent_questions"] == 1, ov1_again
+
+        # N1：独立题被前端转为辅助练习后，即使证据原文是 test，也不能再按独立题统计
+        ex2 = _raw_ex("ex_teacher_ev_2", "第二题")
+        with oep._lock:
+            oep._state["exercises"]["M01"] = ex2
+            oep._save()
+        ex2 = page._finalize_exercise_competency_plan(
+            oep, "M01", ex2, targets, 1, sid, "test", fw, keep_current=False,
+        )
+        rconv = page._handle_report_action("training_session_convert_practice", {
+            "session_id": sid, "question_id": ex2["id"],
+        })
+        assert rconv and rconv["ok"], rconv
+        assert rconv["session"]["current_question"]["converted_to_practice"] is True, rconv["session"]
+        st2 = _ask_and_wait(ex2["id"])
+        assert st2.get("status") == "done" and st2.get("teacher_confirmed") is True, st2
+        comp = store.get_competency_state()
+        evs2 = [ev for ev in comp["evidence"].values() if ev.get("question_id") == ex2["id"]]
+        assert evs2 and all(ev.get("effective_mode") == "practice" and ev.get("assisted") is True
+                            and ev.get("converted_to_practice") is True and not _is_independent_ev(ev)
+                            for ev in evs2), evs2
+        ov2 = page._handle_report_action("report_get_overview", {
+            "course_id": "oep", "preset": "session", "session_id": sid,
+            "start_day": "2026-01-01", "end_day": "2026-01-07",
+        })["overview"]
+        assert ov2["completed_questions"] == 2, ov2
+        assert ov2["independent_questions"] == 1 and ov2["assisted_questions"] == 1, ov2
+        assert ov2["hint_used_questions"] == 1, ov2
+
+        # N2：队列中 keep_current 的题只登记 question_ids，不抢走 current_question
+        ex3 = _raw_ex("ex_teacher_ev_3", "排队题")
+        with oep._lock:
+            oep._state.setdefault("exercise_queue", {})["M01"] = [ex3]
+            oep._save()
+        ex3 = page._finalize_exercise_competency_plan(
+            oep, "M01", ex3, targets, 1, sid, "test", fw, keep_current=True,
+        )
+        ses_after = store.get_competency_state()["sessions"][sid]
+        assert ex3["id"] in ses_after["question_ids"], ses_after
+        assert ses_after["current_question"]["question_id"] == ex2["id"], ses_after
+
+        # N3：画像的「本次训练」必须按 session_id 过滤，而不是只按日期/旧日期窗口
+        upsert_evidence(comp, {
+            "id": "ev_teacher_other_session", "session_id": "ses_other_profile",
+            "question_id": "q_other", "course_id": "oep", "chapter_id": "M01",
+            "ability_id": all_abs[1]["id"], "dimension_id": fw["dimensions"][0]["id"],
+            "effective_mode": "test", "passed": True, "submitted_at": _local_ms(2026, 12, 20, 12, 0),
+            "submitted_day": "2026-12-20",
+        })
+        store.save_competency_state(comp)
+        prof = page._handle_report_action("report_get_profile", {
+            "course_id": "oep", "preset": "session", "session_id": sid,
+            "start_day": "2026-01-01", "end_day": "2026-01-07",
+        })
+        assert prof["ok"], prof
+        assert prof["profile"]["abilities"][all_abs[1]["id"]]["sample_size"] == 0, prof["profile"]["abilities"][all_abs[1]["id"]]
+        assert prof["profile"]["abilities"][all_abs[0]["id"]]["sample_size"] > 0
+        assert prof["period"]["session_id"] == sid
+        assert prof["period"]["start_day"] == ov2["period"]["start_day"]
+
+        # 初次打开「本次训练」且未带 session_id：自动选最近场次，日期沿用该场次而不是前端预填的 7 天
+        ov3 = page._handle_report_action("report_get_overview", {
+            "course_id": "oep", "preset": "session",
+            "start_day": "2026-01-01", "end_day": "2026-01-07",
+        })["overview"]
+        assert ov3["period"]["session_id"] == sid and ov3["completed_questions"] == 2, ov3
+
+
+def test_builtin_formal_sessions_feed_competency_report():
+    """内置三科正式完成的练习也要写入能力证据，不能只落在旧统计里。"""
+    from types import SimpleNamespace
+    from pages.course_page.page import CoursePage
+    import config
+
+    old_flag = getattr(config, "COURSE_STAGE0_TRIAL_ONLY", True)
+    with tempfile.TemporaryDirectory() as td:
+        store = CourseStore(td)
+        for cid in ("music", "literature", "english"):
+            store.save_competency_framework(cid, build_pilot_framework(cid))
+        page = object.__new__(CoursePage)
+        page.store = store
+        page._ai_profile = lambda role="teacher": None
+        page._web_server = None
+        page._destroyed = False
+        config.COURSE_STAGE0_TRIAL_ONLY = False
+        try:
+            def _ev_count(cid):
+                return sum(
+                    1 for ev in (store.get_competency_state().get("evidence") or {}).values()
+                    if ev.get("course_id") == cid
+                )
+
+            r = page._handle_builtin_action("finish_theory_session", {
+                "unit_id": "0.1", "results": [], "practice_mode": "similar",
+            })
+            assert r and r.get("ok"), r
+            assert _ev_count("music") == 1, store.get_competency_state().get("evidence")
+
+            r = page._handle_builtin_action("finish_performance_session", {
+                "unit_id": "0.1", "takes": [], "practice_mode": "similar",
+            })
+            assert r and r.get("ok"), r
+            assert _ev_count("music") == 2, store.get_competency_state().get("evidence")
+
+            r = page._handle_builtin_action("lit_submit_session", {
+                "payload": {"unit_id": "0.1", "practice_mode": "similar"},
+                "use_ai": False, "record": True,
+            })
+            assert r and r.get("ok"), r
+            assert _ev_count("literature") == 1, store.get_competency_state().get("evidence")
+
+            r = page._handle_builtin_action("eng_start_drill", {
+                "unit_id": "0.1", "practice_mode": "similar", "force_ai": False,
+            })
+            assert r and r.get("ok") and r.get("session"), r
+            sess = r["session"]
+            answers = {}
+            for q in (sess.get("questions") or []):
+                qid = str((q or {}).get("id") or "")
+                if qid:
+                    answers[qid] = "A"
+                    break
+            r = page._handle_builtin_action("eng_submit_drill", {
+                "session": sess, "answers": answers, "record": True,
+            })
+            assert r and r.get("ok"), r
+            assert _ev_count("english") == 1, store.get_competency_state().get("evidence")
+
+            r = page._handle_builtin_action("eng_submit_writing", {
+                "payload": {
+                    "unit_id": "0.1", "unit": "0.1", "draft": "This is a test.",
+                    "practice_mode": "similar",
+                },
+                "use_ai": False, "record": True,
+            })
+            assert r and r.get("ok"), r
+            assert _ev_count("english") == 2, store.get_competency_state().get("evidence")
+        finally:
+            config.COURSE_STAGE0_TRIAL_ONLY = old_flag
+
+
 def main() -> None:
     test_handler_evidence_retry_upsert()
     test_math_three_question_chain()
@@ -1129,6 +1377,8 @@ def main() -> None:
     test_nav_order_and_course_html_js_syntax()
     test_phases_one_to_five_invariants()
     test_vision_evidence_and_loop_metrics()
+    test_immersive_teacher_confirmation_feeds_learning_report()
+    test_builtin_formal_sessions_feed_competency_report()
     print("_competency_report_check OK")
 
 

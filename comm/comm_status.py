@@ -241,7 +241,7 @@ class StatusMixin:
         entries = ctx["entries"] if ctx else self._entries()
         if not entries:
             return {}
-        t = now.hour * 60 + now.minute
+        t = now.hour * 60 + now.minute + now.second / 60.0 + now.microsecond / 60_000_000
         best = None                                           # (开始时刻, 结束时刻, 条目): 重叠时取最晚开始的那段
         for e in entries:
             for shift in (0, -24 * 60):                       # 今天 / 昨天开始的跨零点段

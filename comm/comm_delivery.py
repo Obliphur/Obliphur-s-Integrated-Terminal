@@ -57,6 +57,29 @@ def reply_parts(text):
     return ReplyParts().feed(text, final=True)
 
 
+def reply_sent_hit(sent_parts, skip, part):
+    """重试回复重放了已经显示的旧分段时返回跳过后的位置；未命中返回 -1。"""
+    text = str(part or "").strip()
+    if not text:
+        return -1
+    for idx in range(max(0, int(skip)), len(sent_parts or [])):
+        if str(sent_parts[idx] or "").strip() == text:
+            return idx + 1
+    return -1
+
+
+def reply_delivered_parts(batch):
+    """失败时已经真正显示（不再带 pending_reply）的文本分段，供下一轮重试去重。"""
+    out = []
+    for m in (batch.messages if batch else []):
+        if "pending_reply" in m or m.get("_answer_image_slot"):
+            continue
+        text = str(m.get("text") or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
 class ReplyBatch:
     def __init__(self, epoch, source, after):
         self.epoch, self.source, self.after = epoch, source, after
@@ -64,6 +87,10 @@ class ReplyBatch:
         self.messages = []
         self.cancelled = False
         self.finished = False
+        # 上一轮失败前已经显示的内容：重试时模型若从头重放，要跳过这些分段
+        self.sent_parts = []
+        self.sent_skip = 0
+        self.sent_done = False
 
 
 ANSWER_IMAGE_TOKEN = "<oit_answer_image>"
@@ -124,6 +151,12 @@ class DeliveryMixin:
                 if is_claudia(self.persona_name()):
                     part = to_halfwidth(part)
                 if part:
+                    if batch.sent_parts and not batch.sent_done and batch.sent_skip < len(batch.sent_parts):
+                        hit = reply_sent_hit(batch.sent_parts, batch.sent_skip, part)
+                        if hit >= 0:
+                            batch.sent_skip = hit
+                            continue
+                        batch.sent_done = True
                     self._reply_queue(part, batch)
                     dirty = True
         if dirty:
@@ -171,6 +204,20 @@ class DeliveryMixin:
         """校验完整响应后补入尾段，已入队或已发出的前段不重复添加。"""
         batch = batch or ReplyBatch(self._epoch, self._req_ts, self._active_reply_after)
         norm_parts = reply_parts(text)
+        if batch.sent_parts:
+            # 与流式路径用同一规则剥掉上一轮已显示的旧分段（重放整段时不能二次显示）
+            kept = []
+            skip = 0
+            done = False
+            for part in norm_parts:
+                if not done and skip < len(batch.sent_parts):
+                    hit = reply_sent_hit(batch.sent_parts, skip, part)
+                    if hit >= 0:
+                        skip = hit
+                        continue
+                    done = True
+                kept.append(part)
+            norm_parts = kept
         existing = [ANSWER_IMAGE_TOKEN if m.get("_answer_image_slot") else m["text"] for m in batch.messages]
         if norm_parts[:len(existing)] != existing:
             # 服务商改写了已预发的正文时，不把冲突内容追加为第二份回复。

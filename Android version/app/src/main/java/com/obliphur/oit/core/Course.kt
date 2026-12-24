@@ -424,6 +424,29 @@ class CourseProgressStore(private val dataDir: File) {
             materialFamily, prompt, criteria, skillIds,
         ) == null
 
+    /** 兼容桌面写入的旧记录：补齐 id / created_at / practice_mode，并保留 Android 旧字段别名。 */
+    private fun normalizePracticeLog(cid: String, uid: String, row: JSONObject): JSONObject {
+        val out = JSONObject(row.toString())
+        val mode = out.optString("practice_mode").ifBlank { out.optString("mode") }.ifBlank { "similar" }
+        val created = out.optString("created_at").ifBlank { out.optString("ts") }
+        if (out.optString("practice_mode").isBlank()) out.put("practice_mode", mode)
+        if (out.optString("mode").isBlank()) out.put("mode", mode)
+        if (out.optString("created_at").isBlank()) out.put("created_at", created)
+        if (out.optString("ts").isBlank()) out.put("ts", created)
+        if (out.optString("id").isBlank()) {
+            val seed = listOf(
+                cid, uid, created, mode, out.optString("task_type"), out.optString("source"),
+                out.optString("material_ref"), out.optString("score"),
+            ).joinToString("|")
+            out.put("id", "pl_" + UUID.nameUUIDFromBytes(seed.toByteArray()).toString().replace("-", "").take(10))
+        }
+        if (out.optString("course").isBlank()) out.put("course", cid)
+        if (out.optString("unit_id").isBlank()) out.put("unit_id", uid)
+        if (!out.has("skill_ids")) out.put("skill_ids", JSONArray())
+        if (!out.has("done_ids")) out.put("done_ids", JSONArray())
+        return out
+    }
+
     /** 追加一条单元循环练习记录到 unit_practice_logs（绝不覆盖 stage0_trials 结业记录）。单课每单元最多保留最近 60 条。 */
     @Synchronized
     fun appendUnitPracticeLog(
@@ -438,6 +461,8 @@ class CourseProgressStore(private val dataDir: File) {
         taskType: String = "",
         materialRef: String = "",
         durationSec: Int = 0,
+        skillIds: List<String> = emptyList(),
+        doneIds: List<String> = emptyList(),
     ): Boolean {
         val cid = courseId.trim().lowercase()
         val uid = unitId.trim().ifBlank { "0.1" }.take(24)
@@ -446,18 +471,25 @@ class CourseProgressStore(private val dataDir: File) {
         val logsRoot = root.optJSONObject("unit_practice_logs") ?: JSONObject().also { root.put("unit_practice_logs", it) }
         val courseLogs = logsRoot.optJSONObject(cid) ?: JSONObject().also { logsRoot.put(cid, it) }
         val arr = courseLogs.optJSONArray(uid) ?: JSONArray().also { courseLogs.put(uid, it) }
+        val now = stage0NowIso()
+        val pm = mode.trim().ifBlank { "similar" }.take(32)
         val entry = JSONObject()
-            .put("ts", stage0NowIso())
+            .put("id", "pl_" + UUID.randomUUID().toString().replace("-", "").take(10))
+            .put("created_at", now)
+            .put("ts", now)
             .put("course", cid)
             .put("unit_id", uid)
-            .put("mode", mode.trim().ifBlank { "similar" }.take(32))
+            .put("practice_mode", pm)
+            .put("mode", pm)
             .put("source", source.trim().ifBlank { "local" }.take(40))
             .put("assisted", assisted)
             .put("novel", novel)
-            .put("weak_tags", JSONArray(weakTags.map { it.trim().take(60) }.filter { it.isNotBlank() }.take(8)))
+            .put("skill_ids", JSONArray(skillIds.map { it.trim().take(120) }.filter { it.isNotBlank() }.take(12)))
+            .put("weak_tags", JSONArray(weakTags.map { it.trim().take(160) }.filter { it.isNotBlank() }.take(12)))
             .put("task_type", taskType.trim().take(40))
-            .put("material_ref", materialRef.trim().take(120))
+            .put("material_ref", materialRef.trim().take(160))
             .put("duration_sec", durationSec.coerceAtLeast(0))
+            .put("done_ids", JSONArray(doneIds.map { it.trim().take(100) }.filter { it.isNotBlank() }.take(20)))
         if (score != null && score.isFinite()) {
             entry.put("score", score.coerceIn(0.0, 100.0))
         }
@@ -466,20 +498,24 @@ class CourseProgressStore(private val dataDir: File) {
         return Store.write(desktopStateFile, root)
     }
 
-    /** 读取指定课程（可选单元）的循环练习日志（按时间升序返回）。 */
+    /** 读取指定课程（可选单元）的循环练习日志（按时间升序返回，兼容桌面字段）。 */
     @Synchronized
     fun unitPracticeLogs(courseId: String, unitId: String? = null): List<JSONObject> {
+        val cid = courseId.trim().lowercase()
         val courseLogs = Store.readObjCached(desktopStateFile)
             ?.optJSONObject("unit_practice_logs")
-            ?.optJSONObject(courseId.trim().lowercase()) ?: return emptyList()
+            ?.optJSONObject(cid) ?: return emptyList()
+        val pairs = mutableListOf<Pair<String, JSONObject>>()
         if (!unitId.isNullOrBlank()) {
-            return courseLogs.optJSONArray(unitId.trim())?.objects().orEmpty()
+            val uid = unitId.trim()
+            courseLogs.optJSONArray(uid)?.objects().orEmpty().forEach { pairs.add(uid to it) }
+        } else {
+            courseLogs.keys().forEach { uid ->
+                courseLogs.optJSONArray(uid)?.objects().orEmpty().forEach { pairs.add(uid to it) }
+            }
         }
-        val all = mutableListOf<JSONObject>()
-        courseLogs.keys().forEach { uid ->
-            courseLogs.optJSONArray(uid)?.objects()?.let(all::addAll)
-        }
-        return all.sortedBy { parseStage0Instant(it.optString("ts")) ?: Instant.EPOCH }
+        return pairs.map { (uid, row) -> normalizePracticeLog(cid, uid, row) }
+            .sortedBy { parseStage0Instant(it.optString("created_at")) ?: Instant.EPOCH }
     }
 
     /** 提取指定课程（可选单元）近期循环练习记录的薄弱标签。 */
@@ -1172,6 +1208,23 @@ class CourseProgressStore(private val dataDir: File) {
             .put("enabled_courses", JSONArray(CourseCatalog.courses().map { it.id }.filter { it in enabledCourses() }))
         val courses = root?.optJSONObject("courses") ?: JSONObject()
         root?.optJSONObject("stage0_trials")?.let { trials -> out["stage0_trials"] = JSONObject(trials.toString()) }
+        root?.optJSONObject("unit_practice_logs")?.let { rawLogs ->
+            val outLogs = JSONObject()
+            rawLogs.keys().forEach { cid ->
+                if (cid !in listOf("music", "literature", "english")) return@forEach
+                val units = rawLogs.optJSONObject(cid) ?: return@forEach
+                val outUnits = JSONObject()
+                units.keys().forEach { uid ->
+                    val rows = units.optJSONArray(uid)?.objects().orEmpty()
+                        .map { normalizePracticeLog(cid, uid, it) }
+                        .sortedBy { parseStage0Instant(it.optString("created_at")) ?: Instant.EPOCH }
+                        .takeLast(60)
+                    outUnits.put(uid, JSONArray().apply { rows.forEach { put(it) } })
+                }
+                outLogs.put(cid, outUnits)
+            }
+            if (outLogs.length() > 0) out["unit_practice_logs"] = outLogs
+        }
         for (cid in listOf("music", "literature", "english")) {
             val cobj = courses.optJSONObject(cid) ?: continue
             val tracksOut = JSONObject()
@@ -1365,6 +1418,37 @@ class CourseProgressStore(private val dataDir: File) {
                             merged.put("history", JSONArray().apply { mergedHistory.forEach { put(it) } })
                             if (merged.toString() != old.toString()) {
                                 local.put(taskId, merged)
+                                changed = true
+                            }
+                        }
+                    }
+                }
+                key == "unit_practice_logs" -> {
+                    val localRoot = root.optJSONObject("unit_practice_logs") ?: JSONObject().also { root.put("unit_practice_logs", it) }
+                    value.keys().forEach { cid ->
+                        if (cid !in listOf("music", "literature", "english")) return@forEach
+                        val units = value.optJSONObject(cid) ?: return@forEach
+                        val localC = localRoot.optJSONObject(cid) ?: JSONObject().also { localRoot.put(cid, it) }
+                        units.keys().forEach { uid ->
+                            val arr = localC.optJSONArray(uid) ?: JSONArray()
+                            val byId = LinkedHashMap<String, JSONObject>()
+                            for (i in 0 until arr.length()) {
+                                val raw = arr.optJSONObject(i) ?: continue
+                                val norm = normalizePracticeLog(cid, uid, raw)
+                                val id = norm.optString("id")
+                                if (id.isNotBlank() && !byId.containsKey(id)) byId[id] = norm
+                            }
+                            units.optJSONArray(uid)?.objects().orEmpty().forEach { raw ->
+                                val norm = normalizePracticeLog(cid, uid, raw)
+                                val id = norm.optString("id")
+                                if (id.isNotBlank() && !byId.containsKey(id)) byId[id] = norm
+                            }
+                            val rows = byId.values
+                                .sortedBy { parseStage0Instant(it.optString("created_at")) ?: Instant.EPOCH }
+                                .takeLast(60)
+                            val mergedArr = JSONArray().apply { rows.forEach { put(it) } }
+                            if (mergedArr.toString() != arr.toString()) {
+                                localC.put(uid, mergedArr)
                                 changed = true
                             }
                         }

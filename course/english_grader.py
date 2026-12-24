@@ -488,7 +488,7 @@ def grade_dictation_sentence(target: str, response: str) -> dict:
                 diff.append({"word": res_tokens[k], "status": "extra", "expected": ""})
 
     extra_count = sum(1 for d in diff if d["status"] == "extra")
-    raw_ratio = matched / max(1, len(tgt_tokens) + max(0, extra_count - 1) * 0.35)
+    raw_ratio = matched / max(1, len(tgt_tokens) + extra_count * 0.35)
     score = round(max(0.0, min(100.0, raw_ratio * 100.0)), 1)
     pass_line, _ = get_grade_thresholds("english")
     return {

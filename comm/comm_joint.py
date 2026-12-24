@@ -451,13 +451,23 @@ class JointMixin:
             self._joint_set({"rest_until": want.isoformat(timespec="seconds")})
 
     def _joint_tick(self, now):
-        """联合行动的时间到了 / 错过了."""
+        """联合行动的时间到了 / 错过了 (切到别的人设后，也要处理之前那个人设遗留的待开始联合行动)."""
         j = self._joint()
+        foreign = False
+        if not j:
+            # 联合行动的记录是全聊天共享的一份，带 pid；当前聊天对象不是它时仍需按时触发/判错过
+            raw = self.cfg.get("joint")
+            if isinstance(raw, dict) and raw.get("state") and raw.get("pid") and raw.get("pid") != self.pid:
+                j, foreign = raw, True
+            else:
+                return
         st = j.get("state")
         if st in ("invite", "wait") and self._ms() - int(j.get("ts") or 0) >= JOINT_INVITE_TTL * 1000:
             self._joint_set({"state": ""})                     # 发出的邀请 5 分钟没人接受 / 回复: 自动清理 (1.0.428, 1.0.429 连用户发起的也算)
             return
         if st == "queued":
+            if foreign:                                        # 别的对象的待发邀请：切回去时再投递，不能操作当前聊天
+                return
             if not self.leader() or not any(m.get("uid") == j.get("message") and not m.get("hold") for m in self.messages):
                 return
             self._op_deliver()
@@ -474,7 +484,8 @@ class JointMixin:
         elif st == "invite" and now > a:                      # 对方发起的邀请, 用户一直没有接受 / 拒绝, 约定的开始时间过了
             if self.leader():
                 self._joint_set({"state": "missed"})
-                self._joint_note("用户没有回应你发起的联合行动 (已经错过).")
+                if not foreign:
+                    self._joint_note("用户没有回应你发起的联合行动 (已经错过).")
         elif st == "yes":
             if now >= a and self._joint_due_id != j.get("id"):
                 self._joint_due_id = str(j.get("id"))
@@ -482,7 +493,8 @@ class JointMixin:
                     self.on_joint_due(dict(j))
             if now > a + timedelta(seconds=JOINT_LATE) and self.leader():
                 self._joint_set({"state": "missed"})
-                self._joint_note(f"用户答应了联合行动, 却在约定的开始时间 ({a:%H:%M}) 过了 {JOINT_LATE // 60} 分钟后还没有开始合约: 视为用户放弃了 (放了你的鸽子).")
+                if not foreign:
+                    self._joint_note(f"用户答应了联合行动, 却在约定的开始时间 ({a:%H:%M}) 过了 {JOINT_LATE // 60} 分钟后还没有开始合约: 视为用户放弃了 (放了你的鸽子).")
 
     def _joint_status(self, now, pid=None) -> dict:
         """联合行动同步阶段对方的状态: 合约进行中跟着用户的计时器 (专注 / 休息), 合约结束后一直休息到休息时间结束; 不在同步阶段 = {}."""
@@ -517,7 +529,7 @@ class JointMixin:
         now = self.now()
         if now < t:
             return None
-        tmin = t.hour * 60 + t.minute
+        tmin = t.hour * 60 + t.minute + t.second / 60.0 + t.microsecond / 60_000_000
         for idx, (s, e, n) in enumerate(self._loop_cache):
             for back in (0, 1):                               # 0: 循环从 T 这一天开始; 1: 循环从前一天开始 (跨零点)
                 tm = tmin + back * 1440
@@ -558,7 +570,13 @@ class JointMixin:
                         f"你休息到 {until:%H:%M}; 休息结束后按规则 X 重新计算日程.")
             info = self._joint_shift_info()
             if info:
-                lines = "\n".join(f"{x['start'] % 1440 // 60}:{x['start'] % 60:02d}-{x['end'] % 1440 // 60}:{x['end'] % 60:02d}:{x['label']}"
+                def _fmt_min(value: float) -> str:
+                    total = int(round(float(value) * 60)) % 86400
+                    hh, rem = divmod(total, 3600)
+                    mm, ss = divmod(rem, 60)
+                    return f"{hh}:{mm:02d}" if ss == 0 else f"{hh}:{mm:02d}:{ss:02d}"
+
+                lines = "\n".join(f"{_fmt_min(x['start'])}-{_fmt_min(x['end'])}:{x['label']}"
                                   for x in info["loop"])
                 return (f"\n\n[联合行动之后重新计算的日程] 休息结束后你立即开始专注, 到 {info['until']:%H:%M} 为止循环部分的日程改成 "
                         f"(以此为准, 原来的循环部分作废):\n{lines}")

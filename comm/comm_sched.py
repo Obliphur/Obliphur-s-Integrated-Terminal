@@ -306,7 +306,7 @@ class SchedMixin:
 
         entries: 别的对象的日程条目 (默认是现在聊的); 午饭 / 晚饭这种别的名字也算空闲段 (_seg_kind 里归成 idle).
         """
-        t = now.hour * 60 + now.minute
+        t = now.hour * 60 + now.minute + now.second / 60.0 + now.microsecond / 60_000_000
         best = None                                                # (开始, 结束): 重叠时取最晚开始的那段
         for e in (entries if entries is not None else self._entries()):
             if e["kind"] not in ("idle", "rest"):
@@ -317,7 +317,7 @@ class SchedMixin:
                     best = (start, end)
         if not best:
             return None
-        left = (best[1] - t) * 60 - now.second - now.microsecond / 1e6
+        left = (best[1] - t) * 60
         if left < min_left:
             return None
         base = datetime.combine(now.date(), datetime.min.time())

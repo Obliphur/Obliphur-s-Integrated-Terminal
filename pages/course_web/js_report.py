@@ -84,6 +84,12 @@ async function _rptLoadOverview() {
     reportState.overviewData = r;
     if (reportState.preset === 'session' && !reportState.sessionId && Array.isArray(r.sessions) && r.sessions.length) {
       reportState.sessionId = r.sessions[0].id;
+      if (r.overview && r.overview.period) {
+        reportState.startDay = r.overview.period.start_day || reportState.startDay;
+        reportState.endDay = r.overview.period.end_day || reportState.endDay;
+      }
+      await _rptLoadOverview();
+      return;
     }
   } else reportState.error = (r && r.error) || '加载学习概况失败';
 }
@@ -99,6 +105,13 @@ async function _rptLoadProfile() {
   if (seq !== _rptActiveSeq || sig !== _rptLoadSig('profile')) return;
   if (r && r.ok) {
     reportState.profileData = r;
+    if (reportState.preset === 'session' && !reportState.sessionId && r.period && r.period.session_id) {
+      reportState.sessionId = r.period.session_id;
+      reportState.startDay = r.period.start_day || reportState.startDay;
+      reportState.endDay = r.period.end_day || reportState.endDay;
+      await _rptLoadProfile();
+      return;
+    }
     const dims = (r.profile && r.profile.dimensions) || [];
     if (reportState.selectedDimId && !dims.some(d => d.id === reportState.selectedDimId)) reportState.selectedDimId = '';
   } else reportState.error = (r && r.error) || '加载素养画像失败';

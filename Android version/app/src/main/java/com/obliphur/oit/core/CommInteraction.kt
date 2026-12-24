@@ -37,7 +37,8 @@ data class CommInteraction(
         .put("burst_consent_asked", burstConsentAsked)
         .put("burst_consent", JSONObject(burstConsent))
         .put("burst_consent_pending_until", burstConsentPendingUntil)
-        .put("pending", JSONObject(pending)).put("pending_sleep", JSONArray(pendingSleep.toList()))
+        .put("pending", JSONObject(pending))
+        .put("pending_sleep", JSONObject(pendingSleep.associateWith { true }))
         .put("gain_until", gainUntil)
         .put("burst_days", JSONArray(burstDays)).put("morning_day", morningDay)
         .put("gain_cooldowns", JSONObject(gainCooldowns))
@@ -236,7 +237,16 @@ data class CommInteraction(
             o?.optString("day") ?: "", maxOf(0L, o?.optLong("ts") ?: 0L), maxOf(0L, o?.optLong("burst_until") ?: 0L),
             o?.optJSONObject("pending")?.let { p -> p.keys().asSequence().filter { p.opt(it) is Boolean }
                 .toList().takeLast(Comm.KEEP).associateWith { p.getBoolean(it) } } ?: emptyMap(),
-            o?.optJSONArray("pending_sleep")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf { it.isNotBlank() } }.toSet() } ?: emptySet(),
+            run {
+                val sleepObj = o?.optJSONObject("pending_sleep")
+                if (sleepObj != null) {
+                    sleepObj.keys().asSequence().filter { sleepObj.optBoolean(it, false) }.toSet()
+                } else {
+                    o?.optJSONArray("pending_sleep")?.let { a ->
+                        (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }.toSet()
+                    } ?: emptySet()
+                }
+            },
             maxOf(0L, o?.optLong("gain_until") ?: 0L),
             o?.optJSONArray("burst_days")?.let { a -> (0 until a.length()).mapNotNull { i ->
                 (a.opt(i) as? String)?.takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }

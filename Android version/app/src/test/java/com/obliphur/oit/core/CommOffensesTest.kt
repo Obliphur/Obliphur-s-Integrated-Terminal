@@ -36,6 +36,16 @@ class CommOffensesTest {
         val pending = CommInteraction(pending = mapOf("sleeping-message" to false),
             pendingSleep = setOf("sleeping-message", "stale-message"))
         assertEquals(setOf("sleeping-message"), CommInteraction.parse(pending.json()).pendingSleep)
+        // 兼容旧 Android 的 JSONArray 与桌面端的 JSONObject 两种 pending_sleep 结构
+        val legacyAndroid = JSONObject()
+            .put("pending", JSONObject(mapOf("sleeping-message" to true)))
+            .put("pending_sleep", JSONArray(listOf("sleeping-message", "stale-message")))
+        assertEquals(setOf("sleeping-message"), CommInteraction.parse(legacyAndroid).pendingSleep)
+        val desktopJson = JSONObject()
+            .put("pending", JSONObject(mapOf("desktop-message" to true)))
+            .put("pending_sleep", JSONObject(mapOf("desktop-message" to true, "stale-message" to true)))
+        assertEquals(setOf("desktop-message"), CommInteraction.parse(desktopJson).pendingSleep)
+        assertEquals(setOf("sleeping-message", "stale-message"), pending.json().getJSONObject("pending_sleep").keys().asSequence().toSet())
         assertTrue(pending.note(0, false, mapOf("joy" to (null to "开心")), sleep = true).contains("0.5"))
     }
 

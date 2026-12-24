@@ -246,6 +246,32 @@ def main():
         assert not any(item["id"] == "style_pin" for item in styled.rooms[persona_room_id("NewOne.txt")]["wardrobe"]["items"])
         assert styled.outfit_of("NewOne.txt")["head"][0]["id"] == "style_pin"
 
+        # 自动补的胸罩 ID 必须按 owner 唯一：中文名也不能都折叠成同一下划线串，否则全局衣物归属会互相覆盖
+        from comm import comm_author as _ca
+        from comm.comm_persona import pid_of as _pid_of
+        _ward_items = [
+            {"id": "style_top", "name": "上衣", "part": "body", "coverage": "N"},
+            {"id": "style_skirt", "name": "裙子", "part": "lower_body", "coverage": "C"},
+        ] + [{"id": "pin%d" % i, "name": "发夹%d" % i, "part": "head", "coverage": "N"} for i in range(6)]
+        _reply_wardrobe = json.dumps({
+            "persona": "你是测试", "templates": {"blocks": {}}, "profile": "简介",
+            "wardrobe": json.dumps({"items": _ward_items, "outfit": {"body": ["style_top"], "lower_body": ["style_skirt"]}}, ensure_ascii=False),
+        }, ensure_ascii=False)
+        _model = {"base_url": "https://example.com", "model": "test", "api_key": "k"}
+        _wears = []
+        for _title in ("甲", "乙"):
+            _draft = _ca.generate(_model, _title, "测试", "", chat=lambda *a, **k: _reply_wardrobe)
+            _w = json.loads(_draft.wardrobe)
+            _bra = next(x for x in _w["items"] if x["id"].endswith("_bra"))
+            assert _bra["id"] == _pid_of(_title + ".txt") + "_bra", _bra
+            assert _bra["id"] in [x["id"] for x in _w["outfit"]["body"]]
+            _wears.append(_bra["id"])
+        assert len(set(_wears)) == 2, _wears
+        from comm.comm_wardrobe import default_items as _di
+        _ba = {x["id"] for x in _di("小夏.txt") if x["id"].endswith("_bra")}
+        _bb = {x["id"] for x in _di("小秋.txt") if x["id"].endswith("_bra")}
+        assert _ba and _bb and _ba.isdisjoint(_bb), (_ba, _bb)
+
         # 2. 钥匙分发、公共空间与从内部反锁（有钥匙也打不开）
         assert store.has_key("user", "my_home") and not store.has_key("user", c_rid)
         assert store.has_key("Claudia.txt", c_rid)

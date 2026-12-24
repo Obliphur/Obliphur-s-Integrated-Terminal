@@ -196,8 +196,10 @@ def record_active_span(session: dict[str, Any], start_ms: int, end_ms: int) -> d
     return session
 
 
-def update_session_current_question(session: dict[str, Any], question_dict: dict[str, Any] | None) -> dict[str, Any]:
-    """更新会话当前题目，并维护去重后的 question_ids 列表。"""
+def update_session_current_question(
+    session: dict[str, Any], question_dict: dict[str, Any] | None, *, make_current: bool = True,
+) -> dict[str, Any]:
+    """更新会话当前题目，并维护去重后的 question_ids 列表；排队生成的题可只登记 ID。"""
     now = _now_ms()
     if question_dict is None:
         session["current_question"] = None
@@ -211,7 +213,9 @@ def update_session_current_question(session: dict[str, Any], question_dict: dict
         if qid not in qids:
             qids.append(qid)
             session["question_ids"] = qids
-    session["current_question"] = qcopy
+    # 当前题被确认后新生成的题只在队列里；若会话还没有当前题则补设为当前题
+    if make_current or not isinstance(session.get("current_question"), dict):
+        session["current_question"] = qcopy
     session["updated_at"] = max(int(session.get("updated_at") or 0), now)
     return session
 
@@ -237,6 +241,23 @@ def convert_question_to_practice(session: dict[str, Any], question_id: str) -> b
             session["converted_question_ids"] = converted
         session["updated_at"] = max(int(session.get("updated_at") or 0), _now_ms())
         return True
+    return False
+
+
+def question_converted_to_practice(session: dict[str, Any] | None, question_id: str) -> bool:
+    """该题是否已在训练会话里被标记为「本题转练」（当前题标记或转换名单）。"""
+    qid = str(question_id or "").strip()
+    if not qid or not isinstance(session, dict):
+        return False
+    converted = session.get("converted_question_ids") or []
+    if isinstance(converted, list) and qid in {str(x).strip() for x in converted if str(x or "").strip()}:
+        return True
+    cur = session.get("current_question")
+    if isinstance(cur, dict):
+        cur_id = str(cur.get("question_id") or cur.get("id") or "").strip()
+        if cur_id == qid and (bool(cur.get("converted_to_practice"))
+                              or cur.get("effective_mode") == "practice" or bool(cur.get("assisted"))):
+            return True
     return False
 
 
@@ -464,7 +485,11 @@ def regrade_evidence(
 
 
 def _is_independent_ev(ev: dict[str, Any]) -> bool:
-    return (not bool(ev.get("assisted"))) and str(ev.get("effective_mode") or "test") != "practice"
+    return (
+        not bool(ev.get("assisted"))
+        and str(ev.get("effective_mode") or "test") != "practice"
+        and not bool(ev.get("converted_to_practice"))
+    )
 
 
 def _aggregate_observations(evidence_list: list[dict[str, Any]], as_of_ms: int | None) -> dict[str, list[dict[str, Any]]]:
@@ -835,12 +860,15 @@ def build_profile_report(
     end_day: str = "",
     chapter_id: str = "",
     as_of_day: str = "",
+    session_id: str = "",
 ) -> dict[str, Any]:
     """生成单科能力画像或全科汇总卡片（仅使用已保存框架，绝不回退试点框架）。"""
     cid = str(course_id or "all").strip()
+    sid = str(session_id or "").strip()
     frameworks = comp_state.get("frameworks") if isinstance(comp_state.get("frameworks"), dict) else {}
     ev_map = comp_state.get("evidence") if isinstance(comp_state.get("evidence"), dict) else {}
-    all_ev = [v for v in ev_map.values() if isinstance(v, dict)]
+    all_ev = [v for v in ev_map.values() if isinstance(v, dict)
+              and (not sid or str(v.get("session_id") or "") == sid)]
 
     p_start_ms = day_bounds_ms(start_day)[0] if start_day else None
     p_end_ms = day_bounds_ms(end_day)[1] if end_day else None

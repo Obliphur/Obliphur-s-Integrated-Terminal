@@ -503,6 +503,9 @@ def extract_verdict_status(raw: str) -> str:
             cleaned,
         )
         cleaned = re.sub(r"^[\s*#`【\[]+", "", cleaned)
+        # 去掉 Markdown 包裹符号：**PASS** / `PASS` 也要能识别，但保留 NEEDS_WORK 的下划线
+        cleaned = cleaned.replace("**", "").replace("`", "").strip()
+        cleaned = cleaned.strip("*#【[]】 ")
         if re.match(r"^(?:UNREADABLE|无法辨认|看不清)\b", cleaned, re.I):
             return "UNREADABLE"
         if re.match(r"^(?:CONFLICT|图字冲突)\b", cleaned, re.I):

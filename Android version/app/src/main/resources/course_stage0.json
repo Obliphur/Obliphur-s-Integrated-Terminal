@@ -15049,10 +15049,13 @@
               "params": {
                 "min_words": 55,
                 "keywords": [
-                  "make",
-                  "do",
-                  "take"
-                ]
+                  "make|makes|making|made",
+                  "do|does|doing|did|done",
+                  "take|takes|taking|took|taken",
+                  "have|has|having|had",
+                  "get|gets|getting|got|gotten"
+                ],
+                "min_keyword_matches": 4
               }
             }
           },
@@ -15857,7 +15860,9 @@
                 "min_words": 55,
                 "keywords": [
                   "there",
-                  "it",
+                  "it"
+                ],
+                "optional_keywords": [
                   "so"
                 ]
               }
@@ -15927,7 +15932,9 @@
                 "min_words": 55,
                 "keywords": [
                   "there",
-                  "it",
+                  "it"
+                ],
+                "optional_keywords": [
                   "because"
                 ]
               }
@@ -16277,8 +16284,13 @@
                 "keywords": [
                   "advice",
                   "furniture",
+                  "luggage",
+                  "information",
+                  "news",
+                  "a|an",
                   "the"
-                ]
+                ],
+                "min_keyword_matches": 4
               }
             }
           },
@@ -16348,7 +16360,8 @@
                 "keywords": [
                   "information",
                   "news",
-                  "a"
+                  "a|an",
+                  "the"
                 ]
               }
             }
@@ -16669,9 +16682,11 @@
               "params": {
                 "min_words": 55,
                 "keywords": [
-                  "usually",
-                  "prefer",
-                  "belong"
+                  "prefer|prefers|preferred|preferring",
+                  "belong|belongs|belonged|belonging"
+                ],
+                "optional_keywords": [
+                  "usually"
                 ]
               }
             }
@@ -16739,8 +16754,8 @@
               "params": {
                 "min_words": 55,
                 "keywords": [
-                  "know",
-                  "understand",
+                  "know|knows|knew|known|knowing",
+                  "understand|understands|understood|understanding",
                   "currently"
                 ]
               }
@@ -17044,7 +17059,7 @@
               "params": {
                 "min_words": 25,
                 "keywords": [
-                  "since",
+                  "since|for",
                   "ago"
                 ]
               }
@@ -17080,7 +17095,7 @@
                 "min_words": 40,
                 "keywords": [
                   "since",
-                  "already"
+                  "already|yet"
                 ]
               }
             }
@@ -17179,7 +17194,9 @@
               "params": {
                 "min_words": 35,
                 "keywords": [
-                  "since",
+                  "since"
+                ],
+                "optional_keywords": [
                   "yet"
                 ]
               }
@@ -17464,7 +17481,7 @@
               "params": {
                 "min_words": 45,
                 "keywords": [
-                  "don't have to",
+                  "don't have to|doesn't have to",
                   "going to"
                 ]
               }
@@ -17498,7 +17515,7 @@
                 "min_words": 40,
                 "keywords": [
                   "will",
-                  "should"
+                  "should|could"
                 ]
               }
             }
@@ -17532,7 +17549,7 @@
               "params": {
                 "min_words": 45,
                 "keywords": [
-                  "have to",
+                  "have to|has to",
                   "will"
                 ]
               }
@@ -17565,7 +17582,7 @@
                 "min_words": 40,
                 "keywords": [
                   "going to",
-                  "could"
+                  "could|should"
                 ]
               }
             }
@@ -17821,8 +17838,10 @@
               "params": {
                 "min_words": 50,
                 "keywords": [
-                  "could",
                   "thursday"
+                ],
+                "optional_keywords": [
+                  "could"
                 ]
               }
             }
@@ -17853,7 +17872,11 @@
               "params": {
                 "min_words": 45,
                 "keywords": [
+                  "thursday"
+                ],
+                "optional_keywords": [
                   "afraid",
+                  "sorry",
                   "confirm"
                 ]
               }
@@ -17888,8 +17911,10 @@
               "params": {
                 "min_words": 45,
                 "keywords": [
-                  "would",
                   "friday"
+                ],
+                "optional_keywords": [
+                  "would"
                 ]
               }
             }
@@ -17920,8 +17945,10 @@
               "params": {
                 "min_words": 45,
                 "keywords": [
-                  "hey",
                   "saturday"
+                ],
+                "optional_keywords": [
+                  "hey"
                 ]
               }
             }
@@ -18877,8 +18904,10 @@
             "params": {
               "min_words": 90,
               "keywords": [
+                "already"
+              ],
+              "optional_keywords": [
                 "could",
-                "already",
                 "however"
               ]
             }

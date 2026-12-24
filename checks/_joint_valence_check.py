@@ -103,4 +103,54 @@ penalized._interaction_set(dict(interaction_norm({}), valence_initialized=True,
     offenses=[{"id": "old", "at": at, "ts": at, "reason": "test", "forgiven": False}]))
 begin(penalized)
 assert penalized.joint_ended("joint", "completed") and value(penalized) == 24
+
+# 切到别的人设后，原人设遗留的“对方已接受、等待到点开始”的联合行动仍要按时提示 / 过时判错过
+switched = make("switch-joint-tick")
+owner_pid = switched.pid
+clock[0] = datetime(2027, 1, 5, 10, 0)
+due = []
+switched.on_joint_due = lambda j: due.append(j.get("id"))
+switched._joint_set({
+    "id": "switch-yes", "pid": switched.pid, "state": "yes", "terms": [],
+    "start": datetime(2027, 1, 5, 10, 5).isoformat(timespec="seconds"),
+    "end": datetime(2027, 1, 5, 11, 5).isoformat(timespec="seconds"),
+}, replace=True)
+switched.set_cfg(persona="Other.txt")
+assert switched._joint() == {} and switched.cfg["joint"]["pid"] == owner_pid
+clock[0] = datetime(2027, 1, 5, 10, 5)
+switched._joint_tick(clock[0])
+assert due == ["switch-yes"], due
+assert switched.cfg["joint"]["state"] == "yes"
+switched._joint_tick(clock[0])
+assert due == ["switch-yes"], "到点提示只触发一次"
+clock[0] = datetime(2027, 1, 5, 12, 0)
+switched._joint_tick(clock[0])
+assert switched.cfg["joint"]["state"] == "missed", switched.cfg["joint"]
+
+# 联合行动后的循环从 rest_until 的秒级时刻起算，不能把 10:30:45 截成 10:30:00
+sec_path = os.path.join(root, "joint-seconds")
+sec_personas = os.path.join(sec_path, "personas")
+os.makedirs(sec_personas, exist_ok=True)
+with open(os.path.join(sec_personas, "Claudia.txt"), "w", encoding="utf-8") as f:
+    f.write("Claudia")
+import json as _json
+with open(os.path.join(sec_personas, "Claudia_templates.json"), "w", encoding="utf-8") as f:
+    f.write(_json.dumps({"schedule": ["12:30-13:00:空闲", "[循环 14:00-18:00][100min]", "23:30-6:30:睡眠"],
+                         "settings": {}, "blocks": {}}, ensure_ascii=False))
+clock[0] = datetime(2027, 1, 6, 14, 31, 0)
+cs = Comm(sec_path, sec_personas, now=lambda: clock[0], chat_fn=lambda *a, **k: "")
+cs.set_cfg(persona="Claudia.txt", split_send=False)
+cs.state_fn = lambda: "idle"
+sec_day = datetime(2027, 1, 6)
+cs._joint_set({
+    "id": "sec1", "pid": cs.pid, "state": "rest", "terms": [],
+    "ended": sec_day.replace(hour=14, minute=30).isoformat(timespec="seconds"),
+    "rest_until": sec_day.replace(hour=14, minute=30, second=45).isoformat(timespec="seconds"),
+    "result": "completed", "rest_s": 3600,
+}, replace=True)
+info = cs._joint_shift_info()
+assert info and abs(info["loop"][0]["start"] - (14 * 60 + 30.75)) < 1e-6, info
+assert "14:30:45" in cs.joint_system_note(), cs.joint_system_note()
+clock[0] = sec_day.replace(hour=16, minute=10, second=20)
+assert cs.other_status_text() == "专注中", cs.other_status()
 print("joint_valence_check OK")

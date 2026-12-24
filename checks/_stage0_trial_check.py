@@ -131,6 +131,48 @@ def main() -> None:
             })
             assert eng_chk["ok"] and eng_chk["engine"] == "writing_check" and not eng_chk["passed"]
 
+            # 词数够但没有任何目标表达时不得通过；关键词按整词匹配
+            eng_no_kw = (
+                "Rain began to fall before dinner. I stayed inside and watched the water run down the window. "
+                "I lit a small lamp and opened a book about stars. The room felt warm and calm. Later I cooked "
+                "noodles and listened to music until the storm ended. My sister called at seven and asked about "
+                "my plans for the weekend. I told her the weather was too wild for a walk, so we agreed to meet "
+                "on Sunday afternoon. Then I finished my notes and went to bed early."
+            )
+            chk_no_kw = handler._handle_builtin_action("stage0_auto_check", {
+                "course": "english", "unit_id": "0.1", "task_id": eng_u1["id"], "answer": eng_no_kw,
+            })
+            assert chk_no_kw["ok"] and chk_no_kw["word_count"] >= 55 and not chk_no_kw["passed"]
+            assert chk_no_kw["matched_keywords"] == [] and len(chk_no_kw["missing_keywords"]) >= 4
+
+            # 用上 make/take/have/get 四种变形但没写 do，属于题面允许的 4/5，不得误杀
+            eng_four_kw = (
+                "Rain began to pour before dinner, so I made a new plan and stayed inside. I turned on the lamp, "
+                "took a warm cup of tea, and got ready to read a book. Later I had dinner with my family and told "
+                "them about my day. We had a quiet evening at home and I got some rest before bed. The storm "
+                "finally stopped after midnight and the street was calm again."
+            )
+            chk_four = handler._handle_builtin_action("stage0_auto_check", {
+                "course": "english", "unit_id": "0.1", "task_id": eng_u1["id"], "answer": eng_four_kw,
+            })
+            assert chk_four["ok"] and chk_four["word_count"] >= 55 and chk_four["passed"], chk_four
+            assert len(chk_four["matched_keywords"]) == 4
+
+            # 备选表达用 for 代替 since、用 could 代替 should 也应视为达标
+            eng_alt_task = next(t for t in STAGE0_CONTENT["english"]["units"]["0.6"]["guided_practice"] if t["id"] == "en06-g4")
+            chk_alt = handler._handle_builtin_action("stage0_auto_check", {
+                "course": "english", "unit_id": "0.6", "task_id": eng_alt_task["id"],
+                "answer": "I have kept a reading log for three years. I bought my first notebook two months ago and filled it with short notes every evening after dinner.",
+            })
+            assert chk_alt["ok"] and chk_alt["passed"] and "for" in chk_alt["matched_keywords"][0]
+
+            eng_alt2 = next(t for t in STAGE0_CONTENT["english"]["units"]["0.7"]["independent_tasks"] if t["id"] == "en07-i2")
+            chk_alt2 = handler._handle_builtin_action("stage0_auto_check", {
+                "course": "english", "unit_id": "0.7", "task_id": eng_alt2["id"],
+                "answer": "I will help you set up the room before the meeting starts. You could take the early bus and arrive by nine. You don't have to print the paper ticket because the code is enough. Let me know if that time works for you.",
+            })
+            assert chk_alt2["ok"] and chk_alt2["passed"], chk_alt2
+
             # 同步合并：reference_opened 必须单调 OR 保留，不被晚改的 False 覆盖
             doc = store.sync_doc()
             assert "stage0_trials" in doc and i1["id"] in doc["stage0_trials"]["music"]
@@ -187,6 +229,23 @@ def main() -> None:
             assert not p2._handle_web_action({"type": "lit_start_session", "unit_id": "1.1"})["ok"]
             assert not p2._handle_web_action({"type": "eng_start_placement"})["ok"]
             assert not (s2._state.get("sessions") or []), "trial loop practice must not record official sessions"
+
+        # 1.55 试用期下 outline 与练歌/练习日志入口都不得泄露或写入高阶段数据
+        with tempfile.TemporaryDirectory() as tmp_gate:
+            s_gate = CourseStore(tmp_gate)
+            c_gate = s_gate._course("music")
+            c_gate["stage"] = 4
+            for tr in c_gate["tracks"].values():
+                tr["unlocked_units"] = ["4.4"]
+                tr["unit_best_scores"] = {"4.4": {"score": 96.0, "grade": "excellent"}}
+            snap_gate = s_gate.outline_snapshot()
+            assert snap_gate["stage"] == 0, snap_gate
+            assert snap_gate["chapters"] and all(str(ch.get("unit", "")).startswith("0.") for ch in snap_gate["chapters"]), snap_gate
+            h_gate = _TrialHandler(s_gate)
+            assert not h_gate._handle_builtin_action("practice_log_save", {"course": "music", "unit_id": "4.4"})["ok"]
+            assert not s_gate.unit_practice_logs("music", unit_id="4.4")
+            assert not h_gate._handle_builtin_action("music_practice_generate", {"unit_id": "4.4"})["ok"]
+            assert h_gate._handle_builtin_action("music_practice_generate", {"unit_id": "0.1"})["ok"]
 
         # 1.6 非试用模式下：未作答就提交的英语题不得标记为 done_ids
         config.COURSE_STAGE0_TRIAL_ONLY = False

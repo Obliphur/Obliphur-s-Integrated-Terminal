@@ -222,7 +222,8 @@ function _bindUnifiedBarEvents(m) {
 function _onUnifiedNextQuestion(m) {
   m.currentConvertedToPractice = false; m.pendingHintConvert = null;
   if (m.trainingSession && m.trainingSession.id) {
-    postAction({ type: 'training_session_next', session_id: m.trainingSession.id }).then(nr => {
+    const nextQid = String((m.currentExercise && m.currentExercise.id) || '');
+    postAction({ type: 'training_session_next', session_id: m.trainingSession.id, question_id: nextQid }).then(nr => {
       if (immersiveMode === m && nr && nr.ok && nr.decision) { m.trainingDecision = nr.decision; renderImmersiveOverlay(); }
     }).catch(() => {});
   }

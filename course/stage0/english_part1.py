@@ -239,7 +239,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "示范思路：写明 heavy rain、turn on the light/lamp、make a decision、read a book、make dinner / do the dishes / have tea / get ready 等搭配，并留意过去时或将来时态一致。",
                 skill_ids=["english.s0.collocation", "english.s0.delexical_verbs", "english.s0.l1_transfer"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["make", "do", "take"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["make|makes|making|made", "do|does|doing|did|done", "take|takes|taking|took|taken", "have|has|having|had", "get|gets|getting|got|gotten"], min_keyword_matches=4),
                 rubric_levels=make_rubric(
                     "词数不足 55 词，或出现 big rain / open the light / do a decision / see a book 等直译错误。",
                     "达到 55 词以上，包含至少 3–4 个正确的动宾搭配，无高危直译，表达清楚。",
@@ -780,7 +780,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "参考方向：There was heavy rain yesterday evening, and the bus arrived late. Because I forgot my umbrella, I was completely wet. It took me nearly an hour to get across town, so I did not reach home until nine. After I took a warm shower, it felt much better to sit down with hot tea.",
                 skill_ids=["english.s0.subject_verb", "english.s0.dummy_subject", "english.s0.punctuation_boundary"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["there", "it", "so"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["there", "it"], optional_keywords=["so"]),
                 rubric_levels=make_rubric(
                     "仍保留 Yesterday had / There have / 缺 be 动词，或存在逗号拼接及 because...so 错误。",
                     "所有原病句均已修复，正确使用 There 与 It 骨架，词数达标。",
@@ -830,7 +830,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "参考方向：There was a sudden schedule change before yesterday's club meeting because the projector in Room 2 stopped working. It was noisy in the corridor, so we moved upstairs to a quieter corner. It took ten minutes to set up the chairs, and everyone still finished the discussion on time.",
                 skill_ids=["english.s0.subject_verb", "english.s0.punctuation_boundary"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["there", "it", "because"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["there", "it"], optional_keywords=["because"]),
                 rubric_levels=make_rubric(
                     "词数不足，或出现 comma splice、because...so、Yesterday had 等结构性错误。",
                     "主谓完整，正确用出 There / It 与合规因果连接，标点无粘连。",
@@ -1050,7 +1050,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "参考骨架：Yesterday I moved into a quiet room near the park. Because the room only had a small desk, I asked my sister for some advice. She told me to buy some light furniture instead of heavy pieces. Today I carried my luggage upstairs, and I am happy with the space.",
                 skill_ids=["english.s0.article", "english.s0.countability", "english.s0.reference_tracking"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["advice", "furniture", "the"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["advice", "furniture", "luggage", "information", "news", "a|an", "the"], min_keyword_matches=4),
                 rubric_levels=make_rubric(
                     "词数不足 55 词，或出现 advices / furnitures / luggages / informations，或单数可数名词频繁裸奔。",
                     "不可数名词使用正确，至少完成一处 a/an → the 的回指衔接，词数达标。",
@@ -1100,7 +1100,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "参考方向：This morning I visited a reading club on campus. A volunteer at the door gave me a welcome sheet, and the sheet had clear information about weekly talks. The news about the open library hours is great, and I hope to gain more knowledge this term.",
                 skill_ids=["english.s0.article", "english.s0.countability", "english.s0.reference_tracking"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["information", "news", "a"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["information", "news", "a|an", "the"]),
                 rubric_levels=make_rubric(
                     "词数不足，或出现 informations / many news / news are / learn knowledges 等错误。",
                     "不可数名词与冠词基本准确，能够完成一次清晰的首次→回指转换。",
@@ -1322,7 +1322,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "参考骨架：Usually I study in my room at night because I prefer a quiet desk. However, this week I am working at a community library while workers paint our hallway. Right now I am writing notes beside a big window, and I know this corner belongs to everyone who arrives early.",
                 skill_ids=["english.s0.tense_aspect", "english.s0.stative_verbs", "english.s0.present_contrast"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["usually", "prefer", "belong"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["prefer|prefers|preferred|preferring", "belong|belongs|belonged|belonging"], optional_keywords=["usually"]),
                 rubric_levels=make_rubric(
                     "词数不足 55 词，或出现 am preferring / am knowing / is belong to，或进行时漏掉 be 动词。",
                     "能对照写出常态与此刻/本周差异，状态动词均用一般现在时且三单准确。",
@@ -1372,7 +1372,7 @@ ENGLISH_UNITS_1_TO_5: dict[str, dict] = {
                 "参考方向：Students usually speak softly in this study hall because everyone needs focus. Currently, three teammates are testing a short recording at the back table, and my partner is taking notes. I know their deadline is tomorrow, so I understand why they are practicing carefully.",
                 skill_ids=["english.s0.stative_verbs", "english.s0.present_contrast"],
                 kind="writing",
-                auto_check=make_auto_check("writing_check", min_words=55, keywords=["know", "understand", "currently"]),
+                auto_check=make_auto_check("writing_check", min_words=55, keywords=["know|knows|knew|known|knowing", "understand|understands|understood|understanding", "currently"]),
                 rubric_levels=make_rubric(
                     "词数不足，或将 know/understand 误用成进行时，或进行时结构残缺。",
                     "词数达标，常态与进行态区分明确，状态动词全部合规。",

@@ -17,6 +17,7 @@ from course.competency_evidence import (
     new_session,
     record_active_span,
     split_active_spans_by_day,
+    update_session_current_question,
 )
 from course.competency_framework import generate_framework_ai
 from course.course_ai import call_model_text
@@ -347,6 +348,24 @@ class _ReportHandlersMixin:
         e_day = local_day_from_ms(max(started, ended))
         return s_day, e_day
 
+    def _normalize_session_window(
+        self, comp: dict[str, Any], course_id: str, preset: str, session_id: str,
+        start_day: str, end_day: str,
+    ) -> tuple[str, str, str]:
+        """「本次训练」只看所选场次：没有选就给最近一场，并强制使用该场次自己的日期。"""
+        if str(preset or "").strip() != "session":
+            return session_id, start_day, end_day
+        sid = str(session_id or "").strip()
+        if not sid:
+            recent = self._list_recent_sessions(comp, course_id)
+            if recent:
+                sid = str(recent[0].get("id") or "")
+        if sid:
+            s_day, e_day = self._resolve_session_dates(comp, sid)
+            if s_day and e_day:
+                start_day, end_day = s_day, e_day
+        return sid, start_day, end_day
+
     def _handle_report_action(self, atype: str, body: dict) -> dict | None:
         if not atype.startswith(("report_", "training_session_")):
             return None
@@ -358,8 +377,9 @@ class _ReportHandlersMixin:
             start_day = str(body.get("start_day") or "").strip()
             end_day = str(body.get("end_day") or "").strip()
             session_id = str(body.get("session_id") or "").strip()
-            if preset == "session" and session_id and not (start_day and end_day):
-                start_day, end_day = self._resolve_session_dates(comp, session_id)
+            session_id, start_day, end_day = self._normalize_session_window(
+                comp, course_id, preset, session_id, start_day, end_day,
+            )
             stats = compute_overview_stats(
                 comp,
                 course_id=course_id,
@@ -384,8 +404,9 @@ class _ReportHandlersMixin:
             end_day = str(body.get("end_day") or "").strip()
             chapter_id = str(body.get("chapter_id") or "").strip()
             session_id = str(body.get("session_id") or "").strip()
-            if preset == "session" and session_id and not (start_day and end_day):
-                start_day, end_day = self._resolve_session_dates(comp, session_id)
+            session_id, start_day, end_day = self._normalize_session_window(
+                comp, course_id, preset, session_id, start_day, end_day,
+            )
             period = resolve_period(preset, start_day=start_day, end_day=end_day, session_id=session_id)
 
             if course_id == "all":
@@ -395,6 +416,7 @@ class _ReportHandlersMixin:
                     start_day=period["start_day"],
                     end_day=period["end_day"],
                     as_of_day=period["end_day"],
+                    session_id=session_id if preset == "session" else "",
                 )
                 return {
                     "ok": True,
@@ -413,6 +435,7 @@ class _ReportHandlersMixin:
                 end_day=period["end_day"],
                 chapter_id=chapter_id,
                 as_of_day=period["end_day"],
+                session_id=session_id if preset == "session" else "",
             )
             legacy_map = comp.get("legacy_archive") if isinstance(comp.get("legacy_archive"), dict) else {}
             ch_targets = (fw.get("chapter_targets") if isinstance(fw.get("chapter_targets"), dict) else {}) if fw else {}
@@ -563,8 +586,10 @@ class _ReportHandlersMixin:
             focus_question = str(body.get("focus_question") or "").strip()
             force_regen = bool(body.get("force_regenerate", False))
 
-            if report_type == "session" and session_id and not (start_day and end_day):
-                start_day, end_day = self._resolve_session_dates(comp, session_id)
+            if report_type == "session":
+                session_id, start_day, end_day = self._normalize_session_window(
+                    comp, course_id, "session", session_id, start_day, end_day,
+                )
             if not (start_day and end_day):
                 preset_map = {"daily": "today", "weekly": "7d", "monthly": "30d", "session": "session", "custom": "custom"}
                 period = resolve_period(preset_map.get(report_type, "7d"), start_day=start_day, end_day=end_day, session_id=session_id)
@@ -679,6 +704,26 @@ class _ReportHandlersMixin:
                 budget_minutes=_as_int(body.get("budget_minutes"), 0),
             )
             saved_ses = self.store.save_training_session(ses)
+            try:
+                pstore = self._practice_store(course_id) if hasattr(self, "_practice_store") else None
+                cur_ex = pstore.snapshot().get("current_exercise") if pstore is not None else None
+                if isinstance(cur_ex, dict) and cur_ex.get("id"):
+                    cur_qid = str(cur_ex["id"])
+
+                    def _mutate_start(s):
+                        update_session_current_question(s, {
+                            "question_id": cur_qid, "id": cur_qid,
+                            "stem": str(cur_ex.get("stem") or "")[:2000],
+                            "chapter_id": str(cur_ex.get("module_id") or ""),
+                            "effective_mode": str(cur_ex.get("effective_mode") or ""),
+                            "assessment_plan": copy.deepcopy(cur_ex.get("assessment_plan") or []),
+                        }, make_current=True)
+
+                    upd = self._update_training_session_locked(saved_ses["id"], _mutate_start)
+                    if upd:
+                        saved_ses = upd
+            except Exception:
+                pass
             decision = None
             if fw is not None:
                 ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == course_id]
@@ -721,6 +766,31 @@ class _ReportHandlersMixin:
             if not isinstance(ses, dict):
                 return {"ok": False, "error": "未找到训练会话。"}
             cid = str(ses.get("course_id") or "oep")
+            next_qid = str(body.get("question_id") or "").strip()
+            if next_qid:
+                # 切到下一题：把当前题更新为新题（question_ids 已登记，不重复计数）
+                def _mutate_next(s):
+                    qinfo = {"question_id": next_qid, "id": next_qid}
+                    try:
+                        pstore = self._practice_store(cid) if hasattr(self, "_practice_store") else None
+                        if pstore is not None and hasattr(pstore, "_state"):
+                            snap = pstore.snapshot()
+                            cand = [snap.get("current_exercise")] + list(snap.get("exercise_queue") or [])
+                            found = next((e for e in cand if isinstance(e, dict) and str(e.get("id") or "") == next_qid), None)
+                            if found:
+                                qinfo.update({
+                                    "id": str(found.get("id") or next_qid),
+                                    "stem": str(found.get("stem") or "")[:2000],
+                                    "chapter_id": str(found.get("module_id") or ""),
+                                    "effective_mode": str(found.get("effective_mode") or ""),
+                                    "assessment_plan": copy.deepcopy(found.get("assessment_plan") or []),
+                                })
+                    except Exception:
+                        pass
+                    update_session_current_question(s, qinfo, make_current=True)
+                saved_next = self._update_training_session_locked(sid, _mutate_next)
+                if saved_next:
+                    ses = saved_next
             fw = self._get_saved_framework(comp, cid)
             decision = None
             if fw is not None:
@@ -740,13 +810,13 @@ class _ReportHandlersMixin:
                 return {"ok": False, "error": "缺少 session_id 或 question_id。"}
             def _mutate_convert(ses):
                 ok = convert_question_to_practice(ses, qid)
-                if not ok:
-                    # 若当前题尚未写入 session.current_question/question_ids，仍仅标记该单题转换列表
-                    converted = list(ses.get("converted_question_ids") or [])
-                    if qid not in converted:
-                        converted.append(qid)
-                        ses["converted_question_ids"] = converted
-                        ses["updated_at"] = max(_as_int(ses.get("updated_at"), 0), int(time.time() * 1000))
+                # 不论当前题是否匹配，都记入单题转换名单，避免会话切题/同步后丢失转练状态
+                converted = list(ses.get("converted_question_ids") or [])
+                if qid not in converted:
+                    converted.append(qid)
+                    ses["converted_question_ids"] = converted
+                ses["updated_at"] = max(_as_int(ses.get("updated_at"), 0), int(time.time() * 1000))
+                return ok or qid in converted
 
             saved_ses = self._update_training_session_locked(sid, _mutate_convert)
             if not saved_ses:

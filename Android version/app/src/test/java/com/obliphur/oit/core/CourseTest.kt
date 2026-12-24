@@ -1077,4 +1077,76 @@ class CourseTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun unitPracticeLogsSyncBothDirectionsWithDesktopSchema() {
+        val a = tmpDir()
+        val b = tmpDir()
+        val c = tmpDir()
+        try {
+            val sa = CourseProgressStore(a)
+            val sb = CourseProgressStore(b)
+            val sc = CourseProgressStore(c)
+            assertTrue(
+                sa.appendUnitPracticeLog(
+                    courseId = "english", unitId = "0.1", mode = "targeted_weak", source = "ai",
+                    score = 88.0, weakTags = listOf("tag"), taskType = "writing",
+                    materialRef = "m1", durationSec = 40, skillIds = listOf("sk1"), doneIds = listOf("q1"),
+                )
+            )
+            val docA = sa.syncDoc()
+            val logs = docA["unit_practice_logs"] as JSONObject
+            val arrA = logs.getJSONObject("english").getJSONArray("0.1")
+            val rowA = arrA.getJSONObject(0)
+            assertTrue(rowA.getString("id").startsWith("pl_"))
+            assertEquals("targeted_weak", rowA.getString("practice_mode"))
+            assertTrue(rowA.has("created_at"))
+            assertTrue(rowA.getJSONArray("done_ids").toString().contains("q1"))
+            // 模拟桌面端同步进来的记录：只有桌面字段，没有 Android 旧别名 mode / ts
+            arrA.put(
+                JSONObject()
+                    .put("id", "pl_desktop001").put("course", "english").put("unit_id", "0.1")
+                    .put("practice_mode", "similar").put("task_type", "writing").put("source", "local")
+                    .put("score", 79.0).put("assisted", false).put("novel", true)
+                    .put("skill_ids", JSONArray(listOf("sk2"))).put("weak_tags", JSONArray())
+                    .put("material_ref", "").put("duration_sec", 30)
+                    .put("done_ids", JSONArray(listOf("q2")))
+                    .put("created_at", "2026-01-02T00:00:00Z")
+            )
+            assertTrue(sb.applySyncDoc(docA))
+            val logsB = sb.unitPracticeLogs("english", "0.1")
+            assertEquals(2, logsB.size)
+            val desktopRow = logsB.first { it.optString("id") == "pl_desktop001" }
+            assertEquals("similar", desktopRow.optString("mode"))
+            assertEquals("similar", desktopRow.optString("practice_mode"))
+            assertTrue(desktopRow.optJSONArray("done_ids").toString().contains("q2"))
+            // 回传后再合并不应产生重复记录
+            assertTrue(sa.applySyncDoc(sb.syncDoc()))
+            assertEquals(2, sa.unitPracticeLogs("english", "0.1").size)
+
+            // 旧版 Android 记录只有 ts/mode、没有 id：同步时必须补出稳定 id 与桌面字段
+            val stateFile = File(b, "course/course_state.json")
+            val rawRoot = JSONObject(stateFile.readText())
+            rawRoot.getJSONObject("unit_practice_logs").getJSONObject("english").getJSONArray("0.1").put(
+                JSONObject().put("ts", "2026-01-03T00:00:00Z").put("course", "english").put("unit_id", "0.1")
+                    .put("mode", "similar").put("source", "local").put("assisted", false).put("novel", true)
+                    .put("weak_tags", JSONArray()).put("task_type", "writing").put("material_ref", "")
+                    .put("duration_sec", 20)
+            )
+            stateFile.writeText(rawRoot.toString())
+            val exported = sb.syncDoc()["unit_practice_logs"] as JSONObject
+            val exportedRows = exported.getJSONObject("english").getJSONArray("0.1")
+            assertEquals(3, exportedRows.length())
+            val legacy = (0 until exportedRows.length()).map { exportedRows.getJSONObject(it) }
+                .first { it.optString("ts") == "2026-01-03T00:00:00Z" }
+            assertTrue(legacy.getString("id").startsWith("pl_"))
+            assertEquals("2026-01-03T00:00:00Z", legacy.getString("created_at"))
+            assertEquals("similar", legacy.getString("practice_mode"))
+            assertTrue(sc.applySyncDoc(sb.syncDoc()))
+            assertEquals(3, sc.unitPracticeLogs("english", "0.1").size)
+        } finally {
+            a.deleteRecursively()
+            b.deleteRecursively()
+            c.deleteRecursively()
+        }
+    }
 }
