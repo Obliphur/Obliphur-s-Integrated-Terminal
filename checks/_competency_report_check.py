@@ -1461,6 +1461,22 @@ def test_builtin_formal_sessions_feed_competency_report():
             })
             assert r and r.get("ok"), r
             assert [_ev_count(cid) for cid in ("music", "literature", "english")] == [2, 1, 2]
+
+            # 带错题的重放也不能在 record_session 之前重复累积 weak_count。
+            wrong_body = {
+                "unit_id": "0.1",
+                "results": [{"correct": False, "kind": "staff_note", "prompt": "replay weak probe", "target": {}}],
+                "practice_mode": "similar",
+            }
+            rw = page._handle_builtin_action("finish_theory_session", wrong_body)
+            assert rw and rw.get("ok"), rw
+            w1 = [it for it in store.snapshot()["weak_items"] if it.get("prompt") == "replay weak probe"]
+            assert w1, store.snapshot().get("weak_items")
+            count1 = int(w1[0].get("wrong_count") or 0)
+            rw = page._handle_builtin_action("finish_theory_session", wrong_body)
+            assert rw and rw.get("ok"), rw
+            w2 = [it for it in store.snapshot()["weak_items"] if it.get("prompt") == "replay weak probe"]
+            assert len(w2) == len(w1) and int(w2[0].get("wrong_count") or 0) == count1, (w1, w2)
         finally:
             config.COURSE_STAGE0_TRIAL_ONLY = old_flag
 

@@ -512,6 +512,9 @@ class _BuiltinHandlersMixin:
                     evidence_id=f"ev_builtin_{req_id}",
                 )
                 return {"ok": True, "result": graded, "trial_only": True}
+            prior = self.store.find_session_by_request_id("music", req_id)
+            if prior is not None:
+                return {"ok": True, "result": graded}
             for r in results:
                 if isinstance(r, dict) and r.get("weak_item_id"):
                     self.store.mark_weak_item_reviewed(
@@ -661,6 +664,9 @@ class _BuiltinHandlersMixin:
                         "trial_only": True,
                     },
                 }
+            prior = self.store.find_session_by_request_id("music", req_id)
+            if prior is not None:
+                return {"ok": True, "session": prior}
             unit_meta = get_unit_meta(unit_id)
             ses = self.store.record_session(
                 track="performance",
@@ -908,6 +914,9 @@ class _BuiltinHandlersMixin:
                         evidence_id=f"ev_builtin_{req_id}",
                     )
                     return None
+                prior = self.store.find_session_by_request_id("literature", req_id)
+                if prior is not None:
+                    return prior
                 for wk in graded.get("weak_items") or []:
                     self.store.record_weak_item(
                         "reading", unit_id, wk.get("kind", "lit"), wk.get("prompt", ""), wk.get("target") or {},
@@ -1170,6 +1179,7 @@ class _BuiltinHandlersMixin:
             unit_id = str(session_obj.get("unit") or body.get("unit_id") or "0.1")
             mode = str(session_obj.get("mode") or body.get("mode") or "lesson")
             do_record = (not is_trial) and bool(body.get("record", True))
+            prior = self.store.find_session_by_request_id("english", req_id) if do_record else None
             qids = [
                 qid
                 for q in (session_obj.get("questions") or [])
@@ -1177,9 +1187,11 @@ class _BuiltinHandlersMixin:
                 for qid in (str(q.get("id") or "").strip(),)
                 if qid and answers.get(qid) is not None and str(answers.get(qid)).strip() != ""
             ]
-            if do_record and qids:
+            if do_record and prior is None and qids:
                 self.store.mark_english_items_done("drill", qids)
             res = grade_english_drill_session(session_obj, answers)
+            if prior is not None:
+                return {"ok": True, "result": res, "session": prior}
             if not do_record:
                 res["trial_only"] = is_trial
                 origin_u = str(session_obj.get("origin_unit") or unit_id)
@@ -1344,6 +1356,9 @@ class _BuiltinHandlersMixin:
                         evidence_id=f"ev_builtin_{req_id}",
                     )
                     return None
+                prior = self.store.find_session_by_request_id("english", req_id)
+                if prior is not None:
+                    return prior
                 draft_lower = str(payload.get("draft") or "").lower()
                 srs_list = [it for it in (payload.get("srs_review_expressions") or []) if isinstance(it, dict) and it.get("id")]
                 hit_ids = [str(it["id"]) for it in srs_list if _phrase_in_draft(str(it.get("phrase") or ""), draft_lower)]

@@ -1409,6 +1409,19 @@ class CourseStore:
             self._save()
             return copy.deepcopy(row)
 
+    def find_session_by_request_id(self, course: str, request_id: str) -> dict | None:
+        """按提交请求 ID 查已落库的正式练习场次（用于整请求重放去重）。"""
+        cid = _norm_course(course)
+        rid = str(request_id or "").strip()
+        if not rid:
+            return None
+        with self._lock:
+            cobj = self._course(cid)
+            for old in reversed(cobj.get("sessions") or []):
+                if isinstance(old, dict) and str(old.get("request_id") or "") == rid:
+                    return copy.deepcopy(old)
+        return None
+
     def record_session(
         self,
         track: str,
