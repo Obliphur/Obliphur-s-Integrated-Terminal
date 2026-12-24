@@ -13,6 +13,10 @@ import threading
 
 import config
 
+EDGE_TTS_HOSTS = frozenset({
+    "speech.platform.bing.com",
+})
+
 MODEL_HOSTS = frozenset({
     "huggingface.co",
     "hf-mirror.com",
