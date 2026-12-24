@@ -1209,14 +1209,30 @@ def _run_main_checks():
             import io
             import wave
             from course.english_tts import _cache_path, _offline_wav, synthesize_english_wav
+            from course import english_tts_models
             speech_file = _cache_path("Practice makes perfect.", "en-US", 1.0)
             assert not os.path.isdir(speech_file)
             wav_data = synthesize_english_wav("Practice makes perfect.", "en-US", 1.0)
             assert wav_data[:4] == b"RIFF" and len(wav_data) > 1000, "英语 TTS 必须生成有效 WAV 音频"
             assert os.path.isfile(speech_file) or os.path.isfile(speech_file + ".offline.wav")
             assert synthesize_english_wav("Practice makes perfect.", "en-US", 1.0) == wav_data
-            spoken = page._dispatch_web_action({"type": "eng_speak", "text": "Practice makes perfect."})
+            spoken = page._dispatch_web_action({"type": "eng_speak", "text": "Practice makes perfect.", "engine": "sapi"})
             assert spoken["ok"] and base64.b64decode(spoken["audio_b64"]) == wav_data, spoken.get("error")
+            spoken_auto = page._dispatch_web_action({"type": "eng_speak", "text": "Practice makes perfect."})
+            assert spoken_auto["ok"] and len(base64.b64decode(spoken_auto["audio_b64"])) > 256, spoken_auto.get("error")
+            assert spoken_auto["mime"] in ("audio/wav", "audio/mpeg")
+            with tempfile.TemporaryDirectory() as tts_tmp:
+                tm = english_tts_models.EnglishTtsModelManager(tts_tmp)
+                assert "kokoro" not in tm.available_engines() and "piper" not in tm.available_engines()
+                kdir = tm.model_dir("kokoro")
+                os.makedirs(kdir, exist_ok=True)
+                for _, local_name, _ in english_tts_models.MODEL_SPECS["kokoro"]["files"]:
+                    with open(os.path.join(kdir, local_name), "wb") as fh:
+                        fh.write(b"ok")
+                assert tm.is_installed("kokoro") and "kokoro" in tm.available_engines()
+                assert tm.set_engine("kokoro") == "kokoro" and tm.selected_engine() == "kokoro"
+                tm.uninstall("kokoro")
+                assert "kokoro" not in tm.available_engines() and tm.selected_engine() == "auto"
             durations = []
             for speed in (0.8, 1.2):
                 with wave.open(io.BytesIO(_offline_wav("Practice makes perfect.", speed)), "rb") as audio:

@@ -1066,18 +1066,27 @@ class _BuiltinHandlersMixin:
         # ---- 英语素养 ----
 
         if atype == "eng_speak":
-            from course.english_tts import synthesize_english_wav
+            from course.english_tts import synthesize_english_audio
             text = str(body.get("text") or "").strip()[:1000]
             lang = str(body.get("lang") or "en-US")
             rate = float(body.get("rate") or 1.0)
+            engine = body.get("engine")
             if not text:
                 return {"ok": False, "error": "empty text"}
             try:
-                wav_bytes = synthesize_english_wav(text, lang=lang, rate=rate)
+                data_dir = str(getattr(self, "data_dir", "") or "")
+                audio_bytes, mime, used_engine = synthesize_english_audio(
+                    text,
+                    lang=lang,
+                    rate=rate,
+                    engine=str(engine) if engine else None,
+                    data_dir=data_dir,
+                )
                 return {
                     "ok": True,
-                    "audio_b64": base64.b64encode(wav_bytes).decode("ascii"),
-                    "mime": "audio/wav",
+                    "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                    "mime": mime,
+                    "engine": used_engine,
                 }
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}

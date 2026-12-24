@@ -24,6 +24,7 @@ class ExtraSettingsMixin:
         self._build_cli_card(body)
         self._build_obsidian_card(body)
         self._build_semantic_card(body)
+        self._build_english_tts_card(body)
         self.music = music_tools.manager(self.data_dir or config.app_data_dir(), self.external)
         self.music_library = music_library.manager(self.data_dir or config.app_data_dir())
         card = COLORS["bg_card"]
@@ -143,6 +144,123 @@ class ExtraSettingsMixin:
             os.startfile(path)
         except OSError as error:
             toast.warn(str(error))
+
+    def _build_english_tts_card(self, body):
+        from course import english_tts_models
+        card = COLORS["bg_card"]
+        frame = tk.Frame(body, bg=card, highlightbackground=COLORS["border"], highlightthickness=1)
+        frame.pack(fill="x", pady=(2, 8))
+        tk.Label(frame, text=tr("英语语音"), bg=card, fg=COLORS["text"],
+                 font=config.font("body", bold=True)).pack(anchor="w", padx=12, pady=(10, 4))
+        self.eng_tts_mgr = english_tts_models.model_manager(self.data_dir or config.app_data_dir())
+        row_sel = tk.Frame(frame, bg=card)
+        row_sel.pack(fill="x", padx=12, pady=(4, 2))
+        tk.Label(row_sel, text=tr("语音模型"), bg=card, fg=COLORS["text_dim"],
+                 font=config.font("body")).pack(side="left", padx=(0, 8))
+        self.eng_tts_var = tk.StringVar()
+        self.eng_tts_combo = ttk.Combobox(row_sel, textvariable=self.eng_tts_var, state="readonly", width=26)
+        self.eng_tts_combo.pack(side="left", padx=(0, 8))
+        self.eng_tts_combo.bind("<<ComboboxSelected>>", self._on_eng_tts_selected)
+        self.eng_tts_preview_btn = ttk.Button(row_sel, text=tr("试听"), command=self._preview_eng_tts)
+        self.eng_tts_preview_btn.pack(side="left")
+        self._eng_tts_label_to_key = {}
+        self.eng_tts_edge_label = tk.Label(frame, bg=card, fg=COLORS["text_dim"], font=config.font("body"),
+                                           anchor="w", justify="left")
+        self.eng_tts_edge_label.pack(fill="x", padx=12, pady=(6, 2))
+        wrap_label(self.eng_tts_edge_label, 24)
+        self.eng_tts_labels, self.eng_tts_install_btns, self.eng_tts_remove_btns = {}, {}, {}
+        for kind, spec in english_tts_models.MODEL_SPECS.items():
+            label = tk.Label(frame, bg=card, fg=COLORS["text_dim"], font=config.font("body"),
+                             anchor="w", justify="left")
+            label.pack(fill="x", padx=12, pady=(8, 2))
+            wrap_label(label, 24)
+            row = tk.Frame(frame, bg=card)
+            row.pack(anchor="w", padx=12, pady=2)
+            btn_in = ttk.Button(row, text=tr("安装 {name}", name=tr(spec["name"])),
+                                command=lambda k=kind: self._install_eng_tts_model(k))
+            btn_in.pack(side="left", padx=(0, 6))
+            btn_rm = ttk.Button(row, text=tr("卸载"),
+                                command=lambda k=kind: self._uninstall_eng_tts_model(k))
+            btn_rm.pack(side="left")
+            self.eng_tts_labels[kind] = label
+            self.eng_tts_install_btns[kind] = btn_in
+            self.eng_tts_remove_btns[kind] = btn_rm
+        ttk.Button(frame, text=tr("打开模型目录"), command=self._open_eng_tts_models_dir).pack(anchor="w", padx=12, pady=(8, 10))
+
+    def _on_eng_tts_selected(self, _event=None):
+        label = self.eng_tts_var.get()
+        key = self._eng_tts_label_to_key.get(label)
+        if not key:
+            return
+        try:
+            self.eng_tts_mgr.set_engine(key)
+        except (OSError, ValueError, RuntimeError) as error:
+            toast.warn(str(error))
+        self._refresh_extra_page()
+
+    def _install_eng_tts_model(self, kind: str):
+        try:
+            self.eng_tts_mgr.start_install(kind)
+        except (OSError, ValueError, RuntimeError) as error:
+            toast.warn(str(error))
+        self._refresh_extra_page()
+
+    def _uninstall_eng_tts_model(self, kind: str):
+        try:
+            self.eng_tts_mgr.uninstall(kind)
+            toast.info(tr("已卸载模型"))
+        except (OSError, ValueError, RuntimeError) as error:
+            toast.warn(str(error))
+        self._refresh_extra_page()
+
+    def _open_eng_tts_models_dir(self):
+        path = self.eng_tts_mgr.models_dir()
+        if not path:
+            return
+        try:
+            os.makedirs(path, exist_ok=True)
+            os.startfile(path)
+        except OSError as error:
+            toast.warn(str(error))
+
+    def _preview_eng_tts(self):
+        import ctypes
+        import threading
+        import tempstore
+        from course import english_tts
+        engine = self.eng_tts_mgr.selected_engine()
+        data_dir = self.data_dir or config.app_data_dir()
+        self.eng_tts_preview_btn.state(["disabled"])
+
+        def _worker():
+            try:
+                audio, mime, _used = english_tts.synthesize_english_audio(
+                    "Practice makes perfect. Let us listen closely.",
+                    lang="en-US",
+                    rate=1.0,
+                    engine=engine,
+                    data_dir=data_dir,
+                )
+                ext = ".mp3" if mime == "audio/mpeg" else ".wav"
+                fp = os.path.join(tempstore.path("misc", "eng_tts"), f"preview{ext}")
+                with open(fp, "wb") as fh:
+                    fh.write(audio)
+                alias = "oit_eng_tts_preview"
+                mci = ctypes.windll.winmm.mciSendStringW
+                buf = ctypes.create_unicode_buffer(256)
+                mci(f"close {alias}", buf, 256, None)
+                mci(f'open "{fp}" type mpegvideo alias {alias}', buf, 256, None)
+                mci(f"play {alias} wait", buf, 256, None)
+                mci(f"close {alias}", buf, 256, None)
+            except Exception as error:
+                self.after(0, lambda err=error: toast.warn(str(err)))
+            finally:
+                try:
+                    self.after(0, lambda: self.eng_tts_preview_btn.state(["!disabled"]))
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _build_cli_card(self, body):
         card = COLORS["bg_card"]
@@ -306,6 +424,38 @@ class ExtraSettingsMixin:
                 cfg(self.semantic_labels[kind], text=txt, fg=fg)
                 self.semantic_install_btns[kind].state(["!disabled"] if in_en else ["disabled"])
                 self.semantic_remove_btns[kind].state(["!disabled"] if rm_en else ["disabled"])
+        if hasattr(self, "eng_tts_mgr"):
+            from course import english_tts_models
+            et = self.eng_tts_mgr.status()
+            avail = et["available_engines"]
+            labels = [tr(english_tts_models.ENGINE_LABELS[k]) for k in avail]
+            self._eng_tts_label_to_key = {lbl: k for k, lbl in zip(avail, labels)}
+            if list(self.eng_tts_combo.cget("values") or ()) != labels:
+                self.eng_tts_combo.configure(values=labels)
+            sel_label = tr(english_tts_models.ENGINE_LABELS.get(et["selected_engine"], english_tts_models.ENGINE_LABELS["auto"]))
+            if self.eng_tts_var.get() != sel_label:
+                self.eng_tts_var.set(sel_label)
+            edge_txt = tr("Edge 神经语音（在线）: 已就绪") if et["edge_ok"] else tr("Edge 神经语音（在线）: 未安装 edge-tts")
+            cfg(self.eng_tts_edge_label, text=edge_txt)
+            for kind, info in et["models"].items():
+                name = tr(info["name"])
+                if info["state"] == "installing":
+                    pct = int(info.get("progress") or 0)
+                    stage = info.get("stage") or tr("安装中…")
+                    txt = tr("{name}: {stage} {n}%", name=name, stage=stage, n=pct) if pct > 0 else tr("{name}: {stage}", name=name, stage=stage)
+                    in_en, rm_en, fg = False, False, COLORS["text_dim"]
+                elif info["state"] == "error":
+                    txt = tr("{name}: 安装失败: {error}", name=name, error=info["error"])
+                    in_en, rm_en, fg = True, bool(info["installed"]), COLORS["warn"]
+                elif info["installed"]:
+                    txt = tr("{name}: 已安装", name=name)
+                    in_en, rm_en, fg = False, True, COLORS["text_dim"]
+                else:
+                    txt = tr("{name}: 未安装", name=name)
+                    in_en, rm_en, fg = True, False, COLORS["text_dim"]
+                cfg(self.eng_tts_labels[kind], text=txt, fg=fg)
+                self.eng_tts_install_btns[kind].state(["!disabled"] if in_en else ["disabled"])
+                self.eng_tts_remove_btns[kind].state(["!disabled"] if rm_en else ["disabled"])
         if hasattr(self, "_voice_settings_refresh"):
             self._voice_settings_refresh()
         if hasattr(self, "cli_manager"):
