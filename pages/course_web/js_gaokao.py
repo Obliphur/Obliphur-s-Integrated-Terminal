@@ -307,7 +307,8 @@ function _acRenderResultMediaHtml(subjKey, ex) {
 
 // 共享作答组件 AnswerComposer：传图为主、补充文字为辅，供六科 practice 页与物理页共用。
 function renderAnswerComposerHtml(opts) {
-  const { subjKey, ex, noteInputId, procInputId, submitBtnId, askBtnId, disputeBtnId, notePlaceholder, procPlaceholder, submitted, submitting, askLabel } = opts;
+  const { subjKey, ex, noteInputId, procInputId, submitBtnId, askBtnId, disputeBtnId, notePlaceholder, procPlaceholder, submitting, askLabel } = opts;
+  const submitted = !isPendingPractice(ex);
   const dk = _acDraftKey(subjKey, ex && ex.id);
   const pages = _acGetPages(subjKey, ex && ex.id);
   const n = pages.length;
@@ -315,7 +316,7 @@ function renderAnswerComposerHtml(opts) {
   const curNote = noteVal != null ? noteVal : ((ex && ex.user_answer) || '');
   const hasText = String(curNote || '').trim().length > 0;
   const submitLabel = submitted
-    ? '已完成阅卷'
+    ? (ex.teacher_confirmed ? '教师已确认完成' : ex.disputed ? '已标记异议' : '已完成阅卷')
     : (submitting
         ? '正在阅卷…'
         : (n > 0 ? (hasText ? ('提交作答（' + n + ' 页 + 补充）') : ('提交作答（' + n + ' 页）')) : '提交批改'));
@@ -593,7 +594,7 @@ function bindAnswerComposer(area, opts) {
   });
   const noteInp = $(noteInputId);
   const subBtn = $(submitBtnId);
-  if (noteInp && subBtn && !(ex.submitted || ex.evaluated_at)) {
+  if (noteInp && subBtn && isPendingPractice(ex)) {
     const syncLabel = () => {
       const cnt = _acGetPages(subjKey, ex.id).length;
       const hasT = String(noteInp.value || '').trim().length > 0;
@@ -1078,7 +1079,7 @@ function renderScienceModuleView(area, subjectKey) {
   const sel = sub.selected_module || defaultMod;
   const curMod = modules.find(m => m.id === sel) || modules[0] || { id: sel, name: '模块', scope: '' };
   const stats = sub.stats || {};
-  const ex = sub.current_exercise;
+  const ex = pendingPracticeHead(sub);
   const tab = _gaokaoEffectiveTab(subjectKey);
   const runGen = async (autoOpen) => {
     oepStatusMsg = '正在按模块大纲编排本章连续课表…'; renderMain();
@@ -1281,8 +1282,7 @@ function renderGaokaoEnglishModuleView(area) {
   const modules = gke.modules || [];
   const sel = gke.active_module_id || 'E03';
   const curMod = gke.active_module || modules.find(m => m.id === sel) || { id: sel, name: '语法填空', scope: '' };
-  const exercises = gke.exercises || [];
-  const ex = exercises[0] || null;
+  const ex = practiceCurrent(gke);
   const tab = _gaokaoEffectiveTab('gaokao_english');
   const runGen = async (autoOpen) => {
     gkeStatusMsg = '正在编排本题型连续微课课表...'; renderMain();
@@ -1327,7 +1327,6 @@ function renderGaokaoEnglishModuleView(area) {
 
     if (ex) {
       const exView = _acMergePendingExercise('gaokao_english', ex);
-      const gkeSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const gkeSubmitting = gaokaoSubmitBusy.has('gke:' + ex.id);
       html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
@@ -1336,7 +1335,7 @@ function renderGaokaoEnglishModuleView(area) {
           noteInputId: 'gkeAnswerInput', submitBtnId: 'btnGkeSubmit',
           askBtnId: 'btnGkeAskEx', disputeBtnId: 'btnGkeDispute',
           notePlaceholder: '补充说明或终答，选填（如英文作文终稿）',
-          submitted: gkeSubmitted, submitting: gkeSubmitting,
+          submitting: gkeSubmitting,
           askLabel: '带本题去问主教师',
         });
       if (ex.process_feedback) {
@@ -1439,8 +1438,7 @@ function renderBiologyModuleView(area) {
   const modules = bio.modules || [];
   const sel = bio.active_module_id || 'B04';
   const curMod = bio.active_module || modules.find(m => m.id === sel) || { id: sel, name: '遗传规律与分子电泳定位', scope: '' };
-  const exercises = bio.exercises || [];
-  const ex = exercises[0] || null;
+  const ex = practiceCurrent(bio);
   const tab = _gaokaoEffectiveTab('biology');
   const runGen = async (autoOpen) => {
     bioStatusMsg = '正在编排本章生物连续微课课表...'; renderMain();
@@ -1485,7 +1483,6 @@ function renderBiologyModuleView(area) {
 
     if (ex) {
       const exView = _acMergePendingExercise('biology', ex);
-      const bioSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const bioSubmitting = gaokaoSubmitBusy.has('bio:' + ex.id);
       html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
@@ -1494,7 +1491,7 @@ function renderBiologyModuleView(area) {
           noteInputId: 'bioAnswerInput', submitBtnId: 'btnBioSubmit',
           askBtnId: 'btnBioAskEx', disputeBtnId: 'btnBioDispute',
           notePlaceholder: '补充说明或终答，选填',
-          submitted: bioSubmitted, submitting: bioSubmitting,
+          submitting: bioSubmitting,
           askLabel: '带本题去问主教师',
         });
       if (ex.process_feedback) {
@@ -1597,8 +1594,7 @@ function renderChemistryModuleView(area) {
   const modules = chem.modules || [];
   const sel = chem.active_module_id || 'H06';
   const curMod = chem.active_module || modules.find(m => m.id === sel) || { id: sel, name: '化学反应速率与化学平衡', scope: '' };
-  const exercises = chem.exercises || [];
-  const ex = exercises[0] || null;
+  const ex = practiceCurrent(chem);
   const tab = _gaokaoEffectiveTab('chemistry');
   const runGen = async (autoOpen) => {
     chemStatusMsg = '正在编排本章化学连续微课课表...'; renderMain();
@@ -1643,7 +1639,6 @@ function renderChemistryModuleView(area) {
 
     if (ex) {
       const exView = _acMergePendingExercise('chemistry', ex);
-      const chemSubmitted = !!(ex.evaluated_at || (ex.status && ex.status !== 'open'));
       const chemSubmitting = gaokaoSubmitBusy.has('chem:' + ex.id);
       html += renderQuestionMediaHtml(ex) + promptBadge(ex) + '<div class="exchange-prompt">' + renderSimpleMd(ex.stem || '') + '</div>' +
         _gaokaoChoiceOptionsHtml(ex) +
@@ -1652,7 +1647,7 @@ function renderChemistryModuleView(area) {
           noteInputId: 'chemAnswerInput', submitBtnId: 'btnChemSubmit',
           askBtnId: 'btnChemAskEx', disputeBtnId: 'btnChemDispute',
           notePlaceholder: '补充说明或终答，选填',
-          submitted: chemSubmitted, submitting: chemSubmitting,
+          submitting: chemSubmitting,
           askLabel: '带本题去问主教师',
         });
       if (ex.process_feedback) {
@@ -1975,7 +1970,7 @@ function renderChineseModuleView(area) {
           submitBtnId: 'btnChnSubmitEx', askBtnId: 'btnChnAskEx', disputeBtnId: 'btnChnDispute',
           notePlaceholder: '补充说明或终答，选填',
           procPlaceholder: '仅在需要补充文字审题分析时填写…',
-          submitted: !!ex.submitted, submitting: chnSubmitting,
+          submitting: chnSubmitting,
           askLabel: '带题问教师',
         });
       if (ex.submitted) {

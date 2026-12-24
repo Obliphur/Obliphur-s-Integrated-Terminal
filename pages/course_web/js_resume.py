@@ -5,13 +5,31 @@ let resumeWriting = Promise.resolve();
 function resumeTimestamp() {
   return resumeClock = Math.max(Date.now(), resumeClock + 1);
 }
+// 快照保留最近一题供查看批改、申诉，只有尚未处理的题目能继续练习。
+function isPendingPractice(ex) {
+  return !!ex && !ex.teacher_confirmed && !ex.submitted && !ex.evaluated_at &&
+    !ex.disputed && (!ex.status || ex.status === 'open');
+}
+function practiceCurrent(sub) {
+  return sub?.current_exercise || sub?.exercises?.[0] || null;
+}
+function pendingPracticeHead(sub) {
+  const current = practiceCurrent(sub);
+  if (isPendingPractice(current)) return current;
+  return sub?.exercise_queue?.find(isPendingPractice) || null;
+}
+function stalePracticeResume(sub, row) {
+  if (row?.kind !== 'practice') return false;
+  const ex = [sub?.current_exercise, ...(sub?.exercises || [])].find(q => q?.id === row.id);
+  return !!ex && !isPendingPractice(ex);
+}
 function resumeRecord(m) {
   if (m.kind === 'check' && m.mastery.active) {
     return {kind:'check', module_id:m.moduleId, lesson_id:m.lessonId, id:String(m.mastery.rev),
       stem:m.mastery.active.stem, number:1};
   }
   const q = m.currentExercise;
-  if (m.kind === 'practice' && q?.id && q.stem && !m.teacherConfirmed) {
+  if (m.kind === 'practice' && q?.id && q.stem && !m.teacherConfirmed && isPendingPractice(q)) {
     const options = Array.isArray(q.options) ? q.options.map(o => (o.label || '') + '. ' + (o.text || '')) : [];
     const rec = {kind:'practice', module_id:m.moduleId, id:String(q.id),
       stem:[q.stem, ...options].join('\n'), number:m.questionNumber || 1};
@@ -141,10 +159,15 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
     else if (subjectKey === 'gaokao_english') gkeStatusMsg = msg;
   };
   const getSub = () => (state && state[subjectKey]) || {};
-  const pickEx = (s) => (s && (s.current_exercise || (Array.isArray(s.exercises) && s.exercises[0]))) || null;
   const requestKey = subjectKey + ':' + moduleId;
   if (pendingPractice === requestKey) return;
-  let curEx = pickEx(getSub());
+  const current = practiceCurrent(getSub());
+  if (stalePracticeResume(getSub(), explicitResume)) {
+    await retireImmersiveResume(subjectKey, explicitResume.id);
+    await fetchState();
+    return;
+  }
+  let curEx = isPendingPractice(current) ? current : null;
   const candidate = explicitResume || state?.resume?.[subjectKey];
   const resume = candidate?.kind === 'practice' && candidate.module_id === moduleId &&
     (explicitResume || candidate.id === curEx?.id) ? candidate : null;
@@ -154,10 +177,14 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
   let genErr = '';
   if (!curEx && autoGen) {
     pendingPractice = requestKey;
-    setStatus('正在生成首道题目…'); renderMain();
+    const queued = pendingPracticeHead(getSub());
+    setStatus(queued ? '正在读取下一题…' : '正在生成首道题目…'); renderMain();
     let r;
     try {
-      r = await postAction({
+      r = await postAction(queued ? {
+        type: 'practice_next_exercise', subject: subjectKey, module_id: moduleId,
+        exercise_id: current?.id || '', next_id: queued.id,
+      } : {
         type: genActionMap[subjectKey] || 'oep_generate_exercise',
         subject: subjectKey, module_id: moduleId, use_ai: true,
       });
@@ -172,13 +199,14 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
       await fetchState();
       return;
     }
-    if (r && r.ok) {
-      setStatus('');
-      if (r[subjectKey]) state[subjectKey] = r[subjectKey];
-      curEx = r.exercise || pickEx(getSub());
+    if (r?.[subjectKey]) state[subjectKey] = r[subjectKey];
+    const next = r?.exercise || practiceCurrent(getSub());
+    if (r?.ok && isPendingPractice(next)) {
+      curEx = next;
     } else {
-      genErr = '出题失败：' + ((r && r.error) || '未知错误');
+      genErr = (queued ? '读取下一题失败：' : '出题失败：') + (r?.error || '请重试');
       setStatus(genErr);
+      if (queued) { renderMain(); return; }
     }
   }
   const subObj = getSub();
@@ -186,16 +214,7 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
   const modId = (curMod && curMod.id) || moduleId || subObj.selected_module || subObj.active_module_id || '';
   const modName = (curMod && curMod.name) || '';
   const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
-  const confirmed = !!(curEx && curEx.teacher_confirmed);
-  const initMsgs = [];
-  if (confirmed) {
-    initMsgs.push({
-      role: 'ai',
-      text: curQueue.length > 0
-        ? '教师已确认本题完成！点击右上角「下一题」即可进入下一题（待练队列剩余 ' + curQueue.length + ' 题）。'
-        : '教师已确认本题完成！可在右上角设置数量并点击「AI 生成题目」继续刷题。',
-    });
-  }
+
   const restoredRefs = Array.isArray(resume?.draft_images)
     ? resume.draft_images
         .map(r => {
@@ -232,8 +251,8 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
     savedResumeDraft: resume?.draft,
     savedResumeImgSig: restoredRefs.map(x => x.sha256).join(','),
     sentRefKey: null,
-    teacherConfirmed: confirmed,
-    messages: initMsgs,
+    teacherConfirmed: false,
+    messages: [],
     busy: false,
     error: genErr,
   };

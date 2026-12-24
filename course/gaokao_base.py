@@ -710,6 +710,23 @@ class GaokaoSubjectStore(CourseSubjectStore):
             res["user_image_refs"] = pack["refs"]
         return res
 
+    @staticmethod
+    def is_pending_exercise(ex: dict | None) -> bool:
+        return bool(ex and not (ex.get("teacher_confirmed") or ex.get("submitted")
+                                or ex.get("evaluated_at") or ex.get("disputed"))
+                    and (ex.get("status") or "open") == "open")
+
+    def _pending_queue(self, mid: str) -> list[dict]:
+        queue = (self._state.get("exercise_queue") or {}).get(mid) or []
+        return [ex for ex in queue if self.is_pending_exercise(ex)]
+
+    def _pop_pending(self, mid: str) -> dict | None:
+        queue = self._pending_queue(mid)
+        if not queue:
+            return None
+        self._state["exercise_queue"][mid] = queue[1:]
+        return queue[0]
+
     def get_module(self, module_id: str) -> dict[str, Any]:
         mid = str(module_id or self.default_module_id).strip().upper()
         mmap = self._module_map()
@@ -1913,7 +1930,7 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
                 "course_track": self._course_track_unlocked(active_id),
                 "exercises": copy.deepcopy(cur_exs),
                 "current_exercise": copy.deepcopy(cur_exs[0]) if cur_exs else None,
-                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(active_id) or []),
+                "exercise_queue": copy.deepcopy(self._pending_queue(active_id)),
                 "disputes": copy.deepcopy((self._state.get("disputes") or [])[-20:]),
                 "stats": {
                     "total": total,
@@ -1928,10 +1945,9 @@ class GaokaoListSubjectStore(GaokaoSubjectStore):
     def next_exercise(self, module_id: str) -> dict[str, Any] | None:
         mid = self.get_module(module_id)["id"]
         with self._lock:
-            q = (self._state.get("exercise_queue") or {}).get(mid) or []
-            if not q:
+            nxt = self._pop_pending(mid)
+            if not nxt:
                 return None
-            nxt = q.pop(0)
             exs = self._state.setdefault("exercises", {}).setdefault(mid, [])
             exs.insert(0, nxt)
             self._state["exercises"][mid] = exs[:30]
@@ -1999,10 +2015,9 @@ class GaokaoSingleSubjectStore(GaokaoSubjectStore):
     def next_exercise(self, module_id: str) -> dict[str, Any] | None:
         mid = self.get_module(module_id)["id"]
         with self._lock:
-            q = (self._state.get("exercise_queue") or {}).get(mid) or []
-            if not q:
+            nxt = self._pop_pending(mid)
+            if not nxt:
                 return None
-            nxt = q.pop(0)
             self._state["exercises"][mid] = nxt
             self._save()
             return copy.deepcopy(nxt)

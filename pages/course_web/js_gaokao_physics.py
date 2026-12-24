@@ -63,7 +63,7 @@ function renderPhysicsModuleView(area) {
           submitBtnId: 'btnPhysSubmitEx', askBtnId: 'btnPhysAskEx', disputeBtnId: 'btnPhysDispute',
           notePlaceholder: '补充说明或终答，选填',
           procPlaceholder: '仅在需要补充模型识别/受力/能量方程时填写…',
-          submitted: !!ex.submitted, submitting: physSubmitting,
+          submitting: physSubmitting,
           askLabel: '带题问教师',
         });
       if (ex.submitted) {

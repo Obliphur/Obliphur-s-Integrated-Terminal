@@ -299,8 +299,7 @@ function _sendImmersiveMessage(promptText, imageData) {
   const jobLessonId = jobKind === 'lesson' ? String(immersiveMode.lessonId || '') : '';
   let jobExId = '';
   if (jobKind === 'practice') {
-    const subObj = (state && state[jobSubject]) || {};
-    const curEx = immersiveMode.currentExercise || subObj.current_exercise || (Array.isArray(subObj.exercises) && subObj.exercises[0]) || null;
+    const curEx = immersiveMode.currentExercise;
     jobExId = (curEx && curEx.id) ? String(curEx.id) : '';
     if (curEx) practiceAxes = [curEx.difficulty, curEx.novelty];
     const stemText = (curEx && questionContext(curEx)) || immersiveMode.refText || '';
@@ -369,7 +368,7 @@ function _sendImmersiveMessage(promptText, imageData) {
       return false;
     }
     if (jobKind === 'practice' && jobExId) {
-      const curNow = immersiveMode.currentExercise || (state && state[jobSubject] && state[jobSubject].current_exercise) || null;
+      const curNow = immersiveMode.currentExercise;
       const curExId = (curNow && curNow.id) ? String(curNow.id) : '';
       if (curExId && curExId !== jobExId) return false;
     }
@@ -377,7 +376,7 @@ function _sendImmersiveMessage(promptText, imageData) {
   };
 
   const curExForQImg = (jobKind === 'practice')
-    ? (immersiveMode.currentExercise || ((state && state[jobSubject]) && state[jobSubject].current_exercise) || null)
+    ? immersiveMode.currentExercise
     : null;
   const qImageRefs = (curExForQImg && Array.isArray(curExForQImg.question_image_refs)) ? curExForQImg.question_image_refs : [];
   const reviewCount = jobKind === 'practice' ? Math.max(1, Math.min(5, Math.round(Number(session.reviewCount || 1) || 1))) : 1;
@@ -541,7 +540,7 @@ function renderImmersiveOverlay() {
   const isCheck = m.kind === 'check';
   const active = isCheck && m.mastery.active;
   const locked = (isCheck && m.busy) || m.cameraBusy || m.imageReading;
-  const ex = isCheck ? null : m.currentExercise || sub.current_exercise || (Array.isArray(sub.exercises) && sub.exercises[0]) || null;
+  const ex = m.kind === 'practice' ? m.currentExercise : null;
   const isPractice = (m.kind === 'practice');
   const isLesson = (m.kind === 'lesson');
   const sendOnCtrlEnter = !!m.ctrlEnterSend;
@@ -653,7 +652,7 @@ function renderImmersiveOverlay() {
     const batchVal = Number(m.batchCount || 1);
     headerRight =
       _basicModeCtrlHtml(m.subject, sub, m.moduleId) + promptField(m.moduleId) +
-      (m.currentExercise && m.currentExercise.stem
+      (isPendingPractice(m.currentExercise) && m.currentExercise.stem
         ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>暂存并跳过</button>'
         : '') +
       (m.teacherConfirmed && qCnt > 0
@@ -1472,9 +1471,9 @@ function renderImmersiveOverlay() {
         m.cameraPreviewRef = null;
         m.currentExercise = nextEx;
         m.questionNumber = (m.questionNumber || 1) + 1;
+        m.teacherConfirmed = false;
         saveImmersiveResume(m, true);
         m.refText = (nextEx && nextEx.stem) || '';
-        m.teacherConfirmed = false;
         m.sentRefKey = null;
         if (typeof _onUnifiedNextQuestion === 'function') _onUnifiedNextQuestion(m);
         m.messages.push({
@@ -1498,8 +1497,7 @@ function renderImmersiveOverlay() {
       m.batchCount = cnt;
       const prompt = questionPrompts.get(m.moduleId) || '';
       if (!Array.isArray(m.queue)) m.queue = [];
-      const curExNow = m.currentExercise || (state && state[m.subject] && state[m.subject].current_exercise) || null;
-      const hadCurrent = !!(curExNow && curExNow.stem);
+      const hadCurrent = !!m.currentExercise?.stem;
       const genActionMap = {
         oep: 'oep_generate_exercise',
         physics: 'phys_generate_exercise',
@@ -1532,7 +1530,7 @@ function renderImmersiveOverlay() {
         }
         if (immersiveMode !== m) { fetchState(); return; }
         const newEx = (r && r.exercise) || (r && r[m.subject] && r[m.subject].current_exercise) || null;
-        if (r && r.ok && newEx) {
+        if (r && r.ok && isPendingPractice(newEx)) {
           if (++okCnt === 1) clearPrompt(m.moduleId, prompt);
           if (newEx.source && newEx.source !== 'ai') {
             fallbackCnt++;

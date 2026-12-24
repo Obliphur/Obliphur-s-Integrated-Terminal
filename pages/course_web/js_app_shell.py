@@ -354,17 +354,13 @@ async function fetchState(opts) {
       } else if (immersiveMode && immersiveMode.kind === 'practice') {
         const subObj = state && state[immersiveMode.subject];
         const srvMod = subObj && (subObj.selected_module || subObj.active_module_id);
-        const srvEx = subObj && (subObj.current_exercise || (Array.isArray(subObj.exercises) && subObj.exercises[0]) || null);
+        const srvEx = practiceCurrent(subObj);
         const localEx = immersiveMode.currentExercise;
-        const sameEx = !!(srvEx && (
-          (localEx && localEx.id && srvEx.id === localEx.id) ||
-          (!localEx && srvMod === immersiveMode.moduleId)
-        ));
+        const sameEx = !!(srvEx && localEx?.id && srvEx.id === localEx.id);
         let needRender = false;
         if (sameEx && srvEx.teacher_confirmed && !immersiveMode.teacherConfirmed) {
           immersiveMode.teacherConfirmed = true;
-          if (localEx) localEx.teacher_confirmed = true;
-          else immersiveMode.currentExercise = srvEx;
+          localEx.teacher_confirmed = true;
           needRender = true;
         }
         if (!immersiveMode.detached && !immersiveMode.genBusy && subObj && Array.isArray(subObj.exercise_queue)) {

@@ -1664,7 +1664,7 @@ def _run_main_checks():
             assert "<animate" not in sanitize_svg('<svg><animate onbegin="alert(1)"/></svg>').lower()
             assert "function sendAction(" in _COURSE_HTML
             assert "btnOepGenExLocal" not in _COURSE_HTML and "btnOepGenIdxLocal" not in _COURSE_HTML
-            assert "exercise_id" in _COURSE_HTML and "curEx.teacher_confirmed" in _COURSE_HTML
+            assert "exercise_id" in _COURSE_HTML and "!ex.teacher_confirmed" in _COURSE_HTML and "isPendingPractice(current)" in _COURSE_HTML
             store.set_active_course("oep")
             out_oep = store.outline_snapshot()
             assert out_oep["course"] == "oep" and len(out_oep["chapters"]) == 1 and out_oep["chapters"][0]["track"] == "study"
@@ -1751,7 +1751,12 @@ def _run_main_checks():
                     assert st2.get("status") == "done" and st2.get("teacher_confirmed") is True
                     assert page.oep_math.snapshot("oep")["current_exercise"].get("teacher_confirmed") is True
 
-                    nxt_res2 = page._handle_web_action({"type": "practice_next_exercise", "subject": "oep", "module_id": "M01"})
+                    # 旧版本可能暂存已完成题，恢复后不得占用队首或被再次练习。
+                    page.oep_math._state["exercise_queue"]["M01"].insert(0, page.oep_math.snapshot()["current_exercise"])
+                    assert [q["id"] for q in page.oep_math.snapshot()["exercise_queue"]] == [ex3["id"]]
+                    advance = {"type": "practice_next_exercise", "subject": "oep", "module_id": "M01", "exercise_id": ex2["id"]}
+                    assert not page._handle_web_action({**advance, "next_id": ex1["id"]})["ok"]
+                    nxt_res2 = page._handle_web_action({**advance, "next_id": ex3["id"]})
                     assert nxt_res2["ok"] and nxt_res2["exercise"]["id"] == ex3["id"]
                     assert page.oep_math.snapshot("oep")["current_exercise"].get("teacher_confirmed") is False
                 finally:
@@ -1862,6 +1867,9 @@ async function run() {
   chnMode = 'module';
   state.chinese = {current_exercise:one};
   renderChineseModuleView(area);
+  assert(area.innerHTML.includes('id="btnChnSubmitEx" disabled'));
+  state.chinese.current_exercise = two;
+  renderChineseModuleView(area);
   el.chnAnsInput.value = 'draft';
   el.chnAnsInput.oninput();
   el.chnAnsInput.value = '';
@@ -1917,8 +1925,42 @@ async function run() {
   renderChemistryModuleView(area);
   renderBiologyModuleView(area);
   renderGaokaoEnglishModuleView(area);
+  state.active_course = 'oep';
+  currentTab = 'practice';
+  global.renderMain = () => renderScienceModuleView(area, 'oep');
+  state.oep.exercise_queue = [];
+  for (const flag of [one, {submitted:true}, {evaluated_at:'now'}, {status:'passed'}, {status:'evaluated'}, {disputed:true}]) {
+    state.oep.current_exercise = {id:'one', stem:'旧题', ...flag};
+    renderMain();
+    assert(!area.innerHTML.includes('当前待练题目'));
+    assert(!area.innerHTML.includes('继续作答'));
+    assert(stalePracticeResume(state.oep, {kind:'practice',id:'one'}));
+  }
+  state.oep.current_exercise = one;
+  postAction = async p => { sent = p; return {ok:false,error:'offline'}; };
+  await openImmersivePractice('oep','M01',null,true);
+  assert.equal(sent.type,'oep_generate_exercise');
+  assert.equal(immersiveMode.currentExercise,null);
+  assert(!immersiveMode.teacherConfirmed);
+  immersiveMode = null;
+  state.oep.exercise_queue = [two];
+  renderMain();
+  assert(area.innerHTML.includes('当前待练题目') && pendingPracticeHead(state.oep) === two);
+  await openImmersivePractice('oep','M01',null,true);
+  assert.equal(sent.type,'practice_next_exercise');
+  assert.equal(sent.next_id,'two');
+  assert.equal(immersiveMode,null);
+  postAction = async p => p.type === 'practice_next_exercise'
+    ? {ok:true, exercise:two, oep:{selected_module:'M01',current_exercise:two, exercise_queue:[]}} : {ok:true};
+  await openImmersivePractice('oep','M01',null,true);
+  assert.equal(immersiveMode.currentExercise.id,'two');
+  immersiveMode = null;
+  // 正在作答时教师刚确认，仍可在工作台内点击下一题。
+  state.oep = {selected_module:'M01',current_exercise:{...one,teacher_confirmed:false},exercise_queue:[two]};
   await openImmersivePractice('oep','M01',null,true);
   const m = immersiveMode;
+  m.teacherConfirmed = m.currentExercise.teacher_confirmed = true;
+  renderImmersiveOverlay();
   let count=0;
   postAction=async payload=>{
     count++;

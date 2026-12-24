@@ -1388,7 +1388,7 @@ class _GaokaoHandlersMixin:
                         return {"ok": False, "error": tr("题目或队列已变化，请重新进入刷题。"), subj: snap}
                     current = snap.get("current_exercise") or {}
                     expected_id = str(body.get("exercise_id") or "")
-                    if not current or (expected_id and current.get("id") != expected_id):
+                    if not store.is_pending_exercise(current) or (expected_id and current.get("id") != expected_id):
                         return {"ok": False, "error": tr("题目或队列已变化，请重新进入刷题。"), subj: snap}
                     staged.append(current)
                     exercises = store._state.setdefault("exercises", {})
@@ -1420,7 +1420,11 @@ class _GaokaoHandlersMixin:
                 mid = str(body.get("module_id") or snap["selected_module"])
                 expected_id = str(body.get("exercise_id") or "")
                 current = snap.get("current_exercise") or {}
-                if mid != snap["selected_module"] or (expected_id and current.get("id") != expected_id):
+                next_id = body.get("next_id")
+                queue = snap.get("exercise_queue") or []
+                if (mid != snap["selected_module"] or (expected_id and current.get("id") != expected_id)
+                        or (next_id and (not queue or queue[0].get("id") != next_id
+                                         or store.is_pending_exercise(current)))):
                     return {"ok": False, "error": tr("题目或队列已变化，请重新进入刷题。"), subj: snap}
                 nxt = store.next_exercise(mid)
                 return {"ok": True, "exercise": nxt, subj: store.snapshot()}

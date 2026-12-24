@@ -206,7 +206,7 @@ function _bindUnifiedBarEvents(m) {
   const bf = document.getElementById('btnImConfirmConvert');
   if (bf) bf.onclick = async () => {
     const pending = m.pendingHintConvert; m.pendingHintConvert = null;
-    const curEx = m.currentExercise || (state && state[m.subject] && state[m.subject].current_exercise) || null;
+    const curEx = m.currentExercise;
     const sesCur = m.trainingSession && m.trainingSession.current_question;
     const qid = String((curEx && curEx.id) || (sesCur && (sesCur.question_id || sesCur.id)) || '');
     if (m.trainingSession && m.trainingSession.id && qid) {

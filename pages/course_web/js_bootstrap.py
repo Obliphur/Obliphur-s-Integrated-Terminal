@@ -17,7 +17,7 @@ function renderOverviewView(area) {
     const cid = c.id;
     const enabled = !!c.enabled;
     const active = enabled && cid === state.active_course;
-    const resume = enabled && state.resume?.[cid];
+    const resume = enabled && !stalePracticeResume(state[cid], state.resume?.[cid]) && state.resume?.[cid];
     const subject = { music: mus, literature: lit, english: eng }[cid];
     let progress = '';
     let details = '';

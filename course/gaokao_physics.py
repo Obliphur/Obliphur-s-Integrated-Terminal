@@ -377,7 +377,7 @@ class GaokaoPhysicsStore(GaokaoSingleSubjectStore):
                 "memorized_ids": list(self._state.get("memorized_ids") or []),
                 "course_track": self._course_track_unlocked(sel),
                 "current_exercise": copy.deepcopy(self._state["exercises"].get(sel)),
-                "exercise_queue": copy.deepcopy((self._state.get("exercise_queue") or {}).get(sel) or []),
+                "exercise_queue": copy.deepcopy(self._pending_queue(sel)),
                 "stats": {
                     "module_attempts": total_cnt,
                     "module_correct": correct_cnt,
