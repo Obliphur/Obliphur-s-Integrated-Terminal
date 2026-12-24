@@ -41,6 +41,9 @@ class OverlapMixin:
             except (KeyError, TypeError, ValueError):
                 kept.append(r)
                 continue
+            if k not in _RANK:                        # 睡眠等不参与 休息 > 专注 > 空闲 的叠加
+                kept.append(r)
+                continue
             cover = [(pa, pb) for pk, pa, pb in peers
                      if priority or _RANK[pk] > _RANK.get(k, 0) or (_RANK[pk] == _RANK.get(k, 0) and tie_mine)]
             pieces = _subtract(a, b, cover) if cover else [(a, b)]

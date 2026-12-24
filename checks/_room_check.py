@@ -1758,6 +1758,22 @@ def main():
         assert 'openModal("三层储物柜", root,' not in rw_src
         assert 'openModal("书桌上的物件", root,' not in rw_src
         assert "summaryEl.innerHTML =" not in rw_src
+        # 像素字体路由: 缺 import os 或不支持 cache= 都会被 except 吞掉变成永远 404
+        import config as _cfg
+        import urllib.parse as _urlp
+        import urllib.request as _urlr
+        font = _cfg.unifont_path()
+        if font and os.path.isfile(font):
+            _srv = rw_mod.RoomWebServer(lambda: {"ok": True, "room": {}}, lambda _body: {"ok": True})
+            try:
+                _url = _srv.start()
+                _base = _url.split("/?", 1)[0]
+                _font_url = f"{_base}/fonts/unifont.ttf?token={_urlp.quote(_srv.token)}"
+                with _urlr.urlopen(_font_url, timeout=10) as _r:
+                    assert _r.status == 200 and _r.headers.get("Cache-Control") == "public, max-age=86400", _r.headers
+                    assert _r.read(4), "字体内容为空"
+            finally:
+                _srv.stop()
 
         # 12. 中低优先级修复回归验证
         with tempfile.TemporaryDirectory() as ml_dir:

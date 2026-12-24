@@ -168,7 +168,12 @@ class CalendarPage(tk.Frame):
             month_data = self._kind_hours(self.kind, prefix, now)
             total = tr(TOTAL_TEXT[self.kind]).format(h=sum(month_data.values()))
         else:
-            month_data = {k: v for k, v in self.dm.study_data.items() if k.startswith(prefix)}
+            # 学习时长按合并口径: 其他设备的账 + 行为模式的外出也叠加上去 (MECHANICS 15 / 21)
+            study = getattr(self.dm, "month_study", None)
+            if callable(study):
+                month_data = study(prefix)
+            else:
+                month_data = {k: v for k, v in self.dm.study_data.items() if k.startswith(prefix)}
             total = tr("合计: {h:.1f} h").format(h=sum(month_data.values()))
 
         cells = []

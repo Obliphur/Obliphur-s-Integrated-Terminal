@@ -140,9 +140,9 @@ def _block_page_test():
         assert b"Cache-Control: no-store" in r and b"frame-ancestors 'none'" in r, r
         assert _http_get(port, url).startswith(b"HTTP/1.1 403"), "经代理请求也能显示"
         assert _http_get(port, f"http://127.0.0.1:{port}/oit-block/missing").startswith(b"HTTP/1.1 404")
-        set_language("en")
+        set_language("en")          # 已不提供多语言: 文案仍为中文
         r = _http_get(port, url)
-        assert b"OIT blocked this website" in r and b"Try again" in r and b"all websites are blocked" in r
+        assert "OIT 已拦截此网站".encode() in r and "重新访问".encode() in r and "全屏蔽".encode() in r
 
         state = {"allow": False}
         watcher = BlockPageWatcher(lambda *a: (state["allow"], "offline"), p.block_page_url)

@@ -147,6 +147,28 @@ try:
     b2.stop(now + timedelta(minutes=1), can_reward=True)
     BreakTimerApp._behavior_tick(f)
     assert f.reset, "外出结束后 Timer 页回到准备状态"
+
+    # Adapter 断网重叠解析: 睡眠记录不参与 休息 > 专注 > 空闲 叠加, 不能被对端的记录删掉
+    old_sessions, old_study = dm.focus_sessions, dict(dm.study_data)
+    try:
+        day = datetime.now().strftime("%Y-%m-%d")
+        dm.focus_sessions = [
+            {"k": "sleep", "s": f"{day} 10:00:00", "e": f"{day} 11:00:00"},
+            {"k": "study", "s": f"{day} 11:00:00", "e": f"{day} 12:00:00"},
+        ]
+        dm.study_data = {day: 1.0}
+        peer = [
+            {"k": "idle", "s": f"{day} 10:30:00", "e": f"{day} 11:30:00"},
+            {"k": "break", "s": f"{day} 11:15:00", "e": f"{day} 11:45:00"},
+        ]
+        res = dm.resolve_overlap(peer, datetime.fromisoformat(f"{day} 10:00:00"),
+                                 datetime.fromisoformat(f"{day} 12:00:00"), tie_mine=True)
+        assert any(r["k"] == "sleep" and r["s"] == f"{day} 10:00:00" and r["e"] == f"{day} 11:00:00"
+                   for r in dm.focus_sessions), dm.focus_sessions
+        assert "sleep" not in res and abs(res["study"] - 1800) < 1e-6, res
+        assert abs(dm.study_data[day] - 0.5) < 1e-6, dm.study_data
+    finally:
+        dm.focus_sessions, dm.study_data = old_sessions, old_study
 finally:
     config.BEHAVIOR_MODE, old = keep
     if old is None:

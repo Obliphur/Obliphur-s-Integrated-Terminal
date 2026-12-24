@@ -645,7 +645,8 @@ def _send_stream(profile: dict, body: dict, timeout: float, opener, on_delta, ur
         tail = visible.rfind("<")
         if tail >= 0 and ">" not in visible[tail:]:
             pending = visible[tail:].lower()
-            if any(p.startswith(pending) or pending.startswith(p) for p in _think_tag_prefixes):
+            if (any(p.startswith(pending) or pending.startswith(p) for p in _think_tag_prefixes)
+                    or (protocol == "gemini" and "</oit_final>".startswith(pending))):
                 visible = visible[:tail]
         if "<" in visible:
             visible = strip_think(visible)

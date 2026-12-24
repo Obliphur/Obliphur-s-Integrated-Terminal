@@ -2,6 +2,7 @@
 """情景房间本地 WebView2 服务与纯本地单页前端（零外部依赖，支持离线运行）。"""
 
 import http.server
+import os
 import ui_motion
 import json
 import queue
@@ -59,12 +60,12 @@ class RoomWebServer:
                         tok = auth[7:].strip()
                 return (bool(tok) and secrets.compare_digest(tok, srv_ref.token)), parsed
 
-            def _send_bytes(self, code: int, body: bytes, content_type: str):
+            def _send_bytes(self, code: int, body: bytes, content_type: str, cache: str = "no-store"):
                 try:
                     self.send_response(code)
                     self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Cache-Control", cache)
                     self.end_headers()
                     self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):

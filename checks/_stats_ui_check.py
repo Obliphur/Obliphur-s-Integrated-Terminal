@@ -306,6 +306,8 @@ class CalendarDM(FocusMixin):
     focus_sessions = [dict(k="sleep", s="2024-12-31 23:00:00", e="2025-01-01 01:00:00")]
     def peer_ledgers(self):
         return [{"focus": [dict(k="sleep", s="2025-01-01 00:30:00", e="2025-01-01 02:00:00")]}]
+    def month_study(self, prefix):
+        return {"2024-12-31": 4.0} if prefix == "2024-12" else {}      # 合并其他设备 / 外出的口径, 不是本机 study_data 的 2.5
 
 class Clock(datetime):
     @classmethod
@@ -326,7 +328,7 @@ with patch("pages.web_page.is_webview2_available", return_value=False), patch("p
         assert switch("idle")["cells"][2] == "1\n2.0h"
         switch("sleep")
         assert "31\n1.0h" in switch("prev")["cells"]
-        assert "31\n2.5h" in switch("study")["cells"]
+        assert "31\n4.0h" in switch("study")["cells"], "专注格应按合并口径的 month_study 显示"
         assert not delegate.winfo_children()
         delegate.fog = lambda: 123
         model = switch("current")

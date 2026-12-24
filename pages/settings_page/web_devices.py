@@ -7,6 +7,7 @@ import re
 import threading
 from datetime import datetime
 from functools import partial
+import tkinter as tk
 from tkinter import filedialog
 
 import alarm
