@@ -6337,7 +6337,7 @@ class Comm(
         if ("courses" in p.enabled) {
             runCatching {
                 val courseFile = File(File(dir, "course"), "course_state.json")
-                val root = if (courseFile.isFile) JSONObject(courseFile.readText(Charsets.UTF_8)) else JSONObject()
+                val root = Store.readObjCached(courseFile) ?: JSONObject()
                 val coursesObj = root.optJSONObject("courses") ?: JSONObject()
                 val specs = listOf(
                     Triple("music", "音乐素养", listOf("theory", "performance")),
@@ -6666,7 +6666,7 @@ class Comm(
         val androidFile = File(file.parentFile, CourseProgressStore.PROGRESS_FILE)
         if (!file.isFile && !androidFile.isFile) return JSONObject().put("available", false).put("error", "unavailable")
         return runCatching {
-            val root = if (file.isFile) JSONObject(file.readText(Charsets.UTF_8)) else JSONObject()
+            val root = Store.readObjCached(file) ?: JSONObject()
             val androidRoot = Store.readObj(androidFile) ?: JSONObject()
             val active = root.optString("active_course", "music")
             val course = root.optJSONObject("courses")?.optJSONObject(active) ?: JSONObject()

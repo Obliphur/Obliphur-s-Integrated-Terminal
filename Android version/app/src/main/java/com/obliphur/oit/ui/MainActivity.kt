@@ -553,6 +553,7 @@ class MainActivity : ComponentActivity() {
         runCatching { app.core.prescript.pageChanged() }     // 指令 V: 退到后台就作废
         com.obliphur.oit.service.CoreService.start(this)
         app.core.saveAll()
+        com.obliphur.oit.core.Store.flush()
         super.onPause()
     }
 }

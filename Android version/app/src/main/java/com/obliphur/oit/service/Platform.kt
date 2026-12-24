@@ -241,6 +241,7 @@ class CoreService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         OitApp.instance.core.saveAll()
+        com.obliphur.oit.core.Store.flush()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -272,6 +273,7 @@ class CoreService : Service() {
         holdLocks(false)
         handler.removeCallbacks(loop)
         OitApp.instance.core.saveAll()
+        com.obliphur.oit.core.Store.flush()
         super.onDestroy()
     }
 

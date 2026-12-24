@@ -63,6 +63,8 @@ class OitApp : Application(), Host {
         // 联动程序的进程 (:link, MECHANICS 15.8) 里不放 Core / 设备同步, 只有 LinkService
         if (runCatching { java.io.File("/proc/self/cmdline").readText().trim(Char(0)).endsWith(":link") }.getOrDefault(false)) return
         instance = this
+        // 从这里开始 Store.write 把写文件 / fsync 交给后台写盘线程, 主线程只序列化 JSON.
+        com.obliphur.oit.core.Store.enableAsyncWrites()
         core = Core(oitDir, this) { SystemClock.elapsedRealtime() / 1000.0 }
         core.comm.ensurePersonas()
         Notifier.channels(this)
@@ -122,6 +124,7 @@ class OitApp : Application(), Host {
             override fun onReceive(ctx: android.content.Context, intent: android.content.Intent) {
                 powerOff = true
                 runCatching { core.beatPower(force = true); core.timer.saveNow() }
+                com.obliphur.oit.core.Store.flush(1_000)
                 val s = sync ?: return
                 if (s.peers().isEmpty()) return
                 val pending = goAsync()
@@ -509,6 +512,8 @@ class OitApp : Application(), Host {
         fun finishReset(keptToWrite: org.json.JSONObject?) {
             com.obliphur.oit.service.OitAdmin.note(this, "resetAll: erasing local data kept=${keptToWrite != null}")
             oldSync?.stop()
+            // 重置要删整个数据目录: 先丢掉还没写的旧快照, 免得写盘线程把删掉的文件又写回来.
+            com.obliphur.oit.core.Store.discardPending()
             core.eraseEverything()
             keptToWrite?.let { com.obliphur.oit.sync.SyncService.writeState(oitDir, it) }
             BlockLog.clear()
