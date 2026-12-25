@@ -833,12 +833,12 @@ class RoomStore(PackageMixin):
                                         "by": room.get("locked_by") or "",
                                         "reason": room.get("locked_reason") or ""}}
         if "my_home" in self.rooms:
-            self.link_rooms("my_home", "lounge", save=False)
+            self.link_rooms("my_home", "lounge", save=False, notify=False)
         # 内置房间的客厅门是固定拓扑；旧版或手工损坏的存档可能保留了
         # 其他门但丢了这扇门，不能因为 doors 非空就跳过修复。
         for rid, room in self.rooms.items():
             if rid != "lounge" and room.get("builtin"):
-                self.link_rooms(rid, "lounge", save=False)
+                self.link_rooms(rid, "lounge", save=False, notify=False)
         for rid, room in list(self.rooms.items()):
             doors = dict(room.get("doors") or {})
             for nid in list(doors):
@@ -891,6 +891,7 @@ class RoomStore(PackageMixin):
     def sync_personas(self, personas: list[tuple[str, str]], wardrobes: dict[str, dict] = None) -> bool:
         """为每个人设（含新建人设）确保专属房间存在，并默认让未就位的人设待在自己的房间里。"""
         changed = False
+        map_changed = False
         self.persona_wardrobes = wardrobes if isinstance(wardrobes, dict) else {}
         active_ids = {str(pid) for pid, _title in personas if pid}
         for aid in list(self.occupants):
@@ -956,8 +957,9 @@ class RoomStore(PackageMixin):
             rid = persona_room_id(pid)
             if rid not in self.rooms:
                 self.rooms[rid] = normalize_room(make_persona_room(pid, title))
-                self.link_rooms(rid, "lounge", save=False)         # 卧室始终连着公共客厅
+                self.link_rooms(rid, "lounge", save=False, notify=False)   # 卧室始终连着公共客厅
                 changed = True
+                map_changed = True
             else:
                 r = self.rooms[rid]
                 joined = "\n".join(r.get("ascii_map") or [])
@@ -989,8 +991,9 @@ class RoomStore(PackageMixin):
                 if not r.get("is_public") and pid not in r["keys"]:
                     r["keys"].insert(0, pid)
                     changed = True
-                if self.link_rooms(rid, "lounge", save=False):     # 卧室始终连着公共客厅（两边都要有门）
+                if self.link_rooms(rid, "lounge", save=False, notify=False):     # 卧室始终连着公共客厅（两边都要有门）
                     changed = True
+                    map_changed = True
             if pid not in self.occupants or self.occupants[pid] not in self.rooms:
                 self.occupants[pid] = rid
                 changed = True
@@ -1023,6 +1026,8 @@ class RoomStore(PackageMixin):
             changed = True
         if changed:
             self.save()
+        if map_changed:
+            self._map_changed()
         return changed
 
     def _seed_preset_outfits(self, pid: str, rid: str) -> bool:
@@ -1344,7 +1349,9 @@ class RoomStore(PackageMixin):
 
     def save(self):
         with self._lock:
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            d = os.path.dirname(self.path)
+            if d and not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
             payload = {
                 "clothing_packages": self.clothing_packages,
                 "clothing_events": self.clothing_events,
@@ -1667,7 +1674,7 @@ class RoomStore(PackageMixin):
     def door_between(self, room_id: str, other_id: str) -> dict:
         return dict(((self.rooms.get(room_id) or {}).get("doors") or {}).get(other_id) or {})
 
-    def link_rooms(self, a: str, b: str, label: str = "房门", save: bool = True) -> bool:
+    def link_rooms(self, a: str, b: str, label: str = "房门", save: bool = True, notify: bool = True) -> bool:
         """把两个房间连起来：两边的 doors 各存一份，锁定状态按两边一致。"""
         if a == b or a not in self.rooms or b not in self.rooms:
             return False
@@ -1680,11 +1687,11 @@ class RoomStore(PackageMixin):
                 changed = True
         if changed and save:
             self.save()
-        if changed:
+        if changed and notify:
             self._map_changed()
         return changed
 
-    def unlink_rooms(self, a: str, b: str, save: bool = True) -> bool:
+    def unlink_rooms(self, a: str, b: str, save: bool = True, notify: bool = True) -> bool:
         changed = False
         for src, dst in ((a, b), (b, a)):
             doors = (self.rooms.get(src) or {}).get("doors") or {}
@@ -1699,7 +1706,7 @@ class RoomStore(PackageMixin):
                     self.speaking_doors.pop(aid, None)
         if changed and save:
             self.save()
-        if changed:
+        if changed and notify:
             self._map_changed()
         return changed
 

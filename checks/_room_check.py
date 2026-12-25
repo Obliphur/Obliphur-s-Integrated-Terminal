@@ -1077,8 +1077,9 @@ def main():
 
         # 离开房间扣注意力；走进用户所在的房间加回来（用户走开对留下的人也成立）
         assert store.enter_room("Gemina.txt", store.current_room_id(), "Gemina", force=True) == ""
-        store.raise_attention("Gemina.txt", 1.0)
-        assert store.attention_of("Gemina.txt") >= 1.0
+        t_attn = int(_time.time() * 1000)
+        store.raise_attention("Gemina.txt", 1.0, now_ms=t_attn)
+        assert store.attention_of("Gemina.txt", now_ms=t_attn) >= 1.0
         assert store.enter_room("Gemina.txt", g_rid, "Gemina", force=True) == ""
         assert abs(store.attention_of("Gemina.txt") - (1.0 - ATTENTION_LEAVE)) < 0.02, "离开房间应扣注意力"
         assert store.enter_room("Gemina.txt", store.current_room_id(), "Gemina", force=True) == ""

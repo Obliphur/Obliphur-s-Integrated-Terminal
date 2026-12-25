@@ -371,8 +371,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             self.cfg["clear_ts"], self.cfg["retry"], self.cfg["pro_key"] = st["clear_ts"], st["retry"], st["pro_key"]
             for k, v in mem_fields(st).items():
                 self.cfg[k] = v
-            self.save_chat()
-            self.save_cfg()
+            self.save_chat()        # 这些字段全部属于 CHAT_KEYS，只写聊天文件即可，不必连带重写 comm_config.json
         else:
             self._write_async(self._chat_path(pid), self._state_payload(st))
 
@@ -550,7 +549,10 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                     self._writing = False
                     return
             for path, payload in pending.items():
-                config.save_json_file(path, payload)
+                if isinstance(payload, str):
+                    config.save_raw_json_file(path, payload)
+                else:
+                    config.save_json_file(path, payload)
 
     def flush(self, timeout: float = 5.0):
         """等后台的写盘做完 (关程序前, 以及自检)."""
@@ -565,7 +567,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         """设置存 comm_config.json; 现在聊的这个对象的清空时刻 / 重试 / 主动消息标记跟着它的聊天记录走, 不存在这里."""
         with self._lock:                                # 后台线程会往 cfg 里写子代理上下文, 遍历前先上锁
             out = {k: v for k, v in self.cfg.items() if k not in CHAT_KEYS and k not in ("split_send", "split_interval")}
-            payload = json.loads(json.dumps(out))
+            payload = json.dumps(out, ensure_ascii=False, separators=(",", ":"))   # 一次序列化兼作线程安全快照
         self._write_async(self.cfg_path, payload)
 
     def save_chat(self):
