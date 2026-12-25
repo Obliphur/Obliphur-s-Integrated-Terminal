@@ -6,6 +6,7 @@ from comm import comm_readme
 from datetime import datetime
 import os
 import re
+import threading
 from comm.comm_prompt import prefix_prompt, native_persona_text
 import shutil
 import zlib
@@ -352,16 +353,106 @@ def ensure_personas(folder: str):
         pass
 
 
-def list_personas(folder: str) -> list:
+_DIR_LOCK = threading.Lock()
+_DIR_CACHE: dict[str, tuple[frozenset[str], dict]] = {}
+_DIR_CACHE_MAX = 64
+_EMPTY_DIR_SNAP = {
+    "files": frozenset(),
+    "files_cf": frozenset(),
+    "comp_base_map": {},
+    "personas": (),
+    "companions": (),
+    "profiles": (),
+    "companions_by_owner": {},
+}
+
+
+def _companion_base_in(name: str, files: frozenset[str], files_cf: frozenset[str]) -> str:
+    """在已枚举的文件集合里匹配配套文件 X_名字.txt 对应的主人设文件名。"""
+    if not name or name != os.path.basename(name) or name.lower() == "readme.md" or is_profile_name(name):
+        return ""
+    is_nt = os.name == "nt"
+    stem = os.path.splitext(name)[0]
+    if is_template_file(name):
+        base = name[:-len(TEMPLATE_SUFFIX)]
+        for e in PERSONA_EXT:
+            cand = base + e
+            if not is_profile_name(cand) and not is_legacy_template(cand):
+                if cand in files or (is_nt and cand.casefold() in files_cf):
+                    return cand
+        return ""
+    if not is_persona_file(name):
+        return ""
+    i = len(stem)
+    while True:
+        i = stem.rfind(COMPANION_SEP, 0, i)
+        if i <= 0:
+            return ""
+        if i == len(stem) - 1:
+            continue
+        for e in PERSONA_EXT:
+            cand = stem[:i] + e
+            if not is_profile_name(cand) and (cand in files or (is_nt and cand.casefold() in files_cf)):
+                return cand
+
+
+def _dir_snapshot(folder: str) -> dict:
+    """单次 scandir 枚举人设目录并按文件名集合缓存快照，避免 tick 反复调用 isfile。"""
+    if not folder:
+        return _EMPTY_DIR_SNAP
     try:
-        names = [n for n in os.listdir(folder)
-                 if n.lower().endswith(PERSONA_EXT) and n.lower() != "readme.md"
-                 and not is_profile_name(n) and not is_legacy_template(n)
-                 and os.path.isfile(os.path.join(folder, n))]
+        with os.scandir(folder) as it:
+            files = frozenset(e.name for e in it if e.is_file())
     except OSError:
-        return []
-    names = [n for n in names if not is_companion_name(folder, n)]         # X_名字.txt 是 X 的配套文件 (背景 / 日程 ...), 不算人设
-    return sorted(names, key=str.lower)
+        return _EMPTY_DIR_SNAP
+    key = os.path.normcase(os.path.abspath(folder))
+    with _DIR_LOCK:
+        cached = _DIR_CACHE.get(key)
+        if cached is not None and cached[0] == files:
+            return cached[1]
+    files_cf = frozenset(n.casefold() for n in files) if os.name == "nt" else frozenset()
+    profiles = tuple(sorted((n for n in files if is_profile_name(n)), key=str.lower))
+    comp_base_map: dict[str, str] = {}
+    for n in files:
+        base = _companion_base_in(n, files, files_cf)
+        if base:
+            comp_base_map[n] = base
+    personas = tuple(sorted(
+        (n for n in files
+         if n.lower().endswith(PERSONA_EXT) and n.lower() != "readme.md"
+         and not is_profile_name(n) and not is_legacy_template(n)
+         and n not in comp_base_map),
+        key=str.lower,
+    ))
+    companions = tuple(sorted(
+        (n for n in files
+         if is_persona_file(n) and n.lower() != "readme.md" and n in comp_base_map),
+        key=str.lower,
+    ))
+    grouped: dict[str, list[str]] = {}
+    for n in companions:
+        if is_partner_profile_name(n) or n.lower().endswith("_wardrobe.txt"):
+            continue
+        grouped.setdefault(comp_base_map[n], []).append(n)
+    snap = {
+        "files": files,
+        "files_cf": files_cf,
+        "comp_base_map": comp_base_map,
+        "personas": personas,
+        "companions": companions,
+        "profiles": profiles,
+        "companions_by_owner": {k: tuple(v) for k, v in grouped.items()},
+    }
+    with _DIR_LOCK:
+        _DIR_CACHE.pop(key, None)
+        _DIR_CACHE[key] = (files, snap)
+        while len(_DIR_CACHE) > _DIR_CACHE_MAX:
+            _DIR_CACHE.pop(next(iter(_DIR_CACHE)))
+    return snap
+
+
+def list_personas(folder: str) -> list:
+    return list(_dir_snapshot(folder)["personas"])
 
 
 def persona_title(name: str) -> str:
@@ -565,35 +656,17 @@ def relationship_role_prompt(
 
 
 def profile_files(folder: str) -> list:
-    try:
-        return sorted(n for n in os.listdir(folder) if is_profile_name(n)
-                      and os.path.isfile(os.path.join(folder, n)))
-    except OSError:
-        return []
+    return list(_dir_snapshot(folder)["profiles"])
 
 
 def companion_base(folder: str, name: str) -> str:
     """配套文件 X_名字.txt → 它的人设文件名 X.txt / X.md (同文件夹里真的有才算; 有好几个可能时取最长的 X; 不是配套文件 = "")."""
     if not name or name != os.path.basename(name) or name.lower() == "readme.md" or is_profile_name(name):
         return ""
-    stem = os.path.splitext(name)[0]
-    if is_template_file(name):
-        base = name[:-len(TEMPLATE_SUFFIX)]
-        return next((base + e for e in PERSONA_EXT if not is_profile_name(base + e)
-                     and not is_legacy_template(base + e) and os.path.isfile(os.path.join(folder, base + e))), "")
-    if not is_persona_file(name):
-        return ""
-    i = len(stem)
-    while True:
-        i = stem.rfind(COMPANION_SEP, 0, i)
-        if i <= 0:
-            return ""
-        if i == len(stem) - 1:
-            continue
-        for e in PERSONA_EXT:
-            cand = stem[:i] + e
-            if not is_profile_name(cand) and os.path.isfile(os.path.join(folder, cand)):
-                return cand
+    snap = _dir_snapshot(folder)
+    if name in snap["files"]:
+        return snap["comp_base_map"].get(name, "")
+    return _companion_base_in(name, snap["files"], snap["files_cf"])
 
 
 def is_companion_name(folder: str, name: str) -> bool:
@@ -602,21 +675,14 @@ def is_companion_name(folder: str, name: str) -> bool:
 
 def companion_files(folder: str) -> list:
     """文件夹里所有的配套文件名."""
-    try:
-        names = [n for n in os.listdir(folder) if is_persona_file(n) and n.lower() != "readme.md"
-                 and os.path.isfile(os.path.join(folder, n))]
-    except OSError:
-        return []
-    return sorted((n for n in names if is_companion_name(folder, n)), key=str.lower)
+    return list(_dir_snapshot(folder)["companions"])
 
 
 def companions_of(folder: str, name: str) -> list:
     """人设文件 name 的所有配套文件名 (按文件名顺序: 合并发给模型的顺序)."""
     if not name or name != os.path.basename(name):
         return []
-    return [n for n in companion_files(folder) if companion_base(folder, n) == name
-            and not is_partner_profile_name(n)
-            and not n.lower().endswith("_wardrobe.txt")]
+    return list(_dir_snapshot(folder)["companions_by_owner"].get(name, ()))
 
 
 def routine_name_of(folder: str, name: str) -> str:
@@ -625,7 +691,10 @@ def routine_name_of(folder: str, name: str) -> str:
             or not is_persona_file(name) or is_profile_name(name) or name.lower() == "readme.md"):
         return ""
     candidate = os.path.splitext(name)[0] + TEMPLATE_SUFFIX
-    return candidate if os.path.isfile(os.path.join(folder, candidate)) else ""
+    snap = _dir_snapshot(folder)
+    if candidate in snap["files"] or (os.name == "nt" and candidate.casefold() in snap["files_cf"]):
+        return candidate
+    return ""
 
 
 def read_routine(folder: str, name: str) -> str:

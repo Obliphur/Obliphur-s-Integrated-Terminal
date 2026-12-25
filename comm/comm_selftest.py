@@ -2620,7 +2620,7 @@ def _selftest():
     wait(cn)
     assert cn._joint()["state"] == "wait"
     # 约定的开始时间过了还没回复: 错过; 回复得太晚也算错过
-    clock[0] = day.replace(hour=15, minute=0)
+    clock[0] = day.replace(hour=15, minute=2)
     cn._joint_set({"state": "wait"})
     clock[0] = day.replace(hour=15, minute=6)
     cn.tick()
