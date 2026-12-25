@@ -227,7 +227,7 @@ class ExtraSettingsMixin:
         import ctypes
         import threading
         import tempstore
-        from course import english_tts
+        from course import english_tts, english_tts_models
         owner = getattr(self, "page", self)
         if getattr(owner, "_eng_tts_previewing", False):
             return
@@ -258,7 +258,7 @@ class ExtraSettingsMixin:
 
         def _worker():
             try:
-                audio, mime, _used = english_tts.synthesize_english_audio(
+                audio, mime, used = english_tts.synthesize_english_audio(
                     "Practice makes perfect. Let us listen closely.",
                     lang="en-US",
                     rate=1.0,
@@ -273,9 +273,22 @@ class ExtraSettingsMixin:
                 mci = ctypes.windll.winmm.mciSendStringW
                 buf = ctypes.create_unicode_buffer(256)
                 mci(f"close {alias}", buf, 256, None)
-                mci(f'open "{fp}" type mpegvideo alias {alias}', buf, 256, None)
-                mci(f"play {alias} wait", buf, 256, None)
-                mci(f"close {alias}", buf, 256, None)
+                code = mci(f'open "{fp}" type mpegvideo alias {alias}', buf, 256, None)
+                if code:
+                    raise RuntimeError(f"无法打开试听音频（MCI {code}）")
+                try:
+                    labels = english_tts_models.ENGINE_LABELS
+                    actual = labels.get(used, "本地离线语音")
+                    if engine not in ("auto", used):
+                        msg = f"{labels.get(engine, engine)} 不可用，已改用 {actual} 试听"
+                        self.after(0, lambda: toast.warn(msg))
+                    else:
+                        self.after(0, lambda: toast.info(f"正在试听 {actual}"))
+                    code = mci(f"play {alias} wait", buf, 256, None)
+                    if code:
+                        raise RuntimeError(f"试听播放失败（MCI {code}）")
+                finally:
+                    mci(f"close {alias}", buf, 256, None)
             except Exception as error:
                 self.after(0, lambda err=error: toast.warn(str(err)))
             finally:
@@ -471,13 +484,16 @@ class ExtraSettingsMixin:
                     in_en, rm_en, fg = False, False, COLORS["text_dim"]
                 elif info["state"] == "error":
                     txt = tr("{name}: 安装失败: {error}", name=name, error=info["error"])
-                    in_en, rm_en, fg = True, info["files_present"], COLORS["warn"]
+                    in_en, rm_en, fg = True, info["has_files"], COLORS["warn"]
                 elif repair:
                     txt = tr("{name}: 已下载，缺少运行依赖", name=name)
                     in_en, rm_en, fg = True, True, COLORS["warn"]
                 elif info["installed"]:
                     txt = tr("{name}: 已安装", name=name)
                     in_en, rm_en, fg = False, True, COLORS["text_dim"]
+                elif info["has_files"]:
+                    txt = tr("{name}: 文件不完整", name=name)
+                    in_en, rm_en, fg = True, True, COLORS["warn"]
                 else:
                     txt = tr("{name}: 未安装", name=name)
                     in_en, rm_en, fg = True, False, COLORS["text_dim"]

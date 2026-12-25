@@ -552,8 +552,8 @@ class MainActivity : ComponentActivity() {
         app.core.uiForeground = false
         runCatching { app.core.prescript.pageChanged() }     // 指令 V: 退到后台就作废
         com.obliphur.oit.service.CoreService.start(this)
+        // 快照交给常驻写入线程，熄屏时不能在主线程等待 fsync。
         app.core.saveAll()
-        com.obliphur.oit.core.Store.flush()
         super.onPause()
     }
 }
@@ -568,11 +568,11 @@ val PAGES = listOf(
 @Composable
 fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
     val app = OitApp.instance
-    val v by app.version.collectAsState()
+    val version by app.version.collectAsState()
     // 不在这里读 value (否则根界面每秒都要重组一遍); 只把 State 交给需要按秒刷新的界面自己读.
     val redrawState = app.redraw.collectAsState()
     val notices by app.notices.collectAsState()
-    val core = app.core
+    val core = remember(version) { app.core }
     val theme = act.uiTheme
     I18n.noIcons = theme == "urban_will"          // 都市之意不画图标, 也不显示风味文本
     I18n.noFlavor = theme == "urban_will"
@@ -862,7 +862,7 @@ fun Root(act: MainActivity, pageRequest: MutableStateFlow<String?>) {
                 )
             }
             // 睡眠 (MECHANICS 23): 盖住整个界面, 空白背景, 正中一个"起床"; 程序 (VPN 防修改, 同步, 自启动) 照常运行
-            if (core.timer.sleepSince != null) {
+            if (core.timer.sleepState.collectAsState().value != null) {
                 androidx.activity.compose.BackHandler { }
                 androidx.compose.foundation.layout.Box(
                     Modifier.fillMaxSize().background(o.bg).clickable(enabled = true, onClick = {}),

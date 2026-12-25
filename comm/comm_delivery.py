@@ -91,6 +91,7 @@ class ReplyBatch:
         self.sent_parts = []
         self.sent_skip = 0
         self.sent_done = False
+        self.replayed = False  # 完整响应只有已显示的正文，仍需结算本轮工具动作
 
 
 ANSWER_IMAGE_TOKEN = "<oit_answer_image>"
@@ -217,6 +218,19 @@ class DeliveryMixin:
                         continue
                     done = True
                 kept.append(part)
+            batch.replayed = bool(norm_parts) and not kept and not batch.messages
+            if batch.replayed:
+                # 只复用这轮请求已经展示的气泡，既不新建，也不再次计未读或响铃。
+                uid = (self.cfg.get("retry") or {}).get("sent_uid")
+                for m in reversed(self.messages):
+                    if m.get("role") != "ai" or m.get("hold") or "pending_reply" in m:
+                        continue
+                    if uid:
+                        if m.get("uid") == uid:
+                            return m
+                    elif int(m.get("ts") or 0) >= batch.source and m.get("text") == batch.sent_parts[-1]:
+                        return m  # 兼容旧版未记录气泡 ID 的重试状态
+                return None
             norm_parts = kept
         existing = [ANSWER_IMAGE_TOKEN if m.get("_answer_image_slot") else m["text"] for m in batch.messages]
         if norm_parts[:len(existing)] != existing:

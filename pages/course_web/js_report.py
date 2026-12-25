@@ -70,6 +70,13 @@ function _rptLoadSig(kind) {
   return [rs.tab || '', rs.courseId || '', rs.preset || '', rs.startDay || '', rs.endDay || '', rs.sessionId || ''].join('|');
 }
 
+function _rptSyncSessions(sessions, period) {
+  reportState.sessions = Array.isArray(sessions) ? sessions : [];
+  if (reportState.preset !== 'session') return;
+  reportState.sessionId = period?.session_id || '';
+  reportState.startDay = period?.start_day || reportState.startDay;
+  reportState.endDay = period?.end_day || reportState.endDay;
+}
 async function _rptLoadOverview() {
   _rptEnsureDefaultDates();
   const seq = _rptActiveSeq;
@@ -82,15 +89,7 @@ async function _rptLoadOverview() {
   if (seq !== _rptActiveSeq || sig !== _rptLoadSig('overview')) return;
   if (r && r.ok) {
     reportState.overviewData = r;
-    if (reportState.preset === 'session' && !reportState.sessionId && Array.isArray(r.sessions) && r.sessions.length) {
-      reportState.sessionId = r.sessions[0].id;
-      if (r.overview && r.overview.period) {
-        reportState.startDay = r.overview.period.start_day || reportState.startDay;
-        reportState.endDay = r.overview.period.end_day || reportState.endDay;
-      }
-      await _rptLoadOverview();
-      return;
-    }
+    _rptSyncSessions(r.sessions, r.overview?.period);
   } else reportState.error = (r && r.error) || '加载学习概况失败';
 }
 async function _rptLoadProfile() {
@@ -105,13 +104,7 @@ async function _rptLoadProfile() {
   if (seq !== _rptActiveSeq || sig !== _rptLoadSig('profile')) return;
   if (r && r.ok) {
     reportState.profileData = r;
-    if (reportState.preset === 'session' && !reportState.sessionId && r.period && r.period.session_id) {
-      reportState.sessionId = r.period.session_id;
-      reportState.startDay = r.period.start_day || reportState.startDay;
-      reportState.endDay = r.period.end_day || reportState.endDay;
-      await _rptLoadProfile();
-      return;
-    }
+    _rptSyncSessions(r.sessions, r.period);
     const dims = (r.profile && r.profile.dimensions) || [];
     if (reportState.selectedDimId && !dims.some(d => d.id === reportState.selectedDimId)) reportState.selectedDimId = '';
   } else reportState.error = (r && r.error) || '加载素养画像失败';
@@ -137,11 +130,15 @@ async function _rptRefreshActiveTab() {
     else await _rptLoadHistory();
   } finally { if (seq === _rptActiveSeq) { reportState.busy = false; _rptRerender(); } }
 }
-async function _rptOpenDrilldown(title, questionIds, evidenceIds) {
-  const seq = ++_rptDrillSeq;
-  const cid = reportState.courseId;
-  const r = await postAction({ type: 'report_get_drilldown', course_id: cid, question_ids: questionIds || [], evidence_ids: evidenceIds || [] });
-  if (seq !== _rptDrillSeq || cid !== reportState.courseId) return;
+async function _rptOpenDrilldown(title, questionIds, evidenceIds, day = '') {
+  const seq = ++_rptDrillSeq, sig = _rptQuerySig();
+  const r = await postAction({
+    type: 'report_get_drilldown', course_id: reportState.courseId,
+    question_ids: questionIds || [], evidence_ids: evidenceIds || [],
+    preset: reportState.preset, session_id: reportState.preset === 'session' ? reportState.sessionId : '',
+    start_day: day, end_day: day,
+  });
+  if (seq !== _rptDrillSeq || sig !== _rptQuerySig()) return;
   if (r && r.ok) reportState.drilldown = { title: title || '作答证据明细', evidence: r.evidence || [], sessions: r.sessions || {}, editingId: '' };
   else reportState.error = (r && r.error) || '读取明细失败';
   _rptRerender();
@@ -156,7 +153,7 @@ function renderReportView(area) {
 
 function _rptBuildFilterBarHtml() {
   const cat = (state && state.courses_catalog) || [];
-  const sessions = (reportState.overviewData && reportState.overviewData.sessions) || [];
+  const sessions = reportState.sessions || [];
   const subjectOpts = '<option value="all"' + (reportState.courseId === 'all' ? ' selected' : '') + '>全部学科</option>' +
     cat.map(c => '<option value="' + esc(c.id) + '"' + (reportState.courseId === c.id ? ' selected' : '') + '>' + esc(c.name || c.id) + '</option>').join('');
   const presetBtns = _RPT_PRESETS.map(([k, lbl]) =>
@@ -210,7 +207,7 @@ function _rptBuildOverviewHtml() {
     '<span class="rpt-bar-val">' + esc(_rptFmtDuration(ms, false)) + '</span></button>').join('') : '<div class="dim">暂无时长记录</div>';
   const daily = ov.daily_volume || [], maxDayCnt = daily.length ? Math.max(...daily.map(d => d.count), 1) : 1;
   const dailyHtml = daily.length ? '<div class="rpt-daily-chart">' + daily.map(d =>
-    '<button type="button" class="rpt-daily-col" data-rpt-drill-title="' + esc(d.day + ' 完成题目') + '" data-rpt-drill-q="' + esc(JSON.stringify(d.question_ids || [])) + '">' +
+    '<button type="button" class="rpt-daily-col" data-rpt-drill-day="' + esc(d.day) + '" data-rpt-drill-title="' + esc(d.day + ' 完成题目') + '" data-rpt-drill-q="' + esc(JSON.stringify(d.question_ids || [])) + '">' +
     '<span class="rpt-daily-num">' + esc(d.count) + '</span><span class="rpt-daily-bar-wrap"><span class="rpt-daily-bar" style="height:' + Math.max(8, Math.round(d.count / maxDayCnt * 100)) + '%"></span></span>' +
     '<span class="rpt-daily-day">' + esc(String(d.day || '').slice(5)) + '</span></button>').join('') + '</div>' : '<div class="dim">暂无作答记录</div>';
   const renderBuckets = (list, prefix) => {
@@ -456,16 +453,21 @@ function _renderReportBody(area) {
 
 function _bindReportEvents(area) {
   const on = (id, ev, fn) => { const el = $(id); if (el) el[ev] = fn; };
-  on('rptCourseSelect', 'onchange', () => { reportState.courseId = $('rptCourseSelect').value || 'all'; reportState.chapterId = ''; reportState.selectedDimId = ''; reportState.sessionId = ''; reportState.activeReport = null; _rptRefreshActiveTab(); });
+  const switchCourse = cid => {
+    Object.assign(reportState, { courseId: cid || 'all', chapterId: '', selectedDimId: '', sessionId: '',
+      sessions: [], overviewData: null, profileData: null, activeReport: null, drilldown: null });
+    _rptRefreshActiveTab();
+  };
+  on('rptCourseSelect', 'onchange', () => switchCourse($('rptCourseSelect').value));
   area.querySelectorAll('[data-rpt-preset]').forEach(b => b.onclick = () => { reportState.preset = b.dataset.rptPreset || '7d'; reportState.commentaryType = _rptTypeForPreset(reportState.preset); _rptRefreshActiveTab(); });
   area.querySelectorAll('[data-rpt-tab]').forEach(b => b.onclick = () => { reportState.tab = b.dataset.rptTab || 'overview'; reportState.notice = ''; _rptRefreshActiveTab(); });
   on('btnRptRefresh', 'onclick', () => _rptRefreshActiveTab());
-  on('rptSessionSelect', 'onchange', () => { reportState.sessionId = $('rptSessionSelect').value || ''; _rptRefreshActiveTab(); });
+  on('rptSessionSelect', 'onchange', () => { reportState.sessionId = $('rptSessionSelect').value || ''; reportState.activeReport = null; reportState.drilldown = null; _rptRefreshActiveTab(); });
   on('btnRptApplyDates', 'onclick', () => { reportState.startDay = ($('rptStartDay') && $('rptStartDay').value) || reportState.startDay; reportState.endDay = ($('rptEndDay') && $('rptEndDay').value) || reportState.endDay; _rptRefreshActiveTab(); });
-  area.querySelectorAll('[data-rpt-jump-subj]').forEach(el => el.onclick = () => { reportState.courseId = el.dataset.rptJumpSubj || 'all'; reportState.chapterId = ''; reportState.selectedDimId = ''; _rptRefreshActiveTab(); });
+  area.querySelectorAll('[data-rpt-jump-subj]').forEach(el => el.onclick = () => switchCourse(el.dataset.rptJumpSubj));
   area.querySelectorAll('[data-rpt-drill-q],[data-rpt-drill-e]').forEach(el => el.onclick = () => {
     let q = [], e = []; try { q = JSON.parse(el.dataset.rptDrillQ || '[]'); } catch (_) {} try { e = JSON.parse(el.dataset.rptDrillE || '[]'); } catch (_) {}
-    _rptOpenDrilldown(el.dataset.rptDrillTitle || '作答明细', q, e);
+    _rptOpenDrilldown(el.dataset.rptDrillTitle || '作答明细', q, e, el.dataset.rptDrillDay || '');
   });
   on('rptChapterSelect', 'onchange', () => { reportState.chapterId = $('rptChapterSelect').value || ''; _rptRefreshActiveTab(); });
   on('rptToggleBase', 'onchange', () => { reportState.showBaseline = !!$('rptToggleBase').checked; _rptRerender(); });
@@ -551,7 +553,13 @@ function _bindReportEvents(area) {
   on('btnRptCloseCompare', 'onclick', () => { reportState.compareResult = null; _rptRerender(); });
   area.querySelectorAll('[data-rpt-open-rep]').forEach(b => b.onclick = () => {
     const rep = (reportState.historyList || []).find(x => x.id === b.dataset.rptOpenRep);
-    if (rep) { reportState.activeReport = rep; reportState.tab = 'commentary'; reportState.courseId = rep.course_id || reportState.courseId; reportState.commentaryType = rep.report_type || 'weekly'; _rptRefreshActiveTab(); }
+    if (rep) {
+      const kind = rep.report_type || 'weekly';
+      Object.assign(reportState, { activeReport: rep, tab: 'commentary', courseId: rep.course_id || reportState.courseId,
+        commentaryType: kind, preset: _rptPresetForType(kind), sessionId: rep.session_id || '', sessions: [],
+        startDay: rep.start_day, endDay: rep.end_day, overviewData: null, profileData: null, drilldown: null });
+      _rptRefreshActiveTab();
+    }
   });
   on('btnRptCloseDrawer', 'onclick', () => { _rptDrillSeq++; reportState.drilldown = null; _rptRerender(); });
   area.querySelectorAll('[data-rpt-edit-ev]').forEach(b => b.onclick = () => { if (reportState.drilldown) { const id = b.dataset.rptEditEv || ''; reportState.drilldown.editingId = reportState.drilldown.editingId === id ? '' : id; _rptRerender(); } });

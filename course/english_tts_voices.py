@@ -30,7 +30,7 @@ def _kokoro_names(path: str, mtime_ns: int) -> tuple[str, ...]:
 
 
 def _sapi_voices(gb: bool) -> list[dict[str, str]]:
-    """按系统语音包名称匹配 COM 和 System.Speech，优先当前口音。"""
+    """按系统语音包名称匹配 COM 和 System.Speech，同一对话只轮换同一口音。"""
     try:
         import winreg
     except ImportError:
@@ -53,7 +53,13 @@ def _sapi_voices(gb: bool) -> list[dict[str, str]]:
                         continue
         except OSError:
             continue
-    return [_entry(name, name) for name in sorted(found, key=lambda n: (found[n] != target, n))]
+    if not found:
+        return []
+    # 当目标地区没有语音包时选单一替代口音，并通过音色列表说明实际选择。
+    accent = target if target in found.values() else min(found.values())
+    fallback = {0x409: "改用美音", 0x809: "改用英音"}.get(accent, "改用其他英语口音")
+    return [_entry(name, name, "" if accent == target else fallback)
+            for name in sorted(found) if found[name] == accent]
 
 
 def voices_for(engine: str, lang: str, data_dir: str = "") -> list[dict[str, str]]:

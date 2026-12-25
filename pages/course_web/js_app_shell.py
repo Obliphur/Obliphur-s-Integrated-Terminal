@@ -244,6 +244,16 @@ function _clearDraftsForAction(type) {
   }
 }
 
+// 试学每轮共用一个提交 ID；新工作台或新修订版即使答案相同，也应另记一轮。
+function postPracticeResult(w, body) {
+  if (state.stage0_trial_only || body.record === false) {
+    if (!w.practiceRoundId) w.practiceRoundId = globalThis.crypto?.randomUUID?.() ||
+      (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+    body.request_id = w.practiceRoundId + '-' + (w.revisionCount || 0);
+  }
+  return postAction(body);
+}
+
 const _actionInFlight = new Map();
 function _actionDedupeKey(body) {
   const b = body || {};

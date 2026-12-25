@@ -125,7 +125,7 @@ internal fun CourseEnglishPlayer(text: String, showText: Boolean = false, defaul
     if (lines.isEmpty()) return
     val ctx = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
-    val prefs = remember(ctx) { ctx.getSharedPreferences("course_english_tts", Context.MODE_PRIVATE) }
+    val prefs = remember(ctx) { ctx.getSharedPreferences(com.obliphur.oit.OitApp.ENGLISH_TTS_PREFS, Context.MODE_PRIVATE) }
     val player = remember(ctx, lines, owner) { EnglishPlayback(lines) }
     DisposableEffect(player) {
         player.open(ctx)

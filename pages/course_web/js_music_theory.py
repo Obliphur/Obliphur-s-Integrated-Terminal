@@ -426,7 +426,7 @@ async function finishTheoryWithLastResults() {
     ...(w.lastDrillResults || w.drillResults || []),
     ...(w.lastQuizResults || w.quizResults || []),
   ];
-  const res = await postAction({type: 'finish_theory_session', unit_id: w.unitId, results: finalResults});
+  const res = await postPracticeResult(w, {type: 'finish_theory_session', unit_id: w.unitId, results: finalResults});
   w.phase = 'done';
   w.summary = res.result || null;
   renderMain();

@@ -127,6 +127,30 @@ clock[0] = datetime(2027, 1, 5, 12, 0)
 switched._joint_tick(clock[0])
 assert switched.cfg["joint"]["state"] == "missed", switched.cfg["joint"]
 
+# 过期后才首次看到约定，即使切换过人设也不能触发预填合约的到点回调。
+reservation = {"id": "late", "pid": owner_pid, "state": "yes", "terms": ["long1"],
+               "start": clock[0].isoformat(), "end": (clock[0] + timedelta(hours=1)).isoformat()}
+switched._joint_set(reservation, replace=True)
+clock[0] += timedelta(seconds=301)
+switched._joint_tick(clock[0])
+assert due == ["switch-yes"] and switched.cfg["joint"]["state"] == "missed"
+
+# 按到点提示启动与结算均归属预约对象，不能在当前聊天发系统消息或误记爽约。
+switched._joint_set(dict(reservation, id="honored", start=clock[0].isoformat()), replace=True)
+before = list(switched.messages)
+switched._joint_tick(clock[0])
+assert due[-1] == "honored" and switched.joint_partner() == "Claudia"
+assert switched.joint_block() and not switched.joint_pending(["other"])
+clock[0] += timedelta(seconds=300)
+assert switched.joint_pending(["long1"]) and switched.joint_started(["long1"], "honored-id")
+clock[0] += timedelta(seconds=1)
+switched._joint_tick(clock[0])
+assert switched.cfg["joint"]["state"] == "run" and switched.joint_partner() == "Claudia"
+assert switched._joint() == {} and not switched.joint_live() and switched.messages == before
+assert not any(r["id"] == "honored" for r in switched.cfg["joint"]["miss_history"])
+assert switched.joint_ended("honored-id", "completed") and switched.messages == before
+assert switched.cfg["joint"]["action_history"][-1]["pid"] == owner_pid
+
 # 联合行动后的循环从 rest_until 的秒级时刻起算，不能把 10:30:45 截成 10:30:00
 sec_path = os.path.join(root, "joint-seconds")
 sec_personas = os.path.join(sec_path, "personas")
@@ -153,4 +177,16 @@ assert info and abs(info["loop"][0]["start"] - (14 * 60 + 30.75)) < 1e-6, info
 assert "14:30:45" in cs.joint_system_note(), cs.joint_system_note()
 clock[0] = sec_day.replace(hour=16, minute=10, second=20)
 assert cs.other_status_text() == "专注中", cs.other_status()
+# 跨午夜计算小数分钟的误差不能让 AI 在专注中提前送达回复。
+clock[0] = sec_day.replace(hour=23, minute=51, second=8)
+cs._load_schedule = lambda: None
+cs._loop_cache = [(23 * 60, 26 * 60, 25)]
+cs._entry_cache = []
+cs._joint_set({"id": "sec2", "pid": cs.pid, "state": "rest",
+               "rest_until": (clock[0] - timedelta(minutes=1)).isoformat()}, replace=True)
+boundary = clock[0] + timedelta(minutes=24)
+assert cs.other_status(boundary - timedelta(microseconds=1))["kind"] == "focus"
+assert cs.other_status(boundary)["kind"] == "rest"
+assert cs._cur_free(boundary, min_left=0)[0] == boundary
+assert cs.ai_free_at() == boundary and cs._mk("ai", "等我休息再回")["due"] == int(boundary.timestamp() * 1000)
 print("joint_valence_check OK")

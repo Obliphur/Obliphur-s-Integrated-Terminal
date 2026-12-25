@@ -1,5 +1,7 @@
 package com.obliphur.oit.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
 import java.time.LocalDateTime
@@ -116,8 +118,12 @@ class TimerEngine(private val core: Core, dir: File, private val mono: () -> Dou
     private var breakWarnShown = false
 
     /** 睡眠 (MECHANICS 23): 独立的一种时间, 不同于专注 / 休息 / 空闲; 开始睡眠的时刻, null = 醒着. */
-    var sleepSince: LocalDateTime? = null
-        private set
+    // 遮罩直接观察睡眠起点，手动、同步和恢复使用同一个状态源。
+    private val sleepStart = MutableStateFlow<LocalDateTime?>(null)
+    val sleepState = sleepStart.asStateFlow()
+    var sleepSince: LocalDateTime?
+        get() = sleepStart.value
+        private set(value) { sleepStart.value = value }
 
     init {
         breakCarry = maxOf(0, readState().optInt("break_carry", 0))

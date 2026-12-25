@@ -1001,10 +1001,19 @@ internal fun CoursePracticeScreen(
     }
     if (restart) Confirm(tr(if (practice.formal) "结束本轮" else "重开练习"),
         tr(if (practice.formal) "结束本轮将放弃尚未提交的题目。" else "重新出题将替换本轮练习。"), onDismiss = { restart = false }) {
-        if (current != null && practice.discard(current)) {
-            batch = null
-            input = ""
-            error = ""
-        } else error = tr("题目已更新，请重新进入")
+        if (!busy && current != null) {
+            busy = true
+            scope.launch {
+                try {
+                    if (withContext(Dispatchers.IO) { practice.discard(current) }) {
+                        batch = null
+                        input = ""
+                        error = ""
+                    } else error = tr("题目已更新，请重新进入")
+                } finally {
+                    busy = false
+                }
+            }
+        }
     }
 }

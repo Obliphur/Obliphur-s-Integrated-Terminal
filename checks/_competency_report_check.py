@@ -1607,6 +1607,85 @@ def test_session_binding_and_question_evidence_isolation():
         })["overview"]
         assert ov_new["independent_questions"] == 1 and ov_new["assisted_questions"] == 0, ov_new
 
+        # 第一场再次转练不应影响第二场的同题；下钻必须按场次或指定的小问精确查询。
+        qid = ex['id']
+        assert page._handle_report_action('training_session_convert_practice', {
+            'session_id': sid, 'question_id': qid,
+        })['ok']
+        assert store.get_competency_state()['evidence'][new_rows[0]['id']] == new_rows[0]
+        query = {'course_id': 'oep', 'question_ids': [qid]}
+        for extra in ({'preset': 'session', 'session_id': sid2}, {'evidence_ids': [new_rows[0]['id']]}):
+            detail = page._handle_report_action('report_get_drilldown', {**query, **extra})
+            assert detail['evidence'] == new_rows, detail
+        assert not page._handle_report_action('report_get_drilldown', {
+            **query, 'session_id': sid, 'evidence_ids': [new_rows[0]['id']],
+        })['evidence']
+
+        # 跨午夜正在训练，概况和画像要同时包含第二天的独立作答。
+        comp = store.get_competency_state()
+        comp['sessions'][sid2].update(started_at=_local_ms(2026, 1, 2, 23, 59), ended_at=0)
+        comp['evidence'][new_rows[0]['id']].update(
+            submitted_at=_local_ms(2026, 1, 3, 0, 1), submitted_day='2026-01-03')
+        page._get_comp_state = lambda: comp
+        from unittest.mock import patch
+        opts = {'course_id': 'oep', 'preset': 'session', 'session_id': sid2}
+        with patch('pages.course_page.handlers_report.time.time', return_value=_local_ms(2026, 1, 3, 0, 3) / 1000):
+            overview = page._handle_report_action('report_get_overview', opts)['overview']
+            profile = page._handle_report_action('report_get_profile', opts)
+        assert overview['period']['end_day'] == profile['period']['end_day'] == '2026-01-03'
+        assert overview['completed_questions'] == 1
+        assert profile['profile']['abilities'][target_ab]['sample_size'] == 1
+        assert any(s['id'] == sid2 for s in profile['sessions'])
+        assert page._handle_report_action('report_get_drilldown', {
+            **query, 'start_day': '2026-01-03', 'end_day': '2026-01-03', 'session_id': sid2,
+        })['evidence']
+        assert not page._handle_report_action('report_get_drilldown', {
+            **query, 'start_day': '2026-01-02', 'end_day': '2026-01-02', 'session_id': sid2,
+        })['evidence']
+
+        # 没有任何场次，普通练习证据也不能出现在「本次训练」或用于生成该场评语。
+        comp['sessions'] = {}
+        for ev in comp['evidence'].values():
+            ev['session_id'] = ''
+        opts.update(session_id='', start_day='2026-01-03', end_day='2026-01-03')
+        overview = page._handle_report_action('report_get_overview', opts)['overview']
+        profile = page._handle_report_action('report_get_profile', opts)
+        assert overview['completed_questions'] == 0 and not profile['sessions']
+        assert all(ab['sample_size'] == 0 for ab in profile['profile']['abilities'].values())
+        report = page._handle_report_action('report_generate_commentary', {**opts, 'report_type': 'session'})
+        assert not report['ok'] and report['calls'] == 0, report
+        assert page._handle_report_action('report_get_overview', {**opts, 'preset': 'custom'})['overview']['completed_questions'] == 1
+
+
+def test_report_session_picker():
+    """画像切换课程后，只显示当前学科的场次，明细请求使用同一场次和日期。"""
+    from pages.course_web.js_report import JS_REPORT
+    runtime = shutil.which('bun') or shutil.which('node')
+    if not runtime:
+        return
+    script = JS_REPORT + r'''
+const state = {}, esc = String, reportState = {tab:'profile', courseId:'physics', preset:'session',
+  overviewData:{sessions:[{id:'old_math', course_id:'oep'}]}, sessions:[{id:'old_math'}]};
+let request;
+async function postAction(body) {
+  request = body;
+  return body.type === 'report_get_profile'
+    ? {ok:true, profile:{}, period:{session_id:'new_physics'}, sessions:[{id:'new_physics', course_id:'physics'}]}
+    : {ok:true, evidence:[]};
+}
+(async () => {
+  _rptRerender = () => {};
+  await _rptLoadProfile();
+  const picker = _rptBuildFilterBarHtml();
+  if (!picker.includes('new_physics') || picker.includes('old_math')) throw Error(picker);
+  await _rptOpenDrilldown('每日', ['q'], [], '2026-01-03');
+  if (request.session_id !== 'new_physics' || request.start_day !== '2026-01-03' || request.end_day !== request.start_day)
+    throw Error(JSON.stringify(request));
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''
+    proc = subprocess.run([runtime, '-'], input=script, text=True, capture_output=True, encoding='utf-8')
+    assert proc.returncode == 0, proc.stderr
+
 
 def main() -> None:
     test_handler_evidence_retry_upsert()
@@ -1623,6 +1702,7 @@ def main() -> None:
     test_immersive_teacher_confirmation_feeds_learning_report()
     test_builtin_formal_sessions_feed_competency_report()
     test_session_binding_and_question_evidence_isolation()
+    test_report_session_picker()
     print("_competency_report_check OK")
 
 

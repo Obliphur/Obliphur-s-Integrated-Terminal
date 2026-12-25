@@ -273,6 +273,7 @@ class ChatMixin:
             # 用户发了新消息：沿用上游错误重试标记，但旧一轮已显示前缀不再作为去重前缀
             retry = dict(retry, at=0)
             retry.pop("sent_parts", None)
+            retry.pop("sent_uid", None)
             self.cfg["retry"] = retry
         else:
             self.cfg["retry"] = {}

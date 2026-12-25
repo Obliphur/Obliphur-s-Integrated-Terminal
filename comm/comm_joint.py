@@ -33,10 +33,15 @@ from comm.comm_util import (OIT_TAG, COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_S
 
 
 class JointMixin:
+    def _shared_joint(self) -> dict:
+        """合约与到点调度共用同一份约定，切换聊天对象不影响履约。"""
+        j = self.cfg.get("joint")
+        return j if isinstance(j, dict) and j.get("state") and j.get("pid") else {}
+
     def _joint(self) -> dict:
         """现在聊的这个对象的联合行动 ({} = 没有)."""
-        j = self.cfg.get("joint")
-        return j if isinstance(j, dict) and j.get("state") and j.get("pid") == self.pid else {}
+        j = self._shared_joint()
+        return j if j.get("pid") == self.pid else {}
 
     def _joint_set(self, changes: dict, replace: bool = False):
         previous = self.cfg.get("joint") or {}
@@ -98,7 +103,7 @@ class JointMixin:
 
     def joint_busy(self) -> bool:
         """有联合行动还没结束吗 (等回复 / 对方已接受 / 进行中 / 合约结束后的同步休息中)."""
-        j = self._joint()
+        j = self._shared_joint()  # 新邀请不能覆盖别的聊天里尚未结束的约定
         st = j.get("state")
         if st in ("queued", "wait", "invite", "yes", "run"):
             return True
@@ -258,11 +263,14 @@ class JointMixin:
 
     def joint_partner(self) -> str:
         """联合行动的对象的名字 (人设名, 不带后缀): 记进合约记录, 统计 → 合约界面显示."""
+        pid = self._shared_joint().get("pid")
+        if pid and pid != self.pid:
+            return next((persona_title(n) for n in list_personas(self.personas) if pid_of(n) == pid), "")
         return persona_title(self.persona_name())
 
     def joint_pending(self, terms) -> bool:
         """现在开始这些词条的合约, 算不算按约开始联合行动 (不改任何状态; app 在合约开始前用它决定要不要收起合约前积攒的休息时间)."""
-        j = self._joint()
+        j = self._shared_joint()
         if j.get("state") != "yes" or set(terms or []) != set(j.get("terms") or []):
             return False
         a, _b = self._joint_span(j)
@@ -275,14 +283,17 @@ class JointMixin:
         if not self.leader():
             # 非主端启动或同步看到合约时仍返回 True（保留 c.stash 并打上联合行动标签），但不写重复系统消息或抢先改状态
             return True
-        self._rt_sync_safe()                                  # 联合行动开始之前的时间按原日程记下来
-        j = self._joint()
-        a, b = self._joint_span(j)
+        j = self._shared_joint()
+        local = j["pid"] == self.pid
+        if local:
+            self._rt_sync_safe()                              # 只结算当前聊天对象的日程
+        _, b = self._joint_span(j)
         now = self.now()
         end = end or b
         self._joint_set({"state": "run", "cid": str(cid or ""), "began": now.isoformat(timespec="seconds"),
                          "until": end.isoformat(timespec="seconds"), "hp": [], "violated": False})
-        self._joint_note(f"联合行动开始了 (合约 {now:%H:%M} - 预计 {end:%H:%M}). 从现在起你与用户的专注 / 休息同步.")
+        if local:
+            self._joint_note(f"联合行动开始了 (合约 {now:%H:%M} - 预计 {end:%H:%M}). 从现在起你与用户的专注 / 休息同步.")
         return True
 
     def joint_ended(self, cid, result: str, reward_s: float = 0) -> bool:
@@ -290,12 +301,8 @@ class JointMixin:
         对方同步得到同样的休息, 休息结束后重新计算日程 (_joint_shift). 合约期间损失生命值的记录在这时一起告诉对方 (有记录就再调用一次 API 让对方回应)."""
         if not self.leader():
             return False
-        j = self._joint()
-        foreign = False
-        if not j:                                             # 联合行动属于另一个对象 (合约期间用户切到了别的聊天): 状态照样转成"合约结束后的同步休息", 只是不往现在这个聊天里写记录
-            raw = self.cfg.get("joint")
-            if isinstance(raw, dict) and raw.get("state") == "run" and raw.get("pid") and raw.get("pid") != self.pid:
-                j, foreign = raw, True
+        j = self._shared_joint()
+        foreign = j.get("pid") != self.pid
         if j.get("state") != "run" or (cid and str(cid) != str(j.get("cid") or cid)):
             return False
         now = self.now()
@@ -452,15 +459,10 @@ class JointMixin:
 
     def _joint_tick(self, now):
         """联合行动的时间到了 / 错过了 (切到别的人设后，也要处理之前那个人设遗留的待开始联合行动)."""
-        j = self._joint()
-        foreign = False
+        j = self._shared_joint()
         if not j:
-            # 联合行动的记录是全聊天共享的一份，带 pid；当前聊天对象不是它时仍需按时触发/判错过
-            raw = self.cfg.get("joint")
-            if isinstance(raw, dict) and raw.get("state") and raw.get("pid") and raw.get("pid") != self.pid:
-                j, foreign = raw, True
-            else:
-                return
+            return
+        foreign = j["pid"] != self.pid
         st = j.get("state")
         if st in ("invite", "wait") and self._ms() - int(j.get("ts") or 0) >= JOINT_INVITE_TTL * 1000:
             self._joint_set({"state": ""})                     # 发出的邀请 5 分钟没人接受 / 回复: 自动清理 (1.0.428, 1.0.429 连用户发起的也算)
@@ -487,14 +489,17 @@ class JointMixin:
                 if not foreign:
                     self._joint_note("用户没有回应你发起的联合行动 (已经错过).")
         elif st == "yes":
-            if now >= a and self._joint_due_id != j.get("id"):
-                self._joint_due_id = str(j.get("id"))
+            if now > a + timedelta(seconds=JOINT_LATE):
+                if self.leader():
+                    self._joint_set({"state": "missed"})
+                    if not foreign:
+                        self._joint_note(f"用户答应了联合行动, 却在约定的开始时间 ({a:%H:%M}) 过了 {JOINT_LATE // 60} 分钟后还没有开始合约: 视为用户放弃了 (放了你的鸽子).")
+                return  # 已经过期的提醒不能再预填合约草稿，非主端也一样
+            due_id = f"{j['pid']}:{j.get('id')}"
+            if now >= a and self._joint_due_id != due_id:
+                self._joint_due_id = due_id
                 if self.on_joint_due:
                     self.on_joint_due(dict(j))
-            if now > a + timedelta(seconds=JOINT_LATE) and self.leader():
-                self._joint_set({"state": "missed"})
-                if not foreign:
-                    self._joint_note(f"用户答应了联合行动, 却在约定的开始时间 ({a:%H:%M}) 过了 {JOINT_LATE // 60} 分钟后还没有开始合约: 视为用户放弃了 (放了你的鸽子).")
 
     def _joint_status(self, now, pid=None) -> dict:
         """联合行动同步阶段对方的状态: 合约进行中跟着用户的计时器 (专注 / 休息), 合约结束后一直休息到休息时间结束; 不在同步阶段 = {}."""

@@ -13,6 +13,7 @@ from course.competency_evidence import (
     convert_question_to_practice,
     default_competency_state,
     finish_session,
+    local_day_from_ms,
     migrate_legacy_lesson_records,
     new_session,
     record_active_span,
@@ -334,7 +335,9 @@ class _ReportHandlersMixin:
                 })
         return meta
 
-    def _list_recent_sessions(self, comp: dict[str, Any], course_id: str = "all", limit: int = 40) -> list[dict[str, Any]]:
+    def _list_recent_sessions(
+        self, comp: dict[str, Any], course_id: str = "all", limit: int = 40, *, selected_id: str = "",
+    ) -> list[dict[str, Any]]:
         cid = str(course_id or "all").strip()
         ses_map = comp.get("sessions") if isinstance(comp.get("sessions"), dict) else {}
         rows = []
@@ -357,7 +360,8 @@ class _ReportHandlersMixin:
                 "active_duration_ms": sum(spans.values()),
             })
         rows.sort(key=lambda r: (r["started_at"], r["id"]), reverse=True)
-        return rows[:max(1, limit)]
+        # 从历史报告打开的旧场次也要出现在下拉框中。
+        return [row for i, row in enumerate(rows) if i < max(1, limit) or row["id"] == selected_id]
 
     def _build_role_chat_fn(self, role: str):
         profile = self._ai_profile(role) if hasattr(self, "_ai_profile") else None
@@ -393,10 +397,9 @@ class _ReportHandlersMixin:
         ses = (comp.get("sessions") or {}).get(session_id)
         if not isinstance(ses, dict):
             return "", ""
-        from course.competency_evidence import local_day_from_ms
-
         started = _as_int(ses.get("started_at"), 0)
-        ended = _as_int(ses.get("ended_at"), 0) or started
+        # 训练跨午夜时，未结束的场次要统计至当前日期。
+        ended = _as_int(ses.get("ended_at"), 0) or int(time.time() * 1000)
         if started <= 0:
             return "", ""
         s_day = local_day_from_ms(started)
@@ -409,9 +412,11 @@ class _ReportHandlersMixin:
     ) -> tuple[str, str, str]:
         """「本次训练」只看所选场次：没有选就给最近一场，并强制使用该场次自己的日期。"""
         if str(preset or "").strip() != "session":
-            return session_id, start_day, end_day
+            return "", start_day, end_day
         sid = str(session_id or "").strip()
-        if not sid:
+        ses = (comp.get("sessions") or {}).get(sid)
+        if not isinstance(ses, dict) or (course_id != "all" and ses.get("course_id") != course_id):
+            sid = ""
             recent = self._list_recent_sessions(comp, course_id)
             if recent:
                 sid = str(recent[0].get("id") or "")
@@ -448,7 +453,7 @@ class _ReportHandlersMixin:
                 "ok": True,
                 "overview": stats,
                 "frameworks_meta": self._build_frameworks_meta(comp),
-                "sessions": self._list_recent_sessions(comp, course_id),
+                "sessions": self._list_recent_sessions(comp, course_id, selected_id=session_id),
                 "calls": 0,
             }
 
@@ -465,6 +470,10 @@ class _ReportHandlersMixin:
                 comp, course_id, preset, session_id, start_day, end_day,
             )
             period = resolve_period(preset, start_day=start_day, end_day=end_day, session_id=session_id)
+            sessions = self._list_recent_sessions(comp, course_id, selected_id=session_id)
+            if preset == "session" and not session_id:
+                # 没有场次时仍保留画像框架，但不能回退到按日期统计普通作答。
+                comp = {**comp, "evidence": {}}
 
             if course_id == "all":
                 profile = build_profile_report(
@@ -479,6 +488,7 @@ class _ReportHandlersMixin:
                     "ok": True,
                     "profile": profile,
                     "period": period,
+                    "sessions": sessions,
                     "frameworks_meta": self._build_frameworks_meta(comp),
                     "is_pilot_preview": False,
                     "calls": 0,
@@ -500,6 +510,7 @@ class _ReportHandlersMixin:
                 "ok": True,
                 "profile": profile,
                 "period": period,
+                "sessions": sessions,
                 "framework": fw,
                 "framework_status": "ready" if fw is not None else "pending",
                 "is_pilot_preview": False,
@@ -518,6 +529,10 @@ class _ReportHandlersMixin:
             ev_map = comp.get("evidence") if isinstance(comp.get("evidence"), dict) else {}
             ses_map = comp.get("sessions") if isinstance(comp.get("sessions"), dict) else {}
 
+            session_id = str(body.get("session_id") or "").strip()
+            session_only = body.get("preset") == "session" or bool(session_id)
+            start_day = str(body.get("start_day") or "").strip()
+            end_day = str(body.get("end_day") or "").strip()
             matched = []
             matched_sids: set[str] = set()
             for eid, ev in ev_map.items():
@@ -526,12 +541,22 @@ class _ReportHandlersMixin:
                 if course_id != "all" and str(ev.get("course_id") or "") != course_id:
                     continue
                 ev_id = str(ev.get("id") or eid)
-                ev_qid = str(ev.get("question_id") or "")
-                if (eids and ev_id in eids) or (qids and ev_qid in qids):
-                    matched.append(copy.deepcopy(ev))
-                    sid = str(ev.get("session_id") or "")
-                    if sid:
-                        matched_sids.add(sid)
+                sid = str(ev.get("session_id") or "")
+                if session_only and (not session_id or sid != session_id):
+                    continue
+                # 分桶、错因及引用指定的是精确证据，不能再用同题其他小问/场次扩展结果。
+                if eids:
+                    if ev_id not in eids:
+                        continue
+                else:
+                    if ev.get("voided") or str(ev.get("question_id") or eid) not in qids:
+                        continue
+                    day = str(ev.get("submitted_day") or local_day_from_ms(ev.get("submitted_at") or 0))
+                    if (start_day and day < start_day) or (end_day and day > end_day):
+                        continue
+                matched.append(copy.deepcopy(ev))
+                if sid:
+                    matched_sids.add(sid)
 
             matched.sort(key=lambda r: (_as_int(r.get("submitted_at"), 0), _as_int(r.get("part_index"), 1)), reverse=True)
             sessions_info = {
@@ -654,6 +679,8 @@ class _ReportHandlersMixin:
                 session_id, start_day, end_day = self._normalize_session_window(
                     comp, course_id, "session", session_id, start_day, end_day,
                 )
+                if not session_id:
+                    return {"ok": False, "error": "暂无训练场次，未发起请求。", "calls": 0}
             if not (start_day and end_day):
                 preset_map = {"daily": "today", "weekly": "7d", "monthly": "30d", "session": "session", "custom": "custom"}
                 period = resolve_period(preset_map.get(report_type, "7d"), start_day=start_day, end_day=end_day, session_id=session_id)
@@ -767,46 +794,48 @@ class _ReportHandlersMixin:
                 budget_questions=_as_int(body.get("budget_questions"), 0),
                 budget_minutes=_as_int(body.get("budget_minutes"), 0),
             )
-            saved_ses = self.store.save_training_session(ses)
-            practice = None
-            try:
-                pstore = self._practice_store(course_id) if hasattr(self, "_practice_store") else None
-                from pages.course_page.handlers_gaokao import _training_current_exercise_eligible
-                cur_ex = None
-                if pstore is not None:
-                    # 只接续本次训练可用的队首，不跳过其他范围的题，也不自动出题。
-                    with pstore._lock:
-                        practice = pstore.snapshot()
-                        mid = practice.get("selected_module") or practice.get("active_module_id")
-                        cur_ex = practice.get("current_exercise")
-                        queue = practice.get("exercise_queue") or []
-                        if body.get("chapter_id") and body["chapter_id"] != mid:
-                            cur_ex = None
-                        elif (queue and mid and not pstore.is_pending_exercise(cur_ex)
-                              and _training_current_exercise_eligible(queue[0], saved_ses, comp.get("evidence"))):
-                            cur_ex = pstore.next_exercise(mid)
-                            practice = pstore.snapshot()
-                if _training_current_exercise_eligible(cur_ex, saved_ses, comp.get("evidence")):
-                    cur_qid = str(cur_ex["id"])
-
-                    def _mutate_start(s):
-                        update_session_current_question(s, {
-                            "question_id": cur_qid, "id": cur_qid,
-                            "stem": str(cur_ex.get("stem") or "")[:2000],
-                            "chapter_id": str(cur_ex.get("module_id") or ""),
-                            "effective_mode": str(cur_ex.get("effective_mode") or ""),
-                            "assessment_plan": copy.deepcopy(cur_ex.get("assessment_plan") or []),
-                        }, make_current=True)
-
-                    upd = self._update_training_session_locked(saved_ses["id"], _mutate_start)
-                    if upd:
-                        saved_ses = upd
-            except Exception:
-                pass
+            from pages.course_page.handlers_gaokao import _training_current_exercise_eligible
+            target = str(body.get("chapter_id") or "").strip().upper()
+            if target and ses["scope"] == "chapter" and not ses["scope_ids"]:
+                ses["scope_ids"] = [target]
             decision = None
             if fw is not None:
                 ev_list = [v for v in (comp.get("evidence") or {}).values() if isinstance(v, dict) and str(v.get("course_id") or "") == course_id]
-                decision = decide_next_item(fw, ev_list, saved_ses)
+                decision = decide_next_item(fw, ev_list, ses)
+                # 单章入口明确传入 chapter_id。按能力、跨章推荐的入口则用本次决策的章节。
+                if not target and (ses["scope"] != "chapter" or len(ses["scope_ids"]) > 1):
+                    target = str(decision.get("chapter_id") or "").strip().upper()
+            pstore = self._practice_store(course_id) if hasattr(self, "_practice_store") else None
+            practice = None
+            if pstore is not None:
+                with pstore._lock:
+                    practice = pstore.snapshot()
+                    mid = practice.get("selected_module") or practice.get("active_module_id")
+                    if target and target != mid:
+                        try:
+                            practice = pstore.set_module(target)
+                        except ValueError as exc:
+                            return {"ok": False, "error": str(exc)}
+                        mid = practice.get("selected_module") or practice.get("active_module_id")
+                    # 先切换仓库再读取对应章节的队列，避免把旧章节的题接入新会话。
+                    cur_ex = practice.get("current_exercise")
+                    queue = practice.get("exercise_queue") or []
+                    if (queue and mid and not pstore.is_pending_exercise(cur_ex)
+                            and _training_current_exercise_eligible(queue[0], ses, comp.get("evidence"))):
+                        cur_ex = pstore.next_exercise(mid)
+                        practice = pstore.snapshot()
+                if _training_current_exercise_eligible(cur_ex, ses, comp.get("evidence")):
+                    cur_qid = str(cur_ex["id"])
+                    update_session_current_question(ses, {
+                        "question_id": cur_qid, "id": cur_qid,
+                        "stem": str(cur_ex.get("stem") or "")[:2000],
+                        "chapter_id": str(cur_ex.get("module_id") or ""),
+                        "effective_mode": str(cur_ex.get("effective_mode") or ""),
+                        "assessment_plan": copy.deepcopy(cur_ex.get("assessment_plan") or []),
+                    })
+                    if fw is not None and ses["scope"] == "diagnosis":
+                        decision = decide_next_item(fw, ev_list, ses)
+            saved_ses = self.store.save_training_session(ses)
             self._notify_report_update()
             return {
                 "ok": True,
@@ -911,10 +940,10 @@ class _ReportHandlersMixin:
             if saved_ses and hasattr(self.store, "reclassify_question_evidence_as_practice"):
                 try:
                     self.store.reclassify_question_evidence_as_practice(
-                        str(saved_ses.get("course_id") or ""), qid,
+                        str(saved_ses.get("course_id") or ""), qid, session_id=sid,
                     )
                 except Exception:
-                    pass
+                    return {"ok": False, "error": "更新本场作答记录失败，请重试转练。"}
             if not saved_ses:
                 return {"ok": False, "error": "未找到训练会话。"}
             self._notify_report_update()

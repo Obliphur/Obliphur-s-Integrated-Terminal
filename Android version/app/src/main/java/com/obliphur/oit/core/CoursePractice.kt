@@ -151,7 +151,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     fun discard(current: JSONObject): Boolean {
         val saved = load() ?: return false
         if (saved.optString("id") != current.optString("id") || saved.optInt("revision") != current.optInt("revision") ||
-            saved.has("result") || !queueFile.delete()) return false
+            saved.has("result") || !Store.delete(queueFile)) return false
         return runCatching { checkpoint(saved, discard = true) }.isSuccess
     }
 
@@ -212,7 +212,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     fun markEnglishDoneIds(track: String, ids: Collection<String>) {
         val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }
         if (clean.isEmpty()) return
-        val root = if (stateFile.exists()) Store.readObj(stateFile) ?: JSONObject() else JSONObject()
+        val root = Store.readObj(stateFile) ?: JSONObject()
         val eng = root.child("courses").child("english")
         val di = eng.child("done_items")
         val tname = if (track == "writing") "writing" else "drill"
@@ -356,7 +356,7 @@ class CoursePractice(private val dir: File, val course: CourseDefinition, val tr
     }
 
     private fun record(batch: JSONObject, mark: CourseMark) {
-        val root = if (stateFile.exists()) checkNotNull(Store.readObj(stateFile)) else JSONObject()
+        val root = Store.readObj(stateFile) ?: JSONObject().also { check(!stateFile.exists()) }
         val data = root.child("courses").child(course.id)
         val sessions = data.rows("sessions")
         val id = "ses_" + batch.getString("id")

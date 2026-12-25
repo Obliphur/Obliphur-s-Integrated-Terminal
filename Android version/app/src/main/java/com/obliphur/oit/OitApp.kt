@@ -31,6 +31,7 @@ import java.time.LocalDateTime
 
 class OitApp : Application(), Host {
     companion object {
+        internal const val ENGLISH_TTS_PREFS = "course_english_tts"
         lateinit var instance: OitApp
             private set
         fun isInitialized() = ::instance.isInitialized
@@ -515,6 +516,7 @@ class OitApp : Application(), Host {
             // 重置要删整个数据目录: 先丢掉还没写的旧快照, 免得写盘线程把删掉的文件又写回来.
             com.obliphur.oit.core.Store.discardPending()
             core.eraseEverything()
+            getSharedPreferences(ENGLISH_TTS_PREFS, MODE_PRIVATE).edit().clear().apply()
             keptToWrite?.let { com.obliphur.oit.sync.SyncService.writeState(oitDir, it) }
             BlockLog.clear()
             Notifier.syncNotices(this, emptyList())

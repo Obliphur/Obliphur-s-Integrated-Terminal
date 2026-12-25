@@ -172,6 +172,14 @@ class EnglishTtsModelManager:
                 return False
         return True
 
+    def _has_files(self, kind: str) -> bool:
+        """安装中断后仍允许清理已下载文件和遗留的临时文件。"""
+        mdir = self.model_dir(kind)
+        return bool(mdir) and any(
+            os.path.isfile(os.path.join(mdir, name + suffix))
+            for _, name, _ in MODEL_SPECS[kind]["files"] for suffix in ("", ".part")
+        )
+
     def is_installed(self, kind: str) -> bool:
         """文件和运行依赖都就绪时才可作为合成引擎。"""
         return self.files_present(kind) and runtime_installed(kind)
@@ -209,6 +217,7 @@ class EnglishTtsModelManager:
                 st = dict(self._tasks[kind])
                 st["name"] = spec["name"]
                 st["files_present"] = self.files_present(kind)
+                st["has_files"] = st["files_present"] or self._has_files(kind)
                 st["runtime_ok"] = runtime_installed(kind)
                 st["installed"] = st["files_present"] and st["runtime_ok"]
                 out["models"][kind] = st
@@ -240,7 +249,7 @@ class EnglishTtsModelManager:
                 pass
         mdir = self.model_dir(kind)
         if mdir and os.path.isdir(mdir):
-            shutil.rmtree(mdir, ignore_errors=True)
+            shutil.rmtree(mdir)
         if get_selected_engine(self.data_dir) == kind:
             try:
                 set_selected_engine("auto", self.data_dir)
@@ -304,6 +313,8 @@ class EnglishTtsModelManager:
                             ),
                             on_total=lambda total, ex=expected: ex.__setitem__(0, total),
                         )
+                        if os.path.getsize(dest) == 0:
+                            raise ValueError(f"{local_name} 下载内容为空")
                         last_err = None
                         break
                     except Exception as exc:
@@ -315,6 +326,8 @@ class EnglishTtsModelManager:
                     self._on_reset(kind)
                 except Exception:
                     pass
+            if not self.files_present(kind):
+                raise RuntimeError("语音模型文件不完整，请重新安装")
             self._set_task(kind, state="idle", progress=100, stage="已安装", error="")
         except Exception as exc:
             self._set_task(kind, state="error", stage="", error=str(exc)[:180])

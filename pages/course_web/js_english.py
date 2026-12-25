@@ -493,7 +493,7 @@ function renderEngDrillWorkspace(area) {
   if ($('btnEngDrillSubmit')) {
     $('btnEngDrillSubmit').onclick = async () => {
       const recordNow = !s.trial_only && !(workspace.loopPractice && s.auto_generated);
-      const out = await postAction({type: 'eng_submit_drill', session: s, answers: workspace.answers, record: recordNow});
+      const out = await postPracticeResult(workspace, {type: 'eng_submit_drill', session: s, answers: workspace.answers, record: recordNow});
       if (out && out.ok) {
         (s.questions || []).forEach(q => {
           const qid = q && q.id;
@@ -715,7 +715,7 @@ function renderEngWritingWorkspace(area) {
       initial_score: workspace.initialScore,
       prev_score: workspace.prevScore,
     };
-    const out = await postAction({type: 'eng_submit_writing', payload, use_ai: true});
+    const out = await postPracticeResult(wRef, {type: 'eng_submit_writing', payload, use_ai: true});
     const finishGrade = async (doneRes) => {
       if (!workspace || workspace !== wRef) return;
       workspace.submitting = false;

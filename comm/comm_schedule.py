@@ -2,6 +2,7 @@
 """人设日程文本的解析: 段名 / 循环 / 发起谈话概率 (从 comm.py 拆出; 纯函数, 不依赖对象状态)."""
 
 import re
+from datetime import datetime, timedelta
 
 import config
 from routine.routine_common import special_label
@@ -136,6 +137,24 @@ def schedule_loops(text: str) -> list:
         if item not in out:
             out.append(item)
     return out
+
+
+def active_schedule_entry(entries, now, kinds=None):
+    """用同一套微秒边界判定 [开始, 结束)，避免小数分钟跨午夜后比较失准。重叠取最晚开始段。"""
+    day_us = 86_400_000_000
+    t = ((now.hour * 60 + now.minute) * 60 + now.second) * 1_000_000 + now.microsecond
+    best = None
+    for e in entries:
+        if kinds and e["kind"] not in kinds:
+            continue
+        start, end = round(e["start"] * 60_000_000), round(e["end"] * 60_000_000)
+        for shift in (0, -day_us):
+            if start + shift <= t < end + shift and (best is None or start + shift > best[0]):
+                best = (start + shift, end + shift, e)
+    if best is None:
+        return None
+    base = datetime.combine(now.date(), datetime.min.time())
+    return base + timedelta(microseconds=best[0]), base + timedelta(microseconds=best[1]), best[2]
 
 
 def loop_entries(start: int, end: int, n: int, anchor: float) -> list:

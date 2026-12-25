@@ -1109,13 +1109,14 @@ class CourseStore:
         material_ref: str = "",
         duration_sec: int = 0,
         done_ids: list[str] | None = None,
+        request_id: str = "",
     ) -> dict:
-        """只追加记录单元循环/回访练习日志，绝不覆盖 stage0_trials 或正式结业成绩。"""
+        """按提交 ID 追加单元练习日志；同一轮重试复用原记录，不影响正式成绩。"""
         cid = _norm_course(course)
         uid = str(unit_id or "0.1").strip()[:24]
         now = _stage0_now_iso()
         entry = {
-            "id": f"pl_{uuid.uuid4().hex[:10]}",
+            "id": f"pl_{request_id or uuid.uuid4().hex[:10]}",
             "course": cid,
             "unit_id": uid,
             "practice_mode": str(practice_mode or "similar").strip()[:32],
@@ -1135,6 +1136,10 @@ class CourseStore:
             root = self._state.setdefault("unit_practice_logs", {})
             c_logs = root.setdefault(cid, {})
             u_logs = c_logs.setdefault(uid, [])
+            if request_id:
+                for old in reversed(u_logs):
+                    if isinstance(old, dict) and old.get("id") == entry["id"]:
+                        return copy.deepcopy(old)
             u_logs.append(entry)
             if len(u_logs) > 60:
                 c_logs[uid] = u_logs[-60:]
@@ -2346,11 +2351,12 @@ class CourseStore:
                 self._save()
             return updated, stale_ids
 
-    def reclassify_question_evidence_as_practice(self, course_id: str, question_id: str) -> int:
-        """单题转练后，把该题此前写过的有效证据一并改为辅助练习口径。"""
+    def reclassify_question_evidence_as_practice(self, course_id: str, question_id: str, *, session_id: str) -> int:
+        """只改本场本题的有效证据，其他场次复用同一道题时保留原成绩。"""
         cid = str(course_id or "").strip()
         qid = str(question_id or "").strip()
-        if not cid or not qid:
+        sid = str(session_id or "").strip()
+        if not cid or not qid or not sid:
             return 0
         with self._lock:
             comp = self._comp_ref()
@@ -2361,7 +2367,7 @@ class CourseStore:
                     continue
                 if str(ev.get("course_id") or "") != cid:
                     continue
-                if str(ev.get("question_id") or eid) != qid:
+                if str(ev.get("session_id") or "") != sid or str(ev.get("question_id") or eid) != qid:
                     continue
                 if (str(ev.get("effective_mode") or "") == "practice"
                         and bool(ev.get("assisted")) and bool(ev.get("converted_to_practice"))):

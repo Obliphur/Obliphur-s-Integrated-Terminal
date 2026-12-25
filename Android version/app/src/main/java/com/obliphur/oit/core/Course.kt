@@ -356,7 +356,7 @@ class CourseProgressStore(private val dataDir: File) {
         return Store.write(desktopStateFile, root)
     }
 
-    @Synchronized
+    /** 从 IO 线程调用。只在拼装和提交快照时持锁，等待磁盘期间允许 UI 继续读取。 */
     fun saveStage0AttemptResult(
         courseId: String, taskId: String, answer: String, unitId: String = "", taskKind: String = "independent",
         requiredIndependentCount: Int = 0, materialFamily: String = "", prompt: String = "",
@@ -367,55 +367,57 @@ class CourseProgressStore(private val dataDir: File) {
             return "invalid_trial_attempt"
         }
         val kind = taskKind.trim().lowercase().ifBlank { "independent" }
-        val root = Store.readObj(desktopStateFile) ?: JSONObject()
-        val trials = root.optJSONObject("stage0_trials") ?: JSONObject().also { root.put("stage0_trials", it) }
-        val course = trials.optJSONObject(courseId) ?: JSONObject().also { trials.put(courseId, it) }
-        val old = course.optJSONObject(taskId)
-        val nowInstant = Instant.now().truncatedTo(ChronoUnit.SECONDS)
-        if (kind == "retest") {
-            val independent = course.keys().asSequence().mapNotNull { course.optJSONObject(it) }
-                .filter { it.optString("unit_id") == unitId && it.optString("task_kind", "independent") == "independent" }
-                .toList()
-            val independentIds = independent.map { it.optString("task_id") }.filter { it.isNotBlank() }.toSet()
-            val completedCount = if (independentIds.isNotEmpty()) independentIds.size else independent.size
-            if (independent.isEmpty() || (requiredIndependentCount > 0 && completedCount < requiredIndependentCount)) {
-                return "retest_requires_independent"
+        val receipt = synchronized(this) {
+            val root = Store.readObj(desktopStateFile) ?: JSONObject()
+            val trials = root.optJSONObject("stage0_trials") ?: JSONObject().also { root.put("stage0_trials", it) }
+            val course = trials.optJSONObject(courseId) ?: JSONObject().also { trials.put(courseId, it) }
+            val old = course.optJSONObject(taskId)
+            val nowInstant = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+            if (kind == "retest") {
+                val independent = course.keys().asSequence().mapNotNull { course.optJSONObject(it) }
+                    .filter { it.optString("unit_id") == unitId && it.optString("task_kind", "independent") == "independent" }
+                    .toList()
+                val independentIds = independent.map { it.optString("task_id") }.filter { it.isNotBlank() }.toSet()
+                val completedCount = if (independentIds.isNotEmpty()) independentIds.size else independent.size
+                if (independent.isEmpty() || (requiredIndependentCount > 0 && completedCount < requiredIndependentCount)) {
+                    return "retest_requires_independent"
+                }
+                // 按首次提交时间 submitted_at 计算 24h 冷却，修订不再重置倒计时
+                val parsedTimes = independent.map {
+                    val base = it.optString("submitted_at").ifBlank { it.optString("updated_at") }
+                    parseStage0Instant(base)
+                }
+                if (parsedTimes.isEmpty() || parsedTimes.any { it == null }) return "retest_not_due"
+                val latest = parsedTimes.filterNotNull().maxOrNull() ?: return "retest_not_due"
+                if (nowInstant.isBefore(latest.plus(24, ChronoUnit.HOURS))) return "retest_not_due"
             }
-            // 按首次提交时间 submitted_at 计算 24h 冷却，修订不再重置倒计时
-            val parsedTimes = independent.map {
-                val base = it.optString("submitted_at").ifBlank { it.optString("updated_at") }
-                parseStage0Instant(base)
+            if (unitId == "0.exam" && !stage0TrialExamReady(courseId)) {
+                return "stage0_exam_requires_independent"
             }
-            if (parsedTimes.isEmpty() || parsedTimes.any { it == null }) return "retest_not_due"
-            val latest = parsedTimes.filterNotNull().maxOrNull() ?: return "retest_not_due"
-            if (nowInstant.isBefore(latest.plus(24, ChronoUnit.HOURS))) return "retest_not_due"
+            val history = old?.optJSONArray("history")?.let { JSONArray(it.toString()) } ?: JSONArray()
+            if (old != null && old.optString("answer") != answer) {
+                history.put(JSONObject().put("answer", old.optString("answer")).put("updated_at", old.optString("updated_at"))
+                    .put("reference_opened", old.optBoolean("reference_opened", false)))
+                while (history.length() > 12) history.remove(0)
+            }
+            val now = nowInstant.toString()
+            val version = contentVersion.trim().ifBlank { "stage0-2026.2" }
+            val prevRefOpened = old?.optBoolean("reference_opened", false) == true
+            val prevRefAt = old?.optString("reference_opened_at").orEmpty()
+            course.put(taskId.take(100), JSONObject().put("task_id", taskId.take(100)).put("unit_id", unitId.take(20))
+                .put("task_kind", kind).put("material_family", materialFamily.take(120)).put("prompt", prompt.take(1000))
+                .put("criteria", JSONArray(criteria.take(12))).put("skill_ids", JSONArray(skillIds.take(12)))
+                .put("answer", answer.take(8000)).put("updated_at", now)
+                .put("submitted_at", old?.optString("submitted_at").orEmpty().ifBlank { now })
+                .put("reference_opened", prevRefOpened)
+                .put("reference_opened_at", prevRefAt)
+                .put("feedback_state", if (prevRefOpened) "reference_opened" else "submitted")
+                .put("content_version", version).put("history", history))
+            Store.submit(desktopStateFile, root)
         }
-        if (unitId == "0.exam" && !stage0TrialExamReady(courseId)) {
-            return "stage0_exam_requires_independent"
-        }
-        val history = old?.optJSONArray("history")?.let { JSONArray(it.toString()) } ?: JSONArray()
-        if (old != null && old.optString("answer") != answer) {
-            history.put(JSONObject().put("answer", old.optString("answer")).put("updated_at", old.optString("updated_at"))
-                .put("reference_opened", old.optBoolean("reference_opened", false)))
-            while (history.length() > 12) history.remove(0)
-        }
-        val now = nowInstant.toString()
-        val version = contentVersion.trim().ifBlank { "stage0-2026.2" }
-        val prevRefOpened = old?.optBoolean("reference_opened", false) == true
-        val prevRefAt = old?.optString("reference_opened_at").orEmpty()
-        course.put(taskId.take(100), JSONObject().put("task_id", taskId.take(100)).put("unit_id", unitId.take(20))
-            .put("task_kind", kind).put("material_family", materialFamily.take(120)).put("prompt", prompt.take(1000))
-            .put("criteria", JSONArray(criteria.take(12))).put("skill_ids", JSONArray(skillIds.take(12)))
-            .put("answer", answer.take(8000)).put("updated_at", now)
-            .put("submitted_at", old?.optString("submitted_at").orEmpty().ifBlank { now })
-            .put("reference_opened", prevRefOpened)
-            .put("reference_opened_at", prevRefAt)
-            .put("feedback_state", if (prevRefOpened) "reference_opened" else "submitted")
-            .put("content_version", version).put("history", history))
-        return if (Store.write(desktopStateFile, root)) null else "save_failed"
+        return if (receipt?.await() == true) null else "save_failed"
     }
 
-    @Synchronized
     fun saveStage0Attempt(courseId: String, taskId: String, answer: String, unitId: String = "", taskKind: String = "independent",
                           requiredIndependentCount: Int = 0, materialFamily: String = "", prompt: String = "",
                           criteria: List<String> = emptyList(), skillIds: List<String> = emptyList()): Boolean =
@@ -443,6 +445,7 @@ class CourseProgressStore(private val dataDir: File) {
         if (out.optString("course").isBlank()) out.put("course", cid)
         if (out.optString("unit_id").isBlank()) out.put("unit_id", uid)
         if (!out.has("skill_ids")) out.put("skill_ids", JSONArray())
+        if (!out.optDouble("score").isFinite()) out.remove("score")
         if (!out.has("done_ids")) out.put("done_ids", JSONArray())
         return out
     }
@@ -517,6 +520,11 @@ class CourseProgressStore(private val dataDir: File) {
         return pairs.map { (uid, row) -> normalizePracticeLog(cid, uid, row) }
             .sortedBy { parseStage0Instant(it.optString("created_at")) ?: Instant.EPOCH }
     }
+
+    /** 只用本单元的已答题记录，包含其他设备同步过来的题。 */
+    fun englishDoneIds(unitId: String): Set<String> = unitPracticeLogs("english", unitId)
+        .flatMap { it.optJSONArray("done_ids")?.strings().orEmpty() }
+        .filter { it.isNotBlank() }.toSet()
 
     /** 提取指定课程（可选单元）近期循环练习记录的薄弱标签。 */
     @Synchronized
@@ -645,7 +653,7 @@ class CourseProgressStore(private val dataDir: File) {
     // 保留作答和评语，不将文学原文、参考答案或听写文本混入后续出题上下文。
     fun addMistake(id: String, track: String, unit: String, row: JSONObject): Boolean {
         val file = errorsFile(id)
-        val root = if (file.exists()) Store.readObj(file) ?: return false else JSONObject()
+        val root = Store.readObj(file) ?: if (file.exists()) return false else JSONObject()
         val items = root.optJSONArray("items") ?: JSONArray()
         val stem = row.questionText(row.getString("stem"))
         val detail = row.optJSONObject("english")?.optString("sentence").orEmpty()

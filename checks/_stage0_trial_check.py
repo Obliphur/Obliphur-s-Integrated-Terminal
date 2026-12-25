@@ -230,6 +230,31 @@ def main() -> None:
             assert not p2._handle_web_action({"type": "eng_start_placement"})["ok"]
             assert not (s2._state.get("sessions") or []), "trial loop practice must not record official sessions"
 
+            # 同轮重试只记一次；相同答案的新一轮仍应追加。旧请求按当天内容去重。
+            legacy = {"type": "finish_performance_session", "unit_id": "0.1", "take_results": [{"score": 85}]}
+            for _ in range(2):
+                assert p2._handle_web_action(legacy)["ok"]
+            assert len(s2.unit_practice_logs("music", "0.1")) == 1
+            for cid, body in (
+                ("music", legacy),
+                ("music", {"type": "finish_theory_session", "unit_id": "0.1", "results": []}),
+                ("music", {"type": "practice_log_save", "course": "music", "unit_id": "0.1", "score": 81}),
+                ("literature", {"type": "lit_submit_session", "payload": {"unit_id": "0.1"}, "use_ai": False}),
+                ("english", {"type": "eng_submit_drill", "session": dr_sess, "answers": {}}),
+                ("english", {"type": "eng_submit_writing", "payload": {"unit": "0.1", "draft": "Test."}, "use_ai": False}),
+            ):
+                count = len(s2.unit_practice_logs(cid, "0.1"))
+                for n in (1, 2):
+                    request = dict(body, request_id=f"round-{n}")
+                    assert p2._handle_web_action(request)["ok"]
+                    assert p2._handle_web_action(dict(request, duration_sec=99))["ok"]
+                    rows = s2.unit_practice_logs(cid, "0.1")
+                    assert len(rows) == count + n and all(row["duration_sec"] != 99 for row in rows), body
+            # 重启后重放同一提交仍能匹配原日志。
+            p2.store = CourseStore(tmp2)
+            assert p2._handle_web_action(request)["ok"]
+            assert len(p2.store.unit_practice_logs("english", "0.1")) == len(rows)
+
         # 1.55 试用期下 outline 与练歌/练习日志入口都不得泄露或写入高阶段数据
         with tempfile.TemporaryDirectory() as tmp_gate:
             s_gate = CourseStore(tmp_gate)

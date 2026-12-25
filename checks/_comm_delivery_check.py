@@ -262,6 +262,33 @@ def main():
         assert texts[-1] == "第三批"
         assert not c.cfg.get("retry")
 
+        # 全文重放是成功：沿用上轮气泡，不重发、不加未读、不再请求，附带动作仅执行一次。
+        repeated = "旧甲\n<oit_message>\n旧乙"
+        chunks = repeated + "\n<oit_message>\n"
+        interrupted = task(chunks, (chunks,), fail="upstream")
+        start(interrupted, "全文重放")
+        for _ in range(2):
+            clock[0] += timedelta(milliseconds=500); c.tick()
+        end(interrupted)
+        shown = c.visible()[-1]
+        assert shown["text"] == "旧乙" and c.cfg["retry"]["sent_uid"] == shown["uid"]
+        before_unread, before_calls = c.unread, len(calls)
+        replay = task(repeated, ("旧甲\n<oit_message>\n",),
+                      reply=pack(repeated, "oit_reply", {"sleep_delay_minutes": 15}))
+        from unittest.mock import patch
+        with patch.object(c, "apply_sleep_delay", return_value="") as action:
+            clock[0] += timedelta(seconds=60); c.tick()
+            assert replay["ready"].wait(3)
+            batch = c._reply_batch
+            end(replay)
+            assert batch.replayed and not c.cfg.get("retry") and not c.error
+            c._finish("retry", None, replay["reply"], "", epoch=c._epoch, batch=batch)
+            action.assert_called_once_with(15)
+        clock[0] += timedelta(seconds=61); c.tick()
+        assert not c.busy and len(calls) == before_calls + 1 and c.unread == before_unread
+        assert c.visible()[-1]["uid"] == shown["uid"]
+        assert [m["text"] for m in c.visible() if m["text"] in ("旧甲", "旧乙")] == ["旧甲", "旧乙"]
+
         # 完整响应的待发正文可持久化，未验证片段重启后不复活。
         saved = task("持久化正文", ("持久化正文\n<oit_message>\n",))
         saved["text"] = "持久化正文\n<oit_message>\n"

@@ -339,6 +339,10 @@ def compute_overview_stats(
         else (comp_state.get("sessions") if isinstance(comp_state.get("sessions"), dict) else {})
     )
 
+    if period["preset"] == "session" and not period["session_id"]:
+        # 空场次不能按日期兜底，普通练习和其他场次的时长也不应计入。
+        ev_rows, sessions_map = [], {}
+
     cur = _compute_window_stats(
         ev_rows,
         sessions_map,
@@ -472,6 +476,8 @@ def generate_teacher_commentary(
     """按需发起最多 1 次老师点评请求；有缓存直接复用，无有效记录直接跳过（0 次请求）。"""
     cid = str(course_id or "all").strip()
     rtype = str(report_type or "weekly").strip()
+    if rtype == "session" and not str(session_id or "").strip():
+        return None, False, "暂无训练场次，未发起请求。"
     reports_map = comp_state.setdefault("reports", {})
 
     if not force_regenerate:

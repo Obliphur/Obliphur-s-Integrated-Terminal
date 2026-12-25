@@ -17,6 +17,28 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 class CoreTest {
+    @Test fun sleepOverlayFollowsEntryWakeRestartAndSync() {
+        val dir = tmp()
+        try {
+            val timer = Core(dir, NoHost) { 1000.0 }.timer
+            val state = timer.sleepState
+            assertNull(state.value)
+            assertEquals("", timer.startSleep())
+            val since = checkNotNull(state.value)
+            val restored = Core(dir, NoHost) { 1001.0 }.timer
+            assertEquals(since, restored.sleepState.value)
+            restored.wake()
+            assertNull(restored.sleepState.value)
+            assertNull(Core(dir, NoHost) { 1002.0 }.timer.sleepState.value)
+            timer.adopt(JSONObject().put("state", "idle").put("owner", "pc"))
+            assertNull(state.value)
+            timer.adopt(JSONObject().put("state", "sleep").put("owner", "pc").put("since", since.iso()))
+            assertEquals(since, state.value)
+            timer.wake()
+            assertNull(state.value)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test
     fun focusCheckSkipsOuting() {
         val core = Core(tmp(), NoHost) { 1000.0 }

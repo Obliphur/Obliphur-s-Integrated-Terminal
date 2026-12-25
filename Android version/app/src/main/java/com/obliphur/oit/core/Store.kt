@@ -3,6 +3,8 @@ package com.obliphur.oit.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -24,12 +26,28 @@ object Store {
     private val cache = HashMap<String, Cached>()
 
     // ---- 后台写盘 ----
-    // queueLock 同时保护 pending / inFlight; 用 java.lang.Object 只是为了能 wait / notifyAll.
+    // queueLock 只保护队列和结果。每个文件的写盘、删除在各自的锁内串行，慢磁盘不阻塞其他文件入队。
     private val queueLock = Object()
-    private class Snap(val file: File, val key: String, val text: String, val gen: Long)
-    private val pending = LinkedHashMap<String, Snap>()
+    internal class Write internal constructor(val file: File, val text: String) {
+        val key = file.absolutePath
+        var retryAt = 0L
+        var failures = 0
+        var result: Boolean? = null
+
+        /** 仅在后台线程等本次写盘。失败、超时、被新快照替换或被重置时均不清除用户草稿。 */
+        fun await(timeoutMs: Long = 5_000): Boolean = synchronized(queueLock) {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+            while (result == null) {
+                val left = deadline - System.nanoTime()
+                if (left <= 0) return false
+                queueLock.wait((left / 1_000_000L).coerceAtLeast(1L))
+            }
+            result == true
+        }
+    }
+    private val pending = LinkedHashMap<String, Write>()
     private var writer: Thread? = null
-    private var inFlight = false
+    private var inFlight: Write? = null
     private var failed = 0L
 
     /** 打开 OitApp 后调用一次: 之后的写入都不在主线程上等 fsync. */
@@ -41,7 +59,8 @@ object Store {
     internal fun failedWrites(): Long = synchronized(queueLock) { failed }
 
     internal fun setAsyncWritesForTest(enabled: Boolean) {
-        flush()
+        if (!flush()) discardPending()
+        synchronized(queueLock) { failed = 0L }
         async = enabled
     }
 
@@ -80,89 +99,145 @@ object Store {
         }
     }
 
-    fun write(f: File, o: JSONObject): Boolean {
-        if (!async) return writeNow(f, o)
-        val text = try { o.toString(1) } catch (e: Exception) { return false }
-        val key = f.absolutePath
-        val gen = writes.computeIfAbsent(key) { AtomicLong() }.incrementAndGet()
+    /** 异步模式的 true 表示已接收；需要确认落盘的操作在后台调用 submit(...).await()。 */
+    fun write(f: File, o: JSONObject): Boolean = submit(f, o) != null
+
+    internal fun submit(f: File, o: JSONObject): Write? {
+        val text = try { o.toString(1) } catch (e: Exception) { return null }
+        val snap = Write(f, text)
+        val generation = writes.computeIfAbsent(snap.key) { AtomicLong() }
+        if (!async) {
+            synchronized(generation) {
+                if (!writeText(f, text)) return null
+                generation.incrementAndGet()
+                snap.result = true
+            }
+            return snap
+        }
         synchronized(queueLock) {
-            pending[key] = Snap(f, key, text, gen)
+            generation.incrementAndGet()
+            pending.put(snap.key, snap)?.let { old ->
+                if (old !== inFlight) old.result = false
+            }
             if (writer == null) startWriterLocked()
             queueLock.notifyAll()
         }
-        return true
-    }
-
-    /** 同步写一份 (写测试 / 没有打开异步时). */
-    private fun writeNow(f: File, o: JSONObject): Boolean {
-        val text = try { o.toString(1) } catch (e: Exception) { return false }
-        val ok = writeText(f, text)
-        if (ok) writes.computeIfAbsent(f.absolutePath) { AtomicLong() }.incrementAndGet()
-        return ok
+        return snap
     }
 
     private fun writeText(f: File, text: String): Boolean = try {
         f.parentFile?.mkdirs()
         val tmp = File(f.path + ".tmp")
-        java.io.FileOutputStream(tmp).use { out ->        // 写完 fsync 再改名: 断电不会留下半个文件
+        java.io.FileOutputStream(tmp).use { out ->
             out.write(text.toByteArray(Charsets.UTF_8))
             out.flush()
-            runCatching { out.fd.sync() }
+            out.fd.sync()
         }
-        val ok = if (!tmp.renameTo(f)) {
-            f.delete()
-            tmp.renameTo(f)
-        } else true
-        ok
+        // 失败时保留上一份完好的文件，不能为重试改名先删除它。
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        true
     } catch (e: Exception) {
         false
     }
 
-    /** 调用方持有 queueLock. */
-    private fun startWriterLocked() {
-        writer = Thread({
-            while (true) {
-                val snap = synchronized(queueLock) {
-                    while (pending.isEmpty()) queueLock.wait()
-                    val first = pending.entries.first()
-                    inFlight = true
-                    first.value
-                }
-                // 写盘 / fsync 都在锁外: 解锁期间新来的写入会替换 pending, 这一份写完后再写最新的一份.
-                val ok = writeText(snap.file, snap.text)
-                synchronized(queueLock) {
-                    if (!ok) failed++
-                    val cur = pending[snap.key]
-                    // 只有 pending 里还是这一代才删: 写的过程中又写了一次时, 保留新的那一份.
-                    if (cur != null && cur.gen == snap.gen) pending.remove(snap.key)
-                    inFlight = false
-                    queueLock.notifyAll()
-                }
+    /** 在后台执行。已取走的写入若还没拿到文件锁，拿到锁时也必须重新核对快照。 */
+    fun delete(f: File): Boolean {
+        val key = f.absolutePath
+        val generation = writes.computeIfAbsent(key) { AtomicLong() }
+        synchronized(generation) {
+            val old = synchronized(queueLock) { pending[key] }
+            try {
+                Files.deleteIfExists(f.toPath())
+            } catch (e: Exception) {
+                return false
             }
-        }, "oit-store-writer").apply { isDaemon = true; start() }
-    }
-
-    /** 等后台把已经排队的写入全部落盘. 返回 false 表示超时 (写盘线程可能卡住了). */
-    fun flush(timeoutMs: Long = 2_000): Boolean {
-        if (!async) return true
-        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        synchronized(queueLock) {
-            while (pending.isNotEmpty() || inFlight) {
-                val left = deadline - System.nanoTime()
-                if (left <= 0L) return false
-                queueLock.wait((left / 1_000_000L).coerceAtLeast(1L), (left % 1_000_000L).toInt())
+            synchronized(queueLock) {
+                // 删除期间新提交的另一轮练习应保留。
+                if (old != null && pending[key] === old) {
+                    pending.remove(key)
+                    old.result = false
+                }
+                generation.incrementAndGet()
+                queueLock.notifyAll()
             }
         }
         return true
     }
 
-    /** 要抹掉整个数据目录前用 (重置): 丢掉还没写的旧快照, 并等正在写的那一份结束, 免得它把删掉的文件又写回来. */
+    /** 失败的快照保留并退避重试，其他文件无需等待它恢复。 */
+    private fun takeWrite(): Write {
+        synchronized(queueLock) {
+            while (true) {
+                val now = System.nanoTime()
+                var delay = Long.MAX_VALUE
+                for (snap in pending.values) {
+                    val left = snap.retryAt - now
+                    if (snap.retryAt == 0L || left <= 0) {
+                        inFlight = snap
+                        return snap
+                    }
+                    delay = minOf(delay, left)
+                }
+                if (pending.isEmpty()) queueLock.wait()
+                else queueLock.wait((delay / 1_000_000L).coerceAtLeast(1L))
+            }
+        }
+    }
+
+    /** 调用方持有 queueLock。 */
+    private fun startWriterLocked() {
+        writer = Thread({
+            while (true) {
+                val snap = takeWrite()
+                synchronized(writes.getValue(snap.key)) {
+                    val current = synchronized(queueLock) { pending[snap.key] === snap }
+                    val ok = current && writeText(snap.file, snap.text)
+                    synchronized(queueLock) {
+                        if (current && !ok) failed++
+                        if (snap.result == null) snap.result = ok
+                        if (pending[snap.key] === snap) {
+                            if (ok) pending.remove(snap.key)
+                            else {
+                                snap.failures++
+                                val delayMs = (250L shl (snap.failures - 1).coerceAtMost(7)).coerceAtMost(30_000L)
+                                snap.retryAt = System.nanoTime() + delayMs * 1_000_000L
+                            }
+                        }
+                        inFlight = null
+                        queueLock.notifyAll()
+                    }
+                }
+            }
+        }, "oit-store-writer").apply { isDaemon = true; start() }
+    }
+
+    /** 主动冲刷时立即重试已有失败项一次。超时或仍有失败返回 false，保留快照继续后台重试。 */
+    fun flush(timeoutMs: Long = 2_000): Boolean {
+        if (!async) return true
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        synchronized(queueLock) {
+            pending.values.forEach { it.retryAt = 0L }
+            queueLock.notifyAll()
+            while (inFlight != null || pending.values.any { it.retryAt == 0L }) {
+                val left = deadline - System.nanoTime()
+                if (left <= 0L) return false
+                queueLock.wait((left / 1_000_000L).coerceAtLeast(1L))
+            }
+            return pending.isEmpty()
+        }
+    }
+
+    /** 重置前取消旧写入和所有重试，等正在写的文件结束，失效待写快照的只读缓存。 */
     fun discardPending() {
         if (!async) return
         synchronized(queueLock) {
+            pending.values.forEach { it.result = false }
             pending.clear()
-            while (inFlight) queueLock.wait()
+            inFlight?.result = false
+            queueLock.notifyAll()
+            while (inFlight != null) queueLock.wait()
         }
+        synchronized(cacheLock) { cache.clear() }
     }
 
     /** 只追加的流水 (net_requests.log, settings_changes.log …). */

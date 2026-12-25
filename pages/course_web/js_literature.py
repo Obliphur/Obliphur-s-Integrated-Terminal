@@ -668,7 +668,7 @@ function renderLitWorkspace(area) {
       initial_score: w.initialScore,
       prev_score: w.prevResult ? w.prevResult.score : null,
     };
-    const res = await postAction({type: 'lit_submit_session', payload, use_ai: true});
+    const res = await postPracticeResult(w, {type: 'lit_submit_session', payload, use_ai: true});
     if (res && res.ok && res.status === 'running' && res.job_id) {
       litPollJob(res.job_id, (done) => {
         if (!workspace || workspace !== w) return;

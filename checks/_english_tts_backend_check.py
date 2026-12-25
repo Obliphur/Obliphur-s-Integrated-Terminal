@@ -98,6 +98,71 @@ def _check_prune():
             assert [file.exists() for file in files] == [False, False, True]
 
 
+def _check_sapi_accents():
+    from contextlib import nullcontext
+    from course.english_tts_voices import voices_for
+    voices = {'US1': '409', 'GB1': '809', 'GB2': '809'}
+    reg = Mock()
+    reg.OpenKey.side_effect = lambda _, path: nullcontext(path.split('\\')[0])
+    reg.QueryInfoKey.side_effect = lambda _: (len(voices),)
+    reg.EnumKey.side_effect = lambda _, i: list(voices)[i]
+    reg.QueryValueEx.side_effect = lambda name, key: (name if key == 'Name' else voices[name],)
+    with patch.dict(sys.modules, {'winreg': reg}):
+        assert [v['id'] for v in voices_for('sapi', 'en-US')] == ['US1']
+        assert [v['id'] for v in voices_for('sapi', 'en-GB')] == ['GB1', 'GB2']
+        del voices['US1']
+        assert all('改用英音' in v['label'] for v in voices_for('sapi', 'en-US'))
+
+
+def _check_partial_install():
+    import io
+    from types import SimpleNamespace
+    from pages.settings_page.web_tools import _Commands, _Panel, _english_tts
+    models = tts._tts_models
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'OIT_ENGLISH_TTS_MODELS_DIR': ''}), \
+         patch.object(models, 'runtime_installed', return_value=True), \
+         patch('updater._download_parallel', return_value=False), patch('updater._open_source') as source:
+        def response(src):
+            stream = io.BytesIO(b'abc')
+            stream.headers = {'Content-Length': '3' if src['url'].endswith('.onnx') else '10000'}
+            return stream
+        source.side_effect = response
+        mgr = models.EnglishTtsModelManager(directory)
+        mgr._install_worker('kokoro')
+        info = mgr.status()['models']['kokoro']
+        assert info['state'] == 'error' and 'size mismatch' in info['error']
+        assert info['has_files'] and not info['files_present'] and not info['installed']
+        folder = Path(mgr.model_dir('kokoro'))
+        assert [f.name for f in folder.iterdir()] == ['kokoro-v1.0.onnx']
+        for current in (mgr, models.EnglishTtsModelManager(directory)):
+            panel = _Panel()
+            _english_tts(_Commands(SimpleNamespace(eng_tts_mgr=current)), panel)
+            assert 'eng_tts.remove.kokoro' in panel.actions
+        mgr.uninstall('kokoro')
+        assert not folder.exists() and not mgr.status()['models']['kokoro']['has_files']
+
+
+def _check_preview():
+    from types import SimpleNamespace
+    from pages.settings_page import settings_extra
+    manager = Mock()
+    manager.selected_engine.return_value = 'edge'
+    with tempfile.TemporaryDirectory() as directory, patch('tempstore.path', return_value=directory), \
+         patch.object(settings_extra, 'toast') as notice, patch('ctypes.windll', create=True) as win, \
+         patch.object(tts, 'synthesize_english_audio', return_value=(b'placeholder', 'audio/wav', 'sapi')), \
+         patch('threading.Thread', side_effect=lambda target, daemon: SimpleNamespace(start=target)):
+        page = SimpleNamespace(eng_tts_mgr=manager, data_dir=directory, after=lambda _, fn: fn())
+        send = win.winmm.mciSendStringW
+        send.side_effect = [0, 0, 71, 0]
+        settings_extra.ExtraSettingsMixin._preview_eng_tts(page)
+        assert '改用 Windows' in notice.warn.call_args_list[0].args[0]
+        assert '71' in notice.warn.call_args.args[0] and not page._eng_tts_previewing
+        assert send.call_args.args[0].startswith('close ')
+        send.side_effect = [0, 72]
+        settings_extra.ExtraSettingsMixin._preview_eng_tts(page)
+        assert '72' in notice.warn.call_args.args[0] and not page._eng_tts_previewing
+
+
 def _check_runtime_repair():
     from types import SimpleNamespace
     from pages.settings_page.web_tools import _Commands, _Panel, _english_tts
@@ -126,6 +191,9 @@ def _check_runtime_repair():
 
 
 def main():
+    _check_sapi_accents()
+    _check_preview()
+    _check_partial_install()
     _check_runtime_repair()
     manager = Mock()
     manager.is_installed.return_value = True

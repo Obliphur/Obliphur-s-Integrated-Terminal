@@ -75,7 +75,10 @@ def _phrase_in_draft(phrase: str, draft_lower: str) -> bool:
 
 
 def _builtin_completion_request_id(kind: str, body: dict) -> str:
-    """同一提交的重复点击/断线重试得到同一个请求 ID（跨天视为新一次练习）。"""
+    """优先使用练习轮次 ID（跨午夜重试仍有效），旧请求按当天内容去重。"""
+    request_id = str(body.get("request_id") or "").strip()
+    if request_id:
+        return f"builtin_{kind}_{uuid.uuid5(uuid.NAMESPACE_OID, request_id).hex}"
     try:
         raw = json.dumps(body or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     except Exception:
@@ -391,9 +394,11 @@ class _BuiltinHandlersMixin:
             novel = bool(body.get("novel", True))
             skill_ids = [str(x) for x in (body.get("skill_ids") or []) if x]
             weak_tags = [str(x) for x in (body.get("weak_tags") or []) if x]
+            req_id = _builtin_completion_request_id(atype, body) if is_trial or body.get("request_id") else ""
             log_entry = self.store.append_unit_practice_log(
                 cid,
                 uid,
+                request_id=req_id,
                 practice_mode=pm,
                 task_type=str(body.get("task_type") or ""),
                 source=str(body.get("source") or "local"),
@@ -412,6 +417,7 @@ class _BuiltinHandlersMixin:
                     cid, uid, practice_mode=pm, skill_ids=skill_ids,
                     score=score_val, assisted=assisted, novel=novel,
                     context_tag=f"{uid}:{pm}:{log_entry['id']}",
+                    evidence_id=f"ev_builtin_{req_id}" if req_id else "",
                 )
             return {
                 "ok": True,
@@ -499,7 +505,7 @@ class _BuiltinHandlersMixin:
                 graded["trial_only"] = True
                 pm = str(body.get("practice_mode") or "similar")
                 self.store.append_unit_practice_log(
-                    "music", raw_unit, practice_mode=pm, task_type="theory_drill",
+                    "music", raw_unit, request_id=req_id, practice_mode=pm, task_type="theory_drill",
                     source="procedural", score=float(graded.get("score") or 0),
                     assisted=bool(body.get("assisted", False)), novel=True,
                     weak_tags=[str(w) for w in (graded.get("weaknesses") or [])[:6]],
@@ -644,7 +650,7 @@ class _BuiltinHandlersMixin:
             if is_trial or body.get("record") is False:
                 pm = str(body.get("practice_mode") or "similar")
                 self.store.append_unit_practice_log(
-                    "music", unit_id, practice_mode=pm, task_type="sight_reading",
+                    "music", unit_id, request_id=req_id, practice_mode=pm, task_type="sight_reading",
                     source=str(body.get("source") or "procedural"), score=avg,
                     assisted=bool(body.get("assisted", False)), novel=True,
                     weak_tags=list(wks[:6]),
@@ -894,7 +900,7 @@ class _BuiltinHandlersMixin:
                     graded["trial_only"] = True
                     pm = str(payload.get("practice_mode") or "similar")
                     self.store.append_unit_practice_log(
-                        "literature", unit_id, practice_mode=pm,
+                        "literature", unit_id, request_id=req_id, practice_mode=pm,
                         task_type=str(payload.get("task_type") or "close_reading"),
                         source=str(payload.get("source") or "local"),
                         score=float(graded.get("score") or 0),
@@ -1225,7 +1231,7 @@ class _BuiltinHandlersMixin:
                 origin_u = str(session_obj.get("origin_unit") or unit_id)
                 pm = str(session_obj.get("practice_mode") or "similar")
                 self.store.append_unit_practice_log(
-                    "english", origin_u, practice_mode=pm,
+                    "english", origin_u, request_id=req_id, practice_mode=pm,
                     task_type=str(session_obj.get("task_type") or "drill"),
                     source=str(session_obj.get("source") or "local"),
                     score=float(res.get("score") or 0),
@@ -1364,7 +1370,7 @@ class _BuiltinHandlersMixin:
                     pm = str(payload.get("practice_mode") or "similar")
                     tid = str(task.get("task_id") or payload.get("task_id") or "").strip()
                     self.store.append_unit_practice_log(
-                        "english", unit_id, practice_mode=pm, task_type="writing",
+                        "english", unit_id, request_id=req_id, practice_mode=pm, task_type="writing",
                         source=str(payload.get("source") or "local"),
                         score=float(graded.get("score") or 0),
                         assisted=bool(payload.get("assisted", False)),

@@ -444,7 +444,7 @@ function renderPerfWorkspace(area) {
     const btn = $('btnFinishPerf');
     if (btn) btn.disabled = true;
     stopPerfTimers();
-    await postAction({
+    await postPracticeResult(w, {
       type: 'finish_performance_session',
       unit_id: w.unitId,
       mode: w.sessMode,

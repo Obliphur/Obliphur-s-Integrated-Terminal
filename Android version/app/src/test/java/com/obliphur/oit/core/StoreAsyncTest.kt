@@ -2,6 +2,8 @@ package com.obliphur.oit.core
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +55,92 @@ class StoreAsyncTest {
             assertEquals(3, Store.readObjCached(f)!!.getInt("v"))
             assertTrue(Store.flush(5_000))
             assertEquals(3, JSONObject(f.readText(Charsets.UTF_8)).getInt("v"))
+        } finally {
+            Store.setAsyncWritesForTest(false)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedAttemptKeepsEarlierDiskStateAndRetriesWithoutBlockingOtherFiles() {
+        val dir = tmp()
+        Store.setAsyncWritesForTest(true)
+        try {
+            val store = CourseProgressStore(dir)
+            val f = File(dir, "course/course_state.json")
+            assertNull(store.saveStage0AttemptResult("music", "q", "first"))
+            val prior = f.readText()
+            // 制造不能写入临时文件的故障，不依赖测试机文件权限。
+            val obstacle = File(f.path + ".tmp")
+            assertTrue(obstacle.mkdir())
+            assertEquals("save_failed", store.saveStage0AttemptResult("music", "q", "second"))
+            assertTrue(Store.failedWrites() > 0L)
+            assertEquals(prior, f.readText())
+            assertEquals("second", store.stage0Attempts("music").getJSONObject("q").getString("answer"))
+            val other = File(dir, "other.json")
+            assertTrue(Store.submit(other, JSONObject())!!.await())
+            assertFalse(Store.flush())
+            assertTrue(other.isFile)
+            assertTrue(obstacle.delete())
+            assertTrue(Store.flush())
+            val saved = JSONObject(f.readText()).getJSONObject("stage0_trials").getJSONObject("music").getJSONObject("q")
+            assertEquals("second", saved.getString("answer"))
+        } finally {
+            Store.setAsyncWritesForTest(false)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun discardPracticeCancelsFailedQueuedDraftEvenBeforeFirstWrite() {
+        val dir = tmp()
+        Store.setAsyncWritesForTest(true)
+        try {
+            val topic = CourseCatalog.curriculum("oep")!!.topics.first()
+            val practice = CoursePractice(dir, CourseCatalog.course("oep")!!, "study", topic, "practice")
+            val f = practice.queuePath
+            val obstacle = File(f.path + ".tmp")
+            assertTrue(obstacle.mkdirs())
+            val first = practice.start(listOf("一", "二"), "基础")
+            val draft = practice.saveDraft(first, "未完成")
+            assertFalse(Store.flush())
+            assertFalse(f.exists())
+            assertNotNull(Store.readObjCached(f))
+            assertTrue(practice.discard(draft))
+            assertTrue(obstacle.delete())
+            assertTrue(Store.flush())
+            assertNull(practice.load())
+            assertNull(Store.readObjCached(f))
+            assertFalse(f.exists())
+            // 已落盘后自动保存并立刻删除，任何较早的写入都不能复活练习。
+            val second = practice.start(listOf("三", "四"), "基础")
+            assertTrue(Store.flush())
+            assertTrue(f.exists())
+            assertTrue(practice.discard(practice.saveDraft(second, "新草稿")))
+            assertTrue(Store.flush())
+            assertNull(practice.load())
+            assertFalse(f.exists())
+        } finally {
+            Store.setAsyncWritesForTest(false)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resetCancelsRetryAndInvalidatesCachedSnapshot() {
+        val dir = tmp()
+        Store.setAsyncWritesForTest(true)
+        try {
+            val f = File(dir, "a.json")
+            val obstacle = File(f.path + ".tmp")
+            assertTrue(obstacle.mkdir())
+            assertFalse(Store.submit(f, JSONObject().put("old", true))!!.await())
+            assertNotNull(Store.readObjCached(f))
+            Store.discardPending()
+            assertTrue(obstacle.delete())
+            assertTrue(Store.flush())
+            assertNull(Store.readObjCached(f))
+            assertFalse(f.exists())
         } finally {
             Store.setAsyncWritesForTest(false)
             dir.deleteRecursively()

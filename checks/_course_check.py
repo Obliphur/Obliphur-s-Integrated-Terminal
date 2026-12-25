@@ -477,6 +477,46 @@ def _check_mastery_replay():
     assert lesson_profile(lesson, day.isoformat())['independent'] == 51
 
 
+def _check_training_chapter_switch():
+    from course.competency_framework import build_pilot_framework
+    from course.oep_math import OEPMathStore
+    from pages.course_page.page import CoursePage
+
+    with tempfile.TemporaryDirectory() as td:
+        page = object.__new__(CoursePage)
+        page.store = CourseStore(td)
+        fw = build_pilot_framework('oep')
+        page.store.save_competency_framework('oep', fw)
+        oep = OEPMathStore(td, course_store=page.store)
+        page.oep_math = oep
+        page.gaokao_chemistry = page.gaokao_biology = page.gaokao_english = None
+        page.gaokao_physics = page.gaokao_chinese = None
+        oep.set_module('M01')
+        def question(mid, qid):
+            return dict(id=qid, module_id=mid, stem=qid, status='open', effective_mode='test')
+        oep._state['exercises']['M01'] = question('M01', 'old')
+        oep._state['exercise_queue'] = {'M01': [question('M01', 'old-next')],
+                                         'M02': [question('M02', q) for q in ('a', 'b', 'c')]}
+        # 从报告跨章节接续，只移动目标章节的队首，后续暂存、下一题仍使用该章节。
+        r = page._handle_report_action('training_session_start', {'course_id':'oep', 'chapter_id':'M02'})
+        assert r['ok'] and r['practice']['selected_module'] == 'M02', r
+        assert r['session']['current_question']['question_id'] == 'a'
+        assert [q['id'] for q in r['practice']['exercise_queue']] == ['b', 'c']
+        args = dict(subject='oep', module_id='M02', exercise_id='a')
+        r = page._handle_gaokao_action('practice_stage_exercise', args)
+        assert r['ok'] and r['exercise']['id'] == 'b', r
+        oep.confirm_exercise('M02', exercise_id='b')
+        r = page._handle_gaokao_action('practice_next_exercise', dict(args, exercise_id='b', next_id='c'))
+        assert r['ok'] and r['exercise']['id'] == 'c', r
+        original = oep.set_module('M01')
+        assert original['current_exercise']['id'] == 'old' and original['exercise_queue'][0]['id'] == 'old-next'
+        # 能力训练没有显式选章时，决策也能指定练习仓库的目标章节。
+        aid = next(a['id'] for d in fw['dimensions'] for a in d['sub_abilities'] if a.get('chapter_ids', [''])[0] == 'M02')
+        r = page._handle_report_action('training_session_start', dict(course_id='oep', scope='ability', scope_ids=[aid]))
+        assert r['decision']['chapter_id'] == r['practice']['selected_module'] == 'M02'
+        assert not page._handle_report_action('training_session_start', dict(course_id='oep', chapter_id='M999'))['ok']
+
+
 def _check_session_evidence():
     import json
     from unittest.mock import patch
@@ -538,6 +578,7 @@ def _run_main_checks():
     _check_learning_sync()
     _check_shared_evidence()
     _check_session_evidence()
+    _check_training_chapter_switch()
     _check_course_resume()
     with tempfile.TemporaryDirectory() as tmp:
         # 1. CourseStore 持久化、解锁、短板与日报闭环
@@ -1969,6 +2010,51 @@ async function run() {
   assert.equal(immersiveMode.currentExercise.id,'two');
   assert.equal(immersiveMode.trainingSession.id,'session');
   assert.deepEqual(calls,['training_session_start','practice_resume_save']);
+  // 转练被拒或断线时保留待确认提示；仅在确认成功后发送一次，不污染后续出题参数。
+  {
+    const session = immersiveMode, send = _sendImmersiveMessage;
+    let sentHints = 0;
+    _sendImmersiveMessage = text => { assert.equal(text,'给个提示'); sentHints++; };
+    session.trainingDecision = {effective_mode:'test',display_mode_label:'独立检验'};
+    assert(_checkUnifiedHintConvert(session,'给个提示',[]));
+    for (const failed of [async()=>({ok:false,error:'未记录'}),async()=>{throw Error('offline')}]) {
+      postAction = failed;
+      await el.btnImConfirmConvert.onclick();
+      assert(session.error && session.pendingHintConvert && !session.currentConvertedToPractice);
+      assert.equal(sentHints,0);
+    }
+    postAction = async p => {
+      assert.equal(p.type,'training_session_convert_practice');
+      assert.equal(p.question_id,'two');
+      return {ok:true};
+    };
+    const confirm = el.btnImConfirmConvert.onclick;
+    await Promise.all([confirm(),confirm()]);
+    assert.equal(sentHints,1);
+    assert(session.currentConvertedToPractice && !session.pendingHintConvert);
+    assert.equal(_buildTrainingGenPayload(session).effective_mode,'test');
+    _sendImmersiveMessage = send;
+    const next = {id:'three',stem:'3',effective_mode:'test'};
+    let nextId;
+    postAction = async p => {
+      if (p.type === 'practice_stage_exercise') return {ok:true,exercise:next,oep:{selected_module:'M01',current_exercise:next,exercise_queue:[]}};
+      if (p.type === 'training_session_next') nextId = p.question_id;
+      return {ok:true};
+    };
+    await el.btnImSkipQuestion.onclick();
+    assert.equal(nextId,'three');
+    assert.equal(session.currentExercise.id,'three');
+    assert(!session.currentConvertedToPractice && !session.pendingHintConvert);
+    assert(_checkUnifiedHintConvert(session,'给个提示',[]));
+    assert.equal(_currentModeBadgeMeta(session).label,'独立检验');
+  }
+  immersiveMode = null;
+  postAction = async p => {
+    assert.equal(p.chapter_id,'M02');
+    return {ok:true,session:{id:'cross'},practice:{selected_module:'M02'},decision:{chapter_id:'M01'}};
+  };
+  await openUnifiedTraining({course_id:'oep',scope:'chapter',scope_ids:['M02']});
+  assert.equal(immersiveMode.moduleId,'M02');
   immersiveMode = null;
   currentView = 'course';
   // 异议成立后，优先进入队列；无队列时生成的新题直接成为当前题。

@@ -1896,6 +1896,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         return m
 
     def _finish(self, kind: str, extra, reply: str, err: str, epoch: int = 0, op=None, batch=None, err_kind: str = ""):
+        if batch and batch.finished:
+            return  # 同一批的完成回调只允许结算一次，附带动作也不能重复执行
         self._reply_drain()
         if batch:
             batch.finished = True
@@ -1925,6 +1927,11 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             ]
             if sent:
                 state["sent_parts"] = sent[-50:]
+                uid = next((m.get("uid") for m in reversed(batch.messages if batch else [])
+                            if "pending_reply" not in m and not m.get("_answer_image_slot") and m.get("uid")),
+                           prev_rt.get("sent_uid"))
+                if uid:
+                    state["sent_uid"] = uid
             return state
 
         if self.hard_block():                           # 等回复的时候"无言为真"生效了: 这条回复不要了
@@ -2144,8 +2151,16 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             already_shown = {id(m) for m in batch.messages if "pending_reply" not in m} if batch else set()
             m = self._reply_complete(text, batch)
             self._active_reply_after = 0
+            if batch and batch.replayed:
+                if m is not None:
+                    already_shown.add(id(m))
+                elif keep_upstream_retry:  # 原气泡已清除，不重建或关联到其他对话
+                    self.error = ""
+                    self._catchup = False
+                    self.cfg["retry"] = {}
+                    self.save_cfg()
             if m is None:
-                if keep_upstream_retry:
+                if keep_upstream_retry and not (batch and batch.replayed):
                     n = int(prev_rt.get("n") or 0) + 1
                     if n <= RETRY_MAX:
                         self.cfg["retry"] = _retry_state(n, upstream=True)

@@ -365,13 +365,14 @@ def _download_stream(src: dict, tmp: str):
     total = 0
     on_total = src.get("_on_total")
     with _open_source(src) as r, open(tmp, "wb") as f:
-        if on_total:
-            try:
-                cl = int(r.headers.get("Content-Length") or 0)
-                if cl > 0:
-                    on_total(cl)
-            except (TypeError, ValueError):
-                pass
+        # 分块读取时 HTTPResponse.read(n) 遇到提前 EOF 可直接返回空字节，需自行核对长度。
+        declared = r.headers.get("Content-Length")
+        expected = int(declared) if declared is not None else None
+        if expected is not None:
+            if expected < 0 or expected > src.get("_max_download", MAX_DOWNLOAD):
+                raise ValueError("invalid download size")
+            if on_total and expected:
+                on_total(expected)
         while True:
             chunk = r.read(65536)
             if not chunk:
@@ -382,6 +383,8 @@ def _download_stream(src: dict, tmp: str):
             f.write(chunk)
             if src.get("_progress"):
                 src["_progress"](total)
+        if expected is not None and total != expected:
+            raise ValueError(f"size mismatch ({total} != {expected})")
 
 
 def _open_source(src, extra=None):

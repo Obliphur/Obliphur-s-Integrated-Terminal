@@ -224,6 +224,8 @@ def _english_tts(cmd, panel):
             state = '安装失败'
         elif repair:
             state = '已下载，缺少运行依赖'
+        elif info['has_files'] and not info['files_present']:
+            state = '文件不完整'
         else:
             state = '已安装' if info['installed'] else '未安装'
         panel.label(f'{name}: {state}')
@@ -232,7 +234,7 @@ def _english_tts(cmd, panel):
         panel.button('eng_tts.install.' + key, ('修复依赖 ' if repair else '安装 ') + name,
                      partial(cmd._install_eng_tts_model, key), busy or (info['installed'] and not failed))
         panel.button('eng_tts.remove.' + key, '卸载 ' + name, partial(cmd._uninstall_eng_tts_model, key),
-                     busy or not info['files_present'])
+                     busy or not info['has_files'])
     panel.button('eng_tts.folder', '打开模型目录', cmd._open_eng_tts_models_dir)
 
 

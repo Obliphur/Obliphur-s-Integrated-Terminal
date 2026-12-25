@@ -269,7 +269,6 @@ function _sendImmersiveMessage(promptText, imageData) {
   const sendImages = refsAligned ? [] : img;
   if (session.imageReading || session.cameraBusy || (!q && !img.length)) return;
   if (typeof _checkUnifiedHintConvert === 'function' && _checkUnifiedHintConvert(session, q, img)) return;
-  session._bypassHintConvert = false;
   if (typeof pauseTrainingSpan === 'function') pauseTrainingSpan();
   immersiveMode.busy = true;
   immersiveMode.error = '';
@@ -1415,21 +1414,13 @@ function renderImmersiveOverlay() {
         }
         if (r[m.subject]) state[m.subject] = r[m.subject];
         m.queue = (r[m.subject] && r[m.subject].exercise_queue) || [];
-        m.currentExercise = r.exercise || null;
-        m.teacherConfirmed = false;
-        m.sentRefKey = null;
-        m.refText = (m.currentExercise && m.currentExercise.stem) || '';
-        m.draftText = '';
-        m.pendingImages = [];
-        m.pendingImageRefs = [];
-        m.imageQualityWarns = [];
-        m.cameraPreview = '';
-        m.cameraPreviewRef = null;
+        activatePracticeQuestion(r.exercise || null);
         m.messages.push({ role: 'ai', text: '这题已暂存，之后可在「暂存题目」页面取消暂存并立即加入题目池。建议把难度调低一些，再继续练习。' });
         renderImmersiveOverlay();
       };
     }
-    function activatePracticeQuestion(nextEx) {
+    function activatePracticeQuestion(nextEx, generated = false) {
+      const previousId = m.currentExercise?.id;
       const draft = document.getElementById('imChatInput');
       if (draft) draft.value = '';
       m.draftText = '';
@@ -1441,9 +1432,14 @@ function renderImmersiveOverlay() {
       m.questionNumber = m.currentExercise ? (m.questionNumber || 1) + 1 : 1;
       m.currentExercise = nextEx;
       m.teacherConfirmed = false;
-      m.refText = nextEx.stem || '';
+      m.refText = nextEx?.stem || '';
       m.sentRefKey = null;
-      saveImmersiveResume(m, true);
+      m.pendingHintConvert = null;
+      m.currentConvertedToPractice = !!nextEx && !!m.trainingSession?.converted_question_ids?.includes(nextEx.id);
+      if (nextEx) saveImmersiveResume(m, true);
+      else retireImmersiveResume(m.subject, previousId);
+      // 新生成的当前题已由出题接口登记，切换队列题（含暂存后）则需通知训练会话。
+      if (!generated && typeof _onUnifiedNextQuestion === 'function') _onUnifiedNextQuestion(m);
     }
     const btnNextQ = document.getElementById('btnImNextQuestion');
     if (btnNextQ) {
@@ -1477,7 +1473,6 @@ function renderImmersiveOverlay() {
         state[m.subject] = r[m.subject];
         m.queue = r[m.subject].exercise_queue.slice();
         activatePracticeQuestion(r.exercise);
-        if (typeof _onUnifiedNextQuestion === 'function') _onUnifiedNextQuestion(m);
         m.messages.push({
           role: 'ai',
           text: '已进入下一题（待练队列剩余 ' + m.queue.length + ' 题）。',
@@ -1540,9 +1535,7 @@ function renderImmersiveOverlay() {
           }
           if (r[m.subject]) state[m.subject] = r[m.subject];
           if (!hadCurrent && okCnt === 1) {
-            activatePracticeQuestion(newEx);
-            m.currentConvertedToPractice = false;
-            m.pendingHintConvert = null;
+            activatePracticeQuestion(newEx, true);
           } else if (r[m.subject] && Array.isArray(r[m.subject].exercise_queue)) {
             m.queue = r[m.subject].exercise_queue.slice();
           } else {

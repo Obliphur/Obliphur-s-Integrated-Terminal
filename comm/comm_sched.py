@@ -23,7 +23,7 @@ import routine
 from comm import comm_readme
 from comm.comm_const import *
 from comm.comm_interaction import tension_clean
-from comm.comm_schedule import PROACTIVE_P, seg_kind, seg_detail, schedule_entries, schedule_loops, loop_entries, schedule_segments, pro_pct, persona_probs
+from comm.comm_schedule import active_schedule_entry, PROACTIVE_P, seg_kind, seg_detail, schedule_entries, schedule_loops, loop_entries, schedule_segments, pro_pct, persona_probs
 from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEFAULT_MIN, NET_MAX_MIN, WAIT_MAX_MIN, _BRACKET_RE, _CUT_N_RE, _CUT_RE, _EMPTY_WRAP_RE, _NET_RE, _WAIT_RE, clean_reply, cut_minutes, net_minutes, to_halfwidth
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
 from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, JOINT_RULE, rest_function_text, prefix_prompt
@@ -306,19 +306,9 @@ class SchedMixin:
 
         entries: 别的对象的日程条目 (默认是现在聊的); 午饭 / 晚饭这种别的名字也算空闲段 (_seg_kind 里归成 idle).
         """
-        t = now.hour * 60 + now.minute + now.second / 60.0 + now.microsecond / 60_000_000
-        best = None                                                # (开始, 结束): 重叠时取最晚开始的那段
-        for e in (entries if entries is not None else self._entries()):
-            if e["kind"] not in ("idle", "rest"):
-                continue
-            for shift in (0, -24 * 60):                            # 今天 / 昨天开始的跨零点段
-                start, end = e["start"] + shift, e["end"] + shift
-                if start <= t < end and (best is None or start > best[0]):
-                    best = (start, end)
+        best = active_schedule_entry(entries if entries is not None else self._entries(), now, ("idle", "rest"))
         if not best:
             return None
-        left = (best[1] - t) * 60
-        if left < min_left:
-            return None
-        base = datetime.combine(now.date(), datetime.min.time())
-        return base + timedelta(minutes=best[0]), left
+        begin, end, _ = best
+        left = (end - now).total_seconds()
+        return (begin, left) if left >= min_left else None

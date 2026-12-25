@@ -139,14 +139,19 @@ function pauseTrainingSpan() {
 function resumeTrainingSpan() { _ensureTrainingSpanRunning(); }
 function _isIndependentCurrentQuestion(m) {
   if (!m || m.currentConvertedToPractice) return false;
-  const dec = m.trainingDecision;
-  if (dec && dec.effective_mode) return dec.effective_mode !== 'practice';
+  const mode = m.currentExercise?.effective_mode || m.trainingDecision?.effective_mode;
+  if (mode) return mode !== 'practice';
   return m.trainingMode === 'independent';
 }
 function _currentModeBadgeMeta(m) {
   if (!m) return null;
   if (m.currentConvertedToPractice) return { label: '辅助练习（本题已转练）', cls: 'is-practice' };
   const dec = m.trainingDecision;
+  const mode = m.currentExercise?.effective_mode;
+  if (m.trainingSession && mode && mode !== dec?.effective_mode) {
+    const label = {test:'独立检验', practice:'辅助练习', review:'延迟复验', variant:'错因变式'}[mode];
+    if (label) return { label, cls: mode === 'practice' ? 'is-practice' : (mode === 'review' ? 'is-review' : 'is-indep') };
+  }
   if (dec && dec.display_mode_label) {
     const em = dec.effective_mode || 'test';
     return { label: dec.display_mode_label, cls: em === 'practice' ? 'is-practice' : (em === 'review' ? 'is-review' : 'is-indep') };
@@ -157,8 +162,8 @@ function _currentModeBadgeMeta(m) {
 }
 function _checkUnifiedHintConvert(session, q, img) {
   if (session.kind === 'practice' && session.trainingSession && _isIndependentCurrentQuestion(session) &&
-      /轻提示|给个提示|提示一下|思路卡住|卡住了|没思路|怎么下手|下一步/.test(String(q || '')) && !session._bypassHintConfirm) {
-    session.pendingHintConvert = { text: q, images: img };
+      /轻提示|给个提示|提示一下|思路卡住|卡住了|没思路|怎么下手|下一步/.test(String(q || ''))) {
+    session.pendingHintConvert = { text: q, images: img, questionId: session.currentExercise?.id };
     renderImmersiveOverlay();
     return true;
   }
@@ -202,31 +207,59 @@ function _bindUnifiedBarEvents(m) {
     if (m.trainingSession) m.trainingSession.question_type = m.trainingQuestionType;
   };
   const bc = document.getElementById('btnImCancelConvert');
-  if (bc) bc.onclick = () => { m.pendingHintConvert = null; renderImmersiveOverlay(); };
+  if (bc) bc.onclick = () => { if (!m.advancing) { m.pendingHintConvert = null; renderImmersiveOverlay(); } };
   const bf = document.getElementById('btnImConfirmConvert');
   if (bf) bf.onclick = async () => {
-    const pending = m.pendingHintConvert; m.pendingHintConvert = null;
-    const curEx = m.currentExercise;
-    const sesCur = m.trainingSession && m.trainingSession.current_question;
-    const qid = String((curEx && curEx.id) || (sesCur && (sesCur.question_id || sesCur.id)) || '');
-    if (m.trainingSession && m.trainingSession.id && qid) {
-      await postAction({ type: 'training_session_convert_practice', session_id: m.trainingSession.id, question_id: String(qid) }).catch(() => {});
+    const pending = m.pendingHintConvert;
+    if (!pending || m.advancing || m.busy || immersiveMode !== m) return;
+    const sid = m.trainingSession?.id, qid = pending.questionId;
+    if (!sid || !qid || qid !== m.currentExercise?.id) {
+      m.error = '当前题目已变化，请重新请求提示。';
+      m.pendingHintConvert = null;
+      renderImmersiveOverlay();
+      return;
     }
-    if (immersiveMode !== m) return;
+    m.advancing = true;
+    let r;
+    try {
+      r = await postAction({ type: 'training_session_convert_practice', session_id: sid, question_id: qid });
+    } catch (err) {
+      r = { ok: false, error: String(err.message || err) };
+    } finally {
+      m.advancing = false;
+    }
+    if (immersiveMode !== m || m.trainingSession?.id !== sid || m.currentExercise?.id !== qid) return;
+    if (!r?.ok) {
+      m.error = r?.error || '转练失败，请重试。';
+      renderImmersiveOverlay();
+      return;
+    }
+    // 仅本题转练，不改用于生成后续题目的训练决策。
     m.currentConvertedToPractice = true;
-    if (m.trainingDecision) m.trainingDecision = { ...m.trainingDecision, effective_mode: 'practice', display_mode_label: '辅助练习' };
-    m._bypassHintConvert = true;
+    if (r.session) m.trainingSession = r.session;
+    m.error = '';
+    m.pendingHintConvert = null;
     renderImmersiveOverlay();
-    if (pending) _sendImmersiveMessage(pending.text, pending.images || []);
+    _sendImmersiveMessage(pending.text, pending.images || []);
   };
 }
 function _onUnifiedNextQuestion(m) {
-  m.currentConvertedToPractice = false; m.pendingHintConvert = null;
   if (m.trainingSession && m.trainingSession.id) {
     const nextQid = String((m.currentExercise && m.currentExercise.id) || '');
     postAction({ type: 'training_session_next', session_id: m.trainingSession.id, question_id: nextQid }).then(nr => {
-      if (immersiveMode === m && nr && nr.ok && nr.decision) { m.trainingDecision = nr.decision; renderImmersiveOverlay(); }
-    }).catch(() => {});
+      if (immersiveMode !== m || String(m.currentExercise?.id || '') !== nextQid) return;
+      if (!nr?.ok) { m.error = nr?.error || '训练会话更新失败，请重新进入。'; }
+      else {
+        if (nr.session) m.trainingSession = nr.session;
+        if (nr.decision) m.trainingDecision = nr.decision;
+        if (nr.session?.converted_question_ids?.includes(nextQid)) m.currentConvertedToPractice = true;
+      }
+      renderImmersiveOverlay();
+    }).catch(err => {
+      if (immersiveMode !== m || String(m.currentExercise?.id || '') !== nextQid) return;
+      m.error = String(err.message || err);
+      renderImmersiveOverlay();
+    });
   }
 }
 function _finishUnifiedTrainingOnExit(m) {
@@ -264,10 +297,11 @@ function _buildTrainingGenPayload(m) {
 async function openUnifiedTraining(cfg) {
   const c = cfg || {};
   const cid = String(c.course_id || (state && state.active_course) || 'oep');
-  const modId = String(c.chapter_id || (state && state[cid] && (state[cid].selected_module || state[cid].active_module_id)) || 'M01');
+  const scope = c.scope || 'chapter', ids = Array.isArray(c.scope_ids) ? c.scope_ids : [];
+  const requested = c.chapter_id || (['chapter','chapters','diagnosis'].includes(scope) && ids.length === 1 ? ids[0] : '');
   const r = await postAction({
-    type: 'training_session_start', course_id: cid, chapter_id: c.chapter_id || '', mode: c.mode || 'smart', scope: c.scope || 'chapter',
-    scope_ids: Array.isArray(c.scope_ids) ? c.scope_ids : [], question_type: c.question_type || 'auto',
+    type: 'training_session_start', course_id: cid, chapter_id: requested, mode: c.mode || 'smart', scope,
+    scope_ids: ids, question_type: c.question_type || 'auto',
     difficulty_range: c.difficulty_range || [20, 80], novelty_range: c.novelty_range || [20, 80],
     budget_questions: c.budget_questions || 0, budget_minutes: c.budget_minutes || 0,
   });
@@ -275,7 +309,8 @@ async function openUnifiedTraining(cfg) {
   if (immersiveMode) return;
   const ses = r.session, dec = r.decision;
   if (r.practice) state[cid] = r.practice;
-  const chapter = ses.current_question?.chapter_id || dec?.chapter_id || modId;
+  const chapter = r.practice?.selected_module || r.practice?.active_module_id || ses.current_question?.chapter_id ||
+    requested || dec?.chapter_id || state[cid]?.selected_module || state[cid]?.active_module_id || 'M01';
   await openImmersivePractice(cid, chapter, null, false, null, ses);
   if (immersiveMode) {
     Object.assign(immersiveMode, {

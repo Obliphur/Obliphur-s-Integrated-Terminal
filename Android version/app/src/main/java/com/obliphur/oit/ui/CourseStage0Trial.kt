@@ -251,7 +251,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     var loopLoading by remember { mutableStateOf(false) }
     var loopError by remember { mutableStateOf("") }
     var loopSeq by remember { mutableIntStateOf(0) }
-    val seenEngIds = remember(courseId) { mutableStateListOf<String>() }
+    val seenEngIds = remember(courseId, selectedUnit) { mutableStateListOf<String>() }
     var engDrillRows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var engDrillAnswers by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var engDrillGraded by remember { mutableStateOf(false) }
@@ -338,6 +338,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     }
 
     fun openEngLoop(uid: String, forceAi: Boolean) {
+        fun localPlan() = CourseLanguage.planDrill(0, false, store.englishDoneIds(uid) + seenEngIds)
         val seq = ++loopSeq
         showEngDrillDialog = true
         engDrillGraded = false
@@ -347,7 +348,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
         if (!forceAi) {
             loopLoading = false
             engDrillSource = "local"
-            val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
+            val plan = localPlan()
             engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(5)
             return
         }
@@ -388,13 +389,13 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                 else {
                     loopError = tr("未解析到新题，已切换本地题库。")
                     engDrillSource = "local"
-                    val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
+                    val plan = localPlan()
                     engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(4)
                 }
             }.onFailure { err ->
                 loopError = tr("生成新题失败，已切换本地题库：{e}", "e" to (err.message ?: ""))
                 engDrillSource = "local"
-                val plan = CourseLanguage.planDrill(0, false, seenEngIds.toSet())
+                val plan = localPlan()
                 engDrillRows = (plan.unseenRows + plan.seenFallbackRows).take(4)
             }
         }
@@ -840,7 +841,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     Heading(tr("本单元近期加练"))
                     unitLogs.forEach { row ->
                         val mLabel = Stage0Practice.modeMeta(row.optString("mode"), practiceModes).shortLabel
-                        val sc = if (row.has("score")) "${row.optDouble("score").roundToInt()}分" else "已记录"
+                        val sc = row.optDouble("score").takeIf { it.isFinite() }?.let { "${it.roundToInt()}分" } ?: "已记录"
                         Dim("• $mLabel · ${row.optString("task_type").ifBlank { row.optString("source") }} · $sc", size = 12)
                     }
                 }
@@ -960,23 +961,35 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                     )
                     FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AccentButton(tr("保存作答"), answer.isNotBlank()) {
-                            val err = store.saveStage0AttemptResult(
-                                courseId, taskId, answer, selectedUnit, taskKind,
-                                if (taskKind == "retest") indepRows.length() else 0,
-                                task.optString("material_family"), task.optString("prompt"),
-                                task.optJSONArray("criteria")?.strings().orEmpty(), skillIds, contentVersion,
-                            )
-                            if (err == null) {
-                                saveError = ""
-                                drafts.remove(taskId)
-                                onRefresh()
-                            } else {
-                                saveError = when (err) {
-                                    "retest_requires_independent" -> tr("请先完成本单元全部独立题。")
-                                    "retest_not_due" -> tr("请等待独立题首次提交满 24 小时后再复测。")
-                                    "stage0_exam_requires_independent" -> tr("请先完成全部单元独立题。")
-                                    else -> tr("保存失败，请重试。")
+                        var saving by remember(courseId, taskId) { mutableStateOf(false) }
+                        AccentButton(tr("保存作答"), answer.isNotBlank() && !saving) {
+                            val unit = selectedUnit
+                            saving = true
+                            scope.launch {
+                                try {
+                                    val err = withContext(Dispatchers.IO) {
+                                        store.saveStage0AttemptResult(
+                                            courseId, taskId, answer, unit, taskKind,
+                                            if (taskKind == "retest") indepRows.length() else 0,
+                                            task.optString("material_family"), task.optString("prompt"),
+                                            task.optJSONArray("criteria")?.strings().orEmpty(), skillIds, contentVersion,
+                                        )
+                                    }
+                                    if (err == null) {
+                                        saveError = ""
+                                        // 等待写盘期间允许继续编辑，不能删掉用户刚输入的新内容。
+                                        if (drafts[taskId] == answer) drafts.remove(taskId)
+                                        onRefresh()
+                                    } else {
+                                        saveError = when (err) {
+                                            "retest_requires_independent" -> tr("请先完成本单元全部独立题。")
+                                            "retest_not_due" -> tr("请等待独立题首次提交满 24 小时后再复测。")
+                                            "stage0_exam_requires_independent" -> tr("请先完成全部单元独立题。")
+                                            else -> tr("保存失败，请重试。")
+                                        }
+                                    }
+                                } finally {
+                                    saving = false
                                 }
                             }
                         }
@@ -1174,12 +1187,13 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
             confirmButton = {
                 if (!engDrillGraded) AccentButton(tr("核对答案")) {
                     var okCount = 0
+                    val answeredIds = mutableSetOf<String>()
                     val weak = mutableListOf<String>()
                     engDrillRows.forEachIndexed { idx, row ->
                         val q = row.optJSONObject("english") ?: JSONObject()
                         val qid = q.optString("id").ifBlank { "q$idx" }
                         val ans = engDrillAnswers[qid].orEmpty()
-                        if (qid.isNotBlank() && ans.isNotBlank() && qid !in seenEngIds) seenEngIds.add(qid)
+                        if (ans.isNotBlank() && q.optString("id").isNotBlank()) answeredIds.add(qid)
                         if (q.has("options")) {
                             if (ans == q.optInt("answer", -1).toString()) okCount++
                             else q.optString("weak_tag").ifBlank { "english:$selectedUnit:choice" }.let(weak::add)
@@ -1202,7 +1216,9 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                         taskType = "drill",
                         materialRef = "unit_$selectedUnit",
                         durationSec = durSec,
+                        doneIds = answeredIds.toList(),
                     )
+                    seenEngIds.addAll(answeredIds - seenEngIds.toSet())
                     engDrillGraded = true
                     onRefresh()
                 }
