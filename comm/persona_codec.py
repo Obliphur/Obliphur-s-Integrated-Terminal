@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import os
+import threading
 import uuid
 from pathlib import Path
 
@@ -33,11 +34,23 @@ def protected_name(name: str) -> bool:
 
 
 def _xor(data: bytes, nonce: bytes) -> bytes:
-    out = bytearray()
-    for start in range(0, len(data), 32):
+    n_total = len(data)
+    if not n_total:
+        return b""
+    out = bytearray(n_total)
+    for start in range(0, n_total, 32):
+        chunk = data[start:start + 32]
+        clen = len(chunk)
         key = hmac.digest(_ENC, nonce + (start // 32).to_bytes(4, "big"), "sha256")
-        out.extend(a ^ b for a, b in zip(data[start:start + 32], key))
+        if clen < 32:
+            key = key[:clen]
+        out[start:start + clen] = (int.from_bytes(chunk, "big") ^ int.from_bytes(key, "big")).to_bytes(clen, "big")
     return bytes(out)
+
+
+_READ_LOCK = threading.Lock()
+_READ_CACHE: dict[str, tuple[tuple[int, int], str]] = {}
+_READ_CACHE_MAX = 128
 
 
 def decode(text: str) -> str:
@@ -77,23 +90,47 @@ def encode(name: str, text: str) -> str:
 
 
 def read_file(path: str) -> str:
-    """限量读取后解密；明文长度限制与旧版一致。"""
+    """限量读取后解密；明文长度限制与旧版一致。密文按 (mtime_ns, size) 缓存避免重复 HMAC/XOR。"""
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    if sig is not None:
+        with _READ_LOCK:
+            cached = _READ_CACHE.get(key)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
     with open(path, "r", encoding="utf-8-sig") as f:
-        return decode(f.read(MAX_STORED + 1))
+        raw = f.read(MAX_STORED + 1)
+    plain = decode(raw)
+    if sig is not None and raw.removeprefix("\ufeff").startswith(_PREFIX):
+        with _READ_LOCK:
+            _READ_CACHE.pop(key, None)
+            _READ_CACHE[key] = (sig, plain)
+            while len(_READ_CACHE) > _READ_CACHE_MAX:
+                _READ_CACHE.pop(next(iter(_READ_CACHE)))
+    return plain
 
 
 def write_file(path: str, text: str):
     """人设与修改检测备份共用同一落盘格式。"""
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
     stored = decode(text) if _is_source_path(path) else encode(os.path.basename(path), text)
     if not stored.startswith(MAGIC):
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(stored)
+        with _READ_LOCK:
+            _READ_CACHE.pop(key, None)
         return
     tmp = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
         with open(tmp, "x", encoding="utf-8", newline="\n") as f:
             f.write(stored)
         os.replace(tmp, path)
+        with _READ_LOCK:
+            _READ_CACHE.pop(key, None)
     finally:
         try:
             os.unlink(tmp)

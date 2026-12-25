@@ -2494,8 +2494,10 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         cur = actor_id or self.persona_name()
         if not cur or not hasattr(self, "room_store"):
             return False
+        if persona_title(cur).strip().casefold() == ASSISTANT_TITLE:
+            return False
         try:
-            if cur not in self.room_store.occupants:
+            if cur not in self.room_store.occupants and cur in room_personas(self.personas):
                 self._room_sync()
             return bool(cur in self.room_store.occupants
                         and self.room_store.occupants.get(cur) == self.room_store.current_room_id())

@@ -1383,8 +1383,9 @@ class RoomStore(PackageMixin):
             }
             tmp = f"{self.path}.{uuid.uuid4().hex[:8]}.tmp"
             try:
+                raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, ensure_ascii=False, indent=2)
+                    f.write(raw)
                 os.replace(tmp, self.path)
             except Exception:
                 try:
@@ -3003,17 +3004,21 @@ class RoomStore(PackageMixin):
         already = all(bool(((room.get("doors") or {}).get(nid) or {}).get("locked")) == bool(locked) for nid in doors)
         if already:
             if locked and reason:
+                reason_changed = False
                 for nid in doors:
                     door = (room.get("doors") or {}).get(nid)
-                    if isinstance(door, dict):
+                    if isinstance(door, dict) and door.get("reason") != reason:
                         door["reason"] = reason
+                        reason_changed = True
                     other_door = ((self.rooms.get(nid) or {}).get("doors") or {}).get(room_id)
-                    if isinstance(other_door, dict):
+                    if isinstance(other_door, dict) and other_door.get("reason") != reason:
                         other_door["reason"] = reason
-                    if nid in self.rooms:
+                        reason_changed = True
+                    if reason_changed and nid in self.rooms:
                         self._sync_lock_summary(self.rooms[nid])
-                self._sync_lock_summary(room)
-                self.save()
+                if reason_changed:
+                    self._sync_lock_summary(room)
+                    self.save()
             return ""
         for nid in doors:
             self._set_door_lock(room_id, nid, locked, actor_id, reason if locked else "")
