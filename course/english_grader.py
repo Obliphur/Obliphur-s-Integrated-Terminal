@@ -1159,9 +1159,10 @@ def generate_english_drill_with_ai(
         for e in (expressions or [])[:8]
         if isinstance(e, dict) and e.get("phrase")
     ]
-    avoid_choices = [p[:110] for p in list(parts["done_choice_prompts"])[-12:] if p]
-    avoid_dicts = [s[:110] for s in list(parts["done_dict_sentences"])[-8:] if s]
-    extra_avoid = [str(p).strip()[:110] for p in (recent_prompts or [])[:8] if str(p or "").strip()]
+    avoid_choices = [p[:110] for p in list(parts["done_choice_prompts"])[-5:] if p]
+    avoid_dicts = [s[:110] for s in list(parts["done_dict_sentences"])[-5:] if s]
+    extra_avoid = [str(p).strip()[:110] for p in (recent_prompts or [])[:5] if str(p or "").strip()]
+    choice_avoid = list(dict.fromkeys(extra_avoid + avoid_choices))[:5]
 
     user_prompt = (
         f"课程：英语素养 Stage {stage}（CEFR {st_info.get('cefr', '')}）\n"
@@ -1178,7 +1179,7 @@ def generate_english_drill_with_ai(
         f"近期薄弱点：{'；'.join(recent_wk_lines) if recent_wk_lines else '暂无'}\n"
         f"学习者表达库参考：{'；'.join(expr_phrases) if expr_phrases else '暂无'}\n"
         f"防重复（严禁复述或照抄以下已做题）：\n"
-        f"- 已做选择题：{' | '.join(avoid_choices + extra_avoid) if (avoid_choices or extra_avoid) else '无'}\n"
+        f"- 已做选择题：{' | '.join(choice_avoid) if choice_avoid else '无'}\n"
         f"- 已做听写句：{' | '.join(avoid_dicts) if avoid_dicts else '无'}"
     )
 
@@ -1347,9 +1348,9 @@ def generate_english_writing_with_ai(
         if isinstance(rubric_avg, dict) and d in rubric_avg
     )
     avoid_titles = [str(orig_task.get("title") or "").strip()] + [
-        str(t).strip()[:100] for t in (recent_titles or [])[:8] if str(t or "").strip()
+        str(t).strip()[:100] for t in (recent_titles or [])[:4] if str(t or "").strip()
     ]
-    avoid_titles = list(dict.fromkeys(t for t in avoid_titles if t))
+    avoid_titles = list(dict.fromkeys(t for t in avoid_titles if t))[:5]
     wk_list = [str(w).strip()[:100] for w in (recent_weaknesses or [])[:6] if str(w or "").strip()]
     ch_list = [str(c).strip()[:120] for c in (chinglish_examples or [])[:5] if str(c or "").strip()]
 

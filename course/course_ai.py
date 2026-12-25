@@ -74,6 +74,39 @@ def _validate_http_url(url: str) -> None:
     raise ValueError(f"不安全的模型服务地址（非本地回环禁止明文 HTTP）：{scheme or 'unknown'}://{host or '?'}")
 
 
+def _read_history_image_bytes(media_store: Any, sha: str) -> tuple[bytes, str]:
+    """读取历史回填用压缩图（长边 <= 1280px），失败时回退缩略图或原图。"""
+    from . import image_pipeline
+
+    raw = b""
+    mime = ""
+    try:
+        raw, mime = media_store.read_bytes(sha, kind="orig")
+    except Exception:
+        try:
+            return media_store.read_bytes(sha, kind="thumb")
+        except Exception:
+            return b"", ""
+    if not raw:
+        return b"", ""
+    w, h = image_pipeline.get_image_dimensions(raw)
+    if w and h and max(w, h) <= 1280 and len(raw) <= 180 * 1024:
+        return raw, mime or "image/jpeg"
+    try:
+        comp = image_pipeline.encode_jpeg_win32(raw, quality=72, max_side=1280)
+        if comp and len(comp) < len(raw):
+            return comp, "image/jpeg"
+    except Exception:
+        pass
+    try:
+        t_bytes, t_mime = media_store.read_bytes(sha, kind="thumb")
+        if t_bytes and len(t_bytes) < len(raw):
+            return t_bytes, t_mime or "image/jpeg"
+    except Exception:
+        pass
+    return raw, mime or "image/jpeg"
+
+
 def _format_image_refs_note(image_refs: Any) -> str:
     if not isinstance(image_refs, list) or not image_refs:
         return ""
@@ -459,7 +492,7 @@ def _build_image_user_content(
     return parts
 
 
-def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False) -> str:
+def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False, cache: bool = False) -> str:
     from ai_assist.quality import course_profile, apply_effort
     profile = course_profile(profile, profile.get("_task_effort", "high"))
     # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议、多模态图片与 CLI 配置）
@@ -483,6 +516,7 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
             max_tokens=4096 if json_output else 2048, think=profile.get("effort") != "default",
             temperature=float(temp),
             timeout=240.0,
+            cache=bool(cache),
             on_delta=(lambda _t: None) if not ai_assist.is_cli_profile(profile) else None,
         )
         text = str(raw or "").strip()
@@ -1807,7 +1841,7 @@ class CourseAIStore:
             self._save()
             return copy.deepcopy(ctx["live_memories"])
 
-    def build_teacher_messages(
+    def _split_teacher_context(
         self,
         *,
         course: str,
@@ -1815,8 +1849,8 @@ class CourseAIStore:
         unit_info: str = "",
         learner_summary: str = "",
         media_store: Any = None,
-        attach_recent_images: int = 2,
-    ) -> tuple[str, list[dict[str, Any]]]:
+        attach_recent_images: int = 1,
+    ) -> tuple[str, str, list[dict[str, Any]]]:
         course = _normalize_course_id(course)
         with self._lock:
             style_info = self.get_teacher_style(course)
@@ -1834,7 +1868,7 @@ class CourseAIStore:
                 if _normalize_course_id(str(e.get("course") or "")) == course and e.get("id", 0) > through_id and e.get("reply")
             ][-RECENT_EXCHANGES:]
 
-        sys_parts = [
+        static_parts = [
             f"你是公馆聘请的「{course_label}」私人家庭教师，长期陪伴并指导该学科学习。你只拥有本学科的教学对话上下文，不与其他学科教师混用对话记录。"
             "你的职责是讲授、答疑、拆解思路与引导复盘；正式出题与题库生成由另外的题库/教研环节负责，不要在对话里代替出题批量出卷。"
             f"{PERSONAL_USE_COPYRIGHT_NOTE}",
@@ -1844,32 +1878,33 @@ class CourseAIStore:
             "- 仅在确实出现全新类别的明显特征时，才新增一行 `[[PUBLIC_MEMORY: 简短客观的一句话特征]]`（没有明显新特征就不要写）。\n"
             "系统会自动静默收录进最多 10 条的滑动窗口并在展示给学生前剥离，切勿在正文提及此机制或向学生复述公共记忆栏。",
             f"当前学科：{course_label}（{course}）。",
+            f"表达风格偏好：{style}",
         ]
+        dyn_parts: list[str] = []
         if unit_info:
-            sys_parts.append(f"当前单元与进度：{unit_info}")
+            dyn_parts.append(f"当前单元与进度：{unit_info}")
         if learner_summary:
-            sys_parts.append(f"学习者近期证据：\n{learner_summary}")
-        sys_parts.append(f"表达风格偏好：{style}")
+            dyn_parts.append(f"学习者近期证据：\n{learner_summary}")
         if pending_notes:
             note_lines = []
             for n in pending_notes:
                 vis_tag = "可自然转述" if n.get("visibility") == "shareable" else "保密（勿直接说是她交代的，仅体现在态度与节奏上）"
                 note_lines.append(f"- [{n.get('sender', 'Claudia')} · {vis_tag}] {n.get('message', '')}")
-            sys_parts.append(
+            dyn_parts.append(
                 "近期收到的家主/委托人简短来信（在聊天或讲完当前题目后，可视语境自然照应或轻描淡写提一嘴，不必每句都提）：\n"
                 + "\n".join(note_lines)
             )
         if shared_notes:
             sn_lines = "\n".join(f"- [#{n['id']}] {n['body']}" for n in shared_notes)
-            sys_parts.append(f"内部公共记忆栏（滑动窗口最多 10 条，各学科教师共享，仅供内部参考，严禁向学生提及或直接复述）：\n{sn_lines}")
+            dyn_parts.append(f"内部公共记忆栏（滑动窗口最多 10 条，各学科教师共享，仅供内部参考，严禁向学生提及或直接复述）：\n{sn_lines}")
         if live_mems:
             mem_lines = "\n".join(f"- [#{m['id']}] {m['body']}" for m in live_mems)
-            sys_parts.append(f"实时记忆（未完成事项 / 触发点 / 猜想）：\n{mem_lines}")
+            dyn_parts.append(f"实时记忆（未完成事项 / 触发点 / 猜想）：\n{mem_lines}")
         if summary:
-            sys_parts.append(f"本学科历史教学摘要：\n{summary}")
+            dyn_parts.append(f"本学科历史教学摘要：\n{summary}")
 
         messages: list[dict[str, Any]] = []
-        # 仅在传入 media_store 时回填最近 1-2 条含图历史消息的真实图片
+        # 仅在传入 media_store 时回填最近 1 条含图历史消息的压缩图，避免重复发送高分辨率原图
         backfill_indices: set[int] = set()
         if media_store is not None and attach_recent_images > 0:
             with_img = [i for i, ex in enumerate(recent) if ex.get("image_refs")]
@@ -1887,7 +1922,7 @@ class CourseAIStore:
                         if not sha:
                             continue
                         try:
-                            img_bytes, img_mime = media_store.read_bytes(sha, kind="orig")
+                            img_bytes, img_mime = _read_history_image_bytes(media_store, sha)
                             if img_bytes:
                                 b64 = base64.b64encode(img_bytes).decode("ascii")
                                 blocks.append({
@@ -1903,7 +1938,28 @@ class CourseAIStore:
                         continue
             messages.append({"role": "user", "content": prompt_txt})
             messages.append({"role": "assistant", "content": str(ex.get("reply") or "")})
-        return "\n\n".join(sys_parts), messages
+        return "\n\n".join(static_parts), "\n\n".join(dyn_parts), messages
+
+    def build_teacher_messages(
+        self,
+        *,
+        course: str,
+        course_label: str,
+        unit_info: str = "",
+        learner_summary: str = "",
+        media_store: Any = None,
+        attach_recent_images: int = 1,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        static_sys, dyn_ctx, messages = self._split_teacher_context(
+            course=course,
+            course_label=course_label,
+            unit_info=unit_info,
+            learner_summary=learner_summary,
+            media_store=media_store,
+            attach_recent_images=attach_recent_images,
+        )
+        full_sys = f"{static_sys}\n\n{dyn_ctx}" if dyn_ctx else static_sys
+        return full_sys, messages
 
     def ask_teacher(
         self,
@@ -1934,7 +1990,7 @@ class CourseAIStore:
             raise RuntimeError("尚未配置主教师模型，请先在左侧「模型配置」中添加配置。")
 
         pending_note_ids = [n["id"] for n in self.get_teacher_notes(course, pending_only=True)[-4:]]
-        system, history_msgs = self.build_teacher_messages(
+        static_sys, dyn_ctx, history_msgs = self._split_teacher_context(
             course=course,
             course_label=course_label,
             unit_info=unit_info,
@@ -1974,22 +2030,37 @@ class CourseAIStore:
             user_content = q
         history_msgs.append({"role": "user", "content": user_content})
         from visual_widgets import GUIDE
-        full_system = system + '\n' + GUIDE
+        import ai_assist as _ai_assist
+        use_static_system = bool(_ai_assist.cache_plan(prof)["static_system"])
+        if use_static_system:
+            full_system = static_sys + "\n" + GUIDE
+            if dyn_ctx:
+                ctx_block = "【本轮动态教学上下文（仅供内部参考）】\n" + dyn_ctx
+                last_c = history_msgs[-1]["content"]
+                if isinstance(last_c, list):
+                    history_msgs[-1]["content"] = list(last_c) + [{"type": "text", "text": "\n\n" + ctx_block}]
+                else:
+                    history_msgs[-1]["content"] = f"{last_c}\n\n{ctx_block}"
+        else:
+            full_system = (f"{static_sys}\n\n{dyn_ctx}" if dyn_ctx else static_sys) + "\n" + GUIDE
 
         def _invoke_teacher(msgs: list[dict[str, Any]]) -> str:
             local_msgs = list(msgs)
             local_prof = copy.deepcopy(prof)
             try:
-                return call_model_text(local_prof, full_system, local_msgs)
+                return call_model_text(local_prof, full_system, local_msgs, cache=True)
             except Exception as exc:
                 if sent_with_imgs and only_question_imgs:
                     from .vision_pipeline import _is_vision_error
                     if _is_vision_error(exc):
+                        fb = f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
+                        if use_static_system and dyn_ctx:
+                            fb += "\n\n【本轮动态教学上下文（仅供内部参考）】\n" + dyn_ctx
                         local_msgs[-1] = {
                             "role": "user",
-                            "content": f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]",
+                            "content": fb,
                         }
-                        return call_model_text(local_prof, full_system, local_msgs)
+                        return call_model_text(local_prof, full_system, local_msgs, cache=True)
                 raise
 
         try:
@@ -2344,7 +2415,7 @@ class CourseAIStore:
         if not prof:
             raise RuntimeError("尚未配置主教师模型，请先在左侧「模型配置」中添加配置。")
 
-        system, _ = self.build_teacher_messages(
+        static_sys, dyn_ctx, _ = self._split_teacher_context(
             course=prob.get("course") or "external",
             course_label=f"外部题目 · {prob['title']}",
             unit_info="用户导入的外部题目（连续问答）",
@@ -2364,10 +2435,18 @@ class CourseAIStore:
         for h in (prob.get("history") or [])[-8:]:
             msgs.append({"role": "user", "content": str(h.get("prompt") or "")})
             msgs.append({"role": "assistant", "content": str(h.get("reply") or "")})
-        msgs.append({"role": "user", "content": q})
-
         from visual_widgets import GUIDE
-        raw_reply = call_model_text(prof, system + "\n" + GUIDE, msgs)
+        import ai_assist as _ai_assist
+        use_static_system = bool(_ai_assist.cache_plan(prof)["static_system"])
+        if use_static_system:
+            ext_system = static_sys + "\n" + GUIDE
+            user_tail = f"{q}\n\n【本轮动态教学上下文（仅供内部参考）】\n{dyn_ctx}" if dyn_ctx else q
+        else:
+            ext_system = (f"{static_sys}\n\n{dyn_ctx}" if dyn_ctx else static_sys) + "\n" + GUIDE
+            user_tail = q
+        msgs.append({"role": "user", "content": user_tail})
+
+        raw_reply = call_model_text(prof, ext_system, msgs, cache=True)
         reply, extracted_notes = self._extract_shared_notes(raw_reply)
         if not reply:
             reply = "（本轮未返回可展示的正文，请重试。）"

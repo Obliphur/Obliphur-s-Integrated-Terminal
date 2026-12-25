@@ -25,7 +25,7 @@ from comm.comm_const import *
 from comm.comm_schedule import PROACTIVE_P, seg_kind, seg_detail, schedule_entries, schedule_loops, loop_entries, schedule_segments, pro_pct, persona_probs
 from comm.comm_reply import CUT_DEFAULT_MIN, CUT_MAX_MIN, HALFWIDTH_SYMBOLS, NET_DEFAULT_MIN, NET_MAX_MIN, WAIT_MAX_MIN, _BRACKET_RE, _CUT_N_RE, _CUT_RE, _EMPTY_WRAP_RE, _NET_RE, _WAIT_RE, clean_reply, cut_minutes, net_minutes, to_halfwidth
 from comm.comm_builtin import BUILTIN_PERSONAS, DEFAULT_PERSONA, DEFAULT_BACKGROUND, DEFAULT_ROUTINE, ASSISTANT_PERSONA, ASSISTANT_DETAIL_LINE, BACKGROUND_LEGACIES, ASSISTANT_SLEEP_LINE, ASSISTANT_TITLE
-from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text, conditional_protocol_note, IRONY_NOTE
+from comm.comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, think_effort_level, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text, conditional_protocol_note, IRONY_NOTE
 from comm.comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, import_persona
 from comm.comm_util import (COND_TAG, WEEKDAY, MAX_MSG_CHARS, HISTORY_SENT, HISTORY_STEP, HISTORY_CHARS,
                        is_claudia, is_refusal, stamp, urlsplit_host, info_tags, joint_answer, _joint_time, clip_message,
@@ -816,7 +816,7 @@ class FlowMixin:
                 kwargs["answer_image"] = bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False
             fn = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
             room = same_room or self.scenario_on()
-            level = "high" if why or mental_task else "medium" if room else "low"
+            level = "high" if mental_task else think_effort_level(why) if why else "medium" if room else "low"
             selected = dict(profile, _task="情景小屋" if room else "日常沟通",
                             _task_effort=level if self.think_auto() else "")
             return fn(selected, system, m, **kwargs)

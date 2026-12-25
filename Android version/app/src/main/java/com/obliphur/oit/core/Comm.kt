@@ -8724,10 +8724,17 @@ class Comm(
         changed()
         val why = thinkReason(kind)
         val room = scenarioOn()
+        val lightThinkWords = setOf(
+            "日程", "安排", "行程", "作息", "在干嘛", "在干吗", "在干什么", "在做什么", "在忙", "忙不忙", "忙吗", "有空", "没空", "空吗",
+            "在吗", "在不在", "睡了吗", "睡了没", "醒了吗", "醒着", "起床", "几点睡", "几点起", "吃了吗", "吃饭", "午饭", "晚饭", "早饭",
+            "休息了吗", "在休息", "在学习", "在专注", "在睡", "现在几点", "几点了",
+        )
+        val lightWhy = why == "提到时刻" || why.startsWith("日程里") ||
+            (why.startsWith("关键词 ") && why.removePrefix("关键词 ") in lightThinkWords)
         val selected = profile.copy(task = if (room) "情景小屋" else "日常沟通",
             taskEffort = when {
                 !thinkAuto -> ""
-                why.isNotEmpty() -> "high"
+                why.isNotEmpty() -> if (lightWhy) "medium" else "high"
                 room -> "medium"
                 else -> "low"
             })

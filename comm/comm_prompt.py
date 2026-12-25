@@ -90,6 +90,25 @@ def think_text_reason(text: str) -> str:
     return ""
 
 
+LIGHT_THINK_WORDS = frozenset((
+    "日程", "安排", "行程", "作息", "在干嘛", "在干吗", "在干什么", "在做什么", "在忙", "忙不忙", "忙吗", "有空", "没空", "空吗",
+    "在吗", "在不在", "睡了吗", "睡了没", "醒了吗", "醒着", "起床", "几点睡", "几点起", "吃了吗", "吃饭", "午饭", "晚饭", "早饭",
+    "休息了吗", "在休息", "在学习", "在专注", "在睡", "现在几点", "几点了",
+))
+
+
+def think_effort_level(reason: str) -> str:
+    """将命中的思考原因分档：日常日程/状态核对走 medium，其余复杂场景走 high。"""
+    r = str(reason or "").strip()
+    if not r:
+        return "low"
+    if r == "提到时刻" or r.startswith("日程里"):
+        return "medium"
+    if r.startswith("关键词 ") and r[4:] in LIGHT_THINK_WORDS:
+        return "medium"
+    return "high"
+
+
 def mental_text_reason(text: str) -> str:
     """判断用户发言是否需要先交给心理子代理；只返回命中的词，不做风险结论。"""
     low = str(text or "").strip().lower()

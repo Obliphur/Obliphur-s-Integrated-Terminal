@@ -174,8 +174,9 @@ class CourseProgressStore(private val dataDir: File) {
     private val desktopStateFile = File(courseDir, "course_state.json")
     private val androidProgressFile = File(courseDir, "course_android_progress.json")
 
-    /** 仅取同一模块的题干摘要，不携带作答、解析和评语。 */
-    fun recentQuestionStems(courseId: String, topicId: String, includePrompts: Boolean = true): List<String> {
+    /** 仅取同一模块的题干摘要（默认最新 5 题供出题防重复），不携带作答、解析和评语。 */
+    fun recentQuestionStems(courseId: String, topicId: String, includePrompts: Boolean = true, limit: Int = 5): List<String> {
+        val cap = limit.coerceIn(1, 30)
         val local = turns(courseId).asReversed()
             .filter { it.optString("unit") == topicId && it.optString("action") == "generate" }
             .map { row ->
@@ -191,7 +192,7 @@ class CourseProgressStore(private val dataDir: File) {
                 val stem = row.optString("stem").trim().take(240)
                 if (includePrompts) row.questionText(stem) else stem
             }
-        ).filter { it.isNotEmpty() }.distinct().take(30)
+        ).filter { it.isNotEmpty() }.distinct().take(cap)
     }
 
     @Synchronized

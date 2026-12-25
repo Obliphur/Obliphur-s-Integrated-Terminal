@@ -313,7 +313,7 @@ private fun CoursePractice.generate(
         考查范围：$scope
     """.trimIndent(), "避免重复以下近期题干或只换数字，历史提示词仅供参考：\n" + recent.joinToString("\n") +
         (if (note.isBlank()) "" else "\n【本次出题提示词】$note"), difficulty, note)
-    val recentStems = store.recentQuestionStems(course.id, unit, includePrompts = false)
+    val recentStems = store.recentQuestionStems(course.id, unit, includePrompts = false, limit = 30)
     val mediaStore = if (imageGenProfile != null) CourseMediaStore(OitApp.instance.core.dir) else null
     val parsedItems = runCatching {
         val unfenced = raw.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()

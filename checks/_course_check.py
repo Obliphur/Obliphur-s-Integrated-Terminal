@@ -233,9 +233,9 @@ def _check_practice_history(subjects):
             ask(mid, True)
             prompt = prompts[-1]
             assert "【原出题提示词】侧重推理 Q031!" in prompt and "【本次出题提示词】" not in prompt
-            assert all(prompt.count(f"Q{i:03d}!") == 1 for i in range(3, 33)), mid
-            assert "Q001!" not in prompt and "Q002!" not in prompt and "私有解析" not in prompt
-            assert prompt.index("Q032!") < prompt.index("Q031!") < prompt.index("Q003!")
+            assert all(prompt.count(f"Q{i:03d}!") == 1 for i in range(28, 33)), mid
+            assert "Q027!" not in prompt and "Q001!" not in prompt and "Q002!" not in prompt and "私有解析" not in prompt
+            assert prompt.index("Q032!") < prompt.index("Q031!") < prompt.index("Q028!")
             assert len(st._state["recent_questions"][mid]) == 30
             ask(other)
             assert "防重复约束" not in prompts[-1]

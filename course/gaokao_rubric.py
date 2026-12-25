@@ -8,6 +8,7 @@ import re
 
 
 RECENT_QUESTION_LIMIT = 30
+DEDUP_HINT_LIMIT = 5
 DEFAULT_DIFFICULTY_TARGET = 25
 DEFAULT_NOVELTY_TARGET = 20
 
@@ -287,13 +288,13 @@ def practice_hint(state: dict, mid: str, question_prompt: str = "") -> str:
 
 
 def format_dedup_hint(recent_stems: list[str] | None) -> str:
-    """只向出题模型提供本模块近期题干，重复摘要仅保留最新一条。"""
+    """只向出题模型提供本模块近期前 DEDUP_HINT_LIMIT 题题干，重复摘要仅保留最新一条。"""
     recent = (recent_stems or [])[-RECENT_QUESTION_LIMIT:]
     return _history_hint([_stem_summary(stem) for stem in recent])
 
 
-def _history_hint(recent: list[str]) -> str:
-    unique = dict.fromkeys(reversed(recent))
+def _history_hint(recent: list[str], limit: int = DEDUP_HINT_LIMIT) -> str:
+    unique = list(dict.fromkeys(x for x in reversed(recent) if x))[:max(1, int(limit))]
     lines = "\n".join(f"- {stem}" for stem in unique if stem)
     if not lines:
         return ""
