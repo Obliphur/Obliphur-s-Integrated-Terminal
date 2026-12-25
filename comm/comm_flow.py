@@ -633,6 +633,11 @@ class FlowMixin:
         )
 
     def _request(self, kind: str, extra=None, reading_context: str = ""):
+        from comm.comm_persona import dir_scope
+        with dir_scope():
+            return self._request_inner(kind, extra, reading_context)
+
+    def _request_inner(self, kind: str, extra=None, reading_context: str = ""):
         if self.busy:
             self._again = True
             return

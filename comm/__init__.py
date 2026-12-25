@@ -54,7 +54,7 @@ from .comm_persona import is_profile_name, profile_files, other_profiles_text
 from .comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, MENTAL_WORDS, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text
 from .comm_persona import is_persona_file, is_template_file
 from .comm_templates import validate_template
-from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
+from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, has_persona, dir_scope, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
 from .comm_const import *
 from .comm_rules import typing_delay_rules
 
@@ -1314,7 +1314,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
     # ---- 状态 ----
     def persona_name(self) -> str:
         n = self.cfg.get("persona") or ""
-        return n if n in list_personas(self.personas) else ""
+        return n if has_persona(self.personas, n) else ""
 
     # ---- 人设文件被手动修改 ----
     def _persona_backup_path(self, name: str) -> str:
@@ -2421,6 +2421,10 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         return changed
 
     def _room_sync(self):
+        with dir_scope():
+            return self._room_sync_inner()
+
+    def _room_sync_inner(self):
         personas = room_personas(self.personas)
         plist = [(p, persona_title(p)) for p in personas]
         wardrobes = {}
@@ -2570,6 +2574,10 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
 
     # ---- 每秒一次 ----
     def tick(self):
+        with dir_scope():
+            return self._tick_inner()
+
+    def _tick_inner(self):
         rt0 = self.cfg.get("retry") or {}
         if rt0.get("upstream") and not self.error:
             self.error = tr("网络连接失败，稍后自动重试") if rt0.get("kind") == "network" else tr("服务商在流式响应中返回错误")

@@ -3,6 +3,7 @@
 
 from comm.comm_builtin import BUILTIN_PERSONAS, ASSISTANT_TITLE
 from comm import comm_readme
+from contextlib import contextmanager
 from datetime import datetime
 import os
 import re
@@ -331,6 +332,7 @@ def seed_builtin(folder: str, only: str = None):
         if not os.path.exists(path):
             try:
                 write_file(path, body)
+                invalidate_dir_scope()
             except (OSError, ValueError):
                 pass
 
@@ -356,15 +358,38 @@ def ensure_personas(folder: str):
 _DIR_LOCK = threading.Lock()
 _DIR_CACHE: dict[str, tuple[frozenset[str], dict]] = {}
 _DIR_CACHE_MAX = 64
+_DIR_SCOPE = threading.local()
 _EMPTY_DIR_SNAP = {
     "files": frozenset(),
     "files_cf": frozenset(),
     "comp_base_map": {},
     "personas": (),
+    "personas_set": frozenset(),
     "companions": (),
     "profiles": (),
     "companions_by_owner": {},
 }
+
+
+def invalidate_dir_scope():
+    """清空当前线程的目录快照作用域缓存（在目录内写入/删除人设文件后调用）。"""
+    scope = getattr(_DIR_SCOPE, "cache", None)
+    if scope is not None:
+        scope.clear()
+
+
+@contextmanager
+def dir_scope():
+    """在单次 tick / _room_sync / _request 作用域内复用目录快照，避免反复 scandir。"""
+    prev = getattr(_DIR_SCOPE, "cache", None)
+    if prev is not None:
+        yield
+        return
+    _DIR_SCOPE.cache = {}
+    try:
+        yield
+    finally:
+        _DIR_SCOPE.cache = None
 
 
 def _companion_base_in(name: str, files: frozenset[str], files_cf: frozenset[str]) -> str:
@@ -400,6 +425,11 @@ def _dir_snapshot(folder: str) -> dict:
     """单次 scandir 枚举人设目录并按文件名集合缓存快照，避免 tick 反复调用 isfile。"""
     if not folder:
         return _EMPTY_DIR_SNAP
+    scope = getattr(_DIR_SCOPE, "cache", None)
+    if scope is not None:
+        scoped = scope.get(folder)
+        if scoped is not None:
+            return scoped
     try:
         with os.scandir(folder) as it:
             files = frozenset(e.name for e in it if e.is_file())
@@ -409,7 +439,10 @@ def _dir_snapshot(folder: str) -> dict:
     with _DIR_LOCK:
         cached = _DIR_CACHE.get(key)
         if cached is not None and cached[0] == files:
-            return cached[1]
+            snap = cached[1]
+            if scope is not None:
+                scope[folder] = snap
+            return snap
     files_cf = frozenset(n.casefold() for n in files) if os.name == "nt" else frozenset()
     profiles = tuple(sorted((n for n in files if is_profile_name(n)), key=str.lower))
     comp_base_map: dict[str, str] = {}
@@ -439,6 +472,7 @@ def _dir_snapshot(folder: str) -> dict:
         "files_cf": files_cf,
         "comp_base_map": comp_base_map,
         "personas": personas,
+        "personas_set": frozenset(personas),
         "companions": companions,
         "profiles": profiles,
         "companions_by_owner": {k: tuple(v) for k, v in grouped.items()},
@@ -448,7 +482,14 @@ def _dir_snapshot(folder: str) -> dict:
         _DIR_CACHE[key] = (files, snap)
         while len(_DIR_CACHE) > _DIR_CACHE_MAX:
             _DIR_CACHE.pop(next(iter(_DIR_CACHE)))
+    if scope is not None:
+        scope[folder] = snap
     return snap
+
+
+def has_persona(folder: str, name: str) -> bool:
+    """O(1) 判断人设是否存在于目录快照中，避免为查存在性拷贝整份列表。"""
+    return bool(name) and name in _dir_snapshot(folder)["personas_set"]
 
 
 def list_personas(folder: str) -> list:
