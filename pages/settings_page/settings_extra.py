@@ -463,6 +463,7 @@ class ExtraSettingsMixin:
             cfg(self.eng_tts_edge_label, text=edge_txt)
             for kind, info in et["models"].items():
                 name = tr(info["name"])
+                repair = info["files_present"] and not info["runtime_ok"]
                 if info["state"] == "installing":
                     pct = int(info.get("progress") or 0)
                     stage = info.get("stage") or tr("安装中…")
@@ -470,7 +471,10 @@ class ExtraSettingsMixin:
                     in_en, rm_en, fg = False, False, COLORS["text_dim"]
                 elif info["state"] == "error":
                     txt = tr("{name}: 安装失败: {error}", name=name, error=info["error"])
-                    in_en, rm_en, fg = True, bool(info["installed"]), COLORS["warn"]
+                    in_en, rm_en, fg = True, info["files_present"], COLORS["warn"]
+                elif repair:
+                    txt = tr("{name}: 已下载，缺少运行依赖", name=name)
+                    in_en, rm_en, fg = True, True, COLORS["warn"]
                 elif info["installed"]:
                     txt = tr("{name}: 已安装", name=name)
                     in_en, rm_en, fg = False, True, COLORS["text_dim"]
@@ -478,6 +482,7 @@ class ExtraSettingsMixin:
                     txt = tr("{name}: 未安装", name=name)
                     in_en, rm_en, fg = True, False, COLORS["text_dim"]
                 cfg(self.eng_tts_labels[kind], text=txt, fg=fg)
+                self.eng_tts_install_btns[kind].configure(text=("修复依赖 " if repair else "安装 ") + name)
                 self.eng_tts_install_btns[kind].state(["!disabled"] if in_en else ["disabled"])
                 self.eng_tts_remove_btns[kind].state(["!disabled"] if rm_en else ["disabled"])
         if hasattr(self, "_voice_settings_refresh"):

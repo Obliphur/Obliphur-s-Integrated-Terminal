@@ -363,7 +363,8 @@ async function fetchState(opts) {
           localEx.teacher_confirmed = true;
           needRender = true;
         }
-        if (!immersiveMode.detached && !immersiveMode.genBusy && subObj && Array.isArray(subObj.exercise_queue)) {
+        if (!immersiveMode.detached && !immersiveMode.genBusy && (!immersiveMode.trainingSession || sameEx) &&
+            subObj && Array.isArray(subObj.exercise_queue)) {
           const oldLen = Array.isArray(immersiveMode.queue) ? immersiveMode.queue.length : 0;
           if (subObj.exercise_queue.length !== oldLen && srvMod === immersiveMode.moduleId) {
             immersiveMode.queue = subObj.exercise_queue.slice();

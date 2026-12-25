@@ -173,8 +173,8 @@ class EnglishTtsModelManager:
         return True
 
     def is_installed(self, kind: str) -> bool:
-        """模型文件完整（且运行库可用或仅用于展示模型是否就绪）。"""
-        return self.files_present(kind)
+        """文件和运行依赖都就绪时才可作为合成引擎。"""
+        return self.files_present(kind) and runtime_installed(kind)
 
     def available_engines(self) -> list[str]:
         """返回额外功能下拉框可选的引擎列表：只有已安装的本地模型才会出现在选项中。"""
@@ -193,7 +193,7 @@ class EnglishTtsModelManager:
     def set_engine(self, engine: str) -> str:
         eng = str(engine or "auto").strip().lower()
         if eng in ("kokoro", "piper") and not self.is_installed(eng):
-            raise ValueError(f"尚未安装 {MODEL_SPECS[eng]['name']}")
+            raise ValueError(f"请先安装或修复 {MODEL_SPECS[eng]['name']}")
         return set_selected_engine(eng, self.data_dir)
 
     def status(self) -> dict:
@@ -208,8 +208,9 @@ class EnglishTtsModelManager:
             for kind, spec in MODEL_SPECS.items():
                 st = dict(self._tasks[kind])
                 st["name"] = spec["name"]
-                st["installed"] = self.is_installed(kind)
+                st["files_present"] = self.files_present(kind)
                 st["runtime_ok"] = runtime_installed(kind)
+                st["installed"] = st["files_present"] and st["runtime_ok"]
                 out["models"][kind] = st
         return out
 
@@ -279,9 +280,10 @@ class EnglishTtsModelManager:
         spec = MODEL_SPECS[kind]
         mdir = self.model_dir(kind)
         try:
+            repair_runtime = self.files_present(kind) and not runtime_installed(kind)
             self._ensure_runtime(kind)
             os.makedirs(mdir, exist_ok=True)
-            files = spec["files"]
+            files = () if repair_runtime and self.files_present(kind) else spec["files"]
             total_files = len(files)
             for idx, (remote_rel, local_name, max_bytes) in enumerate(files):
                 dest = os.path.join(mdir, local_name)

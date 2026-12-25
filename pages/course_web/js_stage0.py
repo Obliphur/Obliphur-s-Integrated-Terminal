@@ -165,6 +165,17 @@ function handleStage0Midi(midi, isOn) {
   return false;
 }
 
+function _s0BindUnitInfo(button, panel) {
+  // 只切换详情，保留播放器和作答区域的 DOM。
+  function sync() {
+    panel.style.display = stage0InfoOpen ? '' : 'none';
+    button.textContent = stage0InfoOpen ? '收起详情' : '单元详情';
+    button.setAttribute('aria-expanded', String(stage0InfoOpen));
+  }
+  button.onclick = () => { stage0InfoOpen = !stage0InfoOpen; sync(); };
+  sync();
+}
+
 function _s0ShowMaterial(item) {
   const payload = item.media?.type === 'tts' && item.media.payload;
   return item.material && !(payload?.hide_text && payload.text && item.material.includes(payload.text.trim()));
@@ -724,12 +735,12 @@ function renderStage0Trial(area, courseId) {
     }
   }
 
-  const infoPanel = stage0InfoOpen ? `<div class="card" style="background:var(--bg-sub);padding:14px 16px;gap:8px">
+  const infoPanel = `<div id="s0-unit-info" class="card" style="background:var(--bg-sub);padding:14px 16px;gap:8px">
     ${lesson.objective ? `<div class="dim" style="color:var(--text)"><strong>单元目标：</strong>${escHtml(lesson.objective)}</div>` : ''}
     ${lesson.benchmark_ref ? `<div class="hint-gray"><strong>对标：</strong>${escHtml(lesson.benchmark_ref)}</div>` : ''}
     ${lesson.entry_check ? `<div class="hint-gray"><strong>前置自测：</strong>${escHtml(lesson.entry_check.prompt || '')}</div>` : ''}
     ${(lesson.sources || []).length ? `<div class="hint-gray"><strong>来源：</strong>${lesson.sources.map(x => escHtml([x.citation, x.note].filter(Boolean).join('：'))).join('；')}</div>` : ''}
-  </div>` : '';
+  </div>`;
 
   const stepIndex = steps.findIndex(s => s.id === stage0Step);
   const canGoPrev = stage0SubIdx > 0 || stepIndex > 0;
@@ -746,7 +757,7 @@ function renderStage0Trial(area, courseId) {
         </div>
       </div>
       <div class="gk-hero-actions">
-        <button type="button" class="btn btn-sm btn-ghost" id="s0-toggle-info" style="border-color:var(--border)">${stage0InfoOpen ? '收起详情' : '单元详情'}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="s0-toggle-info" aria-controls="s0-unit-info" style="border-color:var(--border)">单元详情</button>
         <button type="button" class="btn btn-sm" id="s0-prev-unit" ${prevUnitId ? '' : 'disabled'} title="上一单元">‹</button>
         <button type="button" class="btn btn-sm" id="s0-next-unit" ${(!nextUnitId || nextUnitLocked) ? 'disabled' : ''} title="下一单元">›</button>
       </div>
@@ -773,7 +784,7 @@ function renderStage0Trial(area, courseId) {
   const goBackCatalog = () => { _s0CaptureDrafts(area); _s0StopLabTimers(); stage0Lab.recording = false; stage0View = 'catalog'; renderMain(); };
   document.getElementById('s0-back-catalog').onclick = goBackCatalog;
   if (document.getElementById('s0-finish-unit')) document.getElementById('s0-finish-unit').onclick = goBackCatalog;
-  document.getElementById('s0-toggle-info').onclick = () => { _s0CaptureDrafts(area); stage0InfoOpen = !stage0InfoOpen; renderMain(); };
+  _s0BindUnitInfo(document.getElementById('s0-toggle-info'), document.getElementById('s0-unit-info'));
   if (prevUnitId) document.getElementById('s0-prev-unit').onclick = () => { _s0CaptureDrafts(area); _s0StopLabTimers(); stage0Step = 'learn'; stage0SubIdx = 0; loadStage0Lesson(courseId, prevUnitId); };
   const jumpNextUnit = () => { _s0CaptureDrafts(area); _s0StopLabTimers(); stage0Step = 'learn'; stage0SubIdx = 0; loadStage0Lesson(courseId, nextUnitId); };
   if (nextUnitId && !nextUnitLocked) {

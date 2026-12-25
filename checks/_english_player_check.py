@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from course.stage0 import english_part1 as first, english_part2 as last
 from pages.course_web.js_english_player import JS_ENGLISH_PLAYER
+from pages.course_web.js_stage0 import JS_STAGE0
 from pages.course_page.handlers_builtin import _BuiltinHandlersMixin
 
 
@@ -29,7 +30,8 @@ def check():
         for data in [{'lang':'en-GB'}, {'rate':0.8}, {'key':'Maya','voice':'v1'}]:
             assert page._handle_builtin_action('eng_voice_save', data)['ok']
         assert page._handle_builtin_action('eng_voices', {})['prefs'] == {'lang':'en-GB','rate':0.8,'voices':{'Maya':'v1'}}
-    script = 'const demos = ' + json.dumps(demos) + ';\n' + JS_ENGLISH_PLAYER + r'''
+    script = 'const demos = ' + json.dumps(demos) + ';\nconst document = {addEventListener(){}};\n'
+    script += JS_STAGE0 + JS_ENGLISH_PLAYER + r'''
 const assert = require('node:assert/strict');
 const rows = demos.map(englishSegments);
 rows.forEach((parts, i) => {
@@ -70,6 +72,17 @@ assert.deepEqual(events,['Morning, Leo!']);
 pending[0].resolve();
 await tick();
 assert.deepEqual(events,['Morning, Leo!','start 0',rows[0][1].text]);
+const playing = engPlayback, source = playing.src;
+const toggle = {setAttribute(k,v){this[k] = v}}, panel = {style:{}};
+_s0BindUnitInfo(toggle,panel);
+for (const opened of [true,false]) {
+  toggle.onclick();
+  assert.equal(toggle['aria-expanded'],String(opened));
+  assert.equal(panel.style.display,opened ? '' : 'none');
+  assert.equal(engPlayback,playing);
+  assert.equal(playing.src,source);
+  assert(!pending[1].signal.aborted);
+}
 ctx.currentTime = 1;
 el('play').onclick();
 assert(engPlayback.paused);

@@ -98,7 +98,35 @@ def _check_prune():
             assert [file.exists() for file in files] == [False, False, True]
 
 
+def _check_runtime_repair():
+    from types import SimpleNamespace
+    from pages.settings_page.web_tools import _Commands, _Panel, _english_tts
+    models = tts._tts_models
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'OIT_ENGLISH_TTS_MODELS_DIR': ''}), \
+         patch.object(models, 'runtime_installed', return_value=False) as runtime, \
+         patch('updater.download_file') as download:
+        mgr = models.EnglishTtsModelManager(directory)
+        for kind in ('kokoro', 'piper'):
+            runtime.return_value = False
+            folder = Path(mgr.model_dir(kind))
+            folder.mkdir(parents=True)
+            for _, filename, _ in models.MODEL_SPECS[kind]['files']:
+                (folder / filename).write_bytes(b'placeholder')
+            models.set_selected_engine(kind, directory)
+            assert mgr.selected_engine() == 'auto' and kind not in mgr.available_engines()
+            panel = _Panel()
+            _english_tts(_Commands(SimpleNamespace(eng_tts_mgr=mgr)), panel)
+            assert panel.actions['eng_tts.install.' + kind][0]['label'].startswith('修复依赖')
+            assert 'eng_tts.remove.' + kind in panel.actions
+            with patch.object(mgr, '_ensure_runtime', side_effect=lambda _: setattr(runtime, 'return_value', True)):
+                mgr._install_worker(kind)
+            download.assert_not_called()
+            assert mgr.selected_engine() == kind and kind in mgr.available_engines()
+            assert mgr.status()['models'][kind]['progress'] == 100
+
+
 def main():
+    _check_runtime_repair()
     manager = Mock()
     manager.is_installed.return_value = True
     with tempfile.TemporaryDirectory() as directory, \

@@ -1515,6 +1515,24 @@ def test_session_binding_and_question_evidence_isolation():
             oep._state.setdefault("exercises", {})["M01"] = dict(ex)
             oep._save()
 
+        # 报告入口只接续本次范围内的待练题，并同步登记到会话。
+        with oep._lock:
+            oep._state['exercises']['M01'] = dict(ex, teacher_confirmed=True)
+            oep._state.setdefault('exercise_queue', {})['M01'] = [
+                dict(ex, status='open', id='queue_1'), dict(ex, status='open', id='queue_2')]
+        request = {'course_id': 'oep', 'scope': 'chapter', 'scope_ids': ['M02']}
+        mismatch = page._handle_report_action('training_session_start', request)
+        assert not mismatch['session'].get('current_question') and len(oep.snapshot()['exercise_queue']) == 2
+        request['scope_ids'] = ['M01']
+        resumed = page._handle_report_action('training_session_start', request)
+        assert resumed['session']['current_question']['question_id'] == 'queue_1', resumed
+        assert resumed['practice']['current_exercise']['id'] == 'queue_1'
+        assert [q['id'] for q in oep.snapshot()['exercise_queue']] == ['queue_2']
+        with oep._lock:
+            oep._state['exercises']['M01'] = dict(ex)
+            oep._state['exercise_queue']['M01'] = []
+            oep._save()
+
         # 目标是 M02，但练习器 current_exercise 还是 M01 的题：不能塞进新会话。
         r_other = page._handle_report_action("training_session_start", {
             "course_id": "oep", "mode": "smart", "scope": "chapter", "scope_ids": ["M02"],

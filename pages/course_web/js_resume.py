@@ -133,7 +133,7 @@ async function openCourseResume(subject, row) {
   }
 }
 let pendingPractice = null;
-async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, explicitResume = null) {
+async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, explicitResume = null, training = null) {
   const labelMap = {
     oep: '高考数学',
     physics: '高考物理',
@@ -167,7 +167,8 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
     await fetchState();
     return;
   }
-  let curEx = isPendingPractice(current) ? current : null;
+  const inSession = !training || training.current_question?.question_id === current?.id;
+  let curEx = inSession && isPendingPractice(current) ? current : null;
   const candidate = explicitResume || state?.resume?.[subjectKey];
   const resume = candidate?.kind === 'practice' && candidate.module_id === moduleId &&
     (explicitResume || candidate.id === curEx?.id) ? candidate : null;
@@ -213,7 +214,7 @@ async function openImmersivePractice(subjectKey, moduleId, curMod, autoGen, expl
   const subjLabel = subObj.label || labelMap[subjectKey] || subjectKey;
   const modId = (curMod && curMod.id) || moduleId || subObj.selected_module || subObj.active_module_id || '';
   const modName = (curMod && curMod.name) || '';
-  const curQueue = Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
+  const curQueue = (!training || curEx) && Array.isArray(subObj.exercise_queue) ? subObj.exercise_queue.slice() : [];
 
   const restoredRefs = Array.isArray(resume?.draft_images)
     ? resume.draft_images

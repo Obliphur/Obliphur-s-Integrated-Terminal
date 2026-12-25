@@ -213,6 +213,7 @@ def _english_tts(cmd, panel):
     panel.label('Edge 神经语音（在线）: ' + ('已就绪' if status['edge_ok'] else '未安装 edge-tts'))
     for key, info in status['models'].items():
         name = info['name']
+        repair = info['files_present'] and not info['runtime_ok']
         busy = info['state'] == 'installing'
         failed = info['state'] == 'error'
         if busy:
@@ -221,15 +222,17 @@ def _english_tts(cmd, panel):
                 state += f" {int(info['progress'])}%"
         elif failed:
             state = '安装失败'
+        elif repair:
+            state = '已下载，缺少运行依赖'
         else:
             state = '已安装' if info['installed'] else '未安装'
         panel.label(f'{name}: {state}')
         if failed:
             panel.error_details('eng_tts.' + key, info['error'])
-        panel.button('eng_tts.install.' + key, '安装 ' + name, partial(cmd._install_eng_tts_model, key),
-                     busy or (info['installed'] and not failed))
+        panel.button('eng_tts.install.' + key, ('修复依赖 ' if repair else '安装 ') + name,
+                     partial(cmd._install_eng_tts_model, key), busy or (info['installed'] and not failed))
         panel.button('eng_tts.remove.' + key, '卸载 ' + name, partial(cmd._uninstall_eng_tts_model, key),
-                     busy or not info['installed'])
+                     busy or not info['files_present'])
     panel.button('eng_tts.folder', '打开模型目录', cmd._open_eng_tts_models_dir)
 
 

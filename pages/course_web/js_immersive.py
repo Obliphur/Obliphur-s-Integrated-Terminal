@@ -655,7 +655,7 @@ function renderImmersiveOverlay() {
       (isPendingPractice(m.currentExercise) && m.currentExercise.stem
         ? '<button class="btn" id="btnImSkipQuestion" ' + (m.busy || m.genBusy || m.advancing ? 'disabled' : '') + '>暂存并跳过</button>'
         : '') +
-      (m.teacherConfirmed && qCnt > 0
+      (!isPendingPractice(m.currentExercise) && qCnt > 0
         ? '<button class="btn btn-ok" id="btnImNextQuestion">下一题</button>'
         : '') +
       '<span style="font-size:12.5px">生成数量</span>' +
@@ -1429,6 +1429,22 @@ function renderImmersiveOverlay() {
         renderImmersiveOverlay();
       };
     }
+    function activatePracticeQuestion(nextEx) {
+      const draft = document.getElementById('imChatInput');
+      if (draft) draft.value = '';
+      m.draftText = '';
+      m.pendingImages = [];
+      m.pendingImageRefs = [];
+      m.imageQualityWarns = [];
+      m.cameraPreview = '';
+      m.cameraPreviewRef = null;
+      m.questionNumber = m.currentExercise ? (m.questionNumber || 1) + 1 : 1;
+      m.currentExercise = nextEx;
+      m.teacherConfirmed = false;
+      m.refText = nextEx.stem || '';
+      m.sentRefKey = null;
+      saveImmersiveResume(m, true);
+    }
     const btnNextQ = document.getElementById('btnImNextQuestion');
     if (btnNextQ) {
       btnNextQ.onclick = async () => {
@@ -1441,7 +1457,7 @@ function renderImmersiveOverlay() {
         try {
           r = await postAction({
             type: 'practice_next_exercise', subject: m.subject, module_id: m.moduleId,
-            exercise_id: m.currentExercise && m.currentExercise.id,
+            exercise_id: m.currentExercise?.id, next_id: m.queue[0].id,
           });
         } catch (err) {
           m.error = String(err.message || err);
@@ -1460,21 +1476,7 @@ function renderImmersiveOverlay() {
         }
         state[m.subject] = r[m.subject];
         m.queue = r[m.subject].exercise_queue.slice();
-        const nextEx = r.exercise;
-        const draft = document.getElementById('imChatInput');
-        if (draft) draft.value = '';
-        m.draftText = '';
-        m.pendingImages = [];
-        m.pendingImageRefs = [];
-        m.imageQualityWarns = [];
-        m.cameraPreview = '';
-        m.cameraPreviewRef = null;
-        m.currentExercise = nextEx;
-        m.questionNumber = (m.questionNumber || 1) + 1;
-        m.teacherConfirmed = false;
-        saveImmersiveResume(m, true);
-        m.refText = (nextEx && nextEx.stem) || '';
-        m.sentRefKey = null;
+        activatePracticeQuestion(r.exercise);
         if (typeof _onUnifiedNextQuestion === 'function') _onUnifiedNextQuestion(m);
         m.messages.push({
           role: 'ai',
@@ -1497,7 +1499,7 @@ function renderImmersiveOverlay() {
       m.batchCount = cnt;
       const prompt = questionPrompts.get(m.moduleId) || '';
       if (!Array.isArray(m.queue)) m.queue = [];
-      const hadCurrent = !!m.currentExercise?.stem;
+      const hadCurrent = isPendingPractice(m.currentExercise) || m.queue.length > 0;
       const genActionMap = {
         oep: 'oep_generate_exercise',
         physics: 'phys_generate_exercise',
@@ -1538,10 +1540,9 @@ function renderImmersiveOverlay() {
           }
           if (r[m.subject]) state[m.subject] = r[m.subject];
           if (!hadCurrent && okCnt === 1) {
-            m.currentExercise = newEx;
-            m.questionNumber = 1;
-            saveImmersiveResume(m, true);
-            m.refText = newEx.stem || '';
+            activatePracticeQuestion(newEx);
+            m.currentConvertedToPractice = false;
+            m.pendingHintConvert = null;
           } else if (r[m.subject] && Array.isArray(r[m.subject].exercise_queue)) {
             m.queue = r[m.subject].exercise_queue.slice();
           } else {
@@ -1559,7 +1560,7 @@ function renderImmersiveOverlay() {
           role: 'ai',
           text: '已按当前难度/创新度生成 ' + okCnt + ' 道新题并加入待练队列（共 ' + m.queue.length + ' 题）' +
             (fallbackCnt > 0 ? '（其中 ' + fallbackCnt + ' 题已自动降级为本地题库' + (lastAiErr ? '：' + lastAiErr : '') + '）' : '') +
-            '，当前题目由主教师确认完成后可在右上角点击「下一题」进入。',
+            (isPendingPractice(m.currentExercise) ? '，当前题目由主教师确认完成后可在右上角点击「下一题」进入。' : '，点击右上角「下一题」继续。'),
         });
       } else if (fallbackCnt > 0 && !m.error) {
         m.error = '提示：出题未能调用模型（' + (lastAiErr || '请检查「模型与上下文」中的出题模型配置') + '），已自动降级为本地题库。';
@@ -1593,7 +1594,13 @@ function renderImmersiveOverlay() {
             if (r.biology) state.biology = r.biology;
             if (r.gaokao_english) state.gaokao_english = r.gaokao_english;
             const nextCur = (state[m.subject] && (state[m.subject].current_exercise || (Array.isArray(state[m.subject].exercises) && state[m.subject].exercises[0]))) || r.exercise;
-            if (nextCur) m.currentExercise = nextCur;
+            if (nextCur) {
+              m.currentExercise = nextCur;
+              if (nextCur.disputed) {
+                m.queue = state[m.subject]?.exercise_queue || m.queue;
+                retireImmersiveResume(m.subject, nextCur.id);
+              }
+            }
           } else {
             m.error = (r && r.error) || '标记异议失败，请稍后重试。';
           }

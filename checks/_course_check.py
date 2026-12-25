@@ -1209,6 +1209,7 @@ def _run_main_checks():
             import io
             import wave
             from course.english_tts import _cache_path, _offline_wav, synthesize_english_wav
+            from unittest.mock import patch
             from course import english_tts_models
             speech_file = _cache_path("Practice makes perfect.", "en-US", 1.0)
             assert not os.path.isdir(speech_file)
@@ -1229,8 +1230,9 @@ def _run_main_checks():
                 for _, local_name, _ in english_tts_models.MODEL_SPECS["kokoro"]["files"]:
                     with open(os.path.join(kdir, local_name), "wb") as fh:
                         fh.write(b"ok")
-                assert tm.is_installed("kokoro") and "kokoro" in tm.available_engines()
-                assert tm.set_engine("kokoro") == "kokoro" and tm.selected_engine() == "kokoro"
+                with patch.object(english_tts_models, 'runtime_installed', return_value=True):
+                    assert tm.is_installed("kokoro") and "kokoro" in tm.available_engines()
+                    assert tm.set_engine("kokoro") == "kokoro" and tm.selected_engine() == "kokoro"
                 tm.uninstall("kokoro")
                 assert "kokoro" not in tm.available_engines() and tm.selected_engine() == "auto"
             durations = []
@@ -1694,7 +1696,6 @@ def _run_main_checks():
                 assert snap_q2["current_exercise"].get("teacher_confirmed") is False
 
                 # 验证模型修订排队题时必须覆盖原摘要，不应挤掉另一题或重复计数。
-                from unittest.mock import patch
                 from course.gaokao_rubric import practice_hint
                 with patch.object(page, "_ai_profile", return_value=fake_prof), patch(
                     "course.course_ai.call_model_text",
@@ -1955,6 +1956,44 @@ async function run() {
   await openImmersivePractice('oep','M01',null,true);
   assert.equal(immersiveMode.currentExercise.id,'two');
   immersiveMode = null;
+  // 报告页返回已接续的队首，前端不能再取一次或额外出题。
+  currentView = 'report';
+  state.oep = {selected_module:'M01', current_exercise:one, exercise_queue:[two]};
+  const calls = [];
+  postAction = async p => {
+    calls.push(p.type);
+    return {ok:true,session:{id:'session',current_question:{question_id:'two',chapter_id:'M01'}},
+      practice:{selected_module:'M01',current_exercise:two,exercise_queue:[]}};
+  };
+  await openUnifiedTraining({course_id:'oep'});
+  assert.equal(immersiveMode.currentExercise.id,'two');
+  assert.equal(immersiveMode.trainingSession.id,'session');
+  assert.deepEqual(calls,['training_session_start','practice_resume_save']);
+  immersiveMode = null;
+  currentView = 'course';
+  // 异议成立后，优先进入队列；无队列时生成的新题直接成为当前题。
+  for (const queued of [true,false]) {
+    const cur = {id:'a', stem:'A'};
+    state.oep = {selected_module:'M01', current_exercise:cur, exercise_queue:queued ? [two] : []};
+    let change;
+    postAction = async p => {
+      if (p.type === 'practice_resume_save') return {ok:true};
+      if (p.type === 'oep_dispute_exercise') return {ok:true,oep:{...state.oep,current_exercise:{...cur,disputed:true}}};
+      change = p;
+      return {ok:true,exercise:two,oep:{selected_module:'M01',current_exercise:two,exercise_queue:[]}};
+    };
+    await openImmersivePractice('oep','M01',null,true);
+    el.btnImDispute.disabled = false;
+    await el.btnImDispute.onclick();
+    assert.equal(el.immersiveOverlayRoot.innerHTML.includes('btnImNextQuestion'),queued);
+    el.imChatInput.value = 'old';
+    await (queued ? el.btnImNextQuestion : el.btnImNextAI).onclick();
+    if (queued) assert.equal(change.next_id,'two');
+    else assert.equal(change.keep_current,false);
+    assert.equal(immersiveMode.currentExercise.id,'two');
+    assert.equal(immersiveMode.draftText,'');
+    immersiveMode = null;
+  }
   // 正在作答时教师刚确认，仍可在工作台内点击下一题。
   state.oep = {selected_module:'M01',current_exercise:{...one,teacher_confirmed:false},exercise_queue:[two]};
   await openImmersivePractice('oep','M01',null,true);

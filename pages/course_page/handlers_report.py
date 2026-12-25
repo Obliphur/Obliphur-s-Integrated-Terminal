@@ -768,10 +768,24 @@ class _ReportHandlersMixin:
                 budget_minutes=_as_int(body.get("budget_minutes"), 0),
             )
             saved_ses = self.store.save_training_session(ses)
+            practice = None
             try:
                 pstore = self._practice_store(course_id) if hasattr(self, "_practice_store") else None
-                cur_ex = pstore.snapshot().get("current_exercise") if pstore is not None else None
                 from pages.course_page.handlers_gaokao import _training_current_exercise_eligible
+                cur_ex = None
+                if pstore is not None:
+                    # 只接续本次训练可用的队首，不跳过其他范围的题，也不自动出题。
+                    with pstore._lock:
+                        practice = pstore.snapshot()
+                        mid = practice.get("selected_module") or practice.get("active_module_id")
+                        cur_ex = practice.get("current_exercise")
+                        queue = practice.get("exercise_queue") or []
+                        if body.get("chapter_id") and body["chapter_id"] != mid:
+                            cur_ex = None
+                        elif (queue and mid and not pstore.is_pending_exercise(cur_ex)
+                              and _training_current_exercise_eligible(queue[0], saved_ses, comp.get("evidence"))):
+                            cur_ex = pstore.next_exercise(mid)
+                            practice = pstore.snapshot()
                 if _training_current_exercise_eligible(cur_ex, saved_ses, comp.get("evidence")):
                     cur_qid = str(cur_ex["id"])
 
@@ -797,6 +811,7 @@ class _ReportHandlersMixin:
             return {
                 "ok": True,
                 "session": saved_ses,
+                "practice": practice,
                 "decision": decision,
                 "framework_status": "ready" if fw is not None else "pending",
             }

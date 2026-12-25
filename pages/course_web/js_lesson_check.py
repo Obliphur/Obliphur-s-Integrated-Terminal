@@ -266,13 +266,17 @@ async function openUnifiedTraining(cfg) {
   const cid = String(c.course_id || (state && state.active_course) || 'oep');
   const modId = String(c.chapter_id || (state && state[cid] && (state[cid].selected_module || state[cid].active_module_id)) || 'M01');
   const r = await postAction({
-    type: 'training_session_start', course_id: cid, mode: c.mode || 'smart', scope: c.scope || 'chapter',
+    type: 'training_session_start', course_id: cid, chapter_id: c.chapter_id || '', mode: c.mode || 'smart', scope: c.scope || 'chapter',
     scope_ids: Array.isArray(c.scope_ids) ? c.scope_ids : [], question_type: c.question_type || 'auto',
     difficulty_range: c.difficulty_range || [20, 80], novelty_range: c.novelty_range || [20, 80],
     budget_questions: c.budget_questions || 0, budget_minutes: c.budget_minutes || 0,
   });
-  const ses = (r && r.session) || null, dec = (r && r.decision) || null;
-  if (typeof openImmersivePractice === 'function') await openImmersivePractice(cid, (dec && dec.chapter_id) || modId, null, false);
+  if (!r?.ok || !r.session) { window.alert(r?.error || '启动训练失败，请重试。'); return; }
+  if (immersiveMode) return;
+  const ses = r.session, dec = r.decision;
+  if (r.practice) state[cid] = r.practice;
+  const chapter = ses.current_question?.chapter_id || dec?.chapter_id || modId;
+  await openImmersivePractice(cid, chapter, null, false, null, ses);
   if (immersiveMode) {
     Object.assign(immersiveMode, {
       trainingSession: ses, trainingDecision: dec, trainingMode: (ses && ses.mode) || c.mode || 'smart',
