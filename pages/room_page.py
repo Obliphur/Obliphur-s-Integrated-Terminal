@@ -2868,15 +2868,16 @@ class RoomPage(tk.Frame):
             if hasattr(self.comm, "persona_system_for")
             else persona_system(self.comm.personas, actor_id, False)
         )
+        interaction_note = ""
         if self.comm and hasattr(self.comm, "room_interaction_note"):
             from comm.comm_persona import pid_of
-            psys += "\n" + self.comm.room_interaction_note(pid_of(actor_id))
+            interaction_note = self.comm.room_interaction_note(pid_of(actor_id))
         mem_block, phone_hist = (
             self.comm.room_persona_context(actor_id)
             if (self.comm and hasattr(self.comm, "room_persona_context"))
             else ("", "")
         )
-        note = ""
+        note = interaction_note or ""
         if trigger_reason == "summon":
             who = names.get("user", "你")
             here = (self.store.rooms.get(self.store.current_room_id()) or {}).get("name", "")

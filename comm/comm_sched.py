@@ -123,6 +123,7 @@ class SchedMixin:
                         "room_action": False,
                         "reading_tools": False,
                         "answer_image": False,
+                        "tool_allowlist": ("oit_reply", "oit_memory_search"),
                     } if self.chat_fn is ai_assist.chat_messages else {})
                     level = "high" if think_kw else "medium" if same_room else "low"
                     selected = dict(profile, _task="后台沟通", _task_effort=level if self.think_auto() else "")

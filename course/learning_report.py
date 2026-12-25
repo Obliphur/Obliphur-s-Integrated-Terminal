@@ -556,13 +556,20 @@ def generate_teacher_commentary(
         '"recommended_training":{"course_id":"...","scope":"ability","scope_ids":[],"ability_ids":[],'
         '"difficulty_range":[30,70],"novelty_range":[20,60],"mode":"independent","reason":"..."}}'
     )
+    def _strip_drilldown_ids(obj):
+        if isinstance(obj, dict):
+            return {k: _strip_drilldown_ids(v) for k, v in obj.items() if k not in ("question_ids", "evidence_ids")}
+        if isinstance(obj, list):
+            return [_strip_drilldown_ids(x) for x in obj]
+        return obj
+
     user_payload = {
         "course_id": cid,
         "report_type": rtype,
         "start_day": start_day,
         "end_day": end_day,
         "focus_question": str(focus_question or "")[:200],
-        "stats_snapshot": raw_stats,
+        "stats_snapshot": _strip_drilldown_ids(raw_stats),
         "representative_evidence": evidence_summaries,
         "previous_conclusion": prev_conclusion,
     }

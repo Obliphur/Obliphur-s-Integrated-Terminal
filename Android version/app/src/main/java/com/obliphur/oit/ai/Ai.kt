@@ -467,8 +467,15 @@ object Ai {
             for ((i, m) in messages.withIndex()) {
                 val (role, content) = m
                 val img = imageLocal.get()
-                if (img != null && i == messages.size - 1 && role == "user") arr.put(JSONObject().put("role", role).put("content", imageContent(p, img, content)))
-                else if (cache && i == messages.size - 1)
+                if (img != null && i == messages.size - 1 && role == "user") {
+                    val blocks = imageContent(p, img, content)
+                    if (cache && blocks.length() > 0) {
+                        val lastIdx = blocks.length() - 1
+                        val lastObj = blocks.optJSONObject(lastIdx)
+                        if (lastObj != null) lastObj.put("cache_control", JSONObject().put("type", "ephemeral"))
+                    }
+                    arr.put(JSONObject().put("role", role).put("content", blocks))
+                } else if (cache && ((messages.size >= 2 && i == messages.size - 2) || (messages.size == 1 && i == 0)))
                     arr.put(JSONObject().put("role", role).put("content", JSONArray().put(JSONObject().put("type", "text").put("text", content)
                         .put("cache_control", JSONObject().put("type", "ephemeral")))))
                 else arr.put(JSONObject().put("role", role).put("content", content))

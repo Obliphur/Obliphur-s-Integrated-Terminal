@@ -296,14 +296,23 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
         if cache:
             mark = {"type": "ephemeral"}
             sys_field = [{"type": "text", "text": system, "cache_control": mark}]
-            if msgs:
-                content = msgs[-1].get("content")
+            if len(msgs) >= 2:
+                # 多轮对话优先将断点放在倒数第二条（稳定历史结尾），避免动态尾块白付写费且避免多图页码块超 4 断点上限
+                idx = -2
+            elif msgs:
+                idx = -1
+            else:
+                idx = None
+            if idx is not None:
+                content = msgs[idx].get("content")
                 if isinstance(content, list):
-                    content = [dict(part, cache_control=mark) if part.get("type") == "text" else part
-                               for part in content]
+                    copied = [dict(part) if isinstance(part, dict) else part for part in content]
+                    if copied and isinstance(copied[-1], dict):
+                        copied[-1] = dict(copied[-1], cache_control=mark)
+                    content = copied
                 else:
                     content = [{"type": "text", "text": str(content), "cache_control": mark}]
-                msgs[-1] = {"role": msgs[-1]["role"], "content": content}
+                msgs[idx] = {"role": msgs[idx]["role"], "content": content}
         body = {"model": profile["model"], "max_tokens": max_tokens, "system": sys_field, "messages": msgs}
         if think_on:                                        # 开思考 (OIT 的规则判断需要时才开, comm.think_reason)
             if is_deepseek(profile):
@@ -344,7 +353,7 @@ def _base_body(profile: dict, system: str, messages: list, max_tokens: int, temp
 def chat_messages(profile: dict, system: str, messages: list, timeout: float = 90.0, opener=None,
                   max_tokens: int = MAX_TOKENS, temperature: float = 0.2, cache: bool = False, on_usage=None,
                   think: bool = False, web: bool = False, tools: bool = False, on_delta=None, room_action: bool = True,
-                  reading_tools: bool = True, answer_image: bool = True) -> str:
+                  reading_tools: bool = True, answer_image: bool = True, tool_allowlist=None) -> str:
     """发送消息。仅在服务商明确拒绝具体参数时兼容重试，工具调用不重放。"""
     if policy.effort(profile):
         think = policy.effort(profile) != "default"
@@ -352,7 +361,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
         from .ai_tools import tool_chat
         return tool_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, think, web,
                          on_delta, room_action=room_action, reading_tools=reading_tools,
-                         answer_image=answer_image)
+                         answer_image=answer_image, allowlist=tool_allowlist)
     if web and profile.get("base_url"):
         try:
             return _web_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage)

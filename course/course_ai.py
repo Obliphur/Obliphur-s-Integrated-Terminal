@@ -492,9 +492,14 @@ def _build_image_user_content(
     return parts
 
 
-def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *, json_output: bool = False, cache: bool = False) -> str:
+def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[str, Any]], *,
+                    json_output: bool = False, cache: bool = False,
+                    max_tokens: int | None = None, temperature: float | None = None,
+                    timeout: float | None = None) -> str:
     from ai_assist.quality import course_profile, apply_effort
     profile = course_profile(profile, profile.get("_task_effort", "high"))
+    req_tokens = int(max_tokens) if max_tokens and int(max_tokens) > 0 else (4096 if json_output else 2048)
+    req_timeout = float(timeout) if timeout and float(timeout) > 0 else 240.0
     # 优先沿用 OIT 全局 ai_assist.chat_messages（支持 OIT 全协议、多模态图片与 CLI 配置）
     if isinstance(profile, dict) and ("config_id" in profile or "provider" in profile or "preset" in profile or "kind" in profile):
         import ai_assist
@@ -506,16 +511,16 @@ def call_model_text(profile: dict[str, Any], system: str, messages: list[dict[st
                 norm_msgs.append({"role": role, "content": content})
             else:
                 norm_msgs.append({"role": role, "content": str(content or "")})
-        temp = profile.get("_temperature_override")
+        temp = temperature if temperature is not None else profile.get("_temperature_override")
         if temp is None:
             temp = 0.0 if (json_output and profile.get("_has_images")) else (0.3 if json_output else 0.7)
         raw = ai_assist.chat_messages(
             profile,
             system,
             norm_msgs,
-            max_tokens=4096 if json_output else 2048, think=profile.get("effort") != "default",
+            max_tokens=req_tokens, think=profile.get("effort") != "default",
             temperature=float(temp),
-            timeout=240.0,
+            timeout=req_timeout,
             cache=bool(cache),
             on_delta=(lambda _t: None) if not ai_assist.is_cli_profile(profile) else None,
         )
@@ -666,15 +671,20 @@ def make_chat_fn(profile: dict[str, Any]):
     """为旧课程评分器/推荐器构造兼容 chat_messages 的调用函数（兼容位置参数与关键字参数）。"""
     if isinstance(profile, dict) and profile.get("protocol") in AI_PROTOCOLS:
         def _oep_chat(prof, *args, **kwargs):
+            kw = {
+                "max_tokens": kwargs.get("max_tokens"),
+                "temperature": kwargs.get("temperature"),
+                "timeout": kwargs.get("timeout"),
+            }
             if "system" in kwargs:
                 system = str(kwargs["system"] or "")
                 messages = args[0] if args else []
                 wants_json = bool(kwargs.get("json_output", "json" in system.lower()))
-                return call_model_text(prof, system, messages, json_output=wants_json), {}
+                return call_model_text(prof, system, messages, json_output=wants_json, **kw), {}
             system = str(args[0] if len(args) > 0 else "")
             messages = args[1] if len(args) > 1 else []
             wants_json = bool(kwargs.get("json_output", "json" in system.lower()))
-            return call_model_text(prof, system, messages, json_output=wants_json)
+            return call_model_text(prof, system, messages, json_output=wants_json, **kw)
         return _oep_chat
     return None
 
@@ -2417,7 +2427,7 @@ class CourseAIStore:
 
         static_sys, dyn_ctx, _ = self._split_teacher_context(
             course=prob.get("course") or "external",
-            course_label=f"外部题目 · {prob['title']}",
+            course_label="外部题目",
             unit_info="用户导入的外部题目（连续问答）",
         )
         msgs: list[dict[str, Any]] = []

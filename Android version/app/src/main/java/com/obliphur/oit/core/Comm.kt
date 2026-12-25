@@ -2187,15 +2187,17 @@ object CommText {
         "正常回复用户的信息,如果只有附件,就使用[refuse to reply]结尾.\n")
 
     private val SLEEP_WORDS = listOf("睡", "晚安", "熬夜", "延后", "推迟", "几点睡", "困", "休息")
+    private val TIRED_WORDS = listOf("累", "疲惫", "疲劳", "困", "休息", "歇会", "歇一会", "歇会儿", "暂停", "撑不住", "没精力")
     private val SERMON_WORDS = listOf("说教", "管管我", "监督", "改掉", "拖延", "习惯", "自律", "戒掉", "坚持不下来", "摆烂", "计划")
     private val SUBJECT_WORDS = listOf(
-        "题", "解", "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
+        "数学题", "物理题", "化学题", "生物题", "语文题", "英语题", "解题", "答案", "试卷",
+        "推导", "证明", "计算", "方程", "函数", "积分", "微分", "导数", "矩阵", "概率", "物理", "化学",
         "生物", "数学", "英语", "语法", "翻译", "错题", "公式", "定理"
     )
     private val OFFENSE_WORDS = listOf("道歉", "对不起", "抱歉", "原谅", "冒犯", "生气", "错怪", "赔礼", "赔罪", "和好")
     private val MUSIC_WORDS = listOf("音乐", "弹琴", "钢琴", "演奏", "曲", "乐谱", "midi", "music", "练习", "复盘", "原曲", "小节", "练琴", "伴奏")
     private val NET_WORDS = listOf("搜", "查一下", "百度", "联网", "网上", "官网", "新闻", "最新", "乐谱", "谱子", "search")
-    private val REL_WORDS = listOf("喜欢你", "爱你", "表白", "告白", "在一起", "交往", "女朋友", "男朋友", "亲密", "关系", "恋爱", "结婚", "嫁给")
+    private val REL_WORDS = listOf("喜欢你", "爱你", "表白", "告白", "在一起", "交往", "女朋友", "男朋友", "亲密", "我们关系", "确认关系", "恋爱关系", "恋爱", "结婚", "嫁给")
     private val COREAD_WORDS = listOf("共读", "一起读", "读书", "书库", "书单", "章节", "批注", "gutenberg", "standardebooks", "小说", "文学")
 
     fun conditionalProtocolNote(
@@ -2231,7 +2233,7 @@ object CommText {
         if (hasSchedule && (nearSleep || sleepDelayActive || musicPlaying || burstActive || tension >= 50.0 || SLEEP_WORDS.any { it in low })) {
             notes.add("睡眠延后：演奏、激烈互动等重要活动若可能在睡眠开始时被突兀打断，可不等用户要求，由你自主决定是否延后本次睡眠，最多30分钟且每个睡眠段至多一次；活动结束后的回复中须明确说明这次已延后、不能再继续拖延睡眠并需要休息。次日起床只延后延迟量的四分之一。")
         }
-        if (hasSchedule) {
+        if (hasSchedule && (nearSleep || tension >= 50.0 || burstActive || TIRED_WORDS.any { it in low })) {
             notes.add("我累了额外休息：用户要求或你目前确实需要休息时，可在oit_reply填tired_break=true延长30分钟休息时间（每天至多一次）；该时间计入休息时间余额，处理方式与合约奖励的休息时间相同，使用后自动重新安排后续日程表。")
         }
         if (hasSermonRules && (hasSermonMemory || (burstActive && valence < 0.0) || SERMON_WORDS.any { it in low })) {
@@ -2254,7 +2256,7 @@ object CommText {
         if (netPhase in listOf("wait", "on") || kind in listOf("net", "net_again") || NET_WORDS.any { it in low }) {
             notes.add("联网：普通申请填network_minutes(1-30)并附text（等2分钟）；仅工具列表含oit_search时可搜索。用户明确求演奏库外明确曲名时，申3分钟并设network_now=true跳过等待，在最多3分钟内搜正规乐谱并请用户导入，不直接下载或虚报入库。")
         }
-        if (allowRelationship && !related && (relationshipPending || (kind == "proactive" && listOf("告白", "关系", "喜欢").any { it in low }) || REL_WORDS.any { it in low })) {
+        if (allowRelationship && !related && (relationshipPending || (kind == "proactive" && listOf("告白", "我们关系", "确认关系", "恋爱关系").any { it in low }) || REL_WORDS.any { it in low })) {
             notes.add("亲密关系：仅正式接受时填accept_relationship=true；须通过系统条件、0未原谅冒犯且满足人设八项契合度至少五项，拒后15天不再判主动告白；收到主动告白通知不宜时调oit_reply(refuse=true)。")
         }
         if (readingMode || readingContext.isNotBlank() || coreadAsking || COREAD_WORDS.any { it in low }) {
@@ -2754,7 +2756,11 @@ class Comm(
     var personas: File,
     private val now: () -> LocalDateTime = LocalDateTime::now,
     private val chatFn: (Profile, String, List<Pair<String, String>>) -> String =
-        { p, s, m -> Ai.chatMessages(p, s, m, Comm.CHAT_TOKENS, Comm.CHAT_TEMPERATURE, Comm.CHAT_TIMEOUT_MS, cache = true,
+        { p, s, m -> Ai.chatMessages(p, s, m,
+            maxTokens = Comm.maxTokensLocal.get() ?: Comm.CHAT_TOKENS,
+            temperature = Comm.temperatureLocal.get() ?: Comm.CHAT_TEMPERATURE,
+            timeoutMs = Comm.CHAT_TIMEOUT_MS,
+            cache = Comm.cacheLocal.get() ?: true,
             onUsage = { i, c -> Comm.usageSink(i, c) }, think = Comm.thinkLocal.get() == true, web = Comm.webLocal.get() == true,
             tools = Comm.toolsLocal.get() == true, onDelta = Comm.deltaLocal.get(),
             readingTools = Comm.readingToolsLocal.get() == true, answerImage = false) },
@@ -2871,6 +2877,9 @@ class Comm(
     }
     companion object {
         val toolsLocal = ThreadLocal<Boolean>()
+        val cacheLocal = ThreadLocal<Boolean?>()
+        val temperatureLocal = ThreadLocal<Double?>()
+        val maxTokensLocal = ThreadLocal<Int?>()
         val readingToolsLocal: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
         val deltaLocal = ThreadLocal<((String) -> Unit)?>()
         /** 每次请求的用量记录 (输入 token, 命中缓存的 token): 写进 comm.log. 由 Comm 的实例接上. */
@@ -4620,9 +4629,12 @@ class Comm(
         Thread {
             var reply = ""; var err = ""
             Comm.thinkLocal.set(true)                       // 整理记忆卡开思考 (CHAT_TOKENS 比思考预算大)
+            Comm.cacheLocal.set(false)
+            Comm.temperatureLocal.set(0.2)
             try { reply = chatFn(profile.copy(task = "长期记忆", taskEffort = "medium"), CommText.MEM_PROMPT, listOf("user" to body)) }
             catch (e: AiError) { err = e.message ?: "" }
             catch (e: Exception) { err = e.javaClass.simpleName }
+            finally { Comm.cacheLocal.remove(); Comm.temperatureLocal.remove() }
             log("MEM ${if (err.isNotEmpty()) "FAIL $err" else "ok"} ${(System.currentTimeMillis() - started) / 1000.0}s chars=${reply.length}")
             memResults.add(MemResult(reply, err, upto, owner, generation, revision, evidence))
         }.apply { isDaemon = true }.start()
@@ -4938,11 +4950,17 @@ class Comm(
         Ai.imageLocal.set(Ai.ImagePart(mime, java.util.Base64.getEncoder().encodeToString(data)))
         val reply = try {
             val cfg = aiConfig()
+            Comm.cacheLocal.set(false)
+            Comm.temperatureLocal.set(0.0)
+            Comm.maxTokensLocal.set(Ai.OCR_TOKENS)
             chatFn(cfg.taskProfile("ocr", cfg.configFor(personaName())).copy(task = "图片识别", taskEffort = "medium"), Ai.OCR_SYSTEM, listOf("user" to Ai.OCR_USER))
         } catch (e: AiError) {
             log("OCR FAIL ${(System.currentTimeMillis() - started) / 1000.0}s ${e.kind}: ${e.message}")
             throw e
-        } finally { Ai.imageLocal.remove() }
+        } finally {
+            Comm.cacheLocal.remove(); Comm.temperatureLocal.remove(); Comm.maxTokensLocal.remove()
+            Ai.imageLocal.remove()
+        }
         val text = Ai.cleanOcr(reply)
         log("OCR ok ${(System.currentTimeMillis() - started) / 1000.0}s chars=${text.length}")
         return text
@@ -6525,9 +6543,16 @@ class Comm(
         busySince = nowMs()
         changed()
         Thread {
-            val assessed = runCatching {
-                RelationshipMemory.subject(chatFn(profile.copy(task = "记忆整理", taskEffort = "medium"), RelationshipMemory.PROMPT, listOf("user" to task)), rules)
-            }.getOrNull()
+            Comm.cacheLocal.set(false)
+            Comm.temperatureLocal.set(0.0)
+            Comm.maxTokensLocal.set(2200)
+            val assessed = try {
+                runCatching {
+                    RelationshipMemory.subject(chatFn(profile.copy(task = "记忆整理", taskEffort = "medium"), RelationshipMemory.PROMPT, listOf("user" to task)), rules)
+                }.getOrNull()
+            } finally {
+                Comm.cacheLocal.remove(); Comm.temperatureLocal.remove(); Comm.maxTokensLocal.remove()
+            }
             relationshipResults.add(RelationshipResult(requestEpoch, trigger, requestTs, assessed))
         }.apply { isDaemon = true; start() }
         return true

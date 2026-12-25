@@ -1147,7 +1147,7 @@ private fun Classroom(
                     val profile = settings.optString(role).takeIf { id -> config.configs().any { it.id == id } }
                         ?.let { config.profile(it) } ?: config.profile()
                     val imageGenProfile = if (action == "generate") resolveImageGenProfile(store) else null
-                    val system = buildString {
+                    val staticSystem = buildString {
                         appendLine("你是${course.name}的主教师。方向：$label。请用纯文本，跟随学习者的语言。")
                         appendLine(settings.optString("style"))
                         if (role == "teacher") appendLine(com.obliphur.oit.core.visualGuide)
@@ -1169,6 +1169,11 @@ private fun Classroom(
                             if (curLesson.goal.isNotBlank()) appendLine("学习目标：${curLesson.goal}")
                             if (curLesson.summary.isNotBlank()) appendLine("本节要点：\n${curLesson.summary}")
                             if (curLesson.pitfall.isNotBlank()) appendLine("易错边界：${curLesson.pitfall}")
+                            appendLine("授课规范：1) 若开讲，先承接上一节简要导入，再讲透本节要点与易错边界，最后给 1-2 道轻量当堂微检验；2) 确认学生掌握微检验后，在末尾用 [LESSON_NOTE]...[/LESSON_NOTE] 附上 2-4 条板书结论，并以 [LESSON_PASS] 结尾。")
+                        }
+                    }
+                    val dynamicCtx = buildString {
+                        if (curLesson != null && action in listOf("lesson_start", "ask")) {
                             val guidance = LearningReport.buildTeachingGuidance(
                                 store.competency(),
                                 course.id,
@@ -1180,7 +1185,6 @@ private fun Classroom(
                                 appendLine("上一节衔接：第 ${curPrev.index} 节《${curPrev.title}》" +
                                     if (curPrev.note.isNotBlank()) "，板书：${curPrev.note}" else "")
                             }
-                            appendLine("授课规范：1) 若开讲，先承接上一节简要导入，再讲透本节要点与易错边界，最后给 1-2 道轻量当堂微检验；2) 确认学生掌握微检验后，在末尾用 [LESSON_NOTE]...[/LESSON_NOTE] 附上 2-4 条板书结论，并以 [LESSON_PASS] 结尾。")
                         }
                         when (action) {
                             "generate" -> {
@@ -1199,14 +1203,19 @@ private fun Classroom(
                             "lesson_start" -> appendLine("按连续微课规范正式开讲本节并抛出 1-2 道当堂微检验。")
                             else -> if (unit == "external") appendLine("分析用户提供的题目，解释思路和易错点。")
                         }
-                    }
+                    }.trim()
+                    val useStaticSys = Ai.cachePlan(profile).staticSystem
+                    val system = if (useStaticSys || dynamicCtx.isEmpty()) staticSystem else "$staticSystem\n$dynamicCtx"
+                    val baseUser = if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"
+                    val finalUser = if (useStaticSys && dynamicCtx.isNotEmpty()) "$baseUser\n\n$dynamicCtx" else baseUser
                     val context = if (action == "ask") history.takeLast(5).flatMap {
                         listOf("user" to it.optString("input"), "assistant" to it.questionText(it.optString("reply")))
                     } else emptyList()
                     val qBytes = if (action in listOf("grade", "ask")) loadQuestionImageBytes(exerciseImageRefs) else emptyList()
                     val rawReply = withAnswerImages(qBytes) {
-                        Ai.chatMessages(profile.copy(taskEffort = "high"), system, context + ("user" to if (prompt.isEmpty()) text else "$text\n【本次出题提示词】$prompt"),
-                            maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2).trim()
+                        Ai.chatMessages(profile.copy(taskEffort = "high"), system, context + ("user" to finalUser),
+                            maxTokens = 3000, temperature = if (action == "generate") 0.75 else 0.2,
+                            cache = action in listOf("ask", "lesson_start", "grade")).trim()
                     }
                     check(rawReply.isNotEmpty()) { tr("教师未返回内容") }
                     var displayReply = rawReply

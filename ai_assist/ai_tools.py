@@ -308,10 +308,13 @@ _ACTIVE_READING_TOOLS = frozenset({
 })
 
 
-def declarations(protocol, search=False, room_action=True, reading_tools=True, answer_image=True):
+def declarations(protocol, search=False, room_action=True, reading_tools=True, answer_image=True, allowlist=None):
+    allowed = set(allowlist) if allowlist is not None else None
     specs = []
     for s in SPECS:
         name = s["name"]
+        if allowed is not None and name not in allowed:
+            continue
         if not search and name == "oit_search":
             continue
         if not room_action and name == "oit_room_action":
@@ -332,7 +335,7 @@ def declarations(protocol, search=False, room_action=True, reading_tools=True, a
     return [{"type": "function", "function": s} for s in specs]
 
 
-def apply_body(body, protocol, messages, search=False, room_action=True, reading_tools=True, answer_image=True):
+def apply_body(body, protocol, messages, search=False, room_action=True, reading_tools=True, answer_image=True, allowlist=None):
     """把内部信封恢复为原生调用与关联结果，保留 Gemini 签名及模型思考字段。"""
     converted, pending = [], None
     for m in messages:
@@ -378,7 +381,7 @@ def apply_body(body, protocol, messages, search=False, room_action=True, reading
             if last["content"] and isinstance(last["content"][-1], dict):
                 last["content"][-1] = dict(last["content"][-1], cache_control={"type": "ephemeral"})
     body["tools"] = declarations(protocol, search, room_action=room_action,
-                               reading_tools=reading_tools, answer_image=answer_image)
+                               reading_tools=reading_tools, answer_image=answer_image, allowlist=allowlist)
     if protocol == "anthropic" and isinstance(body.get("system"), list) and body["tools"]:
         body["tools"][-1] = dict(body["tools"][-1], cache_control={"type": "ephemeral"})
     if protocol == "openai":
@@ -514,7 +517,7 @@ def _parse_response(data, protocol, plain_text):
 
 
 def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperature, cache, on_usage, think, web, on_delta=None,
-              room_action=True, reading_tools=True, answer_image=True):
+              room_action=True, reading_tools=True, answer_image=True, allowlist=None):
     """工具往返沿用原生协议；搜索也是工具，禁止在限时网络外执行。"""
     from . import ai_http as http
     protocol = profile["protocol"]
@@ -547,7 +550,7 @@ def tool_chat(profile, system, messages, timeout, opener, max_tokens, temperatur
             body = http._build_body(profile, system, history, req_max_tokens, temperature, use_cache, False, use_think)
             apply_body(body, protocol, history, web and round_index < http.WEB_ROUNDS,
                        room_action=room_action, reading_tools=reading_tools,
-                       answer_image=answer_image)
+                       answer_image=answer_image, allowlist=allowlist)
             try:
                 data = http.policy.dispatch(profile, body, lambda b: http._send_stream(profile, b, timeout, opener, delta_hook)
                                             if use_stream else http._send(profile, b, timeout, opener))

@@ -76,7 +76,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
                   max_tokens: int = MAX_TOKENS, temperature: float = 0.2, cache: bool = False,
                   on_usage=None, think: bool = False, web: bool = False, tools: bool = False,
                   on_delta=None, room_action: bool = True,
-                  reading_tools: bool = True, answer_image: bool = True) -> str:
+                  reading_tools: bool = True, answer_image: bool = True, tool_allowlist=None) -> str:
     from .quality import effort
     level = effort(profile)
     if level:
@@ -94,7 +94,7 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 9
                               max_tokens=max_tokens, temperature=temperature, cache=cache,
                               on_usage=on_usage, think=think, web=web, tools=tools, on_delta=on_delta,
                               room_action=room_action, reading_tools=reading_tools,
-                              answer_image=answer_image)
+                              answer_image=answer_image, tool_allowlist=tool_allowlist)
 
 # ══════════════ 提示词 ══════════════
 # 两段提示词共同的安全约定:清单是「数据」不是「指令」(应用名 / 域名里可能被塞进一句话).

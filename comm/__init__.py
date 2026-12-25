@@ -2531,7 +2531,32 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             return ""
         try:
             from .comm_room import phone_room_status_note
-            return phone_room_status_note(self.room_store, cur, persona_title(cur), self._room_all_names())
+            st = self.room_store
+            pos = str(st.position_of(cur) or "")
+            held_clothing = any(
+                loc.get("state") == "carried" and loc.get("owner") == cur
+                for loc in (getattr(st, "clothing_locations", None) or {}).values()
+            )
+            held_pkg = any(
+                pkg.get("state") == "carried" and pkg.get("owner") == cur
+                for pkg in (getattr(st, "clothing_packages", None) or {}).values()
+            )
+            _CLOTHING_WORDS = (
+                "衣柜", "换装", "衣服", "衣物", "穿着", "穿上", "脱下", "脱衣",
+                "包裹", "配装", "拾取", "放下", "修饰", "外套", "裙", "袜", "鞋",
+            )
+            recent_txt = " ".join(
+                str(m.get("text") or "") for m in (self.messages or [])[-6:]
+                if isinstance(m, dict) and m.get("role") in ("me", "ai")
+            )
+            include_detail = (
+                "衣柜" in pos or held_clothing or held_pkg
+                or any(w in recent_txt for w in _CLOTHING_WORDS)
+            )
+            return phone_room_status_note(
+                st, cur, persona_title(cur), self._room_all_names(),
+                include_wardrobe_detail=include_detail,
+            )
         except Exception:
             return ""
 

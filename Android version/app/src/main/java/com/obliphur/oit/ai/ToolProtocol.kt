@@ -601,10 +601,12 @@ object ToolProtocol {
         val ep = RequestPolicy.scope(p, Ai.endpoint(p))
         var formatRetries = 0
         val accumulatedWarnings = ArrayList<String>()
+        var disableThink = false
+        var disableStream = false
         for (round in 0..(Ai.WEB_ROUNDS + 1)) {
             var useCache = cache && ep !in Ai.CACHE_REJECT
-            var useThink = think && maxTokens > Ai.THINK_BUDGET
-            var useStream = onDelta != null && ep !in Ai.STREAM_REJECT
+            var useThink = think && !disableThink && maxTokens > Ai.THINK_BUDGET
+            var useStream = onDelta != null && !disableStream && ep !in Ai.STREAM_REJECT
             var reqMaxTokens = if (ep in Ai.MAX_TOKENS_REJECT) maxTokens else Ai.effectiveMaxTokens(p, maxTokens, useThink)
             var lastDropped = ""
             var upstreamRetried = false
@@ -673,6 +675,12 @@ object ToolProtocol {
                     }
                 }
             } catch (e: AiError) {
+                // Claude adaptive thinking 偶发只返回 thinking block（无正文、无工具调用），先关思考重试一次，避免附加修复提示后重复空响应。
+                if (e.kind == "format" && e.message == "模型没有返回内容" && p.protocol == "anthropic" && useThink && !disableThink) {
+                    disableThink = true
+                    disableStream = true
+                    continue
+                }
                 if (e.kind == "format" && formatRetries < 1) {
                     formatRetries++
                     e.message?.let { accumulatedWarnings.add(it) }
@@ -712,6 +720,8 @@ object ToolProtocol {
                 catch (e: AiError) { JSONObject().put("ok", false).put("error", e.message) }
                 finally { Ai.imageLocal.set(savedImage) }
             history = history + ("assistant" to reply) + ("user" to result.toString())
+            disableThink = false
+            disableStream = false
         }
         throw AiError("format", "工具调用轮次超限")
     }

@@ -468,28 +468,34 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
                             self._save()
                         return copy.deepcopy(e)
             raise ValueError(f"题目状态更新失败：{exercise_id}")
+        exp_ref = exercise_answer(target)
+        passed = bool(exp_ref and norm_objective_answer(ans) == norm_objective_answer(exp_ref))
         feedback = ""
-        passed = False
         ai_verdict = False
         comp_evidence: list[dict[str, Any]] = []
         comp_prompt = str(grading_competency_prompt or "").strip()
         eval_err = ""
-        if prof:
+        need_eval = bool(
+            prof and (str(process or "").strip() or target.get("question_type", "open_ended") == "open_ended"
+                      or not passed or comp_prompt)
+        )
+        if need_eval:
             try:
                 sys_p = (
                     "你是严谨的新高考生物阅卷老师，重点审查：① 专业术语是否规范（无错别字、不口语化）；"
                     "② 长句因果逻辑链是否完整（不跳步）；③ 实验设计是否满足对照与单一变量原则。"
-                    "先在第一行给出结论（PASS 或 NEEDS_WORK），再逐问列出采分关键词与修改示范。"
                 )
                 if comp_prompt:
                     sys_p += comp_prompt
+                else:
+                    sys_p += "先在第一行给出结论（PASS 或 NEEDS_WORK），再逐问列出采分关键词与修改示范。"
                 raw_fb = self._call_evaluator_with_question_images(
                     practice_profile(prof, question=target),
                     sys_p,
                     (
                         f"题目：{question_text(target)}\n\n"
                         f"参考答案：{target.get('answer')}\n"
-                        f"参考解析：{target.get('solution')}\n\n"
+                        f"参考解析：{str(target.get('solution') or '')[:3000]}\n\n"
                         f"学生作答：{ans}"
                     ),
                     target,
@@ -510,7 +516,7 @@ class GaokaoBiologyStore(GaokaoListSubjectStore):
         if target.get("question_type", "open_ended") == "open_ended" and not ai_verdict:
             detail = f"（{eval_err}）" if eval_err else ""
             raise ValueError(f"主观题未获得有效 AI 判定{detail}，本次作答未计入结果；请检查阅卷模型后重试。")
-        if not ai_verdict and prof:
+        if need_eval and not ai_verdict and prof:
             detail = f"（{eval_err}）" if eval_err else ""
             raise ValueError(f"未获得有效 AI 判定{detail}，本次作答未计入结果；请重试。")
         if not feedback:

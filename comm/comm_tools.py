@@ -110,7 +110,7 @@ class ToolsMixin:
                         }
                     instruction = (
                         "把子代理答案作为事实依据，按人设风格化改写；不要声称用户看到了子代理。"
-                        + ("当前解答图片模式已开启：请在 oit_reply 前调用 oit_answer_image(domain, session, answer, styled_answer)，再用简洁自然且不含 Markdown/LaTeX 源码的文字调用 oit_reply。"
+                        + ("当前解答图片模式已开启：请在 oit_reply 前调用 oit_answer_image(domain, session, styled_answer)（原始解答系统已保留，无需重传 answer），再用简洁自然且不含 Markdown/LaTeX 源码的文字调用 oit_reply。"
                            if img_on else "当前解答图片模式已关闭：请直接用 oit_reply 提交风格化文字回复。")
                     )
                     result = {"ok": True, "domain": domain, "session": session,
@@ -125,14 +125,14 @@ class ToolsMixin:
                     result = {"ok": True, "enabled": False,
                               "instruction": "解答图片模式已关闭；请仅调用 oit_reply 提交文字回复。"}
                 else:
-                    domain = str(args.get("domain") or "math")
-                    session = str(args.get("session") or "default")
-                    original = str(args.get("answer") or "").strip()[:8000]
+                    prev = self._answer_image_pending if isinstance(self._answer_image_pending, dict) else {}
+                    domain = str(args.get("domain") or prev.get("domain") or "math")
+                    session = str(args.get("session") or prev.get("session") or "default")
+                    original = str(args.get("answer") or prev.get("answer") or "").strip()[:8000]
                     styled = str(args.get("styled_answer") or "").strip()[:8000]
                     if not original or not styled:
-                        result = {"ok": False, "error": "answer 和 styled_answer 均不能为空"}
+                        result = {"ok": False, "error": "缺少原始解答或 styled_answer"}
                     else:
-                        prev = self._answer_image_pending if isinstance(self._answer_image_pending, dict) else {}
                         self._answer_image_pending = {
                             "answer": original,
                             "styled_answer": styled,
@@ -218,8 +218,12 @@ class ToolsMixin:
                     library = music_library.manager(self.dir)
                     persona = self.persona_name()
                     related, valence = self._music_access()
-                    entries = library.catalog(persona, related, valence)[:80]
-                    music_ids = {item["id"] for item in entries}
+                    raw_entries = library.catalog(persona, related, valence)[:80]
+                    music_ids = {item["id"] for item in raw_entries}
+                    entries = [
+                        {k: item[k] for k in ("id", "title", "title_zh", "composer", "tags", "kind", "format") if k in item}
+                        for item in raw_entries
+                    ]
                     result = {"ok": True, "data": entries, "note": "乐谱是本机文件；标签仅供选曲参考。用户上传曲目不会随聊天记录同步。"}
                 except Exception as e:
                     self.log(f"TOOL music catalog FAIL {type(e).__name__}")
@@ -393,9 +397,12 @@ class ToolsMixin:
                     f"原始学科解答:\n{original}\n\n聊天 AI 风格化版本:\n{styled}"
                 )
                 try:
-                    formatted = self.subagent_call(
-                        "subject", f"answer-image:{session}", prompt,
-                        max_tokens=1400, temperature=0.1, timeout=180)
+                    import ai_assist
+                    profile = self.ai.task_profile("subject", fallback=self.ai.config_for(self.persona_name()))
+                    formatted = ai_assist.subagent_invoke(
+                        profile, "subject", prompt, history=(),
+                        max_tokens=1400, temperature=0.1, timeout=180,
+                        cache=False, chat=self.chat_fn)
                 except Exception as sub_err:  # noqa: BLE001
                     self.log(f"ANSWER_IMAGE format fallback ({type(sub_err).__name__}): {sub_err}")
                     formatted = (

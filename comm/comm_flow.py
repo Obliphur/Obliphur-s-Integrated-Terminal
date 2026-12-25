@@ -308,9 +308,13 @@ class FlowMixin:
         quiet_enough = st_kind == "sleep" or (last_chat_ts > 0 and now_ms - last_chat_ts >= 30 * 60 * 1000)
         if not quiet_enough:
             return False
+        from comm.comm_memory import ROOM_MAP_MARKER
         auto = str(self.cfg.get("mem_auto") or "").strip()
-        live = str(self.cfg.get("mem_live") or "").strip()
-        has_work = ("?" in auto) or bool(live) or len(self._mem_delta()) >= 6
+        live_lines = [
+            ln.strip() for ln in str(self.cfg.get("mem_live") or "").splitlines()
+            if ln.strip() and not ln.strip().startswith(ROOM_MAP_MARKER)
+        ]
+        has_work = ("?" in auto) or bool(live_lines) or len(self._mem_delta()) >= 6
         return has_work
 
     def _dream_kick(self) -> bool:
@@ -769,16 +773,24 @@ class FlowMixin:
         mental_task = ""
         if kind in ("user", "retry"):
             pending_user = []
+            first_pending_ts = None
             for message in reversed(self.messages):
                 if message.get("role") == "ai":
                     break
                 if message.get("role") == "me" and int(message.get("ts") or 0) <= self._req_ts:
                     pending_user.append(str(message.get("text") or ""))
+                    ts_val = int(message.get("ts") or 0)
+                    first_pending_ts = ts_val if first_pending_ts is None else min(first_pending_ts, ts_val)
             mental_text = "\n\n".join(reversed(pending_user)).strip()
             mental_reason = mental_text_reason(mental_text)
             if mental_reason:
+                hist_pool = [
+                    m for m in self.messages
+                    if m.get("role") in ("me", "ai") and not m.get("hold") and "pending_reply" not in m
+                    and (first_pending_ts is None or int(m.get("ts") or 0) < first_pending_ts)
+                ][-15:]
                 context = []
-                for message in self.messages[-15:]:
+                for message in hist_pool:
                     role = "用户" if message.get("role") == "me" else "AI"
                     content = str(message.get("text") or "").strip()
                     if content:

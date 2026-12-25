@@ -45,7 +45,7 @@
           "maxLength": 8000
         }
       },
-      "required": ["domain", "session", "answer", "styled_answer"],
+      "required": ["domain", "session", "styled_answer"],
       "additionalProperties": false
     }
   },

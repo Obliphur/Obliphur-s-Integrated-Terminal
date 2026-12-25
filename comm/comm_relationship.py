@@ -122,23 +122,57 @@ class RelationshipMixin:
         owner, epoch = self.pid, self._epoch
         now = self.now()
         rules = read_persona(self.personas, self.persona_name())
-        history = [{"at": message.get("at"), "role": message["role"], "text": message["text"][:350]}
-                   for message in self.messages if message.get("role") in ("me", "ai") and not message.get("hold") and "pending_reply" not in message][-80:]
+        raw_history = [
+            {"at": message.get("at"), "role": message["role"], "text": message["text"][:350]}
+            for message in self.messages
+            if message.get("role") in ("me", "ai") and not message.get("hold") and "pending_reply" not in message
+        ][-80:]
         def relevant_rules(text):
             sections = re.split(r"(?m)(?=^【)", text)
             return "\n".join(section for section in sections if re.match(r"【[^】]*(?:关系|情感|契合)[^】]*】", section)) or text
 
-        selected_rules = relevant_rules(rules)
-        archive = []
+        selected_rules = relevant_rules(rules)[:4200]
+        raw_archive = []
         try:
             from comm.comm_memory import _load_archive_rows
-            archive = _load_archive_rows(self.dir, self.pid)[-80:]
+            raw_archive = _load_archive_rows(self.dir, self.pid)[-80:]
         except (OSError, ValueError):
             pass
-        task = json.dumps({"now": now.isoformat(), "persona_rules": selected_rules[:4200],
-                           "memory": [self.cfg.get("mem_auto", ""), self.cfg.get("mem_live", "")],
-                           "archive": [{"at": row.get("at"), "role": row.get("role"), "text": str(row.get("text") or "")[:240]} for row in archive],
-                           "history": history}, ensure_ascii=False)
+        # 先保最新 history，再去重装填 archive，确保序列化 JSON 严格小于 ai_subagent 48K 硬截断上限
+        base_payload = {
+            "now": now.isoformat(),
+            "persona_rules": selected_rules,
+            "memory": [self.cfg.get("mem_auto", ""), self.cfg.get("mem_live", "")],
+            "archive": [],
+            "history": [],
+        }
+        budget = 46000 - len(json.dumps(base_payload, ensure_ascii=False))
+        seen_keys = set()
+        history = []
+        for item in reversed(raw_history):
+            cost = len(json.dumps(item, ensure_ascii=False)) + 2
+            if budget - cost < 0 and history:
+                break
+            budget -= cost
+            history.append(item)
+            seen_keys.add((item.get("at"), item.get("role"), item.get("text")))
+        history.reverse()
+        archive = []
+        for row in reversed(raw_archive):
+            item = {"at": row.get("at"), "role": row.get("role"), "text": str(row.get("text") or "")[:240]}
+            k = (item.get("at"), item.get("role"), item.get("text"))
+            if k in seen_keys:
+                continue
+            cost = len(json.dumps(item, ensure_ascii=False)) + 2
+            if budget - cost < 0:
+                break
+            budget -= cost
+            archive.append(item)
+            seen_keys.add(k)
+        archive.reverse()
+        base_payload["history"] = history
+        base_payload["archive"] = archive
+        task = json.dumps(base_payload, ensure_ascii=False)
         profile = self.profile(isolated=True)
         call = self.remote_chat if profile.get("kind") == "device" and callable(self.remote_chat) else self.chat_fn
         self.busy = True

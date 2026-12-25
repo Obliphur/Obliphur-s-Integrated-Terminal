@@ -4649,7 +4649,8 @@ def summon_targets(store: RoomStore, text: str, name_map: dict[str, str]) -> lis
 
 
 def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
-                           all_names: dict[str, str], recent_limit: int = 10) -> str:
+                           all_names: dict[str, str], recent_limit: int = 10,
+                           include_wardrobe_detail: bool = True) -> str:
     """生成手机沟通的小屋状态；仅当角色与用户处于同一房间时返回，否则返回空字符串。"""
     if not actor_id or actor_id not in store.occupants:
         return ""
@@ -4727,6 +4728,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
             f"{all_names.get(aid, aid)}：{store.visible_outfit(aid)}" for aid in store.occupants_in(my_rid))
         clothing_block = (f"你们已经在同一房间；你当前可见角色穿着：{visible_people}。观察规则：每部位可见全部 N 类和最外层 C 类。"
                           "带修饰词的衣物表示相对平时状态发生了明确变化，应视为穿着不同并特别留意；优先留意角色穿着与平时的不同，如有可靠印象也可留意其他明确差异；没有明显变化就不必重复提及，也不要臆测平时穿着。\n")
+    pkg_block = ""
     if actor_id != "user":
         placed_lines = []
         for group in store.dropped_clothing_overview():
@@ -4735,24 +4737,35 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
                 for item in group["items"])
             if names_at_position:
                 placed_lines.append(f"{group['room_name']}/{group['position']}：{names_at_position}")
-        if placed_lines:
-            clothing_block += "所有衣柜外摆放的衣物（你都能看到，但只有同房间同位置才能拾取）：" \
-                              + "；".join(placed_lines) + "。\n"
-        else:
-            clothing_block += "所有衣柜外摆放的衣物（你都能看到）：目前没有。\n"
+        if include_wardrobe_detail:
+            if placed_lines:
+                clothing_block += "所有衣柜外摆放的衣物（你都能看到，但只有同房间同位置才能拾取）：" \
+                                  + "；".join(placed_lines) + "。\n"
+            else:
+                clothing_block += "所有衣柜外摆放的衣物（你都能看到）：目前没有。\n"
 
-        wardrobe_lines = []
-        for destination in store.wardrobe_destinations(include_items=True):
-            items = "；".join(
-                f"{item['id']}={item['name']}({PART_LABELS[item['part']]}，{'C' if item['coverage'] == 'C' else 'N'}"
-                f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
-                for item in destination.get("items") or [])
-            wardrobe_lines.append(f"{destination['name']}(id={destination['room_id']})：{items or '空衣柜'}")
-        wardrobe_block = "\n衣柜库存（任意实体都可跨房间取出或放入）：\n" + "\n".join(wardrobe_lines)
-        wardrobe_instruction = ("可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在当前房间衣柜为同位置角色换装；可选择当前房间衣柜物品，也可主动将自己当前穿着的衣物转交给同位置角色，但不能直接拿走其他角色穿着的衣物。"
-                                "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 修改同房间成员当前可见衣物的修饰；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 设置可见衣物的 C/N，身体和下半身始终各保留至少一件 C 衣物。"
-                                "你与目标必须处于同一室内位置；还可用 clothing={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为同位置实体穿脱、拾取或放下衣物。脱下的衣物会留在原位置，任何同位置实体都能拾取；每件衣物只能处于穿着、携带、衣柜或掉落其中一种状态。"
-                                "任何实体都可用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制。")
+            wardrobe_lines = []
+            for destination in store.wardrobe_destinations(include_items=True):
+                items = "；".join(
+                    f"{item['id']}={item['name']}({PART_LABELS[item['part']]}，{'C' if item['coverage'] == 'C' else 'N'}"
+                    f"{'，pair=' + item.get('pair', '') if item.get('pair') else ''})"
+                    for item in destination.get("items") or [])
+                wardrobe_lines.append(f"{destination['name']}(id={destination['room_id']})：{items or '空衣柜'}")
+            wardrobe_block = "\n衣柜库存（任意实体都可跨房间取出或放入）：\n" + "\n".join(wardrobe_lines)
+            wardrobe_instruction = ("可用 wardrobe={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\"} 在当前房间衣柜为同位置角色换装；可选择当前房间衣柜物品，也可主动将自己当前穿着的衣物转交给同位置角色，但不能直接拿走其他角色穿着的衣物。"
+                                    "动作互动确实弄乱或整理衣物时，可用 clothing_modifiers 修改同房间成员当前可见衣物的修饰；对其他角色只能调整观察者当前能看到的衣物。也可用 clothing_coverage 设置可见衣物的 C/N，身体和下半身始终各保留至少一件 C 衣物。"
+                                    "你与目标必须处于同一室内位置；还可用 clothing={\"target_id\": \"角色 id\", \"item_id\": \"衣物 id\", \"action\": \"wear|remove|pickup|place\", \"hand\": \"left|right\"} 为同位置实体穿脱、拾取或放下衣物。脱下的衣物会留在原位置，任何同位置实体都能拾取；每件衣物只能处于穿着、携带、衣柜或掉落其中一种状态。"
+                                    "任何实体都可用 clothing={\"target_id\": \"自己 id\", \"item_id\": \"衣物 id\", \"action\": \"take|store\", \"wardrobe_room_id\": \"衣柜房间 id\", \"hand\": \"left|right\"} 从任意衣柜取出衣物，或把自己携带的衣物放入任意衣柜；这两种操作不受同位置限制。")
+            pkg_block = store.package_brief(actor_id)
+        else:
+            if placed_lines:
+                clothing_block += "衣柜外摆放衣物：" + "；".join(placed_lines) + "。\n"
+            dests = store.wardrobe_destinations(include_items=True)
+            total_items = sum(len(d.get("items") or []) for d in dests)
+            if dests:
+                wardrobe_block = f"\n衣柜概况：共 {len(dests)} 个可访问衣柜（共 {total_items} 件衣物；需要换装/取放时提及衣物即可展开明细）。"
+            if getattr(store, "clothing_packages", None):
+                pkg_block = store.package_brief(actor_id)
     return (
         "[OIT 小屋状态（手机聊天联动）]\n"
         f"你当前在小屋的「{my_room['name']}」(id={my_rid}，位置：{store.position_of(actor_id)}，"
@@ -4763,7 +4776,7 @@ def phone_room_status_note(store: RoomStore, actor_id: str, actor_name: str,
         f"{impression_block}"
         f"小屋房间：{'；'.join(rooms_brief)}。"
         f"{wardrobe_block}"
-        f"{store.package_brief(actor_id)}"
+        f"{pkg_block}"
         f"{recent_block}\n"
         f"你此刻正通过手机与用户聊天。{wardrobe_instruction}也可同时在小屋中移动房间、换室内位置、反锁/解锁房门、把你持有钥匙的房间钥匙分给用户、跟随用户、"
         "牵手或放开（hold_hand）、束缚用户的双手（bind_hands）、对同房间同位置的成员做手部 / 目光动作（actions）、按实际互动修改衣物修饰（clothing_modifiers），或根据你亲历的新互动更新对同房间其他角色的完整印象（impressions；按角色 id 填写，不含自己和用户），可调用 oit_room_action 工具。"
