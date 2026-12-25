@@ -1114,9 +1114,10 @@ class CourseStore:
         """按提交 ID 追加单元练习日志；同一轮重试复用原记录，不影响正式成绩。"""
         cid = _norm_course(course)
         uid = str(unit_id or "0.1").strip()[:24]
+        rid = str(request_id or "").strip()[:80]
         now = _stage0_now_iso()
         entry = {
-            "id": f"pl_{request_id or uuid.uuid4().hex[:10]}",
+            "id": f"pl_{rid or uuid.uuid4().hex[:10]}",
             "course": cid,
             "unit_id": uid,
             "practice_mode": str(practice_mode or "similar").strip()[:32],
@@ -1136,7 +1137,7 @@ class CourseStore:
             root = self._state.setdefault("unit_practice_logs", {})
             c_logs = root.setdefault(cid, {})
             u_logs = c_logs.setdefault(uid, [])
-            if request_id:
+            if rid:
                 for old in reversed(u_logs):
                     if isinstance(old, dict) and old.get("id") == entry["id"]:
                         return copy.deepcopy(old)

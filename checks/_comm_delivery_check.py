@@ -520,6 +520,43 @@ def main():
         assert pro_msg.get("pinged") is True
         c_pro.flush(); c_pro.voice.close()
         c_peer.flush(); c_peer.voice.close()
+
+        # 回归：_reply_retract_shown 必须同步清理 batch.messages，避免已收回残句污染 retry sent_parts
+        rt_dir = tempstore.mkdtemp("misc", prefix="comm-delivery-retract-")
+        rt_now = [datetime(2027, 5, 3, 9, 0, 0)]
+        c_rt = comm.Comm(rt_dir, personas, now=lambda: rt_now[0])
+        c_rt.set_cfg(persona="小夏.txt", split_send=False)
+        c_rt.viewing = True
+        c_rt.unread = 0
+        c_rt.send("请帮我看看")
+        batch_rt = c_rt._reply_begin()
+        batch_rt.turn = 1
+        msg_rt = c_rt._reply_queue("待撤回残句", batch_rt)
+        msg_rt["due"] = c_rt._ms()
+        c_rt._release_held()
+        assert "pending_reply" not in msg_rt
+        # 放出时 viewing=True，之后切离页面再撤回，不得误扣其他消息的 unread
+        c_rt.viewing = False
+        c_rt.unread = 2
+        c_rt._finish("user", None, "[refuse to reply]", "", epoch=c_rt._epoch, batch=batch_rt)
+        assert not any(m["text"] == "待撤回残句" for m in c_rt.messages)
+        assert batch_rt.messages == [], batch_rt.messages
+        assert c_rt.unread == 2, f"放出时 viewing=True 不得误扣 unread: {c_rt.unread}"
+        assert not (c_rt.cfg.get("retry") or {}).get("sent_parts"), c_rt.cfg.get("retry")
+
+        # 回归：apply_doc 中 retry: 排在 m:(ai) 之前时不得被 ai 消息清空
+        r_ts = c_rt._last_ts + 10
+        c_rt.apply_doc({
+            f"retry:{c_rt.pid}": {"at": r_ts, "n": 2, "upstream": True, "sent_parts": ["已发一半"]},
+            f"m:{c_rt.pid}:half-{r_ts}": {"role": "ai", "text": "已发一半", "ts": r_ts, "at": rt_now[0].isoformat()},
+        })
+        assert c_rt.cfg.get("retry", {}).get("upstream") is True, c_rt.cfg.get("retry")
+        assert c_rt.cfg.get("retry", {}).get("sent_parts") == ["已发一半"], c_rt.cfg.get("retry")
+        c_rt.flush(); c_rt.voice.close()
+
+        # 回归：save_json_file 遇到不可序列化对象不得抛异常（避免击穿 _write_loop）
+        import config
+        assert config.save_json_file(os.path.join(rt_dir, "bad.json"), {"x": {1, 2}}) is False
     finally:
         for item in all_tasks:
             item["done"].set()

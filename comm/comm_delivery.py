@@ -143,6 +143,7 @@ class DeliveryMixin:
         with self._lock:
             events, self._reply_events = self._reply_events, []
         dirty = False
+        retracted_any = False
         for ev in events:
             if len(ev) == 3:
                 batch, turn, text = ev
@@ -164,6 +165,8 @@ class DeliveryMixin:
                     batch.sent_skip = 0
                     batch.sent_done = False
                     batch.replayed = False
+                    if retracted:
+                        retracted_any = True
                     if retracted or pending_n:
                         dirty = True
                 batch.turn = turn
@@ -186,6 +189,8 @@ class DeliveryMixin:
                     dirty = True
         if dirty:
             self.save_chat()
+        if retracted_any:
+            self._changed()
 
     def _reply_discard(self, batch):
         if batch:
@@ -203,8 +208,10 @@ class DeliveryMixin:
         self._reply_cancel_actions(doomed, batch.messages)
         removed = [m for m in self.messages if id(m) in doomed]
         self.messages[:] = [m for m in self.messages if id(m) not in doomed]
-        if removed and not self.viewing:
-            self.unread = max(0, self.unread - len(removed))
+        batch.messages[:] = [m for m in batch.messages if id(m) not in doomed]
+        counted = sum(1 for m in removed if m.pop("_unread_counted", not self.viewing))
+        if counted > 0:
+            self.unread = max(0, self.unread - counted)
         return len(removed)
 
     def _reply_cancel_actions(self, doomed, candidates):

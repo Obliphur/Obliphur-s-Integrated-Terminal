@@ -459,7 +459,7 @@ function _bindReportEvents(area) {
     _rptRefreshActiveTab();
   };
   on('rptCourseSelect', 'onchange', () => switchCourse($('rptCourseSelect').value));
-  area.querySelectorAll('[data-rpt-preset]').forEach(b => b.onclick = () => { reportState.preset = b.dataset.rptPreset || '7d'; reportState.commentaryType = _rptTypeForPreset(reportState.preset); _rptRefreshActiveTab(); });
+  area.querySelectorAll('[data-rpt-preset]').forEach(b => b.onclick = () => { reportState.preset = b.dataset.rptPreset || '7d'; reportState.commentaryType = _rptTypeForPreset(reportState.preset); reportState.activeReport = null; reportState.drilldown = null; _rptRefreshActiveTab(); });
   area.querySelectorAll('[data-rpt-tab]').forEach(b => b.onclick = () => { reportState.tab = b.dataset.rptTab || 'overview'; reportState.notice = ''; _rptRefreshActiveTab(); });
   on('btnRptRefresh', 'onclick', () => _rptRefreshActiveTab());
   on('rptSessionSelect', 'onchange', () => { reportState.sessionId = $('rptSessionSelect').value || ''; reportState.activeReport = null; reportState.drilldown = null; _rptRefreshActiveTab(); });

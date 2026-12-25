@@ -542,17 +542,24 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         return result
 
     def _write_loop(self):
-        while True:
+        try:
+            while True:
+                with self._wlock:
+                    pending, self._pending = self._pending, {}
+                    if not pending:
+                        self._writing = False
+                        return
+                for path, payload in pending.items():
+                    try:
+                        if isinstance(payload, str):
+                            config.save_raw_json_file(path, payload)
+                        else:
+                            config.save_json_file(path, payload)
+                    except Exception:
+                        pass
+        finally:
             with self._wlock:
-                pending, self._pending = self._pending, {}
-                if not pending:
-                    self._writing = False
-                    return
-            for path, payload in pending.items():
-                if isinstance(payload, str):
-                    config.save_raw_json_file(path, payload)
-                else:
-                    config.save_json_file(path, payload)
+                self._writing = False
 
     def flush(self, timeout: float = 5.0):
         """等后台的写盘做完 (关程序前, 以及自检)."""
@@ -811,6 +818,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 touched[pid] = [self._state_of(pid), False, {m["uid"] for m in self._state_of(pid)["messages"]}]
             return touched[pid]
 
+        retry_pids = {k[6:] for k in changes if isinstance(k, str) and k.startswith("retry:")}
         for key in sorted(changes, key=lambda k: not k.startswith("clear:")):      # 清空先处理: 之前的记录不会再并进来
             val = changes[key]
             kind, _, rest = key.partition(":")
@@ -989,7 +997,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 known.add(uid)
                 touched[pid][1] = True
                 if m["role"] == "ai":
-                    st["retry"] = {}
+                    if pid not in retry_pids:
+                        st["retry"] = {}
                     if not (self.viewing and pid == self.pid) and not m.get("hold"):
                         self.unread += 1
             elif key == "idle" and isinstance(val, dict):
@@ -1878,6 +1887,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             except (OSError, ValueError):
                 pass
         if dirty:
+            invalidate_dir_scope()
             if not profiles:
                 self._seg_sig = None
                 self.reload_schedule("同步人设")

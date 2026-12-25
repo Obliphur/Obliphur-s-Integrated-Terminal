@@ -93,7 +93,11 @@ def capture(st, now, evidence=()):
     if book.get('auto', '') == auto and book.get('live', '') == live:
         return
     rows = dict(_rows(st))
-    suppressed = {r['text'] for r in rows.values() if r.get('muted') or r['status'] == 'superseded'}       # 静音/作废的原文不再重新落行
+    superseded_by_book = {r.get('supersedes') for r in rows.values() if r.get('supersedes') and r.get('lane') == 'book'}
+    suppressed = {
+        r['text'] for r in rows.values()
+        if r.get('muted') or (r['status'] == 'superseded' and (r['lane'] == 'auto' or r['id'] in superseded_by_book))
+    }       # 静音 / 自动摘要作废 / 被记忆簿显式纠正的原文不再重新落行；live 常规轮换允许再次激活
     verified = {r['text'] for r in rows.values() if r['lane'] == 'book'}                             # 已有结构化条目的事实
     tombstones = {r.get('digest') for r in rows.values() if r.get('digest')}
     for lane, value in [('auto', auto), ('live', live)]:

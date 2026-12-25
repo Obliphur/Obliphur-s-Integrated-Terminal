@@ -200,6 +200,8 @@ class ChatMixin:
                 m["at"] = datetime.fromtimestamp(due / 1000).isoformat(timespec="seconds")
             self._deliver_invites(m)
             self._music_deliver(m)
+        for m in held:
+            m["_unread_counted"] = not self.viewing
         if not self.viewing:
             self.unread += len(held)
             unpinged = [m for m in held if not m.get("pinged")]

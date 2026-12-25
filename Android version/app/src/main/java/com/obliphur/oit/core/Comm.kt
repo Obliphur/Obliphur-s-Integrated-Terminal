@@ -36,6 +36,8 @@ class ChatMsg(
     /** 本机 share data 邀请等消息实际展示再生效；不随消息同步。 */
     var shareInvite = false
     var scenarioInvite = false
+    /** 本机放出时是否计入过未读数，供流式撤回精准回退；不随消息同步。 */
+    internal var unreadCounted: Boolean? = null
     /** 打字延时 (Comm.charDelay): 对方的消息每个字符晚这么多秒才显示; 到这个时刻 (毫秒) 前一直 hold. 0 = 没有. */
     var due = 0L
     var replyAfter = 0L
@@ -4042,6 +4044,7 @@ class Comm(
         var clearedActive = false
         val fresh = ArrayList<ChatMsg>()                                        // 这次新并进来的 (现在聊的对象的) 消息
         fun touch(p: String): Touch = touched.getOrPut(p) { stateOf(p).let { Touch(it, false, it.messages.map { m -> m.uid }.toHashSet()) } }
+        val retryPids = changes.keys.asSequence().filter { it.startsWith("retry:") }.map { it.substring(6) }.toSet()
         for (key in changes.keys.sortedBy { !it.startsWith("clear:") }) {       // 清空先处理: 之前的记录不会再并进来
             val v = changes[key]
             val kind = key.substringBefore(':')
@@ -4238,7 +4241,9 @@ class Comm(
                     tc.known.add(uid)
                     tc.dirty = true
                     if (role == "ai") {
-                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false; tc.st.retrySentParts = emptyList(); tc.st.retrySentUid = ""
+                        if (p !in retryPids) {
+                            tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false; tc.st.retrySentParts = emptyList(); tc.st.retrySentUid = ""
+                        }
                         if (!(viewing && p == pid) && !msg.hold) unread++
                     }
                 }
@@ -7167,7 +7172,6 @@ class Comm(
         val targetName = if (foreign) listPersonas().firstOrNull { pidOf(it) == targetPid }.orEmpty() else personaName()
         val event = if (targetName.isNotEmpty()) CommRules.event(readPersonaRules(targetName), "joint_hp_loss") else null
         if (event != null) {
-            val d = interactionPrepare(targetPid)
             val base = event.second
             val status = if (foreign) {
                 if (targetName.isNotEmpty()) {
@@ -7175,14 +7179,16 @@ class Comm(
                     statusFor(now(), BgCtx(targetPid, targetName, stateOf(targetPid), entries, emptyList(), probs, spec))
                 } else null
             } else otherStatus()
+            val d = interactionPrepare(targetPid, status = status, statusKnown = true)
             val special = specialPeriod(status)
+            val burst = d.tension > Cfg.COMM_TENSION_CAP
             val gain = (if (special) base.toDouble() else base * Cfg.COMM_TENSION_DAILY_RATE).toInt()
             val added = d.add(event.first, gain, nowMs())
             interactionSet(added, targetPid)
-            if (special && status != null && added.tension > Cfg.COMM_TENSION_CAP) {
+            if (special && status != null && (burst || added.tension > Cfg.COMM_TENSION_CAP)) {
                 val until = status.second.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
                 val now = nowMs()
-                val replied = interactionPrepare(targetPid).replied(true, true, until, false, now)
+                val replied = interactionPrepare(targetPid, status = status, statusKnown = true).replied(true, true, until, false, now)
                 val endShift = if (replied.burstUntil > 0L && now >= replied.burstUntil) interactionBurstEndShift(targetPid) else 0
                 interactionSet(replied.settle(now, endShift), targetPid)
             }
@@ -7438,6 +7444,7 @@ class Comm(
 
     private fun replyDrain() {
         var dirty = false
+        var retractedAny = false
         while (true) {
             val (batch, turn, delta) = replyEvents.poll() ?: break
             if (batch !== replyBatch || batch.cancelled || batch.finished || batch.epoch != epoch || hardBlock()) continue
@@ -7452,6 +7459,7 @@ class Comm(
                     batch.sentSkip = 0
                     batch.sentDone = false
                     batch.replayed = false
+                    if (retracted > 0) retractedAny = true
                     if (retracted > 0 || pendingN > 0) dirty = true
                 }
                 batch.turn = turn
@@ -7459,6 +7467,7 @@ class Comm(
             if (delta.isEmpty()) continue
             for (part in batch.parser.feed(delta)) {
                 var text = CommInteraction.cleanTension(part).trim()
+                text = CommText.cleanReply(text).first.trim()
                 if (personaTitle(personaName()).trim().equals("Claudia", ignoreCase = true)) text = CommText.toHalfWidth(text)
                 if (text.isNotEmpty()) {
                     if (batch.sentParts.isNotEmpty() && !batch.sentDone && batch.sentSkip < batch.sentParts.size) {
@@ -7471,6 +7480,7 @@ class Comm(
             }
         }
         if (dirty) saveChat()
+        if (retractedAny) changed()
     }
 
     private fun replyCancelActions(doomed: List<ChatMsg>) {
@@ -7498,8 +7508,10 @@ class Comm(
         replyCancelActions(doomed)
         val doomedSet = doomed.toSet()
         val removed = messages.count { it in doomedSet }
+        val dec = messages.count { it in doomedSet && (it.unreadCounted ?: !viewing) }
         messages.removeAll(doomedSet)
-        if (removed > 0 && !viewing) unread = maxOf(0, unread - removed)
+        batch.messages.removeAll(doomedSet)
+        if (dec > 0) unread = maxOf(0, unread - dec)
         return removed
     }
 
@@ -7669,6 +7681,7 @@ class Comm(
             it.due = 0L
             deliverInvites(it)
         }
+        held.forEach { it.unreadCounted = !viewing }
         if (!viewing) {
             unread += held.size
             val unpinged = held.filter { !it.pinged }
@@ -9154,6 +9167,8 @@ class Comm(
                     return
                 }
                 retryUpstream = false
+                retrySentParts = emptyList()
+                retrySentUid = ""
                 saveCfg()
             }
         } else if (retryAt != 0L && retryUpstream && retryN > RETRY_MAX) {
@@ -9168,7 +9183,7 @@ class Comm(
                 trigger("retry", "现在是 ${CommText.stamp(t)}. 用户之前发来的消息你还没有回复, 请现在一次性处理并回复; 如果仍然不方便, 返回${CommText.REFUSE}.")
                 return
             }
-            if (retryUpstream) { retryUpstream = false; retryAt = 0L; saveChat(); saveCfg() }
+            if (retryUpstream) { retryUpstream = false; retryAt = 0L; retryN = 0; retrySentParts = emptyList(); retrySentUid = ""; saveChat(); saveCfg() }
         }
         if (checkNet()) return
         if (checkWait()) return

@@ -306,7 +306,20 @@ def main():
         assert not c1.cfg.get('dream_notes') and '橘猫' not in c1.memory_block()
         _book_check(tmp, c1)
 
-        # 6b. 回归：ROOM_MAP_MARKER 不得截断用户实时记忆，也不计入 20 条上限或被 edit 误删
+        # 6b. 回归：mem_live 文本 A -> B -> A 轮换后 capture + project 仍保留 A
+        from comm import comm_book
+        st_rot = {"mem_auto": "", "mem_live": "- 【房间地图】客厅 -> 卧室", "mem_live_ts": 1000, "mem_auto_ts": 0}
+        comm_book.capture(st_rot, 1000)
+        st_rot["mem_live"] = "- 【房间地图】客厅 -> 书房"
+        st_rot["mem_live_ts"] = 2000
+        comm_book.capture(st_rot, 2000)
+        st_rot["mem_live"] = "- 【房间地图】客厅 -> 卧室"
+        st_rot["mem_live_ts"] = 3000
+        comm_book.capture(st_rot, 3000)
+        comm_book.project(st_rot, "2026-11-27")
+        assert "客厅 -> 卧室" in st_rot["mem_live"], st_rot["mem_live"]
+
+        # 6c. 回归：ROOM_MAP_MARKER 不得截断用户实时记忆，也不计入 20 条上限或被 edit 误删
         from comm.comm_memory import ROOM_MAP_MARKER, upsert_room_map_memory
         live_20 = "\n".join(f"- [#E{i}] 重要事件_{i}" for i in range(1, 21))
         with_map = upsert_room_map_memory(live_20, "超长房间地图描述" * 300, max_chars=2400)

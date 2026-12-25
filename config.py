@@ -216,7 +216,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1191"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1192"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 COURSE_STAGE0_TRIAL_ONLY = True            # 三科素养课程试用期仅开放 Stage 0；结束试用时改为 False
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
@@ -1044,7 +1044,11 @@ def save_raw_json_file(path: str, raw: str) -> bool:
 
 def save_json_file(path: str, payload) -> bool:
     import json
-    return save_raw_json_file(path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return False
+    return save_raw_json_file(path, raw)
 
 
 

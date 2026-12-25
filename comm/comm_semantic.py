@@ -371,7 +371,9 @@ def clear_vec_cache(data_dir: str, pid: str) -> None:
 def _embed_model_fingerprint(data_dir: str) -> str:
     """向量模型指纹：换了模型旧的缓存向量就必须作废，不然两套向量空间会混在一起算相似度。"""
     if _CUSTOM_EMBED_FN is not None:
-        return "custom:" + str(getattr(_CUSTOM_EMBED_FN, "__name__", "fn"))
+        mod = getattr(_CUSTOM_EMBED_FN, "__module__", "")
+        qual = getattr(_CUSTOM_EMBED_FN, "__qualname__", getattr(_CUSTOM_EMBED_FN, "__name__", "fn"))
+        return f"custom:{mod}.{qual}@{id(_CUSTOM_EMBED_FN)}"
     root = _models_root(data_dir)
     if not root:
         return ""

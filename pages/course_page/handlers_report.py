@@ -796,6 +796,7 @@ class _ReportHandlersMixin:
             )
             from pages.course_page.handlers_gaokao import _training_current_exercise_eligible
             target = str(body.get("chapter_id") or "").strip().upper()
+            explicit_target = bool(target)
             if target and ses["scope"] == "chapter" and not ses["scope_ids"]:
                 ses["scope_ids"] = [target]
             decision = None
@@ -814,9 +815,10 @@ class _ReportHandlersMixin:
                     if target and target != mid:
                         try:
                             practice = pstore.set_module(target)
+                            mid = practice.get("selected_module") or practice.get("active_module_id")
                         except ValueError as exc:
-                            return {"ok": False, "error": str(exc)}
-                        mid = practice.get("selected_module") or practice.get("active_module_id")
+                            if explicit_target:
+                                return {"ok": False, "error": str(exc)}
                     # 先切换仓库再读取对应章节的队列，避免把旧章节的题接入新会话。
                     cur_ex = practice.get("current_exercise")
                     queue = practice.get("exercise_queue") or []

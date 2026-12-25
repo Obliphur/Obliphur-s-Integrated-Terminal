@@ -392,15 +392,16 @@ class FlowMixin:
         changed = False
         try:
             changed = comm_book.ingest(self.cfg, comm_book.unpack(reply), evidence, now_ms)
+            if parsed["mem_auto"]:
+                clean_auto = comm_book.safe_summary(self.cfg, parsed["mem_auto"], evidence)
+                if clean_auto and clean_auto != str(self.cfg.get("mem_auto") or ""):
+                    self.cfg["mem_auto"] = clean_auto
+                    self.cfg["mem_auto_ts"] = max(now_ms, int(self.cfg.get("mem_auto_ts") or 0) + 1)
+                    changed = True
         except Exception as e:      # noqa: BLE001 — 同上: 不能卡死 tick 或每个 tick 重发
             self.log(f"DREAM ingest FAIL {type(e).__name__}: {e}")
             self._dream_next = now_ms + 30 * 60 * 1000
-        if parsed["mem_auto"]:
-            clean_auto = comm_book.safe_summary(self.cfg, parsed["mem_auto"], evidence)
-            if clean_auto and clean_auto != str(self.cfg.get("mem_auto") or ""):
-                self.cfg["mem_auto"] = clean_auto
-                self.cfg["mem_auto_ts"] = max(now_ms, int(self.cfg.get("mem_auto_ts") or 0) + 1)
-                changed = True
+            return
         if parsed["remove_live_ids"]:
             new_live, removed = apply_dream_live_removals(str(self.cfg.get("mem_live") or ""), parsed["remove_live_ids"])
             if removed:
