@@ -361,7 +361,7 @@ _DIR_CACHE_MAX = 64
 _DIR_SCOPE = threading.local()
 _EMPTY_DIR_SNAP = {
     "files": frozenset(),
-    "files_cf": frozenset(),
+    "files_cf": {},
     "comp_base_map": {},
     "personas": (),
     "personas_set": frozenset(),
@@ -392,7 +392,7 @@ def dir_scope():
         _DIR_SCOPE.cache = None
 
 
-def _companion_base_in(name: str, files: frozenset[str], files_cf: frozenset[str]) -> str:
+def _companion_base_in(name: str, files: frozenset[str], files_cf: dict[str, str]) -> str:
     """在已枚举的文件集合里匹配配套文件 X_名字.txt 对应的主人设文件名。"""
     if not name or name != os.path.basename(name) or name.lower() == "readme.md" or is_profile_name(name):
         return ""
@@ -403,8 +403,12 @@ def _companion_base_in(name: str, files: frozenset[str], files_cf: frozenset[str
         for e in PERSONA_EXT:
             cand = base + e
             if not is_profile_name(cand) and not is_legacy_template(cand):
-                if cand in files or (is_nt and cand.casefold() in files_cf):
+                if cand in files:
                     return cand
+                if is_nt:
+                    real = files_cf.get(cand.casefold())
+                    if real:
+                        return real
         return ""
     if not is_persona_file(name):
         return ""
@@ -417,8 +421,14 @@ def _companion_base_in(name: str, files: frozenset[str], files_cf: frozenset[str
             continue
         for e in PERSONA_EXT:
             cand = stem[:i] + e
-            if not is_profile_name(cand) and (cand in files or (is_nt and cand.casefold() in files_cf)):
+            if is_profile_name(cand):
+                continue
+            if cand in files:
                 return cand
+            if is_nt:
+                real = files_cf.get(cand.casefold())
+                if real:
+                    return real
 
 
 def _dir_snapshot(folder: str) -> dict:
@@ -443,7 +453,10 @@ def _dir_snapshot(folder: str) -> dict:
             if scope is not None:
                 scope[folder] = snap
             return snap
-    files_cf = frozenset(n.casefold() for n in files) if os.name == "nt" else frozenset()
+    files_cf: dict[str, str] = {}
+    if os.name == "nt":
+        for n in files:
+            files_cf.setdefault(n.casefold(), n)
     profiles = tuple(sorted((n for n in files if is_profile_name(n)), key=str.lower))
     comp_base_map: dict[str, str] = {}
     for n in files:
@@ -733,8 +746,10 @@ def routine_name_of(folder: str, name: str) -> str:
         return ""
     candidate = os.path.splitext(name)[0] + TEMPLATE_SUFFIX
     snap = _dir_snapshot(folder)
-    if candidate in snap["files"] or (os.name == "nt" and candidate.casefold() in snap["files_cf"]):
+    if candidate in snap["files"]:
         return candidate
+    if os.name == "nt":
+        return snap["files_cf"].get(candidate.casefold(), "")
     return ""
 
 
@@ -817,6 +832,7 @@ def import_persona(folder: str, src: str) -> str:
             body = read_file(src)
             validate_template(body)
             write_file(os.path.join(folder, base), body)
+            invalidate_dir_scope()
         except (OSError, ValueError, RecursionError):
             return ""
         return base
@@ -828,6 +844,7 @@ def import_persona(folder: str, src: str) -> str:
         path = os.path.join(folder, name)
         shutil.copyfile(src, path)
         migrate_file(path)
+        invalidate_dir_scope()
     except OSError:
         return ""
     return name

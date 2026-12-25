@@ -1331,9 +1331,12 @@ class RoomStore(PackageMixin):
                     if isinstance(logs, list):
                         self.logs = [x for x in logs[-MAX_ROOM_LOGS:] if isinstance(x, dict)]
             except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError, KeyError) as exc:
-                # 存档读坏了先把原文件留底, 不能被后面的默认数据直接覆盖掉
+                # 存档读坏了先把原文件留底, 不能被后面的默认数据直接覆盖掉；已有 .bak 时另存时间戳副本
                 try:
-                    shutil.copy2(self.path, self.path + ".bak")
+                    bak = self.path + ".bak"
+                    if os.path.exists(bak):
+                        bak = f"{self.path}.{int(time.time())}.bak"
+                    shutil.copy2(self.path, bak)
                 except OSError:
                     pass
                 self.load_error = f"{type(exc).__name__}: {exc}"
@@ -3013,16 +3016,19 @@ class RoomStore(PackageMixin):
             if locked and reason:
                 reason_changed = False
                 for nid in doors:
+                    door_changed = False
                     door = (room.get("doors") or {}).get(nid)
                     if isinstance(door, dict) and door.get("reason") != reason:
                         door["reason"] = reason
-                        reason_changed = True
+                        door_changed = True
                     other_door = ((self.rooms.get(nid) or {}).get("doors") or {}).get(room_id)
                     if isinstance(other_door, dict) and other_door.get("reason") != reason:
                         other_door["reason"] = reason
+                        door_changed = True
+                    if door_changed:
                         reason_changed = True
-                    if reason_changed and nid in self.rooms:
-                        self._sync_lock_summary(self.rooms[nid])
+                        if nid in self.rooms:
+                            self._sync_lock_summary(self.rooms[nid])
                 if reason_changed:
                     self._sync_lock_summary(room)
                     self.save()

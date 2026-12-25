@@ -7209,8 +7209,8 @@ class Comm(
         val until = n.plusSeconds(secs)
         val span = if (secs >= 60) "${secs / 60} 分钟" else "$secs 秒"
         val lost = jointHpText(j)
-        if (j.hp.isNotEmpty()) jointSet(j.copy(hp = emptyList()))
         if (foreign) return true
+        if (j.hp.isNotEmpty()) jointSet(j.copy(hp = emptyList()))
         jointNote("联合行动中用户 %02d:%02d 开始休息了: 这次休息 %s, 到 %02d:%02d 结束, 你与用户同步休息.".format(n.hour, n.minute, span, until.hour, until.minute) +
             (if (lost.isNotEmpty()) " $lost" else ""))
         jointSpeak("[系统] 联合行动中用户刚刚开始休息 (见上一条联合行动记录). " +
@@ -8996,7 +8996,7 @@ class Comm(
             replyDiscard(r.batch)
             if (r.err.isNotEmpty()) error = r.err
             else if (!keepUpstreamRetry) error = ""
-            if (keepUpstreamRetry) { saveRetryState(if (retryN == HOLD_N) 0 else retryN + 1, upstream = true); if (retryN > RETRY_MAX) { retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = "" }; saveCfg() }
+            if (keepUpstreamRetry) { saveRetryState(if (retryN == HOLD_N) 1 else retryN + 1, upstream = true); if (retryN > RETRY_MAX) { retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = "" }; saveCfg() }
             if (r.kind == "love") {
                 if (r.err.isNotEmpty()) loveUnmark()           // 出错: 这次的判定作废, 下一轮 tick 再来 (这一段特殊空闲里)
                 else { loveSet(no = nowMs() + LOVE_NO_DAYS * 86_400_000L); log("LOVE 对方判断不合适, 没有告白 ($LOVE_NO_DAYS 天内不再判定)") }       // 对方回了 [refuse to reply]: 进入冷却
@@ -9044,7 +9044,7 @@ class Comm(
                 }
             }
             if (m == null) {
-                if (keepUpstreamRetry && r.batch?.replayed != true) { saveRetryState(if (retryN == HOLD_N) 0 else retryN + 1, upstream = true); saveCfg() }
+                if (keepUpstreamRetry && r.batch?.replayed != true) { saveRetryState(if (retryN == HOLD_N) 1 else retryN + 1, upstream = true); if (retryN > RETRY_MAX) { retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = "" }; saveCfg() }
                 saveChat(); changed(); return
             }
             if (keepUpstreamRetry) {
@@ -9156,6 +9156,9 @@ class Comm(
                 retryUpstream = false
                 saveCfg()
             }
+        } else if (retryAt != 0L && retryUpstream && retryN > RETRY_MAX) {
+            retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = ""
+            saveChat(); saveCfg()
         } else if (retryAt != 0L && nowMs() >= retryAt + (if (retryUpstream) Cfg.COMM_UPSTREAM_RETRY_SECONDS else RETRY_GAP) * 1000L) {
             retryAt = if (retryUpstream) nowMs() else 0L
             if (retryUpstream) saveChat()

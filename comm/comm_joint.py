@@ -354,7 +354,7 @@ class JointMixin:
         j = self._shared_joint()                                # 切到别的聊天也算, 不能把记录丢了
         if j.get("state") != "run":
             return False
-        self._interaction_violation()
+        self._interaction_violation(j.get("pid") or self.pid)
         hp = [x for x in (j.get("hp") or []) if isinstance(x, (list, tuple)) and len(x) == 2][-(JOINT_HP_MAX - 1):]
         hp.append([self.now().isoformat(timespec="seconds"), " ".join(str(text or "").split())[:200]])
         self._joint_set({"hp": hp, "violated": True})
@@ -383,10 +383,10 @@ class JointMixin:
         until = now + timedelta(seconds=secs)
         span = f"{secs // 60} 分钟" if secs >= 60 else f"{secs} 秒"
         lost = self._joint_hp_text(j)
+        if not local:                                           # 约定属于别的聊天对象: 不能记到当前聊天里, 也不能提前清掉未汇报的扣血记录
+            return True
         if j.get("hp"):
             self._joint_set({"hp": []})
-        if not local:                                           # 约定属于别的聊天对象: 不能记到当前聊天里
-            return True
         self._joint_note(f"联合行动中用户 {now:%H:%M} 开始休息了: 这次休息 {span}, 到 {until:%H:%M} 结束, 你与用户同步休息." + ((" " + lost) if lost else ""))
         self._joint_speak("[系统] 联合行动中用户刚刚开始休息 (见上一条联合行动记录). "
                           f"请按人设回应用户一句 (话题和语气自己定, 不要透露日程); 如果实在不方便, 返回{REFUSE}.")

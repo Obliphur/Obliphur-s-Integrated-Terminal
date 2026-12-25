@@ -189,4 +189,27 @@ assert cs.other_status(boundary - timedelta(microseconds=1))["kind"] == "focus"
 assert cs.other_status(boundary)["kind"] == "rest"
 assert cs._cur_free(boundary, min_left=0)[0] == boundary
 assert cs.ai_free_at() == boundary and cs._mk("ai", "等我休息再回")["due"] == int(boundary.timestamp() * 1000)
+
+# 回归：切到别的人设后，联合行动扣血必须结算给约定对象而非当前窗口对象；非本地休息不得提前清空未汇报的 hp 记录
+viol_path = os.path.join(root, "joint-foreign-hp")
+viol_personas = os.path.join(viol_path, "personas")
+os.makedirs(viol_personas, exist_ok=True)
+viol_tpl = '{"blocks":{"tension":{"violation":"[20] 违约"},"tension:events":{"joint_hp_loss":"[violation,15]"}}}'
+for name, body in (("Claudia.txt", "Claudia"), ("Other.txt", "Other"),
+                   ("Claudia_templates.json", viol_tpl), ("Other_templates.json", viol_tpl)):
+    with open(os.path.join(viol_personas, name), "w", encoding="utf-8") as f:
+        f.write(body)
+cv = Comm(viol_path, viol_personas, now=lambda: clock[0], chat_fn=lambda *a, **k: "")
+cv.set_cfg(persona="Claudia.txt", split_send=False)
+cv.state_fn = lambda: "idle"
+owner_cv = cv.pid
+begin(cv, "viol-j")
+cv.set_cfg(persona="Other.txt")
+other_cv = cv.pid
+assert cv.joint_hp_lost("违反词条")
+owner_t = interaction_norm(cv._state_of(owner_cv).get("interaction"))["tension"]
+other_t = interaction_norm(cv._state_of(other_cv).get("interaction"))["tension"]
+assert owner_t > 0 and other_t == 0, (owner_t, other_t)
+assert cv.joint_break_started(300)
+assert len(cv.cfg["joint"]["hp"]) == 1, cv.cfg["joint"]["hp"]
 print("joint_valence_check OK")

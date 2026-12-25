@@ -54,7 +54,7 @@ from .comm_persona import is_profile_name, profile_files, other_profiles_text
 from .comm_prompt import REFUSE, SHIFT_TAG, MSGS_TAG, THINK_LONG, THINK_WORDS, THINK_TIME_RE, think_text_reason, MENTAL_WORDS, mental_text_reason, JOINT_RULE, rest_function_text, prefix_prompt, native_persona_text
 from .comm_persona import is_persona_file, is_template_file
 from .comm_templates import validate_template
-from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, has_persona, dir_scope, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
+from .comm_persona import SHIFT_LO, SHIFT_HI, SHIFT_KEEP, MAX_PERSONA, MEM_MAX, PERSONA_EXT, readme_text, pid_of, love_norm, love_line, relationship_result_norm, shift_norm, shift_pairs, hm_text, shift_line, mem_fields, seed_builtin, ensure_personas, list_personas, has_persona, dir_scope, invalidate_dir_scope, room_personas, persona_title, uses_prefix, system_head, PERSONA_HEAD, persona_system, persona_labels, read_persona, read_partner_profile, is_partner_profile_name, PARTNER_MODES, PARTNER_FREQS, normalize_partner_mode, normalize_partner_freq, COMPANION_SEP, companion_base, is_companion_name, companion_files, companions_of, routine_name_of, read_routine, read_persona_full, read_persona_rules, read_persona_prompt, import_persona, sleep_delay_norm, sleep_delay_pairs, tired_break_norm
 from .comm_const import *
 from .comm_rules import typing_delay_rules
 
@@ -1333,6 +1333,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
     def _write_persona_raw(self, name: str, text: str):
         try:
             write_file(os.path.join(self.personas, name), text)
+            invalidate_dir_scope()
             return True
         except (OSError, ValueError):
             return False
@@ -1436,6 +1437,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             return
         try:
             write_file(path, current_builtin)
+            invalidate_dir_scope()
             self._backup_persona_file(ASSISTANT_PERSONA)
         except (OSError, ValueError):
             pass
@@ -1470,6 +1472,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                     write_file(os.path.join(self.personas, DEFAULT_PARTNER_PROFILE), BUILTIN_PERSONAS[DEFAULT_PARTNER_PROFILE])
         except (OSError, ValueError):
             pass
+        invalidate_dir_scope()
 
     def _write_backup_text(self, name: str, text: str):
         try:
@@ -1673,6 +1676,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                 return
         try:
             write_file(os.path.join(self.personas, fname), builtin)
+            invalidate_dir_scope()
         except (OSError, ValueError):
             return
         self._backup_persona_file(fname)          # 记成"上次看到的样子": 不弹"修改人设"
@@ -1704,6 +1708,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                         continue
                 try:
                     write_file(os.path.join(self.personas, fname), builtin)
+                    invalidate_dir_scope()
                 except (OSError, ValueError):
                     continue
                 self._backup_persona_file(fname)

@@ -517,24 +517,35 @@ class InteractionMixin:
                 d["special_spoke"] = True
         self._interaction_set(d)
 
-    def _interaction_violation(self):
+    def _interaction_violation(self, target_pid: str = ""):
         """真实联合行动违规直接结算，不从聊天文本推断。"""
-        from comm.comm_persona import read_persona_rules
-        event = tension_event(read_persona_rules(self.personas, self.persona_name()), "joint_hp_loss")
+        from comm.comm_persona import list_personas, pid_of, read_persona_rules
+        pid = target_pid or self.pid
+        owner_name = (self.persona_name() if pid == self.pid
+                      else next((name for name in list_personas(self.personas) if pid_of(name) == pid), ""))
+        if not owner_name:
+            return
+        event = tension_event(read_persona_rules(self.personas, owner_name), "joint_hp_loss")
         if event is None:
             return
         condition, base = event
-        d = self._interaction_prepare()
-        status = self.other_status()
+        if pid == self.pid:
+            status = self.other_status()
+        else:
+            entries, probs, rt = self._info_of(owner_name)
+            ctx = {"pid": pid, "name": owner_name, "rt": rt, "entries": entries,
+                   "segs": [(e["kind"], e["start"]) for e in entries if e["kind"]], "probs": probs}
+            status = self.other_status(self.now(), ctx)
+        d = self._interaction_prepare(pid, status=status)
         special = self._interaction_special(status)
         burst = d["tension"] > config.COMM_TENSION_CAP
         gain = base
         if not special:
             gain = int(gain * config.COMM_TENSION_DAILY_RATE)
         interaction_add(d, condition, gain, self._ms())
-        self._interaction_set(d)
-        if special and (burst or d["tension"] > config.COMM_TENSION_CAP):
-            self._interaction_reply(True, True, int(status["end"].timestamp() * 1000))
+        self._interaction_set(d, pid)
+        if special and status and (burst or d["tension"] > config.COMM_TENSION_CAP):
+            self._interaction_reply(True, True, int(status["end"].timestamp() * 1000), pid=pid)
 
     def apply_room_action_vt(self, actor_id: str, actions: list[dict]) -> tuple[float, float]:
         """小屋动作结算 Valence(V) 与 Tension(T)，复用冷却/连锁/时段/爆发倍率并自动持久化同步。"""
