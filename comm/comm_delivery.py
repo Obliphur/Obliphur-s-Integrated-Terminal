@@ -92,6 +92,7 @@ class ReplyBatch:
         self.sent_skip = 0
         self.sent_done = False
         self.replayed = False  # 完整响应只有已显示的正文，仍需结算本轮工具动作
+        self.turn = 0  # ask() 调用轮次；跨轮次时清空上一轮流式残句与 parser 状态
 
 
 ANSWER_IMAGE_TOKEN = "<oit_answer_image>"
@@ -142,8 +143,31 @@ class DeliveryMixin:
         with self._lock:
             events, self._reply_events = self._reply_events, []
         dirty = False
-        for batch, text in events:
+        for ev in events:
+            if len(ev) == 3:
+                batch, turn, text = ev
+            else:
+                batch, text = ev
+                turn = batch.turn if batch else 0
             if batch is not self._reply_batch or batch.cancelled or batch.finished or batch.epoch != self._epoch or self.hard_block():
+                continue
+            if turn < batch.turn:
+                continue
+            if turn > batch.turn:
+                if batch.turn > 0:
+                    # 同一请求进入新一轮 ask()：收回上一轮流式预览/待发残句，重置 parser
+                    retracted = self._reply_retract_shown(batch)
+                    pending_n = sum(1 for m in batch.messages if "pending_reply" in m)
+                    self._reply_discard(batch)
+                    batch.messages = []
+                    batch.parser = ReplyParts()
+                    batch.sent_skip = 0
+                    batch.sent_done = False
+                    batch.replayed = False
+                    if retracted or pending_n:
+                        dirty = True
+                batch.turn = turn
+            if not text:
                 continue
             for part in batch.parser.feed(text):
                 part = tension_clean(part).strip()
@@ -168,6 +192,20 @@ class DeliveryMixin:
             doomed = {id(m) for m in batch.messages if "pending_reply" in m}
             self.messages[:] = [m for m in self.messages if id(m) not in doomed]
             self._reply_cancel_actions(doomed, batch.messages)
+
+    def _reply_retract_shown(self, batch) -> int:
+        """最终没有正文 (拒绝 / 沉默 / 空回复): 把这一批已经流式显示出去的残句也收回来。"""
+        if not batch:
+            return 0
+        doomed = {id(m) for m in batch.messages if "pending_reply" not in m}
+        if not doomed:
+            return 0
+        self._reply_cancel_actions(doomed, batch.messages)
+        removed = [m for m in self.messages if id(m) in doomed]
+        self.messages[:] = [m for m in self.messages if id(m) not in doomed]
+        if removed and not self.viewing:
+            self.unread = max(0, self.unread - len(removed))
+        return len(removed)
 
     def _reply_cancel_actions(self, doomed, candidates):
         for m in candidates:

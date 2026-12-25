@@ -3202,7 +3202,7 @@ class CommTest {
         assertEquals("no", co.jointState())
         assertTrue(calls.size == n2 + 1 && "「拒绝」" in calls.last().second.last().second)
         co.proactiveForTestSet("invite")
-        clock = day.withHour(14).withMinute(1)
+        clock = day.withHour(14).withMinute(6)
         assertEquals("约定的开始时间已经过了", co.jointRespond(true))
         assertEquals("missed", co.jointState())
         // 用户邀请 / 要求发起联合行动: 回复用户时写 [operation] 也有效 (和主动发起一样: 词条库 → 编号 → 对用户说话)

@@ -194,6 +194,11 @@ class SchedMixin:
         parts = [self._mk("ai", part, persona=name) for part in reply_parts(text)]
         if not parts:
             return
+        for m in parts:                                     # 后台对象的消息属于它自己的聊天: 不受当前聊天对象的日程与积压影响
+            m.pop("late", None)
+            m.pop("due", None)
+            if not self.blocked():                          # 用户自己专注/睡眠时才需要藏着, 和当前聊天的行为一致
+                m.pop("hold", None)
         if wait_min and kind != "chase":
             parts[-1]["wait"] = wait_min
         st["messages"].extend([sysm, *parts])

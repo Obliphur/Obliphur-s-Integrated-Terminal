@@ -76,6 +76,7 @@ class MiscMixin:
         archive_clear(self.dir, self.pid, self.cfg["clear_ts"])
         self.cfg["memory_book"] = {}
         self.cfg["dream_notes"] = {}
+        self.cfg["subagents"] = {}       # 子代理的短期上下文里存的是清空前的用户原文, 也得跟着清掉
         self._mem_next = self._dream_next = 0
         old_interaction = mem_fields(self.cfg)["interaction"]
         self.cfg["interaction"] = mem_fields({"interaction": {"offenses": old_interaction["offenses"],

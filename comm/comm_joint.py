@@ -239,7 +239,7 @@ class JointMixin:
         if st == "invite":
             return head + " · " + tr("{name} 邀请你一起行动", name=who)
         if st == "yes":
-            if getattr(self, "contract", None) is not None and self.contract.active:
+            if self.contract_fn():
                 return ""
             return head + " · " + tr("{name} 已接受, 到点后在合约页开始行动", name=who)
         if st in ("no", "missed"):
@@ -257,7 +257,8 @@ class JointMixin:
             return
         a, _b = self._joint_span(j)
         if ans == "yes":
-            self._joint_set({"state": "yes" if a is not None and self.now() < a else "missed"})
+            deadline = a + timedelta(seconds=JOINT_LATE) if a is not None else None      # 与 joint_pending 的可开始窗口一致
+            self._joint_set({"state": "yes" if deadline is not None and self.now() <= deadline else "missed"})
         else:
             self._joint_set({"state": "no"})
 
@@ -350,7 +351,7 @@ class JointMixin:
 
     def joint_hp_lost(self, text: str) -> bool:
         """联合行动进行中用户损失了生命值 (app 在违反词条 / 解除网络禁令时调用): 记下时间和内容, 等下一次开始休息 / 合约结束时一起告诉对方."""
-        j = self._joint()
+        j = self._shared_joint()                                # 切到别的聊天也算, 不能把记录丢了
         if j.get("state") != "run":
             return False
         self._interaction_violation()
@@ -373,7 +374,8 @@ class JointMixin:
         """联合行动进行中用户开始休息了 (app 在休息开始时调用): 告诉对方这次休息的时间, 连同之前记下的生命值损失; 调用一次 API, 对方可以回应."""
         if not self.leader():
             return False
-        j = self._joint()
+        j = self._shared_joint()
+        local = j.get("pid") == self.pid
         if j.get("state") != "run":
             return False
         now = self.now()
@@ -383,6 +385,8 @@ class JointMixin:
         lost = self._joint_hp_text(j)
         if j.get("hp"):
             self._joint_set({"hp": []})
+        if not local:                                           # 约定属于别的聊天对象: 不能记到当前聊天里
+            return True
         self._joint_note(f"联合行动中用户 {now:%H:%M} 开始休息了: 这次休息 {span}, 到 {until:%H:%M} 结束, 你与用户同步休息." + ((" " + lost) if lost else ""))
         self._joint_speak("[系统] 联合行动中用户刚刚开始休息 (见上一条联合行动记录). "
                           f"请按人设回应用户一句 (话题和语气自己定, 不要透露日程); 如果实在不方便, 返回{REFUSE}.")
@@ -394,20 +398,27 @@ class JointMixin:
         合约结束后的同步休息中: 对方的休息也跟着结束, 立即重新计算日程."""
         if not self.leader():
             return False
-        j = self._joint()
+        j = self._shared_joint()
+        local = j.get("pid") == self.pid
         now = self.now()
         if j.get("state") == "run":
+            if not local:                                       # 约定属于别的聊天对象: 不往当前聊天里写
+                return True
             mine = {"focus": "专注", "break": "休息", "sleep": "睡眠"}.get(self.state_fn(), "空闲")
             self._joint_note(f"联合行动中用户 {now:%H:%M} 结束了休息, 现在用户{mine}, 你的状态也跟着变成{mine} (不再休息).")
             return True
         if j.get("state") != "rest" or self._joint_rest_left(j) <= 0:
             return False
         was = _joint_time(j["rest_until"])
-        self._rt_sync_safe()
+        if local:
+            self._rt_sync_safe()
         self._joint_set({"rest_until": now.isoformat(timespec="seconds")})
         if j.get("scheduled_reward"):
-            self._rt_sync_safe()
-            self._joint_note(f"共同休息在 {now:%H:%M} 结束，你从此刻接续自己的剩余休息，按 OIT 实时日程为准。")
+            if local:
+                self._rt_sync_safe()
+                self._joint_note(f"共同休息在 {now:%H:%M} 结束，你从此刻接续自己的剩余休息，按 OIT 实时日程为准。")
+            return True
+        if not local:
             return True
         self._joint_note(f"用户 {now:%H:%M} 结束了休息 (原定休息到 {was:%H:%M}), 你也跟着结束休息, 现在需要重新计算日程.")
         return True
@@ -480,10 +491,10 @@ class JointMixin:
             self._joint_follow(j, now)
         if a is None:
             return
-        if st == "wait" and now > a:                          # 一直没有回复, 约定的开始时间过了
+        if st == "wait" and now > a + timedelta(seconds=JOINT_LATE):      # 一直没有回复, 超过了可开始窗口
             if self.leader():
                 self._joint_set({"state": "missed"})
-        elif st == "invite" and now > a:                      # 对方发起的邀请, 用户一直没有接受 / 拒绝, 约定的开始时间过了
+        elif st == "invite" and now > a + timedelta(seconds=JOINT_LATE):  # 对方发起的邀请, 用户一直没有接受 / 拒绝
             if self.leader():
                 self._joint_set({"state": "missed"})
                 if not foreign:
@@ -788,7 +799,7 @@ class JointMixin:
         if j.get("state") != "invite" or not self._joint_invite_ready(j):
             return "没有等你回复的联合行动邀请"
         a, _b = self._joint_span(j)
-        if a is not None and self.now() > a:
+        if a is not None and self.now() > a + timedelta(seconds=JOINT_LATE):
             self._joint_set({"state": "missed"})
             return "约定的开始时间已经过了"
         self._joint_set({"state": "yes" if accept else "no"})

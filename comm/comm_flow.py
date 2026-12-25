@@ -169,7 +169,7 @@ class FlowMixin:
         raw_auto = str(st.get("mem_auto") or "").strip()[:MEM_MAX]
         auto = raw_auto
         live = str(st.get("mem_live") or "").strip()[:MEM_MAX] if include_live else ""
-        target_pid = pid or (self.pid if st is self._active_state() or not pid else "")
+        target_pid = pid or self.pid
         owner_name = next((name for name in list_personas(self.personas) if pid_of(name) == target_pid), self.persona_name())
         is_primary = self.is_primary_persona(owner_name) if hasattr(self, "is_primary_persona") else True
         rel = love_line(st) if is_primary else ""             # 亲密关系仅对主人设生效
@@ -266,8 +266,13 @@ class FlowMixin:
             self._mem_next = self._ms() + 60_000
             return
         data = comm_book.unpack(reply)
-        text = comm_book.safe_summary(self.cfg, data.get('mem_auto'), evidence)
-        changed = comm_book.ingest(self.cfg, data, evidence, self._ms())
+        try:
+            text = comm_book.safe_summary(self.cfg, data.get('mem_auto'), evidence)
+            changed = comm_book.ingest(self.cfg, data, evidence, self._ms())
+        except Exception as e:      # noqa: BLE001 — 模型跑出奇怪数据不能卡死 tick 或变成每个 tick 重发
+            self.log(f"MEM ingest FAIL {type(e).__name__}: {e}")
+            self._mem_next = self._ms() + 30 * 60 * 1000
+            return
         if not text and not changed and not isinstance(data.get('memories'), list):
             self._mem_next = self._ms() + 30 * 60 * 1000
             return
@@ -384,7 +389,12 @@ class FlowMixin:
         valid = {m.get('uid') for m in evidence}
         for card in parsed.get('topic_cards', []):
             card['source_uids'] = [u for u in card.get('source_uids', []) if u in valid]
-        changed = comm_book.ingest(self.cfg, comm_book.unpack(reply), evidence, now_ms)
+        changed = False
+        try:
+            changed = comm_book.ingest(self.cfg, comm_book.unpack(reply), evidence, now_ms)
+        except Exception as e:      # noqa: BLE001 — 同上: 不能卡死 tick 或每个 tick 重发
+            self.log(f"DREAM ingest FAIL {type(e).__name__}: {e}")
+            self._dream_next = now_ms + 30 * 60 * 1000
         if parsed["mem_auto"]:
             clean_auto = comm_book.safe_summary(self.cfg, parsed["mem_auto"], evidence)
             if clean_auto and clean_auto != str(self.cfg.get("mem_auto") or ""):
@@ -583,9 +593,10 @@ class FlowMixin:
                     pass
         else:
             try:
-                has_schedule = bool(self.has_schedule(owner_name) if hasattr(self, "has_schedule") else False)
-            except Exception:
-                pass
+                _entries, _probs, _rt = self._info_of(owner_name)
+                has_schedule = bool(_rt or _entries)
+            except Exception as e:      # noqa: BLE001
+                self.log(f"SCHEDULE probe FAIL {type(e).__name__}: {e}")
         mem_live = str(st.get("mem_live") or "") if isinstance(st, dict) else ""
         has_sermon_mem = any(k in mem_live for k in ("说教", "抵触", "违约", "熬夜未改", "拖延未改", "敷衍"))
         has_sermon = ("sermon_resistance" in persona_text) or bool(tension_rules(persona_text))
@@ -748,10 +759,6 @@ class FlowMixin:
         def used(tokens, cached):
             self.log(f"USAGE {kind} input={tokens} cached={cached}")
 
-        def stream_delta(text):
-            with self._lock:
-                self._reply_events.append((batch, text))
-
         mental_reason = ""
         mental_task = ""
         if kind in ("user", "retry"):
@@ -782,11 +789,22 @@ class FlowMixin:
             think_kw["web"] = True
             self.log(f"NET {kind} 带联网搜索 (还剩 {max(0, int(self._net().get('until') or 0) - self._ms()) // 1000} 秒)")
 
+        ask_turn = [0]
+
         def ask(m):
+            ask_turn[0] += 1
+            turn = ask_turn[0]
+            with self._lock:
+                self._reply_events.append((batch, turn, ""))
+
+            def round_delta(text):
+                with self._lock:
+                    self._reply_events.append((batch, turn, text))
+
             kwargs = dict(max_tokens=CHAT_TOKENS, temperature=CHAT_TEMPERATURE, timeout=CHAT_TIMEOUT,
                           cache=True, on_usage=used, tools=True, **think_kw)
             if self.chat_fn is ai_assist.chat_messages:
-                kwargs["on_delta"] = stream_delta
+                kwargs["on_delta"] = round_delta
                 kwargs["room_action"] = same_room
                 kwargs["reading_tools"] = bool(getattr(self, "reading_mode", False))
                 kwargs["answer_image"] = bool(self.answer_images_on()) if hasattr(self, "answer_images_on") else False

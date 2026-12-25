@@ -143,7 +143,8 @@ internal object CommArchive {
     }
 
     @Synchronized fun append(dir: File, pid: String, rows: List<Row>): Int {
-        if (!validPid.matches(pid) || rows.isEmpty()) return 0
+        if (!validPid.matches(pid)) return -1
+        if (rows.isEmpty()) return 0
         val paths = Paths(dir, pid)
         return runCatching {
             val idx = index(paths)

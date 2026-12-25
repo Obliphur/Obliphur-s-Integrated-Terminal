@@ -303,10 +303,9 @@ class StatusMixin:
         if persona_name == self.persona_name():
             s = self.other_status(now)
         else:
-            rt_text = read_routine(self.personas, persona_name)
-            rt = routine.parse(rt_text) if rt_text else None
-            entries = [] if rt else schedule_entries(rt_text)
-            ctx = {"pid": pid_of(persona_name), "name": persona_name, "rt": rt, "entries": entries}
+            entries, probs, rt = self._info_of(persona_name)      # 跟当前对象一样套用起点平移 / 睡眠延后, 并带缓图
+            ctx = {"pid": pid_of(persona_name), "name": persona_name, "rt": rt, "entries": entries,
+                   "segs": [(e["kind"], e["start"]) for e in entries if e["kind"]], "probs": probs}
             s = self.other_status(now, ctx)
         return s["kind"] if s and s.get("kind") in STATUS_TEXT else "idle"
 

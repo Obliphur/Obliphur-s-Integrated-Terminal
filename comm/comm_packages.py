@@ -278,7 +278,8 @@ class PackageMixin:
                                  for item_id in item_ids]
                           for part, item_ids in package['outfit'].items()}
                 presets = wardrobe.setdefault("outfits", {}).setdefault(actor_id, [])
-                presets.append({"id": package_id, "name": package["name"], "outfit": outfit})
+                if len(presets) < 10 and not any(entry.get("id") == package_id for entry in presets):
+                    presets.append({"id": package_id, "name": package["name"], "outfit": outfit})   # 跟配装上限一致
             if package.get("event_id"):
                 package.update(state="opened", room_id="")
             else:

@@ -23,8 +23,11 @@ PROMPT = """
 
 
 def _day(s):
+    s = str(s or '').strip()
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', s):       # 只认 YYYY-MM-DD: 跟安卓一致, 不接受 20261120 这种裸数字
+        return ''
     try:
-        return date.fromisoformat(str(s)).isoformat()
+        return date.fromisoformat(s).isoformat()
     except ValueError:
         return ''
 
@@ -90,6 +93,9 @@ def capture(st, now, evidence=()):
     if book.get('auto', '') == auto and book.get('live', '') == live:
         return
     rows = dict(_rows(st))
+    suppressed = {r['text'] for r in rows.values() if r.get('muted') or r['status'] == 'superseded'}       # 静音/作废的原文不再重新落行
+    verified = {r['text'] for r in rows.values() if r['lane'] == 'book'}                             # 已有结构化条目的事实
+    tombstones = {r.get('digest') for r in rows.values() if r.get('digest')}
     for lane, value in [('auto', auto), ('live', live)]:
         if book.get(lane, '') == value:
             continue
@@ -115,6 +121,8 @@ def capture(st, now, evidence=()):
                     rows[key] = _change(row, ts, status='superseded')
         for order, (slot, text) in enumerate(items):
             if text in by_text:
+                continue
+            if text in suppressed or (lane == 'auto' and text in verified) or _id('deleted', text) in tombstones:
                 continue
             key = _id(lane, text)
             if key in rows and (rows[key].get('muted') or rows[key]['status'] == 'deleted'):
@@ -251,7 +259,8 @@ def safe_summary(st, raw, evidence):
         return ''
     hidden = {r['text'] for r in _rows(st).values() if r.get('muted') or r['status'] == 'superseded'}
     deleted = {r.get('digest') for r in _rows(st).values() if r['status'] == 'deleted'}
-    fictional = bool(evidence) and all(FICTION.search(str(m.get('text', ''))) for m in evidence if m.get('role') == 'me')
+    mine = [m for m in evidence if m.get('role') == 'me']
+    fictional = bool(mine) and all(FICTION.search(str(m.get('text', ''))) for m in mine)
     if fictional:
         return ''
     return '\n'.join('- ' + t for _, t in parse_live_entries(sanitize_mem(raw))
@@ -306,13 +315,16 @@ def ingest(st, data, evidence, now):
             continue
         if any(r.get('muted') and r['text'] == text for r in rows.values()):
             continue
+        if _id('deleted', text) in {r.get('digest') for r in rows.values() if r.get('digest')}:
+            continue                                        # 用户删过的内容不能被模型重新写回来
         key = _id('book', kind + '|' + text)
         prev = rows.get(key)
         if prev and (prev['status'] not in ACTIVE or prev.get('pinned') or
                      not set(ids).difference(prev.get('uids', []))):
             continue
         since = _day(item.get('since')) or (prev or {}).get('since') or today.isoformat()
-        if _day(item.get('until')) and item['until'] < since:
+        until = _day(item.get('until'))
+        if until and until < since:
             continue
         if old and key != old['id']:
             rows[old['id']] = _change(old, now, status='superseded')
@@ -321,9 +333,13 @@ def ingest(st, data, evidence, now):
         rows[key] = _new(key, kind, text, max(now, _int(prev.get('ts')) + 1), source=source,
                     uids=list(dict.fromkeys(prev.get('uids', []) + ids))[-16:], scope=_line(item.get('scope'), 140),
                     count=count, since=since,
-                    until=_day(item.get('until')), due=due, supersedes=old['id'] if old else prev.get('supersedes', ''),
+                    until=until, due=due, supersedes=old['id'] if old else prev.get('supersedes', ''),
                     status='waiting' if kind in ('commitment', 'followup') else 'active',
                     confidence=min(0.8, 0.35 + 0.1 * count) if source == 'inferred' else 0.95)
+        for lane in ('auto', 'live'):
+            legacy = rows.get(_id(lane, text))                # 同一事实有了结构化记录, 旧投影行让位, 避免绕过静音/纠正
+            if legacy and legacy['status'] in ACTIVE and not legacy.get('pinned'):
+                rows[_id(lane, text)] = _change(legacy, now, status='superseded')
     if rows == _rows(st):
         return False
     _save(st, rows)
@@ -350,11 +366,13 @@ def update(st, key, action, text, due, now):
         rows[key] = _change(row, now, **{('pinned' if 'pin' in action else 'muted'): not action.startswith('un')})
     elif action == 'delete':
         # 只留合并所需的墓碑、来源编号和内容摘要，不在记忆簿中保留正文。
-        rows[key] = _change(row, now, status='deleted', text='', scope='', digest=_id('deleted', row['text']))
+        rows[key] = _change(row, now, status='deleted', text='', scope='', digest=_id('deleted', row['text']), muted=True)
     elif action == 'done':
         rows[key] = _change(row, now, status='done', due='')
     elif action == 'defer' and _day(due):
-        rows[key] = _change(row, now, status='deferred', due=due, lane='book')
+        due = _day(due)
+        body = DUE.sub('[回访:' + due + ']', row['text'])          # 正文里的回访日期要跟着改, 不能和 due 字段矛盾
+        rows[key] = _change(row, now, status='deferred', due=due, lane='book', text=body)
     else:
         return False
     if action in ('delete', 'mute', 'correct', 'done', 'defer'):

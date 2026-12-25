@@ -2622,7 +2622,7 @@ def _selftest():
     # 约定的开始时间过了还没回复: 错过; 回复得太晚也算错过
     clock[0] = day.replace(hour=15, minute=0)
     cn._joint_set({"state": "wait"})
-    clock[0] = day.replace(hour=15, minute=1)
+    clock[0] = day.replace(hour=15, minute=6)
     cn.tick()
     assert cn._joint()["state"] == "missed" and cn.joint_status_text().endswith("已错过") and not cn.joint_busy()
     cn._joint_set({"state": "wait"})
@@ -2756,7 +2756,7 @@ def _selftest():
     assert len(calls) == n0 + 1 and "「拒绝」" in calls[-1][1][-1]["content"] and "下次" in co.visible()[-1]["text"], "拒绝也会再调用一次 API"
     assert any("用户拒绝了你发起的联合行动" in m["text"] for m in co.messages if m["role"] == "sys")
     co._joint_set({"state": "invite"})
-    clock[0] = day.replace(hour=14, minute=1)
+    clock[0] = day.replace(hour=14, minute=6)
     assert co.joint_respond(True) == "约定的开始时间已经过了" and co._joint()["state"] == "missed"
     # 发出的邀请 5 分钟没人接受: 自动清理 (1.0.428)
     clock[0] = day.replace(hour=14, minute=10)

@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import shutil
 import threading
 import time
 import unicodedata
@@ -477,7 +478,10 @@ def normalize_room(raw: dict) -> dict:
     wardrobe_raw = raw.get("wardrobe") if isinstance(raw.get("wardrobe"), dict) else {}
     is_bedroom = rid == "my_home" or (bool(raw.get("builtin")) and rid.startswith("home_"))
     if wardrobe_raw:
-        inventory = normalize_items(wardrobe_raw.get("items"), owner_id=owner)
+        if wardrobe_raw.get("enabled") is False and not wardrobe_raw.get("items"):
+            inventory = []                                       # 明确关闭的衣柜不凭空生成衣物
+        else:
+            inventory = normalize_items(wardrobe_raw.get("items"), owner_id=owner)
         if is_bedroom and not raw.get("renovated"):
             known_ids = {item["id"] for item in inventory}
             inventory.extend(item for item in default_items(owner) if item["id"] not in known_ids)
@@ -1321,8 +1325,13 @@ class RoomStore(PackageMixin):
                     logs = data.get("logs") or []
                     if isinstance(logs, list):
                         self.logs = [x for x in logs[-MAX_ROOM_LOGS:] if isinstance(x, dict)]
-            except (OSError, json.JSONDecodeError, ValueError):
-                pass
+            except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError, KeyError) as exc:
+                # 存档读坏了先把原文件留底, 不能被后面的默认数据直接覆盖掉
+                try:
+                    shutil.copy2(self.path, self.path + ".bak")
+                except OSError:
+                    pass
+                self.load_error = f"{type(exc).__name__}: {exc}"
         repaired = self._ensure_builtins()
         self._bootstrap_links()
         self.ensure_outfit("user")
@@ -2336,6 +2345,7 @@ class RoomStore(PackageMixin):
         for item_id in desired_ids:
             self.clothing_locations[item_id] = {"state": "worn", "owner": actor_id,
                                                  "item": copy.deepcopy(catalog[item_id])}
+        self._prune_stale_clothing_modifiers()
         self.save()
         self._maybe_grant_impression_clothing(actor_id)
         return ""
@@ -2650,6 +2660,7 @@ class RoomStore(PackageMixin):
 
     def _finish_clothing_action(self, room_id: str, actor_id: str, item: dict, verb: str,
                                 hand: str = "") -> str:
+        self._prune_stale_clothing_modifiers()
         if hand:
             self._detach_hand(actor_id, hand)
             self._set_hand(actor_id, hand, "used", f"调整衣物：{verb}{item.get('name') or item.get('id')}")
@@ -2657,6 +2668,23 @@ class RoomStore(PackageMixin):
                         f"{self.name_map.get(actor_id, actor_id)}{verb}了{item.get('name') or item.get('id')}。")
         self.save()
         return ""
+
+    def _prune_stale_clothing_modifiers(self):
+        """只保留确实穿在身上的修饰词记录: 衣物脱下 / 易主后旧穿着者的记录要清掉, 否则再穿时旧修饰会复活。"""
+        worn = {}
+        for item_id, location in (self.clothing_locations or {}).items():
+            if isinstance(location, dict) and location.get("state") == "worn":
+                worn[str(item_id)] = location.get("owner")
+        for actor_id in list(self.clothing_modifiers or {}):
+            modifiers = self.clothing_modifiers.get(actor_id)
+            if not isinstance(modifiers, dict):
+                self.clothing_modifiers.pop(actor_id, None)
+                continue
+            for item_id in list(modifiers):
+                if worn.get(item_id) != actor_id:
+                    modifiers.pop(item_id, None)
+            if not modifiers:
+                self.clothing_modifiers.pop(actor_id, None)
 
     def change_clothing_modifier(self, room_id: str, actor_id: str, target_id: str,
                                  item_id: str, operation: str, modifier: str = "",
@@ -2699,6 +2727,12 @@ class RoomStore(PackageMixin):
             modifiers = []
         item["modifiers"] = modifiers
         self.clothing_modifiers.setdefault(target_id, {})[item_id] = list(modifiers)
+        for other in list(self.clothing_modifiers):               # 别的角色留着同一条衣物的旧记录会复活旧修饰
+            if other != target_id:
+                (self.clothing_modifiers.get(other) or {}).pop(item_id, None)
+        location = self.clothing_locations.get(item_id)
+        if isinstance(location, dict) and isinstance(location.get("item"), dict):
+            location["item"]["modifiers"] = list(modifiers)          # 衣物本体数据跟着同步
         self.outfits[target_id] = outfit
         target_name = self.name_map.get(target_id, target_id)
         item_name = item.get("name") or item_id
@@ -3118,6 +3152,8 @@ class RoomStore(PackageMixin):
             if kind in ("focus", "sleep"):
                 # 专注/睡眠时解除跟随与牵手，独自回房反锁
                 self.following.pop(aid, None)
+                for follower in [other for other, leader in self.following.items() if leader == aid]:
+                    self.following.pop(follower, None)            # 跟着它的也得松开, 不能一起被拖进反锁的房间
                 self._release_all_hands(aid)
                 if self.occupants.get(aid) != own_rid:
                     self.enter_room(aid, own_rid, actor_name=name, force=True, name_map=name_map)
@@ -3400,7 +3436,7 @@ class RoomStore(PackageMixin):
                 self.last_user_interact[aid] = now
                 self.activities.pop(aid, None)
                 self.raise_attention(aid, ATTENTION_SPEECH, now)
-        elif "all" in targets or "user" in targets:
+        elif ("all" in targets or "user" in targets) and "user" in occ:      # 用户不在场时 NPC 自己说话不算和用户的互动
             self.room_counts[sender] = self.room_counts.get(sender, 0) + 1
             self.last_user_interact[sender] = now
             self.raise_attention(sender, ATTENTION_SPEECH, now)
@@ -4120,9 +4156,13 @@ def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, acto
         str(awareness or ""),
         " ".join(str(e.get("text") or "") for e in (visible_logs or [])[-6:]),
     ])
+    held_clothing = any(loc.get("state") == "carried" and loc.get("owner") == actor_id
+                        for loc in (store.clothing_locations or {}).values())
+    held_package = any(pkg.get("state") == "carried" and pkg.get("owner") == actor_id
+                       for pkg in (store.clothing_packages or {}).values())
     need_wardrobe_detail = (
         "衣柜" in str(actor_pos or "")
-        or any(h.get("state") in ("clothing", "package") for h in store.hands_of(actor_id).values())
+        or held_clothing or held_package                       # 手里拿着衣物 / 包裹时需要完整明细
         or any(w in recent_blob for w in _CLOTHING_WORDS)
     )
 
@@ -4720,6 +4760,8 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
     if not actor_id:
         return {"ok": False, "error": "当前未选择人设"}
     args = args if isinstance(args, dict) else {}
+    if all_names:
+        store.name_map = dict(all_names)            # 手机路径没有界面写名字表, 系统日志会变回内部 id
     results = []
     cur_rid = store.occupants.get(actor_id) or persona_room_id(actor_id)
     store.append_daily_outfit_hint(actor_id, cur_rid, actor_name)
@@ -4767,7 +4809,12 @@ def execute_room_tool(store: RoomStore, actor_id: str, actor_name: str,
     bind = str(args.get("bind_hands") or "").strip()
     if bind in ("left", "right", "both", "release"):
         target = str(args.get("bind_target") or "user").strip() or "user"
-        if bind == "release":
+        here = store.occupants.get(actor_id)
+        if target == actor_id:
+            results.append("束缚失败：不能束缚自己")
+        elif store.occupants.get(target) != here:
+            results.append("束缚失败：双方必须在同一房间")
+        elif bind == "release":
             store.set_hand_bound(target, "both", False)
             results.append(f"已放开 {all_names.get(target, target)} 的双手")
         else:

@@ -466,6 +466,28 @@ def main():
         held_m["shown"] = c._ms()
         c_peer.apply_doc(c.sync_doc())
         assert not peer_held.get("hold") and peer_held["at"] == "2026-11-24T05:30:00", peer_held
+        # 回归：多轮 ask() 共用同一个 batch 时，进入新一轮必须收回上一轮流式残句并重置 parser，不吞掉新一轮真回复
+        c.clear()
+        batch_mr = c._reply_begin()
+        c._reply_events.append((batch_mr, 1, "旧残句\n<oit_message>\n"))
+        c._reply_drain()
+        stale_m = batch_mr.messages[0]
+        stale_m.pop("pending_reply", None)
+        stale_m.pop("hold", None)
+        stale_m.pop("reply_ready", None)
+        c.viewing = False
+        c.unread = 1
+        c._reply_events.append((batch_mr, 1, "半截尾巴"))
+        c._reply_events.append((batch_mr, 2, ""))
+        c._reply_events.append((batch_mr, 2, "新一轮真回复\n<oit_message>\n"))
+        c._reply_drain()
+        assert all(m["text"] != "旧残句" for m in c.messages), c.messages
+        assert c.unread == 0, f"收回已展示残句应回退 unread: {c.unread}"
+        assert [m["text"] for m in batch_mr.messages] == ["新一轮真回复"], batch_mr.messages
+        c._finish("user", None, "新一轮真回复\n<oit_message>\n第二段", "", epoch=c._epoch, batch=batch_mr)
+        mr_ai = [m["text"] for m in c.messages if m["role"] == "ai"]
+        assert mr_ai == ["新一轮真回复", "第二段"], mr_ai
+
         # 回归：缓存主动消息在 blocked() 时不得提前计未读/响铃，解除 hold 后只计一次
         pro_dir = tempstore.mkdtemp("misc", prefix="comm-delivery-pro-")
         pro_now = [datetime(2027, 5, 2, 9, 0, 0)]

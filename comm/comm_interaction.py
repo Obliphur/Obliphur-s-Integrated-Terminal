@@ -281,6 +281,8 @@ def interaction_valence_add(d, events, burst_rate, now_ms, sleep=False):
     """按冷却、连锁与爆发倍率结算，单条用户消息最多变化 40 点。"""
     total = 0
     for condition, base in events:
+        if base is None:
+            continue
         repeat, until = condition_repeat_rate(d["valence_cooldowns"], condition, now_ms)
         shift = int(base * repeat)
         shift = int(shift * (config.COMM_TENSION_CHAIN_RATE if now_ms < d["valence_chain_until"] else 1.0))
@@ -371,9 +373,12 @@ class InteractionMixin:
         rules = valence_rules(persona)
         if condition not in rules:
             return False
+        base = rules[condition][0]
+        if base is None:                                        # [X] 不定量: 与安卓一致按缺省 -40 结算
+            base = -40
         d = self._interaction_prepare()
         burst_rate = valence_burst_rules(persona)["burst_rate"]
-        interaction_valence_add(d, [(condition, rules[condition][0])], burst_rate, self._ms())
+        interaction_valence_add(d, [(condition, base)], burst_rate, self._ms())
         self._interaction_set(d)
         return True
 
@@ -794,7 +799,7 @@ class InteractionMixin:
         text = read_persona_rules(self.personas, owner_name)
         st = self._state_of(target_pid)
         msgs = self.messages if target_pid == self.pid else st.get("messages", [])
-        mem_live = str(self.cfg.get("mem_live") if target_pid == self.pid else st.get("mem_live") or "")
+        mem_live = str((self.cfg.get("mem_live") if target_pid == self.pid else st.get("mem_live")) or "")
         share_on = bool(self.share_on()) if hasattr(self, "share_on") else False
         cond_days = self._cond_days(refresh=False) if hasattr(self, "_cond_days") else (self.cfg.get("cond_days") or {})
         now = self.now()

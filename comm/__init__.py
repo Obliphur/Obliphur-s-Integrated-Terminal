@@ -185,7 +185,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self.scenario_ask = None     # 用户申请开启情景模拟, 等人设明确同意; 仅本机
         self._share_end = ""           # 排着的"总结这次 share data"请求 (对方正在回别的话时等一等)
         self.on_change = None          # 界面线程里调用
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()      # 可重入: save_cfg 会在已持锁的路径 (如 execute_phone_room_action) 里被调到
         self._wlock = threading.Lock()
         self._pending = {}
         self._writing = False
@@ -401,13 +401,14 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self.pid = pid_of(self.cfg.get("persona") or "")
         self._load_state(self._read_chat(self.pid))
 
-    def set_persona(self, name: str):
-        """换聊天对象: 现在这个的记录先存好, 换成那个对象自己的记录 (各聊各的). 换的时候还在等的回复不要了 (记录里还是没回的那条)."""
+    def set_persona(self, name: str) -> bool:
+        """换聊天对象: 现在这个的记录先存好, 换成那个对象自己的记录 (各聊各的). 换的时候还在等的回复不要了 (记录里还是没回的那条).
+        返回是否真的换了对象 (换了 True, 本来就是它 False)."""
         name = str(name or "")
         new = pid_of(name)
         if new == self.pid:
             self.cfg["persona"] = name
-            return
+            return False
         self.voice.stop()
         self.music_player.stop()
         self._music_actions.clear()
@@ -426,6 +427,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         self.error = ""
         self.unread = 0
         self.reload_schedule("换人设")
+        return True
 
     def _take_id(self) -> int:
         self._next_id += 1
@@ -561,8 +563,10 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
 
     def save_cfg(self):
         """设置存 comm_config.json; 现在聊的这个对象的清空时刻 / 重试 / 主动消息标记跟着它的聊天记录走, 不存在这里."""
-        out = {k: v for k, v in self.cfg.items() if k not in CHAT_KEYS and k not in ("split_send", "split_interval")}
-        self._write_async(self.cfg_path, json.loads(json.dumps(out)))
+        with self._lock:                                # 后台线程会往 cfg 里写子代理上下文, 遍历前先上锁
+            out = {k: v for k, v in self.cfg.items() if k not in CHAT_KEYS and k not in ("split_send", "split_interval")}
+            payload = json.loads(json.dumps(out))
+        self._write_async(self.cfg_path, payload)
 
     def save_chat(self):
         comm_book.capture(self.cfg, self._ms())
@@ -756,6 +760,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                     e["pinged"] = True
                 if m["role"] == "me" and m.get("no_reply"):
                     e["no_reply"] = True
+                if m.get("chased"):
+                    e["chased"] = True                         # 一条消息最多追问一次, 换主端不能重追
                 doc[f"m:{pid}:{m['uid']}"] = e
             if st["pro_key"]:
                 doc[f"pro:{pid}"] = st["pro_key"]
@@ -942,6 +948,11 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                         if existing is not None:
                             existing["pinged"] = True
                             touched[pid][1] = True
+                    if val.get("chased") is True:
+                        existing = next((m for m in st["messages"] if m["uid"] == uid and not m.get("chased")), None)
+                        if existing is not None:
+                            existing["chased"] = True
+                            touched[pid][1] = True
                     continue
                 m = {"id": self._take_id(), "uid": uid, "role": val["role"], "text": str(val.get("text") or ""),
                      "at": str(val.get("at") or ""), "ts": ts}
@@ -969,6 +980,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
                     m["reply_after"] = int(val["reply_after"])
                 if val.get("pinged") is True:
                     m["pinged"] = True
+                if val.get("chased") is True:
+                    m["chased"] = True
                 st["messages"].append(m)
                 fresh.append((pid, m))
                 known.add(uid)
@@ -1974,6 +1987,7 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
             if coread_wait:
                 self._coread_ask_end("{name} 没有明确同意, 共读室没有打开")
             # 主动保持沉默是已处理，不沿用「暂时不便」的重试，也不结算情绪或提交工具操作。
+            self._reply_retract_shown(batch)                 # 流式预览过的正文也不能留
             self._reply_discard(batch)
             self.error = ""
             self._catchup = False
@@ -2089,6 +2103,8 @@ class Comm(comm_book.BookMixin, RelationshipMixin, DeliveryMixin, ToolsMixin, In
         if err or refused or drop or empty:
             if coread_wait:
                 self._coread_ask_end("{name} 没有明确同意, 共读室没有打开")
+            if not err:
+                self._reply_retract_shown(batch)             # 拒绝 / 空回复: 流式预览出去的残句也要收回来
             self._reply_discard(batch)
             if err:
                 self.error = err

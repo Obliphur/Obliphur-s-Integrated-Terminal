@@ -625,6 +625,7 @@ class RoomPage(tk.Frame):
         if atype == "wardrobe_toggle":
             actor_id = str(body.get("actor_id") or "user").strip()
             item_id = str(body.get("item_id") or "").strip()
+            self._free_user_clothing_hands()
             err = self.store.change_at_wardrobe(self.store.current_room_id(), "user", actor_id, item_id)
             if not err:
                 self._notify_room_action_change()
@@ -643,6 +644,7 @@ class RoomPage(tk.Frame):
             elif atype == "wardrobe_outfit_delete":
                 err = self.store.delete_wardrobe_outfit(self.store.current_room_id(), actor_id, preset_id)
             else:
+                self._free_user_clothing_hands()
                 err = self.store.apply_wardrobe_outfit(self.store.current_room_id(), actor_id, preset_id)
                 if not err:
                     self._notify_room_action_change()
@@ -700,6 +702,7 @@ class RoomPage(tk.Frame):
             hand = str(body.get("hand") or "").strip().lower()
             wardrobe_room_id = str(body.get("wardrobe_room_id") or "").strip()
             target_id = str(body.get("target_id") or "user").strip()
+            self._free_user_clothing_hands()
             err = self.store.change_clothing(self.store.current_room_id(), "user", target_id,
                                               item_id, action, hand, wardrobe_room_id)
             if not err:
@@ -712,6 +715,7 @@ class RoomPage(tk.Frame):
             item_id = str(body.get("item_id") or "").strip()
             coverage = str(body.get("coverage") or "")
             hand = str(body.get("hand") or "")
+            self._free_user_clothing_hands()
             err = self.store.change_clothing_coverage(
                 self.store.current_room_id(), "user", target_id, item_id, coverage, hand)
             if not err:
@@ -726,6 +730,7 @@ class RoomPage(tk.Frame):
             operation = str(body.get("operation") or "").strip()
             modifier = str(body.get("modifier") or "")
             hand = str(body.get("hand") or "")
+            self._free_user_clothing_hands()
             err = self.store.change_clothing_modifier(
                 self.store.current_room_id(), "user", target_id, item_id, operation, modifier, hand)
             if not err:
@@ -1618,6 +1623,7 @@ class RoomPage(tk.Frame):
             actor_id = actor_ids.get(actor_var.get(), occupants[0])
             item_id = item["id"]
             is_worn = any(entry.get("id") == item_id for entries in self.store.outfit_of(actor_id).values() for entry in entries)
+            self._free_user_clothing_hands()
             err = self.store.change_clothing(room["id"], "user", actor_id, item_id,
                                              "remove" if is_worn else "wear",
                                              hand=self.store._clothing_hand("user"))
@@ -1633,6 +1639,7 @@ class RoomPage(tk.Frame):
             if not item:
                 return
             actor_id = actor_ids.get(actor_var.get(), occupants[0])
+            self._free_user_clothing_hands()
             err = self.store.change_clothing_coverage(
                 room["id"], "user", actor_id, item["id"], coverage,
                 hand=self.store._clothing_hand("user"))
@@ -1786,6 +1793,7 @@ class RoomPage(tk.Frame):
             item_id = take_ids.get(take_var.get())
             if not item_id:
                 return
+            self._free_user_clothing_hands()
             hand = self.store._clothing_hand("user")
             if not hand:
                 toast.warn(tr("当前没有可用的手。"))
@@ -1803,6 +1811,7 @@ class RoomPage(tk.Frame):
             item_id = store_ids.get(store_var.get())
             if not item_id:
                 return
+            self._free_user_clothing_hands()
             hand = self.store._clothing_hand("user")
             if not hand:
                 toast.warn(tr("当前没有可用的手。"))
@@ -1919,6 +1928,7 @@ class RoomPage(tk.Frame):
             item_id = selected_item_id()
             if not item_id:
                 return
+            self._free_user_clothing_hands()
             err = self.store.change_clothing_modifier(
                 room_id, "user", "user", item_id, operation, modifier,
                 hand=self.store._clothing_hand("user"))
@@ -1934,6 +1944,7 @@ class RoomPage(tk.Frame):
             item_id = selected_item_id()
             if not item_id:
                 return
+            self._free_user_clothing_hands()
             err = self.store.change_clothing_coverage(
                 room_id, "user", "user", item_id, coverage,
                 hand=self.store._clothing_hand("user"))
@@ -2164,6 +2175,7 @@ class RoomPage(tk.Frame):
         room_id = self.store.current_room_id()
         if self.store.position_of("user") != position:
             self.store.move_position("user", position, self._actor_name("user"))
+        self._free_user_clothing_hands()
         err = self.store.change_clothing(
             room_id, "user", "user", item_id, "pickup",
             hand=self.store._clothing_hand("user"))
@@ -2609,6 +2621,12 @@ class RoomPage(tk.Frame):
             return None
         self._send()
         return "break"
+
+    def _free_user_clothing_hands(self):
+        """用户在界面上直接换装: 每次点击算新的一回合, 解放只被衣物占用的手, 不然连续操作会提示没有可用的手。"""
+        for side in ("left", "right"):
+            if self.store._hand_used_for_clothing("user", side):
+                self.store._set_hand("user", side, "free", "")
 
     def _notify_room_action_change(self):
         """切换公开动作（牵手/松手/换位置）时，通知同房角色观察并决定是否回应（可 silent）。"""

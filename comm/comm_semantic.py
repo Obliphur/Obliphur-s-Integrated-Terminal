@@ -368,6 +368,20 @@ def clear_vec_cache(data_dir: str, pid: str) -> None:
             pass
 
 
+def _embed_model_fingerprint(data_dir: str) -> str:
+    """向量模型指纹：换了模型旧的缓存向量就必须作废，不然两套向量空间会混在一起算相似度。"""
+    if _CUSTOM_EMBED_FN is not None:
+        return "custom:" + str(getattr(_CUSTOM_EMBED_FN, "__name__", "fn"))
+    root = _models_root(data_dir)
+    if not root:
+        return ""
+    try:
+        st = os.stat(os.path.join(root, "embedding", "model.onnx"))
+    except OSError:
+        return ""
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
 def embed_texts_cached(data_dir: str, pid: str, texts: list[str]) -> list[list[float]] | None:
     """带磁盘增量缓存的批量向量计算；仅对未缓存文本推理，避免重复消耗 CPU。"""
     if not embedding_available(data_dir):
@@ -375,13 +389,15 @@ def embed_texts_cached(data_dir: str, pid: str, texts: list[str]) -> list[list[f
     if not texts:
         return []
     path = vec_cache_path(data_dir, pid)
+    fingerprint = _embed_model_fingerprint(data_dir)
     cache: dict[str, list[float]] = {}
     if path and os.path.isfile(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-                if isinstance(raw, dict):
-                    cache = raw
+                if (isinstance(raw, dict) and raw.get("model") == fingerprint
+                        and isinstance(raw.get("vectors"), dict)):
+                    cache = raw["vectors"]
         except (OSError, ValueError):
             cache = {}
 
@@ -409,7 +425,7 @@ def embed_texts_cached(data_dir: str, pid: str, texts: list[str]) -> list[list[f
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
-                    json.dump(cache, f, ensure_ascii=False)
+                    json.dump({"model": fingerprint, "vectors": cache}, f, ensure_ascii=False)
             except OSError:
                 pass
 

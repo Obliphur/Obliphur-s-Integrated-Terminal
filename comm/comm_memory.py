@@ -286,7 +286,9 @@ def archive_path(data_dir: str, pid: str) -> str:
 def archive_append(data_dir: str, pid: str, messages: list) -> int:
     """将超出 KEEP 窗口的旧消息追加写入本地冷归档 JSONL（仅保留可见 me/ai 对话）。"""
     path = archive_path(data_dir, pid)
-    if not path or not messages:
+    if not path:
+        return -1                                        # 路径非法也算写失败: 调用方才会保留原消息
+    if not messages:
         return 0
     rows = []
     for m in messages:

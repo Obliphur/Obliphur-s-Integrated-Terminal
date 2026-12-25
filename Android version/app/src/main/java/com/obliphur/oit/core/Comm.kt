@@ -3211,6 +3211,8 @@ class Comm(
     private var retryAt = 0L
     private var retryN = 0
     private var retryUpstream = false
+    private var retrySentParts: List<String> = emptyList()
+    private var retrySentUid = ""
     /** 最后一次清空的时刻 (毫秒); 这之前的记录不再显示, 也不会从别的设备并进来. */
     private var clearTs = 0L
     /** 记忆卡 (跟着聊天对象走; 全部由模型自动整理, UI 上不展示): 内容, 整理到哪一条 (ts), 改动时刻. */
@@ -3278,6 +3280,8 @@ class Comm(
         var retryAt = 0L
         var retryN = 0
         var retryUpstream = false
+        var retrySentParts: List<String> = emptyList()
+        var retrySentUid = ""
         var proKey = ""
         var book = JSONObject()
         var memAuto = ""
@@ -3305,7 +3309,7 @@ class Comm(
     @Volatile private var relationship = JSONObject()
     private class RelationshipResult(val epoch: Int, val trigger: String, val request: Long, val subjective: JSONObject?)
     private val relationshipResults = ConcurrentLinkedQueue<RelationshipResult>()
-    private val replyEvents = ConcurrentLinkedQueue<Pair<ReplyBatch, String>>()
+    private val replyEvents = ConcurrentLinkedQueue<Triple<ReplyBatch, Int, String>>()
     private var replyBatch: ReplyBatch? = null
     private var replyRewrite = false
     private var formatWarnings: List<String> = emptyList()
@@ -3451,6 +3455,8 @@ class Comm(
         st.retryAt = o?.optLong("retry_at", 0L) ?: 0L
         st.retryN = o?.optInt("retry_n", 0) ?: 0
         st.retryUpstream = o?.optBoolean("retry_upstream", false) ?: false
+        st.retrySentParts = o?.optJSONArray("retry_sent_parts")?.strings()?.filter { it.isNotBlank() }?.takeLast(50) ?: emptyList()
+        st.retrySentUid = o?.optString("retry_sent_uid", "") ?: ""
         st.proKey = o?.optString("pro_key", "") ?: ""
         st.memAuto = (o?.optString("mem_auto", "") ?: "").take(MEM_MAX)
         st.memLive = (o?.optString("mem_live", "") ?: "").take(MEM_MAX)
@@ -3492,6 +3498,10 @@ class Comm(
             })
         return JSONObject().put("interaction", st.interaction.json()).put("messages", arr).put("clear_ts", st.clearTs).put("retry_at", st.retryAt)
             .put("retry_n", st.retryN).put("retry_upstream", st.retryUpstream).put("pro_key", st.proKey)
+            .apply {
+                if (st.retrySentParts.isNotEmpty()) put("retry_sent_parts", JSONArray(st.retrySentParts.takeLast(50)))
+                if (st.retrySentUid.isNotEmpty()) put("retry_sent_uid", st.retrySentUid)
+            }
             .put("memory_book", JSONObject(st.book.toString()))
             .put("mem_auto", st.memAuto).put("mem_live", st.memLive).put("mem_upto", st.memUpto).put("mem_ts", st.memTs)
             .put("mem_auto_ts", st.memAutoTs).put("mem_live_ts", st.memLiveTs).put("cut_until", st.cutUntil)
@@ -3519,7 +3529,7 @@ class Comm(
         book = st.book
         relationship = st.relationship
         messages.clear(); messages.addAll(st.messages)
-        clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; retryUpstream = st.retryUpstream; proKey = st.proKey
+        clearTs = st.clearTs; retryAt = st.retryAt; retryN = st.retryN; retryUpstream = st.retryUpstream; retrySentParts = st.retrySentParts; retrySentUid = st.retrySentUid; proKey = st.proKey
         memAuto = st.memAuto; memLive = st.memLive; memUpto = st.memUpto; memTs = st.memTs; memAutoTs = st.memAutoTs; memLiveTs = st.memLiveTs; cutUntil = st.cutUntil; love = st.love; msgGone = st.msgGone; shift = st.shift; sleepDelay = st.sleepDelay; tiredBreak = st.tiredBreak; lifeProgressDay = st.lifeProgressDay
         interaction = st.interaction
         memFixed = messageMilestones(st)
@@ -3530,7 +3540,7 @@ class Comm(
     private fun activeState() = ChatState().also {
         it.book = book
         it.relationship = relationship
-        it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.retryUpstream = retryUpstream; it.proKey = proKey
+        it.messages.addAll(messages); it.clearTs = clearTs; it.retryAt = retryAt; it.retryN = retryN; it.retryUpstream = retryUpstream; it.retrySentParts = retrySentParts; it.retrySentUid = retrySentUid; it.proKey = proKey
         it.memAuto = memAuto; it.memLive = memLive; it.memUpto = memUpto; it.memTs = memTs; it.memAutoTs = memAutoTs; it.memLiveTs = memLiveTs; it.cutUntil = cutUntil; it.love = love; it.msgGone = msgGone; it.shift = shift; it.sleepDelay = sleepDelay; it.tiredBreak = tiredBreak; it.lifeProgressDay = lifeProgressDay
         it.interaction = interaction
         it.memFixed = memFixed
@@ -3989,14 +3999,20 @@ class Comm(
                         if (m.api.isNotEmpty()) put("api", m.api); if (m.wait > 0) put("wait", m.wait)
                         if (m.hold) put("hold", true); if (m.late) put("late", true); if (m.due != 0L) put("due", m.due); if (m.replyAfter != 0L) put("reply_after", m.replyAfter)
                         if (m.pinged) put("pinged", true)
+                        if (m.chased) put("chased", true)
                         if (m.role == "me" && m.noReply) put("no_reply", true)
                         if (m.img.isNotEmpty()) put("img", m.img)
                         if (m.answerImage.isNotEmpty()) put("answer_image", m.answerImage)
                     }
             }
             if (st.proKey.isNotEmpty()) doc["pro:$p"] = st.proKey
-            if (st.retryAt != 0L || st.retryN != 0 || st.retryUpstream) doc["retry:$p"] = JSONObject().put("at", st.retryAt).put("n", if (st.retryN == HOLD_N) 0 else st.retryN)
-                .apply { if (st.retryN == HOLD_N) put("hold", true); if (st.retryUpstream) put("upstream", true) }
+            if (st.retryAt != 0L || st.retryN != 0 || st.retryUpstream || st.retrySentParts.isNotEmpty()) doc["retry:$p"] = JSONObject().put("at", st.retryAt).put("n", if (st.retryN == HOLD_N) 0 else st.retryN)
+                .apply {
+                    if (st.retryN == HOLD_N) put("hold", true)
+                    if (st.retryUpstream) put("upstream", true)
+                    if (st.retrySentParts.isNotEmpty()) put("sent_parts", JSONArray(st.retrySentParts.takeLast(50)))
+                    if (st.retrySentUid.isNotEmpty()) put("sent_uid", st.retrySentUid)
+                }
             if (st.clearTs != 0L) doc["clear:$p"] = st.clearTs
             if (st.cutUntil > nowMs()) doc["cut:$p"] = st.cutUntil
             if (st.love.ts != 0L) doc["love:$p"] = st.love.json()                       // 亲密关系 / 告白: 后改的为准
@@ -4154,7 +4170,7 @@ class Comm(
                         tc.st.memFixed = emptyList()
                         tc.st.msgGone = 0       // 清空累计数量，避免重新补出旧对话的门槛。
                         tc.st.messages.removeAll { it.ts <= t }
-                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false
+                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false; tc.st.retrySentParts = emptyList(); tc.st.retrySentUid = ""
                         tc.known = tc.st.messages.map { it.uid }.toHashSet()
                         tc.dirty = true
                         if (rest == pid) clearedActive = true
@@ -4192,6 +4208,12 @@ class Comm(
                                 tc.dirty = true
                             }
                         }
+                        if (v.optBoolean("chased", false)) {
+                            tc.st.messages.firstOrNull { it.uid == uid && !it.chased }?.let {
+                                it.chased = true
+                                tc.dirty = true
+                            }
+                        }
                         continue
                     }
                     val msgId = maxOf(nextId, (tc.st.messages.maxOfOrNull { it.id } ?: 0) + 1)
@@ -4210,12 +4232,13 @@ class Comm(
                     if (v.has("due")) msg.due = v.optLong("due", 0L)
                     if (v.has("reply_after")) msg.replyAfter = v.optLong("reply_after", 0L)
                     if (v.optBoolean("pinged", false)) msg.pinged = true
+                    if (v.optBoolean("chased", false)) msg.chased = true
                     tc.st.messages.add(msg)
                     if (p == pid) fresh.add(msg)
                     tc.known.add(uid)
                     tc.dirty = true
                     if (role == "ai") {
-                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false
+                        tc.st.retryAt = 0; tc.st.retryN = 0; tc.st.retryUpstream = false; tc.st.retrySentParts = emptyList(); tc.st.retrySentUid = ""
                         if (!(viewing && p == pid) && !msg.hold) unread++
                     }
                 }
@@ -4257,6 +4280,8 @@ class Comm(
                     tc.st.retryAt = o?.optLong("at", 0L) ?: 0L
                     tc.st.retryN = if (o?.optBoolean("hold", false) == true) HOLD_N else o?.optInt("n", 0) ?: 0
                     tc.st.retryUpstream = o?.optBoolean("upstream", false) ?: false
+                    tc.st.retrySentParts = o?.optJSONArray("sent_parts")?.strings()?.filter { it.isNotBlank() }?.takeLast(50) ?: emptyList()
+                    tc.st.retrySentUid = o?.optString("sent_uid", "") ?: ""
                     tc.dirty = true
                 }
                 kind == "cut" && v is Number -> {                        // 对方切断了谈话: 取更晚的
@@ -4606,7 +4631,13 @@ class Comm(
         if (clearTs > r.upto) { memNext = nowMs() + MEM_GAP * 1000L; return }
         val tNow = maxOf(nowMs(), memTs + 1L)
         val next = JSONObject(book.toString())
-        val text = CommText.sanitizeMem(CommBook.ingest(next, r.reply, r.evidence, tNow))
+        val text = runCatching {
+            CommText.sanitizeMem(CommBook.ingest(next, r.reply, r.evidence, tNow))
+        }.getOrElse { e ->
+            log("MEM ingest FAIL ${e.javaClass.simpleName}: ${e.message}")
+            memNext = nowMs() + 30 * 60 * 1000L
+            return
+        }
         if (text.isEmpty() && next.toString() == book.toString()) { memNext = nowMs() + 30 * 60 * 1000L; return }
         if (text.isNotEmpty()) CommBook.importLegacy(next, text, memLive, tNow)
         book = next
@@ -7051,11 +7082,12 @@ class Comm(
         }
     }
 
-    /** 对方回复了邀请: [Yes] → 已接受 (约定的开始时间已经过了就算错过), [No] → 拒绝. */
+    /** 对方回复了邀请: [Yes] → 已接受 (超过可开始窗口才算错过), [No] → 拒绝. */
     private fun jointAnswer(ans: String) {
         val j = curJoint()?.takeIf { it.state == "wait" } ?: return
         val a = jointSpan(j)?.first
-        if (ans == "yes") jointSet(j.copy(state = if (a != null && now().isBefore(a)) "yes" else "missed")) else jointSet(j.copy(state = "no"))
+        val deadline = a?.plusSeconds(JOINT_LATE.toLong())
+        if (ans == "yes") jointSet(j.copy(state = if (deadline != null && !now().isAfter(deadline)) "yes" else "missed")) else jointSet(j.copy(state = "no"))
     }
 
     /** 用户按约开始了合约 (Core 在合约开始时调用): 词条和约定的一样, 时间在约定开始的前 10 分钟 ~ 后 5 分钟里, 联合行动开始. */
@@ -7129,22 +7161,30 @@ class Comm(
     /** 联合行动进行中用户损失了生命值 (Core 在违反词条 / 解除网络禁令时调用): 记下时间和内容, 等下一次开始休息 / 合约结束时一起告诉对方. */
     @Synchronized
     fun jointHpLost(text: String): Boolean {
-        val j = curJoint()?.takeIf { it.state == "run" } ?: return false
-        val event = CommRules.event(readPersonaRules(personaName()), "joint_hp_loss")
+        val foreign = curJoint() == null && joint?.let { it.state == "run" && it.pid.isNotEmpty() && it.pid != pid } == true
+        val j = (if (foreign) joint else curJoint())?.takeIf { it.state == "run" } ?: return false
+        val targetPid = j.pid.ifEmpty { pid }
+        val targetName = if (foreign) listPersonas().firstOrNull { pidOf(it) == targetPid }.orEmpty() else personaName()
+        val event = if (targetName.isNotEmpty()) CommRules.event(readPersonaRules(targetName), "joint_hp_loss") else null
         if (event != null) {
-            val d = interactionPrepare()
+            val d = interactionPrepare(targetPid)
             val base = event.second
-            val status = otherStatus()
+            val status = if (foreign) {
+                if (targetName.isNotEmpty()) {
+                    val (entries, probs, spec) = infoOf(targetName)
+                    statusFor(now(), BgCtx(targetPid, targetName, stateOf(targetPid), entries, emptyList(), probs, spec))
+                } else null
+            } else otherStatus()
             val special = specialPeriod(status)
             val gain = (if (special) base.toDouble() else base * Cfg.COMM_TENSION_DAILY_RATE).toInt()
             val added = d.add(event.first, gain, nowMs())
-            interactionSet(added)
-            if (special && added.tension > Cfg.COMM_TENSION_CAP) {
-                val until = status!!.second.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            interactionSet(added, targetPid)
+            if (special && status != null && added.tension > Cfg.COMM_TENSION_CAP) {
+                val until = status.second.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
                 val now = nowMs()
-                val replied = interactionPrepare().replied(true, true, until, false, now)
-                val endShift = if (replied.burstUntil > 0L && now >= replied.burstUntil) interactionBurstEndShift() else 0
-                interactionSet(replied.settle(now, endShift))
+                val replied = interactionPrepare(targetPid).replied(true, true, until, false, now)
+                val endShift = if (replied.burstUntil > 0L && now >= replied.burstUntil) interactionBurstEndShift(targetPid) else 0
+                interactionSet(replied.settle(now, endShift), targetPid)
             }
         }
         val hp = j.hp.takeLast(JOINT_HP_MAX - 1) + (now().iso() to text.trim().split(Regex("""\s+""")).joinToString(" ").take(200))
@@ -7162,13 +7202,15 @@ class Comm(
     @Synchronized
     fun jointBreakStarted(totalS: Double): Boolean {
         if (!leader()) return false
-        val j = curJoint()?.takeIf { it.state == "run" } ?: return false
+        val foreign = curJoint() == null && joint?.let { it.state == "run" && it.pid.isNotEmpty() && it.pid != pid } == true
+        val j = (if (foreign) joint else curJoint())?.takeIf { it.state == "run" } ?: return false
         val n = now()
         val secs = maxOf(0L, totalS.toLong())
         val until = n.plusSeconds(secs)
         val span = if (secs >= 60) "${secs / 60} 分钟" else "$secs 秒"
         val lost = jointHpText(j)
         if (j.hp.isNotEmpty()) jointSet(j.copy(hp = emptyList()))
+        if (foreign) return true
         jointNote("联合行动中用户 %02d:%02d 开始休息了: 这次休息 %s, 到 %02d:%02d 结束, 你与用户同步休息.".format(n.hour, n.minute, span, until.hour, until.minute) +
             (if (lost.isNotEmpty()) " $lost" else ""))
         jointSpeak("[系统] 联合行动中用户刚刚开始休息 (见上一条联合行动记录). " +
@@ -7182,22 +7224,27 @@ class Comm(
     @Synchronized
     fun jointBreakEnded(): Boolean {
         if (!leader()) return false
-        val j0 = curJoint() ?: return false
+        val foreign = curJoint() == null && joint?.let { it.pid.isNotEmpty() && it.pid != pid } == true
+        val j0 = (if (foreign) joint else curJoint()) ?: return false
         val n = now()
         if (j0.state == "run") {
+            if (foreign) return true
             val mine = when (stateFn()) { "focus" -> "专注"; "break" -> "休息"; "sleep" -> "睡眠"; else -> "空闲" }
             jointNote("联合行动中用户 %02d:%02d 结束了休息, 现在用户%s, 你的状态也跟着变成%s (不再休息).".format(n.hour, n.minute, mine, mine))
             return true
         }
         val j = j0.takeIf { it.state == "rest" && jointRestLeft(it) > 0 } ?: return false
         val was = parseIso(j.restUntil)
-        rtSyncSafe()
+        if (!foreign) rtSyncSafe()
         jointSet(j.copy(restUntil = n.iso()))
         if (j.scheduledReward) {
-            rtSyncSafe()
-            jointNote("共同休息在 %02d:%02d 结束，你从此刻接续自己的剩余休息，按 OIT 实时日程为准。".format(n.hour, n.minute))
+            if (!foreign) {
+                rtSyncSafe()
+                jointNote("共同休息在 %02d:%02d 结束，你从此刻接续自己的剩余休息，按 OIT 实时日程为准。".format(n.hour, n.minute))
+            }
             return true
         }
+        if (foreign) return true
         jointNote("用户 %02d:%02d 结束了休息 (原定休息到 %s), 你也跟着结束休息, 现在需要重新计算日程.".format(n.hour, n.minute,
             was?.let { "%02d:%02d".format(it.hour, it.minute) } ?: "?"))
         return true
@@ -7248,9 +7295,9 @@ class Comm(
         }
         if (j.state == "rest" && leader()) jointFollow(j, t)
         val a = jointSpan(j)?.first ?: return
-        if (j.state == "wait" && t.isAfter(a)) {                // 一直没有回复, 约定的开始时间过了
+        if (j.state == "wait" && t.isAfter(a.plusSeconds(JOINT_LATE.toLong()))) {      // 一直没有回复, 超过了可开始窗口
             if (leader()) jointSet(j.copy(state = "missed"))
-        } else if (j.state == "invite" && t.isAfter(a)) {       // 对方发起的邀请, 用户一直没有接受 / 拒绝, 约定的开始时间过了
+        } else if (j.state == "invite" && t.isAfter(a.plusSeconds(JOINT_LATE.toLong()))) { // 对方发起的邀请, 用户一直没有接受 / 拒绝
             if (leader()) { jointSet(j.copy(state = "missed")); jointNote("用户没有回应你发起的联合行动 (已经错过).") }
         } else if (j.state == "yes") {
             if (!t.isBefore(a) && jointDueId != j.id) { jointDueId = j.id; runCatching { onJointDue(j) } }
@@ -7392,12 +7439,35 @@ class Comm(
     private fun replyDrain() {
         var dirty = false
         while (true) {
-            val (batch, delta) = replyEvents.poll() ?: break
+            val (batch, turn, delta) = replyEvents.poll() ?: break
             if (batch !== replyBatch || batch.cancelled || batch.finished || batch.epoch != epoch || hardBlock()) continue
+            if (turn < batch.turn) continue
+            if (turn > batch.turn) {
+                if (batch.turn > 0) {
+                    val retracted = replyRetractShown(batch)
+                    val pendingN = batch.messages.count { it.pendingReply != null }
+                    replyDiscard(batch)
+                    batch.messages.clear()
+                    batch.parser = ReplyParts()
+                    batch.sentSkip = 0
+                    batch.sentDone = false
+                    batch.replayed = false
+                    if (retracted > 0 || pendingN > 0) dirty = true
+                }
+                batch.turn = turn
+            }
+            if (delta.isEmpty()) continue
             for (part in batch.parser.feed(delta)) {
                 var text = CommInteraction.cleanTension(part).trim()
                 if (personaTitle(personaName()).trim().equals("Claudia", ignoreCase = true)) text = CommText.toHalfWidth(text)
-                if (text.isNotEmpty()) { replyQueue(text, batch); dirty = true }
+                if (text.isNotEmpty()) {
+                    if (batch.sentParts.isNotEmpty() && !batch.sentDone && batch.sentSkip < batch.sentParts.size) {
+                        val hit = replySentHit(batch.sentParts, batch.sentSkip, text)
+                        if (hit >= 0) { batch.sentSkip = hit; continue }
+                        batch.sentDone = true
+                    }
+                    replyQueue(text, batch); dirty = true
+                }
             }
         }
         if (dirty) saveChat()
@@ -7420,6 +7490,19 @@ class Comm(
         messages.removeAll(doomed.toSet())
     }
 
+    /** 最终没有正文 (拒绝 / 沉默 / 空回复): 把这一批已经流式显示出去的残句也收回来并回退未读。 */
+    private fun replyRetractShown(batch: ReplyBatch?): Int {
+        if (batch == null) return 0
+        val doomed = batch.messages.filter { it.pendingReply == null }
+        if (doomed.isEmpty()) return 0
+        replyCancelActions(doomed)
+        val doomedSet = doomed.toSet()
+        val removed = messages.count { it in doomedSet }
+        messages.removeAll(doomedSet)
+        if (removed > 0 && !viewing) unread = maxOf(0, unread - removed)
+        return removed
+    }
+
     /** 插话撤销未发出的正文；已发出的气泡继续留在历史里。 */
     private fun replyInterrupt(): Boolean {
         val latest = messages.filter { it.role == "me" }.maxOfOrNull { it.ts } ?: 0L
@@ -7438,7 +7521,30 @@ class Comm(
 
     private fun replyComplete(text: String, current: ReplyBatch?): ChatMsg? {
         val batch = current ?: ReplyBatch(epoch, reqTs, activeReplyAfter)
-        val parts = ReplyParts.split(text)
+        var parts = ReplyParts.split(text)
+        if (batch.sentParts.isNotEmpty()) {
+            val kept = ArrayList<String>()
+            var skip = 0
+            var done = false
+            for (part in parts) {
+                if (!done && skip < batch.sentParts.size) {
+                    val hit = replySentHit(batch.sentParts, skip, part)
+                    if (hit >= 0) { skip = hit; continue }
+                    done = true
+                }
+                kept.add(part)
+            }
+            batch.replayed = parts.isNotEmpty() && kept.isEmpty() && batch.messages.isEmpty()
+            if (batch.replayed) {
+                val uid = retrySentUid
+                return messages.asReversed().firstOrNull { m ->
+                    m.role == "ai" && !m.hold && m.pendingReply == null &&
+                        if (uid.isNotEmpty()) m.uid == uid
+                        else m.ts >= batch.source && m.text == batch.sentParts.last()
+                }
+            }
+            parts = kept
+        }
         val existing = batch.messages.map { it.text }
         if (parts.take(existing.size) != existing) {
             val sent = batch.messages.filter { it.pendingReply == null }
@@ -7674,7 +7780,7 @@ class Comm(
     private fun sentOut() {
         replyInterrupt()
         if (!retryUpstream) error = ""
-        catchup = false; retryAt = 0; retryN = 0
+        catchup = false; retryAt = 0; retryN = 0; retrySentParts = emptyList(); retrySentUid = ""
         saveCfg(); saveChat(); changed(); push()
     }
 
@@ -7922,7 +8028,7 @@ class Comm(
     }
 
     /** 工作线程里: 对方回了 [operation] 之后的两次调用. 返回 (计划 or null, 最后那次 (对用户说话) 的回复). */
-    private fun operationRounds(profile: Profile, system: String, convo0: List<Pair<String, String>>, reply: String, hasSystem: Boolean = true): Pair<JointPlan?, String> {
+    private fun operationRounds(profile: Profile, system: String, convo0: List<Pair<String, String>>, reply: String, hasSystem: Boolean = true, askFn: (Profile, String, List<Pair<String, String>>) -> String = chatFn): Pair<JointPlan?, String> {
         val convo = ArrayList(convo0)
         var why = jointBlock()
         if (why.isEmpty() && jointLive()) why = "现在是联合行动的同步阶段"
@@ -7933,11 +8039,11 @@ class Comm(
         if (why.isNotEmpty()) {
             convo.add("user" to CommText.oitText("(OIT 系统提供, 用户看不到) 现在不能发起联合行动: $why. 当作没有发起, 不要再输入 [operation]; " +
                 "请${how}对用户说话, 实在不方便返回${CommText.REFUSE}."))
-            return null to chatFn(profile, system, convo)
+            return null to askFn(profile, system, convo)
         }
         val last = jointLast
         convo.add("user" to CommText.oitText(opOffer(slots, last)))
-        val pick = chatFn(profile, system, convo)
+        val pick = askFn(profile, system, convo)
         val terms = opTerms(pick, last)
         val plan = opPlan(terms, slots)
         convo.add("assistant" to pick)
@@ -7948,19 +8054,19 @@ class Comm(
         else
             "(OIT 系统提供, 用户看不到) 联合行动没有发出: 你选的词条 ($names) 的合约时长放不进任何一个开始时间 (会和你日程里的重要活动重合). " +
                 "当作没有发起, 现在请${how}对用户说话, 不要提联合行动; 实在不方便返回${CommText.REFUSE}."))
-        return plan to chatFn(profile, system, convo)
+        return plan to askFn(profile, system, convo)
     }
 
     /** 工作线程里: 回复用户 (不是主动发起) 时写了 [operation]. 不能发起 (MECHANICS 24.9.3): 告诉对方原因, 让它重新回复一次;
      *  重新回复里残留的 [operation] / 编号也去掉, 不留进聊天记录. 同桌面版 comm.py _operation_refused. */
-    private fun operationRefused(profile: Profile, system: String, convo0: List<Pair<String, String>>, reply: String, kind: String, hasSystem: Boolean): String {
+    private fun operationRefused(profile: Profile, system: String, convo0: List<Pair<String, String>>, reply: String, kind: String, hasSystem: Boolean, askFn: (Profile, String, List<Pair<String, String>>) -> String = chatFn): String {
         log("OP rejected ($kind): 回复用户时写了 [operation], 只有主动发起或用户邀请才能发起联合行动, 告诉对方后再调用一次")
         val how = if (hasSystem) "请按上面 [系统] 的要求对用户说话" else "请直接回复用户上面的消息"
         val convo = ArrayList(convo0)
         convo.add("assistant" to reply)
         convo.add("user" to CommText.oitText("(OIT 系统提供, 用户看不到) 现在不能发起联合行动: 只有系统要求你主动发消息 (第 III 条) 或用户邀请你发起时才能发起, 现在不是. " +
             "当作没有发起, 不要再输入 [operation] 或编号, 也不要说自己发起了联合行动; $how, 实在不方便返回${CommText.REFUSE}."))
-        return CommText.OP_STRIP_RE.replace(chatFn(profile, system, convo), "").trim()
+        return CommText.OP_STRIP_RE.replace(askFn(profile, system, convo), "").trim()
     }
 
     /** 主线程: 对方发起的联合行动记下来 (invite: 等用户点 接受 / 拒绝), 并记一条给对方看的系统消息. */
@@ -8022,7 +8128,7 @@ class Comm(
     fun jointRespond(accept: Boolean): String {
         val j = jointInvite() ?: return "没有等你回复的联合行动邀请"
         val a = jointSpan(j)?.first
-        if (a != null && now().isAfter(a)) { jointSet(j.copy(state = "missed")); return "约定的开始时间已经过了" }
+        if (a != null && now().isAfter(a.plusSeconds(JOINT_LATE.toLong()))) { jointSet(j.copy(state = "missed")); return "约定的开始时间已经过了" }
         jointSet(j.copy(state = if (accept) "yes" else "no"))
         jointNote(if (accept) "用户接受了你发起的联合行动. 到约定的开始时间, 用户会按约开始合约." else "用户拒绝了你发起的联合行动.")
         if (aiProblem().isEmpty() && leader())
@@ -8145,7 +8251,7 @@ class Comm(
     }
 
     /** 原生工具逐轮调度；写入仍由finish在主线程复核、随消息展示生效。 */
-    private fun toolRounds(profile: Profile, system: String, initial: List<Pair<String, String>>, first: String, kind: String, ep: Int): ToolOutcome {
+    private fun toolRounds(profile: Profile, system: String, initial: List<Pair<String, String>>, first: String, kind: String, ep: Int, askFn: (Profile, String, List<Pair<String, String>>) -> String = chatFn): ToolOutcome {
         var convo = initial
         var reply = first
         var plan: JointPlan? = null
@@ -8400,7 +8506,7 @@ class Comm(
                 }
             }
             convo = convo + ("assistant" to reply) + ("user" to result.toString())
-            reply = chatFn(profile, system, convo)
+            reply = askFn(profile, system, convo)
         }
         throw AiError("format", "工具调用轮次超限")
     }
@@ -8479,6 +8585,9 @@ class Comm(
         reqTs = messages.filter { it.role == "me" }.maxOfOrNull { it.ts } ?: 0L
         activeReplyAfter = messages.filter { it.role == "me" && it.ts <= reqTs }.maxOfOrNull { it.replyAfter } ?: 0L
         val batch = ReplyBatch(epoch, reqTs, activeReplyAfter)
+        if (kind == "retry" && retrySentParts.isNotEmpty()) {
+            batch.sentParts.addAll(retrySentParts.filter { it.isNotBlank() })
+        }
         replyBatch = batch
         val profile = profileFor()
         val image = pendingImage
@@ -8543,11 +8652,15 @@ class Comm(
             }
             if (extra != null && extra.body.isNotEmpty()) pendingParts.add(extra.body)
             val nearSleep = status != null && (status.first.kind == "sleep" || java.time.Duration.between(now(), status.second).seconds <= 3600L)
+            val hasSchedule = status != null || runCatching {
+                val (entries, _, rtSpec) = infoOf(curOwner)
+                rtSpec != null || entries.isNotEmpty()
+            }.getOrDefault(false)
             CommText.conditionalProtocolNote(
                 userText = pendingParts.joinToString("\n"),
                 kind = kind,
                 isClaudiaPersona = personaTitle(personaName()).equals("Claudia", true),
-                hasSchedule = status != null,
+                hasSchedule = hasSchedule,
                 nearSleep = nearSleep,
                 sleepDelayActive = sleepDelays().any { it.m > 0 },
                 hasSermonRules = "sermon_resistance" in personaText || CommRules.tension(personaText).isNotEmpty(),
@@ -8575,11 +8688,18 @@ class Comm(
             formatWarnings = emptyList()
             "\n【上次回复格式提醒】你上一轮回复存在格式偏差（${warns.joinToString("；").take(400)}），系统已自动容错或重试修正。本轮请严格遵守工具参数定义（字段名、类型、范围及 refuse/silent 独占规则），避免再犯。"
         } else ""
+        val retrySentNote = if (kind == "retry" && batch.sentParts.isNotEmpty()) {
+            "\n" + CommText.oitText(
+                "你上一轮已经发出并显示在聊天里的内容仍然保留（如下）。重试时请不要原样重复这些已显示的内容，" +
+                    "只补写尚未发出的后续部分；如需更正，直接给出新的后续内容：\n" +
+                    batch.sentParts.joinToString("\n---\n").takeLast(4000)
+            )
+        } else ""
         val note = CommText.oitText(stateText() + "\n" + d.note(maxOf(msgTotal(), memFixed.maxOrNull() ?: 0), specialPeriod(status), CommRules.valence(personaText), CommRules.valenceBurst(personaText), scenarioCfg = CommRules.scenario(personaText), userAdult = userAdult, consentItems = CommRules.burstConsentItems(personaText)) + "\n" + interactionJudgeNote(kind)) +
             (if (rNote.isNotEmpty()) "\n" + rNote else "") +
             (if (rt != null) "\n" + rtNote(now()) else "") +
             (if (condNote.isNotEmpty()) "\n" + condNote else "") +
-            fmtReminder
+            fmtReminder + retrySentNote
         if (msgs.isNotEmpty() && msgs.last().first == "user") msgs[msgs.size - 1] = "user" to (msgs.last().second + "\n\n" + note)
         else msgs.add("user" to note)
         val ep = epoch
@@ -8607,7 +8727,13 @@ class Comm(
             readingToolsLocal.set(readingMode)
             Comm.thinkLocal.set(why.isNotEmpty())
             Comm.webLocal.set(web)
-            Comm.deltaLocal.set { text -> replyEvents.add(batch to text); Unit }
+            var askTurn = 0
+            fun askRound(p: Profile, s: String, m: List<Pair<String, String>>): String {
+                val t = ++askTurn
+                replyEvents.add(Triple(batch, t, ""))
+                Comm.deltaLocal.set { text -> replyEvents.add(Triple(batch, t, text)); Unit }
+                return chatFn(p, s, m)
+            }
             val res = try {
                 var requestProfile = selected
                 var convo = msgs.toMutableList()
@@ -8649,7 +8775,7 @@ class Comm(
                     }
                 }
                 if (image != null) Ai.imageLocal.set(image)
-                var reply = chatFn(requestProfile, system, convo)
+                var reply = askRound(requestProfile, system, convo)
                 var op: JointPlan? = null
                 var musicId = ""
                 var memoryEdit: MemoryEdit? = null
@@ -8657,7 +8783,7 @@ class Comm(
                 var coreadQuote = ""
                 var coreadEnd = ""
                 if (ToolProtocol.unpack(reply) != null) {
-                    val handled = toolRounds(requestProfile, system, convo, reply, kind, ep)
+                    val handled = toolRounds(requestProfile, system, convo, reply, kind, ep, ::askRound)
                     op = handled.plan
                     reply = handled.reply
                     musicId = handled.musicId
@@ -8668,11 +8794,11 @@ class Comm(
                 }
                 if (ToolProtocol.unpack(reply) == null && CommText.OP_RE.containsMatchIn(reply)) {
                     if (kind in CommText.OP_KINDS) {
-                        val (plan, last) = operationRounds(requestProfile, system, convo, reply, extra != null)
+                        val (plan, last) = operationRounds(requestProfile, system, convo, reply, extra != null, ::askRound)
                         op = plan
                         reply = last
                     } else {       // 追问 / 回应接受拒绝时写了: 告诉对方不行, 让它重新回复 (不然去掉 [] 后常常什么也不剩, 这条被丢掉, 对方还以为发出去了)
-                        reply = operationRefused(requestProfile, system, convo, reply, kind, extra != null)
+                        reply = operationRefused(requestProfile, system, convo, reply, kind, extra != null, ::askRound)
                     }
                 }
                 // 对方回 [refuse to reply][contract] = 要词条库: 把资料给它, 再调用一次让它回复用户 (资料不写进记录)
@@ -8699,15 +8825,15 @@ class Comm(
                         "\n\n以上模板只是**参考模板** (格式; <尖括号> 里是占位符), 不是用户的真实数据. 请参照这个格式和写法, 根据人设自己填写具体内容, 不要把它说成是用户的数据."
                     text += " 回复用户上面的消息. 如果此刻仍然不方便回复, 返回${CommText.REFUSE}."
                     convo = (convo + ("assistant" to reply) + ("user" to CommText.oitText(text))).toMutableList()
-                    reply = chatFn(requestProfile, system, convo)
+                    reply = askRound(requestProfile, system, convo)
                 }
                 if ((kind == "proactive" || kind == "net" || kind == "net_again") && CommText.isRefusal(reply) && CommText.infoTags(reply).isEmpty()) {     // 主动发起的对话 / 搜索那次请求不能 [refuse to reply]: 再要求一次
                     log("PRO $kind 回了 [refuse to reply]: 不允许, 再要求一次")
                     convo = (convo + ("assistant" to reply) + ("user" to CommText.oitText(if (kind == "net" || kind == "net_again") CommText.NET_NO_REFUSE else CommText.PRO_NO_REFUSE))).toMutableList()
-                    reply = chatFn(requestProfile, system, convo)
+                    reply = askRound(requestProfile, system, convo)
                 }
                 if (ToolProtocol.unpack(reply)?.optString("name")?.let { it.isNotEmpty() && it != "oit_reply" } == true) {
-                    val handled = toolRounds(requestProfile, system, convo, reply, kind, ep)
+                    val handled = toolRounds(requestProfile, system, convo, reply, kind, ep, ::askRound)
                     op = op ?: handled.plan
                     reply = handled.reply
                     musicId = musicId.ifEmpty { handled.musicId }
@@ -8765,9 +8891,21 @@ class Comm(
         val upstreamRetry = r.kind in listOf("user", "retry") && retryUpstream
         val upstreamError = r.kind in listOf("user", "retry") && r.errKind in listOf("upstream", "network")
         val keepUpstreamRetry = upstreamRetry || upstreamError
+        fun saveRetryState(n: Int, upstream: Boolean) {
+            retryAt = nowMs()
+            retryN = n
+            retryUpstream = upstream
+            val sent = (retrySentParts + replyDeliveredParts(r.batch))
+                .map { it.trim() }.filter { it.isNotEmpty() }.takeLast(50)
+            retrySentParts = sent
+            val deliveredUid = r.batch?.messages.orEmpty()
+                .lastOrNull { it.pendingReply == null && it.uid.isNotEmpty() }?.uid.orEmpty()
+            if (deliveredUid.isNotEmpty()) retrySentUid = deliveredUid
+        }
         if (r.err.isEmpty() && r.kind in listOf("user", "retry", "proactive", "chase", "followup") && ToolProtocol.args(r.reply).optBoolean("silent")) {
             if (coreadWait) coreadAskEnd("{name} 没有明确同意, 共读室没有打开")
             // 主动沉默不显示气泡、不重试，也不结算情绪或提交尚未生效的工具操作。
+            replyRetractShown(r.batch)
             replyDiscard(r.batch)
             error = ""; catchup = false
             if (r.kind in listOf("user", "retry")) {
@@ -8776,7 +8914,7 @@ class Comm(
                 val ids = handled.map { it.uid }.toSet()
                 val d = interactionPrepare()
                 interactionSet(d.copy(pending = d.pending.filterKeys { it !in ids }))
-                if (keepUpstreamRetry || !newerMe(reqTs)) { retryAt = 0; retryN = 0; retryUpstream = false }
+                if (keepUpstreamRetry || !newerMe(reqTs)) { retryAt = 0; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = "" }
             }
             activeReplyAfter = 0L
             saveCfg(); saveChat(); changed(); push()
@@ -8854,10 +8992,11 @@ class Comm(
         var deliveredId = 0
         if (r.err.isNotEmpty() || refused || drop || empty) {
             if (coreadWait) coreadAskEnd("{name} 没有明确同意, 共读室没有打开")
+            if (r.err.isEmpty()) replyRetractShown(r.batch)
             replyDiscard(r.batch)
             if (r.err.isNotEmpty()) error = r.err
             else if (!keepUpstreamRetry) error = ""
-            if (keepUpstreamRetry) { retryUpstream = true; retryAt = nowMs(); saveCfg() }
+            if (keepUpstreamRetry) { saveRetryState(if (retryN == HOLD_N) 0 else retryN + 1, upstream = true); if (retryN > RETRY_MAX) { retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = "" }; saveCfg() }
             if (r.kind == "love") {
                 if (r.err.isNotEmpty()) loveUnmark()           // 出错: 这次的判定作废, 下一轮 tick 再来 (这一段特殊空闲里)
                 else { loveSet(no = nowMs() + LOVE_NO_DAYS * 86_400_000L); log("LOVE 对方判断不合适, 没有告白 ($LOVE_NO_DAYS 天内不再判定)") }       // 对方回了 [refuse to reply]: 进入冷却
@@ -8870,8 +9009,9 @@ class Comm(
             if (refused && (unanswered() || isCatchup) && !keepUpstreamRetry) {
                 if (isCatchup) catchup = true                 // 回复已经显示过, unanswered() 为假: 重试要靠这个记号
                 if (retryN != HOLD_N) {                        // 用户的新消息存着 (对方在专注 / 睡眠): 保持存着, 不改成 10 分钟后重试
-                    retryN++
-                    retryAt = if (retryN <= RETRY_MAX) nowMs() else 0L
+                    val nextN = retryN + 1
+                    if (nextN <= RETRY_MAX) saveRetryState(nextN, upstream = false)
+                    else { retryN = nextN; retryAt = 0L; retrySentParts = emptyList(); retrySentUid = "" }
                 }
                 saveCfg()
             }
@@ -8879,7 +9019,7 @@ class Comm(
             if (!keepUpstreamRetry) {
                 error = ""; catchup = false
                 if (retryN == HOLD_N && newerMe(reqTs)) retryAt = nowMs()      // 等回复的时候用户又发了消息, 而这时对方在专注 / 睡眠: 存着的还在
-                else { retryAt = 0; retryN = 0; retryUpstream = false }
+                else { retryAt = 0; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = "" }
                 saveCfg()
             }
             r.extra?.let { add("sys", it.body, it.api) }
@@ -8895,13 +9035,20 @@ class Comm(
                 text = tr("我现在还不能答应。")
             }
             // AI API 原文含控制标记；只存用户可见文本，避免详情/同步接口泄露调用痕迹。
-            val alreadyShown = r.batch?.messages?.filter { it.pendingReply == null }.orEmpty()
-            val m = replyComplete(text, r.batch) ?: run {
-                if (keepUpstreamRetry) { retryUpstream = true; retryAt = nowMs(); saveCfg() }
+            val alreadyShown = r.batch?.messages?.filter { it.pendingReply == null }.orEmpty().toMutableList()
+            val m = replyComplete(text, r.batch)
+            if (r.batch?.replayed == true) {
+                if (m != null) alreadyShown.add(m)
+                else if (keepUpstreamRetry) {
+                    error = ""; catchup = false; retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = ""; saveCfg()
+                }
+            }
+            if (m == null) {
+                if (keepUpstreamRetry && r.batch?.replayed != true) { saveRetryState(if (retryN == HOLD_N) 0 else retryN + 1, upstream = true); saveCfg() }
                 saveChat(); changed(); return
             }
             if (keepUpstreamRetry) {
-                error = ""; catchup = false; retryAt = 0L; retryN = 0; retryUpstream = false; saveCfg()
+                error = ""; catchup = false; retryAt = 0L; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = ""; saveCfg()
             }
             activeReplyAfter = 0L
             if (ToolProtocol.unpack(r.reply) != null && ToolProtocol.args(r.reply).has("sleep_delay_minutes")) {
@@ -9448,11 +9595,15 @@ class Comm(
             ctx.st.lifeProgressDay = realismNow.toLocalDate().toString()
             storeState(ctx.pid, ctx.st); push()
         }
+        val ctxHasSchedule = status != null || runCatching {
+            val (entries, _, rtSpec) = infoOf(ctxOwnerName)
+            rtSpec != null || entries.isNotEmpty()
+        }.getOrDefault(false)
         val condNote = CommText.conditionalProtocolNote(
             userText = body,
             kind = kind,
             isClaudiaPersona = personaTitle(ctxOwnerName).equals("Claudia", true),
-            hasSchedule = status != null,
+            hasSchedule = ctxHasSchedule,
             nearSleep = status != null && (status.first.kind == "sleep" || java.time.Duration.between(now(), status.second).seconds <= 3600L),
             sleepDelayActive = SleepDelay.norm(ctx.st.sleepDelay).any { it.m > 0 },
             hasSermonRules = "sermon_resistance" in ctxPersonaText || CommRules.tension(ctxPersonaText).isNotEmpty(),
@@ -9512,6 +9663,12 @@ class Comm(
         val sysm = mk("sys", r.extra.body, r.extra.api)
         val parts = ReplyParts.split(text).map { mk("ai", it, voicePersona = name) }
         if (parts.isEmpty()) return
+        val userBlocked = blocked().isNotEmpty()
+        for (m in parts) {                                  // 后台对象的消息属于它自己的聊天: 不受当前聊天对象的日程与积压影响
+            m.late = false
+            m.due = 0L
+            if (!userBlocked) m.hold = false
+        }
         if (waitMin > 0 && r.kind != "chase") parts.last().wait = waitMin
         st.messages.add(sysm); st.messages.addAll(parts)
         val shown = parts.filter { !it.hold }
@@ -9535,7 +9692,11 @@ class Comm(
         book = JSONObject()
         memAutoTs = clearTs; memLiveTs = clearTs; memNext = 0L
         relationship = JSONObject()
-        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; error = ""; catchup = false; replyRewrite = false; formatWarnings = emptyList(); pcHandoverAt = 0L
+        messages.clear(); unread = 0; retryAt = 0; retryN = 0; retryUpstream = false; retrySentParts = emptyList(); retrySentUid = ""; error = ""; catchup = false; replyRewrite = false; formatWarnings = emptyList(); pcHandoverAt = 0L
+        val pTitle = personaTitle(personaName())
+        if (subagentSessions.keys.removeAll { it.endsWith(":$pid") || (pTitle.isNotEmpty() && it.startsWith("subject:$pTitle:")) }) {
+            saveSubagentHistory()
+        }
         followAt = 0L                                       // 清空前排着的第二次调用不要了
         followMsg = 0
         interaction = CommInteraction(offenses = interaction.offenses, ts = if (interaction.offenses.isEmpty()) 0L else clearTs + 1L)

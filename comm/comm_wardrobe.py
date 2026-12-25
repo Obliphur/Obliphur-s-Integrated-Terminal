@@ -422,6 +422,8 @@ def owner_slug(owner_id: str) -> str:
 
 def default_items(owner_id: str) -> list[dict]:
     key = "user" if owner_id == "user" else str(owner_id or "").split(".", 1)[0].lower()
+    if not key:
+        return []                    # 没有主人的房间不凭空生成衣物 (否则会撞成同一套 p00000000_* id)
     source = _DEFAULT_ITEMS.get(key, _DEFAULT_ITEMS.get(key.removesuffix(".txt"), []))
     if not source and key not in _DEFAULT_ITEMS:
         prefix = owner_slug(owner_id)
