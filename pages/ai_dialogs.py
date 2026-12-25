@@ -419,6 +419,45 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
         else:
             toast.error(tr("保存失败,请检查应用数据目录的写入权限."))
 
+    def show_usage_log():
+        from ai_assist import usage_log
+        from .dialogs import Dialog
+        ud = Dialog(dlg, tr("AI 用量日志"), width=780, height=540)
+        box = tk.Text(ud.body, wrap="none", font=("Consolas", 9), relief="flat", borderwidth=1)
+        sy = ttk.Scrollbar(ud.body, orient="vertical", command=box.yview)
+        sx = ttk.Scrollbar(ud.body, orient="horizontal", command=box.xview)
+        box.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        sx.pack(side="bottom", fill="x")
+        sy.pack(side="right", fill="y")
+        box.pack(side="left", fill="both", expand=True)
+
+        def reload_text():
+            box.config(state="normal")
+            box.delete("1.0", "end")
+            box.insert("1.0", usage_log.format_report(days=7))
+            box.config(state="disabled")
+
+        def open_dir():
+            import os
+            d = os.path.dirname(usage_log.log_path())
+            os.makedirs(d, exist_ok=True)
+            try:
+                os.startfile(d)
+            except OSError:
+                pass
+
+        def clear_log():
+            usage_log.clear()
+            reload_text()
+
+        ttk.Button(ud.buttons, text=tr("刷新"), command=reload_text).pack(side="left")
+        ttk.Button(ud.buttons, text=tr("打开目录"), command=open_dir).pack(side="left", padx=(6, 0))
+        ttk.Button(ud.buttons, text=tr("清空"), command=clear_log).pack(side="left", padx=(6, 0))
+        ttk.Button(ud.buttons, text=tr("关闭"), command=ud.cancel).pack(side="right")
+        reload_text()
+        ud.wait()
+
+    ttk.Button(dlg.buttons, text=tr("用量日志"), command=show_usage_log).pack(side="left")
     ttk.Button(dlg.buttons, text=tr("保存"), style="Accent.TButton", command=save).pack(
         side="right")
     ttk.Button(dlg.buttons, text=tr("取消"), command=dlg.cancel).pack(side="right", padx=(0, 8))

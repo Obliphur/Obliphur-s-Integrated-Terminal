@@ -74,15 +74,36 @@ def recent(clear=False):
         return "\n".join(_records) or "暂无请求"
 
 
-def record(profile, started, actual, limit, images, outcome, reasoning=None):
+def record(profile, started, actual, limit, images, outcome, reasoning=None, usage=None):
     name = profile.get("_task") or ("课程" if profile.get("_course") else "模型调用")
     model = str(profile.get("model") or "默认").split("?")[0][:80]
     desired = effort(profile) or "自动"
+    elapsed = time.monotonic() - started
     line = (f"{time.strftime('%H:%M:%S')}  {name} · {model} · {profile.get('protocol')}  "
             f"目标 {desired}  发送 {actual}  预算 {limit}  推理用量 {reasoning if isinstance(reasoning, int) else '未知'}  "
-            f"{images}  {time.monotonic()-started:.2f}s  {outcome}")
+            f"{images}  {elapsed:.2f}s  {outcome}")
     with _lock:
         _records.appendleft(line)
+    try:
+        from . import usage_log
+        img_cnt = 0
+        if isinstance(images, str):
+            m = re.match(r"(\d+)\s*图", images.strip())
+            if m:
+                img_cnt = int(m.group(1))
+        usage_log.record_entry(
+            task=name,
+            model=model,
+            protocol=str(profile.get("protocol") or ""),
+            effort=str(actual),
+            outcome=outcome,
+            elapsed_ms=int(elapsed * 1000),
+            usage=usage,
+            reasoning_tokens=reasoning if isinstance(reasoning, int) else None,
+            images=img_cnt,
+        )
+    except Exception:
+        pass
 
 
 def dimensions(raw):
@@ -224,5 +245,5 @@ def dispatch(profile, body, send):
         measure(profile, usage)
         details = usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
         tokens = details.get("reasoning_tokens", usage.get("thoughtsTokenCount"))
-        record(profile, started, actual, limit, images, "成功" if len(route) == 1 else "降级 " + "→".join(route), tokens)
+        record(profile, started, actual, limit, images, "成功" if len(route) == 1 else "降级 " + "→".join(route), tokens, usage=usage)
         return result
