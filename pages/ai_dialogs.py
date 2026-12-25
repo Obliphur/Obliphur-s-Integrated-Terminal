@@ -421,21 +421,40 @@ def open_model_settings(parent, cfg: "ai_assist.AIConfig") -> bool:
 
     def show_usage_log():
         from ai_assist import usage_log
-        from .dialogs import Dialog
-        ud = Dialog(dlg, tr("AI 用量日志"), width=780, height=540)
-        box = tk.Text(ud.body, wrap="none", font=("Consolas", 9), relief="flat", borderwidth=1)
-        sy = ttk.Scrollbar(ud.body, orient="vertical", command=box.yview)
-        sx = ttk.Scrollbar(ud.body, orient="horizontal", command=box.xview)
+        ud = Modal(dlg, tr("AI 用量日志"), width=820, height=560)
+        view_state = {"cat": "all"}
+        tabs = tk.Frame(ud.body, bg=COLORS["bg"])
+        tabs.pack(fill="x", pady=(0, 8))
+        tab_btns = {}
+
+        text_frame = tk.Frame(ud.body, bg=COLORS["bg"])
+        text_frame.pack(fill="both", expand=True)
+        box = tk.Text(text_frame, wrap="none", font=("Consolas", 9),
+                      bg=COLORS["bg_card"], fg=COLORS["text"], relief="flat", borderwidth=1)
+        sy = ttk.Scrollbar(text_frame, orient="vertical", command=box.yview)
+        sx = ttk.Scrollbar(text_frame, orient="horizontal", command=box.xview)
         box.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
         sx.pack(side="bottom", fill="x")
         sy.pack(side="right", fill="y")
         box.pack(side="left", fill="both", expand=True)
 
         def reload_text():
+            cat = view_state["cat"]
+            for key, btn in tab_btns.items():
+                btn.config(style="Accent.TButton" if key == cat else "TButton")
             box.config(state="normal")
             box.delete("1.0", "end")
-            box.insert("1.0", usage_log.format_report(days=7))
+            box.insert("1.0", usage_log.format_report(days=7, category=cat))
             box.config(state="disabled")
+
+        def switch_cat(cat):
+            view_state["cat"] = cat
+            reload_text()
+
+        for key, label in (("all", "总"), ("comm", "沟通"), ("course", "课程")):
+            btn = ttk.Button(tabs, text=tr(label), width=8, command=lambda k=key: switch_cat(k))
+            btn.pack(side="left", padx=(0, 6))
+            tab_btns[key] = btn
 
         def open_dir():
             import os

@@ -29,18 +29,51 @@ seen = {}
 
 
 def fake_wait(self):
-    """不真的进事件循环: 量一下滚动区就关掉弹窗."""
+    """不真的进事件循环: 量一下滚动区并真实点击打开一次「用量日志」弹窗, 再关掉."""
     self.update_idletasks()
-    area = seen["area"]
-    x0, y0, x1, y1 = area.canvas.bbox("all")
-    seen.update(viewport=area.canvas.winfo_height(), content=y1,
-                inner=area.inner.winfo_reqheight(), height=self.winfo_height(),
-                screen=self.winfo_screenheight())
-    seen["base_url"] = any(
-        child.winfo_class() == "Label" and child.cget("text") == "Base URL"
-        for block in area.inner.winfo_children()
-        for child in block.winfo_children()
-    )
+    if self.title() == "AI 模型设置":
+        area = seen["area"]
+        x0, y0, x1, y1 = area.canvas.bbox("all")
+        seen.update(viewport=area.canvas.winfo_height(), content=y1,
+                    inner=area.inner.winfo_reqheight(), height=self.winfo_height(),
+                    screen=self.winfo_screenheight())
+        seen["base_url"] = any(
+            child.winfo_class() == "Label" and child.cget("text") == "Base URL"
+            for block in area.inner.winfo_children()
+            for child in block.winfo_children()
+        )
+        if not seen.get("usage_checked"):
+            seen["usage_checked"] = True
+            usage_btn = next(
+                (w for w in self.buttons.winfo_children()
+                 if w.winfo_class() == "TButton" and w.cget("text") == "用量日志"),
+                None,
+            )
+            assert usage_btn is not None, "模型设置弹窗应包含「用量日志」按钮"
+            usage_btn.invoke()
+            assert seen.get("usage_dialog_opened"), "点击「用量日志」应成功打开日志弹窗"
+    elif self.title() == "AI 用量日志":
+        seen["usage_dialog_opened"] = True
+        texts = []
+        def _collect(w):
+            if w.winfo_class() == "Text":
+                texts.append(w.get("1.0", "end"))
+            for ch in w.winfo_children():
+                _collect(ch)
+        def _find_btn(w, label):
+            if w.winfo_class() == "TButton" and w.cget("text") == label:
+                return w
+            for ch in w.winfo_children():
+                found = _find_btn(ch, label)
+                if found is not None:
+                    return found
+            return None
+        for label in ("总", "沟通", "课程"):
+            b = _find_btn(self, label)
+            assert b is not None, f"用量日志弹窗缺少「{label}」切换按钮"
+            b.invoke()
+        _collect(self)
+        assert texts and "视图：课程" in texts[-1], texts
     self.destroy()
 
 

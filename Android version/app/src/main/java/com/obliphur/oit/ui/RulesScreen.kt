@@ -542,9 +542,11 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                     Checkbox(p.strictCourse, { p = p.copy(strictCourse = it) })
                     Text(tr("课程严格模式（禁止推理降级）"), color = o.text)
                 }
-                var usageText by remember { mutableStateOf<String?>(null) }
+                var usageOpen by remember { mutableStateOf(false) }
+                var usageCategory by remember { mutableStateOf("all") }
+                var usageVersion by remember { mutableStateOf(0) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ usageText = com.obliphur.oit.ai.RequestPolicy.usageReport(7) }) { Text(tr("用量日志")) }
+                    TextButton({ usageOpen = true; usageVersion++ }) { Text(tr("用量日志")) }
                     if (core.settings.devMode) {
                         var report by remember { mutableStateOf<String?>(null) }
                         TextButton({ report = com.obliphur.oit.ai.RequestPolicy.recent() }) { Text(tr("模型请求诊断")) }
@@ -556,19 +558,27 @@ fun AiSettingsDialog(onDismiss: () -> Unit) {
                         }
                     }
                 }
-                usageText?.let { log ->
-                    AlertDialog(onDismissRequest = { usageText = null }, title = { Text(tr("AI 用量日志")) },
-                        text = { Text(log, modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+                if (usageOpen) {
+                    val log = remember(usageCategory, usageVersion) {
+                        com.obliphur.oit.ai.RequestPolicy.usageReport(7, category = usageCategory)
+                    }
+                    AlertDialog(onDismissRequest = { usageOpen = false }, title = { Text(tr("AI 用量日志")) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Segmented(listOf("all" to "总", "comm" to "沟通", "course" to "课程"), usageCategory) { usageCategory = it }
+                                Text(log, modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()))
+                            }
+                        },
                         dismissButton = {
                             Row {
-                                TextButton({ usageText = com.obliphur.oit.ai.RequestPolicy.usageReport(7) }) { Text(tr("刷新")) }
+                                TextButton({ usageVersion++ }) { Text(tr("刷新")) }
                                 TextButton({
                                     com.obliphur.oit.ai.RequestPolicy.clearUsage()
-                                    usageText = com.obliphur.oit.ai.RequestPolicy.usageReport(7)
+                                    usageVersion++
                                 }) { Text(tr("清空")) }
                             }
                         },
-                        confirmButton = { TextButton({ usageText = null }) { Text(tr("关闭")) } })
+                        confirmButton = { TextButton({ usageOpen = false }) { Text(tr("关闭")) } })
                 }
                 Text(tr("图片质量"), color = o.dim)
                 Segmented(listOf("auto" to "自动", "economy" to "节省", "standard" to "标准", "high" to "高清",

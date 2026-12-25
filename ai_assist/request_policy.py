@@ -101,6 +101,7 @@ def record(profile, started, actual, limit, images, outcome, reasoning=None, usa
             usage=usage,
             reasoning_tokens=reasoning if isinstance(reasoning, int) else None,
             images=img_cnt,
+            is_course=bool(profile.get("_course")),
         )
     except Exception:
         pass

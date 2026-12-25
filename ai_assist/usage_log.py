@@ -101,6 +101,28 @@ def _rotate_if_needed(target: str) -> None:
         pass
 
 
+CATEGORY_LABELS = {
+    "all": "总",
+    "comm": "沟通",
+    "course": "课程",
+}
+
+_COURSE_EXACT = {"课程", "课程教学", "摘要", "学习工坊", "素养框架", "学习报告", "英语素养"}
+_COURSE_PREFIXES = ("课程", "刷题", "素养", "Stage 0", "文言", "学习工坊", "英语", "文学", "题库", "阅卷", "微课", "出题", "批改")
+_COMM_EXACT = {"日常沟通", "后台沟通", "情景小屋", "长期记忆", "记忆整理", "后台分析", "图片识别", "联网搜索", "音乐复盘"}
+_COMM_KEYWORDS = ("沟通", "小屋", "记忆", "分析", "识别", "搜索", "关系", "人设", "共读", "服装")
+
+
+def category_of(task: str, is_course: bool = False) -> str:
+    """将任务归类为 course（课程）、comm（沟通）或 other。"""
+    t = str(task or "").strip()
+    if is_course or t in _COURSE_EXACT or t.startswith(_COURSE_PREFIXES) or t.endswith("检验"):
+        return "course"
+    if t in _COMM_EXACT or any(k in t for k in _COMM_KEYWORDS):
+        return "comm"
+    return "other"
+
+
 def record_entry(
     *,
     task: str,
@@ -112,6 +134,8 @@ def record_entry(
     usage: dict | None = None,
     reasoning_tokens: int | None = None,
     images: int = 0,
+    is_course: bool = False,
+    category: str = "",
     path: str | None = None,
 ) -> bool:
     """追加一条脱敏用量记录；自检进程未显式指定路径时跳过，避免污染正式数据目录。"""
@@ -128,9 +152,11 @@ def record_entry(
     stats = parse_usage(usage)
     if isinstance(reasoning_tokens, int) and reasoning_tokens > stats["reasoning_tokens"]:
         stats["reasoning_tokens"] = reasoning_tokens
+    cat = category if category in ("comm", "course", "other") else category_of(task, is_course=is_course)
     row = {
         "ts": now.isoformat(timespec="seconds"),
         "day": now.strftime("%Y-%m-%d"),
+        "category": cat,
         "task": str(task or "模型调用")[:40],
         "model": str(model or "默认").split("?")[0][:80],
         "protocol": str(protocol or "")[:20],
@@ -205,8 +231,23 @@ def _add_bucket(bucket: dict[str, int], row: dict[str, Any]) -> None:
         bucket[k] += _num(row.get(k))
 
 
-def summary(days: int = 7, path: str | None = None) -> dict[str, Any]:
-    rows = read_entries(days=days, path=path)
+def _row_category(row: dict[str, Any]) -> str:
+    raw = str(row.get("category") or "")
+    if raw in ("comm", "course", "other"):
+        return raw
+    return category_of(str(row.get("task") or ""))
+
+
+def summary(days: int = 7, category: str = "all", path: str | None = None) -> dict[str, Any]:
+    all_rows = read_entries(days=days, path=path)
+    cat_filter = category if category in ("all", "comm", "course") else "all"
+    by_category = {k: _empty_bucket() for k in ("comm", "course", "other")}
+    rows: list[dict[str, Any]] = []
+    for row in all_rows:
+        rc = _row_category(row)
+        _add_bucket(by_category[rc], row)
+        if cat_filter == "all" or rc == cat_filter:
+            rows.append(row)
     today = datetime.now().strftime("%Y-%m-%d")
     total = _empty_bucket()
     today_b = _empty_bucket()
@@ -222,9 +263,11 @@ def summary(days: int = 7, path: str | None = None) -> dict[str, Any]:
         _add_bucket(by_model.setdefault(mk, _empty_bucket()), row)
     return {
         "days": days,
+        "category": cat_filter,
         "path": path or log_path(),
         "total": total,
         "today": today_b,
+        "by_category": by_category,
         "by_task": by_task,
         "by_model": by_model,
         "entries": rows,
@@ -244,13 +287,24 @@ def _fmt_bucket(b: dict[str, int]) -> str:
     )
 
 
-def format_report(days: int = 7, recent_limit: int = 40, path: str | None = None) -> str:
-    s = summary(days=days, path=path)
+def format_report(days: int = 7, recent_limit: int = 40, category: str = "all", path: str | None = None) -> str:
+    s = summary(days=days, category=category, path=path)
+    label = CATEGORY_LABELS.get(s["category"], "总")
     lines = [
-        f"日志文件：{s['path']}",
+        f"视图：{label}  |  日志文件：{s['path']}",
         f"今日汇总：{_fmt_bucket(s['today'])}",
         f"近 {days} 天：{_fmt_bucket(s['total'])}",
     ]
+    if s["category"] == "all":
+        bc = s["by_category"]
+        lines.append("\n【三大类汇总（近 {} 天）】".format(days))
+        for key, title in (("comm", "沟通"), ("course", "课程"), ("other", "其他")):
+            b = bc[key]
+            if b["calls"] or key != "other":
+                lines.append(
+                    f"  {title}：{_pct(b['cached_tokens'], b['input_tokens'])} 命中 | "
+                    f"输入 {b['input_tokens']:,} | 输出 {b['output_tokens']:,}（推理 {b['reasoning_tokens']:,}）| {b['calls']} 次"
+                )
     if s["by_task"]:
         lines.append("\n【按模块汇总】")
         for name, b in sorted(s["by_task"].items(), key=lambda kv: -(kv[1]["input_tokens"] + kv[1]["output_tokens"])):

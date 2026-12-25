@@ -75,6 +75,18 @@ internal object RequestPolicy {
         )
     }
 
+    private val courseExact = setOf("课程", "课程教学", "摘要", "学习工坊", "素养框架", "学习报告", "英语素养")
+    private val coursePrefixes = listOf("课程", "刷题", "素养", "Stage 0", "文言", "学习工坊", "英语", "文学", "题库", "阅卷", "微课", "出题", "批改")
+    private val commExact = setOf("日常沟通", "后台沟通", "情景小屋", "长期记忆", "记忆整理", "后台分析", "图片识别", "联网搜索", "音乐复盘")
+    private val commKeywords = listOf("沟通", "小屋", "记忆", "分析", "识别", "搜索", "关系", "人设", "共读", "服装")
+
+    private fun categoryOf(task: String, isCourse: Boolean = false): String {
+        val t = task.trim()
+        if (isCourse || t in courseExact || coursePrefixes.any { t.startsWith(it) } || t.endsWith("检验")) return "course"
+        if (t in commExact || commKeywords.any { it in t }) return "comm"
+        return "other"
+    }
+
     internal fun recordUsage(
         task: String,
         model: String,
@@ -84,15 +96,18 @@ internal object RequestPolicy {
         elapsedMs: Long,
         usage: JSONObject?,
         images: Int,
+        isCourse: Boolean = false,
         file: File? = usageFile(),
     ) {
         if (file == null) return
         val u = parseUsage(usage)
         val now = LocalDateTime.now().withNano(0)
+        val cleanTask = task.ifEmpty { "模型调用" }.take(40)
         val row = JSONObject()
             .put("ts", now.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))
             .put("day", now.toLocalDate().toString())
-            .put("task", task.ifEmpty { "模型调用" }.take(40))
+            .put("category", categoryOf(cleanTask, isCourse))
+            .put("task", cleanTask)
             .put("model", model.substringBefore('?').ifEmpty { "默认" }.take(80))
             .put("protocol", protocol.take(20))
             .put("effort", effort.ifEmpty { "默认" }.take(24))
@@ -128,14 +143,16 @@ internal object RequestPolicy {
     private fun pct(num: Long, den: Long): String =
         if (den > 0L) String.format(Locale.US, "%.1f%%", num * 100.0 / den) else "0.0%"
 
-    internal fun usageReport(days: Int = 7, recentLimit: Int = 40, file: File? = usageFile()): String {
+    internal fun usageReport(days: Int = 7, recentLimit: Int = 40, category: String = "all", file: File? = usageFile()): String {
+        val catFilter = if (category in listOf("all", "comm", "course")) category else "all"
+        val catLabel = when (catFilter) { "comm" -> "沟通"; "course" -> "课程"; else -> "总" }
         val pathText = file?.absolutePath ?: "未初始化"
         if (file == null || !file.isFile) {
-            return "日志文件：$pathText\n暂无用量记录。"
+            return "视图：$catLabel  |  日志文件：$pathText\n暂无用量记录。"
         }
         val cutoff = if (days > 0) LocalDate.now().minusDays((days - 1).toLong()).toString() else ""
         val today = LocalDate.now().toString()
-        val rows = ArrayList<JSONObject>()
+        val allRows = ArrayList<JSONObject>()
         synchronized(usageLock) {
             runCatching {
                 file.forEachLine(Charsets.UTF_8) { line ->
@@ -143,7 +160,7 @@ internal object RequestPolicy {
                     if (trimmed.isEmpty()) return@forEachLine
                     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return@forEachLine
                     if (cutoff.isNotEmpty() && obj.optString("day") < cutoff) return@forEachLine
-                    rows.add(obj)
+                    allRows.add(obj)
                 }
             }
         }
@@ -161,6 +178,14 @@ internal object RequestPolicy {
             }
             fun line() = "调用 $calls（成功 $ok）  输入 $input（缓存命中 $cached / ${pct(cached, input)}，写缓存 $cacheWrite）  输出 $output（推理 $reasoning / ${pct(reasoning, output)}）"
         }
+        val byCat = mapOf("comm" to Bucket(), "course" to Bucket(), "other" to Bucket())
+        val rows = ArrayList<JSONObject>()
+        for (r in allRows) {
+            val savedCat = r.optString("category")
+            val rc = if (savedCat in listOf("comm", "course", "other")) savedCat else categoryOf(r.optString("task"))
+            byCat.getValue(rc).add(r)
+            if (catFilter == "all" || rc == catFilter) rows.add(r)
+        }
         val total = Bucket()
         val todayB = Bucket()
         val byTask = LinkedHashMap<String, Bucket>()
@@ -172,9 +197,18 @@ internal object RequestPolicy {
             byModel.getOrPut(r.optString("model", "默认")) { Bucket() }.add(r)
         }
         val sb = StringBuilder()
-        sb.appendLine("日志文件：$pathText")
+        sb.appendLine("视图：$catLabel  |  日志文件：$pathText")
         sb.appendLine("今日汇总：${todayB.line()}")
         sb.appendLine("近 $days 天：${total.line()}")
+        if (catFilter == "all") {
+            sb.appendLine("\n【三大类汇总（近 $days 天）】")
+            for ((k, title) in listOf("comm" to "沟通", "course" to "课程", "other" to "其他")) {
+                val b = byCat.getValue(k)
+                if (b.calls > 0 || k != "other") {
+                    sb.appendLine("  $title：${pct(b.cached, b.input)} 命中 | 输入 ${b.input} | 输出 ${b.output}（推理 ${b.reasoning}）| ${b.calls} 次")
+                }
+            }
+        }
         if (byTask.isNotEmpty()) {
             sb.appendLine("\n【按模块汇总】")
             byTask.entries.sortedByDescending { it.value.input + it.value.output }.forEach { (k, b) ->
@@ -257,7 +291,7 @@ internal object RequestPolicy {
             val taskName = p.task.ifEmpty { if (p.course) "课程教学" else "模型调用" }
             append("$now  $taskName · ${p.model.substringBefore('?').take(80)} · ${p.protocol}\n" +
                 "目标 ${p.requestEffort.ifEmpty { "自动" }}  发送 ${route.last()}  预算 $limit  推理用量 ${tokens ?: "未知"}  $images  ${elapsed}ms  $outcome")
-            recordUsage(taskName, p.model, p.protocol, route.last(), outcome, elapsed, usage, imagePartsCount)
+            recordUsage(taskName, p.model, p.protocol, route.last(), outcome, elapsed, usage, imagePartsCount, isCourse = p.course)
         }
         val key = listOf(p.baseUrl, p.preset, p.protocol, p.model, level, actual(body)) +
             listOf("reasoning", "reasoning_effort", "thinking", "output_config", "generationConfig", "max_output_tokens").filter { body.has(it) }

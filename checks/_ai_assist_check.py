@@ -47,6 +47,13 @@ with tempfile.TemporaryDirectory() as td:
     assert s["total"]["reasoning_tokens"] == 190, s["total"]
     rep = usage_log.format_report(days=7, path=lp)
     assert "日常沟通" in rep and "课程" in rep and "claude-sonnet-4" in rep and "64.8%" in rep, rep
+    assert "【三大类汇总" in rep, rep
+    s_comm = usage_log.summary(days=7, category="comm", path=lp)
+    assert s_comm["total"]["calls"] == 2 and s_comm["total"]["input_tokens"] == 1700, s_comm
+    s_course = usage_log.summary(days=7, category="course", path=lp)
+    assert s_course["total"]["calls"] == 1 and s_course["total"]["input_tokens"] == 1000, s_course
+    rep_course = usage_log.format_report(days=7, category="course", path=lp)
+    assert "视图：课程" in rep_course and "日常沟通" not in rep_course and "gemini-3.5-flash" in rep_course, rep_course
     assert usage_log.clear(path=lp) and not os.path.exists(lp)
 
 print("ai_assist check OK")
