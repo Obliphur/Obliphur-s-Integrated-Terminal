@@ -453,8 +453,11 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
                   max_tokens: int = 4096, session_store=None, session_key: str = "",
                   **_kwargs) -> str:
     """以 JSON 模式调用订阅客户端，并在 session_store 中续接会话。"""
+    from .request_policy import record
+    started = time.monotonic()
     path = command_path(profile)
     if not path:
+        record(profile, started, "未发出", "CLI", "0图", "未找到客户端")
         raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
     if not messages:
         raise AIError("format", "没有要发送的消息")
@@ -538,7 +541,6 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
         if cli_cwd:
             run_kwargs["cwd"] = cli_cwd
         try:
-            from .request_policy import record
             actual = requested_effort if caps.get("effort") and effort(profile) != "default" else "默认"
             started = time.monotonic()
             if profile.get("_course") and profile.get("strict_course") == "on" and actual == "默认" and effort(profile) != "default":
@@ -548,10 +550,13 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
             cli_outcome = "失败" if proc.returncode else "成功" if actual != "默认" or effort(profile) == "default" else "降级至默认"
             record(profile, started, actual, "CLI", f"{len(image_paths)}图", cli_outcome, write_log=False)
         except FileNotFoundError:
+            record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "未找到客户端")
             raise AIError("config", f"没有找到{_label(profile)}，请先安装并登录.")
         except subprocess.TimeoutExpired:
+            record(profile, started, actual, "CLI", f"{len(image_paths)}图", "超时")
             raise AIError("network", f"{_label(profile)} 响应超时.")
         except OSError as e:
+            record(profile, started, "未发出", "CLI", f"{len(image_paths)}图", "启动失败")
             if getattr(e, "winerror", None) == 206 or e.errno == errno.E2BIG:
                 raise AIError("config", f"{_label(profile)} 启动失败：提示词或命令行过长。") from e
             raise AIError("config", f"{_label(profile)} 启动失败：{e}") from e
@@ -591,19 +596,30 @@ def chat_messages(profile: dict, system: str, messages: list, timeout: float = 2
     except (TypeError, ValueError):
         if is_codex:
             texts, thread_id = [], ""
+            turn_usage = {}
             for line in raw.splitlines():
                 try:
                     event = json.loads(line)
                 except (TypeError, ValueError):
                     continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
+                    for field in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"):
+                        value = event["usage"].get(field)
+                        if type(value) is int and value >= 0:
+                            turn_usage[field] = turn_usage.get(field, 0) + value
                 thread_id = thread_id or str(event.get("thread_id") or event.get("threadId") or "")
                 item = event.get("item") if isinstance(event.get("item"), dict) else {}
                 if item.get("type") in ("agent_message", "message"):
                     text = item.get("text") or item.get("content") or ""
                     if text:
                         texts.append(str(text))
+            if turn_usage:
+                turn_usage["input_tokens_details"] = {"cached_tokens": turn_usage.pop("cached_input_tokens", 0)}
+                turn_usage["output_tokens_details"] = {"reasoning_tokens": turn_usage.pop("reasoning_output_tokens", 0)}
             if texts:
-                _log_cli(cli_outcome)
+                _log_cli(cli_outcome, turn_usage)
                 store[key] = {"id": thread_id, "sig": sig, "updated": int(time.time())}
                 return "\n".join(texts).strip()
         else:

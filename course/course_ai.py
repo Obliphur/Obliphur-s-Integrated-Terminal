@@ -1927,7 +1927,8 @@ class CourseAIStore:
         messages: list[dict[str, Any]] = []
         # 仅在传入 media_store 时回填最近 1 条含图历史消息的压缩图，避免重复发送高分辨率原图
         backfill_indices: set[int] = set()
-        if media_store is not None and attach_recent_images > 0:
+        if (media_store is not None and attach_recent_images > 0
+                and (teacher_profile or {}).get("supports_vision") is not False):
             with_img = [i for i, ex in enumerate(recent) if ex.get("image_refs")]
             backfill_indices = set(with_img[-min(2, int(attach_recent_images)):])
         for i_ex, ex in enumerate(recent):
@@ -2124,16 +2125,23 @@ class CourseAIStore:
             try:
                 return call_model_text(local_prof, full_system, local_msgs, cache=True)
             except Exception as exc:
-                if sent_with_imgs and only_question_imgs:
+                # 纯文字追问也可能携带历史图片。只允许降级历史图和题图，保留学生本轮作答。
+                has_history_images = any(isinstance(m.get("content"), list) for m in msgs[:-1])
+                if has_history_images or (sent_with_imgs and only_question_imgs):
                     from .vision_pipeline import _is_vision_error
                     if _is_vision_error(exc):
-                        fb = f"{text_fallback_prompt}\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
-                        if use_static_system and dyn_ctx:
-                            fb += "\n\n【本轮动态教学上下文（仅供内部参考）】\n" + dyn_ctx
-                        local_msgs[-1] = {
-                            "role": "user",
-                            "content": fb,
-                        }
+                        local_msgs = list(msgs)
+                        for i, message in enumerate(msgs):
+                            parts = message.get("content")
+                            if not isinstance(parts, list):
+                                continue
+                            current = i == len(msgs) - 1
+                            if current and not only_question_imgs:
+                                continue
+                            text = "\n".join(p["text"] for p in parts if isinstance(p, dict) and p.get("text"))
+                            if current:
+                                text += "\n[注：本题附有配图，但当前主教师模型不支持查看图片]"
+                            local_msgs[i] = dict(message, content=text)
                         return call_model_text(local_prof, full_system, local_msgs, cache=True)
                 raise
 

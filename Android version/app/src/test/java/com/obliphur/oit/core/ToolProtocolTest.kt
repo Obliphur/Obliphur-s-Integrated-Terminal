@@ -12,6 +12,19 @@ import org.junit.Test
 
 /** 校验三种原生协议的调用关联、普通正文隔离及控制字段结算。 */
 class ToolProtocolTest {
+    @Test fun geminiUsageIncludesThoughtsOnce() {
+        val file = java.io.File.createTempFile("usage", ".jsonl")
+        try {
+            file.writeText("""{"protocol":"gemini","output_tokens":100,"reasoning_tokens":900}""" + "\n")
+            val usage = JSONObject().put("candidatesTokenCount", 100).put("thoughtsTokenCount", 900)
+            RequestPolicy.recordUsage("课程", "test", "gemini", "high", "成功", 1L, usage, 0, file = file)
+            val report = RequestPolicy.usageReport(days = 0, file = file)
+            assertTrue(report, report.contains("输出 2000（推理 1800 / 90.0%）"))
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun requestBudgetAndStrictFallback() {
         val p = Profile("chatgpt", "", "openai", "gpt-5.2", "private-key", taskEffort = "max", proof = true)
         assertEquals(65536, RequestPolicy.budget(p, 4096))
