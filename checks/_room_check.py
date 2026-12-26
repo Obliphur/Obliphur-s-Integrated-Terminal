@@ -2221,12 +2221,25 @@ def main():
         )
         assert "Claudia" in inv and "翻阅乐谱" in snap_p and "旧信封" in snap_p
         assert "DESK LAMP" in snap_p.upper() or "desk lamp" in snap_p
-        assert "relative_to_viewer" in snap_p and "isometric room screenshot" in snap_p
+        assert "relative_to_viewer" in snap_p and "isometric diagram" in snap_p
         std_p, std_meta = build_standee_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "Claudia.txt",
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
         )
-        assert "SOLID FLAT WHITE" in std_p and std_meta["target_name"] == "Claudia"
+        assert "SOLID FLAT WHITE" in std_p and "REALISTIC HUMAN TEXTURE" in std_p and std_meta["target_name"] == "Claudia"
+        # 用户立牌为白色塑料小人（灰底防抠穿白身）
+        u_std_p, u_std_meta = build_standee_prompt(
+            vroom, {"user": "你", "Claudia.txt": "Claudia"}, "user",
+            light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
+        )
+        assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p and u_std_meta.get("is_user_mannequin") is True
+        # 第一人称视角罗盘：坐在椅子上面朝书桌和窗户，门在身后不可见
+        from comm.comm_visuals import compute_viewer_pov
+        pov = compute_viewer_pov(vroom.rooms["my_home"], "椅子")
+        assert "书桌" in pov["front"] and "窗户" in pov["front"], pov
+        assert "SEATED" in pov["eye_level"] and "门" in pov["behind"], pov
+        assert "DO NOT place the camera in a corner" in snap_p and "EGOCENTRIC FIRST-PERSON VIEW COMPASS" in snap_p
+        assert "openFreshRedrawModal" in _ROOM_HTML
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML

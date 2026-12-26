@@ -152,7 +152,7 @@ def room_layout_digest(room: dict) -> str:
 
 
 def _item_anchor(room: dict, label: str) -> tuple[float, float, str] | None:
-    """在 layout.items 中定位某位置标签对应的归一化坐标 (x, y, kind)。"""
+    """在 layout.items 中定位某位置标签对应的归一化中心坐标 (cx, cy, kind)。"""
     target = str(label or "").strip()
     if not target or target == "房间中央":
         return (0.5, 0.56, "center")
@@ -171,16 +171,167 @@ def _item_anchor(room: dict, label: str) -> tuple[float, float, str] | None:
     hit = exact or fuzzy
     if not hit:
         return (0.5, 0.56, "center")
-    x = float(hit.get("x") or 0.5)
-    y = float(hit.get("y") or 0.5)
-    w = float(hit.get("w") or 0.08)
-    h = float(hit.get("h") or 0.08)
-    rot = int(hit.get("rot") or 0) % 360
-    if rot in (90, 270):
-        w, h = h, w
+    # layout.items 的 x / y 本身就是家具中心点坐标
+    cx = float(hit.get("x") if hit.get("x") is not None else 0.5)
+    cy = float(hit.get("y") if hit.get("y") is not None else 0.56)
     kind = str(hit.get("kind") or "custom")
-    cx, cy = x + w * 0.5, y + h * 0.5
-    return (max(0.08, min(0.92, cx)), max(0.08, min(0.92, cy)), kind)
+    return (max(0.02, min(0.98, cx)), max(0.02, min(0.98, cy)), kind)
+
+
+def _facing_from_rot(rot: int) -> tuple[float, float]:
+    """rot=0 朝南(+y), 90 朝西(-x), 180 朝北(-y), 270 朝东(+x)。"""
+    r = int(rot or 0) % 360
+    if r == 90:
+        return (-1.0, 0.0)
+    if r == 180:
+        return (0.0, -1.0)
+    if r == 270:
+        return (1.0, 0.0)
+    return (0.0, 1.0)
+
+
+def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None = None,
+                       gaze_target_id: str = "") -> dict:
+    """根据用户当前位置与房间真实坐标，生成第一人称视角的朝向、眼高、前景与前/左/右/后方物体清单。"""
+    items = ((room or {}).get("layout") or {}).get("items") or []
+    up = _item_anchor(room, user_pos) or (0.5, 0.56, "center")
+    ux, uy, ukind = up
+
+    def _center_of(it: dict) -> tuple[float, float]:
+        return (float(it.get("x") if it.get("x") is not None else 0.5),
+                float(it.get("y") if it.get("y") is not None else 0.5))
+
+    def _label_of(it: dict) -> str:
+        return str(it.get("label") or str(it.get("token") or "").strip("[]")).strip()
+
+    # 若用户正在目光注视某个在场角色，优先朝向对方
+    fx, fy = (0.0, -1.0)
+    target_hint = ""
+    if gaze_target_id and occupants:
+        for occ in occupants:
+            if occ.get("id") == gaze_target_id:
+                op = _item_anchor(room, str(occ.get("position") or "房间中央")) or (0.5, 0.56, "center")
+                vx, vy = op[0] - ux, op[1] - uy
+                ln = math.hypot(vx, vy)
+                if ln > 0.04:
+                    fx, fy = vx / ln, vy / ln
+                    target_hint = f"looking directly at {occ.get('name') or gaze_target_id}"
+                break
+
+    if not target_hint:
+        if ukind == "chair" or "椅" in user_pos:
+            # 坐在椅子上优先面朝最近的书桌或餐桌
+            desks = [it for it in items if it.get("kind") in ("desk", "table")]
+            if desks:
+                nearest = min(desks, key=lambda it: math.hypot(_center_of(it)[0] - ux, _center_of(it)[1] - uy))
+                tx, ty = _center_of(nearest)
+                ln = math.hypot(tx - ux, ty - uy)
+                if ln > 0.02:
+                    fx, fy = (tx - ux) / ln, (ty - uy) / ln
+                    target_hint = f"seated on 「{user_pos}」 facing straight at 「{_label_of(nearest)}」"
+        elif ukind == "piano" or "琴" in user_pos:
+            # 靠墙的钢琴面朝钢琴本身（即朝向墙侧）
+            p_it = next((it for it in items if it.get("kind") == "piano"), None)
+            if p_it and p_it.get("wall") == "west":
+                fx, fy = (-1.0, 0.0)
+            elif p_it and p_it.get("wall") == "east":
+                fx, fy = (1.0, 0.0)
+            target_hint = f"seated at 「{user_pos}」 facing the piano keys up close"
+        elif ukind == "window" or "窗" in user_pos:
+            w_it = next((it for it in items if it.get("kind") == "window"), None)
+            wl = str((w_it or {}).get("wall") or "north")
+            fx, fy = {"north": (0.0, -1.0), "south": (0.0, 1.0), "west": (-1.0, 0.0), "east": (1.0, 0.0)}.get(wl, (0.0, -1.0))
+            target_hint = f"standing close in front of 「{user_pos}」 looking out through the glass"
+        elif ukind in ("bed", "sofa", "door", "wall"):
+            vx, vy = 0.5 - ux, 0.52 - uy
+            ln = math.hypot(vx, vy)
+            if ln > 0.04:
+                fx, fy = vx / ln, vy / ln
+            verb = "seated/reclining on" if ukind in ("bed", "sofa") else "standing right at"
+            target_hint = f"{verb} 「{user_pos}」 looking inward into the room"
+        else:
+            # 站立在某个家具旁（书架 / 衣柜 / 储物柜 / 书桌），或房间中央
+            hit_it = next((it for it in items if _label_of(it) == user_pos), None)
+            if hit_it and hit_it.get("wall") in ("north", "south", "west", "east"):
+                fx, fy = {"north": (0.0, -1.0), "south": (0.0, 1.0), "west": (-1.0, 0.0), "east": (1.0, 0.0)}[hit_it["wall"]]
+                target_hint = f"standing right in front of 「{user_pos}」"
+            else:
+                fx, fy = (0.0, -1.0)
+                target_hint = f"standing at 「{user_pos}」 looking forward"
+
+    # 右手法则（平面 +x 右, +y 下）：right = (-fy, fx)
+    rx, ry = (-fy, fx)
+
+    if ukind == "chair" or "椅" in user_pos:
+        eye_level = "SEATED EYE LEVEL (~1.12m high, close to the desk surface — NOT standing and NOT elevated!)"
+        foreground = (
+            "The desk surface fills the bottom foreground directly in front of the viewer's chest/hands "
+            "(open notebook, desk lamp, small desk items). STRICTLY DO NOT show the chair the viewer is sitting on from afar or from the side!"
+        )
+    elif ukind == "piano" or "琴" in user_pos:
+        eye_level = "SEATED EYE LEVEL (~1.10m high, right over the piano keyboard)"
+        foreground = "The black-and-white piano keys fill the bottom foreground close beneath the camera, sheet music stand directly ahead."
+    elif ukind == "bed" or "床" in user_pos:
+        eye_level = "LOW BED EYE LEVEL (~0.80m high)"
+        foreground = "The blanket/bedsheet edge sits softly at the bottom edge of the frame; DO NOT show the full bed from across the room."
+    elif ukind == "sofa" or "沙发" in user_pos:
+        eye_level = "LOW SEATED SOFA EYE LEVEL (~1.05m high)"
+        foreground = "Only the sofa cushion edge or armrests may graze the bottom edge of the frame."
+    else:
+        eye_level = "STANDING EYE LEVEL (~1.62m high)"
+        foreground = "Natural close-up first-person field of view from right where the viewer stands (60–75° human lens, NOT wide-angle corner CCTV)."
+
+    front, left, right, behind = [], [], [], []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        lbl = _label_of(it)
+        if not lbl or lbl == user_pos or it.get("kind") == "wall":
+            continue
+        ix, iy = _center_of(it)
+        dx, dy = ix - ux, iy - uy
+        fwd = dx * fx + dy * fy
+        lat = dx * rx + dy * ry
+        if fwd < -0.10:
+            behind.append(lbl)
+        elif abs(lat) <= max(0.14, abs(fwd) * 0.60) and fwd > -0.02:
+            front.append(lbl)
+        elif lat < -0.08:
+            left.append(lbl)
+        elif lat > 0.08:
+            right.append(lbl)
+        else:
+            front.append(lbl)
+
+    # 同样把其他在场角色投影到前/左/右/后
+    for occ in occupants or ():
+        if occ.get("id") == "user":
+            continue
+        opos = str(occ.get("position") or "房间中央")
+        oname = str(occ.get("name") or occ.get("id"))
+        op = _item_anchor(room, opos) or (0.5, 0.56, "center")
+        dx, dy = op[0] - ux, op[1] - uy
+        fwd = dx * fx + dy * fy
+        lat = dx * rx + dy * ry
+        tag = f"{oname}（在{opos}）"
+        if fwd < -0.10:
+            behind.append(tag)
+        elif abs(lat) <= max(0.16, abs(fwd) * 0.60):
+            front.append(tag)
+        elif lat < 0:
+            left.append(tag)
+        else:
+            right.append(tag)
+
+    return {
+        "facing_label": target_hint,
+        "eye_level": eye_level,
+        "foreground": foreground,
+        "front": front,
+        "left": left,
+        "right": right,
+        "behind": behind,
+    }
 
 
 def _facing_angle_hint(target_pos: str, target_kind: str, dx: float, dy: float) -> str:

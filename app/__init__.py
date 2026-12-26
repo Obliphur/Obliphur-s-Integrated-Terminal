@@ -427,6 +427,7 @@ class BreakTimerApp(CommMixin, SyncMixin, ContractMixin, ContractMediaMixin,
         except Exception as e:
             self._log_window(f"ERROR    prescript tick {type(e).__name__}: {e}")
         self.prescript_job = self.root.after(1000, self._prescript_tick)
+        self._theme_sched_job = self.root.after(1000, self._scheduled_theme_tick)
         if not self.dm.username:
             # 第一次打开 (或者还没填过用户名的旧版本升级上来): 先填用户名, 再显示介绍窗口
             self.root.after(600, self._ask_username)

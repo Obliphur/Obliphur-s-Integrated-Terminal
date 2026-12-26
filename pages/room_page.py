@@ -1079,7 +1079,7 @@ class RoomPage(WebHostBase):
                 )
                 if shot:
                     lamp_note = " — DESK LAMP ON (warm localized amber light source at desk)" if lamp_mode == "lamp" else ""
-                    refs.append((shot, f"Current isometric room layout & occupant positions{lamp_note}"))
+                    refs.append((shot, f"Floor-plan layout diagram ONLY (NOT the camera angle! Place camera inside at viewer's eyes!){lamp_note}"))
                 # 2) sibling 灯效图 或 同位置历史场景图
                 if hist_entry and vstore:
                     hpath = vstore.file_path("scene", hist_entry.get("file") or "")
@@ -1188,7 +1188,7 @@ class RoomPage(WebHostBase):
         tname = meta["target_name"]
         base_refs = (
             self.comm.snapshot_refs.match_references([tname], persona_presets=meta["preset_map"], max_bg=0)
-            if hasattr(self.comm, "snapshot_refs") else []
+            if (target_id != "user" and hasattr(self.comm, "snapshot_refs")) else []
         )
         preview_occs = [
             {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid)}

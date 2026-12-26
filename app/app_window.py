@@ -318,7 +318,29 @@ class WindowMixin(SidebarMixin):
         finally:
             self._rebuilding = False
 
+    def _apply_scheduled_theme(self, rebuild: bool = True) -> bool:
+        """若开启了定时切换主题且当前主题与时段目标不一致，自动切换。"""
+        target = config.scheduled_theme_at()
+        if not target or target == getattr(config, "THEME", ""):
+            return False
+        config.THEME = target
+        if rebuild:
+            self.rebuild_ui()
+            if getattr(self, "floating_tools", None) is not None:
+                self.floating_tools.apply_theme()
+        return True
+
+    def _scheduled_theme_tick(self):
+        if self.shutting_down:
+            return
+        try:
+            self._apply_scheduled_theme(rebuild=True)
+        except Exception:
+            pass
+        self._theme_sched_job = self.root.after(30000, self._scheduled_theme_tick)
+
     def on_theme_changed(self):
+        self._apply_scheduled_theme(rebuild=False)
         self.rebuild_ui()
         if getattr(self, "floating_tools", None) is not None:
             self.floating_tools.apply_theme()

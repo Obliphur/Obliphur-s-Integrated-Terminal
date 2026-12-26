@@ -14,6 +14,7 @@ from .comm_visuals import (
     LAMP_LABELS,
     LIGHT_PHASE_LABELS,
     compute_relative_directions,
+    compute_viewer_pov,
     effective_lamp_mode,
     infer_room_light,
 )
@@ -341,9 +342,10 @@ def _gather_room_context(store, names: dict[str, str], *, gaze_action: dict | No
     gaze_target_name = str((gaze or {}).get("target_name") or "").strip()
     gaze_text = str((gaze or {}).get("text") or "").strip()
 
-    # 构建基础在场列表以计算相对方位
+    # 构建基础在场列表以计算相对方位与第一人称视角罗盘
     occ_basic = [{"id": aid, "name": names.get(aid, aid), "position": store.position_of(aid)} for aid in occ_ids]
     rel_map = {r["id"]: r for r in compute_relative_directions(room, user_pos, occ_basic)}
+    pov = compute_viewer_pov(room, user_pos, occupants=occ_basic, gaze_target_id=gaze_target_id)
 
     now_ms = int(time.time() * 1000)
     involved_names: list[str] = []
@@ -475,6 +477,7 @@ def _gather_room_context(store, names: dict[str, str], *, gaze_action: dict | No
         "persona_presets": persona_presets,
         "char_lines": char_lines,
         "rel_map": rel_map,
+        "pov": pov,
         "dropped_text": dropped_text,
         "desk_text": desk_text,
         "fac_text": fac_text,
@@ -499,18 +502,29 @@ def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | N
     room = ctx["room"]
     lock_note = "Door is LOCKED from inside." if room.get("locked_inside") else "Door is unlocked."
 
+    pov = ctx["pov"]
     lines = [
-        "Generate a single immersive FIRST-PERSON POV anime-style indoor scene illustration seen directly through the viewer's own eyes.",
-        "Vertical tall sidebar framing: keep the main visual focus cleanly centered inside the middle 60% width so narrow vertical display crops gracefully."
+        "CRITICAL — THIS IS A STRICT FIRST-PERSON POV SHOT SEEN DIRECTLY THROUGH THE VIEWER'S OWN EYES!",
+        "DO NOT place the camera in a corner of the room! DO NOT draw an overview or third-person establishing shot! DO NOT show the whole room at once!",
+        f"CAMERA ANCHOR & FACING: {pov['facing_label']}.",
+        f"CAMERA HEIGHT: {pov['eye_level']}.",
+        f"FOREGROUND RULE: {pov['foreground']}",
+        "EGOCENTRIC FIRST-PERSON VIEW COMPASS (follow LEFT/RIGHT/FRONT/BEHIND EXACTLY — never mirror or swap!):",
+        f"- DIRECTLY IN FRONT (center of frame): {'、'.join(pov['front']) or 'wall / open space'}",
+        f"- TO THE VIEWER'S LEFT (left edge / partially visible): {'、'.join(pov['left']) or 'none close'}",
+        f"- TO THE VIEWER'S RIGHT (right edge / partially visible): {'、'.join(pov['right']) or 'none close'}",
+        f"- BEHIND THE VIEWER (STRICTLY OUT OF FRAME — DO NOT RENDER!): {'、'.join(pov['behind']) or 'none'}",
+        "Vertical tall sidebar framing: keep the main visual focus cleanly centered inside the middle 65% width so narrow vertical display crops gracefully."
         if aspect_ratio in ("9:16", "3:4") else "",
-        "STRICT CAMERA & CONSISTENCY RULES:",
+        "",
+        "ADDITIONAL CAMERA & CONSISTENCY RULES:",
         "- Strictly first-person POV. NEVER show the viewer's face, head, or full body.",
-        "- If the viewer's hands are holding someone or interacting nearby, show only the viewer's hand/forearm naturally at the bottom foreground edge.",
+        "- If the viewer's hands are holding someone or resting on the desk/piano, show only the viewer's hand/forearm naturally at the bottom foreground edge.",
         "- Depict ONLY the visible outer clothing listed below; do not invent or expose hidden/underneath garments.",
         "- Strictly preserve each character's face, hair, eye color, and ears EXACTLY from their matched outfit turnaround reference (casual/formal outfits have strictly normal human ears — NO cat ears/dragon horns unless wearing their impression outfit!).",
     ]
     if has_room_screenshot:
-        lines.append("- Use the attached isometric room screenshot as the STRICT spatial layout reference for furniture placement, window/door positions, and occupant positions.")
+        lines.append("- The attached isometric diagram is ONLY a floor-plan map showing where furniture and occupants sit. DO NOT copy its elevated corner camera angle — step INSIDE the room at the viewer's exact eye level above!")
     if history_mode == "light_sibling":
         lines.append("- A sibling-lighting render (lamp vs ceiling light) is attached: PRESERVE the exact camera angle, furniture placement, character pose, expression, and clothing — change ONLY the illumination, shadows, and lamp/ceiling light state.")
     elif history_mode == "position_history":
@@ -577,12 +591,37 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
     act_txt = str(raw_act.get("label") or act_label or "standing calmly")
     angle_hint = rel.get("angle_hint") or "three-quarter isometric view matching the room perspective"
 
+    if aid == "user":
+        lines = [
+            "Generate a single clean miniature WHITE MATTE PLASTIC FIGURE / MANNEQUIN standee sprite for an isometric 2.5D room diorama.",
+            "STRICT MATERIAL & CUTOUT RULES:",
+            "- Render a minimalist smooth matte WHITE molded plastic human pawn / architectural scale-model figurine (blank sculpted head, NO facial features, NO hair detail, NO clothing colors or patterns — pure clean matte white plastic with soft realistic studio light/shadow so every limb and seated bend reads crisply).",
+            "- Place the figurine centered on a PURE SOLID UNIFORM MID-GRAY (#707880) flat background with generous empty margin around the entire silhouette. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
+            "- Do NOT draw room furniture (no chair/bed/desk). Match the exact pose and viewing angle below.",
+            f"- Pose & angle to match the isometric room: {angle_hint}.",
+        ]
+        if extra_note:
+            lines.append(f"EXTRA NOTE: {extra_note}")
+        meta = {
+            "target_name": target_name,
+            "position": pos,
+            "activity": act_txt,
+            "angle_hint": angle_hint,
+            "light_phase": ctx["light_phase"],
+            "lamp_mode": ctx["lamp_mode"],
+            "outfit_vis": "",
+            "preset_map": {},
+            "is_user_mannequin": True,
+        }
+        return "\n".join(lines), meta
+
     lines = [
-        "Generate a single clean full-body anime CHARACTER STANDEE sprite for an isometric 2.5D room diorama.",
-        "STRICT STANDEE / CUTOUT RULES:",
+        "Generate a single clean full-body REALISTIC / LIFELIKE HUMAN TEXTURED CHARACTER STANDEE sprite for an isometric 2.5D room diorama.",
+        "STRICT STANDEE / REALISM / CUTOUT RULES:",
+        "- Render with LIFELIKE REALISTIC HUMAN TEXTURE (natural skin tone and subtle shading, individual realistic hair strands, real woven fabric folds, realistic leather/cotton/velvet material sheen, natural physically based lighting — like a lifelike realistic-textured photographic cutout standee, NOT flat cel-shaded cartoon!).",
+        "- Strictly preserve the character's exact facial likeness, hair color/style, eye color, body proportions, and outfit design from the matched outfit turnaround reference (casual/formal outfits have strictly normal human ears — NO cat ears/dragon horns unless wearing their impression outfit!).",
         "- Place the character centered with generous pure SOLID FLAT WHITE (#FFFFFF) empty margin around the entire silhouette, hair tips, and shoes. ZERO floor shadow, ZERO scenery, ZERO text, ZERO frame.",
-        "- Do NOT draw room furniture (no full bed/desk/walls). If seated (e.g., on a chair or piano bench), show the seated posture cleanly with legs/skirt poised naturally so the sprite can sit onto the room's furniture (optionally no chair or minimal seat occlusion).",
-        "- Strictly preserve the character's exact face, hair, eye color, and ears from the matched outfit turnaround reference (casual/formal outfits have strictly normal human ears — NO cat ears/dragon horns unless wearing their impression outfit!).",
+        "- Do NOT draw room furniture (no full bed/desk/walls). If seated (e.g., on a chair or piano bench), show the seated posture cleanly with legs/skirt poised naturally so the sprite can sit onto the room's furniture.",
         f"- Pose & angle to match the isometric room: {angle_hint}.",
     ]
     if has_room_screenshot:

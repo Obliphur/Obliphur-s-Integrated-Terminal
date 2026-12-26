@@ -291,6 +291,60 @@ SETTINGS_SCHEMA = [
         "desc": "即时生效.全局默认界面配色；下方各页面也可单独指定主题。",
     },
     {
+        "key": "THEME_AUTO_SWITCH", "label": "定时切换主题",
+        "kind": "choice", "apply": APPLY_INSTANT,
+        "page": "theme",
+        "choices": [("1", "开启 (ON)"), ("0", "关闭 (OFF)")],
+        "fmt": lambda v: "ON" if v else "OFF",
+        "desc": "即时生效.开启后按下方设定的白天/夜间时间自动切换全局主题（支持跨零点）。",
+    },
+    {
+        "key": "THEME_AUTO_DAY", "label": "白天主题",
+        "kind": "choice", "apply": APPLY_INSTANT,
+        "page": "theme",
+        "choices": [
+            ("serene", "静谧 (浅色)"),
+            ("serene_dark", "静谧 (深色)"),
+            ("classic", "经典 (蓝白)"),
+            ("claude", "Claude (浅色)"),
+            ("claude_dark", "Claude (深色)"),
+            ("urban_will", "都市之意"),
+        ],
+        "fmt": lambda v: {"serene": "静谧", "serene_dark": "静谧 (深色)", "claude": "Claude", "claude_dark": "Claude Dark",
+                          "urban_will": "The Will of the City"}.get(str(v), "Classic"),
+        "desc": "定时切换在白天时段使用的主题。",
+    },
+    {
+        "key": "THEME_AUTO_NIGHT", "label": "夜间主题",
+        "kind": "choice", "apply": APPLY_INSTANT,
+        "page": "theme",
+        "choices": [
+            ("serene", "静谧 (浅色)"),
+            ("serene_dark", "静谧 (深色)"),
+            ("classic", "经典 (蓝白)"),
+            ("claude", "Claude (浅色)"),
+            ("claude_dark", "Claude (深色)"),
+            ("urban_will", "都市之意"),
+        ],
+        "fmt": lambda v: {"serene": "静谧", "serene_dark": "静谧 (深色)", "claude": "Claude", "claude_dark": "Claude Dark",
+                          "urban_will": "The Will of the City"}.get(str(v), "Classic"),
+        "desc": "定时切换在夜间时段使用的主题。",
+    },
+    {
+        "key": "THEME_AUTO_DAY_MIN", "label": "白天开始时间",
+        "kind": "num", "apply": APPLY_INSTANT,
+        "page": "theme", "unit": "HH:MM", "scale": 1, "min": 0, "max": 1439,
+        "integer": True, "fmt": _slot_text, "time": True,
+        "desc": "填写格式如 07:00（支持 0700 或 7）。",
+    },
+    {
+        "key": "THEME_AUTO_NIGHT_MIN", "label": "夜间开始时间",
+        "kind": "num", "apply": APPLY_INSTANT,
+        "page": "theme", "unit": "HH:MM", "scale": 1, "min": 0, "max": 1439,
+        "integer": True, "fmt": _slot_text, "time": True,
+        "desc": "填写格式如 19:00（支持跨零点，如白天 20:00 / 夜间 06:00）。",
+    },
+    {
         "key": "CONTRACT_THEME", "label": "合约页主题",
         "kind": "choice", "apply": APPLY_INSTANT,
         "page": "theme",
@@ -870,6 +924,17 @@ class SettingsManager:
                 return 1.0
         if key == "THEME":
             return str(value) if str(value) in config.THEMES else config.DEFAULT_THEME
+        if key == "THEME_AUTO_SWITCH":
+            return int(bool(value))
+        if key in ("THEME_AUTO_DAY", "THEME_AUTO_NIGHT"):
+            return str(value) if str(value) in config.THEMES else (
+                "serene" if key == "THEME_AUTO_DAY" else "serene_dark"
+            )
+        if key in ("THEME_AUTO_DAY_MIN", "THEME_AUTO_NIGHT_MIN"):
+            try:
+                return max(0, min(1439, int(round(float(value)))))
+            except (TypeError, ValueError):
+                return 7 * 60 if key == "THEME_AUTO_DAY_MIN" else 19 * 60
         if key in config.PAGE_THEME_KEYS.values():
             s = str(value or "").strip()
             return s if s in config.THEMES else ""

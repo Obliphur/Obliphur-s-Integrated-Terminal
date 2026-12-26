@@ -214,7 +214,7 @@ OUTING_MAX_HOURS = 24 * 7
 
 
 APP_NAME = "Obliphur's Integrated Terminal"
-APP_VERSION = "1.0.1236"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
+APP_VERSION = "1.0.1237"                  # 和 GitHub 上发布的版本号比较 (见 updater.py)
 COURSE_STAGE0_TRIAL_ONLY = True            # 三科素养课程试用期仅开放 Stage 0；结束试用时改为 False
 AI_VOICE_GAP = 1.0                       # 两条语音之间的默认间隔（秒）
 COMM_SPLIT_INTERVAL_SECONDS = 5          # 分条续发固定等待时间（秒）
@@ -608,6 +608,11 @@ DEFAULT_SETTINGS = {
     "PAGE_THEME_ROOM": "",
     "PAGE_THEME_RESET": "",
     "PAGE_THEME_PRESCRIPT": "",
+    "THEME_AUTO_SWITCH": 0,
+    "THEME_AUTO_DAY": "serene",
+    "THEME_AUTO_NIGHT": "serene_dark",
+    "THEME_AUTO_DAY_MIN": 7 * 60,
+    "THEME_AUTO_NIGHT_MIN": 19 * 60,
     "REC_FOCUS_ONLY": 1,
     "REC_ASK": 1,
     "REC_CAMERA": "",
@@ -652,7 +657,32 @@ from themes import THEMES
 THEME_NAMES = tuple(THEMES)
 DEFAULT_THEME = "serene"
 THEME = DEFAULT_THEME
+THEME_AUTO_SWITCH = 0             # 定时自动切换主题开关（0/1，设置 → 主题）
+THEME_AUTO_DAY = "serene"         # 白天时段主题
+THEME_AUTO_NIGHT = "serene_dark"  # 夜间时段主题
+THEME_AUTO_DAY_MIN = 7 * 60       # 白天开始时间（0:00 起分钟数，默认 07:00）
+THEME_AUTO_NIGHT_MIN = 19 * 60    # 夜间开始时间（0:00 起分钟数，默认 19:00）
 THEME_DATA = {}                   # 当前主题的完整数据 (含 focus_halo 等主题专属配置)
+
+
+def scheduled_theme_at(now=None) -> str | None:
+    """按定时切换设置返回此刻应生效的主题名；未开启或起止相同时返回 None（支持跨零点）。"""
+    if not THEME_AUTO_SWITCH:
+        return None
+    day_m = int(THEME_AUTO_DAY_MIN) % 1440
+    night_m = int(THEME_AUTO_NIGHT_MIN) % 1440
+    if day_m == night_m:
+        return None
+    if now is None:
+        from datetime import datetime
+        now = datetime.now()
+    cur = now.hour * 60 + now.minute
+    if day_m < night_m:
+        is_day = day_m <= cur < night_m
+    else:
+        is_day = (cur >= day_m) or (cur < night_m)
+    target = str(THEME_AUTO_DAY if is_day else THEME_AUTO_NIGHT)
+    return target if target in THEMES else None
 THEME_DARK = False
 FONT_FAMILY_DEFAULT = FONT_FAMILY
 FONT_MONO_DEFAULT = FONT_MONO

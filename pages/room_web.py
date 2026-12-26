@@ -3468,9 +3468,50 @@ document.getElementById("btnPortraitRefresh").addEventListener("click", () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
   doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: false });
 });
+function openFreshRedrawModal() {
+  let noteEl = null, aspectEl = null;
+  const curAspect = (STATE && STATE.snapshot && STATE.snapshot.aspect_ratio) || "9:16";
+  openModal("全新重绘场景立绘", (body) => {
+    const tip = document.createElement("div");
+    tip.className = "dim-tip";
+    tip.style.marginBottom = "8px";
+    tip.textContent = "将忽略同位置历史图，严格按你当前的第一人称视角重新构图；留空也可直接重绘，OIT 会自动补全细节。";
+    body.appendChild(tip);
+
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
+    const lbl = document.createElement("span"); lbl.textContent = "画幅比例：";
+    aspectEl = document.createElement("select"); aspectEl.className = "select";
+    for (const r of ["9:16", "3:4", "1:1", "4:3", "16:9"]) {
+      const opt = document.createElement("option");
+      opt.value = r; opt.textContent = r;
+      if (r === curAspect) opt.selected = true;
+      aspectEl.appendChild(opt);
+    }
+    row.append(lbl, aspectEl);
+    body.appendChild(row);
+
+    noteEl = document.createElement("textarea");
+    noteEl.className = "entry";
+    noteEl.style.cssText = "width:100%;min-height:80px;resize:vertical;";
+    noteEl.placeholder = "想补充什么细节？（例如：桌上摊着乐谱、窗外有点细雨、手边放一杯热茶…）";
+    body.appendChild(noteEl);
+  }, [
+    { label: "取消" },
+    { label: "开始重绘", accent: true, onClick: async () => {
+      if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
+      await doAction({
+        type: "take_snapshot",
+        aspect_ratio: aspectEl ? aspectEl.value : "9:16",
+        extra_note: noteEl ? noteEl.value.trim() : "",
+        ignore_history: true,
+      });
+    }},
+  ]);
+}
 document.getElementById("btnPortraitFresh").addEventListener("click", () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
-  doAction({ type: "take_snapshot", aspect_ratio: "9:16", ignore_history: true });
+  openFreshRedrawModal();
 });
 document.getElementById("btnPortraitGenNow").addEventListener("click", () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;

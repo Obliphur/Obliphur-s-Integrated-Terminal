@@ -135,7 +135,8 @@ class SettingsModel:
         if "FONT_SCALE" in keys and self.on_font_scale:
             self.on_font_scale()
             return True
-        if "THEME" in keys and self.on_theme:
+        if ({"THEME", "THEME_AUTO_SWITCH", "THEME_AUTO_DAY", "THEME_AUTO_NIGHT",
+             "THEME_AUTO_DAY_MIN", "THEME_AUTO_NIGHT_MIN"} & set(keys)) and self.on_theme:
             self.on_theme()
             return True
         if "CONTRACT_THEME" in keys and self.on_contract_theme:
