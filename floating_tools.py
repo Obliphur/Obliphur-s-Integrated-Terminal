@@ -391,7 +391,16 @@ _PICKER_HTML = r"""<!doctype html>
 <meta charset="utf-8" />
 <title>悬浮工具箱</title>
 <style>
+  @font-face {
+    font-family: "OITUnifont";
+    src: url("/fonts/unifont.ttf?token=__TOKEN_RAW__") format("truetype");
+    font-display: swap;
+  }
   :root { __VARS__ }
+  html[data-pixel="1"], html[data-pixel="1"] body, html[data-pixel="1"] button {
+    font-family: "OITUnifont", "Unifont", monospace !important;
+    -webkit-font-smoothing: none;
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: var(--card); color: var(--text);
     font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; font-size: 13px; }
@@ -418,6 +427,7 @@ async function post(b) {
 }
 fetch('/api/state?token=' + encodeURIComponent(TOKEN)).then(r => r.json()).then(j => {
   if (!j || !j.ok) return;
+  document.documentElement.dataset.pixel = j.state.pixel ? '1' : '0';
   const list = document.getElementById('list');
   for (const t of (j.state.tools || [])) {
     const d = document.createElement('div'); d.className = 'item';
@@ -437,6 +447,7 @@ class FloatingToolPicker:
     def __init__(self, _root, tools: list[FloatingTool], on_select: Callable[[FloatingTool], None],
                  on_closed: Callable[[], None] | None = None):
         from pages import web_modal
+        import urllib.parse
         self._closed = False
         self._on_closed = on_closed
         self._tools = list(tools)
@@ -453,8 +464,16 @@ class FloatingToolPicker:
             return {"ok": True}
         self._ctrl = web_modal.open_custom_window(
             title=tr("悬浮工具箱"),
-            html_provider=lambda tok: _PICKER_HTML.replace("__VARS__", web_modal.theme_css_vars()).replace("__TOKEN__", __import__("json").dumps(tok)),
-            get_state=lambda: {"tools": [{"id": t.id, "name": t.name, "badge": t.badge, "desc": t.desc} for t in self._tools]},
+            html_provider=lambda tok: (
+                _PICKER_HTML
+                .replace("__VARS__", web_modal.theme_css_vars())
+                .replace("__TOKEN__", __import__("json").dumps(tok))
+                .replace("__TOKEN_RAW__", urllib.parse.quote(tok))
+            ),
+            get_state=lambda: {
+                "pixel": bool(getattr(config, "THEME_PIXEL", False)),
+                "tools": [{"id": t.id, "name": t.name, "badge": t.badge, "desc": t.desc} for t in self._tools],
+            },
             handle_action=_action,
             width=360,
             height=max(200, 90 + len(self._tools) * 76),
