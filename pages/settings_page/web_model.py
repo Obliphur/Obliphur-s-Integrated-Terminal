@@ -1,14 +1,17 @@
 """设置的按标签数据模型；共用 SettingsManager 的校验、延迟生效和原生对话框。"""
 
 from datetime import datetime
-from tkinter import filedialog
+import os
 import webbrowser
 
 import config
+import recorder
 import toast
+import win32_dialogs
+from config import COLORS
+from i18n import tr
 from settings_manager import APPLY_INSTANT, SETTINGS_PAGES, page_specs, chime_name
 from sound_effects import EVENTS
-from . import SettingsPage
 
 
 _ALIASES = {
@@ -24,13 +27,229 @@ _ALIASES = {
 _FOCUS_TITLE = '专注确认提醒（还在吗）'
 
 
-class SettingsModel(SettingsPage):
-    def _build(self):
-        # 只初始化业务状态。继承的 Frame 仅用作系统对话框的父级和调度器。
+class SettingsModel:
+    """无 Tkinter 继承的纯设置模型；仅借用宿主（master）调度定时回调与原生对话框父级。"""
+
+    def __init__(self, master, settings, on_changed=None, on_sound=None,
+                 on_dev_mode=None, on_font_scale=None,
+                 on_theme=None, on_end_setup=None, updater=None, on_update_check=None,
+                 on_update_install=None, on_update_relay=None, sync=None, achievements=None,
+                 on_open_achievements=None, data_dir=None, recording=None, on_delete_record=None,
+                 on_contract_theme=None, comm=None, on_open_rules=None,
+                 alarm=None, ringer=None, co_alarm_fn=None, ring_busy=None,
+                 username_get=None, username_set=None,
+                 on_open_floating_picker=None, on_calibrate_floating_size=None,
+                 on_open_floating_tool=None, on_open_reset=None):
+        self.master = master
+        self.comm = comm
+        self.on_open_floating_picker = on_open_floating_picker
+        self.on_open_reset = on_open_reset
+        self.on_calibrate_floating_size = on_calibrate_floating_size
+        self.on_open_floating_tool = on_open_floating_tool
+        self.username_get = username_get
+        self.username_set = username_set
+        self.on_open_rules = on_open_rules
+        self.alarm = alarm
+        self.ringer = ringer
+        self._co_alarm_fn = co_alarm_fn or (lambda: None)
+        self._ring_busy = ring_busy or (lambda: False)
+        self.sm = settings
+        self.ach_store = achievements
+        self.on_open_achievements = on_open_achievements
+        self.data_dir = data_dir
+        self.recording = recording or (lambda kind: False)
+        self.on_delete_record = on_delete_record or (lambda cid, kind: None)
+        self._rec_sig = {}
+        self._cam_state = None
+        self._cam_devices = []
+        self.updater = updater
+        self.on_update_check = on_update_check
+        self.on_update_install = on_update_install
+        self.on_update_relay = on_update_relay
+        self.sync = sync
+        self.on_changed = on_changed
+        self.on_sound = on_sound
+        self.on_dev_mode = on_dev_mode
+        self.on_font_scale = on_font_scale
+        self.on_theme = on_theme
+        self.on_contract_theme = on_contract_theme
+        self.on_end_setup = on_end_setup
+        self._tab = "basic"
         self._sounds = {}
         self._ack = {}
         self._visible = False
         self.notify_changed = lambda: None
+
+    def after(self, ms, fn, *args):
+        after_fn = getattr(self.master, "after", None)
+        if callable(after_fn):
+            return after_fn(ms, fn, *args)
+        fn(*args)
+        return None
+
+    def after_idle(self, fn, *args):
+        idle_fn = getattr(self.master, "after_idle", None)
+        if callable(idle_fn):
+            return idle_fn(fn, *args)
+        fn(*args)
+        return None
+
+    def winfo_toplevel(self):
+        fn = getattr(self.master, "winfo_toplevel", None)
+        return fn() if callable(fn) else self.master
+
+    def winfo_children(self):
+        return []
+
+    def _badge(self, key: str):
+        tag = self.sm.wait_tag(key)
+        if tag == "instant":
+            return tr("⚡ 即时生效"), COLORS["success"]
+        if tag == "setup":
+            return tr("⚡ 配置期内即时"), COLORS["success"]
+        if tag == "free":
+            return tr("⚡ 这一次修改免等待"), COLORS["success"]
+        return "", COLORS["text_dim"]
+
+    def _adapter_ok(self, key: str, value) -> bool:
+        if key != "NET_MODE" or value != "adapter" or self.sm.value(key) == "adapter":
+            return True
+        try:
+            peers = bool(self.sync and self.sync.peers())
+        except Exception:
+            peers = False
+        if not peers:
+            return True
+        return toast.ask(tr("该模式没有正确适配所有功能,你真的要选择这个模式吗?"), title=tr("Adapter 断网方式"),
+                         ok_text=tr("选择"), danger=True)
+
+    def _confirm_setting_change(self, key: str, value) -> bool:
+        if key != "CLI_SUBSCRIPTION_ENABLED" or not bool(value) or bool(self.sm.value(key)):
+            return True
+        return toast.ask(
+            tr("直接在 OIT 使用 CLI 的订阅额度可能违反服务商规则并导致账号封禁,确定要开启吗?"),
+            title=tr("CLI 订阅额度风险"), ok_text=tr("继续开启"),
+            cancel_text=tr("取消"), danger=True)
+
+    def _run_ui_hooks(self, keys) -> bool:
+        if "FONT_SCALE" in keys and self.on_font_scale:
+            self.on_font_scale()
+            return True
+        if "THEME" in keys and self.on_theme:
+            self.on_theme()
+            return True
+        if "CONTRACT_THEME" in keys and self.on_contract_theme:
+            self.on_contract_theme()
+            return True
+        if any(k in config.PAGE_THEME_KEYS.values() for k in keys) and self.on_contract_theme:
+            self.on_contract_theme()
+            return True
+        return False
+
+    def _cancel(self, key: str):
+        if self.sm.cancel(key):
+            self.refresh()
+            if self.on_changed:
+                self.on_changed("cancel", key)
+
+    def _cancel_all(self):
+        n = self.sm.staged_count()
+        if not n:
+            return
+        if not toast.ask(tr("取消全部 {n} 项待生效修改?").format(n=n), title=tr("取消待生效修改")):
+            return
+        self.sm.cancel_all()
+        self.refresh()
+        if self.on_changed:
+            self.on_changed("cancel", None)
+
+    def _end_setup(self):
+        if not toast.ask(tr("结束后每次修改都要等 48 小时,不能撤销."), title=tr("结束配置期"), danger=True):
+            return
+        if self.on_end_setup:
+            self.on_end_setup()
+        self.refresh()
+
+    def open_achievements(self):
+        if callable(self.on_open_achievements):
+            self.on_open_achievements()
+
+    def _open_floating_picker_btn(self):
+        if callable(self.on_open_floating_picker):
+            self.on_open_floating_picker()
+
+    def _open_floating_timer_btn(self):
+        if callable(self.on_open_floating_tool):
+            self.on_open_floating_tool("timer")
+        elif callable(self.on_open_floating_picker):
+            self.on_open_floating_picker()
+
+    @staticmethod
+    def _open_uri(uri: str):
+        try:
+            os.startfile(uri)
+        except OSError:
+            pass
+
+    def _open_folder(self, kind: str):
+        if not self.data_dir:
+            return
+        d = recorder.merged_dir(self.data_dir, kind)
+        os.makedirs(d, exist_ok=True)
+        self._open_uri(d)
+
+    def _play_record(self, path: str):
+        try:
+            recorder.play(path)
+        except Exception as e:
+            toast.warn(tr("打不开这个录像: {e}", e=e))
+
+    def _phone_cameras(self) -> list:
+        out = []
+        if self.sync is None:
+            return out
+        try:
+            plat = self.sync.peers()
+            for s in self.sync.device_states():
+                if not s.get("online"):
+                    continue
+                p = plat.get(s["id"]) or {}
+                if str(p.get("platform", "")).lower().startswith("android"):
+                    out.append((str(s["id"]), str(s.get("name") or p.get("name") or "?")))
+        except Exception:
+            pass
+        return out
+
+    def _camera_label(self, value: str) -> str:
+        value = str(value or "")
+        if value.startswith("pc|"):
+            for d in self._cam_devices:
+                if d["id"] == value[3:]:
+                    return d["name"]
+            return tr("本机摄像头")
+        if value.startswith("phone|"):
+            pid = value[6:]
+            try:
+                for s in (self.sync.device_states() if self.sync is not None else []):
+                    if s["id"] == pid:
+                        return str(s.get("name") or "?")
+            except Exception:
+                pass
+            return tr("手机")
+        return tr("自动")
+
+    def _build_cam_choices(self) -> tuple:
+        phones = self._phone_cameras()
+        choices = [("", tr("自动 (有本机摄像头就用本机)"))]
+        for i, d in enumerate(self._cam_devices):
+            choices.append((f"pc|{d['id']}", tr("本机 {n} · {name}", n=i + 1, name=d["name"])))
+        for i, (did, name) in enumerate(phones):
+            choices.append((f"phone|{did}", tr("手机 {n} · {name}", n=i + 1, name=name)))
+        cur = str(self.sm.value("REC_CAMERA") or "")
+        missing = bool(cur) and not any(v == cur for v, _l in choices)
+        if missing:
+            choices.append((cur, tr("不可用: {name}", name=self._camera_label(cur))))
+        return choices, missing, phones
 
     def show(self):
         self._visible = True
@@ -260,8 +479,8 @@ class SettingsModel(SettingsPage):
             return True
         if self._tab == 'sound' and key in EVENTS:
             if op == 'pick':
-                path = filedialog.askopenfilename(parent=self.winfo_toplevel(), title='选择提示音',
-                                                  filetypes=[('音频文件', '*.wav *.mp3')])
+                path = win32_dialogs.open_file(parent=self.winfo_toplevel(), title='选择提示音',
+                                               filetypes=[('音频文件', '*.wav *.mp3')])
                 if path:
                     self._sounds[key] = path
                     self._sync_widget(key)

@@ -862,8 +862,13 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .viol{margin-left:auto;color:var(--danger);font-size:16px;font-weight:700;white-space:nowrap}
 .live-sub{width:100%;color:var(--dim);white-space:pre-wrap;font-size:13px}
 .idle{color:var(--idle);font-weight:700}
-.board-wrap{flex:1;min-height:0;overflow:hidden;background:var(--board);color:var(--band-text);display:flex;flex-direction:column;border-radius:10px;border:1px solid color-mix(in srgb,var(--line) 32%,var(--band))}
-.board{display:flex;flex:1;min-height:0;overflow:hidden}
+.board-wrap{flex:1;min-height:0;overflow:hidden;background:transparent;color:var(--band-text);display:flex;flex-direction:column;gap:8px;border:0;border-radius:0}
+.board-fold{flex:0 0 auto;min-height:0;display:flex;flex-direction:column}
+.board-fold.open{flex:1 1 auto}
+.board-fold-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;cursor:pointer;color:var(--dim);font-size:12px;font-weight:600;padding:7px 12px;background:var(--bar);border:1px solid color-mix(in srgb,var(--line) 24%,var(--band));border-radius:8px;user-select:none;flex-shrink:0}
+.board-fold-btn:hover{color:var(--text);border-color:color-mix(in srgb,var(--line) 55%,var(--band));background:color-mix(in srgb,var(--bar) 88%,var(--text))}
+.board{display:flex;flex:1;min-height:0;overflow:hidden;background:var(--board);border-radius:10px;border:1px solid color-mix(in srgb,var(--line) 32%,var(--band));margin-top:6px}
+.board-fold:not(.open) .board{display:none}
 .band{width:108px;flex:0 0 108px;background:var(--band);display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:12px 8px;gap:8px;overflow:hidden}
 .band-titles{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:10px;overflow:hidden}
 .band-title{writing-mode:vertical-rl;transform:rotate(180deg);color:var(--band-dim);font-weight:700;font-size:13px;letter-spacing:1.4px;white-space:nowrap}
@@ -885,7 +890,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .combo-name small{font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:999px;border:1px solid currentColor;opacity:.9;white-space:nowrap}
 .combo-need{color:var(--sel-dim);font-size:12.5px;line-height:1.45}
 .combo-desc{color:var(--sel-text);white-space:pre-wrap;font-size:13px;line-height:1.5}
-.selected{width:100%;background:var(--sel);color:var(--sel-text);padding:10px 14px;max-height:170px;min-height:76px;overflow-y:auto;overflow-x:hidden;flex-shrink:0;border-top:1px solid color-mix(in srgb,var(--sel-dim) 28%,transparent)}
+.selected{width:100%;background:var(--sel);color:var(--sel-text);padding:12px 14px;max-height:170px;min-height:76px;overflow-y:auto;overflow-x:hidden;flex:0 0 auto;border-radius:10px;border:1px solid color-mix(in srgb,var(--sel-dim) 28%,transparent)}
+.board-wrap.board-collapsed .selected{flex:1 1 auto;max-height:none;min-height:0}
 .selected-title{color:var(--sel-dim);font-weight:700;margin-bottom:6px;font-size:12px;letter-spacing:.6px}
 .selected-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}
 .selected-row{padding:5px 8px;border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;cursor:pointer;font-size:13px;line-height:1.45;transition:background .12s ease}
@@ -903,13 +909,11 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .start:hover:not(:disabled){background:var(--start-hover)}
 .start.off{background:var(--start-off);color:var(--start-off-text);cursor:default}
 .last{color:var(--dim);font-size:12px;padding:0 4px;flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rules-details{margin-left:auto;background:var(--rules);border:1px solid var(--rules-rim);border-radius:6px;padding:4px 10px;font-size:11.5px;color:var(--dim);max-width:44%}
-.rules-details>summary{cursor:pointer;color:var(--danger);font-weight:700;list-style:none}
+.rules-details{position:relative;margin-left:auto;background:var(--rules);border:1px solid var(--rules-rim);border-radius:6px;padding:4px 10px;font-size:11.5px;color:var(--dim);flex-shrink:0}
+.rules-details>summary{cursor:pointer;color:var(--danger);font-weight:700;list-style:none;white-space:nowrap}
 .rules-details>summary::-webkit-details-marker{display:none}
-.rules-details[open]>summary{margin-bottom:4px}
-.board-fold>summary{cursor:pointer;color:var(--dim);font-size:12px;padding:6px 10px;background:var(--bar);border-radius:6px;margin-bottom:6px;user-select:none}
+.rules-details[open]>span{position:absolute;right:0;top:calc(100% + 6px);z-index:30;display:block;min-width:260px;max-width:min(440px,80vw);background:var(--live);border:1px solid var(--rules-rim);border-left:3px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-line;line-height:1.5;box-shadow:0 12px 28px rgba(0,0,0,.38)}
 html[data-contract-state="invite"] .board-wrap .board{opacity:.55;pointer-events:none}
-html[data-contract-state="active"] .board-fold:not([open]) .board{display:none}
 html[data-contract-state="done"] .last{padding:8px 12px;border-radius:6px;background:var(--bar);color:var(--text);font-size:13px;white-space:pre-wrap}
 .hidden{display:none!important}
 html[data-pixel="1"] .tile-mark,html[data-pixel="1"] .tile-name,html[data-pixel="1"] .band-title,html[data-pixel="1"] .band-sub{font-size:14px}
@@ -946,9 +950,9 @@ html[data-pixel="1"] .combo-name{font-size:16px}
     <div id="idle" class="idle"></div>
     <div id="recRow" class="live-sub hidden" style="display:flex;align-items:center;gap:10px;color:var(--danger);font-weight:700"><span id="recText"></span><button id="stopRec" class="hidden" style="margin-left:auto"></button></div>
   </div>
-  <div class="board-wrap">
-    <details id="boardFold" class="board-fold" open>
-      <summary id="boardFoldLabel">词条板</summary>
+  <div id="boardWrap" class="board-wrap">
+    <div id="boardFold" class="board-fold open">
+      <button id="boardFoldBtn" type="button" class="board-fold-btn"><span id="boardFoldLabel">▾ 词条板</span></button>
       <div class="board">
         <div class="band">
           <div class="band-titles">
@@ -960,7 +964,7 @@ html[data-pixel="1"] .combo-name{font-size:16px}
         <div id="tiles" class="tiles"></div>
         <div id="combos" class="combo-grid hidden"></div>
       </div>
-    </details>
+    </div>
     <div id="selected" class="selected"></div>
   </div>
   <div id="last" class="last"></div>
@@ -979,6 +983,17 @@ html[data-pixel="1"] .combo-name{font-size:16px}
 const TOKEN=__TOKEN__;
 const $=id=>document.getElementById(id);
 let curActive=false;
+let boardOpen=true;
+let curInvite=false;
+function syncBoardFold(){
+  const fold=$('boardFold'),wrap=$('boardWrap'),fl=$('boardFoldLabel');
+  if(fold)fold.classList.toggle('open',boardOpen);
+  if(wrap)wrap.classList.toggle('board-collapsed',!boardOpen);
+  if(fl){
+    const arrow=boardOpen?'▾ ':'▸ ';
+    fl.textContent=arrow+(curActive?'词条板（进行中只读）':(curInvite?'联合邀请词条（不可修改）':'词条板'));
+  }
+}
 function css(c){for(const[k,v]of Object.entries(c||{})){if(v)document.documentElement.style.setProperty('--'+k.replaceAll('_','-'),v)}}
 async function act(type,extra={}){
   try{
@@ -992,15 +1007,12 @@ function render(s){
   const wasActive=curActive;
   curActive=!!s.active;
   const inv=!!s.invite&&!s.active;
+  curInvite=inv;
   const cState=s.active?'active':(inv?'invite':(s.last?'done':'idle'));
   document.documentElement.dataset.contractState=cState;
-  const fold=$('boardFold');
-  if(fold){
-    if(s.active&&!wasActive)fold.open=false;
-    else if(!s.active&&wasActive)fold.open=true;
-    const fl=$('boardFoldLabel');
-    if(fl)fl.textContent=s.active?'查看词条板（进行中只读）':(inv?'联合邀请词条（不可修改）':'词条板');
-  }
+  if(s.active&&!wasActive)boardOpen=false;
+  else if(!s.active&&wasActive)boardOpen=true;
+  syncBoardFold();
   css(s.colors);
   document.documentElement.dataset.pixel=s.pixel?'1':'0';
   $('tag').textContent=s.tag||'';
@@ -1098,6 +1110,7 @@ function render(s){
   sel.appendChild(sg);
 }
 async function load(){try{const r=await fetch('/api/state?token='+encodeURIComponent(TOKEN));const j=await r.json();render(j.state)}catch(e){}}
+$('boardFoldBtn').onclick=()=>{boardOpen=!boardOpen;syncBoardFold()};
 $('prev').onclick=()=>act('flip',{step:-1});
 $('next').onclick=()=>act('flip',{step:1});
 $('clear').onclick=()=>act('clear');

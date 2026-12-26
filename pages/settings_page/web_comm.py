@@ -3,8 +3,7 @@
 import os
 from functools import partial
 
-from .settings_comm import CommSettingsMixin
-from .settings_record import RecordSettingsMixin
+from .web_comm_ops import CommWebOps
 
 
 _MODELS = (
@@ -18,7 +17,7 @@ _ROOM_NUMBERS = (
 )
 
 
-class _Page(CommSettingsMixin):
+class _Page(CommWebOps):
     """一次构造同时产生行和允许的操作，不把回调或整个配置交给网页。"""
 
     def __init__(self, owner, request=None):
@@ -37,11 +36,8 @@ class _Page(CommSettingsMixin):
             self._preferences()
             self._room()
 
-    # 复用原生对话框，不构造旧设置页的任何控件。
-    _open_uri = staticmethod(RecordSettingsMixin._open_uri)
-
     def winfo_toplevel(self):
-        return self.owner.winfo_toplevel()
+        return self._top()
 
     def _refresh_avatars(self):
         pass  # 同步操作统一由 handle 刷新。
@@ -274,11 +270,6 @@ class _Page(CommSettingsMixin):
                          disabled=not has_avatar)
             self._button(f"remove.{key}", f"{label} · 移除头像", partial(self._comm_remove_avatar, who),
                          disabled=not has_avatar)
-
-    def _view_avatar(self, who):
-        from ..comm_page import CommPage
-        CommPage._show_image(self.owner, self.comm.avatar_path(who))
-
 
 def cards(self) -> list:
     return _Page(self).cards
