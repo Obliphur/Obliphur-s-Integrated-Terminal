@@ -65,8 +65,8 @@ html[data-theme-name="serene_dark"] .scene-stage {
 }
 .rs-mode-chip {
   position: absolute;
-  top: 10px;
-  right: 12px;
+  top: 8px;
+  right: 10px;
   z-index: 6;
   display: inline-flex;
   align-items: center;
@@ -1024,7 +1024,7 @@ SCENE_JS = r"""
   }
 
   function drawPlanScene(svg, state, pal, light, callbacks, idPrefix) {
-    svg.setAttribute("viewBox", "0 0 780 556");
+    svg.setAttribute("viewBox", "78 36 624 484");
     const items = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];
     const shell = el("g", { class: "rs-shell" }, svg);
     // 淡淡图纸背格
@@ -1443,7 +1443,7 @@ SCENE_JS = r"""
   }
 
   function drawIsoScene(svg, state, pal, light, callbacks, idPrefix) {
-    svg.setAttribute("viewBox", "54 6 712 536");
+    svg.setAttribute("viewBox", "68 12 684 516");
     drawIsoShell(svg, pal);
     const beamLayer = el("g", { class: "rs-beams", style: "pointer-events:none" }, svg);
     const items = (state.layout && Array.isArray(state.layout.items)) ? state.layout.items : [];

@@ -285,14 +285,14 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .app {
     display: flex; flex-direction: column;
     width: 100%; height: 100%;
-    padding: 14px 22px 16px;
-    gap: 12px;
+    padding: 8px 12px 10px;
+    gap: 8px;
   }
   /* 顶栏 */
   .hdr {
-    display: flex; align-items: center; gap: 12px; flex-wrap: nowrap;
-    min-height: 44px;
-    padding: 2px 2px 10px;
+    display: flex; align-items: center; gap: 10px; flex-wrap: nowrap;
+    min-height: 36px;
+    padding: 0 2px 6px;
     border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, var(--border));
   }
   .hdr-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
@@ -348,9 +348,12 @@ _ROOM_HTML = r"""<!DOCTYPE html>
   .select:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
   .select:focus { border-color: var(--accent); }
 
-  /* 主体双栏 */
+  /* 主体双栏：显式锁定底部在场栏为 auto 行高，让小屋空间最大化 */
   .main {
-    display: grid; grid-template-columns: 11fr 10fr; gap: 14px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(320px, 0.92fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 10px;
     flex: 1; min-height: 0;
   }
   .panel {
@@ -359,28 +362,29 @@ _ROOM_HTML = r"""<!DOCTYPE html>
     border-radius: 12px;
     display: flex; flex-direction: column;
     min-height: 0; overflow: hidden;
-    padding: 14px 16px;
-    gap: 10px;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .main > .panel:first-child {
+    padding: 8px 10px;
+    gap: 6px;
   }
 
-  /* 左侧地图 */
+  /* 左侧空间画布 */
   .ambience {
-    font-size: 12.5px; color: var(--text-dim); line-height: 1.5;
+    font-size: 12.5px; color: var(--text-dim); line-height: 1.45;
     padding: 0 2px;
   }
-  /* 左侧空间画布占主要呼吸面积，窄窗自动上下排版 */
-  .hover-tip {
-    font-size: 12px; color: var(--text-dim); min-height: 18px;
-    padding: 0 2px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+  /* 悬停提示已由画布内悬浮气泡承担，隐藏底部占位行以释放纵向空间 */
+  .hover-tip { display: none; }
   .occ-bar {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     font-size: 12.5px; color: var(--text-dim);
   }
   .room-occupants {
     grid-column: 1; grid-row: 2;
-    padding: 8px 12px;
+    padding: 6px 10px;
+    min-height: 0;
     background: var(--bg-card);
     border: 1px solid color-mix(in srgb, var(--text) 10%, var(--border));
     border-radius: 10px;
