@@ -2254,6 +2254,8 @@ def main():
         assert 'if (hit.kind === "bed") return { x: hit.x, y: hit.y + 0.03, z: 30 };' in SCENE_JS
         assert 'ONLY ONE desk and ONLY ONE chair' in pov["foreground"], pov
         assert 'DO NOT duplicate any furniture' in snap_p
+        # 生成场景成功后不再写入日志列表
+        assert '"snapshot", caption' not in inspect.getsource(RoomPage._start_room_snapshot)
 
         # 前端关键结构断言
         assert 'id="btnPortraitToggle"' in _ROOM_HTML and 'id="portraitResizer"' in _ROOM_HTML

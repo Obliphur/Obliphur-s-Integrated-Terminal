@@ -1106,13 +1106,16 @@ class RoomPage(WebHostBase):
                     aspect_ratio=aspect, image_size=size,
                     timeout=300.0,
                 )
-                fname = save_room_snapshot(self.data_dir, raw, mime)
+                fname = ""
                 if vstore:
-                    vstore.save_scene(
+                    saved = vstore.save_scene(
                         rid, user_pos, light_key, raw, mime,
                         caption=caption, actor_ids=list(occ_ids),
                         layout_sig=layout_sig, actor_states=actor_states_map,
                     )
+                    fname = saved.get("file") or ""
+                else:
+                    fname = save_room_snapshot(self.data_dir, raw, mime)
                 if hasattr(self.comm, "_log"):
                     self.comm._log(f"SNAPSHOT ok {time.time() - t0:.1f}s bytes={len(raw)} file={fname}")
             except Exception as exc:
@@ -1130,12 +1133,6 @@ class RoomPage(WebHostBase):
 
             def _on_ok():
                 self._snapshot_busy = False
-                entry = self.store.append_log(rid, "user", self._actor_name("user"), ["user"], "snapshot", caption)
-                if isinstance(entry, dict):
-                    entry["image"] = fname
-                    entry["aspect_ratio"] = aspect
-                    entry["image_size"] = size
-                    self.store.save()
                 toast.success(tr("场景已生成"))
                 self.refresh()
 
