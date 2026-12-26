@@ -2203,6 +2203,8 @@ def main():
         hist, hmode = vs.find_scene_for_derivation("my_home", "椅子", "day", layout_sig=lsig)
         assert hist and hist["id"] == s_lamp["id"] and hmode == "position_history"
         assert vs.find_scene_for_derivation("my_home", "椅子", "day", layout_sig="other")[0] is None
+        assert vs.latest_scene("my_home", layout_sig="other") is None
+        assert vs.latest_scene("my_home", layout_sig=lsig)["id"] == s_lamp["id"]
 
         # 立牌同样受 layout_sig + 光影 + 服装约束
         vs.save_standee("my_home", "Claudia.txt", "书架", "standing", "c1", "night_lamp", sample_png, "image/png", layout_sig=lsig)
@@ -2214,14 +2216,16 @@ def main():
         assert RoomStore(os.path.join(vtmp, "vroom")).rooms["my_home"]["lamp_mode"] == "lamp"
         vroom.activities["Claudia.txt"] = {"label": "翻阅乐谱", "until": int(_time.time() * 1000) + 12 * 60_000, "room_id": "my_home"}
         vroom.rooms["my_home"]["desk_items"] = [{"id": "d1", "title": "旧信封", "kind": "letter"}]
+        vroom.positions["user"] = "房间中央"
+        vroom.positions["Claudia.txt"] = "椅子"
         snap_p, inv, _cap = build_snapshot_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"},
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True, history_mode="position_history",
             aspect_ratio="9:16",
         )
         assert "Claudia" in inv and "翻阅乐谱" in snap_p and "旧信封" in snap_p
-        assert "DESK LAMP" in snap_p.upper() or "desk lamp" in snap_p
-        assert "relative_to_viewer" in snap_p and "3D isometric cutaway" in snap_p
+        assert "dim blue shadows" in snap_p
+        assert "relative_to_viewer" in snap_p and "cutaway" not in snap_p
         std_p, std_meta = build_standee_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"}, "Claudia.txt",
             light_phase="night", lamp_mode="lamp", has_room_screenshot=True,
@@ -2234,13 +2238,13 @@ def main():
         )
         assert "WHITE" in u_std_p and "PLASTIC" in u_std_p.upper() and "#707880" in u_std_p
         assert "VISIBLE CLOTHING ONLY:" in u_std_p and bool(u_std_meta["outfit_vis"]) and u_std_meta.get("is_user_mannequin") is True
-        assert "VIEWER FOREGROUND SLEEVES/WRIST" in snap_p and "帆布单肩包" not in snap_p and "活页琴谱夹" not in snap_p
+        assert "Do not show the observer" in snap_p and "帆布单肩包" not in snap_p and "活页琴谱夹" not in snap_p
         # 第一人称视角罗盘：坐在椅子上是近距特写（不再塞入远端家具/全屋 wall_order，避免生图模型拉远多画一张假书桌）
         from comm.comm_visuals import compute_viewer_pov
         pov = compute_viewer_pov(vroom.rooms["my_home"], "椅子")
         assert pov.get("view_mode") == "close", pov
         assert "窗户" in pov["front"] and "书桌" not in pov["front"], pov
-        assert "CLOSE-UP" in pov["eye_level"] and "3D cutaway" in pov["foreground"], pov
+        assert "CLOSE-UP" in pov["eye_level"] and "书桌" in pov["foreground"], pov
         assert not pov.get("wall_order") and not pov.get("behind"), pov
         vroom.positions["user"] = "椅子"
         snap_p_chair, _, _ = build_snapshot_prompt(
@@ -2250,26 +2254,138 @@ def main():
         assert "do NOT zoom out" in snap_p_chair and "across the room" not in snap_p_chair and "view of the empty room" not in snap_p_chair, snap_p_chair
         assert "LOWER 32%" not in snap_p_chair and "pen cups" not in snap_p_chair
         assert "阳光" not in snap_p_chair and "wall_order" not in snap_p_chair
-        # 宽景视角（如坐在床上）保留完整逐墙有序清单与蓝图约束
+        assert "centered behind 「书桌」" in snap_p_chair and "sill just above desktop" in snap_p_chair
+        assert "one open notebook" in snap_p_chair and "FOV=38.7°" in snap_p_chair
+        vroom.positions["Claudia.txt"] = "床"
+        no_ref, unseen, _ = build_snapshot_prompt(vroom, {"Claudia.txt": "Claudia"}, aspect_ratio="9:16")
+        assert "cutaway" not in no_ref and "footprint=0.260x0.120" in no_ref and not unseen
+        turned, seen, _ = build_snapshot_prompt(
+            vroom, {"Claudia.txt": "Claudia"}, gaze_action={"target_id": "Claudia.txt", "target_name": "Claudia"},
+            history_mode="light_sibling", aspect_ratio="9:16")
+        assert seen == ["Claudia"] and "relative_to_viewer=center" in turned
+        assert "SEATED CLOSE-UP" not in turned and "旧信封" not in turned and "PRESERVE" not in turned, turned
+        # 南向镜头左右翻转，第二扇窗不能沿用第一扇窗的朝向。
+        south = {"layout": {"items": [
+            {"label": "北窗", "kind": "window", "wall": "north", "x": .5, "y": 0},
+            {"label": "南窗", "kind": "window", "wall": "south", "x": .5, "y": 1},
+            {"label": "东画", "kind": "board", "x": .54, "y": 1},
+            {"label": "西画", "kind": "board", "x": .46, "y": 1},
+        ]}}
+        view = compute_viewer_pov(south, "南窗")
+        assert view["left"] == ["东画"] and view["right"] == ["西画"] and view["front"] == ["南窗"], view
+        assert "北窗" not in str(view["projection"]) and "desk" not in str(view["projection"])
+        # 宽景同样禁止泄露画外清单或等距蓝图。
         vroom.positions["user"] = "床"
         pov_wide = compute_viewer_pov(vroom.rooms["my_home"], "床")
-        assert pov_wide.get("view_mode") == "wide" and pov_wide.get("wall_order") and any("衣柜" in w and "书桌" in w for w in pov_wide["wall_order"]), pov_wide
+        assert pov_wide.get("view_mode") == "wide" and not pov_wide.get("wall_order"), pov_wide
         snap_p_wide, _, _ = build_snapshot_prompt(
             vroom, {"user": "你", "Claudia.txt": "Claudia"},
             light_phase="night", lamp_mode="off", has_room_screenshot=True, aspect_ratio="9:16",
         )
-        assert "Follow the attached 3D isometric cutaway" in snap_p_wide and "EXACT WALL-BY-WALL FURNITURE ORDER" in snap_p_wide
+        assert all(word not in snap_p_wide for word in ("cutaway", "WALL-BY-WALL", "衣柜", "旧信封", "BEHIND"))
         assert "阳光" not in snap_p_wide
         vroom.positions["user"] = "椅子"
+        from comm.comm_snapshot import build_snapshot_plan
+        from unittest.mock import patch as room_patch
+        from ai_assist.ai_http import image_dimensions, image_reference_capable
+        def plan(**opts):
+            return build_snapshot_plan(vroom, {"Claudia.txt": "Claudia"}, **opts)
+        base = plan()
+        with room_patch.object(vroom, "visible_logs_for", side_effect=AssertionError("不应读取日志")), \
+             room_patch.object(vroom, "dropped_clothes_at", return_value=[{"position":"床", "name":"画外外套"}]):
+            hidden = plan()
+        assert hidden["signature"] == base["signature"]
+        assert not hidden["names"] and not any(x in hidden["prompt"] for x in ("Claudia", "床", "画外外套", "钢琴", "翻阅乐谱"))
+        assert "small lamp" not in hidden["prompt"] and "旧信封" in hidden["prompt"]
+        assert plan(gaze_action={"target_id":"Claudia.txt"})["signature"] != base["signature"]
+        assert plan(aspect_ratio="16:9")["signature"] != base["signature"]
+        assert plan(image_size="2K")["signature"] != base["signature"]
+        assert plan(gaze_action={"target_id":"missing", "target_name":"画外对象"})["prompt"] == base["prompt"]
+        vroom.positions["Claudia.txt"] = "钢琴"
+        assert plan()["signature"] == base["signature"]
+        vroom.rooms["my_home"]["desk_items"] = []
+        assert plan()["signature"] != base["signature"]
+        assert vs.match_standee("my_home", "Claudia.txt", "standing", "c1", "night_lamp",
+                                layout_sig=lsig, position="衣柜") is None
+        assert vs.find_standee_for_derivation("my_home", "Claudia.txt", "standing", "c1", "night_ceiling",
+                                              layout_sig=lsig, position="衣柜")[0] is None
+        for label in ("书桌", "窗户"):
+            eye_x, eye_y, z = compute_viewer_pov(vroom.rooms["my_home"], label)["eye"]
+            assert z == 1.6
+            for item in vroom.rooms["my_home"]["layout"]["items"]:
+                assert abs(item["x"]-eye_x) >= item["w"]/2 or abs(item["y"]-eye_y) >= item["h"]/2
+        blocked = {"layout": {"items": [
+            {"label":"高柜", "kind":"wardrobe", "x":.5, "y":.35, "w":.35, "h":.1},
+            {"label":"遮挡窗", "kind":"window", "x":.5, "y":0, "w":.25, "h":.04, "wall":"north"},
+        ]}}
+        occluded = compute_viewer_pov(blocked, "房间中央", [{"id":"a", "position":"遮挡窗"}])
+        assert "遮挡窗" not in str(occluded["projection"]) and occluded["actor_dirs"]["a"] == "out of frame"
+        gpt = {"protocol":"openai", "model":"gpt-image-1"}
+        generic = {"protocol":"openai", "model":"other"}
+        assert image_reference_capable(gpt) and not image_reference_capable(generic)
+        assert image_reference_capable(dict(generic, base_url="https://example.invalid/v1/images/edits"))
+        assert image_dimensions(gpt, "9:16", "1K") == (1024, 1536)
+        assert image_dimensions(generic, "9:16", "2K") == (1152, 2048)
+        assert "FOV=45.2°" in plan(profile=gpt)["prompt"]
+        # 拦截最终请求，确认附件与实际画布一致，不访问网络。
+        from ai_assist import ai_http, usage_log
+        import base64 as image_b64
+        from io import BytesIO
+        encoded = image_b64.b64encode(sample_png).decode()
+        result = {"data": [{"b64_json": encoded}]}
+        refs = [(sample_png, "visible")]
+        opts = {"base_url": "https://example.invalid/v1", "api_key": "mock"}
+        with room_patch.object(usage_log, "record_entry") as usage, room_patch.object(
+                ai_http, "_send", return_value=result) as send, room_patch.object(ai_http, "_open_url") as opening:
+            ai_http.generate_image(dict(generic, **opts), "frame", reference_images=refs,
+                                   aspect_ratio="9:16", image_size="2K")
+            assert send.call_args.args[1]["size"] == "1152x2048" and usage.call_args.kwargs["images"] == 0
+            assert not opening.called
+            opening.return_value = BytesIO(b'{"data":[{"b64_json":"AQ=="}]}')
+            ai_http.generate_image(dict(gpt, **opts), "frame", reference_images=refs, aspect_ratio="9:16")
+            req = opening.call_args.args[0]
+            assert req.full_url.endswith("/images/edits") and b"1024x1536" in req.data
+            assert b"ref_1.png" in req.data and usage.call_args.kwargs["images"] == 1
+            send.return_value = {"candidates": [{"content": {"parts": [{"inlineData": {"data": encoded}}]}}]}
+            ai_http.generate_image(dict(opts, protocol="gemini", model="gemini-image"), "frame", reference_images=refs)
+            assert "inlineData" in send.call_args.args[1]["contents"][0]["parts"][1]
+        # 端到端验证场景工作线程：不截全屋图，旧版缓存和画外人物均不进入请求。
+        from unittest.mock import Mock as RoomMock
+        import ai_assist as room_ai
+        scene_page = RoomMock()
+        scene_page.store = vroom
+        scene_page._snapshot_busy = False
+        scene_page.comm.cfg = {"snapshot_aspect": "9:16"}
+        scene_page.comm.ai.task_profile.return_value = gpt
+        scene_page.comm.visual_store = vs
+        scene_page.comm.snapshot_refs.match_references.return_value = []
+        scene_page._persona_names.return_value = {"Claudia.txt": "Claudia"}
+        scene_page._schedule_status_map.return_value = {}
+        scene_page._build_web_state.return_value = {}
+        with room_patch("pages.room_page.threading.Thread") as thread, room_patch.object(
+                room_ai, "generate_image", return_value=(sample_png, "image/png")) as generate:
+            assert RoomPage._start_room_snapshot(scene_page)["ok"]
+            vroom.positions["user"] = "床"
+            thread.call_args.kwargs["target"]()
+            assert generate.call_args.kwargs["reference_images"] == []
+            assert "Claudia" not in generate.call_args.args[1] and "床" not in generate.call_args.args[1]
+            assert vs.scenes[-1]["position"] == "椅子" and vs.scenes[-1]["layout_sig"].startswith("pov3-")
+            assert set(vs.scenes[-1]["actor_states"]) == {"user"}
+            vroom.positions["user"] = "椅子"
         assert "openFreshRedrawModal" in _ROOM_HTML
         assert 'typeof b.onClick === "function" ? b.onClick : closeModal' in _ROOM_HTML
         assert _ROOM_HTML.count("async function captureRoomDiagramPng(") == 1
         assert 'renderSvgToImg("plan")' not in _ROOM_HTML
+        assert "isoImg.width * scale" in _ROOM_HTML and "isoImg.height * scale" in _ROOM_HTML
+        assert "STATE.room.id !== cleanState.room.id" in _ROOM_HTML
         # room_preview 不得再调用 tempstore.mkdtemp()（Python 3.13 Windows 0o700 ACL 会阻断降权 Edge）
         import inspect
         from pages import room_preview as _rp
         assert "tempstore.mkdtemp(" not in inspect.getsource(_rp.capture_room_preview)
-        assert 'view="iso"' in inspect.getsource(RoomPage._start_room_snapshot)
+        assert "capture_room_preview" not in inspect.getsource(RoomPage._start_room_snapshot)
+        assert "max_bg=0" in inspect.getsource(RoomPage._start_room_snapshot)
+        assert _ROOM_HTML.count("await captureRoomDiagramPng()") == 1
+        assert 'view="iso"' in inspect.getsource(RoomPage._start_generate_standee)
         # 角色落在椅子/床/沙发上时直接坐/躺在座面或床面上（不再被 hit.wall 踢到地板外）
         assert 'if (hit.kind === "chair") return { x: hit.x, y: hit.y, z: 22 };' in SCENE_JS
         assert 'if (hit.kind === "bed") return { x: hit.x, y: hit.y + 0.03, z: 30 };' in SCENE_JS

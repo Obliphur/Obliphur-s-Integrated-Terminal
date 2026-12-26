@@ -1887,7 +1887,7 @@ async function captureRoomDiagramPng() {
         const svg = box.querySelector("svg.scene-svg");
         if (!svg) { box.remove(); resolve(null); return; }
         const clone = svg.cloneNode(true);
-        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns", "http://www.w3.org/2000/svg");
         clone.setAttribute("width", "640");
         clone.setAttribute("height", "480");
         const stEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
@@ -1905,7 +1905,7 @@ async function captureRoomDiagramPng() {
       }
     });
     const isoImg = await renderSvgToImg("iso");
-    if (!isoImg) return "";
+    if (!isoImg || !STATE || STATE.room.id !== cleanState.room.id) return "";
     const cw = 960, ch = 720;
     const cv = document.createElement("canvas");
     cv.width = cw; cv.height = ch;
@@ -1919,7 +1919,10 @@ async function captureRoomDiagramPng() {
     ctx.fillRect(14, 42, cw - 28, ch - 56); ctx.strokeRect(14, 42, cw - 28, ch - 56);
     ctx.fillStyle = fg; ctx.font = 'bold 17px "Microsoft YaHei UI","Segoe UI",sans-serif';
     ctx.fillText(`房间等距剖面图：${STATE.room.name}`, 18, 27);
-    ctx.drawImage(isoImg, 20, 48, cw - 40, ch - 68);
+    // 等比缩放，避免参考图中的家具被横向拉宽。
+    const scale = Math.min((cw - 40) / isoImg.width, (ch - 68) / isoImg.height);
+    const iw = isoImg.width * scale, ih = isoImg.height * scale;
+    ctx.drawImage(isoImg, (cw - iw) / 2, 48 + (ch - 68 - ih) / 2, iw, ih);
     return cv.toDataURL("image/png");
   } catch (e) {
     return "";
@@ -3575,13 +3578,16 @@ function openGenerateStandeeModal() {
       const extra_note = noteEl ? noteEl.value.trim() : "";
       const ignore_history = !!(igEl && igEl.checked);
       closeModal();
+      const diagram_key = STATE.snapshot.diagram_key;
+      const roomId = STATE.room.id;
       const room_layout_png = await captureRoomDiagramPng();
+      if (!STATE || STATE.room.id !== roomId) return;
       await doAction({
         type: "generate_standee",
         target_id,
         extra_note,
         ignore_history,
-        room_layout_png,
+        diagram_key, room_layout_png,
       });
     }},
   ]);
@@ -3601,8 +3607,7 @@ document.getElementById("portraitImg").addEventListener("click", openPortraitZoo
 document.getElementById("btnPortraitRefresh").addEventListener("click", async () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
   const aspect_ratio = (STATE && STATE.snapshot && STATE.snapshot.aspect_ratio) || "9:16";
-  const room_layout_png = await captureRoomDiagramPng();
-  doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false, room_layout_png });
+  doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false });
 });
 function openFreshRedrawModal() {
   let noteEl = null, aspectEl = null;
@@ -3639,13 +3644,11 @@ function openFreshRedrawModal() {
       const aspect_ratio = aspectEl ? aspectEl.value : "9:16";
       const extra_note = noteEl ? noteEl.value.trim() : "";
       closeModal();
-      const room_layout_png = await captureRoomDiagramPng();
       await doAction({
         type: "take_snapshot",
         aspect_ratio,
         extra_note,
         ignore_history: true,
-        room_layout_png,
       });
     }},
   ]);
@@ -3657,8 +3660,7 @@ document.getElementById("btnPortraitFresh").addEventListener("click", () => {
 document.getElementById("btnPortraitGenNow").addEventListener("click", async () => {
   if (STATE && STATE.snapshot && STATE.snapshot.busy) return;
   const aspect_ratio = (STATE && STATE.snapshot && STATE.snapshot.aspect_ratio) || "9:16";
-  const room_layout_png = await captureRoomDiagramPng();
-  doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false, room_layout_png });
+  doAction({ type: "take_snapshot", aspect_ratio, ignore_history: false });
 });
 (function initPortraitResizer() {
   const handle = document.getElementById("portraitResizer");
@@ -3714,8 +3716,7 @@ document.getElementById("btnSnapShoot").addEventListener("click", async () => {
   setSnapPanel(false);
   noteEl.value = "";
   if (igEl) igEl.checked = false;
-  const room_layout_png = await captureRoomDiagramPng();
-  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note, ignore_history, room_layout_png });
+  await doAction({ type: "take_snapshot", aspect_ratio, image_size, extra_note, ignore_history });
 });
 document.getElementById("leftHand").addEventListener("click", () => {
   if (STATE && STATE.hands && ["holding", "held"].includes(STATE.hands.left.state)) {

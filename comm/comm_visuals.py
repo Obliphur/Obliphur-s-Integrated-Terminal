@@ -133,6 +133,7 @@ def room_layout_digest(room: dict) -> str:
             continue
         items.append({
             "t": str(it.get("token") or ""),
+            "label": str(it.get("label") or ""),
             "k": str(it.get("kind") or ""),
             "x": round(float(it.get("x") or 0.0), 3),
             "y": round(float(it.get("y") or 0.0), 3),
@@ -151,31 +152,119 @@ def room_layout_digest(room: dict) -> str:
     return hashlib.sha1(raw).hexdigest()[:12]
 
 
-def _item_anchor(room: dict, label: str) -> tuple[float, float, str] | None:
-    """在 layout.items 中定位某位置标签对应的归一化中心坐标 (cx, cy, kind)。"""
-    target = str(label or "").strip()
-    if not target or target == "房间中央":
-        return (0.5, 0.56, "center")
-    items = ((room or {}).get("layout") or {}).get("items") or []
-    exact = None
-    fuzzy = None
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        it_label = str(it.get("label") or str(it.get("token") or "").strip("[]")).strip()
-        if it_label == target:
-            exact = it
-            break
-        if fuzzy is None and (target in it_label or it_label in target):
-            fuzzy = it
-    hit = exact or fuzzy
+# 房间平面使用归一化坐标，高度用米。简化包围盒与等距图共用占地范围。
+_ROOM_M = 5.2
+_HEIGHTS = {"wardrobe": 2.1, "bookshelf": 1.85, "cabinet": .82, "piano": 1.25,
+            "desk": .76, "table": .48, "chair": .88, "bed": .55, "sofa": .86,
+            "door": 2.15, "window": 2.12, "board": 1.72}
+
+
+def _label(it):
+    return str(it.get("label") or str(it.get("token") or "").strip("[]")).strip()
+
+
+def _bounds(it):
+    x, y = float(it.get("x", .5)), float(it.get("y", .5))
+    w, h = max(.002, float(it.get("w") or 0) / 2), max(.002, float(it.get("h") or 0) / 2)
+    return max(0, x-w), min(1, x+w), max(0, y-h), min(1, y+h)
+
+
+def _items(room):
+    return [it for it in ((room.get("layout") or {}).get("items") or [])
+            if isinstance(it, dict) and _label(it)]
+
+
+def _standing_point(items, x, y):
+    """选择最近可站立点，给家具及墙面预留人物半径。"""
+    gap = .04
+    boxes = [(l-gap, r+gap, t-gap, b+gap) for it in items
+             if it.get("kind") not in ("wall", "door", "window", "board")
+             for l, r, t, b in [_bounds(it)]]
+    def free(a, b):
+        return gap <= a <= 1-gap and gap <= b <= 1-gap and not any(
+            l < a < r and t < b < bot for l, r, t, bot in boxes)
+    x, y = max(gap, min(1-gap, x)), max(gap, min(1-gap, y))
+    if free(x, y):
+        return x, y
+    xs = {x, gap, 1-gap}
+    ys = {y, gap, 1-gap}
+    for l, r, t, b in boxes:
+        xs.update((l, r))
+        ys.update((t, b))
+    points = sorted(((a-x)**2 + (b-y)**2, a, b) for a in xs for b in ys)
+    for _, a, b in points:
+        if free(a, b):
+            return a, b
+    return x, y
+
+
+def _item_anchor(room: dict, label: str) -> tuple[float, float, str]:
+    """座位保留座面中心，其他交互点在家具外侧。"""
+    items = _items(room)
+    hit = next((it for it in items if _label(it) == label), None)
     if not hit:
-        return (0.5, 0.56, "center")
-    # layout.items 的 x / y 本身就是家具中心点坐标
-    cx = float(hit.get("x") if hit.get("x") is not None else 0.5)
-    cy = float(hit.get("y") if hit.get("y") is not None else 0.56)
-    kind = str(hit.get("kind") or "custom")
-    return (max(0.02, min(0.98, cx)), max(0.02, min(0.98, cy)), kind)
+        return (*_standing_point(items, .5, .56), "center")
+    x, y = float(hit["x"]), float(hit["y"])
+    kind = hit.get("kind", "custom")
+    if kind in ("chair", "sofa", "bed"):
+        return x, y + (min(.03, hit.get("h", 0)/3) if kind == "bed" else 0), kind
+    l, r, t, b = _bounds(hit)
+    wall = hit.get("wall")
+    if wall == "west":
+        x = r + .09
+    elif wall == "east":
+        x = l - .09
+    elif wall == "south":
+        y = t - .09
+    elif wall == "north":
+        y = b + .09
+    else:
+        dx, dy = _facing_from_rot(hit.get("rot", 0))
+        x += dx * ((r-l)/2 + .09)
+        y += dy * ((b-t)/2 + .09)
+    return (*_standing_point(items, x, y), kind)
+
+
+def _visible_boxes(boxes, eye, forward, pitch, slope):
+    """逐列求视线与包围盒的交段，再以垂直角区间遮挡远处物体。"""
+    ux, uy, height = eye
+    fx, fy = forward
+    seen = {}
+    slopes = [math.tan(math.radians(-32 - pitch + (i+.5)/2)) * _ROOM_M for i in range(128)]
+    for column in range(81):
+        lateral = (column / 40 - 1) * slope
+        dx, dy = fx - lateral * fy, fy + lateral * fx
+        dx = dx or 1e-12
+        dy = dy or 1e-12
+        spans = []
+        for key, (l, r, t, b), bottom, top in boxes:
+            x0, x1 = (l-ux)/dx, (r-ux)/dx
+            y0, y1 = (t-uy)/dy, (b-uy)/dy
+            near = max(.08/_ROOM_M, min(x0, x1), min(y0, y1))
+            far = min(max(x0, x1), max(y0, y1))
+            if near > far:
+                continue
+            low = math.degrees(math.atan2(bottom-height, (near if bottom < height else far)*_ROOM_M))
+            high = math.degrees(math.atan2(top-height, (far if top < height else near)*_ROOM_M))
+            lo, hi = max(-32-pitch, low), min(32-pitch, high)
+            if hi > lo:
+                spans.append((near, far, bottom-height, top-height, lo, hi, key))
+        # 桌面横跨多个深度，不能用桌子最近的边缘挡住其上方的物件。
+        depths = [float("inf")] * 128
+        keys = [None] * 128
+        for near, far, bottom, top, lo, hi, key in spans:
+            start = max(0, int((lo+pitch+32)*2))
+            end = min(128, math.ceil((hi+pitch+32)*2))
+            for row in range(start, end):
+                dz = slopes[row] or 1e-12
+                enter, leave = (bottom/dz, top/dz) if dz > 0 else (top/dz, bottom/dz)
+                hit = max(near, enter)
+                if hit <= min(far, leave) and hit < depths[row]:
+                    depths[row], keys[row] = hit, key
+        for key in set(keys):
+            if key is not None:
+                seen.setdefault(key, []).append(column)
+    return seen
 
 
 def _facing_from_rot(rot: int) -> tuple[float, float]:
@@ -191,196 +280,141 @@ def _facing_from_rot(rot: int) -> tuple[float, float]:
 
 
 def compute_viewer_pov(room: dict, user_pos: str, occupants: list[dict] | None = None,
-                       gaze_target_id: str = "") -> dict:
-    """根据用户当前位置与房间真实坐标，生成第一人称视角的朝向、眼高、前景与前/左/右/后方物体清单。"""
-    items = ((room or {}).get("layout") or {}).get("items") or []
-    up = _item_anchor(room, user_pos) or (0.5, 0.56, "center")
-    ux, uy, ukind = up
-
-    def _center_of(it: dict) -> tuple[float, float]:
-        return (float(it.get("x") if it.get("x") is not None else 0.5),
-                float(it.get("y") if it.get("y") is not None else 0.5))
-
-    def _label_of(it: dict) -> str:
-        return str(it.get("label") or str(it.get("token") or "").strip("[]")).strip()
-
-    # 若用户正在目光注视某个在场角色，优先朝向对方
-    fx, fy = (0.0, -1.0)
-    target_hint = ""
-    if gaze_target_id and occupants:
-        for occ in occupants:
-            if occ.get("id") == gaze_target_id:
-                op = _item_anchor(room, str(occ.get("position") or "房间中央")) or (0.5, 0.56, "center")
-                vx, vy = op[0] - ux, op[1] - uy
-                ln = math.hypot(vx, vy)
-                if ln > 0.04:
-                    fx, fy = vx / ln, vy / ln
-                    target_hint = f"looking directly at {occ.get('name') or gaze_target_id}"
-                break
-
-    if not target_hint:
-        if ukind == "chair" or "椅" in user_pos:
-            # 坐在椅子上优先面朝最近的书桌或餐桌
-            desks = [it for it in items if it.get("kind") in ("desk", "table")]
-            if desks:
-                nearest = min(desks, key=lambda it: math.hypot(_center_of(it)[0] - ux, _center_of(it)[1] - uy))
-                tx, ty = _center_of(nearest)
-                ln = math.hypot(tx - ux, ty - uy)
-                if ln > 0.02:
-                    fx, fy = (tx - ux) / ln, (ty - uy) / ln
-                    target_hint = f"seated on 「{user_pos}」 facing straight at 「{_label_of(nearest)}」"
-        elif ukind == "piano" or "琴" in user_pos:
-            # 靠墙的钢琴面朝钢琴本身（即朝向墙侧）
-            p_it = next((it for it in items if it.get("kind") == "piano"), None)
-            if p_it and p_it.get("wall") == "west":
-                fx, fy = (-1.0, 0.0)
-            elif p_it and p_it.get("wall") == "east":
-                fx, fy = (1.0, 0.0)
-            target_hint = f"seated at 「{user_pos}」 facing the piano keys up close"
-        elif ukind == "window" or "窗" in user_pos:
-            w_it = next((it for it in items if it.get("kind") == "window"), None)
-            wl = str((w_it or {}).get("wall") or "north")
-            fx, fy = {"north": (0.0, -1.0), "south": (0.0, 1.0), "west": (-1.0, 0.0), "east": (1.0, 0.0)}.get(wl, (0.0, -1.0))
-            target_hint = f"standing close in front of 「{user_pos}」 looking out through the glass"
-        elif ukind in ("bed", "sofa", "door", "wall"):
-            vx, vy = 0.5 - ux, 0.52 - uy
-            ln = math.hypot(vx, vy)
-            if ln > 0.04:
-                fx, fy = vx / ln, vy / ln
-            verb = "seated/reclining on" if ukind in ("bed", "sofa") else "standing right at"
-            target_hint = f"{verb} 「{user_pos}」 looking inward into the room"
-        else:
-            # 站立在某个家具旁（书架 / 衣柜 / 储物柜 / 书桌），或房间中央
-            hit_it = next((it for it in items if _label_of(it) == user_pos), None)
-            if hit_it and hit_it.get("wall") in ("north", "south", "west", "east"):
-                fx, fy = {"north": (0.0, -1.0), "south": (0.0, 1.0), "west": (-1.0, 0.0), "east": (1.0, 0.0)}[hit_it["wall"]]
-                target_hint = f"standing right in front of 「{user_pos}」"
-            else:
-                fx, fy = (0.0, -1.0)
-                target_hint = f"standing at 「{user_pos}」 looking forward"
-
-    # 右手法则（平面 +x 右, +y 下）：right = (-fy, fx)
-    rx, ry = (-fy, fx)
-
-    # 判定镜位景别：坐在书桌椅子 / 弹钢琴 / 站在窗前 / 面向书架衣柜等属于「近距特写」——
-    # 绝不能在提示词里塞入全屋远处的钢琴/床/门，否则生图模型会为了塞进所有家具而被迫拉远并多画一张假书桌！
-    is_close_desk = (ukind == "chair" or "椅" in user_pos) and any(it.get("kind") == "desk" for it in items)
-    is_close_up = is_close_desk or ukind in ("piano", "window", "bookshelf", "wardrobe", "cabinet", "desk")
-    view_mode = "close" if is_close_up else "wide"
-
-    if is_close_desk:
-        eye_level = "SEATED CLOSE-UP (~1.12m eye level, right at the desk)"
-        foreground = (
-            "Close-up first-person view from the chair looking straight forward over the desk "
-            "and whatever sits on and behind it in the attached 3D cutaway."
-        )
-    elif ukind == "chair" or "椅" in user_pos:
-        eye_level = "SEATED EYE LEVEL (~1.12m high)"
-        foreground = "Seated close-up perspective facing straight ahead from the chair."
-    elif ukind == "piano" or "琴" in user_pos:
-        eye_level = "TIGHT SEATED CLOSE-UP (~0.4m from the piano keys, ~1.10m high)"
-        foreground = "The black-and-white piano keyboard fills the lower foreground close beneath the camera, sheet music stand directly ahead."
-    elif ukind == "bed" or "床" in user_pos:
-        eye_level = "LOW BED EYE LEVEL (~0.80m high, wide inward room view)"
-        foreground = "The blanket/bedsheet edge sits softly at the bottom edge of the frame; looking across the room from the bed."
-    elif ukind == "sofa" or "沙发" in user_pos:
-        eye_level = "LOW SEATED SOFA EYE LEVEL (~1.05m high, inward room view)"
-        foreground = "Only the sofa cushion edge or armrests may graze the bottom edge of the frame."
-    else:
-        eye_level = "STANDING EYE LEVEL (~1.62m high)"
-        foreground = "Natural first-person field of view from right where the viewer stands (60° human lens)."
-
-    front, left, right, behind = [], [], [], []
-    # 近距景别只保留真正能入镜的紧邻物体（防止粉色大象效应引发模型拉远造假家具）
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        lbl = _label_of(it)
-        if not lbl or lbl == user_pos or it.get("kind") == "wall":
-            continue
-        if is_close_desk and it.get("kind") == "desk":
-            # 唯一书桌已经在 foreground 描述过了，不要再重复写进 front！
-            continue
-        ix, iy = _center_of(it)
-        dx, dy = ix - ux, iy - uy
-        fwd = dx * fx + dy * fy
-        lat = dx * rx + dy * ry
-        dist = math.hypot(dx, dy)
-        if is_close_up and dist > 0.34 and it.get("kind") not in ("window",):
-            continue
-        if fwd < -0.10:
-            if not is_close_up:
-                behind.append(lbl)
-        elif abs(lat) <= max(0.14, abs(fwd) * 0.60) and fwd > -0.02:
-            front.append(lbl)
-        elif lat < -0.08:
-            left.append(lbl)
-        elif lat > 0.08:
-            right.append(lbl)
-        else:
-            front.append(lbl)
-
-    # 同样把其他在场角色投影到前/左/右/后
-    for occ in occupants or ():
-        if occ.get("id") == "user":
-            continue
-        opos = str(occ.get("position") or "房间中央")
-        oname = str(occ.get("name") or occ.get("id"))
-        op = _item_anchor(room, opos) or (0.5, 0.56, "center")
-        dx, dy = op[0] - ux, op[1] - uy
-        fwd = dx * fx + dy * fy
-        lat = dx * rx + dy * ry
-        tag = f"{oname}（在{opos}）"
-        if fwd < -0.10:
-            behind.append(tag)
-        elif abs(lat) <= max(0.16, abs(fwd) * 0.60):
-            front.append(tag)
-        elif lat < 0:
-            left.append(tag)
-        else:
-            right.append(tag)
-
-    # 逐墙有序家具清单：仅在宽景视角下输出全屋逐墙清单
-    wall_order = []
-    if not is_close_up:
-        wall_groups: dict[str, list[tuple[float, str]]] = {"north": [], "south": [], "west": [], "east": [], "floor": []}
+                       gaze_target_id: str = "", aspect_ratio: str = "", dropped=()) -> dict:
+    """仅输出当前镜头可见的部分。画外目标不参与默认镜头的选择。"""
+    items = _items(room)
+    anchor = next((it for it in items if _label(it) == user_pos), {})
+    ux, uy, kind = _item_anchor(room, user_pos)
+    height = {"chair": 1.15, "piano": 1.15, "bed": .95, "sofa": 1.05}.get(kind, 1.60)
+    actors = {o["id"]: _item_anchor(room, o.get("position") or "房间中央")
+              for o in occupants or () if o.get("id") and o["id"] != "user"}
+    target = actors.get(gaze_target_id)
+    desk = None
+    fx, fy = 0., -1.
+    pitch = 6.
+    close = False
+    aim = "fixed forward view"
+    if target:
+        tx, ty, tk = target
+        dist = math.hypot(tx-ux, ty-uy)
+        if dist > .001:
+            fx, fy = (tx-ux)/dist, (ty-uy)/dist
+            z = {"chair": 1.15, "piano": 1.15, "bed": .95, "sofa": 1.05}.get(tk, 1.55)
+            pitch = max(-48., min(48., math.degrees(math.atan2(height-z, max(.35, dist*_ROOM_M)))))
+        aim = "fixed gaze at the specified bearing"
+    elif kind == "chair":
+        fx, fy = _facing_from_rot(anchor.get("rot", 0))
+        choices = []
         for it in items:
-            if not isinstance(it, dict) or it.get("kind") == "wall":
+            if it.get("kind") not in ("desk", "table"):
                 continue
-            lbl = _label_of(it)
-            if not lbl:
+            dx, dy = it["x"]-ux, it["y"]-uy
+            d = math.hypot(dx, dy)
+            if .02 < d <= .34 and dx*fx + dy*fy > d*.5:
+                choices.append((d, it))
+        if choices:
+            d, desk = min(choices, key=lambda pair: pair[0])
+            fx, fy = (desk["x"]-ux)/d, (desk["y"]-uy)/d
+            pitch, close = 21., True
+    elif kind in ("bed", "sofa", "door", "wall"):
+        d = math.hypot(.5-ux, .52-uy)
+        if d > .001:
+            fx, fy = (.5-ux)/d, (.52-uy)/d
+        aim = "inward view"
+    elif anchor:
+        d = math.hypot(anchor["x"]-ux, anchor["y"]-uy)
+        if d > .001:
+            fx, fy = (anchor["x"]-ux)/d, (anchor["y"]-uy)/d
+        pitch = {"desk": 30., "piano": 25., "window": 0., "table": 30.}.get(kind, 6.)
+        close = True
+        if kind in ("desk", "table"):
+            desk = anchor
+
+    w, h = map(float, (aspect_ratio or "1:1").split(":"))
+    slope = math.tan(math.radians(32)) * w/h
+    fov = math.degrees(2*math.atan(slope))
+    boxes = []
+    for i, it in enumerate(items):
+        k = it.get("kind")
+        if k == "wall" or (it is anchor and kind in ("bed", "sofa", "chair", "door")):
+            continue
+        bottom = {"window": .18 if "落地" in _label(it) else .78, "board": 1.15}.get(k, 0.)
+        boxes.append((f"i{i}", _bounds(it), bottom, _HEIGHTS.get(k, 1.)))
+        if k == "desk":
+            l, r, t, b = _bounds(it)
+            x, y = it["x"], it["y"]
+            boxes.append((f"book{i}", (x-.045, x+.035, y-.025, y+.032), .765, .79))
+            boxes.append((f"lamp{i}", (l+.032, l+.064, t+.02, t+.052), .765, 1.28))
+    for aid, (x, y, k) in actors.items():
+        if math.hypot(x-ux, y-uy) < .02:
+            if aid != gaze_target_id:
                 continue
-            ix, iy = _center_of(it)
-            wl = str(it.get("wall") or "").strip().lower()
-            if wl in ("north", "south"):
-                wall_groups[wl].append((ix, lbl))
-            elif wl in ("west", "east"):
-                wall_groups[wl].append((iy, lbl))
-            else:
-                wall_groups["floor"].append((ix + iy, lbl))
+            x, y = ux + fx*.12, uy + fy*.12
+        top = {"bed": 1.1, "chair": 1.3, "sofa": 1.2, "piano": 1.3}.get(k, 1.72)
+        boxes.append(("a"+aid, (x-.04,x+.04,y-.04,y+.04), .45, top))
+    for i, obj in enumerate(dropped):
+        pos = obj.get("position")
+        if pos != "房间中央" and not any(_label(it) == pos for it in items):
+            continue
+        x, y, _ = _item_anchor(room, pos)
+        boxes.append((f"d{i}", (x-.03,x+.03,y-.03,y+.03), 0., .09))
+    seen = _visible_boxes(boxes, (ux, uy, height), (fx, fy), pitch, slope)
+    def side(cols):
+        mid = (cols[0]+cols[-1])/2
+        return "left" if mid < 24 else "right" if mid > 56 else "center"
 
-        for key, title in (
-            ("north", "North wall (left→right)"),
-            ("west", "West wall (back→front)"),
-            ("east", "East wall (back→front)"),
-            ("south", "South wall (left→right)"),
-        ):
-            entries = sorted(wall_groups[key], key=lambda t: t[0])
-            if entries:
-                wall_order.append(f"{title}: " + " → ".join(lbl for _, lbl in entries))
-        if wall_groups["floor"]:
-            wall_order.append("Interior floor items: " + "、".join(lbl for _, lbl in sorted(wall_groups["floor"])))
+    groups = {"left": [], "center": [], "right": []}
+    projected = []
+    desk_visible = False
+    for i, it in enumerate(items):
+        cols = seen.get(f"i{i}")
+        if not cols:
+            continue
+        label, k = _label(it), it.get("kind")
+        if it is not desk:
+            groups[side(cols)].append(label)
+        l, r, t, b = _bounds(it)
+        dx, dy = it["x"]-ux, it["y"]-uy
+        angle = math.degrees(math.atan2(-dx*fy + dy*fx, dx*fx + dy*fy))
+        depth = (dx*fx + dy*fy) * _ROOM_M
+        desc = (f"{label} ({k}, {it.get('wall') or 'interior'}, center depth={depth:.2f}m, footprint={r-l:.3f}x{b-t:.3f}, "
+                f"top={_HEIGHTS.get(k, 1.):.2f}m, rot={it.get('rot', 0)}°, bearing={angle:+.1f}°, visible x={cols[0]/80:.0%}..{cols[-1]/80:.0%})")
+        if abs(angle) > fov/2:
+            desc += " cropped edge only; keep center outside frame"
+        if k == "desk":
+            desc += " wood top 0.76m"
+            if f"book{i}" in seen:
+                desk_visible = True
+                desc += "; one open notebook at center"
+            if f"lamp{i}" in seen:
+                desc += "; one small lamp on " + side(seen[f"lamp{i}"])
+        if k == "window":
+            desc += " floor window" if "落地" in label else " sill 0.78m"
+            if desk and desk.get("wall") and desk.get("wall") == it.get("wall") and any(
+                    row is desk and f"i{j}" in seen for j, row in enumerate(items)):
+                axis = "x" if it["wall"] in ("north", "south") else "y"
+                if abs(desk[axis]-it[axis]) < .01 and "落地" not in label:
+                    desc += f" centered behind 「{_label(desk)}」; sill just above desktop, no tall wall gap"
+        projected.append((cols[0]+cols[-1], dx*fx+dy*fy, desc))
 
+    dirs = {aid: side(seen["a"+aid]) if "a"+aid in seen else "out of frame" for aid in actors}
+    foreground = "Keep the natural crop. Do not invent a foreground body, hands or props."
+    if desk and any(it is desk and f"i{i}" in seen for i,it in enumerate(items)):
+        foreground = f"One 「{_label(desk)}」 in the lower foreground; keep its visible edges fixed."
     return {
-        "facing_label": target_hint,
-        "eye_level": eye_level,
-        "foreground": foreground,
-        "front": front,
-        "left": left,
-        "right": right,
-        "behind": behind,
-        "wall_order": wall_order,
-        "view_mode": view_mode,
+        "camera": (f"eye XY=({ux:.3f},{uy:.3f}), forward=({fx:.3f},{fy:.3f}), "
+                   f"pitch down={pitch:.1f}°, horizontal FOV={fov:.1f}°, vertical FOV=64°, near=0.08m"),
+        "eye": (ux, uy, height), "forward": (fx, fy), "pitch": pitch,
+        "actor_dirs": dirs, "desk_visible": desk_visible,
+        "actor_spans": {aid: (cols[0]/80, cols[-1]/80) for aid in actors
+                        if (cols := seen.get("a"+aid))},
+        "drops": [d for i,d in enumerate(dropped) if f"d{i}" in seen],
+        "projection": [desc for _,_,desc in sorted(projected)],
+        "facing_label": aim, "foreground": foreground,
+        "eye_level": ("SEATED" if kind in ("chair", "bed", "sofa", "piano") else "STANDING")
+                     + (" CLOSE-UP" if close else "") + f" at {height:.2f}m",
+        "front": groups["center"], "left": groups["left"], "right": groups["right"],
+        "view_mode": "close" if close else "wide",
     }
 
 
@@ -641,10 +675,10 @@ def build_offset_prompt(room: dict, actor_name: str, position: str, activity: st
     kind = anchor[2]
     return (
         "你将看到两张图片：\n"
-        "1. 当前情景房间的等距剖面截图（高亮标出目标家具/位置，以及人物当前的锚点）；\n"
+        "1. 当前情景房间的等距剖面截图（按下方位置与坐标定位人物，忽略无关标记）；\n"
         "2. 刚刚生成的角色立牌图（透明或浅底，需要贴合放到这个锚点上）。\n\n"
         f"角色：{actor_name}\n"
-        f"所在位置：{position}（家具类型：{kind}）\n"
+        f"所在位置：{position}（家具类型：{kind}，平面西北角为原点，向东、向南的归一化坐标为 {anchor[0]:.3f}, {anchor[1]:.3f}）\n"
         f"当前活动：{activity or '正常在场'}\n"
         f"立牌姿态提示：{angle_hint}\n\n"
         "请在房间 SVG 等距坐标系下计算该立牌的微调偏移量，使人物自然地站在地板上、坐在椅子上或靠在墙边：\n"
@@ -835,9 +869,9 @@ class RoomVisualStore:
             return dict(best)
         if not pos:
             for row in reversed(self.scenes):
-                if row.get("room_id") != rid and (not lsig or row.get("layout_sig") == lsig):
+                if row.get("room_id") != rid or (lsig and row.get("layout_sig") != lsig):
                     continue
-                if row.get("room_id") == rid and (not lk or row.get("light_key") == lk):
+                if not lk or row.get("light_key") == lk:
                     return dict(row)
         return None
 
@@ -882,7 +916,7 @@ class RoomVisualStore:
 
     def match_standee(self, room_id: str, actor_id: str, pose_key: str,
                       outfit_key: str = "", light_key: str = "",
-                      layout_sig: str = "") -> dict | None:
+                      layout_sig: str = "", *, position: str = "") -> dict | None:
         """仅在条件完全一致（同房间 + 未重新装修 + 同角色 + 同姿态 + 同服装 + 同光影与灯光模式）时复用立牌。"""
         rid = str(room_id or "")
         aid = str(actor_id or "")
@@ -892,6 +926,7 @@ class RoomVisualStore:
         lsig = str(layout_sig or "")
         for row in reversed(self.standees):
             if (row.get("room_id") == rid and row.get("actor_id") == aid
+                    and (not position or row.get("position") == position)
                     and row.get("pose_key") == pk and row.get("outfit_key") == ok
                     and row.get("light_key") == lk and row.get("layout_sig") == lsig):
                 return dict(row)
@@ -899,11 +934,12 @@ class RoomVisualStore:
 
     def find_standee_for_derivation(self, room_id: str, actor_id: str, pose_key: str,
                                     outfit_key: str, light_key: str,
-                                    *, layout_sig: str = "") -> tuple[dict | None, str]:
+                                    *, layout_sig: str = "", position: str = "") -> tuple[dict | None, str]:
         sib = sibling_light_key(light_key)
         if sib:
             for row in reversed(self.standees):
                 if (row.get("room_id") == room_id and row.get("actor_id") == actor_id
+                        and (not position or row.get("position") == position)
                         and row.get("pose_key") == pose_key and row.get("light_key") == sib
                         and row.get("layout_sig") == layout_sig
                         and (not outfit_key or row.get("outfit_key") == outfit_key)):

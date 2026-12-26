@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import time
@@ -11,12 +12,13 @@ import uuid
 
 import ai_assist
 from .comm_visuals import (
-    LAMP_LABELS,
-    LIGHT_PHASE_LABELS,
     compute_relative_directions,
     compute_viewer_pov,
     effective_lamp_mode,
     infer_room_light,
+    outfit_digest,
+    pose_bucket,
+    room_layout_digest,
 )
 from .comm_wardrobe import OUTFIT_PRESET_LABELS, match_outfit_preset, visible_outfit_text
 
@@ -267,7 +269,7 @@ class SnapshotRefStore:
             if not raw:
                 continue
             bg_count += 1
-            label = "Background / Room environment" + (f" ({row['note']})" if row.get("note") else "")
+            label = "Background / Room environment (finishes only, never copy layout)" + (f" ({row['note']})" if row.get("note") else "")
             out.append((raw, label))
 
         return out
@@ -316,175 +318,6 @@ def _lighting_prompt_block(light_phase: str, lamp_mode: str) -> str:
     )
 
 
-def _gather_room_context(store, names: dict[str, str], *, gaze_action: dict | None = None,
-                         light_phase: str = "", lamp_mode: str = "",
-                         schedule_map: dict[str, str] | None = None) -> dict:
-    """统一收集场景图与立牌共用的完整房间上下文包。"""
-    room = store.current_room()
-    rid = room["id"]
-    occ_ids = store.occupants_in(rid)
-    user_pos = store.position_of("user")
-    user_hands = store.hands_brief("user")
-    now_dt = datetime.datetime.now()
-    resolved_light = light_phase if light_phase in LIGHT_PHASE_LABELS else infer_room_light(room.get("ambience") or "", now_dt.hour)
-    eff_lamp = effective_lamp_mode(resolved_light, lamp_mode or room.get("lamp_mode") or "off")
-    sched = schedule_map or {}
-
-    # 目光聚焦对象
-    gaze = gaze_action
-    if gaze is None:
-        for act in store.pending_of("user"):
-            if act.get("hand") == "gaze" or act.get("part") in ("gaze", "目光注视"):
-                gaze = act
-                break
-
-    gaze_target_id = str((gaze or {}).get("target_id") or "").strip()
-    gaze_target_name = str((gaze or {}).get("target_name") or "").strip()
-    gaze_text = str((gaze or {}).get("text") or "").strip()
-
-    # 构建基础在场列表以计算相对方位与第一人称视角罗盘
-    occ_basic = [{"id": aid, "name": names.get(aid, aid), "position": store.position_of(aid)} for aid in occ_ids]
-    rel_map = {r["id"]: r for r in compute_relative_directions(room, user_pos, occ_basic)}
-    pov = compute_viewer_pov(room, user_pos, occupants=occ_basic, gaze_target_id=gaze_target_id)
-
-    now_ms = int(time.time() * 1000)
-    involved_names: list[str] = []
-    persona_presets: dict[str, dict] = {}
-    char_lines: list[str] = []
-
-    for aid in occ_ids:
-        if aid == "user":
-            continue
-        cname = names.get(aid, aid)
-        involved_names.append(cname)
-        pos = store.position_of(aid)
-        rel = rel_map.get(aid) or {}
-        skind = str(sched.get(aid) or "")
-        act_label = store.activity_label(aid, now_ms=now_ms, schedule_kind=skind)
-        raw_act = (getattr(store, "activities", None) or {}).get(aid) or {}
-        act_detail = ""
-        if raw_act and int(raw_act.get("until") or 0) > now_ms and raw_act.get("label"):
-            rem_min = max(1, int((int(raw_act["until"]) - now_ms) / 60000))
-            act_detail = f"{raw_act['label']} (system auto activity, ~{rem_min}m remaining)"
-        mood = store.mood_of(aid, now_ms) if hasattr(store, "mood_of") else {}
-        hands = store.hands_brief(aid)
-        follow = (getattr(store, "following", None) or {}).get(aid) or ""
-        listen_door = store.listening_door_of(aid) if hasattr(store, "listening_door_of") else ""
-        speak_door = store.speaking_door_of(aid) if hasattr(store, "speaking_door_of") else ""
-        pend_acts = store.pending_of(aid) if hasattr(store, "pending_of") else []
-
-        outfit_obj = store.outfit_of(aid) if hasattr(store, "outfit_of") else {}
-        match = match_outfit_preset(aid, outfit_obj)
-        if match:
-            persona_presets[cname] = match
-        outfit_vis = store.visible_outfit(aid) if hasattr(store, "visible_outfit") else visible_outfit_text(outfit_obj)
-
-        parts = [f"- {cname}: position=「{pos}」"]
-        if rel:
-            parts.append(f"relative_to_viewer={rel.get('rel_dir')} (~{rel.get('distance_m')}m), suggested_angle={rel.get('angle_hint')}")
-        if act_detail:
-            parts.append(f"auto_activity={act_detail}")
-        elif act_label:
-            parts.append(f"activity={act_label}")
-        if mood and mood.get("label"):
-            parts.append(f"mood={mood['label']}")
-        if skind:
-            parts.append(f"schedule={skind}")
-        if hands:
-            parts.append(f"hands={hands}")
-        if follow:
-            parts.append(f"following={names.get(follow, follow)}")
-        if listen_door:
-            parts.append(f"listening_at_door_to={listen_door}")
-        if speak_door:
-            parts.append(f"speaking_toward_door_to={speak_door}")
-        if pend_acts:
-            ptxt = "; ".join(f"{a.get('hand')}:{a.get('part')}->{a.get('target_name') or a.get('text') or ''}" for a in pend_acts[:3])
-            parts.append(f"active_interactions={ptxt}")
-        if match:
-            if match["exact"]:
-                parts.append(f"outfit_set=EXACT preset 「{match['preset_name']}」 ({match['preset_label']})")
-            else:
-                cov = int(round(match["coverage"] * 100))
-                deltas = []
-                if match["missing"]:
-                    deltas.append("missing: " + ", ".join(match["missing"][:6]))
-                if match["extra"]:
-                    deltas.append("added: " + ", ".join(match["extra"][:6]))
-                if match["modified"]:
-                    deltas.append("modified: " + ", ".join(match["modified"][:4]))
-                delta_str = "; ".join(deltas)
-                parts.append(f"outfit_set=closest 「{match['preset_name']}」 ({cov}% worn" + (f"; {delta_str}" if delta_str else "") + ")")
-        if outfit_vis:
-            parts.append(f"visible clothing ONLY: {outfit_vis}")
-        if gaze_target_id == aid:
-            parts.append("【PRIMARY GAZE FOCUS】")
-        char_lines.append("; ".join(parts))
-
-    # 用户本人待发交互与门边状态
-    user_pending = store.pending_of("user")
-    user_listen = store.listening_door_of("user") if hasattr(store, "listening_door_of") else ""
-    user_speak = store.speaking_door_of("user") if hasattr(store, "speaking_door_of") else ""
-
-    # 地面掉落衣物 & 书桌物件
-    dropped = store.dropped_clothes_at(rid) if hasattr(store, "dropped_clothes_at") else []
-    dropped_text = "、".join(
-        f"{d.get('name') or d.get('id')}({d.get('position') or '地面'})" for d in dropped[:8] if isinstance(d, dict)
-    )
-    desk_items = room.get("desk_items") or []
-    desk_text = "、".join(str(x.get("title") or "").strip() for x in desk_items[:6] if isinstance(x, dict) and x.get("title"))
-
-    # 近期对话、动作及系统人设自动活动日志
-    recent_lines: list[str] = []
-    for entry in store.visible_logs_for("user", rid, limit=12):
-        kind = entry.get("kind")
-        txt = str(entry.get("text") or "").strip()
-        if not txt:
-            continue
-        if kind in ("say", "speech", "action"):
-            who = entry.get("sender_name") or entry.get("sender") or ""
-            recent_lines.append(f"{who}: {txt[:90]}")
-        elif kind == "sys" and any(n and n in txt for n in involved_names):
-            recent_lines.append(f"[auto] {txt[:90]}")
-
-    facs = [str(f.get("label") or "").strip() for f in (room.get("facilities") or []) if f.get("label")]
-    fac_text = "、".join(facs[:12]) if facs else "室内常规陈设"
-
-    if gaze_target_name:
-        gaze_desc = f"Looking directly at {gaze_target_name}" + (f" ({gaze_text})" if gaze_text else "")
-        caption = f"目光聚焦：{gaze_target_name}" + (f" · {gaze_text[:28]}" if gaze_text else "")
-    elif gaze_text:
-        gaze_desc = f"Gaze direction / focus: {gaze_text}"
-        caption = f"场景：{gaze_text[:32]}"
-    else:
-        gaze_desc = f"Looking naturally across the room from 「{user_pos}」"
-        caption = f"场景 · {room.get('name', rid)}（{user_pos}）"
-
-    return {
-        "room": room,
-        "rid": rid,
-        "now_str": now_dt.strftime("%Y-%m-%d %H:%M"),
-        "light_phase": resolved_light,
-        "lamp_mode": eff_lamp,
-        "user_pos": user_pos,
-        "user_hands": user_hands,
-        "user_pending": user_pending,
-        "user_listen": user_listen,
-        "user_speak": user_speak,
-        "gaze_desc": gaze_desc,
-        "caption": caption,
-        "involved_names": involved_names,
-        "persona_presets": persona_presets,
-        "char_lines": char_lines,
-        "rel_map": rel_map,
-        "pov": pov,
-        "dropped_text": dropped_text,
-        "desk_text": desk_text,
-        "fac_text": fac_text,
-        "recent_lines": recent_lines[-6:],
-    }
-
-
 def _viewer_foreground_clothing(outfit_vis: str) -> str:
     """第一人称视角前景仅保留可能入镜的上衣袖口/手腕配饰，剔除下装/鞋子/包袋/道具以免生图模型把它们堆在书桌上。"""
     s = str(outfit_vis or "").strip()
@@ -500,119 +333,99 @@ def _viewer_foreground_clothing(outfit_vis: str) -> str:
     return "；".join(keep)
 
 
-def build_snapshot_prompt(store, names: dict[str, str], *, gaze_action: dict | None = None,
-                          extra_note: str = "", light_phase: str = "", lamp_mode: str = "",
-                          schedule_map: dict[str, str] | None = None,
-                          has_room_screenshot: bool = False,
-                          history_mode: str = "",
-                          aspect_ratio: str = "") -> tuple[str, list[str], str]:
-    """根据小屋完整状态构建第一人称场景（「立绘」）生图提示词。
-
-    返回 (prompt_text, involved_persona_names, short_caption)。
-    """
-    ctx = _gather_room_context(
-        store, names, gaze_action=gaze_action, light_phase=light_phase,
-        lamp_mode=lamp_mode, schedule_map=schedule_map,
-    )
-    room = ctx["room"]
-    lock_note = "Door is LOCKED from inside." if room.get("locked_inside") else "Door is unlocked."
-
-    pov = ctx["pov"]
-    is_close = pov.get("view_mode") == "close"
-    ambience_text = str(room.get("ambience") or "").strip()
-    if ambience_text and ctx["light_phase"] == "night":
-        if any(k in ambience_text for k in ("阳光", "日光", "晨光", "艳阳", "午后")):
-            ambience_text = ""
-    if ambience_text and is_close:
-        if any(k in ambience_text for k in ("家具沿墙", "房间中央宽敞", "中央宽敞", "宽敞舒适")):
-            ambience_text = ""
-    gaze_desc = ctx["gaze_desc"]
-    if is_close and gaze_desc.startswith("Looking naturally across the room"):
-        gaze_desc = f"Looking straight ahead at close range from 「{ctx['user_pos']}」 (tight close-up)"
+def build_snapshot_plan(store, names, *, gaze_action=None, extra_note="", light_phase="",
+                        lamp_mode="", schedule_map=None, aspect_ratio="9:16", image_size="1K",
+                        profile=None, room=None):
+    """在界面线程一次性冻结镜头、可见物、角色和缓存条件。后台不再读取房间。"""
+    room = store.current_room() if room is None else room
+    rid = room["id"]
+    pos = store.position_of("user")
+    phase = light_phase or infer_room_light(room.get("ambience") or "")
+    lamp = effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")
+    actors = [{"id": aid, "position": store.position_of(aid)}
+              for aid in store.occupants_in(rid) if aid != "user"]
+    if gaze_action is None:
+        gaze_action = next((a for a in store.pending_of("user")
+                            if a.get("hand") == "gaze" or a.get("part") in ("目光注视", "gaze")), {})
+    gaze = gaze_action.get("target_id") or ""
+    if not any(a["id"] == gaze for a in actors):
+        gaze = ""
+    ratio = aspect_ratio if aspect_ratio in ASPECT_RATIOS else "9:16"
+    w, h = ai_assist.image_dimensions(profile, ratio, image_size) if profile else map(int, ratio.split(":"))
+    drops = store.dropped_clothes_at(rid) if hasattr(store, "dropped_clothes_at") else []
+    view = compute_viewer_pov(room, pos, actors, gaze, f"{w}:{h}", drops)
     lines = [
-        "CRITICAL — THIS IS A STRICT FIRST-PERSON POV PHOTOGRAPH SEEN DIRECTLY THROUGH THE VIEWER'S OWN EYES!",
-        f"CAMERA ANCHOR & FACING: {pov['facing_label']}.",
-        f"CAMERA HEIGHT & FRAMING: {pov['eye_level']}.",
-        f"FOREGROUND RULE: {pov['foreground']}",
-        "VISIBLE ITEMS INSIDE THIS CAMERA CROP (ONLY draw these — crop tightly, do NOT pull back to show the rest of the room!):",
-        f"- DIRECTLY AHEAD (center wall): {'、'.join(pov['front']) or 'wall'}",
-        f"- LEFT FRAME EDGE (only edge/corner visible): {'、'.join(pov['left']) or 'plain wall'}",
-        f"- RIGHT FRAME EDGE (only edge/corner visible): {'、'.join(pov['right']) or 'plain wall'}",
+        "Render one realistic first-person photograph through a fixed rectilinear camera.",
+        f"CAMERA LOCK: {view['camera']}. Origin NW, X east, Y south. {view['eye_level']}.",
+        f"{view['facing_label']}. {view['foreground']}",
+        "Do not pan, tilt, shift, mirror or reframe; do NOT zoom out to include any subject. "
+        "Keep clipped objects clipped. Draw each listed item once. No UI, text labels or geometry marks.",
+        "Visible geometry only, screen x from left to right. Bearing 0 is straight ahead; negative is left. "
+        "Depth is along the optical axis. Maintain overlaps, empty regions and fixed heights:",
+        *view["projection"],
     ]
-    if not is_close and pov.get("behind"):
-        lines.append(f"- BEHIND THE VIEWER (out of frame): {'、'.join(pov['behind'])}")
-    if aspect_ratio in ("9:16", "3:4"):
-        lines.append("Vertical tall framing: keep the main visual focus cleanly centered inside the middle 70% width.")
-    lines.extend([
-        "",
-        "STRICT CONSISTENCY RULES:",
-        "- Strictly first-person POV. NEVER show the viewer's face, head, or full body.",
-        "- If the viewer's hands rest on the desk/piano, show only the hands/forearms at the bottom foreground edge.",
-        "- Each piece of furniture in the room exists EXACTLY ONCE.",
-        "- Depict ONLY the visible outer clothing listed below; preserve character faces/hair/eyes/ears strictly from matched reference sheets.",
-    ])
-    if has_room_screenshot:
-        if is_close:
-            lines.append(
-                "- Match the attached 3D isometric cutaway and the room data below for exact furniture/wall/window heights, proportions, colors, materials, visible objects on surfaces, and immediate left/right neighbors. "
-                "Do NOT invent extra objects not shown in the cutaway or listed below, and do NOT zoom out beyond the viewer's natural close-up view."
-            )
-        else:
-            lines.append(
-                "- Follow the attached 3D isometric cutaway and the room data below for exact furniture placement, heights, proportions, colors, materials, and left-to-right order, viewed from the viewer's eye level above."
-            )
-    if pov.get("wall_order"):
-        lines.append("EXACT WALL-BY-WALL FURNITURE ORDER FROM THE ROOM LAYOUT DIAGRAM:")
-        for wline in pov["wall_order"]:
-            lines.append(f"- {wline}")
-    if history_mode == "light_sibling":
-        lines.append("- A sibling-lighting render (lamp vs ceiling light) is attached: PRESERVE the exact camera angle, furniture placement, character pose, expression, and clothing — change ONLY the illumination, shadows, and lamp/ceiling light state.")
-    elif history_mode == "position_history":
-        lines.append("- A previous render from this exact viewer position is attached: keep consistent room architecture, wall/floor materials, and perspective while updating characters, poses, lighting, and objects to the CURRENT state below.")
-
-    lines.extend([
-        "",
-        f"CURRENT TIME: {ctx['now_str']} ({LIGHT_PHASE_LABELS.get(ctx['light_phase'], '白昼')} / 照明：{LAMP_LABELS.get(ctx['lamp_mode'], '关灯')})",
-        f"LIGHTING: {_lighting_prompt_block(ctx['light_phase'], ctx['lamp_mode'])}",
-        f"ROOM: {room.get('name', ctx['rid'])} [{room.get('theme', '')}]"
-        + (f" — {ambience_text}" if ambience_text else "")
-        + f" ({lock_note})",
-    ])
-    if not is_close:
-        lines.append(f"FACILITIES: {ctx['fac_text']}")
-    if ctx["desk_text"]:
-        lines.append(f"ITEMS ON DESK: {ctx['desk_text']}")
-    if ctx["dropped_text"]:
-        lines.append(f"CLOTHING DROPPED IN ROOM: {ctx['dropped_text']}")
-
-    user_extra = []
-    if ctx["user_listen"]:
-        user_extra.append(f"listening closely at the door to {ctx['user_listen']}")
-    if ctx["user_speak"]:
-        user_extra.append(f"speaking toward the door to {ctx['user_speak']}")
-    if ctx["user_pending"]:
-        user_extra.append("pending: " + "; ".join(f"{a.get('hand')}:{a.get('part')}->{a.get('target_name') or a.get('text')}" for a in ctx["user_pending"][:3]))
-    user_outfit_vis = _viewer_foreground_clothing(store.visible_outfit("user") if hasattr(store, "visible_outfit") else "")
-    lines.append(
-        f"VIEWER POSITION: 「{ctx['user_pos']}」; VIEWER HANDS: {ctx['user_hands']}"
-        + (f"; VIEWER FOREGROUND SLEEVES/WRIST: {user_outfit_vis}" if user_outfit_vis else "")
-        + (f"; {'; '.join(user_extra)}" if user_extra else "")
-    )
-    lines.append(f"CAMERA GAZE / FOCUS: {gaze_desc}")
-    if extra_note:
-        lines.append(f"USER EXTRA NOTE: {extra_note}")
-    if ctx["char_lines"]:
-        lines.append("CHARACTERS PRESENT IN ROOM (match exact pose, angle, activity, and outfit):")
-        lines.extend(ctx["char_lines"])
-    elif is_close:
-        lines.append("NO OTHER CHARACTERS PRESENT: compose a quiet first-person close-up directly from the viewer's position.")
+    if view["desk_visible"]:
+        titles = [str(d["title"]) for d in room.get("desk_items") or [] if isinstance(d, dict) and d.get("title")]
+        if titles:
+            lines.append("Visible desktop items: " + "、".join(titles))
+    for obj in view["drops"]:
+        lines.append(f"Visible floor item: {obj.get('name') or obj.get('id')} at {obj.get('position')}")
+    states = {"user": {"pos": pos, "outfit": ""}}
+    involved, presets = [], {}
+    for a in actors:
+        aid = a["id"]
+        direction = view["actor_dirs"].get(aid)
+        if direction in (None, "out of frame"):
+            continue
+        name = names.get(aid, aid)
+        involved.append(name)
+        outfit = store.outfit_of(aid)
+        preset = match_outfit_preset(aid, outfit)
+        if preset:
+            presets[name] = preset
+        clothes = store.visible_outfit(aid)
+        activity = store.activity_label(aid, schedule_kind=(schedule_map or {}).get(aid, ""))
+        start, end = view["actor_spans"][aid]
+        # 活动可能含其他人物和地点，只从中提取镜头内的动作。
+        action = next((word for word in ("翻阅乐谱", "看书", "阅读", "演奏", "弹琴", "小憩", "睡觉",
+                                         "躺", "写字", "微笑", "专注") if word in activity), "")
+        pose = pose_bucket(a["position"], activity)
+        states[aid] = {"pos": a["position"], "outfit": outfit_digest(clothes)}
+        focus = " (gaze target)" if aid == gaze else ""
+        lines.append(f"{name}{focus}: relative_to_viewer={direction}, x={start:.0%}..{end:.0%}, pose={pose} {action}, visible clothing={clothes}. "
+                     "Keep original crop even if reference shows full body.")
+    if not involved:
+        lines.append("No other people visible.")
+    # 空闲时不提示双手或服装，避免模型为展示衣袖而低头。
+    if any(a.get("hand") in ("left", "right") and a.get("target_id") in states
+           for a in store.pending_of("user")):
+        sleeves = _viewer_foreground_clothing(store.visible_outfit("user"))
+        states["user"]["outfit"] = outfit_digest(sleeves)
+        lines.append(f"Only if already in frame: foreground sleeves {sleeves}. Keep eye direction fixed.")
     else:
-        lines.append("NO OTHER CHARACTERS PRESENT: compose a serene, lived-in first-person view of the empty room from the viewer's position.")
-    if ctx["recent_lines"]:
-        lines.append("RECENT MOMENT & AUTO-ACTIVITY LOGS:")
-        lines.extend(ctx["recent_lines"])
+        lines.append("Do not show the observer or their limbs.")
+    # 光照另由 light_key 区分；不把时间戳、画外人物或历史日志纳入签名。
+    key = [room_layout_digest(room), ratio, w, h, image_size, gaze, states, lines]
+    digest = hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:24]
+    illumination = {"dawn": "soft gold-blue dawn", "day": "bright diffuse daylight",
+                    "dusk": "warm sunset glow"}.get(phase)
+    if not illumination:
+        illumination = {"lamp": "localized warm amber light, dim blue shadows",
+                        "ceiling": "even warm overhead illumination"}.get(lamp, "dim cool ambient moonlight")
+    lines.append(f"Lighting: {illumination}. Preserve geometry. Do not add light fixtures.")
+    if extra_note:
+        lines.append(f"Optional visual detail within this crop only: {extra_note}")
+    lines.append("Camera lock and visibility take priority over notes and references. No additional subjects.")
+    caption = (f"目光聚焦：{names.get(gaze, gaze)}" if gaze in states else
+               f"场景 · {room.get('name', rid)}（{pos}）")
+    return {"prompt": "\n".join(lines), "names": involved, "presets": presets,
+            "caption": caption, "states": states, "signature": "pov3-" + digest}
 
-    return "\n".join(x for x in lines if x is not None and (x != "" or True)), ctx["involved_names"], ctx["caption"]
+
+def build_snapshot_prompt(store, names, *, has_room_screenshot=False, history_mode="", **options):
+    """保留原调用入口。场景不再接收全屋截图。"""
+    plan = build_snapshot_plan(store, names, **options)
+    return plan["prompt"], plan["names"], plan["caption"]
 
 
 def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
@@ -621,14 +434,15 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
                          has_room_screenshot: bool = False,
                          history_mode: str = "") -> tuple[str, dict]:
     """构建单个角色立牌（纯白干净背景、匹配当前动作与 45°/背向等距角度）的生图提示词。"""
-    ctx = _gather_room_context(
-        store, names, light_phase=light_phase, lamp_mode=lamp_mode, schedule_map=schedule_map,
-    )
-    room = ctx["room"]
+    room = store.current_room()
     aid = str(target_actor_id or "")
     target_name = names.get(aid, aid)
     pos = store.position_of(aid)
-    rel = ctx["rel_map"].get(aid) or {}
+    rel = next(iter(compute_relative_directions(room, store.position_of("user"),
+                                               [{"id": aid, "position": pos}])), {})
+    phase = light_phase or infer_room_light(room.get("ambience") or "")
+    ctx = {"light_phase": phase, "now_str": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+           "lamp_mode": effective_lamp_mode(phase, lamp_mode or room.get("lamp_mode") or "off")}
     outfit_obj = store.outfit_of(aid) if hasattr(store, "outfit_of") else {}
     match = match_outfit_preset(aid, outfit_obj)
     outfit_vis = store.visible_outfit(aid) if hasattr(store, "visible_outfit") else visible_outfit_text(outfit_obj)
@@ -702,10 +516,6 @@ def build_standee_prompt(store, names: dict[str, str], target_actor_id: str, *,
             lines.append(f"OUTFIT SET: closest 「{match['preset_name']}」 ({cov}% worn" + (f"; {'; '.join(deltas)}" if deltas else "") + ")")
     if extra_note:
         lines.append(f"EXTRA NOTE: {extra_note}")
-    if ctx["recent_lines"]:
-        lines.append("RECENT ROOM CONTEXT:")
-        lines.extend(ctx["recent_lines"][-4:])
-
     meta = {
         "target_name": target_name,
         "position": pos,

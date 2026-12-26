@@ -1062,6 +1062,32 @@ def _web_chat(profile: dict, system: str, messages: list, timeout: float, opener
     return text
 
 
+def image_reference_capable(profile: dict) -> bool:
+    """与实际发送分支共用判定，兼容显式配置的图片编辑端点。"""
+    proto = str(profile.get("protocol") or "").lower()
+    return proto == "gemini" or (proto not in ("cli", "anthropic") and (
+        "gpt-image" in str(profile.get("model") or "gpt-image-1").lower()
+        or str(profile.get("base_url") or "").rstrip("/").endswith("/images/edits")))
+
+
+def image_dimensions(profile: dict, aspect_ratio: str, image_size: str) -> tuple[int, int]:
+    """返回请求画布宽高；原生比例接口只需返回比例。"""
+    if str(profile.get("protocol") or "").lower() == "gemini":
+        a, b = aspect_ratio.split(":")
+        return int(a), int(b)
+    sizes = {"16:9": (1536, 1024), "9:16": (1024, 1536)}
+    if image_reference_capable(profile):
+        sizes.update({"4:3": (1536, 1024), "3:4": (1024, 1536)})
+        return sizes.get(aspect_ratio, (1024, 1024))
+    sizes.update({"4:3": (1344, 1024), "3:4": (1024, 1344)})
+    w, h = sizes.get(aspect_ratio, (1024, 1024))
+    # 通用接口以长边 2048 为上限，保持原有画幅。
+    if image_size.upper() == "2K":
+        return {"16:9": (2048, 1152), "9:16": (1152, 2048),
+                "4:3": (2048, 1536), "3:4": (1536, 2048)}.get(aspect_ratio, (2048, 2048))
+    return w, h
+
+
 def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[bytes, str]] = (),
                    aspect_ratio: str = "16:9", image_size: str = "1K",
                    timeout: float = 300.0, opener=None) -> tuple[bytes, str]:
@@ -1075,6 +1101,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
         raise AIError("config", "当前「生图模型」未配置为生图模型（当前为 "
                                 f"{profile.get('model') or protocol}），请先在「设置 → 模型」或课程「模型配置」中选择 Gemini 图像模型或 gpt-image 模型")
     started = time.monotonic()
+    sent_images = 0
 
     def _record_img_usage(model_label: str, proto_label: str, outcome: str, usage=None):
         try:
@@ -1084,7 +1111,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 protocol=proto_label, effort="默认", outcome=outcome,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 usage=usage if isinstance(usage, dict) else None,
-                images=len(reference_images or ()),
+                images=sent_images,
                 is_course=bool(profile.get("_course")),
             )
         except Exception:
@@ -1104,6 +1131,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             if label:
                 parts.append({"text": f"[Reference Image: {label}]"})
             parts.append({"inlineData": {"mimeType": mime, "data": base64.b64encode(shrunk).decode("ascii")}})
+        sent_images = sum("inlineData" in part for part in parts)
         parts.append({"text": prompt})
         img_cfg: dict = {}
         if aspect_ratio:
@@ -1136,18 +1164,8 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
     if not base:
         raise AIError("config", "请先配置生图模型的 Base URL")
     model_name = str(profile.get("model") or "gpt-image-1").strip()
-    is_gpt_image = "gpt-image" in model_name.lower()
-
-    if is_gpt_image:
-        # gpt-image 系列仅支持 1024x1024 / 1536x1024 / 1024x1536 / auto，且不接受 response_format 字段
-        gpt_size_map = {
-            "1:1": "1024x1024",
-            "16:9": "1536x1024",
-            "4:3": "1536x1024",
-            "3:4": "1024x1536",
-            "9:16": "1024x1536",
-        }
-        size = gpt_size_map.get(aspect_ratio, "1024x1024")
+    size = "%dx%d" % image_dimensions(profile, aspect_ratio, image_size)
+    if image_reference_capable(profile):
         quality = "high" if str(image_size).upper() == "2K" else "medium"
         valid_refs: list[tuple[bytes, str, str]] = []
         ref_notes: list[str] = []
@@ -1163,6 +1181,7 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             if label:
                 ref_notes.append(f"Image {idx}: {label}")
 
+        sent_images = len(valid_refs)
         full_prompt = prompt
         if ref_notes:
             full_prompt = "Reference images attached:\n" + "\n".join(ref_notes) + "\n\n" + prompt
@@ -1216,7 +1235,9 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
                 _record_img_usage(model_name, str(profile.get("protocol") or "openai"), "失败")
                 raise AIError("network", f"生图请求失败: {redact(str(e), profile.get('api_key', ''))}")
         else:
-            if base.endswith("/images/generations"):
+            if base.endswith("/images/edits"):
+                url = base[:-len("edits")] + "generations"
+            elif base.endswith("/images/generations"):
                 url = base
             elif base.endswith("/v1"):
                 url = f"{base}/images/generations"
@@ -1241,14 +1262,6 @@ def generate_image(profile: dict, prompt: str, *, reference_images: list[tuple[b
             url = f"{base}/images/generations"
         else:
             url = f"{base}/v1/images/generations"
-        size_map = {
-            ("1:1", "1K"): "1024x1024",
-            ("16:9", "1K"): "1536x1024",
-            ("4:3", "1K"): "1344x1024",
-            ("3:4", "1K"): "1024x1344",
-            ("9:16", "1K"): "1024x1536",
-        }
-        size = size_map.get((aspect_ratio, image_size), "1024x1024")
         body = {
             "model": model_name,
             "prompt": prompt,

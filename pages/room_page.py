@@ -2,6 +2,8 @@
 """情景房间控制器（零 Tkinter，驱动 RoomWebServer）。"""
 
 import copy
+import hashlib
+import json
 import os
 import queue
 import random
@@ -297,6 +299,12 @@ class RoomPage(WebHostBase):
             raise box["err"]
         return box.get("val")
 
+    def _diagram_key(self, room, layout_sig, light_key):
+        """立牌截图必须对应请求时的布局、灯光、桌面和人物落点。"""
+        positions = sorted((aid, self.store.position_of(aid)) for aid in self.store.occupants_in(room["id"]))
+        state = [room["id"], layout_sig, light_key, positions, room.get("desk_items")]
+        return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()[:20]
+
     def _build_web_state(self) -> dict:
         room = self.store.current_room()
         rid = room["id"]
@@ -334,7 +342,6 @@ class RoomPage(WebHostBase):
         portrait_width = max(180, min(680, int((self.comm.cfg.get("room_portrait_width") if self.comm else 260) or 260)))
 
         occ_list = []
-        actor_states_map = {}
         for aid in occ_ids:
             name = names.get(aid, aid)
             is_me = (aid == "user")
@@ -356,8 +363,7 @@ class RoomPage(WebHostBase):
             av_file = self._avatar_filename_for(aid, name)
             pk = pose_bucket(pos_tag, act_tag)
             ok = outfit_digest(vis_outfit)
-            actor_states_map[aid] = {"pos": pos_tag or "房间中央", "outfit": ok}
-            matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig) if vstore else None
+            matched_std = vstore.match_standee(rid, aid, pk, ok, light_key, layout_sig=layout_sig, position=pos_tag) if vstore else None
             preset_match = match_outfit_preset(aid, self.store.outfit_of(aid)) if not is_me else None
             occ_list.append({
                 "id": aid,
@@ -445,7 +451,7 @@ class RoomPage(WebHostBase):
         snap_aspect = str((self.comm.cfg.get("snapshot_aspect") if self.comm else None) or "9:16")
         snap_size = str((self.comm.cfg.get("snapshot_size") if self.comm else None) or "1K")
 
-        # 左侧立绘展示状态：仅在时间/灯光、未重新装修、人员集合、全员位置与服装一致时复用；否则保持空白
+        # 左侧立绘与请求共用可见场景签名，画外人物移动不影响当前视角。
         user_pos = self.store.position_of("user")
         portrait_info = {
             "visible": show_portrait,
@@ -457,10 +463,15 @@ class RoomPage(WebHostBase):
             "light_key": light_key,
             "has_history": False,
         }
-        if vstore:
-            if vstore.latest_scene(rid, user_pos, "", layout_sig=layout_sig):
-                portrait_info["has_history"] = True
-            hit_scene = vstore.match_scene(rid, light_key, layout_sig, actor_states_map)
+        if vstore and getattr(vstore, "scenes", None):
+            from comm.comm_snapshot import build_snapshot_plan
+            plan = build_snapshot_plan(self.store, names, room=room, schedule_map=sched,
+                                       light_phase=light_phase, lamp_mode=lamp_mode,
+                                       aspect_ratio=snap_aspect, image_size=snap_size,
+                                       profile=self.comm.ai.task_profile("image"))
+            sig = plan["signature"]
+            portrait_info["has_history"] = bool(vstore.latest_scene(rid, user_pos, layout_sig=sig))
+            hit_scene = vstore.match_scene(rid, light_key, sig, plan["states"])
             if hit_scene:
                 portrait_info.update({
                     "source": "scene",
@@ -471,6 +482,7 @@ class RoomPage(WebHostBase):
 
         return {
             "snapshot": {
+                "diagram_key": self._diagram_key(room, layout_sig, light_key),
                 "busy": self._snapshot_busy,
                 "standee_busy": self._standee_busy,
                 "aspect_ratio": snap_aspect,
@@ -986,7 +998,6 @@ class RoomPage(WebHostBase):
                 image_size=str(body.get("image_size") or ""),
                 extra_note=str(body.get("extra_note") or "").strip(),
                 ignore_history=bool(body.get("ignore_history", False)),
-                room_layout_png=str(body.get("room_layout_png") or ""),
             )
         if atype == "generate_standee":
             return self._start_generate_standee(
@@ -994,6 +1005,7 @@ class RoomPage(WebHostBase):
                 extra_note=str(body.get("extra_note") or "").strip(),
                 ignore_history=bool(body.get("ignore_history", False)),
                 room_layout_png=str(body.get("room_layout_png") or ""),
+                diagram_key=str(body.get("diagram_key") or ""),
             )
         if atype == "cancel_queue":
             self._cancel_actor_queue()
@@ -1017,10 +1029,9 @@ class RoomPage(WebHostBase):
         return raw
 
     def _start_room_snapshot(self, aspect_ratio: str = "", image_size: str = "", extra_note: str = "",
-                             ignore_history: bool = False, room_layout_png: str = "") -> dict:
-        from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_prompt, save_room_snapshot
-        from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode, outfit_digest, room_layout_digest
-        from comm.comm_wardrobe import match_outfit_preset
+                             ignore_history: bool = False) -> dict:
+        from comm.comm_snapshot import ASPECT_RATIOS, IMAGE_SIZES, build_snapshot_plan, save_room_snapshot
+        from comm.comm_visuals import infer_room_light, resolve_light_key, effective_lamp_mode
         if self._snapshot_busy:
             return {"ok": False, "toast": tr("正在生成场景图片，请稍候…"), "warn": True, "state": self._build_web_state()}
         if not self.comm:
@@ -1034,102 +1045,54 @@ class RoomPage(WebHostBase):
         room = copy.deepcopy(self.store.current_room())
         rid = room["id"]
         user_pos = self.store.position_of("user")
-        occ_ids = self.store.occupants_in(rid)
-        sched = self._schedule_status_map()
         light_phase = infer_room_light(room.get("ambience") or "")
         lamp_mode = effective_lamp_mode(light_phase, room.get("lamp_mode") or "off")
         light_key = resolve_light_key(light_phase, lamp_mode)
-        layout_sig = room_layout_digest(room)
-        actor_states_map = {
-            aid: {
-                "pos": self.store.position_of(aid) or "房间中央",
-                "outfit": outfit_digest(self.store.visible_outfit(aid)),
-            }
-            for aid in occ_ids
-        }
+        plan = build_snapshot_plan(
+            self.store, names, room=room, profile=profile, extra_note=extra_note,
+            light_phase=light_phase, lamp_mode=lamp_mode, schedule_map=self._schedule_status_map(),
+            aspect_ratio=aspect, image_size=size,
+        )
+        layout_sig, actor_states_map = plan["signature"], plan["states"]
+        caption = plan["caption"]
         vstore = getattr(self.comm, "visual_store", None)
-        colors = config.web_theme_payload("room")
-
-        # 组装传入截图的人物占位（含位置标记）
-        preview_occs = [
-            {"id": aid, "name": names.get(aid, aid), "is_me": aid == "user", "position": self.store.position_of(aid)}
-            for aid in occ_ids
-        ]
-        # 组装服装套装匹配表（用于精确/对应度选取常服/印象装/礼服三视图）
-        persona_presets = {}
-        involved_names = []
-        for aid in occ_ids:
-            if aid == "user":
-                continue
-            cname = names.get(aid, aid)
-            involved_names.append(cname)
-            m = match_outfit_preset(aid, self.store.outfit_of(aid))
-            if m:
-                persona_presets[cname] = m
-
-        # 查找 sibling 灯效底图 或 同位置历史场景图（仅限同一装修布局；勾选「忽略历史图」或全新重绘时全部跳过）
-        hist_entry, hist_mode = (None, "")
+        hist_entry, hist_mode = None, ""
         if vstore and not ignore_history:
-            cand, mode = vstore.find_scene_for_derivation(rid, user_pos, light_key, layout_sig=layout_sig)
-            if cand:
-                hist_entry, hist_mode = cand, mode
-
-        prompt, involved, caption = build_snapshot_prompt(
-            self.store, names, extra_note=extra_note, light_phase=light_phase,
-            lamp_mode=lamp_mode, schedule_map=sched,
-            has_room_screenshot=True, history_mode=hist_mode, aspect_ratio=aspect,
-        )
-        base_refs = (
-            self.comm.snapshot_refs.match_references(involved, persona_presets=persona_presets)
-            if hasattr(self.comm, "snapshot_refs") else []
-        )
-        provided_shot = self._decode_data_url_png(room_layout_png)
+            hist_entry, hist_mode = vstore.find_scene_for_derivation(
+                rid, user_pos, light_key, layout_sig=layout_sig)
+        supports_refs = ai_assist.image_reference_capable(profile)
+        base_refs = (self.comm.snapshot_refs.match_references(
+            plan["names"], persona_presets=plan["presets"], max_bg=0)
+            if supports_refs and hasattr(self.comm, "snapshot_refs") else [])
         self._snapshot_busy = True
         self._notify_room_action_change()
 
         def _worker():
             t0 = time.time()
             try:
+                # 仅发送同一镜头的历史图与入镜人物。全屋剖面图只用于立牌。
                 refs = []
-                # 1) 优先使用前端 WebView2 瞬时导出的单张高分 3D 等距剖面图（零 Edge 子进程、100% 必传且完整保留窗高/家具比例）
-                shot = provided_shot
-                shot_src = "canvas" if shot else ""
-                if not shot:
-                    shot = capture_room_preview(
-                        room, colors=colors, light=light_phase,
-                        view="iso", lamp_mode=lamp_mode, occupants=preview_occs,
-                        timeout=30.0,
-                    )
-                    if shot:
-                        shot_src = "edge"
-                if shot:
-                    lamp_note = " — DESK LAMP ON (warm localized amber light source at desk)" if lamp_mode == "lamp" else ""
-                    refs.append((shot, f"3D isometric cutaway of the room (reference for geometry, heights, proportions, colors, materials, visible surface items, and furniture adjacency — NOT the elevated corner camera angle){lamp_note}"))
-                else:
-                    def _warn_no_shot():
-                        toast.warn(tr("房间布局截图未生成，已改用纯文字布局"))
-                    self._call_on_ui(_warn_no_shot)
-                # 2) sibling 灯效图 或 同位置历史场景图
-                if hist_entry and vstore:
-                    hpath = vstore.file_path("scene", hist_entry.get("file") or "")
-                    if hpath:
-                        with open(hpath, "rb") as _hf:
-                            hraw = _hf.read()
-                        if hraw:
-                            lbl = (
-                                "Previous scene render from sibling lighting (PRESERVE pose/composition, change lighting ONLY)"
-                                if hist_mode == "light_sibling" else
-                                "Previous scene render from this EXACT viewer position (keep room architecture consistent)"
-                            )
-                            refs.append((hraw, lbl))
-                # 3) 按服装对应度选出的角色三视图 + 背景参考图
-                refs.extend(base_refs)
-
+                prompt = plan["prompt"]
+                attached_history = ""
+                if supports_refs and hist_entry:
+                    path = vstore.file_path("scene", hist_entry.get("file") or "")
+                    try:
+                        with open(path, "rb") as f:
+                            previous = f.read()
+                    except OSError:
+                        previous = b""
+                    if previous and ai_assist.image_mime(previous):
+                        attached_history = hist_mode
+                        refs.append((previous, "Same camera, material reference only. Follow current lighting and crop."))
+                for raw, label in base_refs:
+                    if ai_assist.image_mime(raw):
+                        identity = label.split(" (", 1)[0]
+                        refs.append((raw, f"{identity}; identity only. Keep the specified crop."))
                 if hasattr(self.comm, "log"):
                     self.comm.log(
-                        f"SNAPSHOT start model={profile.get('model')} refs={len(refs)} "
-                        f"shot={shot_src or 'none'} shot_bytes={len(shot) if shot else 0} "
-                        f"light={light_key} hist={hist_mode or 'none'} aspect={aspect} size={size} "
+                        f"SNAPSHOT start model={profile.get('model')} prepared={len(base_refs)+bool(hist_entry)} "
+                        f"refs={len(refs)} supported={supports_refs} view={layout_sig} "
+                        f"light={light_key} hist={attached_history or 'none'} aspect={aspect} size={size} "
                         f"extra_len={len(extra_note)} prompt_len={len(prompt)}"
                     )
                 raw, mime = ai_assist.generate_image(
@@ -1141,7 +1104,7 @@ class RoomPage(WebHostBase):
                 if vstore:
                     saved = vstore.save_scene(
                         rid, user_pos, light_key, raw, mime,
-                        caption=caption, actor_ids=list(occ_ids),
+                        caption=caption, actor_ids=list(actor_states_map),
                         layout_sig=layout_sig, actor_states=actor_states_map,
                     )
                     fname = saved.get("file") or ""
@@ -1173,7 +1136,7 @@ class RoomPage(WebHostBase):
         return {"ok": True, "toast": tr("正在生成第一人称场景…"), "state": self._build_web_state()}
 
     def _start_generate_standee(self, target_id: str, extra_note: str = "", ignore_history: bool = False,
-                                room_layout_png: str = "") -> dict:
+                                room_layout_png: str = "", diagram_key: str = "") -> dict:
         from comm.comm_snapshot import build_standee_prompt
         from comm.comm_visuals import (
             DEFAULT_STANDEE_OFFSET, build_offset_prompt, effective_lamp_mode,
@@ -1205,14 +1168,13 @@ class RoomPage(WebHostBase):
         pk = pose_bucket(target_pos, target_act)
         ok = outfit_digest(self.store.visible_outfit(target_id))
 
-        sib_std, sib_mode = (None, "")
+        sib_std = None
         if vstore and not ignore_history:
-            sib_std, sib_mode = vstore.find_standee_for_derivation(rid, target_id, pk, ok, light_key, layout_sig=layout_sig)
+            sib_std, _ = vstore.find_standee_for_derivation(rid, target_id, pk, ok, light_key, layout_sig=layout_sig, position=target_pos)
 
-        prompt, meta = build_standee_prompt(
+        base_prompt, meta = build_standee_prompt(
             self.store, names, target_id, extra_note=extra_note,
             light_phase=light_phase, lamp_mode=lamp_mode, schedule_map=sched,
-            has_room_screenshot=True, history_mode=sib_mode,
         )
         tname = meta["target_name"]
         base_refs = (
@@ -1228,6 +1190,8 @@ class RoomPage(WebHostBase):
         if not offset_prof or not offset_prof.get("api_key"):
             offset_prof = self.comm.ai.task_profile("")
 
+        if diagram_key != self._diagram_key(room, layout_sig, light_key):
+            room_layout_png = ""
         provided_shot = self._decode_data_url_png(room_layout_png)
         self._standee_busy = True
         self._notify_room_action_change()
@@ -1242,17 +1206,22 @@ class RoomPage(WebHostBase):
                     highlight_token=target_pos,
                     timeout=30.0,
                 )
-                if shot:
+                supports_refs = ai_assist.image_reference_capable(profile)
+                if shot and supports_refs:
                     lamp_note = " — DESK LAMP ON" if lamp_mode == "lamp" else ""
-                    refs.append((shot, f"Current room isometric layout (target furniture highlighted){lamp_note}"))
-                if sib_std and vstore:
+                    refs.append((shot, f"Current room isometric layout{lamp_note}"))
+                prompt = base_prompt
+                if shot and supports_refs:
+                    prompt += "\nMatch the room reference perspective and light direction."
+                if supports_refs and sib_std and vstore:
                     spath = vstore.file_path("standee", sib_std.get("file") or "")
                     if spath:
                         with open(spath, "rb") as _sf:
                             sraw = _sf.read()
                         if sraw:
                             refs.append((sraw, "Previous standee from sibling lighting (keep exact pose & silhouette)"))
-                refs.extend(base_refs)
+                if supports_refs:
+                    refs.extend(base_refs)
 
                 raw, mime = ai_assist.generate_image(
                     profile, prompt, reference_images=refs,
