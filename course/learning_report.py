@@ -524,6 +524,7 @@ def compute_overview_stats(
     session_id: str = "",
     sessions_override: dict[str, dict[str, Any]] | None = None,
     today: str | date | None = None,
+    adaptive_enabled: bool = True,
 ) -> dict[str, Any]:
     """计算学习总览统计、分布（支持下钻）及上一等长周期对比。"""
     period = resolve_period(preset, start_day=start_day, end_day=end_day, session_id=session_id, today=today)
@@ -602,6 +603,7 @@ def compute_overview_stats(
         cur.get("_filtered_evidence") or [],
         sessions_map=sessions_map,
         course_id=course_id,
+        adaptive_enabled=adaptive_enabled,
     )
 
     cur.pop("_meta_mix", None)

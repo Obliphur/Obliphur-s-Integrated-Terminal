@@ -413,7 +413,32 @@ private fun recordPracticeEvidence(
     val qid = "${batchId}_q${questionIndex}"
     val qids = session.optJSONArray("question_ids") ?: JSONArray().also { session.put("question_ids", it) }
     if (qid !in qids.strings()) qids.put(qid)
-    session.put("updated_at", maxOf(session.optLong("updated_at", 0L), System.currentTimeMillis()))
+    val hintCount = row.optInt("hint_count", 0).coerceAtLeast(0)
+    val usedStrategy = row.optString("teaching_strategy").trim()
+    val nowMsLink = System.currentTimeMillis()
+    val rawPlanArr = row.optJSONArray("assessment_plan")
+    val planAbs = (0 until (rawPlanArr?.length() ?: 0)).mapNotNull {
+        rawPlanArr?.optJSONObject(it)?.optString("ability_id")?.takeIf(String::isNotBlank)
+    }.distinct()
+    if (practice.formal && planAbs.isNotEmpty()) {
+        TeachingOutcome.linkEpisodeQuestion(session, practice.topic.id, planAbs, qid, nowMsLink)
+    } else if (!practice.formal && usedStrategy.isNotBlank() && planAbs.isNotEmpty()) {
+        TeachingOutcome.recordEpisode(
+            session,
+            episodeId = "ep_${practice.course.id}_${practice.topic.id}_$qid",
+            strategyId = usedStrategy,
+            chapterId = practice.topic.id,
+            abilityIds = planAbs,
+            questionIds = listOf(qid),
+            completedAt = nowMsLink,
+            selectionReason = row.optString("strategy_reason", "default"),
+            strategyVersion = TeachingPolicy.STRATEGY_VERSION,
+            hintCount = hintCount,
+            knowledgeType = row.optString("knowledge_type"),
+            stage = "practice",
+        )
+    }
+    session.put("updated_at", maxOf(session.optLong("updated_at", 0L), nowMsLink))
     store.saveTrainingSession(session)
     val comp = store.competency()
     val fw = comp.optJSONObject("frameworks")?.optJSONObject(practice.course.id) ?: return
@@ -984,16 +1009,39 @@ internal fun CoursePracticeScreen(
                 if (!practice.formal) PlainButton(tr("提示"), !busy) {
                     val images = attachments.map { it.bytes }
                     runTask {
+                        val selected = if (store.adaptiveTeachingEnabled()) {
+                            runCatching {
+                                val compNow = store.competency()
+                                val evMap = compNow.optJSONObject("evidence") ?: JSONObject()
+                                val evList = evMap.keys().asSequence().mapNotNull { evMap.optJSONObject(it) }.toList()
+                                TeachingPolicy.selectStrategy(
+                                    evList, compNow.optJSONObject("sessions") ?: JSONObject(),
+                                    practice.course.id, stage = "practice", effectiveMode = "practice",
+                                    text = stem.take(200),
+                                    episodeSlot = "${practice.topic.id}:${current.optString("id")}_$index",
+                                    adaptiveEnabled = true,
+                                )
+                            }.getOrNull()
+                        } else null
                         val qBytes = loadQuestionImageBytes(row.optJSONArray("question_image_refs"), compressed = true)
-                        val hintSys = if (qBytes.isNotEmpty()) {
+                        val baseHint = if (qBytes.isNotEmpty()) {
                             "针对题目给一条简短提示，不给最终答案。所附最前面的图片是题目配图（题干的一部分）。"
                         } else {
                             "针对题目给一条简短提示，不给最终答案。"
                         }
+                        val hintSys = selected?.optString("instruction")?.takeIf { it.isNotBlank() }?.let { "$baseHint\n$it" } ?: baseHint
                         val hint = withAnswerImages(qBytes + images) {
                             practice.askModel(store, "teacher", hintSys, stem + "\n" + input, current.getString("difficulty"), stem)
                         }
-                        practice.update(current) { _, item -> item.put("hint", hint).put("draft", input) }
+                        practice.update(current) { _, item ->
+                            item.put("hint", hint).put("draft", input)
+                                .put("hint_count", item.optInt("hint_count", 0) + 1)
+                            if (selected != null && item.optString("teaching_strategy").isBlank()) {
+                                item.put("teaching_strategy", selected.optString("strategy_id"))
+                                    .put("strategy_reason", selected.optString("selection_reason", "default"))
+                                    .put("knowledge_type", selected.optString("knowledge_type"))
+                            }
+                        }
                     }
                 }
             }

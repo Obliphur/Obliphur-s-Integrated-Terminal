@@ -448,6 +448,7 @@ class _ReportHandlersMixin:
                 start_day=start_day,
                 end_day=end_day,
                 session_id=session_id if preset == "session" else "",
+                adaptive_enabled=self.store.adaptive_teaching_enabled(),
             )
             return {
                 "ok": True,
@@ -456,6 +457,22 @@ class _ReportHandlersMixin:
                 "sessions": self._list_recent_sessions(comp, course_id, selected_id=session_id),
                 "calls": 0,
             }
+
+        if atype == "report_get_als_diagnostics":
+            import config as _cfg
+            if not _cfg.dev_mode_enabled():
+                return {"ok": False, "error": "仅开发者模式可查看诊断信息"}
+            course_id = str(body.get("course_id") or "all").strip() or "all"
+            comp = self._get_comp_state()
+            from course.teaching_policy import build_teaching_effect_report
+            ev_rows = [r for r in (comp.get("evidence") or {}).values() if isinstance(r, dict)]
+            report = build_teaching_effect_report(
+                ev_rows,
+                comp.get("sessions") or {},
+                course_id=course_id,
+                adaptive_enabled=self.store.adaptive_teaching_enabled(),
+            )
+            return {"ok": True, "course_id": course_id, "diagnostics": report.get("diagnostics") or {}, "level": report.get("level"), "calls": 0}
 
         if atype == "report_get_profile":
             course_id = str(body.get("course_id") or "all").strip() or "all"

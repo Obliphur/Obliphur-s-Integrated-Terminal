@@ -19,6 +19,13 @@ internal object LearningAnalytics {
         "free_output_first" to "先自由表达后集中纠错",
         "worked_example" to "先例题拆解后迁移",
         "scaffolded" to "脚手架分步引导",
+        "attempt_first" to "先独立尝试后讲解",
+        "socratic_questioning" to "苏格拉底式追问",
+        "first_principles" to "从第一性原理推导",
+        "contrast_analysis" to "相似概念对照辨析",
+        "context_modeling" to "从实际情境抽象建模",
+        "teach_back" to "学生复述与反向教学",
+        "error_diagnosis" to "从错误过程逆向诊断",
     )
 
     private val defaultTargetSec: Map<String, Int> = mapOf(
@@ -131,7 +138,9 @@ internal object LearningAnalytics {
         for ((key, srows) in groups.entries.sortedBy { "${it.key.first}:${it.key.second}" }) {
             val indep = srows.filter { !isAssisted(it) }
             val nIndep = indep.size
-            val rate = if (nIndep > 0) round4(indep.count { it.optBoolean("passed", false) }.toDouble() / nIndep) else null
+            val rate = if (nIndep > 0) round4(indep.map {
+                it.optDouble("strategy_score", if (it.optBoolean("passed")) 1.0 else 0.0)
+            }.average()) else null
             val avgH = round2(srows.map { it.optInt("hint_count", 0).coerceAtLeast(0) }.average())
             val suf = nIndep >= maxOf(1, minSamples)
             if (suf && rate != null) qualified.add(Triple(key.second, rate, nIndep))
@@ -148,7 +157,7 @@ internal object LearningAnalytics {
                     .put("confidence", if (suf) "sufficient" else "insufficient"),
             )
         }
-        val rec: Any = if (qualified.isEmpty()) JSONObject.NULL else {
+        val rec: Any = if (qualified.isEmpty() || groups.filterValues { rs -> rs.any { !isAssisted(it) } }.keys.map { it.first }.distinct().size != 1) JSONObject.NULL else {
             val sorted = qualified.sortedWith(compareByDescending<Triple<String, Double, Int>> { it.second }.thenByDescending { it.third }.thenBy { it.first })
             val best = sorted[0]
             val marginPp = if (sorted.size >= 2) round1((best.second - sorted[1].second) * 100.0) else null
@@ -158,7 +167,7 @@ internal object LearningAnalytics {
                 .put("independent_pass_rate", best.second)
                 .put("independent_samples", best.third)
                 .put("margin_pp", marginPp ?: JSONObject.NULL)
-                .put("actionable", marginPp == null || marginPp >= 10.0)
+                .put("actionable", marginPp != null && marginPp >= 10.0)
         }
         return JSONObject().put("min_samples", minSamples).put("strategies", stats).put("recommended", rec)
     }
@@ -267,14 +276,21 @@ internal object LearningAnalytics {
             .put("advice", advice)
     }
 
-    fun buildSummary(evRows: List<JSONObject>, courseId: String = "all"): JSONObject {
+    fun buildSummary(
+        evRows: List<JSONObject>,
+        courseId: String = "all",
+        sessions: JSONObject = JSONObject(),
+        adaptiveEnabled: Boolean = true,
+    ): JSONObject {
         val vel = computeLearningVelocity(evRows, courseId).apply { remove("items") }
-        val strat = computeStrategyEffectiveness(evRows, courseId)
+        val strat = computeStrategyEffectiveness(TeachingOutcome.strategySamples(evRows, sessions), courseId)
+        val effect = TeachingPolicy.buildTeachingEffectReport(evRows, sessions, courseId, adaptiveEnabled)
         val calib = calibrateDifficulty(evRows, courseId).let {
             JSONObject().put("min_samples", it.getInt("min_samples"))
                 .put("calibrated_count", it.getInt("calibrated_count"))
                 .put("mean_abs_error", it.opt("mean_abs_error"))
         }
-        return JSONObject().put("velocity", vel).put("strategy", strat).put("difficulty_calibration", calib)
+        return JSONObject().put("velocity", vel).put("strategy", strat)
+            .put("teaching_effect", effect).put("difficulty_calibration", calib)
     }
 }

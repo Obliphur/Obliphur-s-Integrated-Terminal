@@ -9,6 +9,7 @@ import json
 import os
 import re
 import threading
+import time
 from typing import Any, Callable
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -343,6 +344,8 @@ def _default_state() -> dict:
     return {
         "version": 1,
         "active_course": "music",
+        "adaptive_teaching": True,
+        "adaptive_teaching_updated_at": 0,
         "stage0_trials": {},
         "unit_practice_logs": {},
         "courses": {
@@ -435,6 +438,12 @@ class CourseStore:
                 state["enabled_courses"] = list(dict.fromkeys(cleaned))
         if isinstance(raw.get("learning_removed"), list):
             state["learning_removed"] = sorted({k for k in raw["learning_removed"] if isinstance(k, str) and 0 < len(k) <= 80})
+        if "adaptive_teaching" in raw:
+            state["adaptive_teaching"] = bool(raw.get("adaptive_teaching"))
+        try:
+            state["adaptive_teaching_updated_at"] = max(0, int(raw.get("adaptive_teaching_updated_at") or 0))
+        except (TypeError, ValueError):
+            state["adaptive_teaching_updated_at"] = 0
         if isinstance(raw.get("triggers"), list):
             state["triggers"] = copy.deepcopy(raw["triggers"][:120])
         state["competency"] = normalize_competency_state(raw.get("competency"))
@@ -794,6 +803,18 @@ class CourseStore:
             self._state["triggers"] = lst[:120]
             self._save()
             return copy.deepcopy(entry)
+
+    def adaptive_teaching_enabled(self) -> bool:
+        with self._lock:
+            return bool(self._state.get("adaptive_teaching", True))
+
+    def set_adaptive_teaching(self, enabled: bool) -> bool:
+        with self._lock:
+            val = bool(enabled)
+            self._state["adaptive_teaching"] = val
+            self._state["adaptive_teaching_updated_at"] = int(time.time() * 1000)
+            self._save()
+            return val
 
     def enabled_courses(self) -> list[str]:
         with self._lock:
@@ -2315,6 +2336,25 @@ class CourseStore:
         with self._lock:
             comp = self._comp_ref()
             copy_ses = copy.deepcopy(session)
+            previous = comp["sessions"].get(sid) or {}
+            # 界面保存旧会话快照时，保留同步或后台刚登记的教学过程及其关联题号并集。
+            episodes = previous.get("teaching_episodes")
+            if isinstance(episodes, dict) and episodes:
+                incoming = copy_ses.get("teaching_episodes")
+                merged_ep = copy.deepcopy(incoming) if isinstance(incoming, dict) else {}
+                for eid, ep in episodes.items():
+                    if not isinstance(ep, dict):
+                        continue
+                    prev_in = merged_ep.get(eid)
+                    if not isinstance(prev_in, dict):
+                        merged_ep[eid] = copy.deepcopy(ep)
+                    else:
+                        merged_q = sorted({
+                            *(str(q).strip() for q in (prev_in.get("question_ids") or []) if str(q).strip()),
+                            *(str(q).strip() for q in (ep.get("question_ids") or []) if str(q).strip()),
+                        })
+                        merged_ep[eid] = {**copy.deepcopy(ep), "question_ids": merged_q}
+                copy_ses["teaching_episodes"] = merged_ep
             comp["sessions"][sid] = copy_ses
             self._save()
             return copy.deepcopy(copy_ses)
@@ -2399,6 +2439,8 @@ class CourseStore:
                 "meta": {
                     "active_course": str(self._state.get("active_course") or "music"),
                     "enabled_courses": list(self._state.get("enabled_courses") or ["music", "literature", "english"]),
+                    "adaptive_teaching": bool(self._state.get("adaptive_teaching", True)),
+                    "adaptive_teaching_updated_at": int(self._state.get("adaptive_teaching_updated_at") or 0),
                 }
             }
             learning = learning_doc(self._state)
@@ -2599,6 +2641,16 @@ class CourseStore:
                     if ac and ac != self._state.get("active_course"):
                         self._state["active_course"] = ac
                         changed = True
+                    if "adaptive_teaching" in val:
+                        try:
+                            r_ts = max(0, int(val.get("adaptive_teaching_updated_at") or 0))
+                        except (TypeError, ValueError):
+                            r_ts = 0
+                        l_ts = int(self._state.get("adaptive_teaching_updated_at") or 0)
+                        if r_ts > l_ts:
+                            self._state["adaptive_teaching"] = bool(val.get("adaptive_teaching"))
+                            self._state["adaptive_teaching_updated_at"] = r_ts
+                            changed = True
                 elif key == "prog:learning":
                     changed |= merge_learning(self._state, val)
                 elif key == "stage0_trials":

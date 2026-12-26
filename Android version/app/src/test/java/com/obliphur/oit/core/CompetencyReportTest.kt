@@ -16,6 +16,120 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 
 class CompetencyReportTest {
+    @Test
+    fun teachingEpisodeAttribution() {
+        val session = JSONObject().put("id", "s").put("course_id", "oep")
+        fun record(id: String) = TeachingOutcome.recordEpisode(session, id, "worked_example",
+            "M01", listOf("a"), listOf("q"), 100L)
+        assertTrue(record("ep"))
+        assertFalse(record("ep"))
+        val sessions = CompetencyEvidence.mergeSessionsMap(JSONObject().put("s", session),
+            JSONObject().put("s", JSONObject().put("id", "s").put("course_id", "oep").put("updated_at", 200)))
+        val rows = (0..4).map { i ->
+            JSONObject().put("session_id", "s").put("course_id", "oep").put("chapter_id", "M01")
+                .put("question_id", "q").put("ability_id", "a").put("part_index", i).put("passed", i < 3)
+                .put("effective_mode", "test").put("id", "e$i").put("submitted_at", 101L)
+        }
+        val sample = TeachingOutcome.strategySamples(rows + rows, sessions).single()
+        assertEquals(5, sample.getJSONArray("outcome_ids").length())
+        assertFalse(rows[0].has("teaching_strategy"))
+        val stats = LearningAnalytics.computeStrategyEffectiveness(listOf(sample), "oep", 1)
+        assertFalse(stats.getJSONObject("recommended").getBoolean("actionable"))
+        assertEquals(0.6, stats.getJSONObject("recommended").getDouble("independent_pass_rate"), 0.001)
+        for ((key, value) in mapOf("assisted" to true, "voided" to true, "converted_to_practice" to true,
+            "submitted_at" to 99, "chapter_id" to "M02", "ability_id" to "b", "hint_count" to 1)) {
+            val invalid = JSONObject(rows[0].toString()).put(key, value)
+            assertTrue(TeachingOutcome.strategySamples(listOf(invalid), sessions).isEmpty())
+        }
+        assertTrue(record("other"))
+        assertTrue(TeachingOutcome.strategySamples(rows, JSONObject().put("s", session)).isEmpty())
+
+        // 12 种策略对齐、延迟关联并集与 L0→L1→L3/L4 判定
+        assertEquals(12, LearningAnalytics.strategyLabels.size)
+        assertEquals(12, TeachingPolicy.specs.size)
+        assertEquals(LearningAnalytics.strategyLabels.keys, TeachingPolicy.specs.keys)
+
+        val sesLink = JSONObject().put("id", "s_link").put("course_id", "oep")
+        assertTrue(
+            TeachingOutcome.recordEpisode(
+                sesLink, "ep_l1", "visual_model_first", "M02",
+                listOf("a1"), emptyList(), 1000L,
+                knowledgeType = "visual", stage = "lesson", allowEmptyQuestions = true,
+            ),
+        )
+        assertEquals("ep_l1", TeachingOutcome.linkEpisodeQuestion(sesLink, "M02", listOf("a1"), "q_after", 2000L))
+        val remoteEp = JSONObject(sesLink.getJSONObject("teaching_episodes").getJSONObject("ep_l1").toString())
+            .put("question_ids", JSONArray(listOf("q_remote")))
+        val mergedSes = CompetencyEvidence.mergeSessionsMap(
+            JSONObject().put("s_link", sesLink),
+            JSONObject().put("s_link", JSONObject().put("id", "s_link").put("course_id", "oep")
+                .put("teaching_episodes", JSONObject().put("ep_l1", remoteEp))),
+        )
+        val mergedQ = mergedSes.getJSONObject("s_link").getJSONObject("teaching_episodes")
+            .getJSONObject("ep_l1").getJSONArray("question_ids")
+        assertEquals(2, mergedQ.length())
+
+        assertNull(TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", effectiveMode = "test"))
+        assertNull(TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", stage = "exam"))
+        assertNull(TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", adaptiveEnabled = false))
+        val manual = TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", manualStrategy = "socratic_questioning")
+        assertEquals("socratic_questioning", manual?.optString("strategy_id"))
+        assertEquals("manual", manual?.optString("selection_reason"))
+
+        val singleSes = JSONObject().put("id", "s1").put("course_id", "oep")
+        val evList = mutableListOf<JSONObject>()
+        repeat(15) { i ->
+            val qid = "qa_$i"
+            TeachingOutcome.recordEpisode(
+                singleSes, "ep_a_$i", "visual_model_first", "M01",
+                listOf("a"), listOf(qid), 100L + i * 10L, knowledgeType = "visual", stage = "lesson",
+            )
+            evList.add(
+                JSONObject().put("id", "ev_a_$i").put("course_id", "oep").put("chapter_id", "M01")
+                    .put("ability_id", "a").put("session_id", "s1").put("question_id", qid)
+                    .put("part_index", 0).put("passed", true).put("submitted_at", 105L + i * 10L)
+                    .put("submitted_day", "2026-12-20").put("effective_mode", "test"),
+            )
+        }
+        val sesMap = JSONObject().put("s1", singleSes)
+        val l1 = TeachingPolicy.evaluatePolicyState(evList, sesMap, "oep", knowledgeType = "visual", stage = "lesson")
+        assertEquals("L1", l1.getString("level"))
+        assertFalse(l1.getBoolean("actionable"))
+
+        repeat(14) { i ->
+            val qid = "qb_$i"
+            TeachingOutcome.recordEpisode(
+                singleSes, "ep_b_$i", "worked_example", "M01",
+                listOf("a"), listOf(qid), 100L + i * 10L, knowledgeType = "visual", stage = "lesson",
+            )
+            evList.add(
+                JSONObject().put("id", "ev_b_$i").put("course_id", "oep").put("chapter_id", "M01")
+                    .put("ability_id", "a").put("session_id", "s1").put("question_id", qid)
+                    .put("part_index", 0).put("passed", i < 5).put("submitted_at", 105L + i * 10L)
+                    .put("submitted_day", "2026-12-20").put("effective_mode", "test"),
+            )
+        }
+        val l3 = TeachingPolicy.evaluatePolicyState(evList, sesMap, "oep", knowledgeType = "visual", stage = "lesson")
+        assertTrue(l3.getString("level") in setOf("L3", "L4"))
+        assertTrue(l3.getBoolean("actionable"))
+        val rep = TeachingPolicy.buildTeachingEffectReport(evList, sesMap, "oep")
+        assertTrue(rep.getString("headline").contains("先直观模型后推导"))
+
+        val dir = tmpDir()
+        try {
+            val cs = CourseProgressStore(dir)
+            assertTrue(cs.adaptiveTeachingEnabled())
+            assertTrue(cs.setAdaptiveTeaching(false))
+            assertFalse(cs.adaptiveTeachingEnabled())
+            assertTrue(cs.setAdaptiveTeaching(true))
+            assertTrue(cs.adaptiveTeachingEnabled())
+            val meta = cs.syncDoc()["meta"] as JSONObject
+            assertTrue(meta.getBoolean("adaptive_teaching"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private val testZone: ZoneId = ZoneId.of("Asia/Shanghai")
 
     private fun tmpDir(): File = Files.createTempDirectory("oit-comp-test-").toFile()

@@ -363,6 +363,10 @@ class _BuiltinHandlersMixin:
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
+        if atype == "set_adaptive_teaching":
+            enabled = self.store.set_adaptive_teaching(bool(body.get("enabled", True)))
+            return {"ok": True, "adaptive_teaching": enabled}
+
         if atype == "reconnect_midi":
             self._open_midi(str(body.get("device_key") or ""))
             return {"ok": True}

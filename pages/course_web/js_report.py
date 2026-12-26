@@ -221,10 +221,39 @@ function _rptBuildOverviewHtml() {
   const causesHtml = causes.length ? causes.slice(0, 10).map(c =>
     '<button type="button" class="rpt-cause-item" data-rpt-drill-title="' + esc('错因：' + c.cause) + '" data-rpt-drill-q="' + esc(JSON.stringify(c.question_ids || [])) + '" data-rpt-drill-e="' + esc(JSON.stringify(c.evidence_ids || [])) + '">' +
     '<span>' + esc(c.cause) + '</span><span class="pill rpt-pill-err">' + esc(c.count) + ' 项</span></button>').join('') : '<div class="dim">本期无失误记录</div>';
+  const te = (ov.analytics && ov.analytics.teaching_effect) || null;
+  let teHtml = '';
+  if (te) {
+    const teRows = Array.isArray(te.rows) ? te.rows : [];
+    const teTable = teRows.length
+      ? '<table class="table" style="width:100%;margin-top:8px;font-size:12.5px"><thead><tr><th>教学策略</th><th>有效题目</th><th>独立通过率</th><th>综合得分</th></tr></thead><tbody>' +
+        teRows.map(r => '<tr><td>' + esc(r.label || r.strategy_id) + '</td><td>' + esc(r.samples || 0) + '</td><td>' +
+          esc(_rptFmtPct(r.independent_pass_rate, '—')) + '</td><td>' + esc(r.score_display || '样本不足') + '</td></tr>').join('') +
+        '</tbody></table>'
+      : '<div class="dim" style="margin-top:6px">暂未积累足够的可归因教学记录。</div>';
+    const adj = te.last_adjustment;
+    const adjLine = adj ? ('<div class="dim" style="margin-top:6px">最近调整：' + esc(adj.reason || '') + '</div>') : '';
+    const unv = Array.isArray(te.unverified_candidates) && te.unverified_candidates.length
+      ? ('<div class="dim" style="margin-top:6px">待验证候选：' + esc(te.unverified_candidates.map(x => x.label).join('、')) + '</div>')
+      : '';
+    const ktList = Array.isArray(te.by_knowledge_type) && te.by_knowledge_type.length
+      ? ('<div class="dim" style="margin-top:6px">分类型偏好：' + esc(te.by_knowledge_type.map(x => x.knowledge_type + ' → ' + x.preferred_label).join('；')) + '</div>')
+      : '';
+    const devDiag = (state && state.dev_mode && te.diagnostics)
+      ? ('<details class="lit-details" style="margin-top:10px"><summary>开发者诊断</summary><pre class="report-pre" style="margin-top:6px">' +
+        esc(JSON.stringify({ adaptive_enabled: te.adaptive_enabled, level: te.level, actionable: te.actionable, ...te.diagnostics }, null, 2)) +
+        '</pre></details>')
+      : '';
+    const summaryText = te.headline ? ('教学效果 · ' + te.headline) : '教学效果';
+    teHtml = '<section class="card"><details class="lit-details"><summary>' + esc(summaryText) + '</summary>' +
+      '<div class="dim" style="margin-top:8px">当前采用：' + esc(te.current_label || '默认策略') + '</div>' +
+      teTable + adjLine + ktList + unv + devDiag + '</details></section>';
+  }
   return topCards + secondaryLine +
     '<div class="grid-2"><section class="card"><div class="card-title">每日题量</div>' + dailyHtml + '</section><section class="card"><div class="card-title">各学科有效时长</div><div class="rpt-bar-list">' + subjHtml + '</div></section></div>' +
     '<div class="grid-2"><section class="card"><div class="card-title">难度分布</div><div class="rpt-bar-list">' + renderBuckets(ov.difficulty_distribution, '难度') + '</div></section><section class="card"><div class="card-title">创新度分布</div><div class="rpt-bar-list">' + renderBuckets(ov.novelty_distribution, '创新度') + '</div></section></div>' +
-    '<section class="card"><div class="card-title">常见错因</div><div class="rpt-cause-list">' + causesHtml + '</div></section>';
+    '<section class="card"><div class="card-title">常见错因</div><div class="rpt-cause-list">' + causesHtml + '</div></section>' +
+    teHtml;
 }
 
 function _rptBuildRadarSvg(dims, startDims, targetRank) {

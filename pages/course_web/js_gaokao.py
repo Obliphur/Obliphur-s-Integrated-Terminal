@@ -885,14 +885,6 @@ function _bindGaokaoWrongBook(area, subjKey, sub) {
           stem: String((targetItem && targetItem.stem) || ''),
         });
         const curModId = String((sub && (sub.selected_module || sub.active_module_id)) || '');
-        const modActionMap = {
-          oep: { type: 'oep_select_module', subject: 'oep' },
-          physics: { type: 'phys_select_module' },
-          chinese: { type: 'chn_select_module' },
-          chemistry: { type: 'chem_select_module' },
-          biology: { type: 'bio_select_module' },
-          gaokao_english: { type: 'gke_select_module' },
-        };
         if (targetMid && targetMid !== curModId && modActionMap[subjKey]) {
           const r = await postAction(Object.assign({ module_id: targetMid }, modActionMap[subjKey]));
           if (r && r[subjKey]) state[subjKey] = r[subjKey];
@@ -914,6 +906,40 @@ function _acWrongRetryBannerHtml(subjKey, ex) {
   const preview = tgt.stem ? (tgt.stem.length > 60 ? tgt.stem.slice(0, 60) + '…' : tgt.stem) : tgt.wrong_item_id;
   return '<div class="ac-alert"><strong>待盲重做错题：' + esc(tgt.module_id ? (tgt.module_id + ' · ') : '') + esc(preview) + '</strong>' +
     '<div class="dim">当前练习题并非该错题，已保留你的上传稿。' + (tgt.module_id ? '请切换至模块 ' + esc(tgt.module_id) + ' 或前往错题档案核对。' : '请前往错题档案核对目标题。') + '</div></div>';
+}
+
+const modActionMap = {
+  oep: { type: 'oep_select_module', subject: 'oep' },
+  physics: { type: 'phys_select_module' },
+  chinese: { type: 'chn_select_module' },
+  chemistry: { type: 'chem_select_module' },
+  biology: { type: 'bio_select_module' },
+  gaokao_english: { type: 'gke_select_module' },
+};
+
+// 只在本次会话中记住跳过项和返回目标（最小化展示，同一问题不重复打扰）。
+const gkSkipped = (() => {
+  try { return new Set(JSON.parse(sessionStorage.getItem('oit_gk_skipped') || '[]')); } catch (_) { return new Set(); }
+})();
+const gkReturn = new Map();
+function _saveGkSkipped() {
+  try { sessionStorage.setItem('oit_gk_skipped', JSON.stringify(Array.from(gkSkipped))); } catch (_) {}
+}
+function _gkStepHtml(cid, mid, track) {
+  if (state && state.adaptive_teaching === false) return '';
+  const back = gkReturn.get(cid);
+  if (back?.via === mid)
+    return '<div class="row"><button class="btn btn-sm" data-plan="back">返回原课 · ' + esc(back.goal) + '</button></div>';
+  const step = track.next_step;
+  if (!step || step.goal !== mid || gkSkipped.has(cid + ':' + mid)) return '';
+  const mins = Number(step.estimated_minutes || 0);
+  const verb = step.action === 'verify' ? '建议先快速检验' : (step.action === 'diagnose' ? '建议先排查' : '建议先巩固');
+  const tip = verb + '「' + step.name + '」' + (mins > 0 ? ('，预计约 ' + mins + ' 分钟') : '');
+  const learnLbl = step.action === 'verify' ? '去检验' : '开始巩固';
+  return '<div class="row"><span>' + esc(tip) + '</span>' +
+    '<button class="btn btn-sm" data-plan="learn">' + learnLbl + '</button>' +
+    '<button class="btn btn-sm" data-plan="test">快速检验</button>' +
+    '<button class="btn btn-sm btn-ghost" data-plan="skip">跳过</button></div>';
 }
 
 function _renderGaokaoTodayHtml(opts) {
@@ -953,6 +979,7 @@ function _renderGaokaoTodayHtml(opts) {
     '</div>' +
   '</div>';
 
+  html += _gkStepHtml(subjectKey, curMod.id, track);
   const lessonTitle = !total
     ? '尚未生成本章微课表'
     : (track.all_done
@@ -1044,6 +1071,27 @@ function _renderGaokaoArchiveHtml(opts) {
 }
 
 function _bindGaokaoTabActions(area, subjectKey, curMod, onGenerate) {
+  const buttons = area.querySelectorAll('[data-plan]');
+  buttons.forEach(btn => btn.onclick = async () => {
+    const mode = btn.dataset.plan, goal = curMod.id;
+    if (!_gaokaoIndexStillCurrent(subjectKey, goal) || immersiveMode) return;
+    const step = state[subjectKey]?.course_track?.next_step;
+    const target = mode === 'back' ? gkReturn.get(subjectKey)?.goal : step?.id;
+    if (!target || !modActionMap[subjectKey]) return;
+    const key = subjectKey + ':' + goal;
+    if (mode === 'skip') { gkSkipped.add(key); _saveGkSkipped(); renderMain(); return; }
+    buttons.forEach(b => b.disabled = true);
+    try {
+      const r = await postAction({ ...modActionMap[subjectKey], module_id: target });
+      if (!r?.ok) { window.alert(r?.error || '切换章节失败'); return; }
+      if (mode === 'back') gkReturn.delete(subjectKey);
+      else gkReturn.set(subjectKey, { goal, via: target });
+      await fetchState();
+      if (!_gaokaoIndexStillCurrent(subjectKey, target) || immersiveMode) return;
+      if (mode === 'test') await openUnifiedTraining({ course_id: subjectKey, chapter_id: target,
+        scope: 'chapter', scope_ids: [target], mode: 'independent', budget_questions: 1 });
+    } finally { buttons.forEach(b => b.disabled = false); }
+  });
   area.querySelectorAll('[data-gk-tab]').forEach(btn => {
     btn.addEventListener('click', () => _gaokaoGoTab(btn.getAttribute('data-gk-tab') || 'today'));
   });

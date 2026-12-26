@@ -253,6 +253,19 @@ def decide_next_item(
     qtype, parts = _parts_for_type(str(session.get("question_type") or "auto"), rng)
     diff_target = _mid_target(session.get("difficulty_range"), 20, 80, rng)
     nov_target = _mid_target(session.get("novelty_range"), 20, 80, rng)
+    # 若该学科已有校准题目样本，则按实测偏差微调出题难度（限幅 ±10，0 模型调用）。
+    try:
+        from .learning_analytics import calibrate_question_difficulty
+        calib = calibrate_question_difficulty(evidence_list, course_id=str(fw.get("course_id") or "all"))
+        matched = [
+            float(it["delta"]) for it in (calib.get("items") or [])
+            if isinstance(it, dict) and it.get("delta") is not None
+        ]
+        if matched:
+            nudge = max(-10, min(10, round((sum(matched) / len(matched)) * -0.35)))
+            diff_target = max(10, min(95, diff_target + nudge))
+    except Exception:
+        pass
 
     return {
         "stop": False,

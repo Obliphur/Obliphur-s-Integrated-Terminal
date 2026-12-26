@@ -406,11 +406,26 @@ class _GaokaoHandlersMixin:
                     "assessment_plan": copy.deepcopy(plan) if plan else [],
                 }
                 # 每题都登记 question_ids；只有真正顶替当前题的题（keep_current=False）才改为 current_question
-                self._update_training_session_locked(
-                    session_id,
-                    lambda ses: update_session_current_question(
-                        ses, qsummary, make_current=not bool(keep_current)),
-                )
+                plan_abs = sorted({
+                    str(p.get("ability_id") or "").strip()
+                    for p in (plan or ()) if isinstance(p, dict) and str(p.get("ability_id") or "").strip()
+                })
+                import time as _time
+                now_ms = int(_time.time() * 1000)
+
+                def _mutate_ses(ses: dict) -> None:
+                    update_session_current_question(ses, qsummary, make_current=not bool(keep_current))
+                    if effective_mode in ("test", "review") and plan_abs:
+                        from course.teaching_outcome import link_episode_question
+                        link_episode_question(
+                            ses,
+                            chapter_id=str(module_id or ""),
+                            ability_ids=plan_abs,
+                            question_id=str(ex.get("id") or ""),
+                            now_ms=now_ms,
+                        )
+
+                self._update_training_session_locked(session_id, _mutate_ses)
             except Exception:
                 pass
         return ex

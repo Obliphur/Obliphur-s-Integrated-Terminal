@@ -172,6 +172,15 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
     val store = remember { CourseProgressStore(OitApp.instance.core.dir) }
     val attempts = remember(courseId, refresh) { store.stage0Attempts(courseId) }
     val examReady = remember(courseId, refresh) { store.stage0TrialExamReady(courseId) }
+    var recommended by remember(courseId, refresh) { mutableStateOf("") }
+    LaunchedEffect(courseId, refresh) {
+        recommended = withContext(Dispatchers.Default) {
+            runCatching {
+                if (!store.adaptiveTeachingEnabled()) ""
+                else com.obliphur.oit.core.AdaptivePlanner.coursePlan(courseId, store).optString("recommended_next")
+            }.getOrDefault("")
+        }
+    }
     val trialMetrics = remember(courseId, refresh) { store.stage0TrialMetrics(courseId) }
     val contentVersion = pack.optString("version").ifBlank { "stage0-2026.2" }
 
@@ -715,7 +724,7 @@ internal fun CourseStage0Trial(courseId: String, refresh: Int, onRefresh: () -> 
                             size = 12,
                         )
                     }
-                    PlainButton(if (locked) tr("锁定") else tr("进入"), enabled = !locked) {
+                    PlainButton(if (locked) tr("锁定") else if (uid == recommended) "继续学习" else tr("进入"), enabled = !locked) {
                         selectedUnit = uid
                         activeStep = "learn"
                         subIdx = 0

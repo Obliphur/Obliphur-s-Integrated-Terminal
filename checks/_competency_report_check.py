@@ -1745,6 +1745,137 @@ def test_error_taxonomy_and_stagnation_detection() -> None:
     assert detect_learning_stagnation([]) == []
 
 
+def test_teaching_episodes() -> None:
+    from course.course_sync import merge_competency_sessions_map
+    from course.learning_analytics import TEACHING_STRATEGIES, compute_strategy_effectiveness, build_analytics_summary
+    from course.teaching_outcome import link_episode_question, record_episode, strategy_samples
+    from course.teaching_policy import (
+        STRATEGY_SPECS,
+        build_teaching_effect_report,
+        candidate_strategies,
+        evaluate_policy_state,
+        select_strategy,
+    )
+
+    assert len(TEACHING_STRATEGIES) == 12 and len(STRATEGY_SPECS) == 12
+    assert set(TEACHING_STRATEGIES) == set(STRATEGY_SPECS)
+
+    session = {"id": "s", "course_id": "oep"}
+    def record(eid):
+        return record_episode(session, episode_id=eid, strategy_id="worked_example", chapter_id="M01",
+                              ability_ids=["a"], question_ids=["q"], completed_at=100)
+
+    assert record("ep") and not record("ep")
+    with tempfile.TemporaryDirectory() as folder:
+        store = CourseStore(folder)
+        assert store.adaptive_teaching_enabled() is True
+        assert store.set_adaptive_teaching(False) is False
+        assert CourseStore(folder).adaptive_teaching_enabled() is False
+        store.set_adaptive_teaching(True)
+        store.save_training_session(session)
+        store.save_training_session({"id": "s", "course_id": "oep", "updated_at": 200})
+        saved = CourseStore(folder).get_competency_state()["sessions"]["s"]
+        assert saved["teaching_episodes"] == session["teaching_episodes"]
+        # 校验 adaptive_teaching 的按时间戳同步
+        sync_doc = store.sync_doc()
+        assert sync_doc["meta"]["adaptive_teaching"] is True
+        store_b = CourseStore(folder)
+        assert not store_b.apply_sync_doc({"meta": {"adaptive_teaching": False, "adaptive_teaching_updated_at": 1}})
+        assert store_b.adaptive_teaching_enabled() is True
+    sessions = {"s": {"id": "s", "course_id": "oep", "updated_at": 200}}
+    assert merge_competency_sessions_map(sessions, {"s": session})
+    assert not merge_competency_sessions_map(sessions, {"s": session})
+    rows = [dict(id=f"e{i}", course_id="oep", chapter_id="M01", ability_id="a", session_id="s",
+                 question_id="q", part_index=i, passed=i < 3, submitted_at=101, effective_mode="test")
+            for i in range(5)]
+    sample, = strategy_samples(rows * 2, sessions)
+    assert len(sample["outcome_ids"]) == 5 and sample["strategy_score"] == 0.6
+    assert "teaching_strategy" not in rows[0]
+    rec = compute_strategy_effectiveness([sample], min_samples=1)["recommended"]
+    assert not rec["actionable"] and rec["independent_pass_rate"] == 0.6
+    assert compute_strategy_effectiveness([sample, dict(sample, course_id="physics")], min_samples=1)["recommended"] is None
+    rows[0]["passed"] = False
+    summary = build_analytics_summary(rows, sessions_map=sessions)
+    assert summary["strategy"]["strategies"][0]["independent_pass_rate"] == 0.4
+    assert "teaching_effect" in summary and summary["teaching_effect"]["headline"] == ""
+    for key, value in dict(assisted=True, converted_to_practice=True, voided=True, submitted_at=99,
+                           hint_count=1, chapter_id="M02", ability_id="b", effective_mode="practice").items():
+        assert not strategy_samples([{**rows[0], key: value}], sessions)
+    assert record("other")
+    assert not strategy_samples(rows, {"s": session})
+
+    # 延迟关联：仅当近期已完成过程唯一无歧义时才写入 question_ids；并验证同步取并集。
+    ses_link = {"id": "s_link", "course_id": "oep"}
+    assert record_episode(ses_link, episode_id="ep_lesson_1", strategy_id="visual_model_first",
+                          chapter_id="M02", ability_ids=["a1"], question_ids=[],
+                          completed_at=1000, allow_empty_questions=True,
+                          knowledge_type="visual", stage="lesson")
+    assert link_episode_question(ses_link, chapter_id="M02", ability_ids=["a1"],
+                                 question_id="q_after", now_ms=2000) == "ep_lesson_1"
+    assert ses_link["teaching_episodes"]["ep_lesson_1"]["question_ids"] == ["q_after"]
+    ses_remote = {"id": "s_link", "course_id": "oep", "teaching_episodes": {
+        "ep_lesson_1": {**ses_link["teaching_episodes"]["ep_lesson_1"], "question_ids": ["q_remote"]}
+    }}
+    assert merge_competency_sessions_map({"s_link": ses_link}, {"s_link": ses_remote})
+    assert ses_link["teaching_episodes"]["ep_lesson_1"]["question_ids"] == ["q_after", "q_remote"]
+    # 存在第二个重叠过程时拒绝猜测归因
+    assert record_episode(ses_link, episode_id="ep_lesson_2", strategy_id="worked_example",
+                          chapter_id="M02", ability_ids=["a1"], question_ids=[],
+                          completed_at=1500, allow_empty_questions=True)
+    assert link_episode_question(ses_link, chapter_id="M02", ability_ids=["a1"],
+                                 question_id="q_ambig", now_ms=2500) == ""
+
+    # 策略隔离、手动覆盖、L0→L1→L2→L3/L4 判定与回退检查
+    assert select_strategy([], {}, "oep", effective_mode="test") is None
+    assert select_strategy([], {}, "oep", stage="exam") is None
+    assert select_strategy([], {}, "oep", adaptive_enabled=False) is None
+    manual = select_strategy([], {}, "oep", manual_strategy="socratic_questioning")
+    assert manual and manual["strategy_id"] == "socratic_questioning" and manual["selection_reason"] == "manual"
+    assert candidate_strategies("oep", "theorem", "lesson")[0] == "first_principles"
+
+    # 单一策略即使 15 条样本也必须停在 L1（不得自动切换）
+    single_ses = {"s1": {"id": "s1", "course_id": "oep", "teaching_episodes": {}}}
+    single_ev = []
+    for i in range(15):
+        eid, qid = f"ep_a_{i}", f"qa_{i}"
+        record_episode(single_ses["s1"], episode_id=eid, strategy_id="visual_model_first",
+                       chapter_id="M01", ability_ids=["a"], question_ids=[qid],
+                       completed_at=100 + i * 10, knowledge_type="visual", stage="lesson")
+        single_ev.append(dict(id=f"ev_a_{i}", course_id="oep", chapter_id="M01", ability_id="a",
+                              session_id="s1", question_id=qid, part_index=0, passed=True,
+                              submitted_at=105 + i * 10, submitted_day="2026-12-20", effective_mode="test"))
+    p_l1 = evaluate_policy_state(single_ev, single_ses, "oep", knowledge_type="visual", stage="lesson")
+    assert p_l1["level"] == "L1" and not p_l1["actionable"]
+
+    # 双策略各 14 条且领先显著时进入 L3/L4 并生成一句话发现
+    for i in range(14):
+        eid, qid = f"ep_b_{i}", f"qb_{i}"
+        record_episode(single_ses["s1"], episode_id=eid, strategy_id="worked_example",
+                       chapter_id="M01", ability_ids=["a"], question_ids=[qid],
+                       completed_at=100 + i * 10, knowledge_type="visual", stage="lesson")
+        single_ev.append(dict(id=f"ev_b_{i}", course_id="oep", chapter_id="M01", ability_id="a",
+                              session_id="s1", question_id=qid, part_index=0, passed=(i < 5),
+                              submitted_at=105 + i * 10, submitted_day="2026-12-20", effective_mode="test"))
+    p_l3 = evaluate_policy_state(single_ev, single_ses, "oep", knowledge_type="visual", stage="lesson")
+    assert p_l3["level"] in ("L3", "L4") and p_l3["actionable"]
+    assert p_l3["preferred_strategy"] == "visual_model_first"
+    eff_rep = build_teaching_effect_report(single_ev, single_ses, course_id="oep")
+    assert eff_rep["headline"] and "先直观模型后推导" in eff_rep["headline"]
+    assert eff_rep["diagnostics"]["total_episodes"] >= 29
+
+    # 早期失效回退：切换后连续 3 次明显失败应回退至原策略
+    for i in range(4):
+        eid, qid = f"ep_rb_{i}", f"qrb_{i}"
+        record_episode(single_ses["s1"], episode_id=eid, strategy_id="visual_model_first",
+                       chapter_id="M01", ability_ids=["a"], question_ids=[qid],
+                       completed_at=500 + i * 10, knowledge_type="visual", stage="lesson")
+        single_ev.append(dict(id=f"ev_rb_{i}", course_id="oep", chapter_id="M01", ability_id="a",
+                              session_id="s1", question_id=qid, part_index=0, passed=False,
+                              submitted_at=505 + i * 10, submitted_day="2026-12-21", effective_mode="test"))
+    p_rb = evaluate_policy_state(single_ev, single_ses, "oep", knowledge_type="visual", stage="lesson")
+    assert p_rb["level"] in ("L2", "L3", "L4")
+
+
 def test_stage5_learning_analytics() -> None:
     from course.learning_analytics import (
         VELOCITY_BENCHMARK_NOTE,
@@ -1838,6 +1969,7 @@ def main() -> None:
     test_report_session_picker()
     test_error_taxonomy_and_stagnation_detection()
     test_stage5_learning_analytics()
+    test_teaching_episodes()
     print("_competency_report_check OK")
 
 

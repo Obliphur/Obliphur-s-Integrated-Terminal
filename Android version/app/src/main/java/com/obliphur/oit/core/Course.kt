@@ -203,6 +203,19 @@ class CourseProgressStore(private val dataDir: File) {
     }
 
     @Synchronized
+    fun adaptiveTeachingEnabled(): Boolean {
+        val root = Store.readObjCached(desktopStateFile) ?: return true
+        return if (root.has("adaptive_teaching")) root.optBoolean("adaptive_teaching", true) else true
+    }
+
+    fun setAdaptiveTeaching(enabled: Boolean): Boolean = synchronized(lessonLock) {
+        val root = Store.readObj(desktopStateFile) ?: JSONObject()
+        root.put("adaptive_teaching", enabled)
+        root.put("adaptive_teaching_updated_at", System.currentTimeMillis())
+        Store.write(desktopStateFile, root)
+    }
+
+    @Synchronized
     fun enabledCourses(): Set<String> {
         val stored = Store.readObjCached(desktopStateFile)?.optJSONArray("enabled_courses")?.strings().orEmpty()
         return stored.filter { CourseCatalog.course(it) != null }.ifEmpty { CourseCatalog.defaultEnabledCourses() }.toSet()
@@ -810,6 +823,16 @@ class CourseProgressStore(private val dataDir: File) {
         return topics.map { it to CourseProfile.chapter(compileTrack(courseId, it, data), today) }
     }
 
+    /** 只读一次存档，沿用课程实际的课时编排与状态判定。 */
+    @Synchronized
+    internal fun planningProgress(courseId: String, topics: List<CourseTopic>): Map<String, AdaptivePlanner.Progress> {
+        val data = Store.readObjCached(desktopStateFile)?.optJSONObject("courses")?.optJSONObject(courseId)
+        return topics.associate { topic ->
+            val track = compileTrack(courseId, topic, data)
+            topic.id to AdaptivePlanner.Progress(track.completed, track.total, track.lessons.any { it.status == "in_progress" })
+        }
+    }
+
     private fun compileTrack(courseId: String, topic: CourseTopic, gobj: JSONObject?): GaokaoTrack {
         val mid = topic.id
         val memSet = gobj?.optJSONArray("memorized_ids")?.strings()?.toSet().orEmpty()
@@ -1212,9 +1235,13 @@ class CourseProgressStore(private val dataDir: File) {
         val out = LinkedHashMap<String, Any?>()
         val root = Store.readObj(desktopStateFile)
         if (root != null) CourseSync.export(root).takeIf { it.length() > 0 }?.let { out["prog:learning"] = it }
+        val adaptiveTs = root?.optLong("adaptive_teaching_updated_at", 0L) ?: 0L
+        val adaptiveOn = if (root != null && root.has("adaptive_teaching")) root.optBoolean("adaptive_teaching", true) else true
         out["meta"] = JSONObject()
             .put("active_course", activeCourse())
             .put("enabled_courses", JSONArray(CourseCatalog.courses().map { it.id }.filter { it in enabledCourses() }))
+            .put("adaptive_teaching", adaptiveOn)
+            .put("adaptive_teaching_updated_at", adaptiveTs)
         val courses = root?.optJSONObject("courses") ?: JSONObject()
         root?.optJSONObject("stage0_trials")?.let { trials -> out["stage0_trials"] = JSONObject(trials.toString()) }
         root?.optJSONObject("unit_practice_logs")?.let { rawLogs ->
@@ -1473,6 +1500,15 @@ class CourseProgressStore(private val dataDir: File) {
                     if (ac.isNotBlank() && CourseCatalog.course(ac) != null) {
                         root.put("active_course", ac)
                         changed = true
+                    }
+                    if (value.has("adaptive_teaching")) {
+                        val rTs = value.optLong("adaptive_teaching_updated_at", 0L).coerceAtLeast(0L)
+                        val lTs = root.optLong("adaptive_teaching_updated_at", 0L).coerceAtLeast(0L)
+                        if (rTs > lTs) {
+                            root.put("adaptive_teaching", value.optBoolean("adaptive_teaching", true))
+                            root.put("adaptive_teaching_updated_at", rTs)
+                            changed = true
+                        }
                     }
                 }
                 key == "prog:learning" -> if (CourseSync.merge(root, value)) changed = true

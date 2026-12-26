@@ -266,6 +266,59 @@ class _AIHandlersMixin:
                 self._prune_jobs(self._teacher_jobs)
 
             learner_summary = self._build_learner_summary(course)
+            req_session_id = str(body.get("session_id") or body.get("training_session_id") or "").strip()
+            comp_snap = self.store.get_competency_state() if hasattr(self.store, "get_competency_state") else {}
+            ses_map_snap = (comp_snap.get("sessions") or {}) if isinstance(comp_snap, dict) else {}
+            ses_obj_snap = ses_map_snap.get(req_session_id) if req_session_id else None
+            from course.competency_evidence import question_converted_to_practice
+            ex_converted = bool((matched_ex or {}).get("converted_to_practice")) or question_converted_to_practice(ses_obj_snap, exercise_id)
+            ex_eff_mode = str((matched_ex or {}).get("effective_mode") or "").strip().lower()
+            is_independent_test = (
+                bool(body.get("practice_mode"))
+                and not lesson_mode
+                and not ex_converted
+                and ex_eff_mode in ("test", "review")
+            )
+            selected_strategy: dict | None = None
+            adaptive_on = (
+                self.store.adaptive_teaching_enabled()
+                if hasattr(self.store, "adaptive_teaching_enabled") else True
+            )
+            if adaptive_on and not is_independent_test and (lesson_mode or body.get("practice_mode")):
+                try:
+                    from course.teaching_policy import select_strategy
+                    ev_rows_snap = [
+                        r for r in (comp_snap.get("evidence") or {}).values()
+                        if isinstance(r, dict)
+                    ]
+                    sel_stage = "lesson" if lesson_mode else ("diagnosis" if str(body.get("error_cause") or "").strip() else "practice")
+                    prior_state = ""
+                    try:
+                        from course.adaptive_planner import course_plan
+                        cp = course_plan(course, self.store, goal_id=unit, competency=comp_snap)
+                        prior_state = str(((cp.get("states") or {}).get(unit) or {}).get("state") or "")
+                    except Exception:
+                        prior_state = ""
+                    selected_strategy = select_strategy(
+                        ev_rows_snap,
+                        ses_map_snap,
+                        course,
+                        stage=sel_stage,
+                        effective_mode="practice" if not is_independent_test else ex_eff_mode,
+                        text=f"{unit_info[:300]} {prompt[:200]}",
+                        prior_state=prior_state,
+                        repeated_error=(sel_stage == "diagnosis"),
+                        manual_strategy=str(body.get("manual_strategy") or ""),
+                        episode_slot=f"{unit}:{lesson_id or exercise_id}",
+                        adaptive_enabled=adaptive_on,
+                    )
+                except Exception:
+                    selected_strategy = None
+            turn_guide_text = str(body.get("turn_guide") or "").strip()
+            if selected_strategy and selected_strategy.get("instruction"):
+                instr = str(selected_strategy["instruction"]).strip()
+                turn_guide_text = f"{turn_guide_text}\n{instr}".strip() if turn_guide_text else instr
+            ep_started_ms = int(time.time() * 1000)
 
             raw_review_mode = str(body.get("review_mode") or "").strip().lower()
             raw_review_count = body.get("review_count")
@@ -287,7 +340,7 @@ class _AIHandlersMixin:
                         prompt=effective_prompt,
                         unit=unit,
                         unit_info=unit_info,
-                        turn_guide=str(body.get("turn_guide") or "").strip(),
+                        turn_guide=turn_guide_text,
                         unit_info_once=bool(body.get("unit_info_once", False)),
                         learner_summary=learner_summary,
                         request_id=req_id,
@@ -364,6 +417,67 @@ class _AIHandlersMixin:
                                     lesson_updated = True
                             except Exception:
                                 pass
+                    # 仅在策略已由系统选定且教学真实完成后记录过程；缺省能力框架时不捏造 ability_ids。
+                    if selected_strategy and (lesson_passed or (teacher_confirmed and not is_independent_test)):
+                        try:
+                            from course.competency_evidence import new_session
+                            from course.competency_framework import candidate_abilities_for_chapter
+                            from course.teaching_outcome import record_episode
+                            comp_now = self.store.get_competency_state() if hasattr(self.store, "get_competency_state") else {}
+                            fw_now = ((comp_now.get("frameworks") or {}).get(course) if isinstance(comp_now, dict) else None)
+                            ep_abs: list[str] = []
+                            raw_plan = (matched_ex or {}).get("assessment_plan") if isinstance(matched_ex, dict) else None
+                            if isinstance(raw_plan, list):
+                                ep_abs = sorted({
+                                    str(p.get("ability_id") or "").strip()
+                                    for p in raw_plan if isinstance(p, dict) and str(p.get("ability_id") or "").strip()
+                                })
+                            if not ep_abs and isinstance(fw_now, dict) and unit:
+                                ep_abs = sorted({
+                                    str(c.get("id") or "").strip()
+                                    for c in candidate_abilities_for_chapter(fw_now, unit, limit=6, strict=True)
+                                    if isinstance(c, dict) and str(c.get("id") or "").strip()
+                                })
+                            if ep_abs and unit:
+                                done_ms = int(time.time() * 1000)
+                                target_sid = req_session_id or f"ses_als_{course}_{unit}"
+                                ep_id = f"ep_{course}_{unit}_{lesson_id or exercise_id or done_ms}"
+                                q_ids = [exercise_id] if exercise_id else []
+                                dur_ms = max(0, done_ms - ep_started_ms)
+                                persona_id = self._persona_name() if hasattr(self, "_persona_name") else ""
+
+                                def _write_ep(ses: dict) -> bool:
+                                    return record_episode(
+                                        ses,
+                                        episode_id=ep_id,
+                                        strategy_id=str(selected_strategy["strategy_id"]),
+                                        chapter_id=unit,
+                                        ability_ids=ep_abs,
+                                        question_ids=q_ids,
+                                        completed_at=done_ms,
+                                        selection_reason=str(selected_strategy.get("selection_reason") or "default"),
+                                        strategy_version=int(selected_strategy.get("strategy_version") or 1),
+                                        prior_mastery=prior_state,
+                                        persona_id=persona_id,
+                                        duration_ms=dur_ms,
+                                        hint_count=0,
+                                        knowledge_type=str(selected_strategy.get("knowledge_type") or ""),
+                                        stage=str(selected_strategy.get("stage") or "lesson"),
+                                        allow_empty_questions=bool(lesson_mode and not q_ids),
+                                    )
+
+                                existing_ses = ((comp_now.get("sessions") or {}).get(target_sid) if isinstance(comp_now, dict) else None)
+                                if isinstance(existing_ses, dict) and hasattr(self, "_update_training_session_locked"):
+                                    self._update_training_session_locked(target_sid, _write_ep)
+                                elif hasattr(self.store, "save_training_session"):
+                                    fresh_ses = new_session(
+                                        course_id=course, mode="practice", scope="chapter",
+                                        scope_ids=[unit], session_id=target_sid,
+                                    )
+                                    if _write_ep(fresh_ses):
+                                        self.store.save_training_session(fresh_ses)
+                        except Exception:
+                            pass
                         if cleaned_reply != reply_text:
                             if isinstance(res.get("exchange"), dict):
                                 res["exchange"]["reply"] = cleaned_reply

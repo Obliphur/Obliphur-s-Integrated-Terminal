@@ -66,5 +66,45 @@ class Stage6GraphAndRuleVectorsTest {
         )
         assertEquals(2, bad.cycleNodes.size)
         assertEquals(1, bad.danglingEdges.size)
+        assertEquals("invalid_graph", KnowledgeGraph.recommendPlan(bad).getString("error"))
+        assertEquals("unknown_goal", KnowledgeGraph.recommendPlan(g, goalId = "unknown").getString("error"))
+        assertEquals(1, p2.getJSONArray("unlocked").length())
+        assertTrue(KnowledgeGraph.build("self", listOf(JSONObject().put("id", "a")
+            .put("prerequisites", JSONArray().put("a")))).cycleNodes.isNotEmpty())
+
+        fun ev(i: Int, passed: Boolean = true) = JSONObject().put("question_id", "q$i").put("chapter_id", "M01")
+            .put("course_id", "oep").put("effective_mode", "test").put("submitted_at", i).put("passed", passed)
+        fun run(vararg rows: JSONObject) = AdaptivePlanner.plan(g, emptyMap(), rows.toList(), "M04")
+        assertEquals("learn", run().getString("action"))
+        assertEquals("resume", AdaptivePlanner.plan(g, mapOf("M01" to AdaptivePlanner.Progress(0, 2, true)),
+            emptyList(), "M04").getString("action"))
+        assertEquals("verify", run(ev(1), ev(1)).getString("action"))
+        assertEquals("M01", run(ev(1, false), ev(2)).getString("recommended_next"))
+        assertEquals("M02", run(ev(1), ev(2)).getString("recommended_next"))
+        assertEquals("diagnose", run(ev(1), ev(2, false)).getString("action"))
+        assertEquals("repair", run(ev(1, false), ev(2, false)).getString("action"))
+        assertEquals("learn", run(ev(1), ev(1).put("rev", 2).put("voided", true),
+            ev(2).put("assisted", true), ev(3).put("hint_count", 1), ev(4).put("converted_to_practice", true)).getString("action"))
+        val parts = (0..4).map { ev(6).put("part_count", 5).put("part_index", it) }
+        assertEquals(1, run(*parts.toTypedArray()).getJSONObject("states").getJSONObject("M01").getInt("samples"))
+        assertEquals("learn", run(parts.first()).getString("action"))
+        assertEquals("transfer", run(ev(1).put("context_tag", "c1"), ev(2).put("context_tag", "c2"), ev(3))
+            .getJSONObject("states").getJSONObject("M01").getString("state"))
+    }
+
+    @Test fun planRealCourses() {
+        val dir = java.nio.file.Files.createTempDirectory("oit-plan-").toFile()
+        try {
+            val store = CourseProgressStore(dir)
+            val counts = mapOf("oep" to 18, "physics" to 16, "chemistry" to 12, "biology" to 8,
+                "chinese" to 6, "gaokao_english" to 6, "english" to 10, "music" to 10, "literature" to 8)
+            for ((cid, count) in counts) {
+                val result = AdaptivePlanner.coursePlan(cid, store)
+                assertEquals(cid, count, result.getJSONObject("states").length())
+                assertTrue(cid, result.getString("recommended_next").isNotBlank())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

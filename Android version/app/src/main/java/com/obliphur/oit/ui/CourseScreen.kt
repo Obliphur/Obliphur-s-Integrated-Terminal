@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -52,6 +53,10 @@ import com.obliphur.oit.core.ClassicalReading
 import com.obliphur.oit.core.CompetencyFramework
 import com.obliphur.oit.core.CourseCatalog
 import com.obliphur.oit.core.CourseMediaStore
+import com.obliphur.oit.core.AdaptivePlanner
+import com.obliphur.oit.core.TeachingOutcome
+import com.obliphur.oit.core.TeachingPolicy
+import com.obliphur.oit.core.CompetencyEvidence
 import com.obliphur.oit.core.CoursePractice
 import com.obliphur.oit.core.CourseDefinition
 import com.obliphur.oit.core.CourseProgressStore
@@ -140,6 +145,13 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
     var resumeLesson by rememberSaveable { mutableStateOf("") }
     var resumedPractice by remember { mutableStateOf<CoursePractice?>(null) }
     var activeReportLaunch by remember { mutableStateOf<ReportLaunchConfig?>(null) }
+    var skippedGoalsRaw by rememberSaveable { mutableStateOf("") }
+    val skippedGoals = remember(skippedGoalsRaw) {
+        skippedGoalsRaw.split(",").filter { it.isNotBlank() }.toSet()
+    }
+    var adaptiveTeaching by remember(refresh) { mutableStateOf(store.adaptiveTeachingEnabled()) }
+    var returnGoal by rememberSaveable(course.id) { mutableStateOf("") }
+    var viaTopic by rememberSaveable(course.id) { mutableStateOf("") }
     fun launchTraining(config: ReportLaunchConfig) {
         val targetId = config.courseId.takeIf { id -> courses.any { it.id == id } } ?: course.id
         if (!store.selectCourse(targetId)) {
@@ -243,7 +255,9 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
         navigate(if (selectedTopic != null) section else "overview")
     }
     LaunchedEffect(section, course.id, activeTrack, activeTopicId, practiceMode) { scroll.scrollTo(0) }
-    if (!trialCourse && selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null) && selectedTopic.id in unlocked) {
+    // 切换章节后 practiceMode 会重置，定向检验仍以明确的启动配置为准。
+    val directed = activeReportLaunch?.takeIf { it.courseId == course.id }
+    if (!trialCourse && selectedTopic != null && (practiceMode.isNotEmpty() || resumedPractice != null || directed != null) && selectedTopic.id in unlocked) {
         val reportLaunch = activeReportLaunch?.takeIf { it.courseId == course.id }
         val trainingKey = reportLaunch?.launchId.orEmpty()
         val fallbackPractice = remember(course.id, activeTrack, selectedTopic.id, practiceMode, trainingKey) {
@@ -263,7 +277,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 practiceMode = ""
                 resumedPractice = null
                 activeReportLaunch = null
-                if (advance) {
+                if (advance && selectedTopic.id != viaTopic) {
                     val next = topics.getOrNull(topics.indexOf(selectedTopic) + 1)
                     if (next != null && store.isUnlocked(course.id, activeTrack, next.id)) {
                         store.setActiveTopic(course.id, activeTrack, next.id)
@@ -298,7 +312,22 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 "overview" -> CourseOverview(enabled, store, today, refresh, ::openCourse)
                 "report" -> CourseReportScreen(store, enabled, refresh, { refresh++ }, ::launchTraining)
                 "style", "models" -> key(section == "style") { TeacherSettings(store, section == "style") }
-                else -> courses.forEach { item ->
+                else -> {
+                    OitCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("自适应教学", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = palette.text)
+                            Switch(
+                                checked = adaptiveTeaching,
+                                onCheckedChange = { next ->
+                                    if (store.setAdaptiveTeaching(next)) {
+                                        adaptiveTeaching = next
+                                        refresh++
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    courses.forEach { item ->
                     val added = item.id in enabledCourses
                     OitCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -316,6 +345,7 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                             }
                         }
                         Dim(item.description, size = 13)
+                    }
                     }
                 }
             }
@@ -384,6 +414,66 @@ private fun CourseContent(scroll: androidx.compose.foundation.ScrollState, go: (
                 }
                 if (gaokaoTrack != null && activeLessonId !in gaokaoTrack.lessons.map { it.id }) {
                     activeLessonId = gaokaoTrack.nextLessonId
+                }
+                if (!locked && selectedTopic != null && gaokaoTrack != null) {
+                    val goal = selectedTopic.id
+                    val goalKey = course.id to goal
+                    fun switchChapter(id: String): Boolean {
+                        if (id !in unlocked || !store.setGaokaoSelectedModule(course.id, id)) return false
+                        resumeLesson = ""
+                        store.setActiveTopic(course.id, activeTrack, id)
+                        activeTopicId = id
+                        refresh++
+                        return true
+                    }
+                    if (viaTopic == goal && returnGoal in unlocked) {
+                        PlainButton("返回原课 · $returnGoal") {
+                            if (switchChapter(returnGoal)) {
+                                returnGoal = ""
+                                viaTopic = ""
+                            }
+                        }
+                    } else if (adaptiveTeaching && "${course.id}:$goal" !in skippedGoals && !gaokaoTrack.allDone && resumeLesson.isEmpty() &&
+                        selectedTopic.prerequisites.isNotEmpty() && gaokaoTrack.lessons.none { it.status == "in_progress" }) {
+                        var suggestion by remember(goalKey, refresh) { mutableStateOf(Triple("", "repair", 10)) }
+                        LaunchedEffect(goalKey, refresh) {
+                            suggestion = withContext(Dispatchers.Default) {
+                                runCatching {
+                                    val plan = AdaptivePlanner.coursePlan(course.id, store, goal)
+                                    if (plan.getJSONObject("states").getJSONObject(goal).optBoolean("verified")) Triple("", "repair", 10)
+                                    else Triple(
+                                        plan.optString("recommended_next"),
+                                        plan.optString("action", "repair"),
+                                        plan.optInt("estimated_minutes", 10),
+                                    )
+                                }.getOrDefault(Triple("", "repair", 10))
+                            }
+                        }
+                        val target = topics.firstOrNull { it.id == suggestion.first && it.id != goal && it.id in unlocked }
+                        if (target != null) {
+                            val verb = when (suggestion.second) {
+                                "verify" -> "建议先快速检验"
+                                "diagnose" -> "建议先排查"
+                                else -> "建议先巩固"
+                            }
+                            fun openPrerequisite(test: Boolean) {
+                                if (!switchChapter(target.id)) return
+                                returnGoal = goal
+                                viaTopic = target.id
+                                if (test) activeReportLaunch = ReportLaunchConfig(courseId = course.id,
+                                    scope = "chapter", scopeIds = listOf(target.id), mode = "independent",
+                                    budgetQuestions = 1, launchId = UUID.randomUUID().toString())
+                            }
+                            Dim("${verb}「${target.title}」，预计约 ${suggestion.third} 分钟")
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                                PlainButton(if (suggestion.second == "verify") "去检验" else "开始巩固") { openPrerequisite(false) }
+                                PlainButton("快速检验") { openPrerequisite(true) }
+                                PlainButton("跳过") {
+                                    skippedGoalsRaw = (skippedGoals + "${course.id}:$goal").joinToString(",")
+                                }
+                            }
+                        }
+                    }
                 }
                 if (!locked) Classroom(
                     course = course,
@@ -1172,7 +1262,28 @@ private fun Classroom(
                             appendLine("授课规范：1) 若开讲，先承接上一节简要导入，再讲透本节要点与易错边界，最后给 1-2 道轻量当堂微检验；2) 确认学生掌握微检验后，在末尾用 [LESSON_NOTE]...[/LESSON_NOTE] 附上 2-4 条板书结论，并以 [LESSON_PASS] 结尾。")
                         }
                     }
+                    val epStartedMs = System.currentTimeMillis()
+                    val selectedStrategy = if (action in listOf("lesson_start", "explain", "ask") && store.adaptiveTeachingEnabled()) {
+                        runCatching {
+                            val compNow = store.competency()
+                            val evMap = compNow.optJSONObject("evidence") ?: JSONObject()
+                            val evList = evMap.keys().asSequence().mapNotNull { evMap.optJSONObject(it) }.toList()
+                            val sessionsObj = compNow.optJSONObject("sessions") ?: JSONObject()
+                            val selStage = if (curLesson != null) "lesson" else "tutoring"
+                            TeachingPolicy.selectStrategy(
+                                evList, sessionsObj, course.id,
+                                stage = selStage, effectiveMode = "practice",
+                                text = "${topic?.title.orEmpty()} ${curLesson?.title.orEmpty()} ${text.take(200)}",
+                                episodeSlot = "${topic?.id ?: unit}:${curLesson?.id ?: action}",
+                                adaptiveEnabled = true,
+                            )
+                        }.getOrNull()
+                    } else null
                     val dynamicCtx = buildString {
+                        if (selectedStrategy != null) {
+                            val instr = selectedStrategy.optString("instruction").trim()
+                            if (instr.isNotBlank()) appendLine(instr)
+                        }
                         if (curLesson != null && action in listOf("lesson_start", "ask")) {
                             val guidance = LearningReport.buildTeachingGuidance(
                                 store.competency(),
@@ -1253,6 +1364,42 @@ private fun Classroom(
                                 ?: gaokaoTrack?.lessons?.firstOrNull { it.id != curLesson.id && it.status != "done" }?.id
                                 ?: curLesson.id
                             store.completeGaokaoLesson(course.id, topic.id, curLesson.id, "teacher", parsed.note, curLesson.memoryIds, nxtId)
+                            if (selectedStrategy != null) {
+                                runCatching {
+                                    val compNow = store.competency()
+                                    val fwNow = compNow.optJSONObject("frameworks")?.optJSONObject(course.id)
+                                    val abs = if (fwNow != null) {
+                                        val arr = CompetencyFramework.candidateAbilities(fwNow, topic.id, limit = 6, strict = true)
+                                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }
+                                    } else emptyList()
+                                    if (abs.isNotEmpty()) {
+                                        val doneMs = System.currentTimeMillis()
+                                        val sid = "ses_als_${course.id}_${topic.id}"
+                                        val ses = compNow.optJSONObject("sessions")?.optJSONObject(sid)?.let { JSONObject(it.toString()) }
+                                            ?: CompetencyEvidence.newSession(course.id, mode = "practice", scope = "chapter", scopeIds = listOf(topic.id), id = sid)
+                                        if (TeachingOutcome.recordEpisode(
+                                                ses,
+                                                episodeId = "ep_${course.id}_${topic.id}_${curLesson.id}",
+                                                strategyId = selectedStrategy.getString("strategy_id"),
+                                                chapterId = topic.id,
+                                                abilityIds = abs,
+                                                questionIds = emptyList(),
+                                                completedAt = doneMs,
+                                                selectionReason = selectedStrategy.optString("selection_reason", "default"),
+                                                strategyVersion = selectedStrategy.optInt("strategy_version", 1),
+                                                personaId = store.teacherSettings().optString("teacher"),
+                                                durationMs = (doneMs - epStartedMs).coerceAtLeast(0L),
+                                                hintCount = 0,
+                                                knowledgeType = selectedStrategy.optString("knowledge_type"),
+                                                stage = selectedStrategy.optString("stage", "lesson"),
+                                                allowEmptyQuestions = true,
+                                            )
+                                        ) {
+                                            store.saveTrainingSession(ses)
+                                        }
+                                    }
+                                }
+                            }
                         } else if (parsed.note.isNotBlank() && curLesson.note.isBlank()) {
                             store.saveGaokaoLessonNote(course.id, topic.id, curLesson.id, parsed.note, curLesson.note)
                         }

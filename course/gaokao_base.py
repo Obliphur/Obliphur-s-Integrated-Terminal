@@ -1262,6 +1262,7 @@ class GaokaoSubjectStore(CourseSubjectStore):
             modules_progress[m_id] = {
                 "name": m.get('name', m_id),
                 "done": sum(1 for x in ml if x["status"] == "done"),
+                "in_progress": sum(1 for x in ml if x["status"] == "in_progress"),
                 "total": len(ml),
             }
 

@@ -367,6 +367,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         )
         bg_actions = (
             "eng_speak", "eng_voices", "eng_voice_save", "set_basic_mode", "set_module_targets", "set_course_enabled",
+            "set_adaptive_teaching",
             "add_trigger", "remove_trigger", "lit_list_coread_books", "lit_fetch_coread_page",
             "export_course_archive", "course_media_upload", "course_media_stats",
             "course_media_clear_cache", "vision_traces",
@@ -966,6 +967,23 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
         chem_st = self._attach_track_guidance(comp_state, "chemistry", self.gaokao_chemistry.snapshot())
         bio_st = self._attach_track_guidance(comp_state, "biology", self.gaokao_biology.snapshot())
         gke_st = self._attach_track_guidance(comp_state, "gaokao_english", self.gaokao_english.snapshot())
+        # 仅在开启自适应教学时计算当前学科建议，失败不阻断原课程。
+        adaptive_on = self.store.adaptive_teaching_enabled()
+        active = snap.get("active_course", "music")
+        stage0_next = {}
+        if adaptive_on:
+            try:
+                from course.adaptive_planner import course_plan, next_step
+                if active in ("music", "literature", "english"):
+                    stage0_next[active] = course_plan(active, self.store, competency=comp_state)["recommended_next"]
+                else:
+                    subject = {"oep": oep_st, "physics": phys_st, "chinese": chn_st, "chemistry": chem_st,
+                               "biology": bio_st, "gaokao_english": gke_st}.get(active)
+                    track = (subject or {}).get("course_track")
+                    if track and (step := next_step(active, track, comp_state)):
+                        track["next_step"] = step
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
         enabled_set = set(self.store.enabled_courses())
         if oep_st.get("enabled"):
             enabled_set.add("oep")
@@ -987,6 +1005,8 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "practice_changed": tr("题目或队列已变化，请重新进入刷题。"),
             "resume": self.store.resumes(),
             "active_course": snap.get("active_course", "music"),
+            "adaptive_teaching": adaptive_on,
+            "dev_mode": config.dev_mode_enabled(),
             "courses_catalog": self.registry.list_dicts(enabled_courses=enabled_set),
             "oep": oep_st,
             "physics": phys_st,
@@ -1003,6 +1023,7 @@ class CoursePage(_BuiltinHandlersMixin, _GaokaoHandlersMixin, _AIHandlersMixin, 
             "snapshot": snap,
             "lit_snapshot": lit_snap,
             "eng_snapshot": eng_snap,
+            "stage0_next": stage0_next,
             "stage0_trial_ready": {
                 cid: self.store.stage0_trial_exam_ready(cid)
                 for cid in ("music", "literature", "english")

@@ -389,6 +389,24 @@ object CompetencyEvidence {
 
             base.put("ended_at", maxOf(l.optLong("ended_at", 0L), r.optLong("ended_at", 0L)))
             base.put("updated_at", maxOf(l.optLong("updated_at", 0L), r.optLong("updated_at", 0L)))
+            // 教学过程核心字段不可变，同过程 ID 的 question_ids 按并集合并。
+            val episodes = JSONObject()
+            for (source in listOf(l, r)) {
+                val records = source.optJSONObject("teaching_episodes") ?: continue
+                records.keys().forEach { key ->
+                    val ep = records.optJSONObject(key) ?: return@forEach
+                    val prev = episodes.optJSONObject(key)
+                    if (prev == null) {
+                        episodes.put(key, cloneObj(ep))
+                    } else {
+                        val mergedQ = (prev.optJSONArray("question_ids")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty() +
+                            ep.optJSONArray("question_ids")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty())
+                            .map { it.trim() }.filter { it.isNotEmpty() }.toSortedSet()
+                        prev.put("question_ids", JSONArray(mergedQ))
+                    }
+                }
+            }
+            if (episodes.length() > 0) base.put("teaching_episodes", episodes)
             out.put(id, base)
         }
         return out

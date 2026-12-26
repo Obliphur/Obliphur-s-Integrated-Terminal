@@ -473,7 +473,18 @@ function renderModelsView(area) {
 
 function renderModulesView(area) {
   const catalog = (state && state.courses_catalog) || [];
+  const adaptiveOn = !(state && state.adaptive_teaching === false);
   let html = '<div class="card">' +
+    '<div class="card-title">学习与配置</div>' +
+    '<div class="row" style="padding:8px 0">' +
+      '<div style="flex:1;min-width:200px"><strong>自适应教学</strong></div>' +
+      '<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" id="chkAdaptiveTeaching" ' + (adaptiveOn ? 'checked' : '') + ' />' +
+        '<span>' + (adaptiveOn ? '已开启' : '已关闭') + '</span>' +
+      '</label>' +
+    '</div>' +
+  '</div>' +
+  '<div class="card">' +
     '<div class="card-title">课程管理</div>' +
     '<div class="dim">统一管理左侧「课程目录」中显示的全部学科；所有学科共享同一主教师、模型配置与跨学科上下文。</div>' +
     (oepStatusMsg ? '<div class="ok-banner">' + esc(oepStatusMsg) + '</div>' : '');
@@ -490,6 +501,19 @@ function renderModulesView(area) {
   });
   html += '</div>';
   area.innerHTML = html;
+
+  const chkAdaptive = document.getElementById('chkAdaptiveTeaching');
+  if (chkAdaptive) {
+    chkAdaptive.onchange = async () => {
+      const r = await postAction({ type: 'set_adaptive_teaching', enabled: chkAdaptive.checked });
+      if (r && r.ok) {
+        oepStatusMsg = r.adaptive_teaching ? '自适应教学已开启。' : '自适应教学已关闭。';
+      } else {
+        oepStatusMsg = (r && r.error) || '更新失败';
+      }
+      await fetchState();
+    };
+  }
 
   document.querySelectorAll('[data-toggle-course]').forEach(chk => {
     chk.onchange = async () => {

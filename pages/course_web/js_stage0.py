@@ -474,7 +474,9 @@ function renderStage0Trial(area, courseId) {
     const pct = Math.min(100, Math.round(doneCount / totalCount * 100));
     const retestDone = Number(summary.retest_units_done || 0);
     const unitsTotal = Number(summary.units_total || units.length);
-    const firstUnitId = stage0Lesson.unit_id || (units[0] ? units[0].unit_id : '0.1');
+    const suggested = (state && state.adaptive_teaching === false) ? '' : state.stage0_next?.[courseId];
+    const firstUnitId = units.some(u => u.unit_id === suggested) ? suggested :
+      (stage0Lesson.unit_id && (stage0Lesson.unit_id !== '0.exam' || examReady) ? stage0Lesson.unit_id : units[0]?.unit_id || '0.1');
     const metrics = (state.stage0_trial_metrics || {})[courseId] || {};
     const firText = metrics.first_independent_rate !== null && metrics.first_independent_rate !== undefined
       ? `${Math.round(metrics.first_independent_rate * 100)}%` : '—';

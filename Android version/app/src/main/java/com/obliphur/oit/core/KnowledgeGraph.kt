@@ -35,7 +35,7 @@ internal object KnowledgeGraph {
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val p = arr.optString(i).trim()
-                    if (p.isNotEmpty() && p != id && p !in prereqs) prereqs.add(p)
+                    if (p.isNotEmpty() && p !in prereqs) prereqs.add(p)
                 }
             }
             rawNodes[id] = name to prereqs
@@ -106,6 +106,12 @@ internal object KnowledgeGraph {
         weakIds: Set<String> = emptySet(),
         goalId: String = "",
     ): JSONObject {
+        val unknown = goalId.isNotEmpty() && goalId !in graph.nodes
+        if (graph.nodes.isEmpty() || graph.cycleNodes.isNotEmpty() || graph.danglingEdges.isNotEmpty() || unknown) {
+            return JSONObject().put("course_id", graph.courseId).put("goal_id", goalId).put("recommended_next", "")
+                .put("unlocked", JSONArray()).put("blocked", JSONArray()).put("ordered_path", JSONArray())
+                .put("error", if (unknown && graph.nodes.isNotEmpty()) "unknown_goal" else "invalid_graph")
+        }
         val weak = weakIds.intersect(graph.nodes.keys)
         val scope = if (goalId.isNotEmpty() && goalId in graph.nodes) {
             upstream(graph, goalId).toSet() + goalId
@@ -115,7 +121,7 @@ internal object KnowledgeGraph {
         val blocked = JSONArray()
         for (id in pending) {
             val node = graph.nodes.getValue(id)
-            val missing = node.prerequisites.filter { it !in completedIds }
+            val missing = upstream(graph, id).filter { it !in completedIds || it in weak }
             if (missing.isNotEmpty()) {
                 blocked.put(JSONObject().put("id", id).put("name", node.name).put("missing_prerequisites", JSONArray(missing)))
             } else {
@@ -134,5 +140,8 @@ internal object KnowledgeGraph {
             .put("recommended_next", orderedUnlocked.firstOrNull().orEmpty())
             .put("unlocked", unlockedArr)
             .put("blocked", blocked)
+            .put("ordered_path", JSONArray(pending.map { id ->
+                JSONObject().put("id", id).put("name", graph.nodes.getValue(id).name).put("is_weak", id in weak)
+            }))
     }
 }

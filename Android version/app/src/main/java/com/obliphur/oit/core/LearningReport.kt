@@ -516,6 +516,7 @@ object LearningReport {
         endDay: String = "",
         sessionId: String = "",
         zoneId: ZoneId = ZoneId.systemDefault(),
+        adaptiveEnabled: Boolean = true,
     ): JSONObject {
         val period = resolvePeriod(preset, startDay, endDay)
         val sDay = period.getValue("start_day")
@@ -556,7 +557,15 @@ object LearningReport {
             .put("session_id", sessionId)
             .put("stagnation_alerts", stagAlerts)
             .put("error_cause_summary", causeSummary)
-            .put("analytics", LearningAnalytics.buildSummary(cur.validEvidence, courseId))
+            .put(
+                "analytics",
+                LearningAnalytics.buildSummary(
+                    cur.validEvidence,
+                    courseId,
+                    comp.optJSONObject("sessions") ?: JSONObject(),
+                    adaptiveEnabled,
+                ),
+            )
             .put("comparison", buildComparison(cur, prev, pStart, pEnd))
     }
 

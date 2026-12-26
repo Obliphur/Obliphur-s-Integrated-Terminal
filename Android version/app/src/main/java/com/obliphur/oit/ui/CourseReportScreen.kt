@@ -402,6 +402,7 @@ internal fun CourseReportScreen(
             startDay = startDay,
             endDay = endDay,
             sessionId = if (preset == "session") selectedSessionId else "",
+            adaptiveEnabled = store.adaptiveTeachingEnabled(),
             onOpenDrill = { drillFilter = it },
         )
         "profile" -> ReportProfileTab(
@@ -565,11 +566,12 @@ private fun ReportOverviewTab(
     startDay: String,
     endDay: String,
     sessionId: String,
+    adaptiveEnabled: Boolean,
     onOpenDrill: (DrillFilter) -> Unit,
 ) {
     val o = LocalOit.current
-    val overview = remember(comp, courseId, preset, startDay, endDay, sessionId) {
-        LearningReport.computeOverview(comp, courseId, preset, startDay, endDay, sessionId)
+    val overview = remember(comp, courseId, preset, startDay, endDay, sessionId, adaptiveEnabled) {
+        LearningReport.computeOverview(comp, courseId, preset, startDay, endDay, sessionId, adaptiveEnabled = adaptiveEnabled)
     }
     val completed = overview.optInt("completed_questions", 0)
     val durationMissing = overview.optBoolean("duration_missing", false)
@@ -782,6 +784,75 @@ private fun ReportOverviewTab(
                 val n = row.optInt("count", 0)
                 DistributionRow(c, n, maxC, o.danger) {
                     onOpenDrill(DrillFilter("错因「$c」· 作答明细", cause = c))
+                }
+            }
+        }
+    }
+
+    // 默认折叠的「教学效果」区域（最小化展示）
+    val effect = overview.optJSONObject("analytics")?.optJSONObject("teaching_effect")
+    if (effect != null) {
+        var effectExpanded by rememberSaveable(courseId) { mutableStateOf(false) }
+        var diagExpanded by rememberSaveable(courseId) { mutableStateOf(false) }
+        val headline = effect.optString("headline")
+        OitCard {
+            Row(
+                Modifier.fillMaxWidth().clickable { effectExpanded = !effectExpanded }.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Heading("教学效果")
+                    if (headline.isNotBlank()) Dim(headline, size = 12)
+                }
+                Dim(if (effectExpanded) "收起" else "展开", size = 12)
+            }
+            if (effectExpanded) {
+                Spacer(Modifier.height(8.dp))
+                Dim("当前采用：${effect.optString("current_label", "默认策略")}", size = 13)
+                val rows = effect.optJSONArray("rows")?.objects().orEmpty()
+                if (rows.isEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Dim("暂未积累足够的可归因教学记录。", size = 12)
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    rows.forEach { r ->
+                        val rateTxt = if (r.isNull("independent_pass_rate")) "—" else formatRatePct(r.optDouble("independent_pass_rate"))
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(r.optString("label"), Modifier.weight(1.4f), color = o.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Dim("${r.optInt("samples")}题", Modifier.width(46.dp), size = 12)
+                            Dim(rateTxt, Modifier.width(56.dp), size = 12)
+                            Dim(r.optString("score_display", "样本不足"), Modifier.width(56.dp), size = 12)
+                        }
+                    }
+                }
+                effect.optJSONObject("last_adjustment")?.let { adj ->
+                    Spacer(Modifier.height(6.dp))
+                    Dim("最近调整：${adj.optString("reason")}", size = 12)
+                }
+                val ktRows = effect.optJSONArray("by_knowledge_type")?.objects().orEmpty()
+                if (ktRows.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Dim("分类型偏好：${ktRows.joinToString("；") { "${it.optString("knowledge_type")} → ${it.optString("preferred_label")}" }}", size = 12)
+                }
+                val unv = effect.optJSONArray("unverified_candidates")?.objects().orEmpty()
+                if (unv.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Dim("待验证候选：${unv.joinToString("、") { it.optString("label") }}", size = 12)
+                }
+                if (com.obliphur.oit.BuildConfig.DEV_BUILD) {
+                    Spacer(Modifier.height(8.dp))
+                    PlainButton(if (diagExpanded) "收起开发者诊断" else "开发者诊断") { diagExpanded = !diagExpanded }
+                    if (diagExpanded) {
+                        val diag = effect.optJSONObject("diagnostics") ?: JSONObject()
+                        Dim(
+                            "adaptive=${effect.optBoolean("adaptive_enabled")} level=${effect.optString("level")} " +
+                                "actionable=${effect.optBoolean("actionable")} bucket=${diag.optString("bucket_level")} " +
+                                "episodes=${diag.optInt("total_episodes")} samples=${diag.optInt("comparable_samples")} " +
+                                "l1=${diag.optInt("qualified_l1")} l3=${diag.optInt("qualified_l3")} " +
+                                "explore=${diag.optDouble("explore_prob")} obs=${diag.optInt("obs_since_switch")}",
+                            size = 11,
+                        )
+                    }
                 }
             }
         }

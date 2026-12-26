@@ -43,6 +43,41 @@ TEACHING_STRATEGIES: dict[str, dict[str, Any]] = {
         "courses": (),
         "desc": "将复杂问题拆成小步骤，逐步撤除提示直至独立求解。",
     },
+    "attempt_first": {
+        "label": "先独立尝试后讲解",
+        "courses": (),
+        "desc": "在学生首次尝试前不给完整解法，围绕实际缺失点精准讲解。",
+    },
+    "socratic_questioning": {
+        "label": "苏格拉底式追问",
+        "courses": (),
+        "desc": "通过连续简短追问引导学生自行发现前提漏洞与逻辑联系。",
+    },
+    "first_principles": {
+        "label": "从第一性原理推导",
+        "courses": ("oep", "physics", "chemistry", "biology", "music"),
+        "desc": "回到最基本的定义、守恒律或公理出发，重建结论来源。",
+    },
+    "contrast_analysis": {
+        "label": "相似概念对照辨析",
+        "courses": (),
+        "desc": "将容易混淆的概念、公式或表达并列对照，突出本质差异。",
+    },
+    "context_modeling": {
+        "label": "从实际情境抽象建模",
+        "courses": ("oep", "physics", "chemistry", "biology", "chinese", "literature", "english", "gk_english"),
+        "desc": "从真实生活或学科情境出发，抽象变量、关系与核心结构。",
+    },
+    "teach_back": {
+        "label": "学生复述与反向教学",
+        "courses": (),
+        "desc": "请学生像给同学讲解一样复述核心思路，暴露隐性盲区。",
+    },
+    "error_diagnosis": {
+        "label": "从错误过程逆向诊断",
+        "courses": (),
+        "desc": "顺着学生的实际错误步骤回溯分叉点，从根因而非答案入手修正。",
+    },
 }
 
 _DEFAULT_PACING_PROFILES: dict[str, dict[str, int]] = {
@@ -211,7 +246,7 @@ def compute_strategy_effectiveness(
     for (cid, strat), srows in sorted(groups.items()):
         indep = [r for r in srows if _is_independent_ev(r)]
         n_indep = len(indep)
-        pass_cnt = sum(1 for r in indep if bool(r.get("passed")))
+        pass_cnt = sum(r.get("strategy_score", bool(r.get("passed"))) for r in indep)
         pass_rate = round(pass_cnt / n_indep, 4) if n_indep > 0 else None
         avg_hints = round(sum(max(0, int(r.get("hint_count") or 0)) for r in srows) / len(srows), 2)
         ctx_cnt = len({str(r.get("context_tag") or "").strip() for r in indep if str(r.get("context_tag") or "").strip()})
@@ -258,17 +293,19 @@ def recommend_teaching_strategy(
         if strat and _is_independent_ev(r):
             groups.setdefault(strat, []).append(r)
 
+    if len({r.get("course_id") for group in groups.values() for r in group}) != 1:
+        return None
     qualified = []
     for strat, srows in groups.items():
         if len(srows) >= max(1, int(min_samples)):
-            rate = sum(1 for r in srows if bool(r.get("passed"))) / len(srows)
+            rate = sum(r.get("strategy_score", bool(r.get("passed"))) for r in srows) / len(srows)
             qualified.append((strat, rate, len(srows)))
     if not qualified:
         return None
     qualified.sort(key=lambda x: (-x[1], -x[2], x[0]))
     best_s, best_r, best_n = qualified[0]
     margin_pp = round((best_r - qualified[1][1]) * 100.0, 1) if len(qualified) >= 2 else None
-    strong = margin_pp is None or margin_pp >= float(min_margin_pp)
+    strong = margin_pp is not None and margin_pp >= float(min_margin_pp)
     meta = TEACHING_STRATEGIES.get(best_s) or {}
     return {
         "strategy": best_s,
@@ -450,14 +487,21 @@ def build_analytics_summary(
     *,
     sessions_map: dict[str, dict[str, Any]] | None = None,
     course_id: str = "all",
+    adaptive_enabled: bool = True,
 ) -> dict[str, Any]:
     """汇总供学习报告附加的轻量实证指标摘要（0 模型调用）。"""
     vel = compute_learning_velocity(ev_rows, sessions_map=sessions_map, course_id=course_id)
-    strat = compute_strategy_effectiveness(ev_rows, course_id=course_id)
+    from .teaching_outcome import strategy_samples
+    from .teaching_policy import build_teaching_effect_report
+    strat = compute_strategy_effectiveness(strategy_samples(ev_rows, sessions_map or {}), course_id=course_id)
     calib = calibrate_question_difficulty(ev_rows, course_id=course_id)
+    effect = build_teaching_effect_report(
+        ev_rows, sessions_map or {}, course_id=course_id, adaptive_enabled=adaptive_enabled,
+    )
     return {
         "velocity": {k: v for k, v in vel.items() if k != "items"},
         "strategy": strat,
+        "teaching_effect": effect,
         "difficulty_calibration": {
             "min_samples": calib["min_samples"],
             "calibrated_count": calib["calibrated_count"],

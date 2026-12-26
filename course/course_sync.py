@@ -252,6 +252,27 @@ def merge_competency_sessions_map(local_map, remote_map):
             if r_end > int(l_ses.get('ended_at') or 0):
                 l_ses['ended_at'] = r_end
                 changed = True
+        # 教学过程核心字段不可变；同过程 ID 的 question_ids 独立取并集以保留后续关联的独立检验。
+        combined = {}
+        for source in (l_ses, r_ses):
+            episodes = source.get("teaching_episodes")
+            if not isinstance(episodes, dict):
+                continue
+            for eid, ep in episodes.items():
+                if not isinstance(ep, dict):
+                    continue
+                prev = combined.get(eid)
+                if not isinstance(prev, dict):
+                    combined[eid] = copy.deepcopy(ep)
+                else:
+                    q_union = sorted({
+                        *(str(q).strip() for q in (prev.get("question_ids") or []) if str(q).strip()),
+                        *(str(q).strip() for q in (ep.get("question_ids") or []) if str(q).strip()),
+                    })
+                    prev["question_ids"] = q_union
+        if combined and combined != local_map[sid].get("teaching_episodes"):
+            local_map[sid]["teaching_episodes"] = copy.deepcopy(combined)
+            changed = True
     return changed
 
 

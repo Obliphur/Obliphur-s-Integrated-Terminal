@@ -20,7 +20,7 @@ def build_graph_from_items(course_id: str, items: list[dict[str, Any]]) -> dict[
         prereqs = []
         for p in raw.get("prerequisites") or ():
             pid = str(p or "").strip()
-            if pid and pid != nid and pid not in prereqs:
+            if pid and pid not in prereqs:
                 prereqs.append(pid)
         nodes[nid] = {
             "id": nid,
@@ -130,9 +130,9 @@ def build_course_graph(course_id: str) -> dict[str, Any]:
     if cid in ("chinese", "gk_chinese"):
         from .gaokao_chinese import GAOKAO_CHINESE_MODULES
         return build_graph_from_items("chinese", list(GAOKAO_CHINESE_MODULES))
-    if cid in ("gk_english",):
+    if cid in ("gk_english", "gaokao_english"):
         from .gaokao_english import GAOKAO_ENGLISH_MODULES
-        return build_graph_from_items("gk_english", list(GAOKAO_ENGLISH_MODULES))
+        return build_graph_from_items(cid, list(GAOKAO_ENGLISH_MODULES))
     if cid in ("music", "literature", "english"):
         from .stage0_content import STAGE0_CONTENT, unit_sort_key
         units = (STAGE0_CONTENT.get(cid) or {}).get("units") or {}
@@ -168,6 +168,10 @@ def recommend_study_plan(
     weak = {str(x).strip() for x in (weak_ids or ()) if str(x).strip()} & set(nodes)
     topo = graph.get("topo_order") or []
 
+    if not nodes or graph.get("cycle_nodes") or graph.get("dangling_edges") or (goal_id and goal_id not in nodes):
+        return {"course_id": graph.get("course_id", ""), "goal_id": goal_id, "recommended_next": "",
+                "unlocked": [], "blocked": [], "ordered_path": [],
+                "error": "unknown_goal" if nodes and goal_id and goal_id not in nodes else "invalid_graph"}
     scope_set: set[str]
     if goal_id and goal_id in nodes:
         scope_set = set(upstream_prerequisites(graph, goal_id)) | {goal_id}
@@ -181,7 +185,8 @@ def recommend_study_plan(
     unlocked: list[str] = []
     blocked: list[dict[str, Any]] = []
     for nid in ordered_pending:
-        missing = [p for p in (nodes[nid].get("prerequisites") or ()) if p not in done]
+        # 已学完的中间节点不能掩盖更早的薄弱先修。
+        missing = [p for p in upstream_prerequisites(graph, nid) if p not in done or p in weak]
         if missing:
             blocked.append({"id": nid, "name": nodes[nid]["name"], "missing_prerequisites": missing})
         else:
