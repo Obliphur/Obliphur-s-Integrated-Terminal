@@ -26,8 +26,10 @@ from comm.comm_room import (
     auto_step_plan,
     build_actor_turn_prompt,
     build_map_generation_prompt,
+    build_room_review_prompt,
     parse_actor_reply,
     parse_generated_room,
+    parse_room_review,
     normalize_layout,
     part_allowed,
     position_interactions_for,
@@ -37,6 +39,7 @@ from comm.comm_room import (
 from config import COLORS
 from i18n import tr
 from .room_web import RoomWebServer
+from .room_preview import capture_room_preview
 from .webview2_host import WebHostBase
 
 
@@ -99,6 +102,7 @@ class RoomPage(WebHostBase):
         self._active_actor_generation: int | None = None
         self._room_log_generation = 0
         self._generating_map = False
+        self._map_status_text: str = ""
         self._snapshot_busy = False
         self._hotspots: list[dict] = []
         self._var_volume = _StrVar("normal")
@@ -1070,32 +1074,43 @@ class RoomPage(WebHostBase):
             return
 
         self._generating_map = True
+        self._map_status_text = tr("正在生成房间布置…")
         self._update_busy_label(self._persona_names())
         topology = self.store.map_description()
         system, msgs = build_map_generation_prompt(theme, desc, old_map=self.store.map_snapshot(), topology=topology)
+        preview_colors = config.web_theme_payload("room")
 
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
                 room = parse_generated_room(reply, fallback_theme=theme)
-                self._schedule_ui(lambda: self._finish_generate_room(room, is_public, ""))
+                review_note = ""
+                if room:
+                    room, review_note = self._review_and_refine_room(
+                        room, profile, theme, desc, is_renovate=False, colors=preview_colors,
+                    )
+                self._schedule_ui(lambda: self._finish_generate_room(room, is_public, "", review_note=review_note))
             except Exception as exc:
                 self._schedule_ui(lambda e=exc: self._finish_generate_room(None, is_public, str(e)))
 
         threading.Thread(target=work, daemon=True, name="oit-room-map-gen").start()
 
-    def _finish_generate_room(self, room: dict | None, is_public: bool, err: str):
+    def _finish_generate_room(self, room: dict | None, is_public: bool, err: str, review_note: str = ""):
         self._generating_map = False
+        self._map_status_text = ""
         if self._destroyed:
             return
         if err or not room:
-            toast.warn(tr("生成房间地图失败：{err}", err=err or "返回格式无效"))
+            toast.warn(tr("生成房间失败：{err}", err=err or "返回格式无效"))
             self._update_busy_label(self._persona_names())
             return
         saved = self.store.add_room(room, creator_id="user", is_public=is_public)
         self.store.enter_room("user", saved["id"], self._actor_name("user"))
-        toast.info(tr("已创建并进入新房间「{name}」（门开在原来的房间）", name=saved["name"]))
+        msg = tr("已创建并进入新房间「{name}」（门开在原来的房间）", name=saved["name"])
+        if review_note:
+            msg += f" · {review_note}"
+        toast.info(msg)
         self.refresh()
 
     def _renovate_room_async(self, room_id: str, desc: str):
@@ -1109,29 +1124,47 @@ class RoomPage(WebHostBase):
         old = self.store.rooms.get(room_id)
         if not old:
             toast.warn(tr("当前房间不存在。")); return
-        self._generating_map = True; self._update_busy_label(self._persona_names())
+        self._generating_map = True
+        self._map_status_text = tr("正在装修房间布置…")
+        self._update_busy_label(self._persona_names())
         allow_wardrobe_changes = any(term in desc.casefold() for term in (
             "衣柜", "衣橱", "衣服", "衣物", "服装", "裙", "裤", "内衣", "鞋", "袜", "帽", "服饰", "饰品",
             "发饰", "领带", "外套", "衬衫", "dress", "outfit", "clothing", "garment",
         ))
         old_text = self.store.map_snapshot()
-        system, msgs = build_map_generation_prompt(old.get("theme") or old.get("name") or "装修房间", desc,
-                                                   old_text, self.store.map_description())
+        theme_val = old.get("theme") or old.get("name") or "装修房间"
+        system, msgs = build_map_generation_prompt(theme_val, desc, old_text, self.store.map_description())
+        preview_colors = config.web_theme_payload("room")
+
         def work():
             try:
                 fn = self.comm.remote_chat if profile.get("kind") == "device" and callable(self.comm.remote_chat) else self.comm.chat_fn
                 reply = fn(profile, system, msgs, max_tokens=1600, temperature=0.8, timeout=90.0)
                 room = parse_generated_room(reply, fallback_theme=old.get("theme") or "自定义场景", room_id=room_id)
+                review_note = ""
+                if room:
+                    preview_base = dict(room)
+                    if old.get("cabinet"):
+                        preview_base["cabinet"] = old.get("cabinet")
+                    if old.get("desk_items"):
+                        preview_base["desk_items"] = old.get("desk_items")
+                    preview_base, review_note = self._review_and_refine_room(
+                        preview_base, profile, theme_val, desc, is_renovate=True, colors=preview_colors,
+                    )
+                    room["layout"] = preview_base.get("layout")
+                    if preview_base.get("layout_supplied"):
+                        room["layout_supplied"] = True
                 self._schedule_ui(lambda: self._finish_renovate_room(
-                    room, room_id, "", allow_wardrobe_changes=allow_wardrobe_changes))
+                    room, room_id, "", allow_wardrobe_changes=allow_wardrobe_changes, review_note=review_note))
             except Exception as exc:
                 self._schedule_ui(lambda e=exc: self._finish_renovate_room(
                     None, room_id, str(e), allow_wardrobe_changes=allow_wardrobe_changes))
         threading.Thread(target=work, daemon=True, name="oit-room-renovate").start()
 
     def _finish_renovate_room(self, room: dict | None, room_id: str, err: str,
-                               allow_wardrobe_changes: bool = False):
+                               allow_wardrobe_changes: bool = False, review_note: str = ""):
         self._generating_map = False
+        self._map_status_text = ""
         if self._destroyed:
             return
         if err or not room:
@@ -1139,8 +1172,92 @@ class RoomPage(WebHostBase):
         else:
             saved = self.store.renovate_room(room_id, room, allow_wardrobe_changes=allow_wardrobe_changes)
             if saved:
-                toast.info(tr("已完成房间装修：{name}", name=saved["name"]))
+                msg = tr("已完成房间装修：{name}", name=saved["name"])
+                if review_note:
+                    msg += f" · {review_note}"
+                toast.info(msg)
         self._update_busy_label(self._persona_names()); self.refresh()
+
+    def _pick_room_review_profile(self, primary_profile: dict) -> dict | None:
+        if isinstance(primary_profile, dict) and primary_profile.get("supports_vision") is not False:
+            return primary_profile
+        ai_cfg = getattr(self.comm, "ai", None) if self.comm is not None else None
+        if ai_cfg is not None and hasattr(ai_cfg, "task_profile"):
+            for role in ("ocr", "review"):
+                try:
+                    cand = ai_cfg.task_profile(role, fallback=primary_profile.get("config_id") if isinstance(primary_profile, dict) else None)
+                    ai_assist.check_profile(cand)
+                    if cand.get("supports_vision") is not False:
+                        return cand
+                except Exception:
+                    continue
+        return None
+
+    def _set_map_status(self, text: str):
+        self._map_status_text = text
+        self._schedule_ui(lambda: self._update_busy_label(self._persona_names()))
+
+    def _review_and_refine_room(
+        self,
+        room: dict,
+        primary_profile: dict,
+        theme: str,
+        desc: str,
+        *,
+        is_renovate: bool = False,
+        colors: dict | None = None,
+        max_rounds: int = 2,
+        capture_fn=None,
+    ) -> tuple[dict, str]:
+        """渲染双视图截图并交由视觉 AI 复核；发现布局问题时自动修正并复检（最多 max_rounds 轮）。"""
+        review_prof = self._pick_room_review_profile(primary_profile)
+        if not review_prof:
+            return room, tr("已跳过看图自检（当前模型未开启视觉）")
+        cap = capture_fn or capture_room_preview
+        fn = (
+            self.comm.remote_chat
+            if review_prof.get("kind") == "device" and callable(self.comm.remote_chat)
+            else self.comm.chat_fn
+        )
+        prev_notes = ""
+        last_summary = ""
+        rounds = max(1, int(max_rounds or 1))
+        for idx in range(1, rounds + 1):
+            if self._destroyed:
+                break
+            self._set_map_status(tr("正在截图并由 AI 自检（{i}/{n}）…", i=idx, n=rounds))
+            png = cap(room, colors=colors)
+            if not png:
+                return room, "" if idx == 1 else (tr("看图复检已完成") + (f"：{last_summary}" if last_summary else ""))
+            sys_prompt, user_text = build_room_review_prompt(
+                theme, desc, room, is_renovate=is_renovate, prev_notes=prev_notes,
+            )
+            try:
+                content = ai_assist.image_content(review_prof, png, "image/png", user_text)
+                reply = fn(
+                    review_prof, sys_prompt, [{"role": "user", "content": content}],
+                    max_tokens=1600, temperature=0.25, timeout=90.0,
+                )
+            except Exception as exc:
+                if ai_assist.request_policy.is_vision_rejected(str(exc)):
+                    return room, tr("已跳过看图自检（模型不支持识图）")
+                return room, tr("已跳过看图自检（{err}）", err=str(exc)[:36])
+            review = parse_room_review(reply)
+            if not review:
+                break
+            last_summary = review["summary"]
+            if review["ok"]:
+                return room, tr("看图自检通过：{msg}", msg=last_summary)
+            new_raw_layout = review.get("layout")
+            if not new_raw_layout:
+                break
+            self._set_map_status(tr("正在按自检建议调整布局（{i}/{n}）…", i=idx, n=rounds))
+            room["layout"] = normalize_layout(new_raw_layout, room)
+            room["layout_supplied"] = True
+            prev_notes = "；".join(review["issues"]) or last_summary
+        if last_summary:
+            return room, tr("已按看图自检微调：{msg}", msg=last_summary)
+        return room, ""
 
     # ══════════════ 发送互动、回合推进与多角色回复 ══════════════
 
@@ -1328,7 +1445,7 @@ class RoomPage(WebHostBase):
 
     def _room_action_status(self, names: dict[str, str]) -> str:
         if self._generating_map:
-            return tr("正在绘制字符画地图…")
+            return self._map_status_text or tr("正在布置房间…")
         if self._active_actor_id:
             status = tr("{who} 正在行动…", who=names.get(self._active_actor_id, self._active_actor_id))
         elif self._actor_reply_queue:

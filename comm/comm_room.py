@@ -4564,6 +4564,80 @@ def parse_generated_room(reply_text: str, fallback_theme: str = "自定义场景
     return room
 
 
+def build_room_review_prompt(theme: str, desc: str, room: dict, *, is_renovate: bool = False,
+                             prev_notes: str = "") -> tuple[str, str]:
+    """构建给视觉 AI 验收渲染双视图（左：等距剖面，右：平面蓝图）的提示词。"""
+    system = (
+        "你是严谨的空间室内设计师监理。用户会发给你一张刚渲染出来的房间双视图截图："
+        "左侧是 2.5D 等距微缩剖面图（y=0 为北侧右后立墙，x=0 为西侧左后立墙），"
+        "右侧是 2D 建筑平面蓝图，所有家具均已显示中文标签。\n"
+        "请对照用户需求与当前 layout JSON，只输出一个 JSON 对象，不要附加解释文字：\n"
+        "{\n"
+        '  "ok": true或false,\n'
+        '  "score": 1到10的整数,\n'
+        '  "summary": "不超过40字的验收结论",\n'
+        '  "issues": ["发现的具体问题，没有则空数组"],\n'
+        '  "layout": {"floor_tone": "wood|stone|linen|slate", "items": [{"token": "[设施名]", "kind": "piano|bookshelf|wardrobe|cabinet|desk|bed|sofa|chair|table|board|window|door|wall|custom", "x": 0.5, "y": 0.5, "w": 0.2, "h": 0.12, "wall": "north|south|east|west|"}]}\n'
+        "}\n"
+        "审查标准：\n"
+        "1. 家具是否重叠、穿模、挤出边界、挡住门或挡住窗。\n"
+        "2. 门、窗与贴墙高家具（衣柜/书架/储物柜/布告板）优先贴 north(y=0) 或 west(x=0) 立墙，避免放在前沿 south/east 遮挡视线或漂浮。\n"
+        "3. 空间走道与中央区域是否通畅舒展，椅子/茶几等配套是否就近合理。\n"
+        "4. 用户点名要求的位置、角落与设施是否落实，floor_tone 与房间氛围是否协调。\n"
+        "5. 若 ok=true 且没有明显瑕疵（score>=8），可省略 layout；若 ok=false，必须给出修正后的完整 layout，且 token 须保留当前 facilities 中全部已有设施。"
+    )
+    action_lbl = "装修" if is_renovate else "新建"
+    facs = [{"token": f.get("token"), "label": f.get("label"), "action": f.get("action")}
+            for f in (room.get("facilities") or []) if isinstance(f, dict)]
+    payload = {
+        "mode": action_lbl,
+        "room_name": room.get("name") or "",
+        "theme": theme,
+        "user_request": desc.strip() or "按主题自由发挥，布置舒适有序。",
+        "ambience": room.get("ambience") or "",
+        "facilities": facs,
+        "current_layout": room.get("layout") or {},
+    }
+    user_text = (
+        f"请验收这间刚{action_lbl}的房间双视图截图是否达到预期，并按 JSON 返回验收结果。"
+    )
+    if prev_notes:
+        user_text += f"\n上一轮发现的问题（请重点复核是否已解决）：{prev_notes}"
+    user_text += "\n\n当前房间数据：\n" + json.dumps(payload, ensure_ascii=False)
+    return system, user_text
+
+
+def parse_room_review(reply_text: str) -> dict | None:
+    """解析视觉验收 JSON 结果；格式无效返回 None。"""
+    obj = _extract_json(reply_text)
+    if not isinstance(obj, dict) or "ok" not in obj:
+        return None
+    raw_ok = obj.get("ok")
+    if isinstance(raw_ok, bool):
+        ok = raw_ok
+    elif isinstance(raw_ok, str):
+        ok = raw_ok.strip().lower() in ("true", "1", "yes", "pass")
+    else:
+        ok = bool(raw_ok)
+    try:
+        score = max(1, min(10, int(obj.get("score") or (9 if ok else 5))))
+    except (TypeError, ValueError):
+        score = 9 if ok else 5
+    issues_raw = obj.get("issues")
+    issues = [str(x).strip()[:120] for x in issues_raw[:8] if str(x).strip()] if isinstance(issues_raw, list) else []
+    layout = obj.get("layout")
+    if not (isinstance(layout, dict) and isinstance(layout.get("items"), list) and layout["items"]):
+        layout = None
+    summary = str(obj.get("summary") or ("符合预期" if ok else "布局需微调")).strip()[:80]
+    return {
+        "ok": ok,
+        "score": score,
+        "summary": summary,
+        "issues": issues,
+        "layout": layout,
+    }
+
+
 def build_actor_turn_prompt(persona_sys: str, store: RoomStore, room: dict, actor_id: str, actor_name: str,
                             all_names: dict[str, str], visible_logs: list[dict],
                             trigger_reason: str = "user",

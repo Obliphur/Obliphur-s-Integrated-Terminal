@@ -115,7 +115,8 @@ html[data-theme-name="serene_dark"] .scene-stage {
 }
 .rs-item:hover .rs-item-label,
 .rs-item.is-hovered .rs-item-label,
-.rs-item.always-label .rs-item-label {
+.rs-item.always-label .rs-item-label,
+.scene-stage.is-preview .rs-item-label {
   opacity: 1;
 }
 .rs-actor {
@@ -1078,6 +1079,7 @@ SCENE_JS = r"""
             fill: `url(#${idPrefix}-beam)`, style: "pointer-events:none",
           }, g);
         }
+        appendHoverLabel(g, horiz ? cx : (it.wall === "east" ? PLAN.x + PLAN.w - 28 : PLAN.x + 28), horiz ? (it.wall === "south" ? PLAN.y + PLAN.h - 14 : PLAN.y - 4) : cy + 4, it.label, pal);
       } else if (it.kind === "door") {
         const rx = it.wall === "west" ? PLAN.x - 6 : (it.wall === "east" ? PLAN.x + PLAN.w - 8 : px);
         const ry = it.wall === "north" ? PLAN.y - 6 : (it.wall === "south" ? PLAN.y + PLAN.h - 8 : py);

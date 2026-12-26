@@ -1999,6 +1999,98 @@ def main():
             finally:
                 _rsrv.stop()
 
+        # 14. AI 双视图截图自检：提示词、解析器、预览 HTML 与多轮修正/降级闭环
+        from comm.comm_room import build_room_review_prompt, parse_room_review
+        from pages.room_preview import build_preview_html, infer_preview_light
+        rev_room = parse_generated_room(
+            json.dumps({
+                "name": "观星角",
+                "theme": "深夜天文台",
+                "ambience": "深夜清澈，月光落在星图桌上。",
+                "ascii_map": ["┌──[天窗]──┐", "│ [书桌] [椅子] │", "└──[门]──┘"],
+            }, ensure_ascii=False),
+            "天文",
+        )
+        assert infer_preview_light(rev_room["ambience"]) == "night"
+        pv_html = build_preview_html(rev_room, colors={"name": "serene_dark", "bg": "#15181F", "bg_card": "#20242C", "border": "#303642", "text": "#E5E9F0", "text_dim": "#9BA6B8", "accent": "#91ACE3"})
+        assert "is-preview" in pv_html and '"iso"' in pv_html and '"plan"' in pv_html
+        pv_no_ns = pv_html.replace("http://www.w3.org/2000/svg", "")
+        assert "http://" not in pv_no_ns and "https://" not in pv_no_ns
+        r_sys, r_usr = build_room_review_prompt("天文", "书桌靠窗", rev_room, is_renovate=True, prev_notes="上次挡住门")
+        assert "室内设计师监理" in r_sys and "上次挡住门" in r_usr and "观星角" in r_usr
+        parsed_ok = parse_room_review('{"ok": true, "score": 9, "summary": "布置匀称", "issues": []}')
+        assert parsed_ok and parsed_ok["ok"] is True and parsed_ok["score"] == 9
+        parsed_fix = parse_room_review(json.dumps({
+            "ok": False, "score": 5, "summary": "书桌离门太近",
+            "issues": ["书桌靠近门"],
+            "layout": {"floor_tone": "slate", "items": [
+                {"token": "[天窗]", "kind": "window", "x": 0.5, "y": 0.0, "w": 0.3, "h": 0.06, "wall": "north"},
+                {"token": "[书桌]", "kind": "desk", "x": 0.5, "y": 0.22, "w": 0.24, "h": 0.13, "wall": ""},
+                {"token": "[椅子]", "kind": "chair", "x": 0.5, "y": 0.40, "w": 0.11, "h": 0.10, "wall": ""},
+                {"token": "[门]", "kind": "door", "x": 0.0, "y": 0.80, "w": 0.06, "h": 0.18, "wall": "west"},
+            ]},
+        }, ensure_ascii=False))
+        assert parsed_fix and parsed_fix["ok"] is False and parsed_fix["layout"] is not None
+        assert parse_room_review("not json at all") is None
+
+        # 离线验证 RoomPage._review_and_refine_room 两轮复检、无浏览器降级、视觉拒绝降级
+        fake_png = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 64)
+        replies = [
+            json.dumps({
+                "ok": False, "score": 6, "summary": "书桌靠窗更佳",
+                "issues": ["书桌偏远"],
+                "layout": {"floor_tone": "slate", "items": [
+                    {"token": "[天窗]", "kind": "window", "x": 0.5, "y": 0.0, "w": 0.3, "h": 0.06, "wall": "north"},
+                    {"token": "[书桌]", "kind": "desk", "x": 0.52, "y": 0.21, "w": 0.24, "h": 0.13, "wall": ""},
+                    {"token": "[椅子]", "kind": "chair", "x": 0.52, "y": 0.39, "w": 0.11, "h": 0.10, "wall": ""},
+                    {"token": "[门]", "kind": "door", "x": 0.0, "y": 0.80, "w": 0.06, "h": 0.18, "wall": "west"},
+                ]},
+            }, ensure_ascii=False),
+            '{"ok": true, "score": 9, "summary": "修正后通透舒适", "issues": []}',
+        ]
+        call_log = []
+        def _fake_chat(_prof, _sys, _msgs, **_kw):
+            call_log.append(1)
+            return replies[len(call_log) - 1]
+        dummy_page = SimpleNamespace(
+            _destroyed=False,
+            comm=SimpleNamespace(chat_fn=_fake_chat, remote_chat=None, ai=None),
+            _pick_room_review_profile=lambda p: p if p.get("supports_vision") is not False else None,
+            _set_map_status=lambda _t: None,
+        )
+        refined, note = RoomPage._review_and_refine_room(
+            dummy_page, dict(rev_room), {"protocol": "openai", "model": "mock"}, "天文", "书桌靠窗",
+            capture_fn=lambda _rm, colors=None: fake_png,
+        )
+        assert len(call_log) == 2 and refined["layout"]["floor_tone"] == "slate" and refined["layout_supplied"] is True
+        assert "通过" in note, note
+
+        # 无浏览器（capture_fn 返回 None）不调用 AI
+        no_browser_calls = []
+        dummy_page.comm.chat_fn = lambda *a, **kw: (no_browser_calls.append(1), "")[1]
+        _, nb_note = RoomPage._review_and_refine_room(
+            dummy_page, dict(rev_room), {"protocol": "openai", "model": "mock"}, "天文", "书桌靠窗",
+            capture_fn=lambda _rm, colors=None: None,
+        )
+        assert not no_browser_calls and nb_note == ""
+
+        # 模型拒绝图片时优雅跳过
+        def _reject_img(*_a, **_kw):
+            raise RuntimeError("image_url is not supported for this model")
+        dummy_page.comm.chat_fn = _reject_img
+        _, rej_note = RoomPage._review_and_refine_room(
+            dummy_page, dict(rev_room), {"protocol": "openai", "model": "mock"}, "天文", "书桌靠窗",
+            capture_fn=lambda _rm, colors=None: fake_png,
+        )
+        assert "不支持" in rej_note, rej_note
+
+        # supports_vision=False 且无兜底配置时跳过
+        _, nv_note = RoomPage._review_and_refine_room(
+            dummy_page, dict(rev_room), {"protocol": "openai", "model": "text-only", "supports_vision": False}, "天文", "书桌靠窗",
+            capture_fn=lambda _rm, colors=None: fake_png,
+        )
+        assert "跳过" in nv_note, nv_note
+
     print("room check OK")
 
 
