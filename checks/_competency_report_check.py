@@ -1757,7 +1757,7 @@ def test_teaching_episodes() -> None:
         select_strategy,
     )
 
-    assert len(TEACHING_STRATEGIES) == 12 and len(STRATEGY_SPECS) == 12
+    assert len(TEACHING_STRATEGIES) == 6 and len(STRATEGY_SPECS) == 6
     assert set(TEACHING_STRATEGIES) == set(STRATEGY_SPECS)
 
     session = {"id": "s", "course_id": "oep"}
@@ -1825,13 +1825,17 @@ def test_teaching_episodes() -> None:
     assert link_episode_question(ses_link, chapter_id="M02", ability_ids=["a1"],
                                  question_id="q_ambig", now_ms=2500) == ""
 
-    # 策略隔离、手动覆盖、L0→L1→L2→L3/L4 判定与回退检查
+    # 策略隔离、手动覆盖（含旧策略别名归一化）、L0→L1→L2→L3/L4 判定与回退检查
     assert select_strategy([], {}, "oep", effective_mode="test") is None
     assert select_strategy([], {}, "oep", stage="exam") is None
     assert select_strategy([], {}, "oep", adaptive_enabled=False) is None
     manual = select_strategy([], {}, "oep", manual_strategy="socratic_questioning")
-    assert manual and manual["strategy_id"] == "socratic_questioning" and manual["selection_reason"] == "manual"
+    assert manual and manual["strategy_id"] == "scaffolded" and manual["selection_reason"] == "manual"
     assert candidate_strategies("oep", "theorem", "lesson")[0] == "first_principles"
+    legacy_ses = {"id": "s_leg", "course_id": "oep"}
+    assert record_episode(legacy_ses, episode_id="ep_leg", strategy_id="error_diagnosis",
+                          chapter_id="M01", ability_ids=["a"], question_ids=["q_leg"], completed_at=100)
+    assert legacy_ses["teaching_episodes"]["ep_leg"]["strategy_id"] == "free_output_first"
 
     # 单一策略即使 15 条样本也必须停在 L1（不得自动切换）
     single_ses = {"s1": {"id": "s1", "course_id": "oep", "teaching_episodes": {}}}
@@ -1860,7 +1864,7 @@ def test_teaching_episodes() -> None:
     assert p_l3["level"] in ("L3", "L4") and p_l3["actionable"]
     assert p_l3["preferred_strategy"] == "visual_model_first"
     eff_rep = build_teaching_effect_report(single_ev, single_ses, course_id="oep")
-    assert eff_rep["headline"] and "先直观模型后推导" in eff_rep["headline"]
+    assert eff_rep["headline"] and "直观与情境建模" in eff_rep["headline"]
     assert eff_rep["diagnostics"]["total_episodes"] >= 29
 
     # 早期失效回退：切换后连续 3 次明显失败应回退至原策略

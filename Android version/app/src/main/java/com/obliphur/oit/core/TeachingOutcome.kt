@@ -14,15 +14,16 @@ object TeachingOutcome {
     ): Boolean {
         val abilities = abilityIds.map { it.trim() }.filter { it.isNotEmpty() }.toSortedSet()
         val questions = questionIds.map { it.trim() }.filter { it.isNotEmpty() }.toSortedSet()
+        val normStrat = LearningAnalytics.normalizeStrategyId(strategyId)
         if (session.optString("id").isBlank() || session.optString("course_id").isBlank() ||
             episodeId.isBlank() || chapterId.isBlank() || abilities.isEmpty() ||
             (questions.isEmpty() && !allowEmptyQuestions) ||
-            completedAt <= 0 || strategyVersion < 1 || strategyId !in LearningAnalytics.strategyLabels) return false
+            completedAt <= 0 || strategyVersion < 1 || normStrat !in LearningAnalytics.strategyLabels) return false
         val episodes = session.optJSONObject("teaching_episodes") ?: JSONObject()
         if (episodes.has(episodeId)) return false
         val ep = JSONObject().put("episode_id", episodeId)
             .put("course_id", session.getString("course_id")).put("chapter_id", chapterId)
-            .put("strategy_id", strategyId).put("strategy_version", strategyVersion)
+            .put("strategy_id", normStrat).put("strategy_version", strategyVersion)
             .put("ability_ids", JSONArray(abilities)).put("question_ids", JSONArray(questions))
             .put("completed_at", completedAt).put("selection_reason", selectionReason)
             .put("prior_mastery", priorMastery).put("persona_id", personaId)
@@ -90,14 +91,15 @@ object TeachingOutcome {
                     cur.optString("effective_mode") == "practice")) continue
             val cid = row.optString("course_id")
             val chapter = row.optString("chapter_id")
+            val epStrat = LearningAnalytics.normalizeStrategyId(ep.optString("strategy_id"))
             if (ep.optLong("completed_at") !in 1L..row.optLong("submitted_at") ||
-                ep.optString("episode_id").isBlank() || ep.optString("strategy_id") !in LearningAnalytics.strategyLabels ||
+                ep.optString("episode_id").isBlank() || epStrat !in LearningAnalytics.strategyLabels ||
                 cid.isBlank() || cid != session.optString("course_id") || cid != ep.optString("course_id") ||
                 chapter.isBlank() || chapter != ep.optString("chapter_id") ||
                 !ep.optJSONArray("ability_ids").hasId(row.optString("ability_id"))) continue
             val parts = groups.getOrPut(sid to qid) { mutableMapOf() }
             parts[row.optInt("part_index")] = JSONObject(row.toString())
-                .put("episode_id", ep.getString("episode_id")).put("teaching_strategy", ep.getString("strategy_id"))
+                .put("episode_id", ep.getString("episode_id")).put("teaching_strategy", epStrat)
         }
         for (parts in groups.values) {
             samples.add(parts.values.first()

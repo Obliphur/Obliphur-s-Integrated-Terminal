@@ -14,19 +14,28 @@ internal object LearningAnalytics {
     const val VELOCITY_BENCHMARK_NOTE = "当前仅汇总 OIT 内部实测样本；与学校教育效率比较仍需独立外部对照基准。"
 
     val strategyLabels: Map<String, String> = mapOf(
-        "counterexample_first" to "先反例后定义",
-        "visual_model_first" to "先直观模型后推导",
-        "free_output_first" to "先自由表达后集中纠错",
-        "worked_example" to "先例题拆解后迁移",
-        "scaffolded" to "脚手架分步引导",
-        "attempt_first" to "先独立尝试后讲解",
-        "socratic_questioning" to "苏格拉底式追问",
-        "first_principles" to "从第一性原理推导",
-        "contrast_analysis" to "相似概念对照辨析",
-        "context_modeling" to "从实际情境抽象建模",
-        "teach_back" to "学生复述与反向教学",
-        "error_diagnosis" to "从错误过程逆向诊断",
+        "counterexample_first" to "反例与对照辨析",
+        "visual_model_first" to "直观与情境建模",
+        "free_output_first" to "先尝试后诊断纠错",
+        "worked_example" to "例题拆解与迁移",
+        "scaffolded" to "分步引导与追问",
+        "first_principles" to "第一性原理推导",
     )
+
+    // 旧策略 ID 合并映射：仅在读取、归因与统计时归一化，不改写磁盘历史记录。
+    val strategyAliases: Map<String, String> = mapOf(
+        "contrast_analysis" to "counterexample_first",
+        "context_modeling" to "visual_model_first",
+        "attempt_first" to "free_output_first",
+        "teach_back" to "free_output_first",
+        "error_diagnosis" to "free_output_first",
+        "socratic_questioning" to "scaffolded",
+    )
+
+    fun normalizeStrategyId(raw: String?): String {
+        val sid = raw?.trim().orEmpty()
+        return strategyAliases[sid] ?: sid
+    }
 
     private val defaultTargetSec: Map<String, Int> = mapOf(
         "choice" to 120,
@@ -131,8 +140,8 @@ internal object LearningAnalytics {
 
     fun computeStrategyEffectiveness(evRows: List<JSONObject>, courseId: String = "all", minSamples: Int = 5): JSONObject {
         val rows = filterValid(evRows, courseId)
-        val groups = rows.filter { it.optString("teaching_strategy").isNotBlank() }
-            .groupBy { it.optString("course_id").ifBlank { "unknown" } to it.optString("teaching_strategy").trim() }
+        val groups = rows.filter { normalizeStrategyId(it.optString("teaching_strategy")).isNotBlank() }
+            .groupBy { it.optString("course_id").ifBlank { "unknown" } to normalizeStrategyId(it.optString("teaching_strategy")) }
         val stats = JSONArray()
         val qualified = mutableListOf<Triple<String, Double, Int>>()
         for ((key, srows) in groups.entries.sortedBy { "${it.key.first}:${it.key.second}" }) {

@@ -44,9 +44,9 @@ class CompetencyReportTest {
         assertTrue(record("other"))
         assertTrue(TeachingOutcome.strategySamples(rows, JSONObject().put("s", session)).isEmpty())
 
-        // 12 种策略对齐、延迟关联并集与 L0→L1→L3/L4 判定
-        assertEquals(12, LearningAnalytics.strategyLabels.size)
-        assertEquals(12, TeachingPolicy.specs.size)
+        // 6 种正交核心策略对齐、旧策略别名归一化、延迟关联并集与 L0→L1→L3/L4 判定
+        assertEquals(6, LearningAnalytics.strategyLabels.size)
+        assertEquals(6, TeachingPolicy.specs.size)
         assertEquals(LearningAnalytics.strategyLabels.keys, TeachingPolicy.specs.keys)
 
         val sesLink = JSONObject().put("id", "s_link").put("course_id", "oep")
@@ -73,8 +73,11 @@ class CompetencyReportTest {
         assertNull(TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", stage = "exam"))
         assertNull(TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", adaptiveEnabled = false))
         val manual = TeachingPolicy.selectStrategy(emptyList(), JSONObject(), "oep", manualStrategy = "socratic_questioning")
-        assertEquals("socratic_questioning", manual?.optString("strategy_id"))
+        assertEquals("scaffolded", manual?.optString("strategy_id"))
         assertEquals("manual", manual?.optString("selection_reason"))
+        val legacySes = JSONObject().put("id", "s_leg").put("course_id", "oep")
+        assertTrue(TeachingOutcome.recordEpisode(legacySes, "ep_leg", "error_diagnosis", "M01", listOf("a"), listOf("q_leg"), 100L))
+        assertEquals("free_output_first", legacySes.getJSONObject("teaching_episodes").getJSONObject("ep_leg").getString("strategy_id"))
 
         val singleSes = JSONObject().put("id", "s1").put("course_id", "oep")
         val evList = mutableListOf<JSONObject>()
@@ -113,7 +116,7 @@ class CompetencyReportTest {
         assertTrue(l3.getString("level") in setOf("L3", "L4"))
         assertTrue(l3.getBoolean("actionable"))
         val rep = TeachingPolicy.buildTeachingEffectReport(evList, sesMap, "oep")
-        assertTrue(rep.getString("headline").contains("先直观模型后推导"))
+        assertTrue(rep.getString("headline").contains("直观与情境建模"))
 
         val dir = tmpDir()
         try {

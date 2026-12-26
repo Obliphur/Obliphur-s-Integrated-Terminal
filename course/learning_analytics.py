@@ -17,68 +17,55 @@ from .learning_report import error_cause_action, normalize_error_cause
 
 VELOCITY_BENCHMARK_NOTE = "当前仅汇总 OIT 内部实测样本；与学校教育效率比较仍需独立外部对照基准。"
 
+# 六种正交核心教学策略（已合并原 S06–S12 中的重合项）。
 TEACHING_STRATEGIES: dict[str, dict[str, Any]] = {
     "counterexample_first": {
-        "label": "先反例后定义",
-        "courses": ("oep", "math", "chinese", "literature"),
-        "desc": "先展示易错反例引发认知冲突，再引出严格定义与边界。",
+        "label": "反例与对照辨析",
+        "courses": (),
+        "desc": "用易错反例或易混概念并列对照，划清定义边界与判别条件。",
     },
     "visual_model_first": {
-        "label": "先直观模型后推导",
-        "courses": ("physics", "chemistry", "biology", "oep", "music"),
-        "desc": "先建立图像/受力/结构直观模型，再过渡到符号推导。",
+        "label": "直观与情境建模",
+        "courses": (),
+        "desc": "先从图像、结构或真实情境抽出核心模型，再过渡到符号推导。",
     },
     "free_output_first": {
-        "label": "先自由表达后集中纠错",
-        "courses": ("english", "gk_english", "chinese", "literature"),
-        "desc": "先让学生完整表达观点或写作，再集中归类纠错与润色。",
+        "label": "先尝试后诊断纠错",
+        "courses": (),
+        "desc": "先让学生独立尝试、自由表达或简要复述，再顺着首个错误分叉点集中纠错。",
     },
     "worked_example": {
-        "label": "先例题拆解后迁移",
+        "label": "例题拆解与迁移",
         "courses": (),
         "desc": "示范完整思考路径并标注关键决策点，再给变式独立完成。",
     },
     "scaffolded": {
-        "label": "脚手架分步引导",
+        "label": "分步引导与追问",
         "courses": (),
-        "desc": "将复杂问题拆成小步骤，逐步撤除提示直至独立求解。",
-    },
-    "attempt_first": {
-        "label": "先独立尝试后讲解",
-        "courses": (),
-        "desc": "在学生首次尝试前不给完整解法，围绕实际缺失点精准讲解。",
-    },
-    "socratic_questioning": {
-        "label": "苏格拉底式追问",
-        "courses": (),
-        "desc": "通过连续简短追问引导学生自行发现前提漏洞与逻辑联系。",
+        "desc": "将复杂问题拆成小台阶并配合聚焦追问，逐步撤除提示直至独立求解。",
     },
     "first_principles": {
-        "label": "从第一性原理推导",
+        "label": "第一性原理推导",
         "courses": ("oep", "physics", "chemistry", "biology", "music"),
-        "desc": "回到最基本的定义、守恒律或公理出发，重建结论来源。",
-    },
-    "contrast_analysis": {
-        "label": "相似概念对照辨析",
-        "courses": (),
-        "desc": "将容易混淆的概念、公式或表达并列对照，突出本质差异。",
-    },
-    "context_modeling": {
-        "label": "从实际情境抽象建模",
-        "courses": ("oep", "physics", "chemistry", "biology", "chinese", "literature", "english", "gk_english"),
-        "desc": "从真实生活或学科情境出发，抽象变量、关系与核心结构。",
-    },
-    "teach_back": {
-        "label": "学生复述与反向教学",
-        "courses": (),
-        "desc": "请学生像给同学讲解一样复述核心思路，暴露隐性盲区。",
-    },
-    "error_diagnosis": {
-        "label": "从错误过程逆向诊断",
-        "courses": (),
-        "desc": "顺着学生的实际错误步骤回溯分叉点，从根因而非答案入手修正。",
+        "desc": "回到最基本的定义、守恒律或公理出发，重建结论来源与适用前提。",
     },
 }
+
+# 旧策略 ID 合并映射：仅在读取、归因与统计时归一化，不改写磁盘历史记录。
+STRATEGY_ALIASES: dict[str, str] = {
+    "contrast_analysis": "counterexample_first",
+    "context_modeling": "visual_model_first",
+    "attempt_first": "free_output_first",
+    "teach_back": "free_output_first",
+    "error_diagnosis": "free_output_first",
+    "socratic_questioning": "scaffolded",
+}
+
+
+def normalize_strategy_id(raw: Any) -> str:
+    """将现行或已合并的历史策略 ID 归一化为现行核心 ID。"""
+    sid = str(raw or "").strip()
+    return STRATEGY_ALIASES.get(sid, sid)
 
 _DEFAULT_PACING_PROFILES: dict[str, dict[str, int]] = {
     "choice": {"target_sec": 120},
@@ -236,7 +223,7 @@ def compute_strategy_effectiveness(
     rows = _filter_valid(ev_rows, course_id=course_id)
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
-        strat = str(r.get("teaching_strategy") or "").strip()
+        strat = normalize_strategy_id(r.get("teaching_strategy"))
         if not strat:
             continue
         cid = str(r.get("course_id") or "unknown")
@@ -289,7 +276,7 @@ def recommend_teaching_strategy(
     rows = _filter_valid(ev_rows, course_id=course_id)
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
-        strat = str(r.get("teaching_strategy") or "").strip()
+        strat = normalize_strategy_id(r.get("teaching_strategy"))
         if strat and _is_independent_ev(r):
             groups.setdefault(strat, []).append(r)
 

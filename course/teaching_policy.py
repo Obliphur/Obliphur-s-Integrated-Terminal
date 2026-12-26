@@ -8,10 +8,11 @@ import math
 from typing import Any
 
 from .competency_evidence import _is_independent_ev
+from .learning_analytics import normalize_strategy_id
 from .teaching_outcome import strategy_samples
 
 # 展示编号仅作说明；存档、同步与统计统一使用英文标识符。
-STRATEGY_VERSION = 1
+STRATEGY_VERSION = 2
 MIN_SAMPLES_L1 = 5
 MIN_SAMPLES_L3 = 12
 MIN_SCORE_MARGIN = 10.0
@@ -35,54 +36,54 @@ METRIC_WEIGHTS: dict[str, float] = {
     "retention": 0.10,
 }
 
-# 十二种教学策略元数据（覆盖原 S01–S05 与新增 S06–S12）。
+# 六种正交核心教学策略（已合并原 S06–S12 中的重合项，减少统计稀疏与概念重复）。
 STRATEGY_SPECS: dict[str, dict[str, Any]] = {
     "counterexample_first": {
         "code": "S01",
         "version": STRATEGY_VERSION,
-        "label": "先反例后定义",
-        "courses": ("oep", "math", "chinese", "literature"),
-        "stages": ("lesson", "tutoring", "practice"),
-        "knowledge_types": ("concept", "discrimination"),
-        "desc": "先展示易错反例引发认知冲突，再引出严格定义与边界。",
-        "instruction": "先抛出 1 个容易混淆的反例或误判情境，引导学生指出哪里不对，再总结严格定义与适用边界。",
-        "hint_order": "反例观察 → 边界追问 → 精确定义",
-        "avoid_when": "纯机械计算或首次接触且完全缺少前置直觉",
-        "done_when": "学生能准确区分正例与反例并说出关键边界条件",
-        "verify_way": "给 1 个边界变形情境让学生独立判断",
+        "label": "反例与对照辨析",
+        "courses": (),
+        "stages": ("lesson", "tutoring", "practice", "diagnosis"),
+        "knowledge_types": ("concept", "discrimination", "recurring_error"),
+        "desc": "用易错反例或易混概念并列对照，划清定义边界与判别条件。",
+        "instruction": "先抛出 1 个容易混淆的反例，或与最易混概念并列对照，点出相同点、本质差异与适用边界。",
+        "hint_order": "反例或并列对比 → 差异判据 → 精确定义与边界",
+        "avoid_when": "纯机械计算或孤立且尚无对比对象的基础符号",
+        "done_when": "学生能准确区分正反例或易混情境并说出关键判据",
+        "verify_way": "混排边界变形或易混情境让学生独立辨认",
     },
     "visual_model_first": {
         "code": "S02",
         "version": STRATEGY_VERSION,
-        "label": "先直观模型后推导",
-        "courses": ("physics", "chemistry", "biology", "oep", "music"),
+        "label": "直观与情境建模",
+        "courses": (),
         "stages": ("lesson", "tutoring", "practice"),
-        "knowledge_types": ("visual", "concept", "theorem"),
-        "desc": "先建立图像/受力/结构直观模型，再过渡到符号推导。",
-        "instruction": "先用图像、受力/结构示意图或可感知的生活画面建立直观模型，再一步步过渡到公式与符号推导。",
-        "hint_order": "直观图像 → 定性变化关系 → 符号推导",
-        "avoid_when": "需要严格代数化简收尾或纯语言写作任务",
-        "done_when": "学生能先说出定性图像/结构趋势，再完成关键推导",
-        "verify_way": "换参数或视角后独立预判趋势并列式验证",
+        "knowledge_types": ("visual", "concept", "theorem", "synthesis"),
+        "desc": "先从图像、结构或真实情境抽出核心模型，再过渡到符号推导。",
+        "instruction": "先用图像/结构示意图或贴近实际的简要情境建立直观模型，抓出关键变量与变化关系，再过渡到符号或分析框架。",
+        "hint_order": "直观图像/情境 → 关键量与定性关系 → 抽象模型或推导",
+        "avoid_when": "仅需修正单一符号化简细节",
+        "done_when": "学生能说出定性趋势并列出核心关系或简化模型",
+        "verify_way": "换参数或陌生背景的同构情境独立预判与建模",
     },
     "free_output_first": {
         "code": "S03",
         "version": STRATEGY_VERSION,
-        "label": "先自由表达后集中纠错",
-        "courses": ("english", "gk_english", "chinese", "literature"),
-        "stages": ("lesson", "tutoring", "practice"),
-        "knowledge_types": ("expression", "synthesis"),
-        "desc": "先让学生完整表达观点或写作，再集中归类纠错与润色。",
-        "instruction": "先让学生不被打断地写出或说出完整表达，再按共性问题集中归类纠错与精炼改写。",
-        "hint_order": "完整产出 → 结构与主旨反馈 → 局部精度修正",
-        "avoid_when": "基础符号规则尚未掌握且完全无法起笔",
-        "done_when": "学生完成独立表达并修正至少一处核心问题",
-        "verify_way": "更换话题完成一次独立短表达",
+        "label": "先尝试后诊断纠错",
+        "courses": (),
+        "stages": ("lesson", "tutoring", "practice", "diagnosis"),
+        "knowledge_types": ("expression", "synthesis", "calculation", "recurring_error", "consolidation"),
+        "desc": "先让学生独立尝试、自由表达或简要复述，再顺着首个错误分叉点集中纠错。",
+        "instruction": "若学生尚未作答，先让其独立尝试、完整表达或用 2–4 句简要复述思路；再顺着其实际步骤定位首个分叉点或共性问题，只针对真实缺口集中纠错补讲。",
+        "hint_order": "独立首答/表达/复述 → 定位首个分叉或缺口 → 针对性纠错修正",
+        "avoid_when": "零基础初次接触且完全无法起笔",
+        "done_when": "学生完成产出、定位错误分叉并修正核心步骤",
+        "verify_way": "换话题或诱发同一错因的变式小题独立完成",
     },
     "worked_example": {
         "code": "S04",
         "version": STRATEGY_VERSION,
-        "label": "先例题拆解后迁移",
+        "label": "例题拆解与迁移",
         "courses": (),
         "stages": ("lesson", "tutoring", "practice"),
         "knowledge_types": ("calculation", "synthesis", "concept"),
@@ -96,133 +97,49 @@ STRATEGY_SPECS: dict[str, dict[str, Any]] = {
     "scaffolded": {
         "code": "S05",
         "version": STRATEGY_VERSION,
-        "label": "脚手架分步引导",
+        "label": "分步引导与追问",
         "courses": (),
         "stages": ("lesson", "tutoring", "practice", "diagnosis"),
-        "knowledge_types": ("calculation", "synthesis", "concept", "recurring_error"),
-        "desc": "将复杂问题拆成小步骤，逐步撤除提示直至独立求解。",
-        "instruction": "把当前任务拆成 2–3 个清晰的小台阶，先引导学生走完第一步，再逐步减少提示直到其独立收尾。",
-        "hint_order": "拆解子目标 → 最小必要提示 → 撤除提示独立完成",
-        "avoid_when": "基础已稳固且需要训练整体独立规划",
-        "done_when": "学生在不给中间提示的情况下完成同类关键步骤",
+        "knowledge_types": ("calculation", "synthesis", "concept", "discrimination", "recurring_error"),
+        "desc": "将复杂问题拆成小台阶并配合聚焦追问，逐步撤除提示直至独立求解。",
+        "instruction": "把任务拆成 2–3 个小台阶，每次只给 1 个聚焦的小提示或追问，引导学生自己检视前提并推出下一步，逐步撤除提示直到独立收尾。",
+        "hint_order": "拆解子目标 → 单点追问/最小提示 → 撤除提示独立完成",
+        "avoid_when": "学生已掌握套路仅需快速核对或需要速记硬性事实",
+        "done_when": "学生能自己说出关键推导理由并在无提示下完成同类步骤",
         "verify_way": "去掉分步提示后完成一道同类独立小题",
     },
-    "attempt_first": {
+    "first_principles": {
         "code": "S06",
         "version": STRATEGY_VERSION,
-        "label": "先独立尝试后讲解",
-        "courses": (),
-        "stages": ("tutoring", "practice"),
-        "knowledge_types": ("synthesis", "calculation", "consolidation"),
-        "desc": "在学生首次尝试前不给完整解法，围绕实际缺失点精准讲解。",
-        "instruction": "在学生首次尝试之前不要主动给出完整解法；先依据其回答判断已有思路和真实缺失点，再只针对缺口精讲。",
-        "hint_order": "独立首答 → 定位缺口 → 针对性补讲",
-        "avoid_when": "零基础初次接触且尚无任何可用前置知识",
-        "done_when": "学生主动给出首答并在补讲缺口后修正完整思路",
-        "verify_way": "结构相近、表面情境不同的独立题检验",
-    },
-    "socratic_questioning": {
-        "code": "S07",
-        "version": STRATEGY_VERSION,
-        "label": "苏格拉底式追问",
-        "courses": (),
-        "stages": ("lesson", "tutoring", "practice", "diagnosis"),
-        "knowledge_types": ("synthesis", "concept", "discrimination"),
-        "desc": "通过连续简短追问引导学生自行发现前提漏洞与逻辑联系。",
-        "instruction": "每次只提 1 个聚焦的小问题，引导学生自己检视前提、推出下一步或发现矛盾，避免直接代答。",
-        "hint_order": "前提追问 → 推理检验 → 自行归纳结论",
-        "avoid_when": "学生情绪焦躁卡壳过久或需要快速记住硬性事实",
-        "done_when": "学生自己说出关键推导理由或修正原本假设",
-        "verify_way": "独立回答一道改变条件的迁移追问",
-    },
-    "first_principles": {
-        "code": "S08",
-        "version": STRATEGY_VERSION,
-        "label": "从第一性原理推导",
+        "label": "第一性原理推导",
         "courses": ("oep", "physics", "chemistry", "biology", "music"),
         "stages": ("lesson", "tutoring"),
         "knowledge_types": ("theorem", "concept"),
-        "desc": "回到最基本的定义、守恒律或公理出发，重建结论来源。",
+        "desc": "回到最基本的定义、守恒律或公理出发，重建结论来源与适用前提。",
         "instruction": "不要要求学生死记公式结论，先回到最基本的定义、公理或守恒关系，带学生从源头推出结论及其成立前提。",
         "hint_order": "基本公理/定义 → 必要条件 → 推导主结论",
         "avoid_when": "只需速记规范术语或纯写作语感训练",
         "done_when": "学生能简述结论依赖的核心前提与推导主线",
         "verify_way": "改变某个前提条件让学生判断结论如何变化",
     },
-    "contrast_analysis": {
-        "code": "S09",
-        "version": STRATEGY_VERSION,
-        "label": "相似概念对照辨析",
-        "courses": (),
-        "stages": ("lesson", "tutoring", "practice", "diagnosis"),
-        "knowledge_types": ("concept", "discrimination", "recurring_error"),
-        "desc": "将容易混淆的概念、公式或表达并列对照，突出本质差异。",
-        "instruction": "把当前内容与最易混淆的相似概念并列对照，点出相同点、本质差异与各自最常踩坑的触发信号。",
-        "hint_order": "并列对比 → 差异判据 → 混淆场景快判",
-        "avoid_when": "只有一个孤立概念且尚无对比对象",
-        "done_when": "学生能用自己的话说出两者的本质分界",
-        "verify_way": "混排两个易混情境让学生独立辨认",
-    },
-    "context_modeling": {
-        "code": "S10",
-        "version": STRATEGY_VERSION,
-        "label": "从实际情境抽象建模",
-        "courses": ("oep", "physics", "chemistry", "biology", "chinese", "literature", "english", "gk_english"),
-        "stages": ("lesson", "tutoring", "practice"),
-        "knowledge_types": ("synthesis", "visual", "theorem"),
-        "desc": "从真实生活或学科情境出发，抽象变量、关系与核心结构。",
-        "instruction": "先给出一个贴近实际的简要情境，引导学生抓出关键变量、忽略次要干扰，抽象出可解的模型或分析框架。",
-        "hint_order": "真实情境 → 提取关键量 → 建立简化模型",
-        "avoid_when": "仅需修正单一符号计算细节",
-        "done_when": "学生能独立列出情境对应的核心关系或分析框架",
-        "verify_way": "换成陌生背景但同构的情境让学生独立建模",
-    },
-    "teach_back": {
-        "code": "S11",
-        "version": STRATEGY_VERSION,
-        "label": "学生复述与反向教学",
-        "courses": (),
-        "stages": ("lesson", "tutoring", "practice"),
-        "knowledge_types": ("consolidation", "concept", "theorem"),
-        "desc": "请学生像给同学讲解一样复述核心思路，暴露隐性盲区。",
-        "instruction": "先请学生用 2–4 句像讲给别人听一样复述核心原理或解法，只对其中的含混、跳跃或错误处温和点破补全。",
-        "hint_order": "学生复述 → 检查逻辑断层 → 补齐精确表述",
-        "avoid_when": "尚未完成首次理解、基础非常薄弱",
-        "done_when": "学生能用准确自己的话讲通核心步骤与前提",
-        "verify_way": "面对反向质疑或新例子完成独立解释",
-    },
-    "error_diagnosis": {
-        "code": "S12",
-        "version": STRATEGY_VERSION,
-        "label": "从错误过程逆向诊断",
-        "courses": (),
-        "stages": ("tutoring", "practice", "diagnosis"),
-        "knowledge_types": ("recurring_error", "calculation", "synthesis"),
-        "desc": "顺着学生的实际错误步骤回溯分叉点，从根因而非答案入手修正。",
-        "instruction": "不要直接重讲标准答案，先沿着学生的现有步骤找到第一次偏离正轨的分叉点，说明错因类型并让学生原地修正。",
-        "hint_order": "定位首个分叉步 → 归类错因 → 原地重做修正",
-        "avoid_when": "学生空白未作答且没有可回溯的思考过程",
-        "done_when": "学生自己指出错误发生的位置并改正后续步骤",
-        "verify_way": "给 1 道诱发同一错因的变式小题独立检验",
-    },
 }
 
 DEFAULT_BY_COURSE_TYPE: dict[tuple[str, str], str] = {
     ("oep", "concept"): "counterexample_first",
-    ("oep", "discrimination"): "contrast_analysis",
+    ("oep", "discrimination"): "counterexample_first",
     ("oep", "visual"): "visual_model_first",
     ("oep", "theorem"): "first_principles",
     ("oep", "calculation"): "worked_example",
-    ("oep", "synthesis"): "attempt_first",
-    ("oep", "recurring_error"): "error_diagnosis",
-    ("oep", "consolidation"): "teach_back",
+    ("oep", "synthesis"): "scaffolded",
+    ("oep", "recurring_error"): "free_output_first",
+    ("oep", "consolidation"): "free_output_first",
     ("physics", "visual"): "visual_model_first",
     ("physics", "theorem"): "first_principles",
-    ("physics", "synthesis"): "context_modeling",
-    ("chemistry", "concept"): "contrast_analysis",
+    ("physics", "synthesis"): "visual_model_first",
+    ("chemistry", "concept"): "counterexample_first",
     ("chemistry", "visual"): "visual_model_first",
-    ("biology", "concept"): "contrast_analysis",
-    ("biology", "synthesis"): "context_modeling",
+    ("biology", "concept"): "counterexample_first",
+    ("biology", "synthesis"): "visual_model_first",
     ("chinese", "expression"): "free_output_first",
     ("literature", "expression"): "free_output_first",
     ("english", "expression"): "free_output_first",
@@ -233,13 +150,13 @@ DEFAULT_BY_COURSE_TYPE: dict[tuple[str, str], str] = {
 
 DEFAULT_BY_TYPE: dict[str, str] = {
     "concept": "counterexample_first",
-    "discrimination": "contrast_analysis",
+    "discrimination": "counterexample_first",
     "visual": "visual_model_first",
     "theorem": "first_principles",
     "calculation": "worked_example",
-    "synthesis": "socratic_questioning",
-    "recurring_error": "error_diagnosis",
-    "consolidation": "teach_back",
+    "synthesis": "scaffolded",
+    "recurring_error": "free_output_first",
+    "consolidation": "free_output_first",
     "expression": "free_output_first",
 }
 
@@ -247,7 +164,7 @@ _COURSE_DEFAULT: dict[str, str] = {
     "oep": "worked_example",
     "physics": "visual_model_first",
     "chemistry": "visual_model_first",
-    "biology": "contrast_analysis",
+    "biology": "counterexample_first",
     "chinese": "free_output_first",
     "literature": "free_output_first",
     "english": "free_output_first",
@@ -439,7 +356,7 @@ def _enrich_samples(
         rcid = _norm_course(str(r.get("course_id") or ""))
         if cid_filter != "all" and rcid != cid_filter:
             continue
-        strat = str(r.get("teaching_strategy") or "").strip()
+        strat = normalize_strategy_id(r.get("teaching_strategy"))
         if not strat:
             continue
         ses = ses_map.get(str(r.get("session_id") or "")) or {}
@@ -845,7 +762,7 @@ def select_strategy(
     ktype = infer_knowledge_type(cid, text, stage=stage, prior_state=prior_state, repeated_error=repeated_error)
     candidates = candidate_strategies(cid, ktype, stage)
 
-    manual = str(manual_strategy or "").strip()
+    manual = normalize_strategy_id(manual_strategy)
     if manual and manual in STRATEGY_SPECS:
         return {
             "strategy_id": manual,
